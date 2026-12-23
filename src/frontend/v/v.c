@@ -4969,6 +4969,42 @@ static VValue sum_field_address(VParser *p, VValue base, VToken member) {
     return result;
 }
 
+/* An indexed sum can select a field belonging to a single variant.
+ * Keep its storage in the array so writes through the selector persist. */
+static int unique_sum_field(const VRecord *sum, VToken name, VField *field) {
+    int match = -1;
+    for (uint32_t i = 0; i < sum->field_count; i++) {
+        VType type = sum->fields[i].type;
+        if (!record_type(type) || sum_type(type) || interface_type(type)) continue;
+        VField current;
+        if (!select_field(record_of(type), name, &current)) continue;
+        if (match >= 0) return -1;
+        match = (int)i;
+        *field = current;
+    }
+    return match;
+}
+
+static VValue indexed_sum_receiver(VParser *p, VValue base) {
+    if (!sum_type(base.type) || kind(p) != '.') return base;
+    VLexer after = p->lex;
+    v_advance(&after);
+    VToken name = after.token;
+    v_advance(&after);
+    if (!word_token(name) || after.token.kind == '(') return base;
+    const VRecord *sum = record_of(base.type);
+    VField field;
+    bool uniform = true;
+    if (common_sum_field(sum, name, &field, &uniform, 0)) return base;
+    int match = unique_sum_field(sum, name, &field);
+    if (match < 0) return base;
+    VValue tag = load_field(p, base, &sum_tag_field);
+    guard_or_panic(p, compare(p, CC_EQ, tag, constant(p, VT_INT, match)).wire, "wrong variant for indexed sum field");
+    VValue value = load_field(p, base, &sum->fields[match]);
+    value.writable = base.writable;
+    return value;
+}
+
 static VValue sum_field_value(VParser *p, VValue base, VToken member, VField field, bool uniform) {
     if (uniform) return load_field(p, sum_field_address(p, base, member), &field);
     VJoin join = {.slot = WIRE_NONE};
@@ -8389,6 +8425,7 @@ static VValue lower_subscript(VParser *p, VValue collection, bool gated, bool by
         return optional_index(p, collection, index, at);
     check_index_bounds(p, collection, index, at);
     VValue value = load_element(p, collection, index);
+    value = indexed_sum_receiver(p, value);
     if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
     return value;
 }
@@ -11233,6 +11270,7 @@ static bool slice_path(VLexer path) {
 
 static VType path_value_type(const VParser *p, VType type, VLexer *path, bool read) {
     /* Resolve the type without evaluating any index expressions. */
+    bool indexed = false;
     while (path->token.kind == '.' || path->token.kind == '[' || (!read && (path->token.kind == '?' || path->token.kind == '#'))) {
         if (path->token.kind == '#') v_advance(path);
         if (path->token.kind == '?') {
@@ -11258,6 +11296,7 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
             }
             if (!element || !v_skip_group(path, '[')) return VT_VOID;
             type = element;
+            indexed = true;
         } else {
             VLexer after = *path;
             v_advance(&after);
@@ -11282,12 +11321,14 @@ static VType path_value_type(const VParser *p, VType type, VLexer *path, bool re
             } else {
                 bool uniform = true;
                 if (sum_type(type)) {
-                    if (!common_sum_field(record_of(type), member, &field, &uniform, 0)) return VT_VOID;
+                    if (!common_sum_field(record_of(type), member, &field, &uniform, 0) &&
+                        (!indexed || unique_sum_field(record_of(type), member, &field) < 0)) return VT_VOID;
                 } else if (!record_type(type) || !select_field(record_of(type), member, &field)) {
                     return VT_VOID;
                 }
                 type = field.type;
             }
+            indexed = false;
             *path = after;
         }
     }
@@ -12336,7 +12377,7 @@ static void append_array_path(VParser *p, VValue base, int at) {
             VValue index = subscript_expression(p, at);
             expect(p, ']', "']' after array index");
             check_index_bounds(p, base, index, at);
-            base = load_element(p, base, index);
+            base = indexed_sum_receiver(p, load_element(p, base, index));
             if (!take(p, V_SHL)) continue;
             append_array_element(p, base, at);
             return;

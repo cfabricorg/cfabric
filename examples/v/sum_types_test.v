@@ -229,3 +229,21 @@ fn test_embedded_and_sum_field_defaults() {
 	assert (window.style as Custom).name == 'plain'
 	assert Window{style: 3}.style as int == 3
 }
+
+struct PartGroup {
+mut:
+	children []Part
+}
+
+struct PartItem {
+	id int
+}
+
+type Part = PartGroup | PartItem
+
+fn test_indexed_variant_fields() {
+	mut parts := [Part(PartGroup{})]
+	parts[0].children << PartItem{7}
+	assert parts[0].children[0].id == 7
+	assert (parts[0] as PartGroup).children.len == 1
+}
