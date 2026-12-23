@@ -116,6 +116,7 @@ UPSTREAM = {
     "conditions/matches/match_in_if_expression_test.v": "",
     "conditions/matches/match_struct_type_test.v": "",
     "conditions/matches/match_test.v": "three\na is 3\nb is tmp\n",
+    "consts/const_if_guard_test.v": "42\n",
     "consts/const_map_init_order_test.v": "5\n{1.0: 'bit', 4.0: 'nibble', 8.0: 'byte', 8000.0: 'kB', 8e+06: 'MB'}\n",
     "consts/const_reference_argument_test.v": "",
     "consts/module_local_constants/global_registry/registry_test.v": "",

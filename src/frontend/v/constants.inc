@@ -933,9 +933,12 @@ static VStaticValue parse_static_branch(VParser *p, CfStr name) {
             chosen = true;
         } else {
             VLexer condition = p->lex;
+            VToken names[V_MAX_TUPLE_ITEMS];
+            bool mutable[V_MAX_TUPLE_ITEMS], scanning = p->scanning_static;
             p->scanning_static = true;
-            VStaticValue tested = parse_static_value(p, name);
-            p->scanning_static = false;
+            VStaticValue tested = read_guard_bindings(p, names, mutable)
+                ? (VStaticValue){.runtime = true} : parse_static_value(p, name);
+            p->scanning_static = scanning;
             if (!tested.type || tested.runtime) {
                 runtime = true;
                 p->lex = condition;
@@ -1362,21 +1365,21 @@ static bool dotted_call(VLexer lex) {
     return lex.token.kind == '(';
 }
 
-/* Function literals require code generation and may appear in nested
- * collections. Leave their construction to the constant getter. */
-static bool take_callback_collection(VParser *p) {
+/* Function literals and guard bindings require code generation and may
+ * appear in nested collections. Construct them in the constant getter. */
+static bool take_runtime_collection(VParser *p) {
     int open = kind(p), close = open == '[' ? ']' : '}';
     unsigned depth = 1;
-    bool callback = false;
+    bool runtime = false;
     VLexer item = p->lex;
     while (depth) {
         v_advance(&item);
         if (!item.token.kind) return false;
         if (item.token.kind == open) depth++;
         if (item.token.kind == close) depth--;
-        if (item.token.kind == V_FN) callback = true;
+        if (item.token.kind == V_FN || item.token.kind == V_DECLARE) runtime = true;
     }
-    if (!callback) return false;
+    if (!runtime) return false;
     p->lex = item;
     v_advance(&p->lex);
     if (open == '[') take(p, '!');
@@ -1393,7 +1396,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
     uint16_t module = current_module(p);
     VConstant entry = {.name = name.text, .module = module, .file = p->file, .public = public, .markused = markused};
     VLexer expression = p->lex;
-    if ((kind(p) == '[' || kind(p) == '{') && take_callback_collection(p)) {
+    if ((kind(p) == '[' || kind(p) == '{') && take_runtime_collection(p)) {
         entry.expression = expression;
     } else if (kind(p) == '&' && peek(p) == V_NAME) {
         VLexer target = p->lex;

@@ -697,6 +697,10 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
 }
 
 static VType inference_scalar_method(VParser *p, VType type, VToken member) {
+    if (underlying(type) == VT_ERROR) {
+        if (cf_str_eq(member.text, CF_STR_LIT("msg"))) return VT_STRING;
+        if (cf_str_eq(member.text, CF_STR_LIT("code"))) return VT_INT;
+    }
     if (!vlib_scalar_receiver(underlying(type))) return VT_VOID;
     int id = register_vlib_function(p, underlying(type), member);
     return id < 0 ? VT_VOID : functions[id].result;
@@ -926,7 +930,7 @@ static bool inference_find_block(VLexer *lex) {
 
 /* Infer from a single-expression arm. Lowering checks the remaining arms. */
 static VType inference_branch(VParser *p, VLexer *argument, bool match, unsigned depth) {
-    VLexer body = *argument;
+    VLexer body = *argument, alternative = {0};
     if (!inference_find_block(&body)) return VT_VOID;
     VLexer after = body;
     if (!v_skip_group(&after, '{')) return VT_VOID;
@@ -936,12 +940,25 @@ static VType inference_branch(VParser *p, VLexer *argument, bool match, unsigned
     } else {
         while (after.token.kind == V_ELSE) {
             v_advance(&after);
+            if (after.token.kind == '{') alternative = after;
             if (after.token.kind == V_IF && !inference_find_block(&after)) return VT_VOID;
             if (!v_skip_group(&after, '{')) return VT_VOID;
         }
     }
     v_advance(&body);
     VType type = inference_expression(p, &body, 1, depth + 1).type;
+    if ((!type || body.token.kind != '}') && alternative.token.kind) {
+        /* The first arm may refer to a name introduced by an if guard. */
+        body = alternative;
+        v_advance(&body);
+        CfStr err = CF_STR_LIT("err");
+        VType error = VT_ERROR;
+        VInferenceNames binding = {&err, &error, 1};
+        const VInferenceNames *outer = p->inference_names;
+        if (body.token.kind == V_NAME && cf_str_eq(body.token.text, err)) p->inference_names = &binding;
+        type = inference_expression(p, &body, 1, depth + 1).type;
+        p->inference_names = outer;
+    }
     if (!type || body.token.kind != '}') return VT_VOID;
     *argument = after;
     return path_value_type(p, type, argument, true);
