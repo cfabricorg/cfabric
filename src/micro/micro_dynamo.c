@@ -1216,6 +1216,71 @@ static void dx_emit_runtime(MicroBuf *out) {
         "        for (i = 0; i < ns; i++) { if (i) printf(\";\"); printf(\"%f\", vals[i][x]); }\n"
         "        printf(\"\\n\");\n"
         "    }\n"
+        "}\n\n"
+        "static void dyn_plot_svg(const char *path, const char *title, const char *runid,\n"
+        "                         const char *const *names, const double *const *vals,\n"
+        "                         const int *groups, const double *glos, const double *ghis,\n"
+        "                         int nvars, int ngroups, int npts) {\n"
+        "    static const char *palette[] = {\"#1f77b4\", \"#d62728\", \"#2ca02c\", \"#ff7f0e\",\n"
+        "                                   \"#9467bd\", \"#8c564b\", \"#17becf\", \"#e377c2\"};\n"
+        "    FILE *f = fopen(path, \"w\");\n"
+        "    int W = 840, PH = 220, TOP = 50, LEFT = 70, RIGHT = 30;\n"
+        "    int H = TOP + ngroups * PH + 20;\n"
+        "    int g, k, i;\n"
+        "    if (!f) return;\n"
+        "    fprintf(f, \"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\" width=\\\"%d\\\" height=\\\"%d\\\" font-family=\\\"monospace\\\">\\n\", W, H);\n"
+        "    fprintf(f, \"<rect width=\\\"100%%\\\" height=\\\"100%%\\\" fill=\\\"#ffffff\\\"/>\\n\");\n"
+        "    fprintf(f, \"<text x=\\\"%d\\\" y=\\\"24\\\" font-size=\\\"15\\\" font-weight=\\\"bold\\\">%s</text>\\n\", LEFT, title);\n"
+        "    if (runid && runid[0])\n"
+        "        fprintf(f, \"<text x=\\\"%d\\\" y=\\\"40\\\" font-size=\\\"12\\\" fill=\\\"#444\\\">run: %s</text>\\n\", LEFT, runid);\n"
+        "    for (g = 0; g < ngroups; g++) {\n"
+        "        int y0 = TOP + g * PH;\n"
+        "        int ph = PH - 40;\n"
+        "        double lo = glos[g], hi = ghis[g];\n"
+        "        if (!(hi > lo)) {\n"
+        "            lo = 1e300; hi = -1e300;\n"
+        "            for (i = 0; i < nvars; i++) {\n"
+        "                if (groups[i] != g) continue;\n"
+        "                for (k = 0; k < npts; k++) { double x = vals[i][k]; if (x < lo) lo = x; if (x > hi) hi = x; }\n"
+        "            }\n"
+        "            if (!(hi > lo)) hi = lo + 1.0;\n"
+        "        }\n"
+        "        fprintf(f, \"<rect x=\\\"%d\\\" y=\\\"%d\\\" width=\\\"%d\\\" height=\\\"%d\\\" fill=\\\"none\\\" stroke=\\\"#888\\\"/>\\n\", LEFT, y0, W - LEFT - RIGHT, ph);\n"
+        "        for (k = 0; k <= 4; k++) {\n"
+        "            double val = lo + (hi - lo) * k / 4.0;\n"
+        "            int y = y0 + ph - (int)(ph * k / 4.0);\n"
+        "            fprintf(f, \"<line x1=\\\"%d\\\" y1=\\\"%d\\\" x2=\\\"%d\\\" y2=\\\"%d\\\" stroke=\\\"#eeeeee\\\"/>\\n\", LEFT, y, W - RIGHT, y);\n"
+        "            fprintf(f, \"<text x=\\\"%d\\\" y=\\\"%d\\\" font-size=\\\"10\\\" text-anchor=\\\"end\\\">%.4g</text>\\n\", LEFT - 6, y + 4, val);\n"
+        "        }\n"
+        "        if (npts > 1) {\n"
+        "            for (k = 0; k <= 4; k++) {\n"
+        "                int idx = (int)((double)k * (npts - 1) / 4.0 + 0.5);\n"
+        "                int x = LEFT + (int)((W - LEFT - RIGHT) * (double)idx / (npts - 1));\n"
+        "                fprintf(f, \"<text x=\\\"%d\\\" y=\\\"%d\\\" font-size=\\\"10\\\" text-anchor=\\\"middle\\\">%.0f</text>\\n\", x, y0 + ph + 16, vals[0][idx]);\n"
+        "            }\n"
+        "        }\n"
+        "        {\n"
+        "            int cidx = 0;\n"
+        "            for (i = 0; i < nvars; i++) {\n"
+        "                if (groups[i] != g) continue;\n"
+        "                fprintf(f, \"<polyline fill=\\\"none\\\" stroke=\\\"%s\\\" stroke-width=\\\"1.6\\\" points=\\\"\", palette[cidx % 8]);\n"
+        "                for (k = 0; k < npts; k++) {\n"
+        "                    int x = npts > 1 ? LEFT + (int)((W - LEFT - RIGHT) * (double)k / (npts - 1)) : LEFT;\n"
+        "                    double t = (vals[i][k] - lo) / (hi - lo);\n"
+        "                    int y;\n"
+        "                    if (t < -0.2) t = -0.2;\n"
+        "                    if (t > 1.2) t = 1.2;\n"
+        "                    y = y0 + ph - (int)(ph * t);\n"
+        "                    fprintf(f, \"%s%d,%d\", k ? \" \" : \"\", x, y);\n"
+        "                }\n"
+        "                fprintf(f, \"\\\"/>\\n\");\n"
+        "                fprintf(f, \"<text x=\\\"%d\\\" y=\\\"%d\\\" font-size=\\\"11\\\" fill=\\\"%s\\\">%s</text>\\n\", W - RIGHT - 160, y0 + 14 + 14 * cidx, palette[cidx % 8], names[i]);\n"
+        "                cidx++;\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "    fprintf(f, \"</svg>\\n\");\n"
+        "    fclose(f);\n"
         "}\n\n");
 }
 
@@ -1223,8 +1288,16 @@ static void dx_emit_runtime(MicroBuf *out) {
 /* code generation: print/plot jobs                                   */
 /* ------------------------------------------------------------------ */
 
-typedef struct { char name[DX_MAX_NAME]; int col; int var; } DxJobVar;
-typedef struct { char stmt[1024]; DxJobVar vars[DX_MAX_JOB_VARS]; int nvars; int from_plot; } DxJob;
+typedef struct { char name[DX_MAX_NAME]; int col; int var; int group; } DxJobVar;
+typedef struct {
+    char stmt[1024];
+    DxJobVar vars[DX_MAX_JOB_VARS];
+    int nvars;
+    int from_plot;
+    int ngroups;
+    double glo[32], ghi[32];
+    int gscale[32];
+} DxJob;
 
 static void dx_job_add(DxJob *j, const char *name, int col) {
     int i;
@@ -1235,6 +1308,7 @@ static void dx_job_add(DxJob *j, const char *name, int col) {
     snprintf(j->vars[j->nvars].name, DX_MAX_NAME, "%s", name);
     j->vars[j->nvars].col = col;
     j->vars[j->nvars].var = -1;
+    j->vars[j->nvars].group = 0;
     j->nvars++;
 }
 
@@ -1311,10 +1385,23 @@ static void dx_parse_plot(const char *stmt, DxJob *job) {
     int nflat = 0;
     mb_init(&names);
     job->from_plot = 1;
+    job->ngroups = 0;
     dx_job_add(job, "TIME", 0);
+    job->vars[0].group = -1;
     for (i = 0; i < ng; i++) {
         char *items[128];
         int ni = dx_split(groups[i], ',', items, 128);
+        int gi = job->ngroups;
+        double lo = 0.0, hi = 0.0;
+        int has = 0;
+        char *lp = strchr(groups[i], '(');
+        if (lp && sscanf(lp, "(%lf,%lf)", &lo, &hi) == 2) has = 1;
+        if (gi < 32) {
+            job->glo[gi] = lo;
+            job->ghi[gi] = hi;
+            job->gscale[gi] = has;
+            job->ngroups++;
+        }
         for (k = 0; k < ni; k++) {
             char *t = dx_trim(items[k]);
             char *cut = t;
@@ -1322,7 +1409,9 @@ static void dx_parse_plot(const char *stmt, DxJob *job) {
             *cut = 0;
             t = dx_trim(t);
             if (*t) {
+                int before = job->nvars;
                 dx_job_add(job, t, nflat + 1);
+                if (job->nvars > before) job->vars[job->nvars - 1].group = gi;
                 if (nflat < DX_MAX_JOB_VARS) flat[nflat++] = dx_dup(t);
             }
             free(items[k]);
@@ -1366,6 +1455,21 @@ static int dx_build_jobs(DxGen *g, DxJob *jobs) {
     return n;
 }
 
+/* Plot jobs are independent of PRINT jobs: a run can have both. */
+static int dx_build_plots(DxGen *g, DxJob *jobs) {
+    const DxModel *m = g->m;
+    int n = 0, i, k;
+    for (i = 0; i < m->nplots && n < DX_MAX_JOBS; i++) {
+        dx_parse_plot(m->plots[i], &jobs[n]);
+        n++;
+    }
+    for (i = 0; i < n; i++) {
+        DxJob *j = &jobs[i];
+        for (k = 0; k < j->nvars; k++) j->vars[k].var = dx_var_lookup(g, j->vars[k].name);
+    }
+    return n;
+}
+
 /* ------------------------------------------------------------------ */
 /* code generation: a run                                             */
 /* ------------------------------------------------------------------ */
@@ -1403,8 +1507,9 @@ static void dx_gen_run(MicroBuf *out, int runno) {
     DxGen g;
     int order[DX_MAX_EQNS];
     int nord, i, k;
-    int jobs_n;
+    int jobs_n, plots_n;
     DxJob jobs[DX_MAX_JOBS];
+    DxJob plots[DX_MAX_JOBS];
     int time_i, dt_i, len_i, prt_i, plt_i;
     int idx_prtper, idx_dt, idx_length, idx_time, idx_pltper;
 
@@ -1435,6 +1540,7 @@ static void dx_gen_run(MicroBuf *out, int runno) {
     idx_pltper = plt_i;
 
     jobs_n = dx_build_jobs(&g, jobs);
+    plots_n = dx_build_plots(&g, plots);
 
     /* assign lazy initialization ids to auxiliaries, rates and supplements */
     for (i = 0; i < m->neqns; i++) {
@@ -1517,7 +1623,7 @@ static void dx_gen_run(MicroBuf *out, int runno) {
     mb_printf(out, "    if (_steps > 0 && v[%d] > 0.0) { double _span = (v[%d] - v[%d]) / v[%d]; if (_span > 0.0) _pcap = (int)_span + 3; }\n",
               idx_prtper, idx_length, idx_time, idx_prtper);
 
-    /* series buffers */
+    /* print series buffers */
     for (i = 0; i < jobs_n; i++) {
         DxJob *j = &jobs[i];
         int ns = 0;
@@ -1531,6 +1637,38 @@ static void dx_gen_run(MicroBuf *out, int runno) {
                 if (j->vars[k].var < 0) continue;
                 mb_printf(out, "    double *_p%d_%d = _pb%d + %d * _pcap;\n", i, s, i, s);
                 s++;
+            }
+        }
+    }
+
+    /* plot series buffers (recorded independently of PRINT) */
+    {
+        int any = 0;
+        for (i = 0; i < plots_n; i++) {
+            int ns = 0;
+            for (k = 0; k < plots[i].nvars; k++) if (plots[i].vars[k].var >= 0) ns++;
+            if (ns) any = 1;
+        }
+        if (any) {
+            mb_printf(out, "    int _qsteps = (int)(v[%d] / v[%d]);\n", idx_pltper, idx_dt);
+            mb_puts(out, "    int _qcap = 3;\n");
+            mb_printf(out, "    if (_qsteps > 0 && v[%d] > 0.0) { double _qspan = (v[%d] - v[%d]) / v[%d]; if (_qspan > 0.0) _qcap = (int)_qspan + 3; }\n",
+                      idx_pltper, idx_length, idx_time, idx_pltper);
+            for (i = 0; i < plots_n; i++) {
+                DxJob *j = &plots[i];
+                int ns = 0;
+                for (k = 0; k < j->nvars; k++) if (j->vars[k].var >= 0) ns++;
+                if (ns == 0) continue;
+                mb_printf(out, "    double *_qb%d = (double *)malloc(sizeof(double) * (size_t)_qcap * %d);\n", i, ns);
+                mb_printf(out, "    int _qn%d = 0;\n", i);
+                {
+                    int s = 0;
+                    for (k = 0; k < j->nvars; k++) {
+                        if (j->vars[k].var < 0) continue;
+                        mb_printf(out, "    double *_q%d_%d = _qb%d + %d * _qcap;\n", i, s, i, s);
+                        s++;
+                    }
+                }
             }
         }
     }
@@ -1557,6 +1695,19 @@ static void dx_gen_run(MicroBuf *out, int runno) {
             mb_printf(out, "            _p%d_%d[_pn%d] = v[%d];\n", i, s++, i, j->vars[k].var);
         }
         mb_printf(out, "            _pn%d++;\n", i);
+        mb_puts(out, "        }\n");
+    }
+    for (i = 0; i < plots_n; i++) {
+        DxJob *j = &plots[i];
+        int ns = 0, s = 0;
+        for (k = 0; k < j->nvars; k++) if (j->vars[k].var >= 0) ns++;
+        if (ns == 0) continue;
+        mb_printf(out, "        if (_qsteps > 0 && (_qsteps == 1 || epoch %% _qsteps == 1) && _qn%d < _qcap) {\n", i);
+        for (k = 0; k < j->nvars; k++) {
+            if (j->vars[k].var < 0) continue;
+            mb_printf(out, "            _q%d_%d[_qn%d] = v[%d];\n", i, s++, i, j->vars[k].var);
+        }
+        mb_printf(out, "            _qn%d++;\n", i);
         mb_puts(out, "        }\n");
     }
     mb_puts(out, "        memcpy(pv, v, sizeof v);\n");
@@ -1624,6 +1775,65 @@ static void dx_gen_run(MicroBuf *out, int runno) {
         mb_puts(out, "        }\n");
         mb_puts(out, "    }\n");
         mb_printf(out, "    free(_pb%d);\n", i);
+    }
+
+    /* plot SVGs: one file per PLOT statement, one panel per scale group */
+    for (i = 0; i < plots_n; i++) {
+        DxJob *j = &plots[i];
+        int ns = 0, s = 0, grp;
+        char slug[160];
+        int si = 0;
+        const char *rp;
+        for (k = 0; k < j->nvars; k++) if (j->vars[k].var >= 0) ns++;
+        if (ns == 0) continue;
+        for (rp = runid; *rp && si < 140; rp++)
+            slug[si++] = isalnum((unsigned char)*rp) ? *rp : '_';
+        if (!si) slug[si++] = 'R';
+        slug[si] = 0;
+
+        mb_printf(out, "    {\n        const char *_qn%d_n[] = {", i);
+        s = 0;
+        for (k = 0; k < j->nvars; k++) {
+            if (j->vars[k].var < 0) continue;
+            if (s) mb_puts(out, ", ");
+            dx_cstr(out, j->vars[k].name);
+            s++;
+        }
+        mb_puts(out, "};\n");
+        mb_printf(out, "        const double *_qn%d_v[] = {", i);
+        for (k = 0; k < ns; k++) mb_printf(out, "%s_q%d_%d", k ? ", " : "", i, k);
+        mb_puts(out, "};\n");
+        mb_printf(out, "        const int _qn%d_g[] = {", i);
+        s = 0;
+        for (k = 0; k < j->nvars; k++) {
+            if (j->vars[k].var < 0) continue;
+            mb_printf(out, "%s%d", s ? ", " : "", j->vars[k].group);
+            s++;
+        }
+        mb_puts(out, "};\n");
+        mb_printf(out, "        const double _qn%d_lo[] = {", i);
+        for (grp = 0; grp < j->ngroups; grp++)
+            mb_printf(out, "%s%.17g", grp ? ", " : "", j->gscale[grp] ? j->glo[grp] : 0.0);
+        mb_puts(out, "};\n");
+        mb_printf(out, "        const double _qn%d_hi[] = {", i);
+        for (grp = 0; grp < j->ngroups; grp++)
+            mb_printf(out, "%s%.17g", grp ? ", " : "", j->gscale[grp] ? j->ghi[grp] : 0.0);
+        mb_puts(out, "};\n");
+        mb_printf(out, "        if (_qsteps > 0 && _qn%d > 1)\n", i);
+        mb_puts(out, "            dyn_plot_svg(");
+        {
+            char path[256];
+            snprintf(path, sizeof path, "dynamo_%s_%d.svg", slug, i);
+            dx_cstr(out, path);
+        }
+        mb_puts(out, ", ");
+        dx_cstr(out, g_title);
+        mb_puts(out, ", ");
+        dx_cstr(out, runid);
+        mb_printf(out, ", _qn%d_n, _qn%d_v, _qn%d_g, _qn%d_lo, _qn%d_hi, %d, %d, _qn%d);\n",
+                  i, i, i, i, i, ns, j->ngroups, i);
+        mb_puts(out, "    }\n");
+        mb_printf(out, "    free(_qb%d);\n", i);
     }
 
     mb_puts(out, "}\n\n");

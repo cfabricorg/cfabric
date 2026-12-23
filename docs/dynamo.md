@@ -68,6 +68,9 @@ variable, a scale row (`E+01`, ...), and values scaled to that row.
 - If a run has no `PRINT` card, the variables of its `PLOT` cards are printed.
 - `CF_DYNAMO_CSV=1` switches to semicolon-separated CSV with full precision
   (used by the differential tests).
+- Every `PLOT` statement also renders an SVG chart, written to the working
+  directory as `dynamo_<run>_<n>.svg`: one panel per scale group, with axes,
+  automatic or explicit `(min,max)` scales, and a legend.
 
 ## Extensions for big decks
 

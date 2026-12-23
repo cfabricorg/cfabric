@@ -102,12 +102,27 @@ def test_bad_card():
         os.unlink(path)
 
 
+def test_chart():
+    """PLOT cards produce a rendered SVG chart next to the run."""
+    tmp = tempfile.mkdtemp()
+    r = run([os.path.join(EXAMPLES, "epidemic.dyn")], cwd=tmp)
+    assert r.returncode == 0, r.stderr
+    svgs = sorted(f for f in os.listdir(tmp) if f.startswith("dynamo_") and f.endswith(".svg"))
+    assert svgs, os.listdir(tmp)
+    text = open(os.path.join(tmp, svgs[0])).read()
+    assert "<svg" in text and "polyline" in text and "</svg>" in text, text[:300]
+    for f in svgs:
+        os.unlink(os.path.join(tmp, f))
+    os.rmdir(tmp)
+
+
 def main():
     if not os.path.exists(CFABRIC):
         sys.exit(f"missing {CFABRIC}; run make first")
     test_epidemic()
     test_world2()
     test_printed_table()
+    test_chart()
     test_run_selector()
     test_bad_card()
     print("dynamo tests: ok")
