@@ -458,6 +458,10 @@ static VType evaluate_comptime_function(VParser *p, const VComptimeFunction *fun
             VType type = parse_type(p);
             for (unsigned i = 0; i < end; i++) {
                 VStaticValue value = comptime_argument(arguments[frame.count], type, names[i].line);
+                /* A parameter has its declared width even when the caller
+                 * supplied a literal. This matters for logical shifts. */
+                value.integer_literal = false;
+                value.untyped_integer = value.untyped_float = false;
                 add_comptime_local(&frame, names[i], value);
             }
         } while (take(p, ',') && kind(p) != ')');

@@ -179,3 +179,16 @@ fn test_reflect_local_fields() {
 	}
 	assert count == 1
 }
+
+comptime fn native_shift(value int) int {
+	return int(value >>> 1)
+}
+
+comptime fn narrow_shift(value i32) i64 {
+	return i64(value >>> 1)
+}
+
+fn test_comptime_shift_parameter_width() {
+	assert $comptime(native_shift(-2147483648)) == native_shift(-2147483648)
+	assert $comptime(narrow_shift(-2147483648)) == 1073741824
+}
