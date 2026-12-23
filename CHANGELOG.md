@@ -581,8 +581,6 @@ All notable changes to CFabric are recorded here. The format follows
   Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
 ### Fixed
 
-- **68000 branch displacements**: branch, `bsr` and the inline runtime-helper branches were encoded relative to the opcode instead of the end of the instruction, two bytes short on real hardware (the host test runner had the same bug, which hid it). Fixed the emitter, the stub patching and the runner; this also affects the Atari ST and Amiga targets.
-
 - **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
   induction-variable miscompilation, mixed-type SIMD copy vectorization, and
   unsigned SIMD bound underflow; added K&R function definitions, old-style

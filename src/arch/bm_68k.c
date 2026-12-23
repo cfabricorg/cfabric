@@ -52,18 +52,18 @@ static uint32_t emit_startup_stub(uint8_t *buf, uint32_t cap,
         m68k_trap(&b, 1);
     } else if (target == 2u) {
         /* Amiga: idle loop after main() returns */
-        m68k_bra_w(&b, -4);
+        m68k_bra_w(&b, -2);
     } else {
         m68k_stop(&b, 0x2700u);
     }
 
     uint32_t stub_len = b.off;
     if (has_init) {
-        int32_t d = (int32_t)(stub_len + init_off) - (int32_t)(init_patch + 2u);
+        int32_t d = (int32_t)(stub_len + init_off) - (int32_t)init_patch;
         put16be(buf + init_patch, (uint16_t)(int16_t)d);
     }
     {
-        int32_t d = (int32_t)(stub_len + entry_off) - (int32_t)(entry_patch + 2u);
+        int32_t d = (int32_t)(stub_len + entry_off) - (int32_t)entry_patch;
         put16be(buf + entry_patch, (uint16_t)(int16_t)d);
     }
     return stub_len;
@@ -129,18 +129,18 @@ static uint32_t emit_genesis_stub(uint8_t *buf, uint32_t cap,
     }
     entry_patch = b.off + 2u;
     m68k_bsr_w(&b, 0);
-    m68k_bra_w(&b, -4);
+    m68k_bra_w(&b, -2);
 
     uint32_t stub_len = b.off;
-    put16be(buf + bne_copy, (uint16_t)(int16_t)((int32_t)copy_loop - (int32_t)(bne_copy + 2u)));
-    put16be(buf + bne_clear, (uint16_t)(int16_t)((int32_t)clear_loop - (int32_t)(bne_clear + 2u)));
-    put16be(buf + beq_clear, (uint16_t)(int16_t)((int32_t)(bne_clear + 2u) - (int32_t)(beq_clear + 2u)));
+    put16be(buf + bne_copy, (uint16_t)(int16_t)((int32_t)copy_loop - (int32_t)bne_copy));
+    put16be(buf + bne_clear, (uint16_t)(int16_t)((int32_t)clear_loop - (int32_t)bne_clear));
+    put16be(buf + beq_clear, (uint16_t)(int16_t)((int32_t)(bne_clear + 2u) - (int32_t)beq_clear));
     if (has_init) {
-        int32_t d = (int32_t)(stub_len + init_off) - (int32_t)(init_patch + 2u);
+        int32_t d = (int32_t)(stub_len + init_off) - (int32_t)init_patch;
         put16be(buf + init_patch, (uint16_t)(int16_t)d);
     }
     {
-        int32_t d = (int32_t)(stub_len + entry_off) - (int32_t)(entry_patch + 2u);
+        int32_t d = (int32_t)(stub_len + entry_off) - (int32_t)entry_patch;
         put16be(buf + entry_patch, (uint16_t)(int16_t)d);
     }
     #undef STUB_MOVE_L_IMM

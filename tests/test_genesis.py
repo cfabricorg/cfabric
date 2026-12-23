@@ -86,9 +86,8 @@ def vdp_render(dump):
             tile = entry & 0x7FF
             pal = (entry >> 13) & 3
             row = vram[tile * 32 + (y % 8) * 4: tile * 32 + (y % 8) * 4 + 4]
-            bit = 7 - (x % 8)
-            c = ((row[0] >> bit) & 1) | (((row[1] >> bit) & 1) << 1) | \
-                (((row[2] >> bit) & 1) << 2) | (((row[3] >> bit) & 1) << 3)
+            nib = row[(x % 8) // 2]
+            c = (nib >> 4) if (x % 8) % 2 == 0 else (nib & 15)
             pixels.append(palette[pal * 16 + c])
     return pixels, palette
 

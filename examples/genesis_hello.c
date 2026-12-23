@@ -69,12 +69,13 @@ int main(void) {
     vdp_cram(0);
     for (i = 0; i < 16; i++) *vdp_data = color(i);
 
-    /* Sixteen solid tiles, one per palette entry. */
+    /* Sixteen solid tiles, one per palette entry (chunky 4bpp: one nibble
+     * per pixel, high nibble = left pixel, so a solid tile is 0xiiii). */
     vdp_vram(0);
     for (i = 0; i < 16; i++) {
         for (y = 0; y < 8; y++) {
-            *vdp_data = (unsigned short)((((i & 1) ? 0xFF : 0) << 8) | ((i & 2) ? 0xFF : 0));
-            *vdp_data = (unsigned short)((((i & 4) ? 0xFF : 0) << 8) | ((i & 8) ? 0xFF : 0));
+            *vdp_data = (unsigned short)(i * 0x1111);
+            *vdp_data = (unsigned short)(i * 0x1111);
         }
     }
 

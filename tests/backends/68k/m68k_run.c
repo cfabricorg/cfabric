@@ -249,10 +249,10 @@ int main(int argc, char **argv) {
         if (grp == 6) { /* BRA / BSR / Bcc */
             uint8_t cc = (op >> 8) & 0xFu;
             int32_t disp = (int8_t)(op & 0xFFu);
+            uint32_t base = PC;
             if (disp == 0) disp = (int16_t)fetch16();
-            uint32_t base = PC;   /* displacement is relative to the end of the instruction */
-            if (cc == 1) { A[7] -= 4u; wr32(A[7], PC); }
-            if (cc == 1 || eval_cc(cc)) PC = base + (uint32_t)disp;
+            if (cc == 1) { A[7] -= 4u; wr32(A[7], PC); PC = base + (uint32_t)disp; }
+            else if (eval_cc(cc)) { PC = base + (uint32_t)disp; }
             continue;
         }
         if (grp == 5) {

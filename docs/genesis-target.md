@@ -13,8 +13,13 @@ or directly:
 ./cfabric --arch=genesis -o build/genesis/mandel.md examples/mandelbrot_genesis.c
 ```
 
-Load the resulting ROM in a Genesis emulator (BlastEm, Kega Fusion, Gens/GS,
-ares, Exodus, mednafen) or on hardware through a flashcart.
+Load the resulting ROM in a Genesis emulator (MAME's `genesis` driver,
+BlastEm, Kega Fusion, Gens/GS, ares, Exodus, mednafen) or on hardware through a
+flashcart.  MAME is used for the captures below:
+
+```sh
+mame genesis -cart build/genesis/mandel.md
+```
 
 `--arch=genesis` implies bare metal: there is no hosted C runtime, no
 in-process JIT and no linker target.  `--arch=megadrive` and
@@ -82,11 +87,16 @@ made of tiles:
 | `0x10` | `0x00` | plane size 32x32 |
 
 The data port is `0xC00000` and the control port `0xC00004`.  Each 8x8 tile
-is 32 bytes of four bitplanes; the example computes every pixel of a
-256x224 image once, writes tiles 0..895 to VRAM in order, then fills plane A
-with tile references.  The VDP keeps scanning the image out afterwards.
+is 32 bytes of chunky 4bpp pixels - one nibble per pixel, high nibble first -
+and the example computes every pixel of a 256x224 image once, writes tiles
+0..895 to VRAM in order, then fills plane A with tile references.  The VDP
+keeps scanning the image out afterwards.
 
-The palette (CRAM) is 16 entries in `0x0BGR` format (`0000 BBB0 GGG0 RRR0`).
+The palette (CRAM) is 16 entries in `0x0BGR` format (`----BBB-GGG-RRR-`).
+
+![Colour bars in MAME](img/genesis_hello.png)
+
+*`examples/genesis_hello.c` running in MAME's Genesis driver.*
 
 ## Example
 

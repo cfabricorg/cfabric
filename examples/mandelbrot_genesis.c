@@ -91,23 +91,22 @@ int main(void) {
     vdp_cram(0);
     for (x = 0; x < 16; x++) *vdp_data = color(x);
 
-    /* Tiles 0..895 in order: 8x8 pixels packed into four bitplanes. */
+    /* Tiles 0..895 in order: 8x8 pixels packed as chunky 4bpp nibbles,
+     * two pixels per byte (high nibble = left pixel). */
     vdp_vram(0);
     for (ty = 0; ty < 28; ty++) {
         for (tx = 0; tx < 32; tx++) {
             for (py = 0; py < 8; py++) {
-                int p0 = 0, p1 = 0, p2 = 0, p3 = 0;
+                int w0 = 0, w1 = 0;
                 for (px = 0; px < 8; px++) {
                     int it = mandel(cx0 + (tx * 8 + px) * step,
                                     cy0 + (ty * 8 + py) * step);
                     int c = (it >= MAX_ITER) ? 0 : 1 + (it % 15);
-                    p0 = (p0 << 1) | (c & 1);
-                    p1 = (p1 << 1) | ((c >> 1) & 1);
-                    p2 = (p2 << 1) | ((c >> 2) & 1);
-                    p3 = (p3 << 1) | ((c >> 3) & 1);
+                    if (px < 4) w0 = (w0 << 4) | c;
+                    else        w1 = (w1 << 4) | c;
                 }
-                *vdp_data = (unsigned short)((p0 << 8) | p1);
-                *vdp_data = (unsigned short)((p2 << 8) | p3);
+                *vdp_data = (unsigned short)w0;
+                *vdp_data = (unsigned short)w1;
             }
         }
     }
