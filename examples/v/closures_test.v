@@ -137,3 +137,23 @@ fn test_bound_method_receivers() {
 	f := saved_read(gauge)
 	assert f() == 7
 }
+
+fn test_scalar_method_values() {
+	nums := [10, 20, 30]
+	hex := nums.map(it.hex)
+	assert hex[0]() == 'a' && hex[1]() == '14' && hex[2]() == '1e'
+	n := i8(-7)
+	show := n.str
+	assert show() == '-7'
+	x := f64(2.5)
+	to_string := x.str
+	assert to_string() == '2.5'
+	name := 'abcd'
+	upper := name.to_upper
+	assert upper() == 'ABCD'
+	text := 'a\x00b'
+	at := text.index
+	assert (at('b') or { -1 }) == 2
+	runes := name.runes
+	assert runes().len == 4
+}

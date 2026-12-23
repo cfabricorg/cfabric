@@ -6565,6 +6565,9 @@ static VValue function_reference(VParser *p, int id, VToken name) {
 
 static VValue method_value(VParser *p, VValue receiver, VToken name, int id, bool reference) {
     if (id < 0) id = find_method(p, receiver, name, false);
+    if (id < 0 && vlib_scalar_receiver(underlying(receiver.type)))
+        id = register_vlib_function(p, underlying(receiver.type), name);
+    if (id < 0 && !record_type(receiver.type)) return (VValue){0};
     if (id < 0) {
         VEmbeddedMethod promoted = find_embedded_method(p, receiver.type, name);
         if (promoted.ambiguous)
@@ -6579,12 +6582,13 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
         cf_die(name.line, "V: unsupported bound method receiver");
     if (parameter_bit(method->mutable_params, 0)) {
         if (!receiver.writable) cf_die(name.line, "V: method requires a mutable receiver");
-    } else if (!method->borrow_receiver) {
+    } else if (!method->borrow_receiver && record_type(receiver.type)) {
         receiver = retain_record_storage(p, receiver, name.line);
     }
     VValue code = function_reference(p, id, name);
     VValue callback = bind_method(p, receiver, code, name.line);
-    callback.local_method = !reference && parameter_bit(method->mutable_params, 0) && !record_of(receiver.type)->heap;
+    callback.local_method = !reference && parameter_bit(method->mutable_params, 0) &&
+                            (!record_type(receiver.type) || !record_of(receiver.type)->heap);
     return callback;
 }
 
@@ -9915,6 +9919,9 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             value = read_selected_field(p, value, field);
             value.reflected_option = reflected && option_type(value.type);
             if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
+        } else if (vlib_scalar_receiver(underlying(value.type)) && !cf_str_eq(member.text, CF_STR_LIT("len"))) {
+            value = method_value(p, value, member, method, false);
+            if (!value.type) cf_die(member.line, "V: unsupported member");
         } else {
             if (!cf_str_eq(member.text, CF_STR_LIT("len"))) cf_die(member.line, "V: unsupported member");
             value = collection_length(p, value, member.line);
@@ -17033,7 +17040,7 @@ static void lower_function(VParser *p, uint32_t id) {
     if (vlib_string_receiver(function.receiver, current_module(p))) {
         uint16_t length = slot(p);
         write_slot(p, length, normalize_register(p, read_slot(p, VT_INT, length)));
-        p->locals[0].string_size = length + 1;
+        p->locals[hidden].string_size = length + 1;
         if (underlying(function.result) == VT_STRING) slot(p);
     } else if (function.sized_params) {
         for (uint8_t i = 0; i < function.param_count; i++) {
