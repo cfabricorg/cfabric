@@ -77,6 +77,7 @@ UPSTREAM = {
     "builtin_maps/map_fixed_array_keys_test.v": "",
     "builtin_maps/map_high_order_assign_test.v": "{'hello': {'hi': 1}}\n",
     "builtin_maps/map_key_alias_test.v": "",
+    "builtin_maps/map_mut_pointer_call_test.v": "",
     "builtin_maps/map_reference_enum_comparison_test.v": "",
     "builtin_maps/map_selector_assign_test.v": "1\n",
     "builtin_maps/map_value_field_postfix_test.v": "",

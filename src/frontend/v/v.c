@@ -6168,6 +6168,8 @@ static VValue mutable_argument(VParser *p, VValue value) {
 static VValue mutable_field_address(VParser *p, VType type, int at);
 
 static VValue mutable_cell_argument(VParser *p, VType type, int at) {
+    unsigned groups = 0;
+    while (take(p, '(')) groups++;
     VValue address;
     if (take(p, '*')) {
         if (!p->unsafe) {
@@ -6208,6 +6210,7 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         else if (local->scalar_offset) address = scalar_local_address(p, local);
         else cf_die(at, "V: mut argument requires addressable storage");
     }
+    for (unsigned i = 0; i < groups; i++) expect(p, ')', "')' after mutable argument");
     address.type = VT_POINTER;
     return address;
 }
