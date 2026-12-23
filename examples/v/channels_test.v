@@ -42,7 +42,7 @@ fn test_spawn_channel() {
 	done := <-finished
 	assert done
 	batch := <-batches
-	assert batch[0].items == [1, 2]
+	assert batch[0].items == [9, 2]
 }
 
 struct Job {
@@ -315,4 +315,30 @@ fn test_select_timeout_and_ready_precedence() {
 		0 { assert false }
 	}
 	assert seen == 4
+}
+
+fn test_array_send_shares_elements_but_copies_the_header() {
+    queue := chan []int{cap: 2}
+    mut row := [1, 2]
+    assert queue.try_push(row) == .success
+    select {
+        queue <- row { }
+        else { assert false }
+    }
+    row[1] = 9
+    row << 3
+    first := <-queue
+    second := <-queue
+    assert first == [1, 9]
+    assert second == [1, 9]
+}
+
+fn test_array_capture_shares_elements() {
+    values := [1, 2]
+    modify := fn [values] () {
+        mut view := unsafe { values[..] }
+        view[0] = 9
+    }
+    modify()
+    assert values == [9, 2]
 }

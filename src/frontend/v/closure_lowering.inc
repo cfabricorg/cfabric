@@ -107,7 +107,7 @@ static VValue capture_closure(VParser *p, const VFunction *function, VValue code
         }
         if (borrows_array(value.type)) {
             VValue owner = application_allocations(p, at);
-            value = transfer_array_value(p, value, owner);
+            value = copy_array_value(p, value, owner, V_RECORD_SHARE);
             if (capture->array_binding) {
                 store_array_binding(p, record_at(p, context, capture->type, capture->offset), value, owner);
                 continue;

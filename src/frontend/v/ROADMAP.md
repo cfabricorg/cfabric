@@ -595,10 +595,11 @@ Assignments can unpack those tuples into multiple variables.
 Channels support typed handles, `chan T{cap: n}`, blocking sends and receives,
 buffered FIFO delivery, and handoffs between threads on unbuffered channels.
 Channel members include `cap`, `len`, `closed`, `str()` and `close()`. Receives drain
-buffered values after close and can use `or` when no value remains. A send
-copies array storage, including arrays nested in structs, into application
-storage so it can outlive the sender's frame. Reclaiming that storage after
-the receiver is done with it remains open.
+buffered values after close and can use `or` when no value remains. Local
+dynamic arrays sent directly or inside a composite literal can share their
+elements with the receiver. CFabric retains the backing in application
+storage and copies the header. Synchronize writes with the receiver.
+Reclaiming that storage after the receiver is done with it remains open.
 A `select` statement handles send and receive arms and polls open channels
 when it has an `else` arm. Duration arms use a monotonic clock. A single
 blocking receive can wait on an unbuffered channel with or without a

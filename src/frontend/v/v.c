@@ -430,6 +430,7 @@ typedef struct {
 } VAddressedName;
 
 static CF_VEC(VAddressedName) addressed_names;
+static CF_VEC(CfStr) escaping_arrays;
 static CF_VEC(VTypeBindings) type_bindings;
 static CF_VEC(VArrayType) arrays;
 static CF_VEC(VNamedType) named_types;
@@ -2106,6 +2107,12 @@ static VAddressedName *addressed_name(CfStr name) {
     return NULL;
 }
 
+static bool array_escapes(CfStr name) {
+    for (size_t i = 0; i < escaping_arrays.count; i++)
+        if (cf_str_eq(name, escaping_arrays.data[i])) return true;
+    return false;
+}
+
 static bool has_runtime(void) {
     return g_cf.main_core_id >= 0 || (g_cf.cli_flags & CLI_SHARED);
 }
@@ -2242,7 +2249,9 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
     if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
         value = transfer_array_value(p, value, p->array_scope);
         p->array_scope_used = true;
-    } else if (addressed && addressed->escapes_array && array_type(value.type) && !value.slice_view && has_runtime()) {
+    } else if (array_type(value.type) && !value.slice_view && has_runtime() &&
+               ((addressed && addressed->escapes_array) ||
+                (!array_of(value.type).length && array_escapes(name.text)))) {
         /* Retain the binding before its first use so workers and mapped
          * element references observe writes through the original array. */
         value = retain_local_array(p, value, name.line, true);
@@ -2272,7 +2281,8 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
         if (addressed && addressed->field && !array.length && !pointer_type(array.element))
             value = transfer_array_value(p, value, application_allocations(p, name.line));
     } else if (record_type(value.type)) {
-        bool retain = retain_local_record(value.type, addressed);
+        bool retain = retain_local_record(value.type, addressed) ||
+                      (has_runtime() && borrows_array(value.type) && array_escapes(name.text));
         if (retain) value = retain_record_storage(p, value, name.line);
         else value = snapshot_record(p, value);
         p->locals[index].addressable_record = retain;
@@ -4561,7 +4571,7 @@ static VValue try_channel_operation(VParser *p, VValue channel, VValue item, VJo
     jump(p, unlock);
     mark(p, ready);
     if (send) {
-        if (borrows_array(item.type)) item = copy_array_value(p, item, application_allocations(p, at), V_RECORD_CLONE);
+        if (borrows_array(item.type)) item = copy_array_value(p, item, application_allocations(p, at), V_RECORD_SHARE);
         channel_enqueue(p, channel, item);
     } else {
         VType element = channel_of(channel.type)->element;
@@ -10165,7 +10175,7 @@ static VValue expression(VParser *p, int min_prec) {
             VType element = channel_of(lhs.type)->element;
             VValue item = coerce(p, element, typed_expression(p, 1, element), tok.line, false);
             if (borrows_array(element))
-                item = copy_array_value(p, item, application_allocations(p, tok.line), V_RECORD_CLONE);
+                item = copy_array_value(p, item, application_allocations(p, tok.line), V_RECORD_SHARE);
             send_channel(p, lhs, item);
             lhs = (VValue){.type = VT_VOID, .wire = WIRE_NONE};
             continue;
@@ -15734,9 +15744,22 @@ static bool borrows_method_receiver(VLexer path, bool *escapes_array) {
     return false;
 }
 
+/* The sender can keep writing through a local array after handing its
+ * header to a channel or closure. Retain the backing before its first use,
+ * including locals inside composite literals such as [Batch{items: rows}]. */
+static const char *send_operand_end(VLexer end) {
+    if (end.token.kind == V_NAME) {
+        v_advance(&end);
+        if (end.token.kind != '{' || end.newline_before) return end.token.text.ptr;
+    }
+    if (end.token.kind == '[' || end.token.kind == '{' || end.token.kind == '(')
+        if (v_skip_group(&end, end.token.kind)) return end.token.text.ptr;
+    return NULL;
+}
+
 static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, const char **closing) {
     unsigned depth = 0, count = 0;
-    const char *captures_end = NULL, *spawn_end = NULL;
+    const char *captures_end = NULL, *spawn_end = NULL, *send_end = NULL;
     do {
         if (lex.token.kind == '{') depth++;
         if (lex.token.kind == '}') depth--;
@@ -15770,6 +15793,19 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
         if (previous.kind == V_FN && lex.token.kind == '[') {
             VLexer end = lex;
             if (v_skip_group(&end, '[')) captures_end = end.token.text.ptr;
+        }
+        if (lex.token.kind == V_ARROW && (previous.kind == V_NAME || previous.kind == ']' || previous.kind == ')')) {
+            VLexer rhs = lex;
+            v_advance(&rhs);
+            send_end = send_operand_end(rhs);
+        } else if (previous.kind == V_NAME && cf_str_eq(previous.text, CF_STR_LIT("try_push")) && lex.token.kind == '(') {
+            send_end = send_operand_end(lex);
+        }
+        if (previous.kind == V_NAME && lex.token.kind != ':' &&
+            ((send_end && previous.text.ptr < send_end) || (captures_end && previous.text.ptr < captures_end)) &&
+            !array_escapes(previous.text)) {
+            V_RESERVE(escaping_arrays, escaping_arrays.count + 1, previous.line, "V: cannot collect escaping arrays");
+            escaping_arrays.data[escaping_arrays.count++] = previous.text;
         }
         bool escapes_array = mut_argument && spawn_end && previous.text.ptr < spawn_end;
         bool capture = mut_argument && captures_end && previous.text.ptr < captures_end;
@@ -15817,6 +15853,7 @@ static unsigned inspect_body_tokens(VLexer lex, const char *expression_end, cons
 
 static unsigned inspect_function_body(VLexer lex, const char *expression_end) {
     addressed_names.count = 0;
+    escaping_arrays.count = 0;
     return inspect_body_tokens(lex, expression_end, NULL);
 }
 
@@ -16522,6 +16559,7 @@ static void lower_function(VParser *p, uint32_t id) {
     p->comptime_field = NULL;
     p->unsafe = previous_unsafe;
     addressed_names.count = 0;
+    escaping_arrays.count = 0;
 }
 
 static void test_call(VParser *p, int id) {

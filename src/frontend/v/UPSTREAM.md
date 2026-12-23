@@ -6,12 +6,11 @@ The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
-Two CFabric differences remain in the examples checked against that revision.
+One CFabric difference remains in the examples checked against that revision.
 
 | Example | V | CFabric |
 | --- | --- | --- |
 | [Default integer width](#dropping-elements-exposes-the-difference-in-default-integer-width) | 8 bytes | 4 bytes |
-| [Nested arrays on send](#a-channel-send-shares-nested-array-storage-with-the-sender) | `9` | `1` |
 
 ## A concrete field loop loses its binding in a mutable option argument
 
@@ -2114,7 +2113,7 @@ fn main() {
 
 The second channel orders the mutation before the read. The example
 demonstrates shared backing storage without concurrent access to the
-same element. CFabric copies array storage on send and prints `1`.
+same element. CFabric also shares the nested array and prints `9`.
 
 ## Vlib's `C.timeval` fields differ from the Darwin C declaration
 
