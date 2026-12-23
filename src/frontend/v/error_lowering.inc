@@ -1,5 +1,5 @@
 enum { V_ERROR_HEADER = 40 };
-static const VField error_code_field = {.type = VT_INT, .offset = 4};
+static const VField error_code_field = {.type = VT_INT, .packed_int = true, .offset = 4};
 static const VField error_message_field = {.type = VT_STRING, .offset = 16};
 static const VField error_message_method = {.type = VT_POINTER, .offset = 24};
 static const VField error_code_method = {.type = VT_POINTER, .offset = 32};

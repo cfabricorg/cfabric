@@ -730,7 +730,8 @@ and right shifts.
 They can refer to other compile-time constants, including forward references
 and constants imported from another module.
 `sizeof(T)` returns a `u32` byte count for native scalars, pointers, and
-fixed arrays of those types. CFabric currently lowers `int` to 32 bits.
+fixed arrays of those types. V `int` is 64 bits on hosted targets and
+32 bits on i386 DOS. Explicit `i32` and C `int` remain 32 bits.
 Explicit numeric casts convert `true` to 1 and `false` to 0.
 Explicit floating-point to integer casts truncate toward zero. At compile
 time, CFabric diagnoses values that exceed the destination integer range.
@@ -1000,11 +1001,7 @@ It also parses the socket-option enum tables in `vlib/net/socket_options.c.v`.
 It accepts the mbedTLS `$d` defaults and VTK's `title_prefix` initializer,
 which concatenates a field from an app metadata constant with a suffix.
 The SHA-256 constant table in `vlib/crypto/sha256/sha256block_generic.v`
-infers 64-bit elements when its untyped literals exceed the frontend's
-signed 32-bit `int` range.
-Upstream V 0.5.3 uses platform-width `int` on 64-bit targets. Outside
-explicit layouts CFabric still uses 32-bit `int` and needs to model C `int` independently
-when it adopts the wider V type.
+uses the default 64-bit `int` on hosted targets.
 The zoneinfo loader callback can return `![]u8`. In v3d, `examples/cube/main.v`
 passes the `cube_faces()` array return declaration and the tuple return types
 in `vlib/strings/cut.v`. It reaches the mutable string builder.

@@ -445,6 +445,7 @@ static VValue copy_array_ordered(VParser *p, VValue array, VToken method, bool r
     VValue length = array_length(p, array);
     VValue size = length;
     if (repeat) {
+        guard_or_panic(p, compare(p, CC_LE, count, constant(p, VT_INT, INT32_MAX)).wire, "array.repeat: length overflow");
         count.type = VT_I64;
         size = int_op(p, OP_MUL, count, length);
         guard_or_panic(p, compare(p, CC_LE, size, constant(p, VT_I64, INT32_MAX)).wire, "array.repeat: length overflow");

@@ -280,7 +280,7 @@ fn main() {
     assert repeat(-4, 8, 3) == 43
     assert repeat(2, 2, 10) == 7
     assert repeat(20, 2, 10) == 7
-    assert repeat(0, 3, 2147483647) == -2147483644
+    assert repeat(0, 3, 2147483647) == 6442450948
     assert field(2, 12, Point{3, 2}) == -33
     assert lookup(-1, 5, {'x': 2, 'y': 3}, 'y') == 25
     assert lookup(0, 8, {'x': 4}, 'missing') == 7
@@ -1741,6 +1741,8 @@ const maximum = u64(18_446_744_073_709_551_615)
 const sign = i64(-1) >> 63
 const select_state_scanning = u32(4_294_967_295)
 const int_bits = int(sizeof(int)) * 8
+const product = 100000 * 100000
+fn multiply(x int) int { return x * 100000 }
 const upper_score = max_i64
 fn accept_word(value u32) u32 { return value }
 const unsigned_limit = max_u64 - 1
@@ -1780,7 +1782,18 @@ fn main() {
     assert TileNeighbor{}.byte_limit == 255 && upper_score == max_i64
     assert unsigned_limit == maximum - 1 && min_i64 == -max_i64 - 1
     assert max_u32 == select_state_scanning && min_int == -max_int - 1
-    assert int_bits == 32 && sizeof(u64) == u32(8) && sizeof(voidptr) == u32(8)
+    assert product == 10000000000 && multiply(100000) == product
+    assert sizeof(i32) == 4 && sizeof([]int) == 48
+    assert max_int == max_i64 && min_int == min_i64
+    assert i32(100000) * 100000 == i32(1410065408)
+    assert int(u32(0xffffffff)) == 4294967295 && i32(0xffffffff) == -1
+    assert 1 << 40 == 1099511627776 && int(-5) >>> 1 == u64(9223372036854775805)
+    mut words := [2147483648, product, -product, 4]
+    assert '${words[0]} ${words[1]}' == '2147483648 10000000000'
+    words.drop(2)
+    assert words.element_size == 8 && words.offset == 16 && words[0] == -product
+    assert [i32(1), 2].element_size == 4
+    assert int_bits == 64 && sizeof(u64) == u32(8) && sizeof(voidptr) == u32(8)
     println(duration_parse_limit)
 }
 """
@@ -1789,7 +1802,7 @@ fn main() {
                  "const overflow = u64(1) << 64\nfn main() {}\n", check=False)
     assert failed.returncode and "shift count out of range in constant expression" in failed.stderr, failed
     failed = run(CFABRIC, "--lang=v", "-e",
-                 "fn main() { value := 2147483648; println(value) }", check=False)
+                 "fn main() { value := 9223372036854775808; println(value) }", check=False)
     assert failed.returncode and "integer literal does not fit int" in failed.stderr, failed
 
 
@@ -5879,7 +5892,7 @@ fn main() {
     assert buffer.len == 16 && buffer[0] == 0
     length := buffer.len / 2
     C.memset(buffer_ptr(), 1, length)
-    assert int(buffer[0]) == 0x01010101 && buffer[1] == 0
+    assert int(buffer[0]) == 0x0101010101010101 && buffer[1] == 0
     assert buffer[1..3].len == 2
     assert inline_rows[1] == [3, 4]
     assert initialized == [10, 11, 12]
@@ -6777,6 +6790,7 @@ int main(void) {
     assert(cf_v_add(-8, 50) == 42);
     assert(cf_v_toggle(false) && !cf_v_toggle(true));
     assert(cf_v_affine(1.25f, 4, 0.5) == 5.5);
+    assert(cf_v_affine(1.25f, -4, 0.5) == -4.5);
     assert(strcmp(cf_v_greeting(), "hello from V") == 0);
     assert(cf_v_identity(&payload) == &payload);
     assert(cf_v_size((size_t)1 << 40) == ((size_t)1 << 40));

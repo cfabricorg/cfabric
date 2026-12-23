@@ -50,7 +50,7 @@ enum {
     VT_VOID = TY_VOID, VT_INT = TY_I32, VT_BOOL = TY_BOOL, VT_STRING = TY_I8,
     VT_F32 = TY_F32, VT_F64 = TY_F64, VT_USIZE = TY_U64, VT_BYTE = TY_U8, VT_U32 = TY_U32,
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
-    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_RUNE,
+    VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_RUNE, VT_I32,
     VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128, VT_MESSAGE_ERROR,
     VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
@@ -59,11 +59,12 @@ enum {
 enum {
     V_MAX_TYPE_PARAMS = 8, V_MAX_TUPLE_ITEMS = 8, V_MAX_DEPTH = 128, V_MAX_SUM_VARIANTS = 32,
     V_MAX_RECORDS = VT_ALIAS_BASE - VT_RECORD_BASE, V_RECORD_BLOCK = 32,
-    V_ARRAY_LENGTH = 8, V_ARRAY_CAPACITY = 12, V_ARRAY_FLAGS = 16, V_ARRAY_ELEMENT_SIZE = 20,
-    V_ARRAY_OFFSET = 24, V_ARRAY_DESCRIPTOR_SIZE = 32,
-    V_ARRAY_FIELD_OWNER = V_ARRAY_DESCRIPTOR_SIZE, V_ARRAY_FIELD_WRITER = 40,
-    V_ARRAY_SLICE_MARKER = 48, V_ARRAY_HAS_SLICES = 56, V_ARRAY_EXTERNAL_DATA = 57,
-    V_ARRAY_DATA_OWNER = 64, V_ARRAY_HEADER = 72,
+    /* The public prefix follows builtin.array. CFabric ownership fields follow it. */
+    V_ARRAY_OFFSET = 8, V_ARRAY_LENGTH = 16, V_ARRAY_CAPACITY = 24, V_ARRAY_FLAGS = 32,
+    V_ARRAY_ELEMENT_SIZE = 40, V_ARRAY_DESCRIPTOR_SIZE = 48,
+    V_ARRAY_FIELD_OWNER = V_ARRAY_DESCRIPTOR_SIZE, V_ARRAY_FIELD_WRITER = 56,
+    V_ARRAY_SLICE_MARKER = 64, V_ARRAY_HAS_SLICES = 72, V_ARRAY_EXTERNAL_DATA = 73,
+    V_ARRAY_DATA_OWNER = 80, V_ARRAY_HEADER = 88,
     V_ARRAY_NOSLICES = 1 << 0, V_ARRAY_NOGROW = 1 << 2, V_ARRAY_NOFREE = 1 << 3,
     V_ARRAY_MANAGED = 1 << 4, V_ARRAY_NOSCAN_DATA = 1 << 5, V_ARRAY_IS_SLICE = 1 << 6,
     V_C_NAMESPACE = V_MAX_MODULES + 1,
@@ -299,7 +300,8 @@ typedef struct {
     VMemberAttributes attributes;
     VType type;
     bool shared, public, mutable, embedded, inline_array, array_binding, required, borrowed_record, reference_parameter;
-    bool has_default, reference, unsafe_call, interface_field, sized_string, explicit_i32, reflected_write;
+    bool has_default, reference, unsafe_call, interface_field, sized_string, reflected_write;
+    bool packed_int; /* C fields and internal 32-bit metadata exposed as V int. */
     VScalar initial;
 } VField;
 
@@ -796,7 +798,8 @@ static unsigned integer_width(VType type) {
     switch (type) {
     case VT_I8: case VT_BYTE: return 8;
     case VT_I16: case VT_U16: return 16;
-    case VT_INT: case VT_RUNE: case VT_U32: return 32;
+    case VT_INT: return cf_target_dos32() ? 32 : 64;
+    case VT_I32: case VT_RUNE: case VT_U32: return 32;
     case VT_I64: case VT_USIZE: return 64;
     default: return 0;
     }
@@ -970,6 +973,7 @@ static const char *type_name(VType type) {
     if (pointer_type(type)) return pointer_types.data[type - VT_POINTER_BASE].name;
     switch (type) {
     case VT_INT: return "int";
+    case VT_I32: return "i32";
     case VT_BOOL: return "bool";
     case VT_STRING: return "string";
     case VT_F32: return "f32";
@@ -1335,7 +1339,13 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         if (!p->unsafe) cf_die(at, "V: casting a number to bool requires unsafe");
         return compare(p, CC_NE, value, constant(p, value.type, 0));
     }
-    if ((type == VT_INT && narrow_integer(value.type)) ||
+    if (type == VT_I32 && (value.type == VT_INT || (explicit && integer_width(value.type)))) {
+        const Node *node = &g_cf.nodes[value.wire];
+        if (node->op == OP_CONST) return constant(p, type, (int32_t)g_cf.consts[node->imm]);
+        return normalize_register(p, (VValue){.type = type, .wire = value.wire});
+    }
+    if ((type == VT_INT && value.type == VT_I32) ||
+        ((type == VT_INT || type == VT_I32) && narrow_integer(value.type)) ||
         (type == VT_U16 && value.type == VT_BYTE) ||
         (type == VT_I16 && (value.type == VT_BYTE || value.type == VT_I8))) {
         value.type = type;
@@ -1349,13 +1359,13 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if (type == VT_I64 && (value.type == VT_INT || narrow_integer(value.type) ||
+    if (type == VT_I64 && (value.type == VT_INT || value.type == VT_I32 || narrow_integer(value.type) ||
                           value.type == VT_U32 || value.type == VT_USIZE)) {
         value.type = type;
         return value;
     }
     if (type == VT_U32 &&
-        (value.type == VT_INT || narrow_integer(value.type) ||
+        (value.type == VT_INT || value.type == VT_I32 || narrow_integer(value.type) ||
          (explicit && (value.type == VT_I64 || value.type == VT_USIZE)))) {
         const Node *node = &g_cf.nodes[value.wire];
         if (explicit || unsigned_integer(value.type) || node->op == OP_CONST)
@@ -1363,20 +1373,20 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (type == VT_INT && value.type == VT_U32) {
         const Node *node = &g_cf.nodes[value.wire];
-        if (node->op == OP_CONST && g_cf.consts[node->imm] <= INT32_MAX) {
+        if (node->op == OP_CONST && (integer_width(type) == 64 || g_cf.consts[node->imm] <= INT32_MAX)) {
             value.type = VT_INT;
             return value;
         }
     }
     if (type == VT_INT && explicit &&
         (value.type == VT_U32 || value.type == VT_I64 || value.type == VT_USIZE))
-        return (VValue){.type = VT_INT, .wire = op(p, OP_SXTW, value.wire, WIRE_NONE)};
+        return normalize_register(p, (VValue){.type = type, .wire = value.wire});
     if (type == VT_BYTE && value.type == VT_U32)
         return normalize_register(p, (VValue){.type = VT_BYTE, .wire = value.wire});
-    if (narrow_integer(type) && (value.type == VT_INT || value.type == VT_U32 ||
-        (explicit && (narrow_integer(value.type) || value.type == VT_USIZE || value.type == VT_I64)))) {
+    if (narrow_integer(type) && (value.type == VT_INT || value.type == VT_I32 || value.type == VT_U32 ||
+        (explicit && (value.type == VT_I32 || narrow_integer(value.type) || value.type == VT_USIZE || value.type == VT_I64)))) {
         const Node *node = &g_cf.nodes[value.wire];
-        if ((value.type == VT_INT || (value.type == VT_U32 && !explicit)) && node->op == OP_CONST) {
+        if ((value.type == VT_INT || value.type == VT_I32 || (value.type == VT_U32 && !explicit)) && node->op == OP_CONST) {
             int64_t n = g_cf.consts[node->imm];
             if (!fits_narrow_integer(type, n, explicit))
                 cf_die(at, "V: integer literal overflows %s", type_name(type));
@@ -1423,8 +1433,15 @@ static CType abi_type(VType type) {
         return (CType){.base = TY_VOID, .ptr_depth = 1};
     if (type == VT_C_STRING) return (CType){.base = TY_I8, .ptr_depth = 1};
     if (type == VT_RUNE) return (CType){.base = TY_U32};
+    if (type == VT_INT) return (CType){.base = integer_width(type) == 32 ? TY_I32 : TY_I64};
+    if (type == VT_I32) return (CType){.base = TY_I32};
     if (type == VT_I8) return (CType){.base = TY_I8};
     return (CType){.base = type, .ptr_depth = type == VT_STRING};
+}
+
+/* V int follows the target word size. C int stays 32 bits. */
+static CType c_scalar_abi_type(VType type) {
+    return abi_type(underlying(type) == VT_INT ? VT_I32 : type);
 }
 
 static CType c_callback_abi_type(VType type) {
@@ -1432,16 +1449,16 @@ static CType c_callback_abi_type(VType type) {
         const VPointerType *pointer = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
         VType target = underlying(pointer->target);
         if (target && c_abi_scalar(target)) {
-            CType component = abi_type(target);
+            CType component = c_scalar_abi_type(target);
             component.ptr_depth = pointer->depth;
             return component;
         }
     }
-    return abi_type(type);
+    return c_scalar_abi_type(type);
 }
 
 static CType foreign_abi_type(VType type, int at) {
-    CType abi = abi_type(type);
+    CType abi = c_scalar_abi_type(type);
     if (!callback_type(type)) return abi;
     VCallback *callback = &callbacks.data[underlying(type) - VT_CALLBACK_BASE];
     if (!callback->c_signature) {
@@ -1457,7 +1474,7 @@ static CType foreign_abi_type(VType type, int at) {
 
 static VValue normalize_register(VParser *p, VValue value) {
     VType type = underlying(value.type);
-    if (type == VT_INT) value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
+    if (type == VT_I32 || (type == VT_INT && cf_target_dos32())) value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
     if (type == VT_I8) value.wire = op(p, OP_SXTB, value.wire, WIRE_NONE);
     if (type == VT_I16) value.wire = op(p, OP_SXTH, value.wire, WIRE_NONE);
     if (type == VT_U16) value.wire = op(p, OP_UXTH, value.wire, WIRE_NONE);
@@ -1517,7 +1534,8 @@ static uint8_t field_memory(VType type) {
     switch (underlying(type)) {
     case VT_F32: return MEM_F32;
     case VT_F64: return MEM_F64;
-    case VT_INT: return MEM_I32;
+    case VT_INT: return cf_target_dos32() ? MEM_I32 : MEM_I64;
+    case VT_I32: return MEM_I32;
     case VT_I8: return MEM_I8;
     case VT_I16: return MEM_I16;
     case VT_U16: return MEM_U16;
@@ -1575,7 +1593,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
         value.writable = base.writable && field->mutable;
         return value;
     }
-    uint16_t wire = emit(p, OP_MEM_LD, FLAG_PURE | flags(field->type), field_memory(field->type),
+    uint16_t wire = emit(p, OP_MEM_LD, FLAG_PURE | flags(field->type), field->packed_int ? MEM_I32 : field_memory(field->type),
                          base.wire, WIRE_NONE, WIRE_NONE, (int32_t)field->offset);
     bool reference = array_type(field->type) || record_type(single_pointer_target(field->type));
     VValue value = {.type = field->type, .wire = wire,
@@ -1589,7 +1607,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field) {
     if (underlying(field->type) == VT_STRING)
         value.string_address = record_at(p, base, VT_POINTER, field->offset).wire + 1;
     if (field->sized_string) {
-        VField size = {.type = VT_INT, .offset = field->offset + 8};
+        VField size = {.type = VT_INT, .packed_int = true, .offset = field->offset + 8};
         value.string_size = load_field(p, base, &size).wire + 1;
     }
     return value;
@@ -1625,10 +1643,10 @@ static void store_field(VParser *p, VValue base, const VField *field, VValue val
         copy_record(p, record_at(p, base, field->type, field->offset), value);
         return;
     }
-    emit(p, OP_MEM_ST, flags(field->type), field_memory(field->type), base.wire,
+    emit(p, OP_MEM_ST, flags(field->type), field->packed_int ? MEM_I32 : field_memory(field->type), base.wire,
          WIRE_NONE, value.wire, (int32_t)field->offset);
     if (field->sized_string) {
-        VField size = {.type = VT_INT, .offset = field->offset + 8};
+        VField size = {.type = VT_INT, .packed_int = true, .offset = field->offset + 8};
         VValue length = value.string_size ? (VValue){.type = VT_INT, .wire = value.string_size - 1}
                                           : constant(p, VT_INT, -1);
         store_field(p, base, &size, length);
@@ -1682,7 +1700,7 @@ static void copy_record(VParser *p, VValue to, VValue from) {
     }
 }
 
-static const VField sum_tag_field = {.type = VT_INT};
+static const VField sum_tag_field = {.type = VT_INT, .packed_int = true};
 static const VField interface_data_field = {.type = VT_POINTER, .offset = 8};
 
 static VType interface_tag(VType type) {
@@ -1901,8 +1919,6 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
 }
 
 static int sum_variant_index(const VRecord *sum, VType type, CfStr spelling) {
-    /* int and i32 share the same arithmetic representation, but can
-     * occupy different tags in one V sum type. */
     int match = -1;
     CfStr canonical = cf_str_cstr(type_name(type));
     for (uint8_t i = 0; i < sum->field_count; i++) {
@@ -2006,7 +2022,7 @@ static VValue load_option_payload(VParser *p, VValue option) {
 }
 
 static const VField result_error_field = {.type = VT_ERROR};
-static const VField result_string_size = {.type = VT_INT, .offset = 16};
+static const VField result_string_size = {.type = VT_INT, .packed_int = true, .offset = 16};
 
 static VField result_payload_field(VType payload) {
     return (VField){.type = payload, .offset = 8};
@@ -2518,13 +2534,14 @@ static void save_constant(VConstant value, int at) {
 static void register_builtin_constants(void) {
 #define V_LIMIT(label, value_type, bits) { .name = CF_STR_INIT(#label), .type = value_type, \
                                          .value.integer = bits, .module = V_BUILTIN_NAMESPACE, .public = true }
-    static const VConstant limits[] = {
+    const VConstant limits[] = {
         V_LIMIT(error_sentinel, VT_ERROR, 0),
         V_LIMIT(min_i8, VT_I8, INT8_MIN), V_LIMIT(max_i8, VT_I8, INT8_MAX),
         V_LIMIT(min_i16, VT_I16, INT16_MIN), V_LIMIT(max_i16, VT_I16, INT16_MAX),
-        V_LIMIT(min_i32, VT_INT, INT32_MIN), V_LIMIT(max_i32, VT_INT, INT32_MAX),
+        V_LIMIT(min_i32, VT_I32, INT32_MIN), V_LIMIT(max_i32, VT_I32, INT32_MAX),
         V_LIMIT(min_i64, VT_I64, INT64_MIN), V_LIMIT(max_i64, VT_I64, INT64_MAX),
-        V_LIMIT(min_int, VT_INT, INT32_MIN), V_LIMIT(max_int, VT_INT, INT32_MAX),
+        V_LIMIT(min_int, VT_INT, cf_target_dos32() ? INT32_MIN : INT64_MIN),
+        V_LIMIT(max_int, VT_INT, cf_target_dos32() ? INT32_MAX : INT64_MAX),
         V_LIMIT(min_u8, VT_BYTE, 0), V_LIMIT(max_u8, VT_BYTE, UINT8_MAX),
         V_LIMIT(min_u16, VT_U16, 0), V_LIMIT(max_u16, VT_U16, UINT16_MAX),
         V_LIMIT(min_u32, VT_U32, 0), V_LIMIT(max_u32, VT_U32, UINT32_MAX),
@@ -2591,8 +2608,9 @@ static VValue call(VParser *p, uint8_t code, int id, VType result,
     uint8_t gp = 0, fp = 0;
     for (uint8_t i = 0; i < count; i++) {
         uint8_t index = floating(args[i].type) ? fp++ : gp++;
+        CType abi = code == OP_EXTERN_CALL && i < fixed ? c_scalar_abi_type(args[i].type) : abi_type(args[i].type);
         uint16_t arg = emit(p, OP_ARG, flags(args[i].type), index, args[i].wire, WIRE_NONE, WIRE_NONE,
-                            (int32_t)cf_type_size(abi_type(args[i].type)));
+                            (int32_t)cf_type_size(abi));
         g_cf.nodes[arg].next = i < fixed ? UINT16_MAX : i - fixed;
     }
     uint8_t result_flags = (code == OP_EXTERN_CALL || code == OP_CALL_IND) && underlying(result) == VT_BOOL
@@ -2603,6 +2621,8 @@ static VValue call(VParser *p, uint8_t code, int id, VType result,
     uint16_t wire = emit(p, code, result_flags, count, target, WIRE_NONE, WIRE_NONE, id);
     g_cf.nodes[wire].next = count - fixed;
     p->core->has_calls = true;
+    if (code == OP_EXTERN_CALL && underlying(result) == VT_INT)
+        return (VValue){.type = result, .wire = op(p, OP_SXTW, wire, WIRE_NONE)};
     return normalize_register(p, (VValue){.type = result, .wire = wire});
 }
 
@@ -2849,10 +2869,10 @@ static VValue int_op(VParser *p, uint8_t code, VValue a, VValue b) {
         VValue result = {.type = a.type, .wire = op(p, code, a.wire, b.wire)};
         return a.type != VT_USIZE ? normalize_register(p, result) : result;
     }
-    if (a.type == VT_I64) return (VValue){.type = VT_I64, .wire = op(p, code, a.wire, b.wire)};
+    if (integer_width(a.type) == 64) return (VValue){.type = a.type, .wire = op(p, code, a.wire, b.wire)};
     uint16_t input = code == OP_LSR ? op(p, OP_UXTW, a.wire, WIRE_NONE) : a.wire;
     uint16_t result = op(p, code, input, b.wire);
-    return (VValue){.type = VT_INT, .wire = op(p, OP_SXTW, result, WIRE_NONE)};
+    return (VValue){.type = a.type == VT_I32 ? VT_I32 : VT_INT, .wire = op(p, OP_SXTW, result, WIRE_NONE)};
 }
 
 static uint8_t arith_op(int k) {
@@ -2922,6 +2942,7 @@ static VType common_numeric_type(VNumericOperand a, VNumericOperand b) {
     }
     if (a.type == VT_U32 || b.type == VT_U32) return VT_U32;
     if (a.type == VT_RUNE || b.type == VT_RUNE) return VT_RUNE;
+    if (a.type == VT_I32 || b.type == VT_I32) return VT_I32;
     if (a.type == b.type && narrow_integer(a.type)) return a.type;
     if (narrow_integer(b.type)) {
         VNumericOperand swap = a;
@@ -3470,7 +3491,7 @@ static VValue empty_array(VParser *p, VType type) {
 static VValue array_length(VParser *p, VValue array) {
     uint32_t length = array_of(array.type).length;
     if (length) return constant(p, VT_INT, length);
-    uint16_t wire = emit(p, OP_MEM_LD, FLAG_PURE, MEM_I32, array.wire,
+    uint16_t wire = emit(p, OP_MEM_LD, FLAG_PURE, field_memory(VT_INT), array.wire,
                          WIRE_NONE, WIRE_NONE, V_ARRAY_LENGTH);
     return (VValue){.type = VT_INT, .wire = wire};
 }
@@ -3502,9 +3523,10 @@ static VValue owned_array_flags(VParser *p, VValue array) {
 static void init_array_capacity(VParser *p, VValue array, uint16_t data, VValue length, VValue capacity,
                                 VValue offset, VValue flags) {
     emit(p, OP_MEM_ST, 0, MEM_I64, array.wire, WIRE_NONE, data, 0);
-    emit(p, OP_MEM_ST, 0, MEM_I32, array.wire, WIRE_NONE, length.wire, V_ARRAY_LENGTH);
-    emit(p, OP_MEM_ST, 0, MEM_I32, array.wire, WIRE_NONE, capacity.wire, V_ARRAY_CAPACITY);
-    store_array_flags(p, array, flags);
+    emit(p, OP_MEM_ST, 0, field_memory(VT_INT), array.wire, WIRE_NONE, length.wire, V_ARRAY_LENGTH);
+    emit(p, OP_MEM_ST, 0, field_memory(VT_INT), array.wire, WIRE_NONE, capacity.wire, V_ARRAY_CAPACITY);
+    /* Zero the padding after flags as descriptors are compared bytewise. */
+    emit(p, OP_MEM_ST, 0, MEM_I64, array.wire, WIRE_NONE, flags.wire, V_ARRAY_FLAGS);
     store_field(p, array, &array_offset_field, offset);
     if (array_type(array.type))
         store_field(p, array, &array_element_size, constant(p, VT_INT, element_stride(array_of(array.type).element)));
@@ -4114,7 +4136,8 @@ static VValue sized_array_literal(VParser *p, VType type) {
             if (size->type) cf_die(field.line, "V: duplicate array size field '%.*s'", CF_STR_FMT(field.text));
             *size = expression(p, 1);
             size->type = numeric_base(size->type);
-            require_type(field.line, VT_INT, *size);
+            *size = coerce(p, VT_INT, *size, field.line, false);
+            guard_or_panic(p, compare(p, CC_LE, *size, constant(p, VT_INT, INT32_MAX)).wire, "array capacity is too large");
             guard_or_panic(p, compare(p, CC_GE, *size, constant(p, VT_INT, 0)).wire, "negative array length or capacity");
         }
         if (!take(p, ',') && kind(p) != '}' && line(p) == field.line)
@@ -4378,11 +4401,11 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
 enum { V_CHANNEL_HEADER = 32 };
 enum { V_CHANNEL_SUCCESS, V_CHANNEL_NOT_READY, V_CHANNEL_CLOSED };
 static const VField channel_closed = {.type = VT_BOOL, .offset = 4};
-static const VField channel_cap = {.type = VT_INT, .offset = 8};
-static const VField channel_len = {.type = VT_INT, .offset = 12};
-static const VField channel_read = {.type = VT_INT, .offset = 16};
-static const VField channel_write = {.type = VT_INT, .offset = 20};
-static const VField channel_waiters = {.type = VT_INT, .offset = 24};
+static const VField channel_cap = {.type = VT_INT, .packed_int = true, .offset = 8};
+static const VField channel_len = {.type = VT_INT, .packed_int = true, .offset = 12};
+static const VField channel_read = {.type = VT_INT, .packed_int = true, .offset = 16};
+static const VField channel_write = {.type = VT_INT, .packed_int = true, .offset = 20};
+static const VField channel_waiters = {.type = VT_INT, .packed_int = true, .offset = 24};
 
 static VValue channel_slots(VParser *p, VValue cap) {
     VValue one = constant(p, VT_INT, 1);
@@ -4394,6 +4417,7 @@ static VValue new_channel(VParser *p, VType type, VValue cap, int at) {
     cap = coerce(p, VT_INT, cap, at, false);
     VValue valid = compare(p, CC_GE, cap, constant(p, VT_INT, 0));
     guard_or_panic(p, valid.wire, "negative channel capacity");
+    guard_or_panic(p, compare(p, CC_LE, cap, constant(p, VT_INT, INT32_MAX)).wire, "channel capacity is too large");
     VType element = channel_of(type)->element;
     VValue slots = channel_slots(p, cap);
     VValue bytes = {.type = VT_USIZE, .wire = op(p, OP_MUL, slots.wire,
@@ -5290,7 +5314,7 @@ static VType c_alias_type(VParser *p, VToken name) {
 static VType host_c_record_type(VToken name) {
     if (g_cf.target_arch != HOST_ARCH || strcmp(v_target_platform(), v_host_platform())) return VT_VOID;
 #define V_C_FIELD_NAMED(label, tag, member, v_type) { .name = CF_STR_INIT(label), .offset = offsetof(struct tag, member), \
-                                                     .type = v_type, .public = true, .mutable = true }
+                                                     .type = v_type, .packed_int = (v_type) == VT_INT, .public = true, .mutable = true }
 #define V_C_FIELD(tag, member, v_type) V_C_FIELD_NAMED(#member, tag, member, v_type)
 #define V_C_INT_FIELD(tag, member) V_C_FIELD_NAMED(#member, tag, member, _Generic(((struct tag *)0)->member, \
     signed char: VT_I8, unsigned char: VT_BYTE, short: VT_I16, unsigned short: VT_U16, \
@@ -5448,7 +5472,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
         if (array_type(type) && !inline_array)
             cf_die(field.line, "V: C record array fields need a fixed length");
         add_field(record, (VField){.name = field.text, .type = type, .public = true, .mutable = mutable,
-                                   .inline_array = inline_array}, field.line);
+                                   .inline_array = inline_array, .packed_int = type == VT_INT}, field.line);
     }
     p->lex = saved;
     p->file = saved_file;
@@ -5457,7 +5481,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
     if (count && !fields) cf_die(name.line, "V: cannot collect C record field layouts");
     for (uint32_t i = 0; i < count; i++) {
         const VField *field = &record->fields[i];
-        uint32_t size = element_stride(field->type);
+        uint32_t size = field->packed_int ? 4 : element_stride(field->type);
         if (field->inline_array) {
             VArrayType array = array_of(field->type);
             uint64_t bytes = (uint64_t)array.length * element_stride(array.element);
@@ -5519,8 +5543,8 @@ static VValue print_value(VParser *p, VValue value, bool newline) {
         switch (value.type) {
         case VT_STRING: format = "%s"; break;
         case VT_U32: format = newline ? "%u\n" : "%u"; break;
-        case VT_INT: format = newline ? "%d\n" : "%d"; break;
-        case VT_I64: format = newline ? "%" PRId64 "\n" : "%" PRId64; break;
+        case VT_I32: format = newline ? "%d\n" : "%d"; break;
+        case VT_INT: case VT_I64: format = newline ? "%" PRId64 "\n" : "%" PRId64; break;
         case VT_USIZE: format = newline ? "%" PRIu64 "\n" : "%" PRIu64; break;
         default: cf_die(line(p), "V: print expects a string, integer, or bool");
         }
@@ -5551,8 +5575,8 @@ static VValue math_call(VParser *p, VToken name) {
     if (!floating(a.type)) require_type(name.line, VT_INT, a);
     if (abs) {
         if (floating(a.type)) return float_op(p, OP_FABS, a, WIRE_NONE);
-        a.wire = op(p, OP_SXTW, op(p, OP_ABS, a.wire, WIRE_NONE), WIRE_NONE);
-        return a;
+        a.wire = op(p, OP_ABS, a.wire, WIRE_NONE);
+        return normalize_register(p, a);
     }
     VValue choose_a = compare(p, min ? CC_LT : CC_GT, a, b);
     if (floating(a.type)) {
@@ -5718,7 +5742,7 @@ static VValue invoke_function(VParser *p, int id, const VValue *args, int at) {
     VValue value = invoke(p, OP_CORE_CALL, id, function->result, args, count);
     value.reference_result = record_type(single_pointer_target(value.type));
     if (size_out.type)
-        value.string_size = load_field(p, size_out, &(VField){.type = VT_INT}).wire + 1;
+        value.string_size = load_field(p, size_out, &(VField){.type = VT_INT, .packed_int = true}).wire + 1;
     return function->noreturn && !function->inactive ? terminating_call(p, value) : value;
 }
 
@@ -6578,7 +6602,7 @@ static VType call_cast_type(VParser *p, VToken name, uint16_t module) {
     bool local = module == current_module(p);
     VType cast = local ? bound_type(p, name.text) : VT_VOID;
     if (!cast && local) cast = builtin_type(name);
-    bool builtin_cast = cast == VT_INT || cast == VT_I64 || narrow_integer(cast) || unsigned_word(cast) || cast == VT_USIZE ||
+    bool builtin_cast = cast == VT_INT || cast == VT_I32 || cast == VT_I64 || narrow_integer(cast) || unsigned_word(cast) || cast == VT_USIZE ||
                         cast == VT_POINTER || cast == VT_C_STRING || byte_pointer(cast) ||
                         cast == VT_STRING || cast == VT_BOOL || cast == VT_ERROR || floating(cast);
     if (!builtin_cast && !cast)
@@ -6821,6 +6845,7 @@ static int32_t reflected_index(VType type) {
     case VT_C_STRING: return 4;
     case VT_I8: return 5;
     case VT_I16: return 6;
+    case VT_I32: return 7;
     case VT_INT: return 8;
     case VT_I64: return 9;
     case VT_BYTE: return 11;
@@ -7008,6 +7033,7 @@ static VValue foreign_argument(VParser *p, VType type, int at) {
     if (callback_type(type) && callback_type(arg.type)) arg = foreign_callback_value(p, arg);
     if (c_pointer(type) && is_int_zero(arg)) arg.type = VT_NIL;
     if (foreign_byte_pointer(type) && foreign_byte_pointer(arg.type)) arg.type = type;
+    if (single_pointer_target(type) == VT_INT && single_pointer_target(arg.type) == VT_I32) arg.type = type;
     return coerce(p, type, arg, at, c_integer_conversion(type, arg.type));
 }
 
@@ -7023,7 +7049,7 @@ static VValue foreign_intrinsic(VParser *p, const VForeign *function, const VVal
         high = op(p, OP_ADD, high, op(p, OP_AND, op(p, OP_ASR, b, shift), a));
         return (VValue){.type = VT_USIZE, .wire = op(p, OP_XOR, high, op(p, OP_MUL, a, b))};
     }
-    if (function->count != 1 || function->result != VT_INT) return (VValue){0};
+    if (function->count != 1 || (function->result != VT_INT && function->result != VT_I32)) return (VValue){0};
     static const struct { CfStr name; uint8_t operation; VType input; } builtins[] = {
         {CF_STR_INIT("__builtin_clz"), OP_CLZ, VT_U32},
         {CF_STR_INIT("__builtin_clzll"), OP_CLZ, VT_USIZE},
@@ -7038,7 +7064,7 @@ static VValue foreign_intrinsic(VParser *p, const VForeign *function, const VVal
         uint16_t count = op(p, builtins[i].operation, args[0].wire, WIRE_NONE);
         if (builtins[i].operation == OP_CLZ && builtins[i].input == VT_U32)
             count = op(p, OP_SUB, count, constant(p, VT_INT, 32).wire);
-        return (VValue){.type = VT_INT, .wire = count};
+        return (VValue){.type = function->result, .wire = count};
     }
     return (VValue){0};
 }
@@ -7092,7 +7118,7 @@ static int64_t signed_integer_literal(VToken tok, bool negative, VType type) {
         if (base != 10) s += 2;
     }
     uint64_t value = 0, limit = type == VT_USIZE ? UINT64_MAX : unsigned_word(type) ? UINT32_MAX
-        : (uint64_t)(type == VT_I64 ? INT64_MAX : INT32_MAX) + negative;
+        : (uint64_t)(integer_width(type) == 64 ? INT64_MAX : INT32_MAX) + negative;
     bool digit = false;
     for (; s < end; s++) {
         if (*s == '_' && digit && s + 1 < end && s[1] != '_') continue;
@@ -8254,7 +8280,7 @@ static VValue field_address(VParser *p, bool indexed_fields, int at) {
     if (!p->unsafe && path.storage_error) cf_die(at, "V: %s", path.storage_error);
     if (field.sized_string && (path.base.writable || p->unsafe)) {
         /* A write through &string can replace the pointer independently. */
-        VField size = {.type = VT_INT, .offset = field.offset + 8};
+        VField size = {.type = VT_INT, .packed_int = true, .offset = field.offset + 8};
         store_field(p, path.base, &size, constant(p, VT_INT, -1));
     }
     VValue value = array_type(field.type) && !field.array_binding
@@ -8868,7 +8894,6 @@ static VValue flag_method_call(VParser *p, VValue receiver, VType type, VFlagMet
 }
 
 static int32_t reflected_type_id(const VField *field) {
-    if (field->type == VT_INT && (field->explicit_i32 || cf_str_eq(field->name, CF_STR_LIT("i32")))) return 7;
     return reflected_index(field->type);
 }
 
@@ -10114,6 +10139,20 @@ static VValue range_membership(VParser *p, VValue value, VValue lower, VToken to
     return result;
 }
 
+/* Infer a collection literal's element types from the other operand without
+ * emitting that operand first. A propagated call may have side effects. */
+static VType collection_operand_hint(VParser *p, int min_prec) {
+    int open = kind(p);
+    if ((open != '[' && open != '{') || min_prec > precedence(V_EQ)) return VT_VOID;
+    VLexer after = p->lex;
+    if (!v_skip_group(&after, open)) return VT_VOID;
+    if (after.token.kind != V_EQ && after.token.kind != V_NE) return VT_VOID;
+    v_advance(&after);
+    VType type = inference_expression(p, &after, precedence(V_EQ) + 1, 0).type;
+    if (open == '{') return map_type(type) ? type : VT_VOID;
+    return array_type(type) && !array_of(type).length ? type : VT_VOID;
+}
+
 static VType enum_operand_hint(VParser *p, int min_prec) {
     VLexer after = p->lex;
     if (after.token.kind == '.') {
@@ -10161,7 +10200,10 @@ static VValue expression(VParser *p, int min_prec) {
     bool nil_left = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("nil")) &&
                     min_prec <= precedence(V_EQ) && (peek(p) == V_EQ || peek(p) == V_NE);
     if (nil_left) v_advance(&p->lex);
-    VValue lhs = nil_left ? constant(p, VT_NIL, 0) : prefix(p);
+    VType collection = collection_operand_hint(p, min_prec);
+    VValue lhs = nil_left ? constant(p, VT_NIL, 0) :
+                 array_type(collection) ? array_literal(p, collection) :
+                 map_type(collection) ? map_literal(p, collection) : prefix(p);
     p->expected_enum = expected;
     for (int prec; (prec = precedence(kind(p))) >= min_prec;) {
         if (word_token(token(p)) && peek(p) == ':') break;
@@ -10231,9 +10273,10 @@ static VValue expression(VParser *p, int min_prec) {
         VType expected_rhs = enum_type(lhs_enum_target) ? lhs_enum_target : lhs.type;
         bool typed_rhs = enum_type(expected_rhs) ||
             (equality && record_type(lhs.type) && record_of(lhs.type)->anonymous_source && kind(p) == V_STRUCT) ||
+            (equality && map_type(lhs.type) && kind(p) == '{') ||
             (equality && array_type(lhs.type) && (interface_type(array_of(lhs.type).element) ||
                 enum_type(array_of(lhs.type).element) ||
-                (kind(p) == '[' && peek(p) == ']'))) ||
+                (kind(p) == '[' && (peek(p) == ']' || !array_of(lhs.type).length)))) ||
             (wide_integer(numeric_base(lhs.type)) && tok.kind != V_SHL && tok.kind != V_SHR && tok.kind != V_USHR);
         VValue rhs;
         if (equality && (c_pointer(lhs.type) || callback_type(lhs.type)) &&
@@ -12512,7 +12555,7 @@ static void return_statement(VParser *p, int at) {
         if (underlying(value.type) == VT_STRING &&
             (function->sized_params || vlib_string_receiver(function->receiver, current_module(p)))) {
             VValue size_out = read_slot(p, VT_POINTER, p->core->num_params - 1);
-            store_field(p, size_out, &(VField){.type = VT_INT}, collection_length(p, value, at));
+            store_field(p, size_out, &(VField){.type = VT_INT, .packed_int = true}, collection_length(p, value, at));
         }
         value = transfer_returned_array(p, value);
         if (record_type(value.type)) {
@@ -13285,19 +13328,6 @@ static VValue parse_typeof_name(VParser *p, int at) {
     if (function_address && callback_type(single_pointer_target(type))) type = single_pointer_target(type);
     if (function_address && callback_type(type) && cf_str_eq(property.text, CF_STR_LIT("name")))
         return format_string(p, "&%s", (VValue[4]){[3] = callback_string(p, type, at)}, 4, at);
-    if (type == VT_INT && first.kind == V_NAME && cf_str_eq(property.text, CF_STR_LIT("name"))) {
-        int local = find_local(p, first.text);
-        VLexer path = first_path;
-        if (local >= 0 && path.token.kind == '.') {
-            v_advance(&path);
-            VField selected;
-            VType receiver = method_receiver_type(p->locals[local].type);
-            if (record_type(receiver) && select_field(record_of(receiver), path.token, &selected) && selected.explicit_i32) {
-                v_advance(&path);
-                if (path.token.kind == ')') return string_constant(p, "i32");
-            }
-        }
-    }
     if (cast && builtin_type(first) == type && cf_str_eq(property.text, CF_STR_LIT("name")))
         return literal(p, v_store_string_text(first.text, at));
     return reflected_property(p, type, property);
@@ -13495,13 +13525,13 @@ static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t 
     const VLocal *local = &p->locals[acc];
     VType type = local->type;
     if (!local->mutable || local->scalar_offset || local->element_ref || local->shared ||
-        (type != VT_INT && type != VT_U32 && type != VT_I64 && type != VT_USIZE)) return false;
+        (type != VT_INT && type != VT_I32 && type != VT_U32 && type != VT_I64 && type != VT_USIZE)) return false;
 
     uint32_t update = g_cf.node_count - 2;
     if (store->in0 != update) return false;
-    if (type == VT_INT || type == VT_U32) {
+    if (integer_width(type) == 32) {
         const Node *n = &g_cf.nodes[update];
-        if (n->op != (type == VT_INT ? OP_SXTW : OP_UXTW) || n->in0 != update - 1) return false;
+        if (n->op != (type == VT_U32 ? OP_UXTW : OP_SXTW) || n->in0 != update - 1) return false;
         update--;
     }
     Node arithmetic = g_cf.nodes[update];
@@ -14040,7 +14070,7 @@ static bool statement(VParser *p) {
 
 static VType builtin_type(VToken name) {
     static const struct { CfStr name; VType type; } types[] = {
-        {CF_STR_INIT("int"), VT_INT}, {CF_STR_INIT("i32"), VT_INT},
+        {CF_STR_INIT("int"), VT_INT}, {CF_STR_INIT("i32"), VT_I32},
         {CF_STR_INIT("bool"), VT_BOOL}, {CF_STR_INIT("string"), VT_STRING}, {CF_STR_INIT("IError"), VT_ERROR},
         {CF_STR_INIT("array"), VT_ARRAY_VIEW}, {CF_STR_INIT("thread"), VT_THREAD},
         {CF_STR_INIT("u8"), VT_BYTE}, {CF_STR_INIT("i8"), VT_I8},
@@ -14386,7 +14416,7 @@ static VType parse_type(VParser *p) {
 }
 
 static bool c_abi_scalar(VType type) {
-    return type == VT_VOID || type == VT_INT || type == VT_I64 || type == VT_BOOL ||
+    return type == VT_VOID || type == VT_INT || type == VT_I32 || type == VT_I64 || type == VT_BOOL ||
            type == VT_USIZE || narrow_integer(type) || unsigned_word(type) || floating(type);
 }
 
@@ -14920,7 +14950,7 @@ static void register_builtin_enums(VParser *p) {
     VToken name = {.text = CF_STR_LIT("ChanState"), .kind = V_NAME};
     VNamedType *type = register_named_type(p, name, true, V_BUILTIN_NAMESPACE);
     channel_state_type = VT_ALIAS_BASE + named_types.count - 1;
-    type->base = VT_INT;
+    type->base = VT_I32;
     type->enum_first = enum_members.count;
     type->enum_count = sizeof(states) / sizeof(*states);
     type->enum_values = type->enum_count;
@@ -14950,7 +14980,7 @@ static VMemberAttributes parse_member_attributes(VParser *p, bool *required);
 
 static void register_enum(VParser *p, bool public, bool flag, bool allow_multiple, VLexer attributes) {
     VToken name = expect(p, V_NAME, "an enum name");
-    VType base = flag ? VT_U32 : VT_INT;
+    VType base = flag ? VT_U32 : VT_I32;
     if (take(p, V_AS)) {
         VToken backing = expect(p, V_NAME, "an enum backing type");
         base = builtin_type(backing);
@@ -15579,8 +15609,6 @@ static void layout_fields(VParser *p, VRecord *record) {
         if (record->explicit_layout) {
             if (alias_type(type) || (!c_abi_scalar(type) && !int128_type(type)))
                 cf_die(field.line, "V: explicit layout requires primitive fields");
-            /* V int is a machine word on both hosted targets. Keep i32 distinct. */
-            if (cf_str_eq(spelling, CF_STR_LIT("int"))) type = VT_I64;
         }
         VRecord *nested = record_type(type) ? record_of(type) : NULL;
         if (embedded) {
@@ -15592,8 +15620,7 @@ static void layout_fields(VParser *p, VRecord *record) {
         }
         named_fields |= !embedded;
         VField member = {.type = type, .shared = shared, .public = public_fields, .mutable = mutable_fields || embedded,
-                         .embedded = embedded && !record->is_union, .name = field.text,
-                         .explicit_i32 = cf_str_eq(spelling, CF_STR_LIT("i32"))};
+                         .embedded = embedded && !record->is_union, .name = field.text};
         if (take(p, '=')) {
             if (record->is_union) {
                 if (record->union_default) cf_die(field.line, "V: a union can have only one field default");
@@ -16476,8 +16503,9 @@ static void lower_function(VParser *p, uint32_t id) {
         }
         VValue value = read_slot(p, type, index);
         if (callback_type(type) && !p->core->is_static) (void)foreign_callback_value(p, value);
-        if (base == VT_INT || base == VT_BOOL || narrow_integer(base) || unsigned_word(base)) {
-            value = normalize_register(p, value);
+        if (base == VT_INT || base == VT_I32 || base == VT_BOOL || narrow_integer(base) || unsigned_word(base)) {
+            if (base == VT_INT && p->core->py_export) value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
+            else value = normalize_register(p, value);
             write_slot(p, index, value);
         }
         if (record_type(type)) {

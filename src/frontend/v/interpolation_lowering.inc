@@ -511,9 +511,9 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
     const char *conversion;
     switch (value.type) {
     case VT_STRING: conversion = "s"; break;
-    case VT_INT: conversion = "d"; break;
+    case VT_I32: conversion = "d"; break;
     case VT_RUNE: case VT_U32: conversion = "u"; break;
-    case VT_I64: conversion = "lld"; break;
+    case VT_INT: case VT_I64: conversion = "lld"; break;
     case VT_USIZE: conversion = "llu"; break;
     case VT_POINTER: conversion = "p"; break;
     case VT_F32:
@@ -721,7 +721,7 @@ static VValue sum_string(VParser *p, VValue value, VDisplayStyle style, int at);
 static VValue render_record(VParser *p, VValue value, VValue parent, VValue indent, int at) {
     const VRecord *record = record_of(value.type);
     const VField previous = {.type = VT_POINTER}, object = {.type = VT_POINTER, .offset = 8};
-    const VField tag = {.type = VT_INT, .offset = 16};
+    const VField tag = {.type = VT_INT, .packed_int = true, .offset = 16};
     VValue address = {.type = VT_POINTER, .wire = value.wire};
     VValue type = constant(p, VT_INT, value.type);
     uint16_t cursor = typed_slot(p, VT_POINTER);
@@ -886,9 +886,12 @@ static VValue literal_interpolation(VParser *p, const VInterpolation *parts) {
         if (format[0] != '%') return (VValue){0};
         if (format[1] == 's' && node->op == OP_STR_ADDR && !arg.string_size)
             size += strlen(g_cf.str_pool + node->imm);
-        else if (format[1] == 'd' && node->op == OP_CONST && arg.type == VT_INT)
-            size += snprintf(NULL, 0, "%d", (int32_t)g_cf.consts[node->imm]);
-        else return (VValue){0};
+        else if (node->op == OP_CONST &&
+                 ((arg.type == VT_I32 && format[1] == 'd') ||
+                  ((arg.type == VT_INT || arg.type == VT_I64) && !strncmp(format, "%lld", 4)))) {
+            if (arg.type != VT_I32) format += 2;
+            size += snprintf(NULL, 0, "%" PRId64, (int64_t)g_cf.consts[node->imm]);
+        } else return (VValue){0};
     }
     if (*format) return (VValue){0};
     uint32_t offset = cf_reserve_literal(size + 1);
@@ -902,7 +905,7 @@ static VValue literal_interpolation(VParser *p, const VInterpolation *parts) {
             out += length;
         } else {
             size_t remaining = size + 1 - (size_t)(out - (g_cf.str_pool + offset));
-            out += snprintf(out, remaining, "%d", (int32_t)g_cf.consts[node->imm]);
+            out += snprintf(out, remaining, "%" PRId64, (int64_t)g_cf.consts[node->imm]);
         }
     }
     *out = 0;

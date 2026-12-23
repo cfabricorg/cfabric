@@ -365,14 +365,15 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     core->py_export = export_name.len != 0;
     uint8_t hidden = indirect_result(result);
     bool owns = owns_array_result(result);
-    core->ret_type = abi_type(is_main ? VT_INT : hidden ? VT_VOID : result);
+    core->ret_type = is_main || export_name.len ? c_scalar_abi_type(is_main ? VT_INT : result)
+                                                : abi_type(hidden ? VT_VOID : result);
     core->num_params = num_params;
     core->param_offset = cf_reserve_param_types(core->num_params);
     if (hidden) g_cf.param_types[core->param_offset] = abi_type(result);
     for (uint8_t i = 0; i < count; i++) {
         VType type = function.params[i];
         if (parameter_bit(function.mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
-        g_cf.param_types[core->param_offset + hidden + i] = abi_type(type);
+        g_cf.param_types[core->param_offset + hidden + i] = export_name.len ? c_scalar_abi_type(type) : abi_type(type);
     }
     uint32_t extra = core->param_offset + hidden + count;
     if (sized_receiver) g_cf.param_types[extra++] = abi_type(VT_INT);
@@ -1044,7 +1045,7 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     }
     case V_INTEGER: {
         int64_t integer = signed_integer_literal(value, false, VT_USIZE);
-        return (VNumericOperand){VT_INT, (uint64_t)integer <= INT32_MAX, integer};
+        return (VNumericOperand){VT_INT, (uint64_t)integer <= (cf_target_dos32() ? INT32_MAX : INT64_MAX), integer};
     }
     case V_FLOAT: return (VNumericOperand){VT_F64, true, 0};
     case V_TRUE: case V_FALSE: return (VNumericOperand){.type = VT_BOOL};

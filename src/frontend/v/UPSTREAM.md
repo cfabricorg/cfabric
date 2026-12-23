@@ -6,11 +6,7 @@ The 31 example programs for those findings produced matching output with
 Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
-One CFabric difference remains in the examples checked against that revision.
-
-| Example | V | CFabric |
-| --- | --- | --- |
-| [Default integer width](#dropping-elements-exposes-the-difference-in-default-integer-width) | 8 bytes | 4 bytes |
+CFabric now matches the examples checked against that revision on macOS ARM64.
 
 ## A concrete field loop loses its binding in a mutable option argument
 
@@ -984,13 +980,11 @@ can replace `outer.child`. Both V backends append to the new child in
 `builtin_arrays/array_append_string_bytes_test.v`. CFabric previously
 appended to the original child and now matches V on that test.
 
-### Dropping elements exposes the difference in default integer width
+### Dropping elements advances the offset by the byte count
 
-On V `cab2e7f328`, both Clang and native ARM64 print `8`, `8`, `16`.
-CFabric prints `4`, `4`, `8`. All three measure the array offset in bytes.
-CFabric uses a narrower default `int`, so dropping two elements advances
-the data pointer by eight fewer bytes. Explicitly sized elements such as
-`u16` avoid this difference.
+On macOS ARM64, both V backends and CFabric print `8`, `8`, `16`.
+The default `int` is eight bytes, so dropping two elements advances the
+array offset by sixteen bytes. An explicit `i32` element occupies four bytes.
 
 ```v
 fn main() {

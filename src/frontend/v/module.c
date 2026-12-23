@@ -158,6 +158,7 @@ bool v_source_override(const char *common, const char *specialized) {
 }
 
 bool v_has_define(CfStr name) {
+    if (cf_str_eq(name, CF_STR_LIT("new_int"))) return true;
     /* Builtin code uses our native allocation rules without V's thread-local hooks. */
     if (cf_str_eq(name, CF_STR_LIT("no_builtin_arena"))) return true;
     for (uint32_t i = 0; i < g_cf.cli_def_count; i++)
