@@ -491,3 +491,37 @@ fn test_nested_reference_arguments() {
 	write_nested_ref(41, ptr)
 	assert n == 41
 }
+
+struct RefEntry {
+	id int
+}
+
+interface EntryReader {
+	read_id() int
+}
+
+fn (entry RefEntry) read_id() int {
+	return entry.id
+}
+
+fn read_indirect(entry &&RefEntry) int {
+	return (**entry).id
+}
+
+fn updated_entries(base RefEntry, i int) []&&&EntryReader {
+	return [RefEntry{ ...base, id: i }]
+}
+
+fn test_nested_record_references() {
+	base := RefEntry{ id: -1 }
+	assert read_indirect(RefEntry{ ...base, id: 12 }) == 12
+	mut entries := []&&&EntryReader{}
+	for i in 0 .. 4 {
+		entries << updated_entries(base, i)
+	}
+	for i, entry in entries {
+		reader := ***entry
+		assert reader.read_id() == i
+	}
+	assert base.id == -1
+}

@@ -4544,7 +4544,31 @@ static VValue sized_array_literal(VParser *p, VType type) {
     return array;
 }
 
+static VValue scalar_reference_copy(VParser *p, VValue value, VType type, int at);
+
+/* An array element or a call argument can outlive a struct update
+ * expression. Keep the payload and every intermediate pointer cell. */
+static VValue retain_record_reference(VParser *p, VType type, VValue value, int at) {
+    if (!pointer_type(type) || !record_type(value.type) || option_type(value.type)) return value;
+    const VPointerType *pointer = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
+    if (!record_type(pointer->target)) return value;
+    if (pointer->depth > 1) {
+        VType pointee = pointer->pointee;
+        VValue inner = retain_record_reference(p, pointee, value, at);
+        if (inner.type != pointee) return value;
+        return scalar_reference_copy(p, inner, type, at);
+    }
+    if (underlying(pointer->target) != underlying(value.type)) {
+        if (!interface_type(pointer->target)) return value;
+        return coerce(p, type, value, at, false);
+    }
+    if (!value.stable_record) value = retain_record_storage(p, value, at);
+    value.type = type;
+    return value;
+}
+
 static void collect_array_item(VParser *p, VValue value, VType element, int at) {
+    value = retain_record_reference(p, element, value, at);
     value = snapshot_array_value(p, coerce(p, element, value, at, false));
     /* A later expression can call a function that changes a mutable record. */
     if (record_type(value.type) && value.writable) value = snapshot_record(p, value);
@@ -6724,7 +6748,8 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                      find_constant(current_module(p), argument.text)))) {
             int id = argument.kind == V_NAME && (next == ',' || next == ')')
                 ? find_local(p, argument.text) : -1;
-            value = reference_argument(p, type, value, id, at);
+            value = record_type(value.type) ? retain_record_reference(p, type, value, at)
+                                            : reference_argument(p, type, value, id, at);
         } else if (!mutable && array_reference_argument(target, value.type)) {
             if (!short_record_borrow(p, borrow, i, 0))
                 value = transfer_array(p, value, application_allocations(p, at), V_RECORD_TRANSFER, true);
