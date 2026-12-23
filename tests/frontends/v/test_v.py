@@ -4283,7 +4283,17 @@ mut:
     version int
     values map[int]int
 }
+fn reader(values map[int]int) fn () map[int]int {
+    return fn [values] () map[int]int { return values }
+}
 fn main() {
+    mut local := {1: 7}
+    read := reader(local)
+    local[1] = 8
+    assert read()[1] == 8
+    mut returned := read()
+    returned[1] = 9
+    assert local[1] == 9 && read()[1] == 9
     mut table := Table{}
     mut saved := []Table{}
     saved << table

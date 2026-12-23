@@ -2299,7 +2299,8 @@ static void bind_value(VParser *p, VToken name, bool mutable, VValue value, bool
         return;
     }
     if (mutable && map_type(value.type) && !retain_local_record(value.type, addressed)) {
-        value = transfer_array_value(p, value, p->array_scope);
+        VValue owner = has_runtime() && array_escapes(name.text) ? application_allocations(p, name.line) : p->array_scope;
+        value = copy_array_value(p, value, owner, V_RECORD_SHARE);
         p->array_scope_used = true;
     } else if (array_type(value.type) && !value.slice_view && has_runtime() &&
                ((addressed && addressed->escapes_array) ||
@@ -16801,6 +16802,12 @@ static void lower_function(VParser *p, uint32_t id) {
         if (record_type(type)) {
             VAddressedName *addressed = addressed_name(name);
             bool retain = !borrowed && retain_local_record(type, addressed);
+            if (map_type(type) && has_runtime() && array_escapes(name)) {
+                /* The closure and the caller must observe the same entries.
+                 * Promote the caller's headers before snapshotting the parameter. */
+                VValue owner = application_allocations(p, line(p));
+                copy_record(p, value, copy_array_value(p, value, owner, V_RECORD_SHARE));
+            }
             if (!borrowed) {
                 value = retain ? retain_record_storage(p, value, line(p)) : snapshot_record(p, value);
                 write_slot(p, index, value);
