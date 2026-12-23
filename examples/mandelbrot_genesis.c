@@ -1,20 +1,21 @@
 /* ============================================================================
- * Sega Genesis / Mega Drive (M68000) Mandelbrot - 256x224, VDP plane A
+ * Sega Genesis / Mega Drive (M68000) Mandelbrot - 320x224, VDP plane A
  *
  * Build:  ./cfabric --arch=genesis -o build/genesis/mandel.md examples/mandelbrot_genesis.c
  * Run:    load build/genesis/mandel.md in a Genesis emulator
  *
  * The 68000 has no FPU, so the iteration is Q4.12 fixed point (like the PS1
  * and N64 examples).  The VDP is tile based: each 8x8 tile is computed once,
- * packed into the four bitplanes, and streamed to VRAM in order; plane A then
- * references the tiles in a 32x28 grid.  Nothing is drawn per frame - the
- * image is built once and the VDP keeps scanning it out.
+ * packed as chunky 4bpp nibbles, and streamed to VRAM in order; plane A then
+ * references the tiles in a 40x28 grid (H40, the standard 320-pixel mode).
+ * The tilemap and display are set up first, so the picture appears tile by
+ * tile as it is computed.
  * ============================================================================ */
 
 static volatile unsigned short *vdp_data = (volatile unsigned short *)0xC00000u;
 static volatile unsigned short *vdp_ctrl = (volatile unsigned short *)0xC00004u;
 
-#define WIDTH    256
+#define WIDTH    320
 #define HEIGHT   224
 #define FIX      12
 #define ONE      (1 << FIX)
@@ -62,11 +63,11 @@ static void vdp_init(void) {
     vdp_reg(0x07, 0x00);
     vdp_reg(0x0A, 0x00);
     vdp_reg(0x0B, 0x00);
-    vdp_reg(0x0C, 0x00);   /* H32 (256 pixels), no shadow/interlace */
+    vdp_reg(0x0C, 0x01);   /* H40 (320 pixels), no shadow/interlace */
     vdp_reg(0x0D, 0x00);
     vdp_reg(0x0E, 0x00);
     vdp_reg(0x0F, 0x02);   /* auto-increment 2 */
-    vdp_reg(0x10, 0x00);   /* plane size 32x32 */
+    vdp_reg(0x10, 0x01);   /* plane size 64x32 (40 visible cells per row) */
     vdp_reg(0x11, 0x00);
     vdp_reg(0x12, 0x00);
 }
@@ -88,7 +89,7 @@ static int mandel(int cx, int cy) {
 
 int main(void) {
     int tx, ty, px, py, x, y;
-    int step = (3 * ONE) / WIDTH;          /* 3.0 across 256 pixels */
+    int step = (3 * ONE) / WIDTH;          /* 3.0 across 320 pixels */
     int cx0 = -(2200 * ONE) / 1000;        /* -2.2 */
     int cy0 = -(1125 * ONE) / 1000;        /* -1.125 */
 
@@ -103,20 +104,20 @@ int main(void) {
     vdp_cram(0);
     for (x = 0; x < 16; x++) *vdp_data = color(x);
 
-    /* Tiles 0..895 in order: 8x8 pixels packed as chunky 4bpp nibbles,
-     * two pixels per byte (high nibble = left pixel). */
-    /* Plane A references each tile once, then the display is enabled before the
-     * tiles are drawn, so the image appears progressively instead of after a
-     * long black screen. */
+    /* Plane A references each tile once (64-cell stride, 40 visible cells),
+     * then the display is enabled before the tiles are drawn so the image
+     * appears progressively instead of after a long black screen. */
     vdp_vram(0xC000);
     for (y = 0; y < 28; y++)
-        for (x = 0; x < 32; x++)
-            *vdp_data = (unsigned short)(y * 32 + x);
+        for (x = 0; x < 64; x++)
+            *vdp_data = (unsigned short)((x < 40) ? (y * 40 + x) : 0);
     vdp_reg(0x01, 0x74);   /* display on, vblank interrupt */
 
+    /* Tiles 0..1119 in order: 8x8 pixels packed as chunky 4bpp nibbles,
+     * two pixels per byte (high nibble = left pixel). */
     vdp_vram(0);
     for (ty = 0; ty < 28; ty++) {
-        for (tx = 0; tx < 32; tx++) {
+        for (tx = 0; tx < 40; tx++) {
             for (py = 0; py < 8; py++) {
                 int w0 = 0, w1 = 0;
                 for (px = 0; px < 8; px++) {

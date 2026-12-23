@@ -72,8 +72,8 @@ images over 48 KiB with a diagnostic.
 
 ## VDP setup
 
-`examples/mandelbrot_genesis.c` uses the VDP in H32 mode (256x224) as a bitmap
-made of tiles:
+`examples/mandelbrot_genesis.c` uses the VDP in H40 mode (320x224, the
+standard Genesis resolution) as a bitmap made of tiles:
 
 | Register | Value | Meaning |
 | :--- | :--- | :--- |
@@ -82,15 +82,17 @@ made of tiles:
 | `0x02` | `0x30` | plane A at VRAM `0xC000` |
 | `0x04` | `0x07` | plane B at VRAM `0xE000` |
 | `0x05` | `0x78` | sprite attribute table at `0xF000` |
-| `0x0C` | `0x00` | H32, no interlace, no shadow/highlight |
+| `0x0C` | `0x01` | H40 (320 pixels), no interlace, no shadow/highlight |
 | `0x0F` | `0x02` | VRAM auto-increment 2 |
-| `0x10` | `0x00` | plane size 32x32 |
+| `0x10` | `0x01` | plane size 64x32 (40 visible cells per row) |
 
 The data port is `0xC00000` and the control port `0xC00004`.  Each 8x8 tile
 is 32 bytes of chunky 4bpp pixels - one nibble per pixel, high nibble first -
-and the example computes every pixel of a 256x224 image once, writes tiles
-0..895 to VRAM in order, then fills plane A with tile references.  The VDP
-keeps scanning the image out afterwards.
+and the example computes every pixel of a 320x224 image once, writes tiles
+0..1119 to VRAM in order, then fills plane A with tile references.  The VDP
+keeps scanning the image out afterwards.  H40 is used because it fills the
+standard 320-dot frame: in H32 (256 pixels) emulators that render the whole
+line show the picture offset with a wide left border.
 
 The palette (CRAM) is 16 entries in `0x0BGR` format (`----BBB-GGG-RRR-`).
 

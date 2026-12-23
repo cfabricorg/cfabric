@@ -1,13 +1,14 @@
 /* ============================================================================
- * Sega Genesis / Mega Drive (M68000) bring-up test - 256x224 colour bars
+ * Sega Genesis / Mega Drive (M68000) bring-up test - 320x224 colour bars
  *
  * Build:  ./cfabric --arch=genesis -o build/genesis/hello.md examples/genesis_hello.c
  * Run:    load build/genesis/hello.md in a Genesis emulator
  *
  * The ROM boots from the cartridge, copies itself into work RAM and draws
- * sixteen solid-colour tiles in a vertical-bar tilemap on plane A.  If the
- * bars show, the boot path and the VDP setup are correct; a blank screen
- * points at the boot/image side rather than at a drawing routine.
+ * sixteen solid-colour tiles in a vertical-bar tilemap on plane A (H40,
+ * the standard 320-pixel mode).  If the bars show, the boot path and the VDP
+ * setup are correct; a blank screen points at the boot/image side rather than
+ * at a drawing routine.
  * ============================================================================ */
 
 static volatile unsigned short *vdp_data = (volatile unsigned short *)0xC00000u;
@@ -58,11 +59,11 @@ static void vdp_init(void) {
     vdp_reg(0x07, 0x00);   /* background colour */
     vdp_reg(0x0A, 0x00);
     vdp_reg(0x0B, 0x00);
-    vdp_reg(0x0C, 0x00);   /* H32 (256 pixels), no shadow/interlace */
+    vdp_reg(0x0C, 0x01);   /* H40 (320 pixels), no shadow/interlace */
     vdp_reg(0x0D, 0x00);
     vdp_reg(0x0E, 0x00);
     vdp_reg(0x0F, 0x02);   /* auto-increment 2 */
-    vdp_reg(0x10, 0x00);   /* plane size 32x32 */
+    vdp_reg(0x10, 0x01);   /* plane size 64x32 (40 visible cells per row) */
     vdp_reg(0x11, 0x00);
     vdp_reg(0x12, 0x00);
 }
@@ -91,11 +92,12 @@ int main(void) {
         }
     }
 
-    /* Plane A: a vertical bar per 8-pixel column. */
+    /* Plane A: a vertical bar per 8-pixel column (64-cell stride, only the
+     * first 40 cells are visible in H40). */
     vdp_vram(0xC000);
     for (y = 0; y < 28; y++)
-        for (x = 0; x < 32; x++)
-            *vdp_data = (unsigned short)(x & 15);
+        for (x = 0; x < 64; x++)
+            *vdp_data = (unsigned short)((x < 40) ? (x & 15) : 0);
 
     vdp_reg(0x01, 0x74);   /* display on, vblank interrupt */
     return 0;

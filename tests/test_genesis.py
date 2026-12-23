@@ -33,7 +33,7 @@ ENTRY = 0x220
 SPIN = 0x200
 STACK_TOP = 0x00FFFFF0
 RAM_BASE = 0x00FF0000
-W, H = 256, 224
+W, H = 320, 224
 
 
 def run(cmd, timeout=300):
@@ -77,11 +77,12 @@ def vdp_render(dump):
     cram = dump[0x10000:0x10080]
     regs = dump[0x10080:0x100A0]
     plane = (regs[2] & 0x38) << 10
+    stride = 64 if (regs[0x10] & 1) else 32
     palette = [u16be(cram, i * 2) for i in range(16)]
     pixels = []
     for y in range(H):
         for x in range(W):
-            ea = plane + ((y // 8) * 32 + (x // 8)) * 2
+            ea = plane + ((y // 8) * stride + (x // 8)) * 2
             entry = u16be(vram, ea)
             tile = entry & 0x7FF
             pal = (entry >> 13) & 3
@@ -173,7 +174,7 @@ def test_hello(td, runner):
     dump = run_rom(runner, rom, os.path.join(td, "hello.vdp"))
     pixels, palette = vdp_render(dump)
     assert palette == [gen_color(i) for i in range(16)], "unexpected CRAM palette: %r" % (palette,)
-    for cx in range(32):
+    for cx in range(40):
         col = rgb(palette[cx & 15])
         for x in (cx * 8, cx * 8 + 7):
             assert rgb(pixels[10 * W + x]) == col, "bar %d is the wrong colour at x=%d" % (cx, x)
@@ -196,12 +197,12 @@ def test_mandel(td, runner):
     frac = black / float(W * H)
     assert 0.10 < frac < 0.60, "implausible black fraction %.2f" % frac
     assert len(set(pixels)) >= 10, "only %d distinct colours" % len(set(pixels))
-    # (-1.03, 0.19) is inside the period-2 bulb; the top-left corner escapes.
-    assert pixels[112 * W + 100] == 0, "a point inside the set is not black"
+    # (-0.5, 0) is the centre of the main cardioid; the top-left corner escapes.
+    assert pixels[121 * W + 183] == 0, "a point inside the set is not black"
     assert pixels[0] != 0, "the top-left corner should escape"
     if os.environ.get("GENESIS_PNG"):
         write_png(os.environ["GENESIS_PNG"], pixels)
-    print("  [PASS] 256x224 Mandelbrot: %.0f%% interior, %d colours"
+    print("  [PASS] 320x224 Mandelbrot: %.0f%% interior, %d colours"
           % (frac * 100, len(set(pixels))))
 
 
