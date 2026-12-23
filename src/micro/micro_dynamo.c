@@ -661,6 +661,8 @@ typedef struct {
     int next_state;
     int runno;
     int init_phase;
+    int lazy_id[DX_MAX_EQNS];   /* equation -> lazy id + 1 (0 = not lazy) */
+    int nlazy;
 } DxGen;
 
 static int dx_var_lookup(DxGen *g, const char *name) {
@@ -677,6 +679,27 @@ static int dx_var_add(DxGen *g, const char *name) {
     snprintf(g->vars[g->nvars].name, DX_MAX_NAME, "%s", name);
     g->vars[g->nvars].idx = g->nvars;
     return g->nvars++;
+}
+
+/* Is there a constant or initial-value card for this quantity? Those run
+ * eagerly before the lazy initialization of auxiliaries and rates. */
+static int dx_cn_target(DxGen *g, const char *name) {
+    int i;
+    for (i = 0; i < g->m->neqns; i++) {
+        const DxEqn *e = &g->m->eqns[i];
+        if ((e->mode == 'C' || e->mode == 'N') && dx_ieq(e->target, name)) return 1;
+    }
+    return 0;
+}
+
+/* Lazy id of the auxiliary/rate/supplementary equation for a quantity. */
+static int dx_lazy_by_name(DxGen *g, const char *name) {
+    int i;
+    for (i = 0; i < g->m->neqns; i++) {
+        const DxEqn *e = &g->m->eqns[i];
+        if (g->lazy_id[i] && dx_ieq(e->target, name)) return g->lazy_id[i] - 1;
+    }
+    return -1;
 }
 
 typedef void (*DxRefFn)(void *ctx, const char *name, char stage);
@@ -706,112 +729,151 @@ static void dx_collect_var(void *ctx, const char *name, char stage) {
 /* code generation: dependency ordering                                */
 /* ------------------------------------------------------------------ */
 
-typedef struct {
-    DxGen *g;
-    const char *modes;
-    int *color;             /* 0 unvisited, 1 in progress, 2 done */
-    int *order;
-    int norder;
-    int *stack;
-    int nstack;
-    int old_deps;
-} DxSort;
-
-typedef struct { DxSort *s; int from; } DxDepCtx;
-
-static void dx_dep_visit(DxSort *s, int j);
-
-static void dx_dep_name(DxSort *s, const char *name, char stage, int soft) {
-    int j;
-    /* In the loop old state is already there. During initialization the
-     * classic interpreter resolves a missing .J/.JK reference by evaluating
-     * the equation on demand, so order them like any other dependency. */
-    if (!s->old_deps && (stage == 'J' || stage == 'R')) return;
-    for (j = 0; j < s->g->m->neqns; j++) {
-        const DxEqn *e = &s->g->m->eqns[j];
-        if (!dx_ieq(e->target, name)) continue;
-        if (!strchr(s->modes, e->mode)) continue;
-        if (s->color[j] == 1) {
-            MicroBuf msg;
-            int start = 0, k;
-            /* Feedback is normal in system dynamics: break the back edge and
-             * let the later equation read the previous value. */
-            mb_init(&msg);
-            mb_puts(&msg, "dynamo: warning: breaking feedback cycle:");
-            for (k = 0; k < s->nstack; k++) if (s->stack[k] == j) { start = k; break; }
-            for (k = start; k < s->nstack; k++)
-                mb_printf(&msg, " %s ->", s->g->m->eqns[s->stack[k]].target);
-            mb_printf(&msg, " %s", name);
-            fprintf(stderr, "%s\n", msg.data);
-            mb_free(&msg);
-            continue;
-        }
-        if (s->color[j] == 0) dx_dep_visit(s, j);
-    }
-}
-
-static void dx_dep_expr(DxSort *s, const Dx *e, int soft) {
+/* Which references impose an evaluation order? New-time references do;
+ * old-time ones do not, because they read the previous state - except the
+ * input of DELAY1/DELAY3, which the classic interpreter enforces. SMOOTH
+ * inputs and table-name arguments never do. */
+static void dx_dep_names(const Dx *e, void (*fn)(void *, const char *), void *ctx, int old_deps) {
     int i;
     if (!e) return;
     switch (e->kind) {
-    case DX_VAR: dx_dep_name(s, e->name, e->stage, soft); break;
-    case DX_BIN: dx_dep_expr(s, e->a, soft); dx_dep_expr(s, e->b, soft); break;
-    case DX_NEG: dx_dep_expr(s, e->a, soft); break;
+    case DX_VAR:
+        if (old_deps || (e->stage != 'J' && e->stage != 'R')) fn(ctx, e->name);
+        break;
+    case DX_BIN:
+        dx_dep_names(e->a, fn, ctx, old_deps);
+        dx_dep_names(e->b, fn, ctx, old_deps);
+        break;
+    case DX_NEG:
+        dx_dep_names(e->a, fn, ctx, old_deps);
+        break;
     case DX_CALL: {
         int start = dx_is_table_fn(e->name) ? 1 : 0;
-        /* SMOOTH delays its input: never order it as a dependency, exactly
-         * like the classic interpreter (its input may be a feedback path). */
         if (dx_ieq(e->name, "SMOOTH")) start = 1;
-        for (i = start; i < e->nargs; i++)
-            dx_dep_expr(s, e->args[i], soft);
+        for (i = start; i < e->nargs; i++) {
+            int force = (dx_ieq(e->name, "DELAY1") || dx_ieq(e->name, "DELAY3")) && i == 0;
+            dx_dep_names(e->args[i], fn, ctx, old_deps || force);
+        }
         break;
     }
     default: break;
     }
 }
 
-static void dx_dep_visit(DxSort *s, int j) {
-    s->color[j] = 1;
-    s->stack[s->nstack++] = j;
-    dx_dep_expr(s, s->g->m->eqns[j].rhs, 0);
-    s->nstack--;
-    s->color[j] = 2;
-    s->order[s->norder++] = j;
+typedef struct {
+    DxGen *g;
+    const char *modes;
+    int old_deps;
+    int *entry;              /* entry position -> equation index */
+    int nentry;
+    unsigned char *adj;      /* nentry x nentry: adj[user * n + dependency] */
+    int *indeg;
+    int cur;
+} DxSort;
+
+static void dx_sort_name(void *ctx, const char *name) {
+    DxSort *s = (DxSort *)ctx;
+    int i;
+    for (i = 0; i < s->nentry; i++) {
+        size_t at;
+        if (i == s->cur) continue;
+        if (!dx_ieq(s->g->m->eqns[s->entry[i]].target, name)) continue;
+        at = (size_t)s->cur * s->nentry + i;
+        if (s->adj[at]) break;
+        s->adj[at] = 1;
+        s->indeg[s->cur]++;
+        break;
+    }
 }
 
-static void dx_order_eqns(DxGen *g, const char *modes, int *order, int *norder, int old_deps) {
+/* Kahn topological sort over the selected equations. Levels can be included
+ * as placeholders so the queue order matches the classic interpreter, and
+ * supplementary equations are emitted last (they are not depended on). */
+static void dx_order_eqns(DxGen *g, const char *modes, int *order, int *norder,
+                          int old_deps, int with_levels) {
     DxSort s;
-    int i;
+    int i, k, n, qh = 0, qt = 0, ndone = 0;
+    int *queue, *done;
+    memset(&s, 0, sizeof s);
     s.g = g;
     s.modes = modes;
     s.old_deps = old_deps;
-    s.color = (int *)dx_mem((size_t)(g->m->neqns + 1) * sizeof(int));
-    s.order = order;
-    s.norder = 0;
-    s.stack = (int *)dx_mem((size_t)(g->m->neqns + 1) * sizeof(int));
-    s.nstack = 0;
+    s.entry = (int *)dx_mem((size_t)(g->m->neqns + 1) * sizeof(int));
     for (i = 0; i < g->m->neqns; i++) {
-        const DxEqn *e = &g->m->eqns[i];
-        if (!strchr(modes, e->mode)) continue;
-        if (s.color[i]) continue;
-        dx_dep_visit(&s, i);
+        char md = g->m->eqns[i].mode;
+        if (md == 'S') continue;
+        if (strchr(modes, md) || (with_levels && md == 'L')) s.entry[s.nentry++] = i;
     }
-    *norder = s.norder;
-    free(s.stack);
-    free(s.color);
+    n = s.nentry;
+    s.adj = (unsigned char *)dx_mem((size_t)n * (size_t)n + 1);
+    s.indeg = (int *)dx_mem((size_t)(n + 1) * sizeof(int));
+    for (k = 0; k < n; k++) {
+        s.cur = k;
+        dx_dep_names(g->m->eqns[s.entry[k]].rhs, dx_sort_name, &s, old_deps);
+    }
+    queue = (int *)dx_mem((size_t)(n + 1) * sizeof(int));
+    done = (int *)dx_mem((size_t)(n + 1) * sizeof(int));
+    for (k = 0; k < n; k++) if (!s.indeg[k]) queue[qt++] = k;
+    while (qh < qt) {
+        int u = queue[qh++];
+        done[ndone++] = u;
+        for (k = 0; k < n; k++) {
+            size_t at = (size_t)k * n + u;
+            if (!s.adj[at]) continue;
+            s.adj[at] = 0;
+            if (--s.indeg[k] == 0) queue[qt++] = k;
+        }
+    }
+    /* feedback that could not be ordered: keep the remaining entries in deck order */
+    for (k = 0; k < n; k++) {
+        int seen = 0, j;
+        for (j = 0; j < ndone; j++) if (done[j] == k) { seen = 1; break; }
+        if (!seen) done[ndone++] = k;
+    }
+    *norder = 0;
+    for (k = 0; k < ndone; k++) {
+        char md = g->m->eqns[s.entry[done[k]]].mode;
+        if (md != 'S' && strchr(modes, md)) order[(*norder)++] = s.entry[done[k]];
+    }
+    if (strchr(modes, 'S'))
+        for (i = 0; i < g->m->neqns; i++)
+            if (g->m->eqns[i].mode == 'S') order[(*norder)++] = i;
+    free(queue);
+    free(done);
+    free(s.indeg);
+    free(s.adj);
+    free(s.entry);
 }
 
 /* ------------------------------------------------------------------ */
 /* code generation: expressions                                       */
 /* ------------------------------------------------------------------ */
 
-static void dx_tpl(MicroBuf *b, int id, int dt, const char *tpl) {
+static void dx_tpl(MicroBuf *b, int id, int dt, int runno, const char *tpl) {
     const char *p;
     for (p = tpl; *p; p++) {
         if (*p == '#') mb_printf(b, "%d", id);
         else if (*p == '@') mb_printf(b, "%d", dt);
+        else if (*p == '~') mb_printf(b, "%d", runno);
         else mb_putc(b, *p);
     }
+}
+
+static int dx_stateful_fn(const char *n) {
+    return dx_ieq(n, "SMOOTH") || dx_ieq(n, "DLINF3") ||
+           dx_ieq(n, "DELAY1") || dx_ieq(n, "DELAY3");
+}
+
+/* Assign a stable state id to every stateful call site before emitting, so
+ * all state variables can be declared once at file scope. */
+static void dx_assign_state_ids(DxGen *g, Dx *e) {
+    int i;
+    if (!e) return;
+    if (e->kind == DX_CALL && dx_stateful_fn(e->name) && !e->state_id)
+        e->state_id = ++g->next_state;
+    dx_assign_state_ids(g, e->a);
+    dx_assign_state_ids(g, e->b);
+    for (i = 0; i < e->nargs; i++) dx_assign_state_ids(g, e->args[i]);
 }
 
 static void dx_gen_expr(DxGen *g, Dx *e, MicroBuf *pre, MicroBuf *out);
@@ -912,44 +974,48 @@ static void dx_gen_call(DxGen *g, Dx *e, MicroBuf *pre, MicroBuf *out) {
         int dt = dx_var_lookup(g, "DT");
         int id = e->state_id;
         if (!id) id = e->state_id = ++g->next_state;
-        if (!e->state_declared) {
-            e->state_declared = 1;
-            mb_printf(pre, "static double _ds%d[%d]; static int _ds%d_i;\n",
-                      id, DX_MAX_STATE, id);
-        }
         mb_init(&a); mb_init(&b);
         dx_gen_expr(g, e->args[0], pre, &a);
         dx_gen_expr(g, e->args[1], pre, &b);
         mb_printf(pre, "double _da%d = %s;\n", id, a.data);
         mb_printf(pre, "double _db%d = %s;\n", id, b.data);
+        if (g->init_phase) {
+            /* Do not touch delay state while warming up: the first epoch
+             * initializes it from consistent values instead. */
+            mb_printf(pre, "double _df%d = _da%d;\n", id, id);
+            mb_printf(out, "_df%d", id);
+            mb_free(&a); mb_free(&b);
+            (void)id;
+            return;
+        }
         mb_printf(pre, "double _df%d;\n", id);
         if (dx_ieq(fn, "SMOOTH")) {
-            dx_tpl(pre, id, dt,
-                "if (!_ds#_i) { _ds#[0] = _da#; _ds#_i = 1; _df# = _da#; }\n"
-                "else { _ds#[0] += (v[@] / _db#) * (_da# - _ds#[0]); _df# = _ds#[0]; }\n");
+            dx_tpl(pre, id, dt, g->runno,
+                "if (!_ds~_#_i) { _ds~_#[0] = _da#; _ds~_#_i = 1; _df# = _da#; }\n"
+                "else { _ds~_#[0] += (v[@] / _db#) * (_da# - _ds~_#[0]); _df# = _ds~_#[0]; }\n");
         } else if (dx_ieq(fn, "DLINF3")) {
-            dx_tpl(pre, id, dt,
-                "if (!_ds#_i) { _ds#[0] = _da#; _ds#[1] = _da#; _ds#[2] = _da#; "
-                "_ds#[3] = _db# / 3.0; _ds#_i = 1; _df# = _da#; }\n"
-                "else { _ds#[2] += v[@] * (_ds#[1] - _ds#[2]) / _ds#[3]; "
-                "_ds#[1] += v[@] * (_ds#[0] - _ds#[1]) / _ds#[3]; "
-                "_ds#[0] += v[@] * (_da# - _ds#[0]) / _ds#[3]; "
-                "_ds#[3] = _db# / 3.0; _df# = _ds#[2]; }\n");
+            dx_tpl(pre, id, dt, g->runno,
+                "if (!_ds~_#_i) { _ds~_#[0] = _da#; _ds~_#[1] = _da#; _ds~_#[2] = _da#; "
+                "_ds~_#[3] = _db# / 3.0; _ds~_#_i = 1; _df# = _da#; }\n"
+                "else { _ds~_#[2] += v[@] * (_ds~_#[1] - _ds~_#[2]) / _ds~_#[3]; "
+                "_ds~_#[1] += v[@] * (_ds~_#[0] - _ds~_#[1]) / _ds~_#[3]; "
+                "_ds~_#[0] += v[@] * (_da# - _ds~_#[0]) / _ds~_#[3]; "
+                "_ds~_#[3] = _db# / 3.0; _df# = _ds~_#[2]; }\n");
         } else if (dx_ieq(fn, "DELAY1")) {
-            dx_tpl(pre, id, dt,
-                "if (!_ds#_i) { _ds#[0] = _da# * _db#; _ds#[1] = _da#; _ds#_i = 1; _df# = _da#; }\n"
-                "else { _ds#[0] += v[@] * (_da# - _ds#[1]); _ds#[1] = _ds#[0] / _db#; _df# = _ds#[1]; }\n");
+            dx_tpl(pre, id, dt, g->runno,
+                "if (!_ds~_#_i) { _ds~_#[0] = _da# * _db#; _ds~_#[1] = _da#; _ds~_#_i = 1; _df# = _da#; }\n"
+                "else { _ds~_#[0] += v[@] * (_da# - _ds~_#[1]); _ds~_#[1] = _ds~_#[0] / _db#; _df# = _ds~_#[1]; }\n");
         } else {
-            dx_tpl(pre, id, dt,
-                "if (!_ds#_i) { _ds#[0] = _ds#[2] = _ds#[4] = _da# * (_db# / 3.0); "
-                "_ds#[1] = _ds#[3] = _ds#[5] = _da#; _ds#_i = 1; _df# = _da#; }\n"
+            dx_tpl(pre, id, dt, g->runno,
+                "if (!_ds~_#_i) { _ds~_#[0] = _ds~_#[2] = _ds~_#[4] = _da# * (_db# / 3.0); "
+                "_ds~_#[1] = _ds~_#[3] = _ds~_#[5] = _da#; _ds~_#_i = 1; _df# = _da#; }\n"
                 "else { double _dl# = _db# / 3.0; "
-                "_ds#[4] += v[@] * (_ds#[3] - _ds#[5]); "
-                "_ds#[2] += v[@] * (_ds#[1] - _ds#[3]); "
-                "_ds#[3] = _ds#[2] / _dl#; "
-                "_ds#[0] += v[@] * (_da# - _ds#[1]); "
-                "_ds#[1] = _ds#[0] / _dl#; "
-                "_df# = _ds#[4] / _dl#; _ds#[5] = _df#; }\n");
+                "_ds~_#[4] += v[@] * (_ds~_#[3] - _ds~_#[5]); "
+                "_ds~_#[2] += v[@] * (_ds~_#[1] - _ds~_#[3]); "
+                "_ds~_#[3] = _ds~_#[2] / _dl#; "
+                "_ds~_#[0] += v[@] * (_da# - _ds~_#[1]); "
+                "_ds~_#[1] = _ds~_#[0] / _dl#; "
+                "_df# = _ds~_#[4] / _dl#; _ds~_#[5] = _df#; }\n");
         }
         mb_printf(out, "_df%d", id);
         mb_free(&a); mb_free(&b);
@@ -968,8 +1034,25 @@ static void dx_gen_expr(DxGen *g, Dx *e, MicroBuf *pre, MicroBuf *out) {
     case DX_VAR: {
         int idx = dx_var_lookup(g, e->name);
         if (idx < 0) cf_die(0, "dynamo: undefined variable '%s'", e->name);
-        if ((e->stage == 'J' || e->stage == 'R') && !g->init_phase) mb_printf(out, "pv[%d]", idx);
-        else mb_printf(out, "v[%d]", idx);
+        if (g->init_phase) {
+            /* Initialization resolves references on demand, like the classic
+             * interpreter: constants/initial values are already in place,
+             * everything else is computed lazily (and memoized). */
+            int q;
+            if (dx_cn_target(g, e->name)) {
+                mb_printf(out, "v[%d]", idx);
+            } else if ((q = dx_lazy_by_name(g, e->name)) >= 0) {
+                mb_printf(out, "_iget_%d(%d, v)", g->runno, q);
+            } else {
+                mb_printf(out, "v[%d]", idx);
+            }
+        } else if (e->stage == 'J' || e->stage == 'R') {
+            /* The first epoch has no previous state yet: the classic
+             * interpreter falls back to the current value. */
+            mb_printf(out, "(_first ? v[%d] : pv[%d])", idx, idx);
+        } else {
+            mb_printf(out, "v[%d]", idx);
+        }
         break;
     }
     case DX_NEG:
@@ -1337,6 +1420,7 @@ static void dx_gen_run(MicroBuf *out, int runno) {
         dx_var_add(&g, m->eqns[i].target);
         dx_walk(m->eqns[i].rhs, dx_collect_var, &g);
     }
+    for (i = 0; i < m->neqns; i++) dx_assign_state_ids(&g, m->eqns[i].rhs);
     /* table names are not quantities: drop the ones that never appear as a
      * target */
     time_i = dx_var_lookup(&g, "TIME");
@@ -1352,6 +1436,13 @@ static void dx_gen_run(MicroBuf *out, int runno) {
 
     jobs_n = dx_build_jobs(&g, jobs);
 
+    /* assign lazy initialization ids to auxiliaries, rates and supplements */
+    for (i = 0; i < m->neqns; i++) {
+        char md = m->eqns[i].mode;
+        if (md == 'A' || md == 'R' || md == 'S') g.lazy_id[i] = ++g.nlazy;
+    }
+    g.init_phase = 1;
+
     /* tables */
     for (i = 0; i < m->ntables; i++) {
         mb_printf(out, "static const double _dtbl_%d_%d[] = {", runno, i);
@@ -1360,25 +1451,49 @@ static void dx_gen_run(MicroBuf *out, int runno) {
         mb_puts(out, "};\n");
     }
     mb_puts(out, "\n");
+    for (i = 1; i <= g.next_state; i++)
+        mb_printf(out, "static double _ds%d_%d[%d]; static int _ds%d_%d_i;\n",
+                  runno, i, DX_MAX_STATE, runno, i);
+    if (g.next_state) mb_puts(out, "\n");
+
+    /* Lazy, memoized initialization of auxiliaries/rates/supplements. A
+     * reference to a quantity that is not computed yet evaluates its equation
+     * on demand, so feedback loops resolve against the values already known
+     * (constants and initial conditions), like the classic interpreter. */
+    if (g.nlazy) {
+        mb_printf(out, "static char _idone_%d[%d];\n", runno, g.nlazy);
+        mb_printf(out, "static double _iget_%d(int q, double *v) {\n", runno);
+        mb_puts(out, "    switch (q) {\n");
+        for (i = 0; i < m->neqns; i++) {
+            int q, idx;
+            if (!g.lazy_id[i]) continue;
+            q = g.lazy_id[i] - 1;
+            idx = dx_var_lookup(&g, m->eqns[i].target);
+            mb_printf(out, "    case %d: {\n", q);
+            mb_printf(out, "        if (_idone_%d[%d]) return v[%d];\n", runno, q, idx);
+            mb_printf(out, "        _idone_%d[%d] = 1;\n", runno, q);
+            dx_gen_assign(&g, out, &m->eqns[i], "        ");
+            mb_printf(out, "        return v[%d];\n", idx);
+            mb_puts(out, "    }\n");
+        }
+        mb_puts(out, "    default: break;\n    }\n    return 0.0;\n}\n\n");
+    }
 
     mb_printf(out, "static void run_%d(void) {\n", runno);
     mb_printf(out, "    double v[%d];\n", g.nvars);
     mb_printf(out, "    double pv[%d];\n", g.nvars);
     mb_puts(out, "    int epoch;\n");
+    mb_puts(out, "    int _first = 1;\n");
     mb_puts(out, "    memset(v, 0, sizeof v);\n");
     mb_puts(out, "    memset(pv, 0, sizeof pv);\n");
     for (i = 0; i < g.nvars; i++)
         mb_printf(out, "    /* v[%d] = %s */\n", i, g.vars[i].name);
 
-    /* initialization: constants and initial values. Auxiliaries and rates
-     * are computed by the first epoch's ordered pass, which sees the same
-     * state the classic interpreter starts from. */
-    g.init_phase = 1;
-    dx_order_eqns(&g, "CN", order, &nord, 1);
+    /* initialization: constants and initial values first (eager, in
+     * dependency order), then the auxiliaries and rates through the lazy
+     * resolver, which handles feedback and on-demand values. */
+    dx_order_eqns(&g, "CN", order, &nord, 1, 0);
     for (i = 0; i < nord; i++) dx_gen_assign(&g, out, &m->eqns[order[i]], "    ");
-    dx_order_eqns(&g, "ASR", order, &nord, 1);
-    for (i = 0; i < nord; i++) dx_gen_assign(&g, out, &m->eqns[order[i]], "    ");
-    g.init_phase = 0;
 
     /* system defaults (classic interpreter only sets what the deck omits) */
     if (!dx_has_target(m, "TIME")) mb_printf(out, "    v[%d] = 0.0;\n", idx_time);
@@ -1386,6 +1501,15 @@ static void dx_gen_run(MicroBuf *out, int runno) {
     if (!dx_has_target(m, "LENGTH")) mb_printf(out, "    v[%d] = 10.0;\n", idx_length);
     if (!dx_has_target(m, "PRTPER")) mb_printf(out, "    v[%d] = 0.0;\n", idx_prtper);
     if (!dx_has_target(m, "PLTPER")) mb_printf(out, "    v[%d] = 0.0;\n", idx_pltper);
+
+    if (g.nlazy) {
+        dx_order_eqns(&g, "ARS", order, &nord, 0, 1);
+        for (i = 0; i < nord; i++) {
+            int q = g.lazy_id[order[i]];
+            if (q) mb_printf(out, "    _iget_%d(%d, v);\n", runno, q - 1);
+        }
+    }
+    g.init_phase = 0;
 
     mb_puts(out, "    memcpy(pv, v, sizeof v);\n");
     mb_printf(out, "    int _steps = (int)(v[%d] / v[%d]);\n", idx_prtper, idx_dt);
@@ -1415,12 +1539,13 @@ static void dx_gen_run(MicroBuf *out, int runno) {
     mb_puts(out, "    for (epoch = 1; ; epoch++) {\n");
     mb_printf(out, "        if (!(v[%d] <= v[%d])) break;\n", idx_time, idx_length);
     mb_printf(out, "        if (!(v[%d] > 0.0)) break;\n", idx_dt);
-    dx_order_eqns(&g, "ARS", order, &nord, 0);
+    dx_order_eqns(&g, "ARS", order, &nord, 0, 1);
     for (i = 0; i < nord; i++) {
         mb_puts(out, "        {\n");
         dx_gen_assign(&g, out, &m->eqns[order[i]], "            ");
         mb_puts(out, "        }\n");
     }
+    mb_puts(out, "        _first = 0;\n");
     for (i = 0; i < jobs_n; i++) {
         DxJob *j = &jobs[i];
         int ns = 0, s = 0;
@@ -1678,4 +1803,5 @@ void micro_dynamo_to_c(const char *src, const char *path, MicroBuf *out) {
         mb_puts(out, "    return 0;\n}\n");
     }
     dx_cleanup();
+    if (getenv("CF_DYNAMO_DUMP")) fputs(out->data, stderr);
 }

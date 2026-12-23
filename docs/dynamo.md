@@ -100,6 +100,9 @@ The language reference was recovered from:
 - The original World2 and World3 decks from the public
   [bfix/dynamo](https://github.com/bfix/dynamo) collection, checked in as
   `examples/dynamo/world2.dyn` and `examples/dynamo/world3.dyn`.
+- World3 behaviour and calibration context: Pasqualino et al.,
+  "Understanding Global Systems Today - A Calibration of the World3-03
+  Model between 1995 and 2012", *Sustainability* 7(8):9864-9889, 2015.
 
 The `bfix/dynamo` Go interpreter (AGPL-3.0) is used **only as an external test
 oracle**; no code from it is included in CFabric (MIT).
@@ -112,16 +115,21 @@ same decks through the bfix interpreter when `BFX_DYNAMO` points at it:
 
 - World2: matches to the printed 6-decimal precision (max relative error
   ~1e-6 over all printed quantities).
-- World3: run structure and row counts match for all 33 runs. The STANDARD
-  run tracks the oracle within a few percent for population, capital, food and
-  resources, with a worst relative difference of ~48% on `PPOLX` during the
-  first years. Policy runs that drive quantities near zero can
-  differ by orders of magnitude in relative terms.
+- World3: run structure and row counts match for all 33 runs. The
+  standard-family runs agree within 0.35%-1.3% over 1900-2100 (the STANDARD
+  run's worst relative difference is ~1.3%). A few policy runs diverge more
+  where quantities collapse towards zero - e.g. the final non-renewable
+  resource fraction of the capital-lifetimes run is 7.7e-5 in the oracle
+  versus 0.069 here - and World3 is known to be sensitive to tiny
+  perturbations.
 
-  The residual difference comes from initialization of delayed variables
-  (`SMOOTH`/`DELAY3`) whose circular initial values the Go oracle resolves on
-  demand through its `Initial` fallback; matching it exactly would need a lazy
-  initializer. World3 is also known to be sensitive to tiny perturbations.
+The frontend reproduces the classic interpreter's declarative model: a
+memoized lazy initializer resolves circular initial values on demand (using
+constants and `N` cards as anchors), equations are ordered with Kahn's
+algorithm over the dependency graph, and the first epoch resolves old-time
+references from the current values.
+
+`CF_DYNAMO_DUMP=1` writes the generated C to stderr for debugging.
 
 Not supported yet: array subscripts and `Z(...)` arrays, `MACRO`/`MEND`,
 `SAVE`-style interactive commands, `DELAYP`, and the BASIC-style BYNAMO card
