@@ -59,7 +59,7 @@ def check_ip(data):
 
 def check_iso(data):
     check_ip(data)
-    assert len(data) == 64 * 2048, f"unexpected ISO size {len(data)}"
+    assert len(data) == 512 * 2048, f"unexpected ISO size {len(data)}"
     pvd = data[16 * 2048:]
     assert pvd[0] == 1 and pvd[1:6] == b"CD001", "missing ISO9660 primary volume descriptor"
     term = data[17 * 2048:]

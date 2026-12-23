@@ -157,7 +157,7 @@ static void write_sh2_elf(const char *out_path, const uint8_t *code, uint32_t co
 /* ---- Sega Saturn initial program --------------------------------------- */
 
 #define SATURN_IP_SECTORS  (SATURN_IP_SIZE / 2048u)   /* 16 */
-#define SATURN_ISO_SECTORS 64u                        /* 128 KiB image */
+#define SATURN_ISO_SECTORS 512u                       /* 1 MiB image (well above the 300-sector minimum track) */
 
 /* Fills a SATURN_IP_SIZE-byte initial program: system ID, security/area
  * block and the AIP (startup stub, compiled code, string pool). */
@@ -215,6 +215,10 @@ static void build_ip(uint8_t *ip, const uint8_t *stub, uint32_t str_base,
     }
     if (src) {
         memcpy(ip + 0x100, src + 0x100, 0xE00);  /* security + area codes */
+        /* The boot ROM matches the area symbols against the area code
+         * objects, so take both from the same source. */
+        memcpy(ip + 0x40, src + 0x40, 16);
+        memcpy(ip + 0x50, src + 0x50, 16);
     } else {
         /* bra SATURN_AIP_BASE ; nop */
         int32_t disp = ((int32_t)SATURN_AIP_BASE - (int32_t)(SATURN_IP_BASE + 0x100 + 4)) / 2;
