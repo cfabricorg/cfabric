@@ -5834,10 +5834,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         check_index(ctx, e->u.index.index);
         check_index(ctx, e->u.index.hi);
         bool base_builtin_container = false;
-        if (e->u.index.base->type == RS_TY_STRUCT &&
-            e->u.index.base->struct_id >= 0 &&
-            (size_t)e->u.index.base->struct_id < ctx->mod->struct_count) {
-            const RsStructDef *bcsd = &ctx->mod->structs[e->u.index.base->struct_id];
+        RsTypeKind bty = e->u.index.base->type;
+        int bsid = e->u.index.base->struct_id;
+        for (int depth = 0; depth < 8 && bty == RS_TY_PTR && bsid >= 0 &&
+                            (size_t)bsid < ctx->mod->ptr_count; depth++) {
+            const RsPtrDef *bpd = &ctx->mod->ptrs[bsid];
+            if (bpd->elem_type == RS_TY_STRUCT) {
+                bty = RS_TY_STRUCT;
+                bsid = bpd->elem_struct_id;
+                break;
+            }
+            if (bpd->elem_type != RS_TY_PTR) break;
+            bsid = bpd->elem_struct_id;
+        }
+        if (bty == RS_TY_STRUCT && bsid >= 0 &&
+            (size_t)bsid < ctx->mod->struct_count) {
+            const RsStructDef *bcsd = &ctx->mod->structs[bsid];
             base_builtin_container =
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "Vec") ||
                 type_name_starts_with_ident(bcsd->name, bcsd->name_len, "VecDeque") ||
