@@ -8528,8 +8528,10 @@ static Value expression(Lower *l, const RsExpr *e) {
                 a.type.kind == RS_TY_PTR && b.type.kind == RS_TY_PTR &&
                 a.type.id >= 0 && a.type.id == b.type.id &&
                 (size_t)a.type.id < l->mod->ptr_count &&
-                (element(l, a.type).kind == RS_TY_STRUCT ||
-                 element(l, a.type).kind == RS_TY_ENUM) &&
+                ((element(l, a.type).kind == RS_TY_STRUCT ||
+                  element(l, a.type).kind == RS_TY_ENUM) ||
+                 (e->u.binary.lhs->kind == RS_EXPR_BORROW &&
+                  e->u.binary.rhs->kind == RS_EXPR_BORROW)) &&
                 lhs_pointee && rhs_pointee) {
             Type pt = element(l, a.type);
             Value pa = a, pb = b;
