@@ -10,6 +10,36 @@ static Wire static_global_addr(Lower *l, unsigned ci) {
 static bool const_is_storage_static(Lower *l, unsigned ci) {
     return l->static_offs && ci < l->mod->const_count && l->static_offs[ci];
 }
+
+/* Element count of a storage static's initializer array, following
+ * borrows and const references. */
+static size_t static_array_len(Lower *l, unsigned ci) {
+    if (ci >= l->mod->const_count) return 0;
+    const RsExpr *arr = l->mod->consts[ci].value;
+    unsigned seen[16];
+    int nseen = 0;
+    for (int depth = 0; depth < 16 && arr; depth++) {
+        if (arr->kind == RS_EXPR_BORROW) {
+            arr = arr->u.borrow.expr;
+            continue;
+        }
+        if (arr->kind == RS_EXPR_VAR && arr->constant) {
+            unsigned nci = arr->constant - 1;
+            bool dup = false;
+            for (int si = 0; si < nseen; si++)
+                if (seen[si] == nci) dup = true;
+            if (dup || nci >= l->mod->const_count) return 0;
+            if (nseen < 16) seen[nseen++] = nci;
+            arr = l->mod->consts[nci].value;
+            continue;
+        }
+        break;
+    }
+    if (!arr) return 0;
+    if (arr->kind == RS_EXPR_ARRAY_LIT) return arr->u.array_lit.elems.count;
+    if (arr->kind == RS_EXPR_ARRAY_REPEAT) return arr->u.array_repeat.count;
+    return 0;
+}
 static bool lower_container_name_starts(const char *name, size_t len,
                                         const char *prefix);
 
@@ -8553,6 +8583,20 @@ static Value expression(Lower *l, const RsExpr *e) {
     Type t = expr_type(e);
     if (e->constant && const_is_storage_static(l, e->constant - 1)) {
         Wire addr = static_global_addr(l, e->constant - 1);
+        /* Slice/array-backed statics store the array inline at addr;
+         * reads hand out (addr, len) fat values over that storage. */
+        bool want_len = t.kind == RS_TY_SLICE;
+        if (t.kind == RS_TY_PTR && t.id >= 0 &&
+            (size_t)t.id < l->mod->ptr_count &&
+            l->mod->ptrs[t.id].elem_type == RS_TY_SLICE)
+            want_len = true;
+        if (want_len)
+            return (Value){t, addr,
+                           num((int64_t)static_array_len(l, e->constant - 1))};
+        if (t.kind == RS_TY_PTR && t.id >= 0 &&
+            (size_t)t.id < l->mod->ptr_count &&
+            l->mod->ptrs[t.id].elem_type == RS_TY_ARRAY)
+            return value(t, addr);
         return fetch(l, t, addr, 0);
     }
     if (e->constant) {

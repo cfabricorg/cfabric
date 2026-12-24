@@ -4442,6 +4442,34 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_static_slice_storage():
+    # Slice/array statics (and pointers to them) have real inline
+    # storage: writes persist, and const chains through other consts
+    # keep their length.
+    src = (
+        "const aa: [isize; 3] = [1, 2, 3];\n"
+        "const ab: &'static [isize; 3] = &aa;\n"
+        "const ac: &'static [isize] = ab;\n"
+        "static mut test: &'static mut [isize] = &mut [1];\n"
+        "static mut arr: [i32; 2] = [1, 2];\n"
+        "fn main() {\n"
+        "    let b: &[isize] = &[1, 2, 3];\n"
+        "    assert!(ac == b);\n"
+        "    assert_eq!(ac.len(), 3);\n"
+        "    unsafe {\n"
+        "        test[0] += 1;\n"
+        "        assert_eq!(test[0], 2);\n"
+        "        arr[0] = 9;\n"
+        "        assert_eq!(arr[0], 9);\n"
+        "        arr[1] = 12;\n"
+        "        assert_eq!(arr[1], 12);\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_assoc_return_and_alias_dispatch():
     # `<I as Foo>::A` return types substitute through the impl assoc
     # table at monomorphization, including same-width aliases
@@ -5216,6 +5244,7 @@ def main():
     test_general_const_nested_fields()
     test_general_cell_get_set()
     test_general_assoc_return_and_alias_dispatch()
+    test_general_static_slice_storage()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

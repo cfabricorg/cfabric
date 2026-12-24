@@ -780,6 +780,34 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                 }
             }
         }
+        {
+            const RsExpr *ibase = e->u.index.base;
+            bool storage_base = ibase && ibase->kind == RS_EXPR_VAR &&
+                                ibase->constant && l->static_offs &&
+                                (ibase->constant - 1) < l->mod->const_count &&
+                                l->static_offs[ibase->constant - 1];
+            if (storage_base && out_type->kind == RS_TY_PTR &&
+                out_type->id >= 0 &&
+                (size_t)out_type->id < l->mod->ptr_count) {
+                const RsPtrDef *ipd = &l->mod->ptrs[out_type->id];
+                Type iel = {RS_TY_INFER, -1, RS_TY_INFER, -1, 0};
+                if (ipd->elem_type == RS_TY_SLICE && ipd->elem_struct_id >= 0 &&
+                    (size_t)ipd->elem_struct_id < l->mod->slice_count) {
+                    const RsSliceDef *isl = &l->mod->slices[ipd->elem_struct_id];
+                    iel = type(isl->elem_type, isl->elem_struct_id);
+                } else if (ipd->elem_type == RS_TY_ARRAY &&
+                           ipd->arr_elem_type != RS_TY_INFER &&
+                           ipd->arr_elem_type != RS_TY_VOID) {
+                    iel = type(ipd->arr_elem_type, ipd->arr_elem_sid);
+                }
+                if (iel.kind != RS_TY_INFER) {
+                    *out_addr = indexed(l, offset(*out_addr, *out_off), iel, idx);
+                    *out_off = 0;
+                    *out_type = iel;
+                    return;
+                }
+            }
+        }
         Type el = element(l, *out_type);
         *out_addr = indexed(l, offset(*out_addr, *out_off), el, idx);
         *out_off = 0;
@@ -908,6 +936,60 @@ static bool guard_struct_target(Lower *l, Type st, Type *out_t,
 }
 
 static void assignment(Lower *l, const RsStmt *s) {
+    if (s->u.assign_s.global_assign &&
+        (s->u.assign_s.index || s->u.assign_s.field || s->u.assign_s.is_deref) &&
+        l->static_offs && s->binding < l->mod->const_count &&
+        l->static_offs[s->binding]) {
+        /* Index/field assignment into a storage static's inline array. */
+        unsigned ci = s->binding;
+        const RsConstDef *cd = &l->mod->consts[ci];
+        Type ct = {cd->type, cd->struct_id, cd->elem_type,
+                   cd->elem_struct_id, cd->array_len};
+        Wire addr = node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                         WIRE_NONE, l->static_offs[ci] - 1);
+        unsigned off = 0;
+        Type lt = {RS_TY_INFER, -1, RS_TY_INFER, -1, 0};
+        if (s->u.assign_s.index) {
+            if (ct.kind == RS_TY_ARRAY) {
+                lt = element(l, ct);
+            } else if (ct.kind == RS_TY_SLICE && ct.id >= 0 &&
+                       (size_t)ct.id < l->mod->slice_count) {
+                const RsSliceDef *sd3 = &l->mod->slices[ct.id];
+                lt = type(sd3->elem_type, sd3->elem_struct_id);
+            } else if (ct.kind == RS_TY_PTR && ct.id >= 0 &&
+                       (size_t)ct.id < l->mod->ptr_count) {
+                const RsPtrDef *pd3 = &l->mod->ptrs[ct.id];
+                if (pd3->elem_type == RS_TY_SLICE && pd3->elem_struct_id >= 0 &&
+                    (size_t)pd3->elem_struct_id < l->mod->slice_count) {
+                    const RsSliceDef *sd3 = &l->mod->slices[pd3->elem_struct_id];
+                    lt = type(sd3->elem_type, sd3->elem_struct_id);
+                } else if (pd3->elem_type == RS_TY_ARRAY &&
+                           pd3->arr_elem_type != RS_TY_INFER &&
+                           pd3->arr_elem_type != RS_TY_VOID) {
+                    lt = type(pd3->arr_elem_type, pd3->arr_elem_sid);
+                }
+            }
+            if (lt.kind != RS_TY_INFER) {
+                Wire idx3 = expression(l, s->u.assign_s.index).w;
+                addr = indexed(l, addr, lt, idx3);
+            }
+        }
+        if (lt.kind == RS_TY_INFER) {
+            (void)expression(l, s->u.assign_s.value);
+            return;
+        }
+        Value v;
+        if (s->u.assign_s.op == RS_ASSIGN_EQ) {
+            v = typed_expr(l, s->u.assign_s.value, lt);
+        } else {
+            Value rhs = expression(l, s->u.assign_s.value);
+            Value lhs = fetch(l, lt, addr, off);
+            RsBinaryOp op = s->u.assign_s.op - RS_ASSIGN_ADD;
+            v = convert(l, lt, binary(l, op, lhs, rhs));
+        }
+        put(l, addr, off, v);
+        return;
+    }
     if (s->u.assign_s.global_assign) {
         unsigned ci = s->binding;
         if (l->static_offs && ci < l->mod->const_count && l->static_offs[ci]) {
@@ -1675,10 +1757,35 @@ static bool const_encode(Lower *l, Type t, const RsExpr *e, char *buf) {
 static Wire constant_literal(Lower *l, Type t, const RsExpr *e, size_t *out_count) {
     if ((g_cf.cli_flags & CLI_VERILOG) || !e) return WIRE_NONE;
     const RsExpr *arr = e;
-    if (t.kind == RS_TY_SLICE) {
-        if (arr->kind == RS_EXPR_BORROW) arr = arr->u.borrow.expr;
-    } else if (t.kind != RS_TY_ARRAY) {
+    if (t.kind != RS_TY_SLICE && t.kind != RS_TY_ARRAY) {
         return WIRE_NONE;
+    }
+    /* Follow borrows (slice targets) and const references to the
+     * underlying array literal: `const ac: &[T] = ab;` where ab is
+     * itself a const array reference. */
+    {
+        unsigned followed4[16];
+        int nfollowed4 = 0;
+        for (int depth4 = 0; depth4 < 16 && arr; depth4++) {
+            if (t.kind == RS_TY_SLICE && arr->kind == RS_EXPR_BORROW) {
+                arr = arr->u.borrow.expr;
+                continue;
+            }
+            if (arr->kind == RS_EXPR_VAR && arr->constant) {
+                unsigned ci4 = arr->constant - 1;
+                if (ci4 >= l->mod->const_count || l->evaluating[ci4]) {
+                    arr = NULL;
+                    break;
+                }
+                l->evaluating[ci4] = true;
+                if (nfollowed4 < 16) followed4[nfollowed4++] = ci4;
+                arr = l->mod->consts[ci4].value;
+                continue;
+            }
+            break;
+        }
+        for (int fi4 = 0; fi4 < nfollowed4; fi4++)
+            l->evaluating[followed4[fi4]] = false;
     }
     if (!arr) return WIRE_NONE;
     Type at = t;
@@ -2817,10 +2924,103 @@ void rs_lower_module(RsModule *mod, const char *path) {
         const RsConstDef *cd = &mod->consts[i];
         if (!cd->is_static) continue;
         RsTypeKind k = cd->type;
-        if (!(k == RS_TY_BOOL || (k >= RS_TY_I8 && k <= RS_TY_USIZE) ||
-              k == RS_TY_F32 || k == RS_TY_F64 ||
-              k == RS_TY_I128 || k == RS_TY_U128))
+        bool scalar_static = (k == RS_TY_BOOL || (k >= RS_TY_I8 && k <= RS_TY_USIZE) ||
+                              k == RS_TY_F32 || k == RS_TY_F64 ||
+                              k == RS_TY_I128 || k == RS_TY_U128);
+        if (!scalar_static) {
+            /* Slice/array statics (and thin/fat pointers to them) get real
+             * inline storage holding the initializer array, so writes
+             * through `TEST[0] += 1` persist instead of re-evaluating a
+             * fresh literal on every use. */
+            Type ct2 = {cd->type, cd->struct_id, cd->elem_type,
+                        cd->elem_struct_id, cd->array_len};
+            Type el2 = {RS_TY_INFER, -1, RS_TY_INFER, -1, 0};
+            bool slice_like = false;
+            if (k == RS_TY_ARRAY) {
+                el2 = element(&l, ct2);
+                slice_like = !rs_type_is_unresolved(el2.kind);
+            } else if (k == RS_TY_SLICE && ct2.id >= 0 &&
+                       (size_t)ct2.id < mod->slice_count) {
+                const RsSliceDef *sd2 = &mod->slices[ct2.id];
+                el2 = type(sd2->elem_type, sd2->elem_struct_id);
+                slice_like = true;
+            } else if (k == RS_TY_PTR && ct2.id >= 0 &&
+                       (size_t)ct2.id < mod->ptr_count) {
+                const RsPtrDef *pd2 = &mod->ptrs[ct2.id];
+                if (pd2->elem_type == RS_TY_SLICE && pd2->elem_struct_id >= 0 &&
+                    (size_t)pd2->elem_struct_id < mod->slice_count) {
+                    const RsSliceDef *sd2 = &mod->slices[pd2->elem_struct_id];
+                    el2 = type(sd2->elem_type, sd2->elem_struct_id);
+                    slice_like = true;
+                } else if (pd2->elem_type == RS_TY_ARRAY &&
+                           pd2->arr_elem_type != RS_TY_INFER &&
+                           pd2->arr_elem_type != RS_TY_VOID) {
+                    el2 = type(pd2->arr_elem_type, pd2->arr_elem_sid);
+                    slice_like = true;
+                }
+            }
+            if (!slice_like || !cd->value) continue;
+            const RsExpr *arr2 = cd->value;
+            unsigned followed5[16];
+            int nfollowed5 = 0;
+            bool bad5 = false;
+            for (int depth5 = 0; depth5 < 16 && arr2; depth5++) {
+                if (arr2->kind == RS_EXPR_BORROW) {
+                    arr2 = arr2->u.borrow.expr;
+                    continue;
+                }
+                if (arr2->kind == RS_EXPR_VAR && arr2->constant) {
+                    unsigned ci5 = arr2->constant - 1;
+                    if (ci5 >= mod->const_count || l.evaluating[ci5]) { bad5 = true; arr2 = NULL; break; }
+                    l.evaluating[ci5] = true;
+                    if (nfollowed5 < 16) followed5[nfollowed5++] = ci5;
+                    arr2 = mod->consts[ci5].value;
+                    continue;
+                }
+                break;
+            }
+            size_t count5 = 0;
+            if (!bad5 && arr2 && arr2->kind == RS_EXPR_ARRAY_LIT)
+                count5 = arr2->u.array_lit.elems.count;
+            else if (!bad5 && arr2 && arr2->kind == RS_EXPR_ARRAY_REPEAT)
+                count5 = arr2->u.array_repeat.count;
+            for (int fi5 = 0; fi5 < nfollowed5; fi5++)
+                l.evaluating[followed5[fi5]] = false;
+            if (!count5 || bad5 || !arr2) continue;
+            unsigned esz5 = layout(&l, el2).size;
+            if (!esz5 || count5 > 8192 / esz5) continue;
+            size_t bytes5 = (size_t)esz5 * count5;
+            size_t alloc5 = (bytes5 + 7) & ~(size_t)7;
+            if (!alloc5) alloc5 = 8;
+            char *buf5 = (char *)calloc(1, alloc5);
+            if (!buf5) continue;
+            Type at5 = {RS_TY_ARRAY, -1, el2.kind, el2.id, count5};
+            bool enc5 = const_encode(&l, at5, arr2, buf5);
+            if (!enc5) { free(buf5); continue; }
+            if (g_cf.global_count >= MAX_GLOBALS) { free(buf5); continue; }
+            uint32_t off5 = (g_cf.data_used + 7u) & ~7u;
+            if (off5 + alloc5 > DATA_ARENA_SIZE) { free(buf5); continue; }
+            GlobalVar *gv5 = &g_cf.globals[g_cf.global_count++];
+            memset(gv5, 0, sizeof(*gv5));
+            gv5->type = abi_type(scalar(RS_TY_I64));
+            gv5->data_off = off5;
+            gv5->byte_size = (uint32_t)alloc5;
+            gv5->alignment = 8;
+            gv5->has_init = 1;
+            gv5->is_static = 1;
+            snprintf(gv5->name, sizeof(gv5->name), "__cf_rs_static_%zu", i);
+            g_cf.data_used = off5 + (uint32_t)alloc5;
+            for (size_t w5 = 0; w5 < alloc5; w5 += 8) {
+                uint64_t word5 = 0;
+                memcpy(&word5, buf5 + w5, 8);
+                cf_record_global_initializer((GlobalInit){
+                    off5 + (uint32_t)w5, MEM_I64, INIT_VALUE, 0,
+                    (int64_t)word5});
+            }
+            free(buf5);
+            l.static_offs[i] = off5 + 1;
             continue;
+        }
         if (g_cf.global_count >= MAX_GLOBALS) continue;
         uint32_t off = (g_cf.data_used + 7u) & ~7u;
         if (off + 8 > DATA_ARENA_SIZE) continue;
