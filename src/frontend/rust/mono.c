@@ -436,6 +436,9 @@ static void subst_expr_types(RsModule *mod, RsExpr *e,
         break;
     case RS_EXPR_PATH:
         subst_path_type_name(mod, e, args, sids, argc, span);
+        if (e->qual_trait_name)
+            rs_subst_generic_type(mod, &e->qual_self_type, &e->qual_self_sid,
+                                  NULL, NULL, NULL, args, sids, argc, span);
         if (e->u.path.is_call)
             for (size_t i = 0; i < e->u.path.args.count; i++)
                 subst_expr_types(mod, e->u.path.args.items[i], args, sids, argc, span);

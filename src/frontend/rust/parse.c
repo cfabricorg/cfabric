@@ -6680,6 +6680,43 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
     int tsid = -1;
     if (!resolve_type_prefix(p, base, span, &tname, &tlen, &tkind, &tsid) ||
         (tkind != RS_TY_STRUCT && tkind != RS_TY_ENUM)) {
+        if (base->count >= 2) {
+            /* Assoc fn with turbofish (`Type::method::<T>(...)`): build a
+             * proper PATH expr from the type prefix + last segment. */
+            MgPath tp2 = *base;
+            tp2.count--;
+            const char *tn2 = NULL;
+            size_t tl2 = 0;
+            RsTypeKind tk2 = RS_TY_INFER;
+            int ts2 = -1;
+            if (resolve_type_prefix(p, &tp2, span, &tn2, &tl2, &tk2, &ts2) &&
+                (tk2 == RS_TY_STRUCT || tk2 == RS_TY_ENUM)) {
+                (void)match(p, RS_TOK_COLONCOLON);
+                RsTypeKind ta2[8];
+                int ts2a[8];
+                size_t tc2[8] = {0};
+                size_t tac2 = 0;
+                if (cur(p)->kind == RS_TOK_LT)
+                    tac2 = parse_type_arg_list(p, ta2, ts2a, tc2);
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+                e->struct_id = -1;
+                e->u.path.type_name = tn2;
+                e->u.path.type_len = tl2;
+                e->u.path.member = base->segs[base->count - 1];
+                e->u.path.member_len = base->lens[base->count - 1];
+                e->explicit_type_count = tac2 < 8 ? tac2 : 8;
+                for (size_t ti4 = 0; ti4 < e->explicit_type_count; ti4++) {
+                    e->explicit_types[ti4] = ta2[ti4];
+                    e->explicit_sids[ti4] = ts2a[ti4];
+                }
+                if (cur(p)->kind == RS_TOK_LPAREN) {
+                    advance(p);
+                    e->u.path.is_call = true;
+                    parse_call_args_list(p, &e->u.path.args);
+                }
+                return e;
+            }
+        }
         if (cur(p)->kind == RS_TOK_LT) {
             RsTypeKind _a[8];
             int _s[8];
@@ -6909,6 +6946,13 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         expect(p, RS_TOK_COLONCOLON);
         RsTok member = expect(p, RS_TOK_ID);
+        const char *qual_trait0 = has_as ? trait_name : NULL;
+        size_t qual_trait0_len = has_as ? trait_len : 0;
+        const char *qual_assoc0 = member.text;
+        size_t qual_assoc0_len = member.text_len;
+        RsTypeKind qual_targs[8];
+        int qual_tsids[8];
+        size_t qual_tcount = 0;
         while (cur(p)->kind == RS_TOK_COLONCOLON) {
             advance(p);
             split_shl_to_lt(p);
@@ -6916,7 +6960,14 @@ static RsExpr *parse_primary(RsParser *p) {
                 RsTypeKind mtargs[8];
                 int msids[8];
                 size_t mcargs[8] = {0};
-                (void)parse_type_arg_list(p, mtargs, msids, mcargs);
+                size_t mtac = parse_type_arg_list(p, mtargs, msids, mcargs);
+                if (!qual_tcount) {
+                    qual_tcount = mtac < 8 ? mtac : 8;
+                    for (size_t ti3 = 0; ti3 < qual_tcount; ti3++) {
+                        qual_targs[ti3] = mtargs[ti3];
+                        qual_tsids[ti3] = msids[ti3];
+                    }
+                }
                 continue;
             }
             if (cur(p)->kind == RS_TOK_ID) {
@@ -6930,6 +6981,19 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, tok.span);
         e->struct_id = -1;
+        e->qual_self_type = qkind;
+        e->qual_self_sid = qsid;
+        e->qual_trait_name = qual_trait0;
+        e->qual_trait_len = qual_trait0_len;
+        e->qual_assoc_name = qual_assoc0;
+        e->qual_assoc_len = qual_assoc0_len;
+        if (qual_tcount) {
+            e->explicit_type_count = qual_tcount;
+            for (size_t ti3 = 0; ti3 < qual_tcount; ti3++) {
+                e->explicit_types[ti3] = qual_targs[ti3];
+                e->explicit_sids[ti3] = qual_tsids[ti3];
+            }
+        }
         e->u.path.type_name = trait_name;
         e->u.path.type_len = trait_len;
         e->u.path.member = member.text;

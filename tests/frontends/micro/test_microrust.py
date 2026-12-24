@@ -4442,6 +4442,32 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_qualified_assoc_calls():
+    # `<Self as Trait>::method()` (and generic variants with turbofish)
+    # dispatch to the impl for the qualified self type, including
+    # chained `<T as Foo>::U::method()` associated-type paths.
+    src = (
+        "trait Foo { type U; }\n"
+        "trait Bar { fn method() -> u32; fn generic_method<T>() -> usize; }\n"
+        "struct MyFoo;\n"
+        "struct MyBar;\n"
+        "impl Foo for MyFoo { type U = MyBar; }\n"
+        "impl Bar for MyBar { fn method() -> u32 { 2u32 } fn generic_method<T>() -> usize { size_of::<T>() } }\n"
+        "fn foo<T>() where T: Foo, T::U: Bar {\n"
+        "    assert_eq!(2u32, <T as Foo>::U::method());\n"
+        "    assert_eq!(8usize, <T as Foo>::U::generic_method::<f64>());\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(2u32, <MyBar as Bar>::method());\n"
+        "    assert_eq!(8usize, <MyBar as Bar>::generic_method::<f64>());\n"
+        "    assert_eq!(8usize, MyBar::generic_method::<f64>());\n"
+        "    foo::<MyFoo>();\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_enumerate_items():
     # enumerate() over into_iter()/iter() yields (index, value) with
     # owned values for into_iter and references for iter.
@@ -5402,6 +5428,7 @@ def main():
     test_general_ref_pattern_bindings()
     test_general_user_eq_partial_cmp_ops()
     test_general_enumerate_items()
+    test_general_qualified_assoc_calls()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

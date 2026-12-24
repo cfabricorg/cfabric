@@ -347,6 +347,14 @@ struct RsExpr {
     RsTypeKind explicit_types[8];
     int explicit_sids[8];
     size_t explicit_type_count;
+    /* Qualified paths `<Self as Trait>::Assoc::member`: self type and
+     * trait/assoc names recorded at parse time for impl resolution. */
+    RsTypeKind qual_self_type;
+    int qual_self_sid;
+    const char *qual_trait_name;
+    size_t qual_trait_len;
+    const char *qual_assoc_name;
+    size_t qual_assoc_len;
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
         struct { double val; RsTypeKind suffix; } float_lit;

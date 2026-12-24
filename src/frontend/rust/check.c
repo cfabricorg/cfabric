@@ -161,6 +161,18 @@ static const RsFn *find_fn(const RsModule *mod, const char *name, size_t len) {
     return NULL;
 }
 
+/* Like find_fn but also returns generic templates (for qualified-name
+ * resolution, which instantiates them with explicit arguments). */
+static const RsFn *find_fn_incl_generic(const RsModule *mod, const char *name,
+                                        size_t len) {
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (fn->is_test && !mod->test_mode) continue;
+        if (fn->name_len == len && memcmp(fn->name, name, len) == 0) return fn;
+    }
+    return NULL;
+}
+
 static int find_field(const RsModule *mod, int struct_id,
                       const char *name, size_t len) {
     if (struct_id < 0 || (size_t)struct_id >= mod->struct_count) return -1;
@@ -5286,6 +5298,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             break;
         }
         const RsFn *fn = find_fn(ctx->mod, e->u.call.name, e->u.call.name_len);
+        if (!fn && e->explicit_type_count > 0)
+            fn = find_fn_incl_generic(ctx->mod, e->u.call.name,
+                                      e->u.call.name_len);
         bool builtin_drop_call =
             (e->u.call.name_len == 4 && memcmp(e->u.call.name, "drop", 4) == 0) ||
             (e->u.call.name_len == 13 &&
@@ -5417,6 +5432,40 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 check_fn_once(ctx->mod, (RsFn *)nfn);
                         }
                     }
+                }
+            }
+            if (fn->type_param_count > 0 && fn->template_fidx < 0 &&
+                e->explicit_type_count > 0 && !fn->generic_impl_body) {
+                /* Direct call to a generic template (e.g. turbofish assoc
+                 * fn `MyBar::gm::<f64>()` resolved by name at parse time):
+                 * instantiate it with the explicit arguments. */
+                RsTypeKind gt7[8];
+                int gs7[8];
+                RsTypeKind ge7[8];
+                int ges7[8];
+                size_t ga7[8];
+                for (size_t ti7 = 0; ti7 < 8; ti7++) {
+                    gt7[ti7] = ti7 < e->explicit_type_count
+                                   ? e->explicit_types[ti7] : RS_TY_INFER;
+                    gs7[ti7] = ti7 < e->explicit_type_count
+                                   ? e->explicit_sids[ti7] : -1;
+                    ge7[ti7] = RS_TY_INFER;
+                    ges7[ti7] = -1;
+                    ga7[ti7] = 0;
+                }
+                int tpl_idx7 = (int)(fn - ctx->mod->fns);
+                int owner7 = fn->module_id;
+                size_t mlen7 = 0;
+                const char *mname7 = rs_mono_instantiate_fn(
+                    ctx->mod, owner7, tpl_idx7, gt7, gs7, ge7, ges7, ga7, &mlen7);
+                const RsFn *nfn7 = mname7 ? find_fn(ctx->mod, mname7, mlen7) : NULL;
+                if (nfn7) {
+                    e->callee = nfn7;
+                    e->u.call.name = mname7;
+                    e->u.call.name_len = mlen7;
+                    fn = nfn7;
+                    if (!nfn7->checked)
+                        check_fn_once(ctx->mod, (RsFn *)nfn7);
                 }
             }
             if (fn->generic_impl_body)
@@ -7087,6 +7136,94 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+            if (!e->callee && e->qual_trait_name &&
+                !rs_type_is_unresolved(e->qual_self_type)) {
+                /* `<Self as Trait>::method()` with no receiver argument:
+                 * dispatch to the impl for the qualified self type. */
+                const char *snm2 = NULL;
+                size_t snl2 = 0;
+                if (e->qual_self_type == RS_TY_STRUCT && e->qual_self_sid >= 0 &&
+                    (size_t)e->qual_self_sid < ctx->mod->struct_count) {
+                    snm2 = ctx->mod->structs[e->qual_self_sid].name;
+                    snl2 = ctx->mod->structs[e->qual_self_sid].name_len;
+                } else if (e->qual_self_type == RS_TY_ENUM &&
+                           e->qual_self_sid >= 0 &&
+                           (size_t)e->qual_self_sid < ctx->mod->enum_count) {
+                    snm2 = ctx->mod->enums[e->qual_self_sid].name;
+                    snl2 = ctx->mod->enums[e->qual_self_sid].name_len;
+                } else if (e->qual_self_type >= RS_TY_BOOL &&
+                           e->qual_self_type <= RS_TY_F64) {
+                    snm2 = rs_type_name(e->qual_self_type);
+                    snl2 = strlen(snm2);
+                }
+                if (snm2) {
+                    const char *tn4 = snm2;
+                    size_t tnl4 = snl2;
+                    if (e->qual_assoc_name &&
+                        !(e->qual_assoc_len == e->u.path.member_len &&
+                          memcmp(e->qual_assoc_name, e->u.path.member,
+                                 e->qual_assoc_len) == 0)) {
+                        RsTypeKind aty4;
+                        int asid4;
+                        if (rs_lookup_impl_assoc_type_trait(
+                                snm2, snl2, e->qual_trait_name, e->qual_trait_len,
+                                e->qual_assoc_name, e->qual_assoc_len,
+                                &aty4, &asid4)) {
+                            if (aty4 == RS_TY_STRUCT && asid4 >= 0 &&
+                                (size_t)asid4 < ctx->mod->struct_count) {
+                                tn4 = ctx->mod->structs[asid4].name;
+                                tnl4 = ctx->mod->structs[asid4].name_len;
+                            } else if (aty4 == RS_TY_ENUM && asid4 >= 0 &&
+                                       (size_t)asid4 < ctx->mod->enum_count) {
+                                tn4 = ctx->mod->enums[asid4].name;
+                                tnl4 = ctx->mod->enums[asid4].name_len;
+                            } else if (aty4 >= RS_TY_BOOL && aty4 <= RS_TY_F64) {
+                                tn4 = rs_type_name(aty4);
+                                tnl4 = strlen(tn4);
+                            }
+                        }
+                    }
+                    if (tnl4 + 2 + e->u.path.member_len < 512) {
+                        char im4[512];
+                        memcpy(im4, tn4, tnl4);
+                        im4[tnl4] = '_';
+                        im4[tnl4 + 1] = '_';
+                        memcpy(im4 + tnl4 + 2, e->u.path.member,
+                               e->u.path.member_len);
+                        const RsFn *ifn4 = find_fn_incl_generic(
+                            ctx->mod, im4, tnl4 + 2 + e->u.path.member_len);
+                        if (ifn4 && ifn4->type_param_count > 0 &&
+                            e->explicit_type_count > 0) {
+                            RsTypeKind gt6[8];
+                            int gs6[8];
+                            RsTypeKind ge6[8];
+                            int ges6[8];
+                            size_t ga6[8];
+                            for (size_t ti6 = 0; ti6 < 8; ti6++) {
+                                gt6[ti6] = ti6 < e->explicit_type_count
+                                               ? e->explicit_types[ti6] : RS_TY_INFER;
+                                gs6[ti6] = ti6 < e->explicit_type_count
+                                               ? e->explicit_sids[ti6] : -1;
+                                ge6[ti6] = RS_TY_INFER;
+                                ges6[ti6] = -1;
+                                ga6[ti6] = 0;
+                            }
+                            size_t mlen6 = 0;
+                            const char *mname6 = rs_mono_instantiate_fn(
+                                ctx->mod, ifn4->module_id,
+                                (int)(ifn4 - ctx->mod->fns),
+                                gt6, gs6, ge6, ges6, ga6, &mlen6);
+                            const RsFn *ifn6 = mname6 ? find_fn(ctx->mod, mname6, mlen6) : NULL;
+                            if (ifn6) ifn4 = ifn6;
+                        }
+                        if (ifn4 && ifn4->param_count == e->u.path.args.count) {
+                            e->callee = ifn4;
+                            e->type = ifn4->ret_type;
+                            e->struct_id = ifn4->ret_struct_id;
+                        }
+                    }
+                }
+            }
             if (!e->callee) {
                 e->type = sig->ret_type;
                 e->struct_id = sig->ret_struct_id;
@@ -8116,7 +8253,92 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             mangled[tlen + 1] = '_';
             memcpy(mangled + tlen + 2, e->u.path.member, mlen);
             size_t flen = tlen + 2 + mlen;
-            const RsFn *fn = find_fn(ctx->mod, mangled, flen);
+            const RsFn *fn = NULL;
+            if (e->qual_trait_name &&
+                !rs_type_is_unresolved(e->qual_self_type)) {
+                const char *sn2 = NULL;
+                size_t snl2 = 0;
+                if (e->qual_self_type == RS_TY_STRUCT && e->qual_self_sid >= 0 &&
+                    (size_t)e->qual_self_sid < ctx->mod->struct_count) {
+                    sn2 = ctx->mod->structs[e->qual_self_sid].name;
+                    snl2 = ctx->mod->structs[e->qual_self_sid].name_len;
+                } else if (e->qual_self_type == RS_TY_ENUM &&
+                           e->qual_self_sid >= 0 &&
+                           (size_t)e->qual_self_sid < ctx->mod->enum_count) {
+                    sn2 = ctx->mod->enums[e->qual_self_sid].name;
+                    snl2 = ctx->mod->enums[e->qual_self_sid].name_len;
+                } else if (e->qual_self_type >= RS_TY_BOOL &&
+                           e->qual_self_type <= RS_TY_F64) {
+                    sn2 = rs_type_name(e->qual_self_type);
+                    snl2 = strlen(sn2);
+                }
+                if (sn2) {
+                    const char *tn3 = sn2;
+                    size_t tnl3 = snl2;
+                    char abuf[256];
+                    if (e->qual_assoc_name &&
+                        !(e->qual_assoc_len == e->u.path.member_len &&
+                          memcmp(e->qual_assoc_name, e->u.path.member,
+                                 e->qual_assoc_len) == 0)) {
+                        RsTypeKind aty2;
+                        int asid2;
+                        if (rs_lookup_impl_assoc_type_trait(
+                                sn2, snl2, e->qual_trait_name, e->qual_trait_len,
+                                e->qual_assoc_name, e->qual_assoc_len,
+                                &aty2, &asid2)) {
+                            if (aty2 == RS_TY_STRUCT && asid2 >= 0 &&
+                                (size_t)asid2 < ctx->mod->struct_count) {
+                                tn3 = ctx->mod->structs[asid2].name;
+                                tnl3 = ctx->mod->structs[asid2].name_len;
+                            } else if (aty2 == RS_TY_ENUM && asid2 >= 0 &&
+                                       (size_t)asid2 < ctx->mod->enum_count) {
+                                tn3 = ctx->mod->enums[asid2].name;
+                                tnl3 = ctx->mod->enums[asid2].name_len;
+                            } else if (aty2 >= RS_TY_BOOL && aty2 <= RS_TY_F64) {
+                                tn3 = rs_type_name(aty2);
+                                tnl3 = strlen(tn3);
+                            }
+                        }
+                    }
+                    if (tn3 == sn2 || tn3) {
+                        size_t ql3 = tnl3;
+                        if (ql3 + 2 + mlen < sizeof(abuf)) {
+                            memcpy(abuf, tn3, ql3);
+                            abuf[ql3] = '_';
+                            abuf[ql3 + 1] = '_';
+                            memcpy(abuf + ql3 + 2, e->u.path.member, mlen);
+                            fn = find_fn_incl_generic(ctx->mod, abuf,
+                                                       ql3 + 2 + mlen);
+                        }
+                    }
+                }
+            }
+            if (!fn)
+                fn = e->explicit_type_count > 0
+                         ? find_fn_incl_generic(ctx->mod, mangled, flen)
+                         : find_fn(ctx->mod, mangled, flen);
+            if (fn && fn->type_param_count > 0 && e->explicit_type_count > 0) {
+                RsTypeKind gt5[8];
+                int gs5[8];
+                RsTypeKind ge5[8];
+                int ges5[8];
+                size_t ga5[8];
+                for (size_t ti5 = 0; ti5 < 8; ti5++) {
+                    gt5[ti5] = ti5 < e->explicit_type_count
+                                   ? e->explicit_types[ti5] : RS_TY_INFER;
+                    gs5[ti5] = ti5 < e->explicit_type_count
+                                   ? e->explicit_sids[ti5] : -1;
+                    ge5[ti5] = RS_TY_INFER;
+                    ges5[ti5] = -1;
+                    ga5[ti5] = 0;
+                }
+                size_t mlen5 = 0;
+                const char *mname5 = rs_mono_instantiate_fn(
+                    ctx->mod, fn->module_id, (int)(fn - ctx->mod->fns),
+                    gt5, gs5, ge5, ges5, ga5, &mlen5);
+                const RsFn *ifn5 = mname5 ? find_fn(ctx->mod, mname5, mlen5) : NULL;
+                if (ifn5) fn = ifn5;
+            }
             if (!fn) {
                 RsTypeKind aat[8];
                 int aas[8];
