@@ -6125,8 +6125,32 @@ static Value method(Lower *l, const RsExpr *e) {
     if (a.type.kind == RS_TY_SLICE && e->type == RS_TY_STRUCT &&
         e->struct_id >= 0 && (size_t)e->struct_id < l->mod->struct_count &&
         l->mod->structs[e->struct_id].iter_def > 0 &&
-        l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
-            RS_ITER_SLICE) {
+        (l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_SLICE ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_MAP ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_FILTER ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_FILTER_MAP ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_SCAN ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_TAKE ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_SKIP ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_TAKE_WHILE ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_SKIP_WHILE ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_CHAIN ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_FLATTEN ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_ENUMERATE ||
+         l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1].kind ==
+             RS_ITER_ABSTRACT)) {
         Value sv = iter_slice_from_value_ex(
             l, a, slice_iter_want_ptr(e->u.method_call.receiver));
         /* Bound slice-typed iterators (`let mut it = v.into_iter()`)
