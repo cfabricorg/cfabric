@@ -4442,6 +4442,24 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_fn_sharing_struct_name():
+    # A free fn sharing its return struct's name wins the call
+    # expression over the struct constructor.
+    src = (
+        "mod kitty {\n"
+        "    pub struct cat { meows: usize, name: String }\n"
+        "    impl cat { pub fn get_name(&self) -> String { self.name.clone() } }\n"
+        "    pub fn cat(in_name: String) -> cat { cat { name: in_name, meows: 0 } }\n"
+        "}\n"
+        "use kitty::cat;\n"
+        "fn main() {\n"
+        "    assert_eq!(cat(\"Spreckles\".to_string()).get_name(), \"Spreckles\".to_string());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_blanket_impl_where_bound():
     # Blanket impls whose bound comes from a where clause are recorded
     # for bound checking, and primitives satisfy builtin traits
@@ -5474,6 +5492,7 @@ def main():
     test_general_qualified_assoc_calls()
     test_general_trait_param_assoc_in_defaults()
     test_general_blanket_impl_where_bound()
+    test_general_fn_sharing_struct_name()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

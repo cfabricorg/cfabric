@@ -6052,6 +6052,24 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         }
         if (full.kind == RS_MG_ITEM_STRUCT) {
             if (cur(p)->kind == RS_TOK_LPAREN) {
+                /* A free fn sharing the struct's name wins the call
+                 * (`fn cat(...) -> cat` used as `cat(x)`). */
+                bool has_same_named_fn = false;
+                for (size_t fi9 = 0; fi9 < p->mod->fn_count; fi9++)
+                    if (p->mod->fns[fi9].name_len == full.mlen &&
+                        memcmp(p->mod->fns[fi9].name, full.mangled, full.mlen) == 0) {
+                        has_same_named_fn = true;
+                        break;
+                    }
+                if (has_same_named_fn) {
+                    advance(p);
+                    RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+                    ce->u.call.name = full.mangled;
+                    ce->u.call.name_len = full.mlen;
+                    parse_call_args_list(p, &ce->u.call.args);
+                    ce->struct_id = -1;
+                    return ce;
+                }
                 int sid = rs_find_struct(p->mod, full.mangled, full.mlen);
                 if (sid < 0)
                     cf_micro_diag_error_at(span.line, span.col,
