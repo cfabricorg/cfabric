@@ -5914,6 +5914,31 @@ def test_general_str_slice_compare_and_debug():
     run_rs(src, expect_out="ok")
 
 
+def test_general_closure_pattern_params_and_swap():
+    # Annotated tuple-pattern closure parameters destructure as a
+    # single parameter; &ref closure params parse; bare swap via
+    # use std::mem::swap works; @ bindings in if-let work.
+    src = (
+        "use std::mem::swap;\n"
+        "fn main() {\n"
+        "    let f = |(x, y): (isize, isize)| { assert_eq!(x, 1); assert_eq!(y, 2); };\n"
+        "    f((1, 2));\n"
+        "    let (mut a, mut b) = (1, 2);\n"
+        "    swap(&mut a, &mut b);\n"
+        "    assert_eq!((a, b), (2, 1));\n"
+        "    let o = Some(&3);\n"
+        "    let _ = o.map(|&ref v| v);\n"
+        "    enum E { Two(usize) }\n"
+        "    if let whole @ E::Two(n) = E::Two(42) {\n"
+        "        assert_eq!(n, 42);\n"
+        "        match whole { E::Two(m) => assert_eq!(m, 42) }\n"
+        "    } else { panic!(\"no\"); }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6249,6 +6274,7 @@ def main():
     test_general_absolute_use_and_misc_parse_edges()
     test_general_trait_object_and_unnamed_param_parse()
     test_general_str_slice_compare_and_debug()
+    test_general_closure_pattern_params_and_swap()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

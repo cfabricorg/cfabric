@@ -9908,6 +9908,14 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
     size_t pcount = 0;
 
+    bool have_destr = false;
+    const char *destr_names[16];
+    size_t destr_lens[16];
+    bool destr_mut[16];
+    size_t destr_count = 0;
+    const char *destr_synth = NULL;
+    size_t destr_synth_len = 0;
+
     if (match(p, RS_TOK_OROR)) {
 
         /* zero-arg closure: || expr */
@@ -9928,61 +9936,102 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
                 }
 
+                split_andand_to_amp(p);
+
                 (void)match(p, RS_TOK_AMP);
 
                 (void)match(p, RS_TOK_LABEL);
 
                 bool is_mut = match(p, RS_TOK_MUT);
 
-                if (match(p, RS_TOK_LPAREN)) {
+                if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+                    memcmp(cur(p)->text, "ref", 3) == 0) {
 
-                    while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+                    advance(p);
 
-                        bool emut = match(p, RS_TOK_MUT);
+                    if (match(p, RS_TOK_MUT)) is_mut = true;
 
-                        (void)match(p, RS_TOK_AMP);
+                }
 
-                        RsTok ename = expect(p, RS_TOK_ID);
+                    if (match(p, RS_TOK_LPAREN)) {
 
-                        if (pcount < 16) {
+                        const char *dnames[16];
+                        size_t dlens[16];
+                        bool dmuts[16];
+                        size_t dcount = 0;
+                        RsSpan dspan = cur(p)->span;
 
-                            tmp[pcount++] = (RsParam){
+                        while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
 
-                                .name = ename.text,
+                            bool emut = match(p, RS_TOK_MUT);
 
-                                .name_len = ename.text_len,
+                            (void)match(p, RS_TOK_AMP);
 
-                                .is_mut = emut,
+                            RsTok ename = expect(p, RS_TOK_ID);
 
-                                .type = rs_type_unknown(p->mod, ename.span,
+                            if (dcount < 16) {
+                                dnames[dcount] = ename.text;
+                                dlens[dcount] = ename.text_len;
+                                dmuts[dcount] = emut;
+                                dcount++;
+                            }
 
-                                                        RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                            if (!match(p, RS_TOK_COMMA)) break;
 
-                                                        "untyped closure parameter"),
+                        }
 
-                                .struct_id = -1,
+                        expect(p, RS_TOK_RPAREN);
 
-                                .span = ename.span
-
-                            };
-
+                        int dsid = -1;
+                        RsTypeKind dty = RS_TY_INFER;
+                        bool annotated = false;
+                        if (match(p, RS_TOK_COLON)) {
+                            annotated = true;
+                            dty = parse_type(p, &dsid);
+                        }
+                        if (annotated && !have_destr) {
+                            have_destr = true;
+                            destr_count = dcount;
+                            for (size_t di = 0; di < dcount; di++) {
+                                destr_names[di] = dnames[di];
+                                destr_lens[di] = dlens[di];
+                                destr_mut[di] = dmuts[di];
+                            }
+                            char *pn = (char *)rs_alloc(&p->mod->arena, 32);
+                            int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+                            destr_synth = pn;
+                            destr_synth_len = (size_t)pnl;
+                            if (pcount < 16) {
+                                tmp[pcount++] = (RsParam){
+                                    .name = pn,
+                                    .name_len = (size_t)pnl,
+                                    .type = dty,
+                                    .struct_id = dsid,
+                                    .span = dspan
+                                };
+                            }
+                        } else {
+                            for (size_t di = 0; di < dcount && pcount < 16; di++) {
+                                tmp[pcount++] = (RsParam){
+                                    .name = dnames[di],
+                                    .name_len = dlens[di],
+                                    .is_mut = dmuts[di],
+                                    .type = rs_type_unknown(p->mod, dspan,
+                                                            RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                            "untyped closure parameter"),
+                                    .struct_id = -1,
+                                    .span = dspan
+                                };
+                            }
                         }
 
                         if (!match(p, RS_TOK_COMMA)) break;
 
+                        if (cur(p)->kind == RS_TOK_PIPE) break;
+
+                        continue;
+
                     }
-
-                    expect(p, RS_TOK_RPAREN);
-
-                    if (match(p, RS_TOK_COLON)) (void)parse_type(p, NULL);
-
-                    if (!match(p, RS_TOK_COMMA)) break;
-
-                    if (cur(p)->kind == RS_TOK_PIPE) break;
-
-                    continue;
-
-                }
 
                 if (cur(p)->kind == RS_TOK_ID) {
 
@@ -10158,6 +10207,36 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
         fn.body.tail = parse_expr(p);
 
+    }
+
+    if (have_destr) {
+        /* Extract tuple-pattern bindings from the synthetic param. */
+        RsStmt **nitems = (RsStmt **)rs_alloc(
+            &p->mod->arena, (destr_count + fn.body.count) * sizeof(RsStmt *));
+        for (size_t di = 0; di < destr_count; di++) {
+            RsExpr *pref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, let_tok.span);
+            pref->u.var.name = destr_synth;
+            pref->u.var.len = destr_synth_len;
+            pref->struct_id = -1;
+            RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, let_tok.span);
+            idx->u.tuple_index.base = pref;
+            idx->u.tuple_index.index = di;
+            idx->u.tuple_index.implicit_for = true;
+            idx->struct_id = -1;
+            RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, let_tok.span);
+            bs->u.let_s.is_mut = destr_mut[di];
+            bs->u.let_s.name = destr_names[di];
+            bs->u.let_s.name_len = destr_lens[di];
+            bs->u.let_s.type = RS_TY_INFER;
+            bs->u.let_s.struct_id = -1;
+            bs->u.let_s.init = idx;
+            nitems[di] = bs;
+        }
+        for (size_t bi = 0; bi < fn.body.count; bi++)
+            nitems[destr_count + bi] = fn.body.items[bi];
+        fn.body.items = nitems;
+        fn.body.count += destr_count;
+        fn.body.cap = fn.body.count;
     }
 
     expect(p, RS_TOK_SEMI);
@@ -14611,6 +14690,7 @@ static RsExpr *parse_primary(RsParser *p) {
 
         size_t pcount = 0;
 
+
         if (!match(p, RS_TOK_OROR)) {
 
             expect(p, RS_TOK_PIPE);
@@ -14627,9 +14707,20 @@ static RsExpr *parse_primary(RsParser *p) {
 
                     }
 
+                    split_andand_to_amp(p);
+
                     (void)match(p, RS_TOK_AMP);
 
                     bool is_mut = match(p, RS_TOK_MUT);
+
+                    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+                        memcmp(cur(p)->text, "ref", 3) == 0) {
+
+                        advance(p);
+
+                        if (match(p, RS_TOK_MUT)) is_mut = true;
+
+                    }
 
                     if (match(p, RS_TOK_LPAREN)) {
 
@@ -16275,6 +16366,64 @@ static RsExpr *parse_primary(RsParser *p) {
             blk->u.if_expr.has_else = true;
 
             blk->u.if_expr.else_blk.tail = b;
+
+            return blk;
+
+        }
+
+        bool user_swap_fn = false;
+
+        if (tok.text_len == 4 && memcmp(tok.text, "swap", 4) == 0) {
+            for (size_t fi9 = 0; fi9 < p->mod->fn_count; fi9++)
+                if (p->mod->fns[fi9].name_len == 4 &&
+                    memcmp(p->mod->fns[fi9].name, "swap", 4) == 0)
+                    user_swap_fn = true;
+        }
+
+        if (tok.text_len == 4 && memcmp(tok.text, "swap", 4) == 0 &&
+            cur(p)->kind == RS_TOK_LPAREN && !user_swap_fn &&
+            !parse_local_shadowed(tok.text, tok.text_len)) {
+
+            /* Bare std::mem::swap (via use/glob import): desugar to
+             * tmp = *a; *a = *b; *b = tmp. */
+            RsArena *arena = &p->mod->arena;
+
+            advance(p);
+
+            RsExpr *a = parse_expr(p);
+
+            expect(p, RS_TOK_COMMA);
+
+            RsExpr *b = parse_expr(p);
+
+            (void)match(p, RS_TOK_COMMA);
+
+            expect(p, RS_TOK_RPAREN);
+
+            RsExpr *da = cp_unwrap_borrow(a);
+
+            RsExpr *db = cp_unwrap_borrow(b);
+
+            const char *tmp_name = cp_temp_name(arena, "swap_tmp");
+
+            RsExpr *blk = cp_unit(arena, tok.span);
+
+            blk->type = RS_TY_INFER;
+
+            rs_block_push(arena, &blk->u.if_expr.then_blk,
+                          cp_let_stmt(arena, tmp_name, da, tok.span));
+
+            rs_block_push(arena, &blk->u.if_expr.then_blk,
+                          cp_assign_from_expr(arena, da, db, tok.span));
+
+            rs_block_push(arena, &blk->u.if_expr.then_blk,
+                          cp_assign_from_expr(arena, db,
+                                              cp_var_expr(arena, tmp_name, tok.span),
+                                              tok.span));
+
+            blk->u.if_expr.has_else = true;
+
+            blk->u.if_expr.then_blk.tail = cp_unit(arena, tok.span);
 
             return blk;
 
@@ -18098,6 +18247,34 @@ static RsExpr *parse_pattern_expr_ext(RsParser *p) {
 
         break;
 
+    }
+
+    {
+        RsLexer alx = p->lex;
+        rs_lex_next(&alx);
+        if (cur(p)->kind == RS_TOK_ID && alx.cur.kind == RS_TOK_AT) {
+            /* `name @ subpattern` binding. */
+            RsTok anm = *cur(p);
+            advance(p);
+            advance(p); /* @ */
+            RsExpr *sub = parse_pattern_expr_ext(p);
+            RsExpr *ap = rs_new_expr(&p->mod->arena, RS_EXPR_AT_PATTERN, anm.span);
+            ap->struct_id = -1;
+            ap->u.at_pattern.name = anm.text;
+            ap->u.at_pattern.name_len = anm.text_len;
+            ap->u.at_pattern.subpat = sub;
+            ap->u.at_pattern.is_mut = leading_mut;
+            if (leading_ref) ap->binding_ref = true;
+            if (leading_mut) ap->binding_mut = true;
+            RsExpr *wp = ap;
+            for (int ri = 0; ri < ref_depth; ri++) {
+                RsExpr *br = rs_new_expr(&p->mod->arena, RS_EXPR_BORROW, anm.span);
+                br->struct_id = -1;
+                br->u.borrow.expr = wp;
+                wp = br;
+            }
+            return wp;
+        }
     }
 
     RsSpan sp = cur(p)->span;
