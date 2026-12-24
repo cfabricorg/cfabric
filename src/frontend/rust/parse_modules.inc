@@ -1479,6 +1479,18 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
             return 1;
         }
         if (found > 0) {
+            if (count == 1 && first.kind == RS_MG_ITEM_MODULE) {
+
+                RsMgResolved tres;
+
+                if (mg_lookup_scope_ns(from_module, from_module, segs[0], lens[0],
+
+                                     4, &tres, err, errsz) > 0)
+
+                    first = tres;
+
+            }
+
             if (count == 1) {
                 if (out) *out = first;
                 return 1;
@@ -1558,6 +1570,18 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
         }
 
         if (found <= 0) return found;
+        if (idx + 1 == count && item.kind == RS_MG_ITEM_MODULE) {
+
+            RsMgResolved tres;
+
+            if (mg_lookup_scope_ns(from_module, module, segs[idx], lens[idx],
+
+                                 4, &tres, err, errsz) > 0)
+
+                item = tres;
+
+        }
+
         if (idx + 1 == count) {
             if (out) *out = item;
             return 1;

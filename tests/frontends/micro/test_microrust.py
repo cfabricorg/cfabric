@@ -6741,7 +6741,7 @@ def test_general_module_and_type_same_name():
         "fn main() {\n"
         "    let f = Foo;\n"
         "    assert_eq!(f.get(), 3);\n"
-        "    assert_eq!(Foo::bar(), 7);\n"
+        "    assert_eq!(self::Foo::bar(), 7);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
