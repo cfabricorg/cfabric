@@ -3263,9 +3263,9 @@ static const char s_declarators[] =
     "static int add1(int x) { return x + 1; }\n"
     "static int add2(int x) { return x + 2; }\n"
     "static int (*table[2])(int) = { add1, add2 };\n"
-    "int (* get (int i)) (int);\n"
+    "int bias, (* get (int i)) (int);\n"
     "int (* get (int i)) (int) { return table[i]; }\n"
-    "int use_get(int i, int v) { return get(i)(v); }\n"
+    "int use_get(int i, int v) { bias = v; return get(i)(bias); }\n"
     "static int arr[3] = { 4, 5, 6 };\n"
     "int (* f (void))[3] { return &arr; }\n"
     "int use_f(void) { return (*f())[2]; }\n"
@@ -3330,7 +3330,6 @@ static void test_declarators(void) {
     expect_declarator_error("int (*f(void))(void)(int);", "function cannot return a function");
     expect_declarator_error("int (*(*f)(void);", "expected ')'");
     expect_declarator_error("struct S { int (*f(void))(int); };", "field declared as a function");
-    expect_declarator_error("int a, (*g(int))(int);", "declaration of its own");
     expect_declarator_error("int f(void) { int (*q(void))(int) = 0; return 0; }", "a function cannot be initialized");
     expect_declarator_error("typedef int F(int);\nint f(void) { F g = 0; return 0; }", "a function cannot be initialized");
 }
