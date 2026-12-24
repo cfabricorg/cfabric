@@ -6028,6 +6028,32 @@ def test_general_block_level_mod_and_qualified_trait_path():
     run_rs(src, expect_out="ok")
 
 
+def test_general_leading_coloncolon_and_pattern_edges():
+    # Leading :: in type positions, struct-pattern closure
+    # parameters, parenthesized struct-literal scrutinees, and
+    # @ bindings in let/match patterns.
+    src = (
+        "struct Foo { x: isize, y: isize }\n"
+        "enum Opt { Some(isize), None }\n"
+        "fn takes(_v: ::Opt) {}\n"
+        "fn main() {\n"
+        "    let g = |Foo { x, y }: Foo| x + y;\n"
+        "    assert_eq!(g(Foo { x: 1, y: 2 }), 3);\n"
+        "    let b: isize = match (Foo { x: 10, y: 20 }) {\n"
+        "        Foo { x, y } if x == 10 => y,\n"
+        "        _ => 0,\n"
+        "    };\n"
+        "    assert_eq!(b, 20);\n"
+        "    let whole @ Opt::Some(n) = Opt::Some(41);\n"
+        "    assert_eq!(n, 41);\n"
+        "    match whole { Opt::Some(m) => assert_eq!(m, 41), Opt::None => panic!(\"no\") }\n"
+        "    takes(Opt::None);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6368,6 +6394,7 @@ def main():
     test_general_cross_type_eq_and_nested_closure_generic()
     test_general_range_collect_and_split_whitespace()
     test_general_block_level_mod_and_qualified_trait_path()
+    test_general_leading_coloncolon_and_pattern_edges()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

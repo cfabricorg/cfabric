@@ -10147,8 +10147,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         break;
                     }
                     const RsExpr *plo = pat->lo;
-                    while (plo && plo->kind == RS_EXPR_BORROW)
-                        plo = plo->u.borrow.expr;
+                    while (plo && (plo->kind == RS_EXPR_BORROW ||
+                                   plo->kind == RS_EXPR_AT_PATTERN))
+                        plo = plo->kind == RS_EXPR_BORROW
+                                  ? plo->u.borrow.expr
+                                  : plo->u.at_pattern.subpat;
                     if (plo && plo->kind == RS_EXPR_VAR &&
                         rs_find_enum_variant(ed, plo->u.var.name, plo->u.var.len) >= 0)
                         covered[rs_find_enum_variant(ed, plo->u.var.name, plo->u.var.len)] = true;
