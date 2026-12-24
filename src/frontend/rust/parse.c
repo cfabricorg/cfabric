@@ -31726,6 +31726,51 @@ void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,
 
             }
 
+            /* `&T`/`&mut T` self types: Deref<Target = T> holds by
+             * construction (std impls for references), so the bound
+             * Target parameter is the pointee type. */
+            if (!selfn && fargs[m] == RS_TY_PTR && fsids[m] >= 0 &&
+
+                (size_t)fsids[m] < mod->ptr_count) {
+
+                const RsPtrDef *pd9 = &mod->ptrs[fsids[m]];
+
+                if (!pd9->is_fn) {
+
+                    for (size_t a = 0; a < tps[m].bound_assoc_count; a++) {
+
+                        if (!(tps[m].bound_assoc_lens[a] == 6 &&
+
+                              memcmp(tps[m].bound_assoc_names[a], "Target", 6) == 0))
+
+                            continue;
+
+                        bool before[8];
+
+                        for (size_t i2 = 0; i2 < n; i2++) before[i2] = fmapped[i2];
+
+                        if (match_target_pattern(mod, tps[m].bound_assoc_types[a],
+
+                                                 tps[m].bound_assoc_sids[a],
+
+                                                 pd9->elem_type, pd9->elem_struct_id,
+
+                                                 fargs, fsids, fmapped, n, 0)) {
+
+                            for (size_t i2 = 0; i2 < n; i2++)
+
+                                if (fmapped[i2] && !before[i2]) changed = true;
+
+                        }
+
+                    }
+
+                }
+
+                continue;
+
+            }
+
             if (!selfn) continue;
 
             for (size_t a = 0; a < tps[m].bound_assoc_count; a++) {

@@ -6695,6 +6695,23 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_deref_target_inference():
+    # `T: Deref<Target = U>` with T = &U / &mut U infers U as the
+    # pointee type, so *t in the generic body reads through.
+    src = (
+        "use std::ops::Deref;\n"
+        "fn deref<U: Copy, T: Deref<Target = U>>(t: T) -> U { *t }\n"
+        "fn main() {\n"
+        "    let x: isize = 3;\n"
+        "    assert_eq!(deref(&x), 3);\n"
+        "    let mut y: isize = 4;\n"
+        "    assert_eq!(deref(&mut y), 4);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -7067,6 +7084,7 @@ def main():
     test_general_default_type_param_tuple()
     test_general_ref_target_trait_impl()
     test_general_transmuted_enum_fn_ptr()
+    test_general_deref_target_inference()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
