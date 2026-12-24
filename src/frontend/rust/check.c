@@ -4661,8 +4661,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->type = RS_TY_BOOL;
         break;
     case RS_EXPR_STR:
-        e->type = RS_TY_PTR;
-        e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, false);
+        e->type = RS_TY_SLICE;
+        e->struct_id = rs_intern_slice(ctx->mod, RS_TY_U8, -1, false);
         e->elem_type = RS_TY_U8;
         e->elem_struct_id = -1;
         break;
@@ -7149,6 +7149,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         base_ety = ctx->mod->slices[base_sid].elem_type;
                         base_esid = ctx->mod->slices[base_sid].elem_struct_id;
                     }
+                } else {
+                    /* Scalar pointee: index through the pointer
+                     * (raw pointers and &str/&[u8] fat pointers whose
+                     * checker type is PTR(U8)). */
+                    base_ty = RS_TY_SLICE;
+                    base_ety = pety;
+                    base_esid = ipd->elem_struct_id;
                 }
                 break;
             }

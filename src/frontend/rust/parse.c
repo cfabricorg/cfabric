@@ -36052,7 +36052,24 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
 
             }
 
-            if (cur(p)->kind == RS_TOK_FN && !rust_abi) {
+            bool extern_has_body = false;
+
+            if (cur(p)->kind == RS_TOK_FN) {
+                RsLexer blx = p->lex;
+                int bpd = 0;
+                while (blx.cur.kind != RS_TOK_EOF) {
+                    if (blx.cur.kind == RS_TOK_LPAREN) bpd++;
+                    else if (blx.cur.kind == RS_TOK_RPAREN) bpd--;
+                    else if (bpd == 0 && blx.cur.kind == RS_TOK_LBRACE) {
+                        extern_has_body = true;
+                        break;
+                    } else if (bpd == 0 && blx.cur.kind == RS_TOK_SEMI)
+                        break;
+                    rs_lex_next(&blx);
+                }
+            }
+
+            if (cur(p)->kind == RS_TOK_FN && !extern_has_body && !rust_abi) {
 
                 /* Foreign function declaration: skip in the subset; calls are
 

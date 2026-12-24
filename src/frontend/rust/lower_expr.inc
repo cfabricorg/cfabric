@@ -5268,16 +5268,20 @@ static Value method(Lower *l, const RsExpr *e) {
                 bool ptr_arith2 =
                     (ml2 == 3 && (memcmp(mn2, "add", 3) == 0 ||
                                   memcmp(mn2, "sub", 3) == 0)) ||
+                    (ml2 == 4 && memcmp(mn2, "addr", 4) == 0) ||
                     (ml2 == 6 && memcmp(mn2, "offset", 6) == 0) ||
+                    (ml2 == 7 && memcmp(mn2, "is_null", 7) == 0) ||
                     (ml2 == 8 && (memcmp(mn2, "byte_add", 8) == 0 ||
                                   memcmp(mn2, "byte_sub", 8) == 0)) ||
+                    (ml2 == 10 && memcmp(mn2, "is_aligned", 10) == 0) ||
                     (ml2 == 12 && (memcmp(mn2, "wrapping_add", 12) == 0 ||
-                                   memcmp(mn2, "wrapping_sub", 12) == 0)) ||
-                    (ml2 == 15 && memcmp(mn2, "wrapping_offset", 15) == 0);
+                                   memcmp(mn2, "wrapping_sub", 12) == 0 ||
+                                   memcmp(mn2, "align_offset", 12) == 0)) ||
+                    (ml2 == 15 && memcmp(mn2, "wrapping_offset", 15) == 0) ||
+                    (ml2 == 16 && memcmp(mn2, "expose_provenance", 16) == 0);
                 if (ptr_arith2 &&
                     a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
-                    (size_t)a.type.id < l->mod->ptr_count &&
-                    l->mod->ptrs[a.type.id].elem_type == RS_TY_ARRAY) {
+                    (size_t)a.type.id < l->mod->ptr_count) {
                     /* fall through to the raw-pointer method handling */
                 } else {
                     if (list->count > 8)

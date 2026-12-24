@@ -1331,13 +1331,20 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
             }
         }
     }
-    if (op >= RS_BIN_LT && op <= RS_BIN_GE &&
-        (t.kind == RS_TY_SLICE || t.kind == RS_TY_ARRAY) &&
-        (b.type.kind == RS_TY_SLICE || b.type.kind == RS_TY_ARRAY)) {
-        Wire len_a = (t.kind == RS_TY_SLICE) ? a.hi : num(t.len);
-        Wire len_b = (b.type.kind == RS_TY_SLICE) ? b.hi : num(b.type.len);
-        Type el_a = element(l, t);
-        Type el_b = element(l, b.type);
+    Type svat, svbt;
+    Wire svad = WIRE_NONE, sval = WIRE_NONE, svbd = WIRE_NONE, svbl = WIRE_NONE;
+    Type svaet, svbet;
+    bool have_sviews = false;
+    if (op >= RS_BIN_EQ && op <= RS_BIN_GE) {
+        have_sviews = lower_slice_view(l, a, &svat, &svad, &sval, &svaet) &&
+                      lower_slice_view(l, b, &svbt, &svbd, &svbl, &svbet) &&
+                      svat.kind == RS_TY_SLICE && svbt.kind == RS_TY_SLICE;
+    }
+    if (op >= RS_BIN_LT && op <= RS_BIN_GE && have_sviews) {
+        Wire len_a = sval;
+        Wire len_b = svbl;
+        Type el_a = svaet;
+        Type el_b = svbet;
         if (el_a.kind == RS_TY_INFER) el_a = el_b;
         if (el_b.kind == RS_TY_INFER) el_b = el_a;
         Wire minlen = mux(cmp(CC_LO, len_a, len_b), len_a, len_b);
@@ -1351,8 +1358,8 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         branch(OP_BRZ, cmp(CC_LO, i, minlen), done);
         Wire cur = read_slot(scalar(RS_TY_I64), ord.value.w);
         branch(OP_BRNZ, cmp(CC_NE, cur, num(0)), inc);
-        Value va = fetch(l, el_a, indexed(l, a.w, el_a, i), 0);
-        Value vb = fetch(l, el_b, indexed(l, b.w, el_b, i), 0);
+        Value va = fetch(l, el_a, indexed(l, svad, el_a, i), 0);
+        Value vb = fetch(l, el_b, indexed(l, svbd, el_b, i), 0);
         Wire eq = equal_values(l, va, vb, el_a);
         branch(OP_BRNZ, eq, inc);
         Wire lt = binary(l, RS_BIN_LT, va, vb).w;
@@ -1377,13 +1384,11 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         else if (op == RS_BIN_GE) cond = op2(OP_OR, f_gt, f_eq);
         return value(scalar(RS_TY_BOOL), cond);
     }
-    if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
-        (t.kind == RS_TY_SLICE || t.kind == RS_TY_ARRAY) &&
-        (b.type.kind == RS_TY_SLICE || b.type.kind == RS_TY_ARRAY)) {
-        Wire len_a = (t.kind == RS_TY_SLICE) ? a.hi : num(t.len);
-        Wire len_b = (b.type.kind == RS_TY_SLICE) ? b.hi : num(b.type.len);
-        Type el_a = element(l, t);
-        Type el_b = element(l, b.type);
+    if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) && have_sviews) {
+        Wire len_a = sval;
+        Wire len_b = svbl;
+        Type el_a = svaet;
+        Type el_b = svbet;
         if (el_a.kind == RS_TY_INFER) el_a = el_b;
         if (el_b.kind == RS_TY_INFER) el_b = el_a;
         Binding res = temporary(l, scalar(RS_TY_BOOL));
@@ -1399,8 +1404,8 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         write_slot(res.value.w, num(1));
         jump(done);
         mark(eq_ok);
-        Value va = fetch(l, el_a, indexed(l, a.w, el_a, i), 0);
-        Value vb = fetch(l, el_b, indexed(l, b.w, el_b, i), 0);
+        Value va = fetch(l, el_a, indexed(l, svad, el_a, i), 0);
+        Value vb = fetch(l, el_b, indexed(l, svbd, el_b, i), 0);
         Wire elem_eq = equal_values(l, va, vb, el_a);
         branch(OP_BRZ, elem_eq, done);
         write_slot(idx.value.w, op2(OP_ADD, i, num(1)));

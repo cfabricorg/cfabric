@@ -1058,6 +1058,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             debug_append_lit(l, buf, pos, "\"");
             return;
         }
+        debug_append_lit(l, buf, pos, "[");
         Binding idx = temporary(l, scalar(RS_TY_USIZE));
         set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
         unsigned loop = label(), done = label();
@@ -1065,7 +1066,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, v.hi), done);
         if (true) {
             unsigned first = label();
-            branch(OP_BRZ, cmp(CC_EQ, get(l, idx).w, num(0)), first);
+            branch(OP_BRNZ, cmp(CC_EQ, get(l, idx).w, num(0)), first);
             debug_append_lit(l, buf, pos, ", ");
             mark(first);
         }
@@ -1075,6 +1076,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
                           op2(OP_ADD, get(l, idx).w, num(1))));
         jump(loop);
         mark(done);
+        debug_append_lit(l, buf, pos, "]");
         return;
     }
     if (t.kind >= RS_TY_I8 && t.kind <= RS_TY_USIZE) {
@@ -1096,7 +1098,8 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
     }
     int fid = find_user_trait_method(l, bt, "fmt");
     if (fid < 0) {
-        bool derived = (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
+        bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY ||
+                       (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
                         (l->mod->structs[bt.id].derive_debug ||
                          (l->mod->structs[bt.id].is_instance &&
@@ -1260,7 +1263,8 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             if (et >= RS_TY_BOOL && et <= RS_TY_USIZE)
                 v = fetch(l, scalar(et), v.w, 0);
         }
-        if ((e->u.println.is_format || has_spec) && record(l, v.type)) {
+        if ((e->u.println.is_format || has_spec) &&
+            (record(l, v.type) || v.type.kind == RS_TY_SLICE)) {
             /* Manual formatting handles aggregates (Debug dispatch);
              * the printf argv slot is unused on that path. */
             argv[i + 1] = num(0);

@@ -5889,6 +5889,31 @@ def test_general_trait_object_and_unnamed_param_parse():
     run_rs(src, expect_out="ok")
 
 
+def test_general_str_slice_compare_and_debug():
+    # Extern fns with bodies are definitions; indexing works on
+    # inferred &str/as_bytes() values; &str and slice comparisons
+    # are lexicographic; slice Debug prints [a, b, c].
+    src = (
+        "#[repr(u32)]\n"
+        "enum Foo { A = 0, B = 23 }\n"
+        "extern \"C\" fn foo(_x: usize) -> Foo { Foo::B }\n"
+        "fn main() {\n"
+        "    assert_eq!(foo(0) as u32, 23);\n"
+        "    let x = \"hello\";\n"
+        "    assert_eq!(x.as_bytes()[0], b'h');\n"
+        "    assert_eq!(x.len(), 5);\n"
+        "    let a = \"aaaa\";\n"
+        "    let b = \"bbbb\";\n"
+        "    assert!(a < b);\n"
+        "    assert!(b >= a);\n"
+        "    assert!(a != b);\n"
+        "    assert_eq!(format!(\"{:?}\", &[1, 2, 3][..]), \"[1, 2, 3]\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6223,6 +6248,7 @@ def main():
     test_general_pattern_and_hygiene_parse_edges()
     test_general_absolute_use_and_misc_parse_edges()
     test_general_trait_object_and_unnamed_param_parse()
+    test_general_str_slice_compare_and_debug()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
