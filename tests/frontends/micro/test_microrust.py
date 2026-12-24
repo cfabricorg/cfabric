@@ -4442,6 +4442,25 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_pattern_bindings():
+    # `ref mut x` shorthand fields bind the field's address: writes
+    # through *x land in the original struct; plain `mut x` copies.
+    src = (
+        "struct Foo { x: i32, y: i32 }\n"
+        "fn main() {\n"
+        "    let mut f = Foo { x: 10, y: 0 };\n"
+        "    match f { Foo { ref mut x, .. } => *x = 11 }\n"
+        "    assert_eq!(f.x, 11);\n"
+        "    match f { Foo { ref x, ref y } => assert_eq!(*x + *y, 11) }\n"
+        "    match f { Foo { mut x, y: ref mut y } => { x = 12; *y = 1; } }\n"
+        "    assert_eq!(f.x, 11);\n"
+        "    assert_eq!(f.y, 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_mut_slice_field_assign():
     # Index assignment through a &mut slice field of an immutable
     # binding writes through to the pointee array.
@@ -5336,6 +5355,7 @@ def main():
     test_general_cross_instance_enum_eq()
     test_general_iterator_next_back()
     test_general_mut_slice_field_assign()
+    test_general_ref_pattern_bindings()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

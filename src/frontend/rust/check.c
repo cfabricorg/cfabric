@@ -1794,11 +1794,19 @@ static void push_pattern_binding(RsCheckCtx *ctx, const char *name, size_t len,
 static void check_field_pattern(RsCheckCtx *ctx, const RsStructField *sf,
                                 RsExpr *pv, bool bind_mut) {
     if (pv && pv->kind == RS_EXPR_VAR) {
-        if (!(pv->u.var.len == 1 && pv->u.var.name[0] == '_'))
-            push_sym_full(ctx, pv->u.var.name, pv->u.var.len,
-                          bind_mut || pv->binding_mut, sf->type, sf->struct_id,
-                          sf->elem_type, sf->elem_struct_id, sf->array_len,
-                          pv->span);
+        if (!(pv->u.var.len == 1 && pv->u.var.name[0] == '_')) {
+            if (pv->binding_ref) {
+                bool m2 = bind_mut || pv->binding_mut;
+                int pid2 = rs_intern_ptr(ctx->mod, sf->type, sf->struct_id, m2);
+                push_sym_full(ctx, pv->u.var.name, pv->u.var.len, m2,
+                              RS_TY_PTR, pid2, sf->type, sf->struct_id,
+                              sf->array_len, pv->span);
+            } else
+                push_sym_full(ctx, pv->u.var.name, pv->u.var.len,
+                              bind_mut || pv->binding_mut, sf->type, sf->struct_id,
+                              sf->elem_type, sf->elem_struct_id, sf->array_len,
+                              pv->span);
+        }
         if (ctx->sym_count > 0)
             ctx->syms[ctx->sym_count - 1].array_inner_len = sf->array_inner_len;
         return;
@@ -1972,6 +1980,14 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
                 const RsStructField *sf = &psd->fields[ai];
                 if (el->kind == RS_EXPR_VAR) {
                     if (!(el->u.var.len == 1 && el->u.var.name[0] == '_')) {
+                        if (el->binding_ref) {
+                            bool m3 = bind_mut || el->binding_mut;
+                            int pid3 = rs_intern_ptr(ctx->mod, sf->type,
+                                                     sf->struct_id, m3);
+                            push_sym_full(ctx, el->u.var.name, el->u.var.len, m3,
+                                          RS_TY_PTR, pid3, sf->type, sf->struct_id,
+                                          sf->array_len, el->span);
+                        } else
                         push_sym_full(ctx, el->u.var.name, el->u.var.len,
                                       bind_mut || el->binding_mut,
                                       sf->type, sf->struct_id,
