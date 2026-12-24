@@ -67,7 +67,7 @@ signature, so progress is comparable between runs. `--min-pass N` turns the
 pass count into a gate.
 
 Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
-**471/500** (the first 220 all pass). This corpus is not a target to pass
+**480/500** (the first 220 all pass). This corpus is not a target to pass
 completely - many tests exercise std APIs or pre-1.0 syntax the frontend
 does not implement on purpose. The value is in the repeating causes; the
 top signatures are runtime assertion failures, crashes
@@ -80,8 +80,7 @@ Known gaps surfaced by ctrs, in rough order of impact:
 - `std::env::vars_os`/`var_os` iteration and `std::process::Command`
   are not implemented.
 - Generic `Deref<Target = U>` bound inference and HRTB trait-object
-  dispatch are incomplete; several deriving-cmp/eq cases still fail
-  through iterator-obtained references.
+  dispatch are incomplete.
 - DST struct definitional coatings (unsized trailing fields) are not
   represented; `Box<[T]>` indexing autoderefs incorrectly.
 
