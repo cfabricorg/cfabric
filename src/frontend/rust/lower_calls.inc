@@ -190,11 +190,34 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         const RsParam *p = &fn->params[i];
         if (!recv && fn->closure_cap_count && i >= call_arity2) {
             /* Trailing closure capture: forward the current local by name,
-             * by address for mutable (by-ref) captures. */
+             * by address for mutable (by-ref) captures.  When the caller
+             * already supplied a capture argument expression, forward
+             * that exact binding (it may shadow a same-named host param). */
             int li = -1;
-            for (unsigned li2 = l->count; li2 > 0; li2--) {
-                if (l->local_name_lens[li2 - 1] == p->name_len &&
-                    memcmp(l->local_names[li2 - 1], p->name, p->name_len) == 0) {
+            if (args->count > i) {
+                const RsExpr *ce2 = args->items[i];
+                if (ce2 && ce2->kind == RS_EXPR_VAR &&
+                    ce2->binding < l->count &&
+                    ((l->local_name_lens[ce2->binding] == p->name_len &&
+                      memcmp(l->local_names[ce2->binding], p->name,
+                             p->name_len) == 0) ||
+                     (l->local_name_lens[ce2->binding] > p->name_len + 1 &&
+                      memcmp(l->local_names[ce2->binding] +
+                             l->local_name_lens[ce2->binding] - p->name_len,
+                             p->name, p->name_len) == 0 &&
+                      l->local_names[ce2->binding][
+                          l->local_name_lens[ce2->binding] - p->name_len - 1] == '_')))
+                    li = (int)ce2->binding;
+            }
+            for (unsigned li2 = l->count; li < 0 && li2 > 0; li2--) {
+                size_t ln = l->local_name_lens[li2 - 1];
+                const char *lname = l->local_names[li2 - 1];
+                if ((ln == p->name_len &&
+                     memcmp(lname, p->name, p->name_len) == 0) ||
+                    (ln > p->name_len + 1 &&
+                     memcmp(lname + ln - p->name_len, p->name,
+                            p->name_len) == 0 &&
+                     lname[ln - p->name_len - 1] == '_')) {
                     li = (int)(li2 - 1);
                     break;
                 }
@@ -228,6 +251,43 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         }
         const RsExpr *e = recv && !i ? recv : args->items[i - (recv != NULL)];
         Type t = type(p->type, p->struct_id);
+        if (!recv && p->is_ref && !record(l, t) && !pair(t) &&
+            e && e->kind == RS_EXPR_VAR && e->binding < l->count &&
+            l->local_name_lens[e->binding] == e->u.var.len &&
+            memcmp(l->local_names[e->binding], e->u.var.name,
+                   e->u.var.len) == 0) {
+            /* By-reference parameter fed from a plain local (closure
+             * captures in specialized generic copies): pass the local's
+             * own address so writes are visible to the caller. */
+            Binding *bp = &l->locals[e->binding];
+            if (!bp->memory) {
+                Value cv = convert(l, t, get(l, *bp));
+                Wire mem = frame(l, t);
+                put(l, mem, 0, cv);
+                bp->value = value(t, mem);
+                bp->memory = true;
+                bp->slots = false;
+            }
+            argv[n++] = bp->value.w;
+            continue;
+        }
+        if (!recv && p->is_ref && !record(l, t) && !pair(t) &&
+            p->name_len >= 10 && memcmp(p->name, "__cf_cap_", 10) == 0 &&
+            e && e->kind == RS_EXPR_VAR && e->binding < l->count) {
+            /* Specialized generic copies carry captures as __cf_cap_*
+             * by-ref params: pass the source local's address. */
+            Binding *bp = &l->locals[e->binding];
+            if (!bp->memory) {
+                Value cv = convert(l, t, get(l, *bp));
+                Wire mem = frame(l, t);
+                put(l, mem, 0, cv);
+                bp->value = value(t, mem);
+                bp->memory = true;
+                bp->slots = false;
+            }
+            argv[n++] = bp->value.w;
+            continue;
+        }
         bool direct_ref = false;
         if (p->is_ref && !record(l, t) && e->type == RS_TY_PTR &&
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count) {

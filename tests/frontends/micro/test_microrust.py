@@ -4455,6 +4455,9 @@ def test_general_mutable_closure_capture():
         "    let t = 40;\n"
         "    let g = |i| i + t;\n"
         "    assert_eq!(g(2), 42);\n"
+        "    fn apply<F>(mut f: F) where F: FnMut(i32) { f(5); }\n"
+        "    apply(|i| { s += i; });\n"
+        "    assert_eq!(s, 17);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
