@@ -4978,7 +4978,13 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
         } else if (match(p, RS_TOK_MUT)) {
             field_is_mut = true;
         }
-        RsTok fname = expect(p, RS_TOK_ID);
+        RsTok fname;
+        if (cur(p)->kind == RS_TOK_INT) {
+            fname = *cur(p);
+            advance(p);
+        } else {
+            fname = expect(p, RS_TOK_ID);
+        }
         RsExpr *fval = NULL;
         if (match(p, RS_TOK_COLON)) {
             if (match(p, RS_TOK_MUT)) field_is_mut = true;
@@ -6391,7 +6397,13 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 }
                 if (vid >= 0) {
                     if (!s_parsing_pattern) return e;
-                    skip_parser_braces(p);
+                    {
+                        int psid2 = ped->variants[vid].payload_struct_id;
+                        RsExpr *lit = parse_struct_lit_body(p, psid2, tname, tlen, span);
+                        e->u.path.is_struct_lit = true;
+                        e->u.path.fields = lit->u.struct_lit.fields;
+                        e->u.path.field_count = lit->u.struct_lit.field_count;
+                    }
                     e->type = RS_TY_ENUM;
                     e->struct_id = tsid;
                     return e;

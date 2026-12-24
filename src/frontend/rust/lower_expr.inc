@@ -8100,12 +8100,33 @@ static void bind_pattern_ref_addr(Lower *l, Wire addr, Type ft, const RsExpr *lo
          lo->u.var.name, lo->u.var.len);
 }
 
+/* Match ergonomics: bindings under a `&` pattern bind by reference. */
+static int s_pattern_ref_depth = 0;
+static bool pattern_binding_is_ref(const RsExpr *lo) {
+    return lo && (lo->binding_ref || s_pattern_ref_depth > 0);
+}
+
+static void bind_pattern_vars_impl(Lower *l, Value subject, const RsExpr *lo);
 static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
+    bool entered_ref = false;
+    if (s_pattern_ref_depth == 0 && subject.type.kind == RS_TY_PTR) {
+        s_pattern_ref_depth = 1;
+        entered_ref = true;
+    }
+    bind_pattern_vars_impl(l, subject, lo);
+    if (entered_ref) s_pattern_ref_depth = 0;
+}
+
+static void bind_pattern_vars_impl(Lower *l, Value subject, const RsExpr *lo) {
     if (!lo) return;
     if (lo->kind == RS_EXPR_TUPLE_LIT && lo->u.tuple_lit.elems.count == 0)
         return;
     if (lo->kind == RS_EXPR_BORROW) {
+        /* An explicit `&` pattern resets the binding mode to by-value. */
+        int saved_depth = s_pattern_ref_depth;
+        s_pattern_ref_depth = 0;
         bind_pattern_vars(l, pattern_deref(l, subject), lo->u.borrow.expr);
+        s_pattern_ref_depth = saved_depth;
         return;
     }
     if (lo->kind == RS_EXPR_AT_PATTERN) {
@@ -8118,7 +8139,13 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
     subject = pattern_subject(l, subject, lo);
     if (lo->kind == RS_EXPR_VAR) {
         if (!pattern_is_const_var(l->mod, lo)) {
-            if (lo->binding_ref) {
+            if (pattern_binding_is_ref(lo) && !lo->binding_ref &&
+                subject.type.kind == RS_TY_PTR) {
+                /* Match ergonomics on an already-reference subject: the
+                 * binding is the pointer value itself. */
+                bind_pattern_value(l, subject, lo->binding_mut,
+                                   lo->u.var.name, lo->u.var.len);
+            } else if (pattern_binding_is_ref(lo)) {
                 Wire addr2 = subject.w;
                 if (!record(l, subject.type)) {
                     addr2 = frame(l, subject.type);
@@ -8141,6 +8168,28 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
         if (vid < 0) return;
         const RsEnumVariant *ev = &ed->variants[vid];
         if (!ev->has_payload) return;
+        if (lo->u.path.is_struct_lit && ev->payload_type == RS_TY_TUPLE &&
+            ev->payload_struct_id >= 0 &&
+            (size_t)ev->payload_struct_id < l->mod->tuple_count) {
+            const RsTupleDef *td3 = &l->mod->tuples[ev->payload_struct_id];
+            Layout tr3 = layout(l, type(RS_TY_TUPLE, ev->payload_struct_id));
+            Wire pbase3 = offset(subject.w, (int)layout(l, subject.type).offsets[0]);
+            for (size_t fi3 = 0; fi3 < lo->u.path.field_count; fi3++) {
+                const RsFieldInit *f3 = &lo->u.path.fields[fi3];
+                unsigned idx3 = f3->index;
+                if (idx3 >= td3->count) continue;
+                Type ft3 = tuple_elem_type(td3, idx3);
+                if (f3->value->kind == RS_EXPR_VAR && pattern_binding_is_ref(f3->value) &&
+                    !pattern_is_const_var(l->mod, f3->value)) {
+                    bind_pattern_ref_addr(l, offset(pbase3, (int)tr3.offsets[idx3]),
+                                          ft3, f3->value);
+                    continue;
+                }
+                Value fv3 = fetch(l, ft3, pbase3, (int)tr3.offsets[idx3]);
+                bind_pattern_vars(l, fv3, f3->value);
+            }
+            return;
+        }
         bool payload_struct = ev->payload_type == RS_TY_STRUCT &&
                               ev->payload_struct_id >= 0 &&
                               (size_t)ev->payload_struct_id < l->mod->struct_count &&
@@ -8155,7 +8204,7 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
                     unsigned fid = f->index;
                     if (fid >= psd->field_count) continue;
                     Type ft = field_type(&psd->fields[fid]);
-                    if (f->value->kind == RS_EXPR_VAR && f->value->binding_ref &&
+                    if (f->value->kind == RS_EXPR_VAR && pattern_binding_is_ref(f->value) &&
                         !pattern_is_const_var(l->mod, f->value)) {
                         bind_pattern_ref_addr(l, offset(pv.w, (int)pr.offsets[fid]),
                                               ft, f->value);
@@ -8168,7 +8217,7 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
                 for (size_t ai = 0; ai < lo->u.path.args.count && ai < psd->field_count; ai++) {
                     Type ft = field_type(&psd->fields[ai]);
                     const RsExpr *sub3 = lo->u.path.args.items[ai];
-                    if (sub3->kind == RS_EXPR_VAR && sub3->binding_ref &&
+                    if (sub3->kind == RS_EXPR_VAR && pattern_binding_is_ref(sub3) &&
                         !pattern_is_const_var(l->mod, sub3)) {
                         bind_pattern_ref_addr(l, offset(pv.w, (int)pr.offsets[ai]),
                                               ft, sub3);
@@ -8183,7 +8232,7 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
             if (pt.kind != RS_TY_VOID && !rs_type_is_unresolved(pt.kind) &&
                 !(pt.kind == RS_TY_TUPLE && pt.id < 0)) {
                 const RsExpr *sub4 = lo->u.path.args.items[0];
-                if (sub4->kind == RS_EXPR_VAR && sub4->binding_ref &&
+                if (sub4->kind == RS_EXPR_VAR && pattern_binding_is_ref(sub4) &&
                     !pattern_is_const_var(l->mod, sub4)) {
                     bind_pattern_ref_addr(l, offset(subject.w,
                                                     (int)layout(l, subject.type).offsets[0]),
@@ -8207,7 +8256,7 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
             unsigned fid = f->index;
             if (fid >= psd->field_count) continue;
             Type ft = field_type(&psd->fields[fid]);
-            if (f->value->kind == RS_EXPR_VAR && f->value->binding_ref &&
+            if (f->value->kind == RS_EXPR_VAR && pattern_binding_is_ref(f->value) &&
                 !pattern_is_const_var(l->mod, f->value)) {
                 bind_pattern_ref_addr(l, offset(subject.w, (int)sr.offsets[fid]),
                                       ft, f->value);
@@ -8432,7 +8481,13 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
                     }
                 }
             } else {
-                bind_pattern_vars(l, subject, lo);
+                if (e->u.match_expr.subject_ref && s_pattern_ref_depth == 0) {
+                    s_pattern_ref_depth = 1;
+                    bind_pattern_vars(l, subject, lo);
+                    s_pattern_ref_depth = 0;
+                } else {
+                    bind_pattern_vars(l, subject, lo);
+                }
             }
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);

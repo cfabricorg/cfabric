@@ -186,6 +186,21 @@ static int find_field(const RsModule *mod, int struct_id,
     return -1;
 }
 
+/* Pattern field lookup: numeric names index tuple-style fields. */
+static int find_pattern_field(const RsModule *mod, int sid, const char *name,
+                              size_t len) {
+    int fid = find_field(mod, sid, name, len);
+    if (fid >= 0 || len == 0 || sid < 0 ||
+        (size_t)sid >= mod->struct_count)
+        return fid;
+    unsigned nidx = 0;
+    for (size_t ni = 0; ni < len; ni++) {
+        if (name[ni] < '0' || name[ni] > '9') return -1;
+        nidx = nidx * 10 + (unsigned)(name[ni] - '0');
+    }
+    return nidx < mod->structs[sid].field_count ? (int)nidx : -1;
+}
+
 /* Return the outermost type name, ignoring a module mangling prefix and
  * generic argument suffixes. Generic arguments are themselves mangled with
  * "__" separators, so scanning every "__"-delimited segment misclassifies a
@@ -1836,7 +1851,7 @@ static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
     const RsStructDef *psd = &ctx->mod->structs[sid];
     for (size_t fi = 0; fi < count; fi++) {
         RsFieldInit *pf = &fields[fi];
-        int fid = find_field(ctx->mod, sid, pf->name, pf->name_len);
+        int fid = find_pattern_field(ctx->mod, sid, pf->name, pf->name_len);
         if (fid < 0)
             cf_micro_diag_error_at(pf->span.line, pf->span.col,
                                    "struct '%.*s' has no field '%.*s'",
@@ -2066,6 +2081,27 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         pat->struct_id = sid;
         const RsEnumVariant *ev = &ed->variants[vid];
         if (!ev->has_payload) return;
+        if (pat->u.path.is_struct_lit && ev->payload_type == RS_TY_TUPLE &&
+            ev->payload_struct_id >= 0 &&
+            (size_t)ev->payload_struct_id < ctx->mod->tuple_count) {
+            const RsTupleDef *td2 = &ctx->mod->tuples[ev->payload_struct_id];
+            for (size_t fi2 = 0; fi2 < pat->u.path.field_count; fi2++) {
+                RsFieldInit *pf2 = &pat->u.path.fields[fi2];
+                unsigned idx2 = 0;
+                bool numeric2 = pf2->name_len > 0;
+                for (size_t ni2 = 0; ni2 < pf2->name_len; ni2++) {
+                    if (pf2->name[ni2] < '0' || pf2->name[ni2] > '9') numeric2 = false;
+                    else idx2 = idx2 * 10 + (unsigned)(pf2->name[ni2] - '0');
+                }
+                if (!numeric2) idx2 = pf2->index;
+                pf2->index = idx2;
+                if (idx2 < td2->count)
+                    check_pattern_value_mut(ctx, td2->types[idx2],
+                                            td2->struct_ids[idx2],
+                                            pf2->value, bind_mut);
+            }
+            return;
+        }
         if (ev->payload_type == RS_TY_STRUCT && ev->payload_struct_id >= 0 &&
             (size_t)ev->payload_struct_id < ctx->mod->struct_count &&
             (ev->is_struct_variant || ev->field_count > 1)) {
@@ -9157,14 +9193,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 if (pat->lo->u.path.is_struct_lit) {
                                     for (size_t fi = 0; fi < pat->lo->u.path.field_count; fi++) {
                                         RsFieldInit *pf = &pat->lo->u.path.fields[fi];
-                                        int fid = -1;
-                                        for (size_t k = 0; k < psd->field_count; k++) {
-                                            if (psd->fields[k].name_len == pf->name_len &&
-                                                memcmp(psd->fields[k].name, pf->name, pf->name_len) == 0) {
-                                                fid = (int)k;
-                                                break;
-                                            }
-                                        }
+                                        int fid = find_pattern_field(
+                                            ctx->mod, ev->payload_struct_id,
+                                            pf->name, pf->name_len);
                                         if (fid < 0)
                                             cf_micro_diag_error_at(pf->span.line, pf->span.col,
                                                                    "variant '%.*s' has no field '%.*s'",
@@ -9298,7 +9329,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         const RsStructDef *psd = &ctx->mod->structs[psid];
                         for (size_t fi = 0; fi < pat->lo->u.struct_lit.field_count; fi++) {
                             RsFieldInit *pf = &pat->lo->u.struct_lit.fields[fi];
-                            int fid = find_field(ctx->mod, psid, pf->name, pf->name_len);
+                            int fid = find_pattern_field(ctx->mod, psid, pf->name, pf->name_len);
                             if (fid < 0)
                                 cf_micro_diag_error_at(pf->span.line, pf->span.col,
                                                        "struct '%.*s' has no field '%.*s'",

@@ -4442,6 +4442,23 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_numeric_field_patterns():
+    # Tuple-style fields can be bound by numeric name in struct patterns
+    # for both tuple structs and tuple enum variants.
+    src = (
+        "enum E { A(i32, i32), B }\n"
+        "struct S(i32, i32);\n"
+        "fn main() {\n"
+        "    let e = E::A(42, 7);\n"
+        "    match &e { E::A { 0: x, 1: y } => assert_eq!(*x + *y, 49), _ => panic!(\"bad\") }\n"
+        "    let s = S(10, 20);\n"
+        "    match s { S { 0: x, .. } => assert_eq!(x, 10), _ => panic!(\"bad\") }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5493,6 +5510,7 @@ def main():
     test_general_trait_param_assoc_in_defaults()
     test_general_blanket_impl_where_bound()
     test_general_fn_sharing_struct_name()
+    test_general_numeric_field_patterns()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()
