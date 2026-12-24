@@ -8097,8 +8097,18 @@ static bool array_pattern_view(Lower *l, Value subject, Wire *base,
 /* Bind `ref x` pattern variables as pointers to the place the value was
  * fetched from (field address), not as value copies. */
 static void bind_pattern_ref_addr(Lower *l, Wire addr, Type ft, const RsExpr *lo) {
-    int pid = rs_intern_ptr(l->mod, ft.kind, ft.id, lo->binding_mut);
-    bind(l, direct(value(type(RS_TY_PTR, pid), addr)), false, true,
+    /* Preserve array element/length information for `&[T; N]` bindings:
+     * a plain pointer intern would lose it and indexing/len would
+     * degenerate to an unresolved element type. */
+    int pid = ft.kind == RS_TY_ARRAY
+                  ? rs_intern_ptr_array(l->mod, ft.elem, ft.elem_id, ft.len,
+                                        lo->binding_mut)
+                  : rs_intern_ptr(l->mod, ft.kind, ft.id, lo->binding_mut);
+    Type pt = type(RS_TY_PTR, pid);
+    pt.elem = ft.kind;
+    pt.elem_id = ft.id;
+    pt.len = ft.len;
+    bind(l, direct(value(pt, addr)), false, true,
          lo->u.var.name, lo->u.var.len);
 }
 

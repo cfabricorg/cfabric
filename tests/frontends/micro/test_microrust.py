@@ -5654,6 +5654,27 @@ def test_general_capture_through_println():
     run_rs(src, expect_out="1 len=3")
 
 
+def test_general_ref_pattern_array_binding():
+    # `ref`/ergonomics bindings of array-typed fields must keep the
+    # array element type and length so indexing and `.len()` work.
+    src = (
+        "struct S { a: [u8; 4], b: u8 }\n"
+        "enum E { B { a: [u8; 32], b: u8 } }\n"
+        "fn main() {\n"
+        "    let v = S { a: [7, 8, 9, 10], b: 3 };\n"
+        "    match &v { S { a: f, .. } => {\n"
+        "        assert_eq!(f[0], 7); assert_eq!(f[3], 10); assert_eq!(f.len(), 4);\n"
+        "    }, _ => panic!(\"no\") }\n"
+        "    let e = E::B { a: [9; 32], b: 1 };\n"
+        "    match &e { E::B { a: f, .. } => {\n"
+        "        assert_eq!(f[0], 9); assert_eq!(f[31], 9); assert_eq!(f.len(), 32);\n"
+        "    }, _ => panic!(\"no\") }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5856,6 +5877,7 @@ def main():
     test_general_generic_method_on_generic_impl()
     test_general_enum_equality_payload_guard()
     test_general_capture_through_println()
+    test_general_ref_pattern_array_binding()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
