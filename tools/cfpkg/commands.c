@@ -1666,9 +1666,7 @@ typedef struct {
     size_t cap;
 } DirList;
 
-static int dirlist_add(DirList *list, const char *path) {
-    for (size_t i = 0; i < list->count; i++)
-        if (!strcmp(list->items[i], path)) return 0;
+static int dirlist_append(DirList *list, const char *path) {
     if (list->count == list->cap) {
         size_t cap = list->cap ? list->cap * 2 : 8;
         char **grown = (char **)realloc(list->items, cap * sizeof(*grown));
@@ -1680,6 +1678,12 @@ static int dirlist_add(DirList *list, const char *path) {
     if (!copy) return -1;
     list->items[list->count++] = copy;
     return 0;
+}
+
+static int dirlist_add(DirList *list, const char *path) {
+    for (size_t i = 0; i < list->count; i++)
+        if (!strcmp(list->items[i], path)) return 0;
+    return dirlist_append(list, path);
 }
 
 static void dirlist_free(DirList *list) {
@@ -2055,7 +2059,7 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
     while ((entry = readdir(dir)) != NULL) {
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
-        if (dirlist_add(&names, entry->d_name) != 0) {
+        if (dirlist_append(&names, entry->d_name) != 0) {
             snprintf(error, error_size, "out of memory");
             closedir(dir);
             free(dir_path);
@@ -2069,8 +2073,18 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
     for (size_t i = 0; i < names.count && status == 0; i++) {
         const char *name = names.items[i];
         int at_root = !rel || !rel[0];
-        if ((at_root || watch) && (!strcmp(name, "target") || !strcmp(name, "cfpkg.lock")))
-            continue;
+        if (!strcmp(name, "target") || !strcmp(name, "cfpkg.lock")) {
+            if (at_root) continue;
+            char *manifest = join_path(dir_path, "cfabric.toml");
+            if (!manifest) {
+                snprintf(error, error_size, "out of memory");
+                status = -1;
+                break;
+            }
+            int package_root = cfpkg_is_regular_file(manifest);
+            free(manifest);
+            if (package_root) continue;
+        }
         if (!strcmp(name, ".git")) continue;
         char *child_rel = (!rel || !rel[0]) ? dup_text(name, strlen(name))
                                             : join_path(rel, name);
@@ -3216,6 +3230,11 @@ static int build_script_cache_path(char *path, size_t size,
     return n >= 0 && (size_t)n < size ? 0 : -1;
 }
 
+static int path_in_dir(const char *path, const char *dir) {
+    size_t len = strlen(dir);
+    return !strncmp(path, dir, len) && (!path[len] || path[len] == '/');
+}
+
 static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
@@ -3416,7 +3435,14 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             continue;
         }
-        build_state_free(&state);
+        /* Preserve the input version the script is about to consume. A
+         * concurrent edit must not be cached as already processed. */
+        for (size_t i = 0; i < state.watch_count; i++) {
+            char hash_error[256];
+            if (hash_path_value(state.watches[i].path, state.watches[i].hash,
+                                hash_error, sizeof(hash_error)) != 0)
+                strcpy(state.watches[i].hash, "unreadable");
+        }
 
         if (cfpkg_mkdir_p(cache_dir, error, error_size) != 0 ||
             cfpkg_remove_tree(out_dir, error, error_size) != 0 ||
@@ -3428,6 +3454,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
+            build_state_free(&state);
             return -1;
         }
         char cwd[4096];
@@ -3441,6 +3468,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
+            build_state_free(&state);
             return -1;
         }
         if (chdir(node->root) != 0) {
@@ -3453,6 +3481,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
+            build_state_free(&state);
             return -1;
         }
         if (need_compile) {
@@ -3472,6 +3501,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                 free(script_abs);
                 script_cfg_list_free(out);
                 free(build_root);
+                build_state_free(&state);
                 return -1;
             }
         }
@@ -3486,6 +3516,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
+            build_state_free(&state);
             return -1;
         }
         set_build_script_env(node, profile, target, out_dir);
@@ -3507,6 +3538,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
+            build_state_free(&state);
             return -1;
         }
         ScriptCfgList produced;
@@ -3598,6 +3630,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             free(script_abs);
             script_cfg_list_free(out);
             free(build_root);
+            build_state_free(&state);
             return -1;
         }
         BuildScriptState new_state;
@@ -3631,8 +3664,16 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                 break;
             }
             char hash[65];
-            if (hash_path_value(resolved, hash, error, error_size) != 0 ||
-                build_state_add_watch(&new_state, hash, resolved) != 0)
+            size_t previous = 0;
+            while (previous < state.watch_count &&
+                   strcmp(state.watches[previous].path, resolved))
+                previous++;
+            if (previous < state.watch_count && !path_in_dir(resolved, target_dir)) {
+                snprintf(hash, sizeof(hash), "%s", state.watches[previous].hash);
+            } else if (hash_path_value(resolved, hash, error, error_size) != 0) {
+                state_ok = 0;
+            }
+            if (state_ok && build_state_add_watch(&new_state, hash, resolved) != 0)
                 state_ok = 0;
             free(resolved);
         }
@@ -3653,6 +3694,7 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             snprintf(error, error_size, "out of memory");
             state_ok = 0;
         }
+        build_state_free(&state);
         build_state_free(&new_state);
         dirlist_free(&watched_specs);
         dirlist_free(&env_specs);
@@ -3795,6 +3837,9 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
         if (package_tree_checksum(node->root, checksum, error, error_size) != 0)
             return -1;
         fp_kv(&ctx, "node.checksum", checksum);
+        if (hash_file_hex(node->source_path, checksum, error, error_size) != 0)
+            return -1;
+        fp_kv(&ctx, "node.source.checksum", checksum);
         char out_path[CFPKG_PATH_MAX];
         if (node->manifest && !node->manifest->build_disabled &&
             build_script_cache_path(out_path, sizeof(out_path), target_dir,
@@ -3993,6 +4038,9 @@ static int do_build(const CfPkgManifest *manifest,
         free(artifact);
         return 1;
     }
+    /* A failed rebuild may overwrite the previous artifact. Never leave its
+     * old fingerprint valid if compilation does not complete successfully. */
+    unlink(fp_path);
     fprintf(stderr, "%s %s v%s (%s)\n", check_only ? "    Checking"
                                                     : "   Compiling",
             manifest->name, manifest->version, profile->name);
@@ -5274,8 +5322,16 @@ static int dispatch_command(CmdKind kind, int argc, char **argv,
 /* Keep discovery and hashing out of the build path itself. The lockfile
  * resolves all path dependencies (including optional/dev dependencies), so
  * those manifests and trees are also inputs to a build command. */
+static int watch_add_path(DirList *paths, const char *dir, const char *rel) {
+    if (!rel) return 0;
+    char *path = resolve_relative_path(dir, rel);
+    int status = path ? dirlist_add(paths, path) : -1;
+    free(path);
+    return status;
+}
+
 static int watch_collect_packages(const char *base, const char *root,
-                                  DirList *packages) {
+                                  DirList *packages, DirList *inputs) {
     if (dirlist_add(packages, base) != 0 || dirlist_add(packages, root) != 0)
         return -1;
     for (size_t i = 0; i < packages->count; i++) {
@@ -5298,6 +5354,12 @@ static int watch_collect_packages(const char *base, const char *root,
         /* A missing or malformed manifest is still watched and may be fixed. */
         if (load_manifest_at(dir, &m, error, sizeof(error)) != 0) continue;
         int status = 0;
+        if (inputs) {
+            for (size_t j = 0; !status && j < m->bin_count; j++)
+                status = watch_add_path(inputs, dir, m->bins[j].path);
+            if (!status) status = watch_add_path(inputs, dir, m->lib_path);
+            if (!status) status = watch_add_path(inputs, dir, m->build_script_path);
+        }
         if (m->has_workspace && (!strcmp(dir, base) || !strcmp(dir, root))) {
             char **members = NULL;
             size_t count = 0;
@@ -5313,9 +5375,7 @@ static int watch_collect_packages(const char *base, const char *root,
         for (size_t j = 0; !status && j < m->dependency_count + m->dev_dependency_count; j++) {
             const CfPkgDependency *dep = j < m->dependency_count
                 ? &m->dependencies[j] : &m->dev_dependencies[j - m->dependency_count];
-            char *path = resolve_relative_path(dir, dep->path);
-            if (!path || dirlist_add(packages, path) != 0) status = -1;
-            free(path);
+            status = watch_add_path(packages, dir, dep->path);
         }
         cfpkg_manifest_free(m);
         if (status != 0) return status;
@@ -5365,9 +5425,8 @@ static int watch_script_inputs(const char *target_base, const DirList *packages,
         int status = 0;
         for (size_t j = 0; j < state.watch_count; j++) {
             const char *path = state.watches[j].path;
-            size_t len = strlen(target_dir);
             /* OUT_DIR and other generated files must not retrigger builds. */
-            if (!strncmp(path, target_dir, len) && (!path[len] || path[len] == '/'))
+            if (path_in_dir(path, target_dir))
                 continue;
             size_t count = paths->count;
             if (dirlist_add(paths, path) != 0) status = -1;
@@ -5388,11 +5447,7 @@ static int watch_script_inputs(const char *target_base, const DirList *packages,
 
 static int watch_build(int argc, char **argv, const BuildOptions *opts,
                        const char *argv0) {
-    char error[512], cwd[CFPKG_PATH_MAX];
-    if (!getcwd(cwd, sizeof(cwd))) {
-        errorf("cannot determine current directory: %s", strerror(errno));
-        return 1;
-    }
+    char error[512];
     char *root = cfpkg_find_package_root(error, sizeof(error));
     if (!root) {
         errorf("%s", error);
@@ -5421,7 +5476,7 @@ static int watch_build(int argc, char **argv, const BuildOptions *opts,
         const char *base = ws ? ws : root;
         unsigned char before[32], script_before[32], now[32];
         error[0] = '\0';
-        int rc = watch_collect_packages(base, root, &packages);
+        int rc = watch_collect_packages(base, root, &packages, &scripts);
         if (!rc) rc = watch_script_inputs(base, &packages, &scripts, NULL);
         if (!rc) rc = watch_snapshot(&packages, before, error, sizeof(error));
         if (!rc) rc = watch_snapshot(&scripts, script_before, error, sizeof(error));
@@ -5438,46 +5493,41 @@ static int watch_build(int argc, char **argv, const BuildOptions *opts,
             else
                 errorf("package manifest not found");
             free(manifest_path);
-            if (restore_cwd(cwd, error, sizeof(error)) != 0) {
-                errorf("%s", error);
+            if (status) fprintf(stderr, "cfpkg: build failed; waiting for changes\n");
+            /* Newly discovered rerun-if-changed inputs are not themselves
+             * a change. Check the original snapshots before adding them. */
+            DirList discovered = {0};
+            int changed = 0;
+            if (watch_collect_packages(base, root, &discovered, NULL) != 0)
                 rc = -1;
-            } else {
-                if (status) fprintf(stderr, "cfpkg: build failed; waiting for changes\n");
-                /* Newly discovered rerun-if-changed inputs are not themselves
-                 * a change. Check the original snapshots before adding them. */
-                DirList discovered = {0};
-                int changed = 0;
-                if (watch_collect_packages(base, root, &discovered) != 0)
+            else if (discovered.count != packages.count)
+                changed = 1;
+            else for (size_t i = 0; i < packages.count && !changed; i++)
+                changed = strcmp(packages.items[i], discovered.items[i]) != 0;
+            dirlist_free(&discovered);
+            size_t old_count = scripts.count;
+            if (watch_script_inputs(base, &packages, &scripts, &changed) != 0)
+                rc = -1;
+            if (!rc && scripts.count != old_count) {
+                DirList prefix = scripts;
+                prefix.count = old_count;
+                if (watch_snapshot(&scripts, now, error, sizeof(error)) != 0)
                     rc = -1;
-                else if (discovered.count != packages.count)
-                    changed = 1;
-                else for (size_t i = 0; i < packages.count && !changed; i++)
-                    changed = strcmp(packages.items[i], discovered.items[i]) != 0;
-                dirlist_free(&discovered);
-                size_t old_count = scripts.count;
-                if (watch_script_inputs(base, &packages, &scripts, &changed) != 0)
-                    rc = -1;
-                if (!rc && scripts.count != old_count) {
-                    DirList prefix = scripts;
-                    prefix.count = old_count;
-                    if (watch_snapshot(&scripts, now, error, sizeof(error)) != 0)
-                        rc = -1;
-                    else {
-                        unsigned char old_script[32];
-                        changed = changed ||
-                                  watch_snapshot(&prefix, old_script, error, sizeof(error)) != 0 ||
-                                  memcmp(script_before, old_script, sizeof(old_script));
-                        if (!changed) memcpy(script_before, now, sizeof(now));
-                    }
+                else {
+                    unsigned char old_script[32];
+                    changed = changed ||
+                              watch_snapshot(&prefix, old_script, error, sizeof(error)) != 0 ||
+                              memcmp(script_before, old_script, sizeof(old_script));
+                    if (!changed) memcpy(script_before, now, sizeof(now));
                 }
-                while (!changed && !rc) {
-                    if (watch_snapshot(&packages, now, error, sizeof(error)) != 0 ||
-                        memcmp(before, now, sizeof(now))) break;
-                    if (watch_snapshot(&scripts, now, error, sizeof(error)) != 0 ||
-                        memcmp(script_before, now, sizeof(now))) break;
-                    const struct timespec delay = {0, 500000000};
-                    nanosleep(&delay, NULL);
-                }
+            }
+            while (!changed && !rc) {
+                if (watch_snapshot(&packages, now, error, sizeof(error)) != 0 ||
+                    memcmp(before, now, sizeof(now))) break;
+                if (watch_snapshot(&scripts, now, error, sizeof(error)) != 0 ||
+                    memcmp(script_before, now, sizeof(now))) break;
+                const struct timespec delay = {0, 500000000};
+                nanosleep(&delay, NULL);
             }
         }
         dirlist_free(&scripts);

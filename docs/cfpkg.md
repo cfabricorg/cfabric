@@ -257,10 +257,12 @@ A compilation error leaves the watcher running; press Ctrl-C to stop.
 
 The watcher deliberately uses the same conservative package-tree inputs as
 the build cache rather than attempting to infer language-specific imports.
-Generated `target/`, `cfpkg.lock` and `.git/` entries are ignored (including
-inside nested packages). Arbitrary inputs outside these trees must be declared
-by build scripts; the compiler does not expose a complete imported-file
-list to cfpkg. External toolchains (Cargo, Make, configure, Meson and CMake)
+Generated `target/` and `cfpkg.lock` entries at package roots and all
+`.git/` entries are ignored, but source directories such as `src/target/`
+are still tracked. Directory symlinks are not traversed, but explicitly
+declared source and build-script paths are tracked. Other arbitrary inputs
+outside these trees must be declared by build scripts; the compiler does
+not expose a complete imported-file list to cfpkg. External toolchains (Cargo, Make, configure, Meson and CMake)
 are not supported in watch mode because their inputs and generated outputs
 are owned by those tools. A Cargo manifest can still be built in watch mode
 with an explicit `--cfabric` override.
