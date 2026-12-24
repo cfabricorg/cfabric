@@ -6421,6 +6421,26 @@ def test_general_ref_param_and_turbofish_pattern():
     run_rs(src, expect_out="ok")
 
 
+def test_general_loop_exprs_and_alias_where():
+    # Loop expressions in value position (`let r = while .. {}`,
+    # `return while .. {}`), `for &&x` reference patterns, type
+    # aliases with where clauses, and diverging expressions
+    # (break/return/continue) as conditions/scrutinees.
+    src = (
+        "type Foo<T> where T: Copy = Box<T>;\n"
+        "fn main() {\n"
+        "    let _: Foo<i32> = Box::new(1);\n"
+        "    let mut b = false;\n"
+        "    let r = while !b { b = true; };\n"
+        "    assert!(b);\n"
+        "    for &&x in Some(&0_usize).iter() { assert_eq!(x, 0); }\n"
+        "    loop { if break { } }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6780,6 +6800,7 @@ def main():
     test_general_where_predicate_types()
     test_general_type_arg_trailing_comma_ge()
     test_general_ref_param_and_turbofish_pattern()
+    test_general_loop_exprs_and_alias_where()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

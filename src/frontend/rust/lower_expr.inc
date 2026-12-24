@@ -8383,6 +8383,10 @@ static bool pattern_is_const_var(const RsModule *mod, const RsExpr *e) {
 
 static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     if (!lo) return num(1);
+    /* A diverging subject (`match (return) { .. }`) never actually
+     * reaches the comparison; treat every pattern as matching
+     * rather than comparing a VOID value against the pattern. */
+    if (subject.type.kind == RS_TY_VOID) return num(1);
     if (lo->kind == RS_EXPR_TUPLE_LIT && lo->u.tuple_lit.elems.count == 0)
         return num(1);
     if (lo->kind == RS_EXPR_BINARY &&
@@ -8896,6 +8900,7 @@ static void bind_pattern_vars_impl(Lower *l, Value subject, const RsExpr *lo) {
 
 static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     if (p->is_wildcard) return num(1);
+    if (subject.type.kind == RS_TY_VOID) return num(1);
     const RsExpr *lo = p->lo;
     if (lo && lo->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo)) return num(1);
     if (lo && lo->kind == RS_EXPR_TUPLE_LIT && lo->u.tuple_lit.elems.count == 0)

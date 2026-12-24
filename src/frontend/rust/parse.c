@@ -15389,6 +15389,10 @@ static RsExpr *parse_primary(RsParser *p) {
 
             cur(p)->kind != RS_TOK_RPAREN &&
 
+            /* In a condition (`if break {}`), the brace starts the
+             * body, not a block value for break/return/continue. */
+            !(s_no_struct_lit && cur(p)->kind == RS_TOK_LBRACE) &&
+
             cur(p)->kind != RS_TOK_EOF) {
 
             rs->u.ret_expr = parse_expr(p);
@@ -16073,6 +16077,84 @@ static RsExpr *parse_primary(RsParser *p) {
 
     }
 
+    if (tok.kind == RS_TOK_WHILE) {
+
+        advance(p);
+
+        RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+
+        blk->type = RS_TY_INFER;
+
+        if (match(p, RS_TOK_LET)) {
+
+            RsExpr *pat_expr = parse_pattern_expr_ext(p);
+
+            expect(p, RS_TOK_EQ);
+
+            RsExpr *subj_expr = parse_expr(p);
+
+            size_t saved_pat_locals = s_parse_local_count;
+
+            parse_push_pattern_locals(p, pat_expr, subj_expr);
+
+            RsBlock then_blk;
+
+            parse_block(p, &then_blk);
+
+            s_parse_local_count = saved_pat_locals;
+
+            rs_block_push(&p->mod->arena, &then_blk,
+
+                          rs_new_stmt(&p->mod->arena, RS_STMT_CONTINUE, tok.span));
+
+            RsBlock else_blk;
+
+            memset(&else_blk, 0, sizeof(else_blk));
+
+            rs_block_push(&p->mod->arena, &else_blk,
+
+                          rs_new_stmt(&p->mod->arena, RS_STMT_BREAK, tok.span));
+
+            RsExpr *me = make_if_let_match(p, pat_expr, subj_expr, then_blk,
+
+                                           else_blk, true, tok.span);
+
+            RsStmt *se = rs_new_stmt(&p->mod->arena, RS_STMT_EXPR, tok.span);
+
+            se->u.expr = me;
+
+            RsStmt *loop_s = rs_new_stmt(&p->mod->arena, RS_STMT_LOOP, tok.span);
+
+            rs_block_push(&p->mod->arena, &loop_s->u.loop_s.body, se);
+
+            rs_block_push(&p->mod->arena, &blk->u.if_expr.then_blk, loop_s);
+
+        } else {
+
+            RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_WHILE, tok.span);
+
+            {
+
+                bool saved_nsl = s_no_struct_lit;
+
+                s_no_struct_lit = true;
+
+            s->u.while_s.cond = parse_expr(p);
+
+                s_no_struct_lit = saved_nsl;
+
+            }
+
+            parse_block(p, &s->u.while_s.body);
+
+            rs_block_push(&p->mod->arena, &blk->u.if_expr.then_blk, s);
+
+        }
+
+        return blk;
+
+    }
+
     if (tok.kind == RS_TOK_IF) {
 
         advance(p);
@@ -16127,7 +16209,17 @@ static RsExpr *parse_primary(RsParser *p) {
 
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
 
+        {
+
+            bool saved_nsl = s_no_struct_lit;
+
+            s_no_struct_lit = true;
+
         e->u.if_expr.cond = parse_expr(p);
+
+            s_no_struct_lit = saved_nsl;
+
+        }
 
         parse_block(p, &e->u.if_expr.then_blk);
 
@@ -22098,7 +22190,17 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
             s->label_len = stmt_label_len;
 
+            {
+
+                bool saved_nsl = s_no_struct_lit;
+
+                s_no_struct_lit = true;
+
             s->u.while_s.cond = parse_expr(p);
+
+                s_no_struct_lit = saved_nsl;
+
+            }
 
             parse_block(p, &s->u.while_s.body);
 
@@ -22160,7 +22262,13 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
                 int ref_depth = 0;
 
-                while (match(p, RS_TOK_AMP)) {
+                for (;;) {
+
+                    /* `for &&x in ...`: && lexes as one token but
+                     * is two reference patterns here. */
+                    split_andand_to_amp(p);
+
+                    if (!match(p, RS_TOK_AMP)) break;
 
                     (void)match(p, RS_TOK_MUT);
 
@@ -22644,7 +22752,19 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
             }
 
-            RsExpr *cond = parse_expr(p);
+            RsExpr *cond;
+
+            {
+
+                bool saved_nsl = s_no_struct_lit;
+
+                s_no_struct_lit = true;
+
+            cond = parse_expr(p);
+
+                s_no_struct_lit = saved_nsl;
+
+            }
 
             RsExpr *ife = rs_new_expr(&p->mod->arena, RS_EXPR_IF, tok.span);
 
@@ -24843,7 +24963,9 @@ static void skip_where_predicate(RsParser *p) {
 
         if (ang == 0 && par == 0 && brk == 0 &&
 
-            (k == RS_TOK_COMMA || k == RS_TOK_LBRACE || k == RS_TOK_SEMI))
+            (k == RS_TOK_COMMA || k == RS_TOK_LBRACE || k == RS_TOK_SEMI ||
+
+             k == RS_TOK_EQ))
 
             break;
 
@@ -24896,6 +25018,8 @@ static void parse_where_clause_bounds(RsParser *p, RsTypeParam *tps,
     while (cur(p)->kind != RS_TOK_EOF &&
 
            cur(p)->kind != RS_TOK_LBRACE &&
+
+           cur(p)->kind != RS_TOK_EQ &&
 
            cur(p)->kind != RS_TOK_SEMI) {
 
@@ -36212,6 +36336,9 @@ static void parse_type_alias_item(RsParser *p) {
     if (cur(p)->kind == RS_TOK_LT)
 
         alias_tp_count = parse_type_param_list(p, alias_tps);
+
+    /* `type Foo<T> where T: Copy = Bar<T>;` */
+    parse_where_clause_bounds(p, alias_tps, alias_tp_count);
 
     expect(p, RS_TOK_EQ);
 
