@@ -10229,11 +10229,28 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_AT_PATTERN:
         return unit();
     case RS_EXPR_SIZEOF:
-        return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
-                                               e->elem_struct_id, e->array_len}).size));
-    case RS_EXPR_ALIGNOF:
-        return value(t, num(layout(l, (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
-                                               e->elem_struct_id, e->array_len}).align));
+    case RS_EXPR_ALIGNOF: {
+        Type st = (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
+                         e->elem_struct_id, e->array_len};
+        if (st.kind == RS_TY_ARRAY) {
+            /* size_of/align_of must not allocate: compute from the
+             * element layout in 64-bit (huge arrays overflow the
+             * allocating layout's guard by design). */
+            uint64_t total = 1;
+            Type el = st;
+            while (el.kind == RS_TY_ARRAY) {
+                total *= (uint64_t)el.len;
+                el = element(l, el);
+            }
+            Layout elr = layout(l, el);
+            uint64_t res = e->kind == RS_EXPR_SIZEOF
+                               ? total * (uint64_t)elr.size
+                               : (uint64_t)elr.align;
+            return value(t, num(res));
+        }
+        Layout lr = layout(l, st);
+        return value(t, num(e->kind == RS_EXPR_SIZEOF ? lr.size : lr.align));
+    }
     case RS_EXPR_OFFSETOF: {
         Type ft = (Type){e->elem_type, e->struct_id, e->u.sizeof_elem,
                          e->elem_struct_id, e->array_len};

@@ -5837,6 +5837,33 @@ def test_general_pattern_and_hygiene_parse_edges():
     run_rs(src, expect_out="ok")
 
 
+def test_general_absolute_use_and_misc_parse_edges():
+    # 2015 absolute use paths resolve from the crate root (including
+    # brace groups and the empty group), extern "Rust" fn with a body
+    # is a definition, &&-prefixed patterns/types parse, and
+    # size_of works for arrays too large to allocate.
+    src = (
+        "mod foo {\n"
+        "    pub fn x() -> isize { 41 }\n"
+        "}\n"
+        "mod bar {\n"
+        "    use {foo::x};\n"
+        "    use {};\n"
+        "    pub fn thing() -> isize { x() + 1 }\n"
+        "}\n"
+        "extern \"Rust\" fn helper() -> isize { 1 }\n"
+        "fn main() {\n"
+        "    assert_eq!(bar::thing(), 42);\n"
+        "    assert_eq!(helper(), 1);\n"
+        "    let    &&_ =       & & 1_usize;\n"
+        "    let    &&_: &&usize = &&2_usize;\n"
+        "    assert_eq!(std::mem::size_of::<[u8; (1 << 40) - 1]>(), (1 << 40) - 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6169,6 +6196,7 @@ def main():
     test_general_float_consts_and_methods()
     test_general_derive_debug_and_float_to_string()
     test_general_pattern_and_hygiene_parse_edges()
+    test_general_absolute_use_and_misc_parse_edges()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

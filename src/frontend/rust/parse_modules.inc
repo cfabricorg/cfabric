@@ -644,9 +644,6 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
     for (;;) {
         if (prefix->count == 0 && mcur(lex)->kind == RS_TOK_LBRACE) {
             madv(lex);
-            if (mcur(lex)->kind == RS_TOK_RBRACE)
-                cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
-                                       "empty use group");
             for (;;) {
                 if (mcur(lex)->kind == RS_TOK_RBRACE) break;
                 size_t saved_count = prefix->count;
@@ -687,9 +684,6 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
         }
         if (mcur(lex)->kind == RS_TOK_LBRACE) {
             madv(lex);
-            if (mcur(lex)->kind == RS_TOK_RBRACE)
-                cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
-                                       "empty use group");
             for (;;) {
                 if (mcur(lex)->kind == RS_TOK_RBRACE) break;
                 if (mcur(lex)->kind == RS_TOK_STAR) {
@@ -1687,6 +1681,20 @@ static void mg_resolve_imports(RsModule *mod) {
             int rc = mg_lookup_path(use->module, use->segs, use->lens,
                                     use->seg_count, &target, error,
                                     sizeof(error));
+            if (rc == 0 && use->seg_count > 0) {
+                /* 2015-style absolute use paths resolve from the
+                 * crate root when not found in the current module. */
+                int root_mod = mg_crate_root_module(
+                    mg_module_crate(use->module));
+                if (root_mod >= 0 && root_mod != use->module) {
+                    char rerr[192];
+                    rerr[0] = '\0';
+                    int rc2 = mg_lookup_path(root_mod, use->segs, use->lens,
+                                             use->seg_count, &target, rerr,
+                                             sizeof(rerr));
+                    if (rc2 > 0) rc = rc2;
+                }
+            }
             if (rc < 0) {
                 if (!pass_bad) {
                     pass_bad = use;

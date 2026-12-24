@@ -18006,6 +18006,8 @@ static RsExpr *parse_pattern_expr_ext(RsParser *p) {
 
     for (;;) {
 
+        split_andand_to_amp(p);
+
         if (match(p, RS_TOK_AMP)) {
 
             if (match(p, RS_TOK_MUT)) leading_mut = true;
@@ -20728,6 +20730,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
             advance(p);
 
+            split_andand_to_amp(p);
+
             if (let_tuple_pattern_is_simple(p) && match(p, RS_TOK_LPAREN)) {
 
                 const char *bnames[32];
@@ -20977,6 +20981,23 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
                 RsExpr *pat_expr = parse_pattern_expr_ext(p);
 
+                RsTypeKind pannot_ty = RS_TY_INFER;
+
+                int pannot_sid = -1, pannot_esid = -1;
+
+                RsTypeKind pannot_ety = RS_TY_INFER;
+
+                size_t pannot_alen = 0;
+
+                if (cur(p)->kind == RS_TOK_COLON) {
+
+                    advance(p);
+
+                    pannot_ty = parse_type_full(p, &pannot_sid, &pannot_ety,
+                                                &pannot_esid, &pannot_alen);
+
+                }
+
                 if (match(p, RS_TOK_EQ)) {
 
                     RsExpr *init = parse_expr(p);
@@ -21007,9 +21028,15 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
                     ts->u.let_s.name_len = (size_t)tlen;
 
-                    ts->u.let_s.type = RS_TY_INFER;
+                    ts->u.let_s.type = pannot_ty;
 
-                    ts->u.let_s.struct_id = -1;
+                    ts->u.let_s.struct_id = pannot_sid;
+
+                    ts->u.let_s.elem_type = pannot_ety;
+
+                    ts->u.let_s.elem_struct_id = pannot_esid;
+
+                    ts->u.let_s.array_len = pannot_alen;
 
                     ts->u.let_s.init = init;
 
@@ -35919,7 +35946,13 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
 
             advance(p);
 
-            if (cur(p)->kind == RS_TOK_STR) advance(p);
+            bool rust_abi = false;
+
+            if (cur(p)->kind == RS_TOK_STR) {
+                rust_abi = cur(p)->text_len == 4 &&
+                           memcmp(cur(p)->text, "Rust", 4) == 0;
+                advance(p);
+            }
 
             if (cur(p)->kind == RS_TOK_LBRACE) {
 
@@ -35929,11 +35962,12 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
 
             }
 
-            if (cur(p)->kind == RS_TOK_FN) {
+            if (cur(p)->kind == RS_TOK_FN && !rust_abi) {
 
                 /* Foreign function declaration: skip in the subset; calls are
 
-                 * resolved through the runtime/prelude. */
+                 * resolved through the runtime/prelude. (extern "Rust" fn
+                 * with a body falls through to normal fn parsing.) */
 
                 advance(p);
 
