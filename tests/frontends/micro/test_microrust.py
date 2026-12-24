@@ -4565,6 +4565,25 @@ def test_general_bound_closure_capture_persists():
     run_rs(src, expect_out="ok")
 
 
+def test_general_blanket_impl_methods():
+    # Methods from blanket impls (`impl<T: Get> Grab for T`) parse into
+    # generic-impl bodies and dispatch on concrete receivers, with
+    # associated-type return types resolved through the receiver type.
+    src = (
+        "trait Get { type Value; fn get(&self) -> &Self::Value; }\n"
+        "struct S { x: isize }\n"
+        "impl Get for S { type Value = isize; fn get(&self) -> &isize { &self.x } }\n"
+        "trait Grab { type U; fn grab(&self) -> &<Self as Grab>::U; }\n"
+        "impl<T: Get> Grab for T { type U = <T as Get>::Value; fn grab(&self) -> &<T as Get>::Value { self.get() } }\n"
+        "fn main() {\n"
+        "    let s = S { x: 100 };\n"
+        "    assert_eq!(*s.grab(), 100);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5622,6 +5641,7 @@ def main():
     test_general_closure_capture_name_collision()
     test_general_generic_slice_params()
     test_general_bound_closure_capture_persists()
+    test_general_blanket_impl_methods()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

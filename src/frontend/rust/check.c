@@ -4307,6 +4307,88 @@ static const RsFn *find_overloaded_method(const RsModule *mod,
     return best;
 }
 
+/* Does `type_name` implement `trait` (directly, through a blanket impl
+ * whose bound holds, or as a primitive builtin)? Used for generic
+ * blanket-impl method dispatch. */
+static bool type_has_trait_for_dispatch(const RsModule *mod,
+                                        const char *trait, size_t trait_len,
+                                        const char *type_name, size_t type_len,
+                                        int depth) {
+    if (depth > 4 || !trait || !type_name) return false;
+    for (size_t ti = 0; ti < mod->trait_impl_count; ti++) {
+        const RsTraitImpl *impl = &mod->trait_impls[ti];
+        if (impl->is_template) continue;
+        if (impl->trait_len == trait_len &&
+            memcmp(impl->trait_name, trait, trait_len) == 0 &&
+            impl->type_len == type_len &&
+            memcmp(impl->type_name, type_name, type_len) == 0)
+            return true;
+    }
+    for (size_t bi = 0; bi < mod->blanket_impl_count; bi++) {
+        const struct RsBlanketImplRec *b = &mod->blanket_impls[bi];
+        if (b->trait_len != trait_len ||
+            memcmp(b->trait_name, trait, trait_len) != 0)
+            continue;
+        const char *bn = b->bound_name;
+        size_t bl = b->bound_len;
+        if ((bl == 4 && memcmp(bn, "Send", 4) == 0) ||
+            (bl == 4 && memcmp(bn, "Sync", 4) == 0) ||
+            (bl == 5 && memcmp(bn, "Sized", 5) == 0) ||
+            (bl == 5 && memcmp(bn, "Unpin", 5) == 0))
+            return true;
+        if (type_has_trait_for_dispatch(mod, bn, bl, type_name, type_len,
+                                        depth + 1))
+            return true;
+    }
+    if (rs_parse_type_name(type_name, type_len) != RS_TY_INFER) {
+        static const char *const prim_traits[] = {
+            "Copy", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord",
+            "Hash", "Debug", "Display", "Default", "Send", "Sync",
+            "Unpin", "Sized"
+        };
+        for (size_t pi = 0; pi < sizeof(prim_traits) / sizeof(prim_traits[0]); pi++)
+            if (strlen(prim_traits[pi]) == trait_len &&
+                memcmp(prim_traits[pi], trait, trait_len) == 0)
+                return true;
+    }
+    return false;
+}
+
+/* Find a method supplied by a generic (blanket) trait impl, e.g.
+ * `impl<T: Get> Grab for T { fn grab }` called on a concrete `S`.
+ * The impl body is stored under the type-parameter name (`T__grab`);
+ * specialize_shared_fn later binds the receiver type. */
+static const RsFn *find_generic_impl_method(const RsModule *mod,
+                                            const char *tname, size_t tlen,
+                                            const char *mname, size_t mlen,
+                                            const RsExprList *args) {
+    if (!tname || !mname) return NULL;
+    for (size_t fi = 0; fi < mod->fn_count; fi++) {
+        const RsFn *cf = &mod->fns[fi];
+        if (!cf->generic_impl_body) continue;
+        if (cf->param_count != (args ? args->count : 0) + 1) continue;
+        if (cf->name_len <= mlen + 2) continue;
+        size_t plen = cf->name_len - mlen - 2;
+        if (memcmp(cf->name + plen, "__", 2) != 0) continue;
+        if (memcmp(cf->name + plen + 2, mname, mlen) != 0) continue;
+        bool prefix_is_param = false;
+        for (size_t k = 0; k < cf->type_param_count; k++)
+            if (!cf->type_params[k].is_const &&
+                cf->type_params[k].len == plen &&
+                memcmp(cf->type_params[k].name, cf->name, plen) == 0)
+                prefix_is_param = true;
+        if (!prefix_is_param) continue;
+        for (size_t ti = 0; ti < mod->trait_count; ti++) {
+            const RsTraitDef *td = &mod->traits[ti];
+            if (!find_trait_method(mod, (int)ti, mname, mlen)) continue;
+            if (type_has_trait_for_dispatch(mod, td->name, td->name_len,
+                                            tname, tlen, 0))
+                return cf;
+        }
+    }
+    return NULL;
+}
+
 static int fn_name_token_score(const char *ctxn, size_t ctl,
                                const char *cand, size_t cl) {
     if (!ctxn || !cand) return 0;
@@ -4380,6 +4462,7 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
         cf.module_id = ctx->fn->module_id;
     cf.checked = false;
     cf.generic_impl_body = false;
+    cf.type_param_count = 0;
     cf.mono_instantiated = true;
     cf.emitted_generic_copy = true;
     cf.export_symbol = false;
@@ -4387,6 +4470,40 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
     cf.params = (RsParam *)rs_alloc(&ctx->mod->arena,
                                     fn->param_count * sizeof(RsParam));
     memcpy(cf.params, tmp, fn->param_count * sizeof(RsParam));
+    /* Substitute the concrete receiver/argument types into the return
+     * and parameter types, resolving associated-type placeholders
+     * (`<T as Get>::Value` with T := receiver type). */
+    if (fn->type_param_count > 0 && fn->type_param_count <= 8) {
+        RsTypeKind tpt[8];
+        int tpsid[8];
+        for (size_t k = 0; k < 8; k++) {
+            tpt[k] = RS_TY_INFER;
+            tpsid[k] = -1;
+        }
+        for (size_t i = 0; i < fn->param_count && i < 16; i++) {
+            if (!tmp[i].type_param) continue;
+            for (size_t k = 0; k < fn->type_param_count; k++) {
+                if (fn->type_params[k].is_const) continue;
+                if (fn->type_params[k].len == tmp[i].type_param_len &&
+                    memcmp(fn->type_params[k].name, tmp[i].type_param,
+                           tmp[i].type_param_len) == 0 &&
+                    rs_type_is_unresolved(tpt[k])) {
+                    tpt[k] = tmp[i].type;
+                    tpsid[k] = tmp[i].struct_id;
+                }
+            }
+        }
+        rs_subst_generic_type(ctx->mod, &cf.ret_type, &cf.ret_struct_id,
+                              NULL, NULL, NULL, tpt, tpsid,
+                              fn->type_param_count, fn->span);
+        for (size_t i = 0; i < fn->param_count; i++)
+            rs_subst_generic_type(ctx->mod, &cf.params[i].type,
+                                  &cf.params[i].struct_id,
+                                  &cf.params[i].elem_type,
+                                  &cf.params[i].elem_struct_id,
+                                  &cf.params[i].array_len, tpt, tpsid,
+                                  fn->type_param_count, fn->span);
+    }
     cf.body = (RsBlock){0};
     rs_clone_block(&ctx->mod->arena, &fn->body, &cf.body);
     reserve_fn_slots(ctx->mod, 1);
@@ -14605,6 +14722,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
+        if (!fn)
+            fn = find_generic_impl_method(ctx->mod, tname, ctlen,
+                                          e->u.method_call.name, mlen,
+                                          &e->u.method_call.args);
         if (!fn || fn->param_count == 0) {
             static const char *const k_deref[2] = { "deref_mut", "deref" };
             const char *wdn = e->u.method_call.name;

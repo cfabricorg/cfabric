@@ -326,6 +326,15 @@ static const RsTypeParam *s_active_tps = NULL;
 
 static size_t s_active_tp_count = 0;
 
+static int rs_active_tp_index(const char *name, size_t len) {
+    if (!s_active_tps) return -1;
+    for (size_t i = 0; i < s_active_tp_count; i++)
+        if (!s_active_tps[i].is_const && s_active_tps[i].len == len &&
+            memcmp(s_active_tps[i].name, name, len) == 0)
+            return (int)i;
+    return -1;
+}
+
 static const RsTypeParam *s_active_fn_tps = NULL;
 
 static size_t s_active_fn_tp_count = 0;
@@ -27356,7 +27365,35 @@ static void parse_impl(RsParser *p) {
 
                 }
 
-                skip_parser_item_tail(p);
+                /* Parse the body into generic-impl fns named after the
+                 * type parameter (`T__grab`), so method resolution can
+                 * specialize them for concrete receivers. */
+                {
+                    const RsTypeParam *saved_tps2 = s_active_tps;
+                    size_t saved_tpc2 = s_active_tp_count;
+                    const char *saved_trait2 = s_impl_trait_name;
+                    size_t saved_trait_len2 = s_impl_trait_len;
+                    s_active_tps = impl_tps;
+                    s_active_tp_count = impl_tp_count;
+                    s_impl_trait_name = trait_name;
+                    s_impl_trait_len = trait_len;
+                    size_t fn_before2 = p->mod->fn_count;
+                    parse_impl_body(p, target_path.segs[0],
+                                    target_path.lens[0]);
+                    for (size_t fi2 = fn_before2; fi2 < p->mod->fn_count; fi2++) {
+                        p->mod->fns[fi2].generic_impl_body = true;
+                        if (impl_tp_count > 0 && impl_tp_count <= 8 &&
+                            p->mod->fns[fi2].type_param_count == 0) {
+                            memcpy(p->mod->fns[fi2].type_params, impl_tps,
+                                   impl_tp_count * sizeof(RsTypeParam));
+                            p->mod->fns[fi2].type_param_count = impl_tp_count;
+                        }
+                    }
+                    s_active_tps = saved_tps2;
+                    s_active_tp_count = saved_tpc2;
+                    s_impl_trait_name = saved_trait2;
+                    s_impl_trait_len = saved_trait_len2;
+                }
 
                 return;
 
@@ -32563,6 +32600,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     pty = RS_TY_SLICE;
 
                     psid = rs_intern_slice(p->mod, RS_TY_U8, -1, false);
+
+                } else if (s_active_tps && rs_active_tp_index(prefix, prefix_len) >= 0) {
+
+                    /* Blanket impl self type: one of the impl's type params. */
+                    pty = RS_TY_INFER;
+
+                    psid = rs_type_param_sid(
+                        (size_t)rs_active_tp_index(prefix, prefix_len));
 
                 } else {
 
