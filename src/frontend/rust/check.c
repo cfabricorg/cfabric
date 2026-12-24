@@ -2472,6 +2472,10 @@ static int intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
     if (tpl_eid < 0 || (size_t)tpl_eid >= mod->enum_count) return -1;
     RsEnumDef tpl = mod->enums[tpl_eid];
     if (tpl.is_instance || tpl.type_param_count != 1) return tpl_eid;
+    if (arg != RS_TY_ARRAY && elem_ty == RS_TY_INFER && arr_len == 0) {
+        int inst = rs_intern_generic_enum_n(mod, tpl_eid, &arg, &arg_sid, 1, span);
+        if (inst >= 0) return inst;
+    }
     char suffix[192];
     char sfx[192];
     rs_stable_type_suffix(mod, sfx, sizeof(sfx), arg, arg_sid,
@@ -7476,6 +7480,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        val->type, val->struct_id, val->elem_type,
                                        val->elem_struct_id, targs, tsids, telems,
                                        tesids);
+                    if (pf->struct_id <= -2000000 && val &&
+                        !rs_type_is_unresolved(val->type) &&
+                        val->type != RS_TY_VOID) {
+                        int pi9 = -1;
+                        RsTypeKind cty9;
+                        int csid9;
+                        if (rs_assoc_placeholder_reverse(ctx->mod, eid,
+                                                         pf->struct_id,
+                                                         val->type, val->struct_id,
+                                                         &pi9, &cty9, &csid9) &&
+                            pi9 >= 0 && pi9 < 8 && !assigned[pi9]) {
+                            targs[pi9] = cty9;
+                            tsids[pi9] = csid9;
+                            assigned[pi9] = true;
+                        }
+                    }
                     for (size_t k = 0; k < etpl->type_param_count; k++)
                         if (!etpl->type_params[k].is_const &&
                             !rs_type_is_unresolved(targs[k]))
@@ -7801,7 +7821,47 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 bool templ = ctx->mod->enums[eid].type_param_count > 0 &&
                              !ctx->mod->enums[eid].is_instance;
-                if (templ && ev_uses_param && e->u.path.args.count >= 1) {
+                int ph_sid9 = ev->payload_struct_id <= -2000000
+                                  ? ev->payload_struct_id : -1;
+                size_t ph_arg9 = 0;
+                if (ph_sid9 < 0 && ev->fields) {
+                    for (size_t fi9 = 0; fi9 < ev->field_count; fi9++) {
+                        if (ev->fields[fi9].struct_id <= -2000000) {
+                            ph_sid9 = ev->fields[fi9].struct_id;
+                            ph_arg9 = fi9;
+                            break;
+                        }
+                    }
+                }
+                if (templ && ph_sid9 != -1 &&
+                    e->u.path.args.count > ph_arg9) {
+                    const RsExpr *a0 = e->u.path.args.items[ph_arg9];
+                    int pi9 = -1;
+                    RsTypeKind cty9;
+                    int csid9;
+                    if (rs_assoc_placeholder_reverse(ctx->mod, eid,
+                                                     ph_sid9,
+                                                     a0->type, a0->struct_id,
+                                                     &pi9, &cty9, &csid9)) {
+                        RsTypeKind ga9[8];
+                        int gs9[8];
+                        size_t gn9 = ctx->mod->enums[eid].type_param_count;
+                        if (gn9 > 8) gn9 = 8;
+                        for (size_t k9 = 0; k9 < gn9; k9++) {
+                            ga9[k9] = RS_TY_INFER;
+                            gs9[k9] = -1;
+                        }
+                        ga9[pi9] = cty9;
+                        gs9[pi9] = csid9;
+                        int inst9 = rs_intern_generic_enum_n(ctx->mod, eid, ga9, gs9, gn9, e->span);
+                        if (inst9 >= 0 && (size_t)inst9 < ctx->mod->enum_count &&
+                            ctx->mod->enums[inst9].is_instance) {
+                            e->u.path.type_name = ctx->mod->enums[inst9].name;
+                            e->u.path.type_len = ctx->mod->enums[inst9].name_len;
+                            eid = inst9;
+                        }
+                    }
+                } else if (templ && ev_uses_param && e->u.path.args.count >= 1) {
                     const RsExpr *a0 = e->u.path.args.items[0];
                     int inst = intern_generic_enum1(ctx->mod, eid, a0->type,
                                                     a0->struct_id, a0->elem_type,

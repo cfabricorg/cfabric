@@ -1027,6 +1027,10 @@ bool rs_lookup_impl_assoc_type_trait(const char *self_name, size_t self_len,
                                      const char *trait_name, size_t trait_len,
                                      const char *name, size_t name_len,
                                      RsTypeKind *out_type, int *out_sid);
+bool rs_assoc_placeholder_reverse(RsModule *mod, int tpl_eid,
+                                int placeholder_sid, RsTypeKind want_ty,
+                                int want_sid, int *out_param_index,
+                                RsTypeKind *out_ty, int *out_sid);
 const char *rs_find_trait_default_fn(const char *inst_name, size_t inst_len,
                                      const char *trait_name, size_t trait_len,
                                      const char *method, size_t method_len,

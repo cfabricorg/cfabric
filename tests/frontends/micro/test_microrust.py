@@ -5521,6 +5521,27 @@ def test_general_enum_variant_turbofish():
     run_rs(src, expect_out="ok")
 
 
+def test_general_assoc_enum_payload_inference():
+    # `K::Value` payloads in enum variants: integer literals must adapt
+    # to the bound-satisfying type (usize) and the associated payload
+    # type must resolve through the trait impl.
+    src = (
+        "use self::VarValue::*;\n"
+        "pub trait UnifyKey { type Value; fn to_index(&self) -> usize; }\n"
+        "pub enum VarValue<K: UnifyKey> { Redirect(K), Root(K::Value, usize) }\n"
+        "impl UnifyKey for usize { type Value = Option<char>; fn to_index(&self) -> usize { *self } }\n"
+        "fn get<K: UnifyKey<Value = Option<V>>, V>(table: &Vec<VarValue<K>>, key: &K) -> &Option<V> {\n"
+        "    match table[key.to_index()] { VarValue::Redirect(ref k) => get(table, k), VarValue::Root(ref v, _) => v }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let table = vec![Redirect(1), Redirect(3), Root(Some('x'), 0), Redirect(2)];\n"
+        "    assert_eq!(get(&table, &0), &Some('x'));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5717,6 +5738,7 @@ def main():
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
     test_general_enum_variant_turbofish()
+    test_general_assoc_enum_payload_inference()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

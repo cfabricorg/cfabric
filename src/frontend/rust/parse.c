@@ -607,6 +607,12 @@ static int register_assoc_placeholder(size_t param_index,
 
 
 
+static bool trait_bound_name_matches(const char *bound, size_t bl,
+
+                                     const char *name, size_t nl);
+
+
+
 static const RsAssocPlaceholder *find_assoc_placeholder(int sid) {
 
     if (sid > RS_ASSOC_SID_BASE) return NULL;
@@ -722,6 +728,111 @@ bool rs_lookup_impl_assoc_type(const char *self_name, size_t self_len,
     return rs_lookup_impl_assoc_type_trait(self_name, self_len, NULL, 0,
 
                                            name, name_len, out_type, out_sid);
+
+}
+
+
+/* Reverse lookup for a `<Param>::Assoc` payload placeholder: given the
+ * concrete payload type supplied at a construction site, find the unique
+ * candidate type for the owning type parameter whose trait impl binds the
+ * associated type to exactly that payload type. */
+bool rs_assoc_placeholder_reverse(RsModule *mod, int tpl_eid,
+
+                                  int placeholder_sid, RsTypeKind want_ty,
+
+                                  int want_sid, int *out_param_index,
+
+                                  RsTypeKind *out_ty, int *out_sid) {
+
+    const RsAssocPlaceholder *aph = find_assoc_placeholder(placeholder_sid);
+
+    if (!aph || !mod || tpl_eid < 0 || (size_t)tpl_eid >= mod->enum_count)
+
+        return false;
+
+    const RsEnumDef *tpl = &mod->enums[tpl_eid];
+
+    if ((size_t)aph->param_index >= tpl->type_param_count) return false;
+
+    const RsTypeParam *tp = &tpl->type_params[aph->param_index];
+
+    if (!tp->trait_bound || tp->trait_bound_len == 0) return false;
+
+    RsTypeKind found_ty = RS_TY_INFER;
+
+    int found_sid = -1;
+
+    bool found_any = false;
+
+    for (size_t i = 0; i < mod->trait_impl_count; i++) {
+
+        const RsTraitImpl *ti = &mod->trait_impls[i];
+
+        if (!trait_bound_name_matches(tp->trait_bound, tp->trait_bound_len,
+
+                                      ti->trait_name, ti->trait_len))
+
+            continue;
+
+        RsTypeKind aty;
+
+        int asid;
+
+        if (!rs_lookup_impl_assoc_type_trait(ti->type_name, ti->type_len,
+
+                                             ti->trait_name, ti->trait_len,
+
+                                             aph->assoc_name, aph->assoc_len,
+
+                                             &aty, &asid))
+
+            continue;
+
+        if (aty != want_ty || asid != want_sid) continue;
+
+        RsTypeKind cty = rs_parse_type_name(ti->type_name, ti->type_len);
+
+        int csid = -1;
+
+        if (cty == RS_TY_INFER) {
+
+            csid = rs_find_struct(mod, ti->type_name, ti->type_len);
+
+            if (csid >= 0) cty = RS_TY_STRUCT;
+
+            else {
+
+                csid = rs_find_enum(mod, ti->type_name, ti->type_len);
+
+                if (csid >= 0) cty = RS_TY_ENUM;
+
+            }
+
+        }
+
+        if (cty == RS_TY_INFER) continue;
+
+        if (found_any && (cty != found_ty || csid != found_sid))
+
+            return false;
+
+        found_any = true;
+
+        found_ty = cty;
+
+        found_sid = csid;
+
+    }
+
+    if (!found_any) return false;
+
+    if (out_param_index) *out_param_index = (int)aph->param_index;
+
+    if (out_ty) *out_ty = found_ty;
+
+    if (out_sid) *out_sid = found_sid;
+
+    return true;
 
 }
 
@@ -1938,6 +2049,16 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
                                     const RsTypeKind *args, const int *arg_sids,
 
                                     size_t arg_count, RsSpan span);
+
+static bool trait_bound_name_matches(const char *bound, size_t bl,
+
+                                     const char *name, size_t nl);
+
+static bool generic_impl_bound_satisfied(RsModule *mod,
+
+                                         const char *tb, size_t tbl,
+
+                                         RsTypeKind arg, int arg_sid);
 
 
 
@@ -3929,6 +4050,78 @@ int rs_intern_generic_struct_array1(RsModule *mod, int tpl_sid,
 
 
 
+/* Integer literals default to i64/u64, but a generic parameter with a
+ * trait bound may only be implemented for one concrete integer type
+ * (e.g. `K: UnifyKey` implemented only for `usize`). When the inferred
+ * integer argument does not satisfy the bound and exactly one integer
+ * type implements the trait, adapt the argument to that type so the
+ * instance gets concrete associated-type layout instead of placeholders. */
+static void adapt_int_arg_to_bound(RsModule *mod, const RsTypeParam *tp,
+
+                                   RsTypeKind *arg, int *sid) {
+
+    if (!tp->trait_bound || tp->trait_bound_len == 0) return;
+
+    if (*arg < RS_TY_I8 || *arg > RS_TY_U128) return;
+
+    if (generic_impl_bound_satisfied(mod, tp->trait_bound,
+
+                                     tp->trait_bound_len, *arg, *sid))
+
+        return;
+
+    const char *found = NULL;
+
+    size_t found_len = 0;
+
+    RsTypeKind found_ty = RS_TY_INFER;
+
+    bool ambiguous = false;
+
+    for (size_t i = 0; i < mod->trait_impl_count; i++) {
+
+        const RsTraitImpl *ti = &mod->trait_impls[i];
+
+        if (!trait_bound_name_matches(tp->trait_bound, tp->trait_bound_len,
+
+                                      ti->trait_name, ti->trait_len))
+
+            continue;
+
+        RsTypeKind k = rs_parse_type_name(ti->type_name, ti->type_len);
+
+        if (k < RS_TY_I8 || k > RS_TY_U128) continue;
+
+        if (!found) {
+
+            found = ti->type_name;
+
+            found_len = ti->type_len;
+
+            found_ty = k;
+
+        } else if (ti->type_len != found_len ||
+
+                   memcmp(ti->type_name, found, found_len) != 0) {
+
+            ambiguous = true;
+
+            break;
+
+        }
+
+    }
+
+    if (found && !ambiguous) {
+
+        *arg = found_ty;
+
+        *sid = -1;
+
+    }
+
+}
+
 static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
 
                                     const RsTypeKind *args, const int *arg_sids,
@@ -4008,6 +4201,44 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     RsTypeParam tpl_tps[8];
 
     for (size_t k = 0; k < tpl_tp_count; k++) tpl_tps[k] = tpl->type_params[k];
+
+    RsTypeKind adj_args[8];
+
+    int adj_sids[8];
+
+    {
+
+        bool adj_used = false;
+
+        for (size_t k = 0; k < arg_count && k < 8; k++) {
+
+            adj_args[k] = args[k];
+
+            adj_sids[k] = arg_sids[k];
+
+        }
+
+        for (size_t k = 0; k < arg_count && k < tpl_tp_count; k++) {
+
+            if (tpl_tps[k].is_const) continue;
+
+            RsTypeKind before = adj_args[k];
+
+            adapt_int_arg_to_bound(mod, &tpl_tps[k], &adj_args[k], &adj_sids[k]);
+
+            if (adj_args[k] != before) adj_used = true;
+
+        }
+
+        if (adj_used) {
+
+            args = adj_args;
+
+            arg_sids = adj_sids;
+
+        }
+
+    }
 
     bool tpl_placeholder = tpl->placeholder;
 
@@ -29362,6 +29593,17 @@ void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,
                                  size_t n, RsTypeKind *types, int *sids) {
 
     if (!mod || !tps || !types || !sids || n == 0 || n > 8) return;
+
+    /* Integer literals default to i64, but the bound may only be
+     * implemented for one concrete integer type (e.g. usize): adapt
+     * first so associated-type lookup below sees the real candidate. */
+    for (size_t i = 0; i < n; i++) {
+
+        if (!tps[i].is_const)
+
+            adapt_int_arg_to_bound(mod, &tps[i], &types[i], &sids[i]);
+
+    }
 
     RsTypeKind fargs[8];
 
