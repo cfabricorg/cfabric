@@ -20,6 +20,11 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <unistd.h>
+#include <poll.h>
+#include <sys/wait.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 /* CF_ABI_DARWIN (cfabric_ir.h) answers "is the host ABI Darwin?" -- the
  * same question the emitters ask, so there is one definition, not two. */
@@ -647,6 +652,274 @@ void cf_rust_env_collect(void *field) {
     }
 }
 
+/* Append raw bytes to a Vec<u8> handle field (cf_vec_init already
+ * called by the lowering). Mirror layout CfRustBufMirror above. */
+void cf_rust_vec_from_bytes(void *field, const char *data, size_t len) {
+    if (!field || !data || !len) return;
+    void **slot = (void **)field;
+    if (!*slot) return;
+    CfRustBufMirror *buf = (CfRustBufMirror *)*slot;
+    size_t esz = buf->elem_size ? buf->elem_size : 1;
+    if (buf->len + len > buf->cap) {
+        size_t ncap = buf->cap ? buf->cap : 16;
+        while (ncap < buf->len + len) ncap *= 2u;
+        unsigned char *p =
+            (unsigned char *)realloc(buf->data, ncap * esz);
+        if (!p) return;
+        buf->data = p;
+        buf->cap = ncap;
+    }
+    memcpy(buf->data + buf->len * esz, data, len * esz);
+    buf->len += len;
+}
+
+/* Guest argv access (std::env::args) and process spawning
+ * (std::process::Command). JIT mode: cfabric's main registers the
+ * guest argv[0]=input file + prog_args before entering guest code.
+ * Standalone mode: fall back to the process's own argv. */
+static int cf_rust_guest_argc_v = 0;
+static char **cf_rust_guest_argv_v = NULL;
+
+void cf_rust_set_guest_args(int argc, char **argv) {
+    cf_rust_guest_argc_v = argc;
+    cf_rust_guest_argv_v = argv;
+}
+
+#if defined(__APPLE__)
+extern int _NSGetArgc(void);
+extern char ***_NSGetArgv(void);
+#elif defined(__linux__)
+static char *cf_rust_proc_cmdline[256];
+static int cf_rust_proc_cmdline_count = -1;
+static void cf_rust_load_proc_cmdline(void) {
+    if (cf_rust_proc_cmdline_count >= 0) return;
+    cf_rust_proc_cmdline_count = 0;
+    FILE *f = fopen("/proc/self/cmdline", "rb");
+    if (!f) return;
+    static char buf[65536];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (!n) return;
+    buf[n] = '\0';
+    size_t start = 0;
+    for (size_t i = 0; i <= n && cf_rust_proc_cmdline_count < 256; i++) {
+        if (i == n || buf[i] == '\0') {
+            if (i > start) {
+                size_t len = i - start + 1;
+                char *copy = (char *)malloc(len);
+                if (copy) {
+                    memcpy(copy, buf + start, len);
+                    cf_rust_proc_cmdline[cf_rust_proc_cmdline_count++] = copy;
+                }
+            }
+            start = i + 1;
+        }
+    }
+}
+#endif
+
+
+#if defined(__APPLE__)
+extern int sysctl(int *, unsigned int, void *, size_t *, void *, size_t);
+static char *cf_rust_sysctl_argv[256];
+static int cf_rust_sysctl_argc = -1;
+static void cf_rust_load_sysctl_args(void) {
+    if (cf_rust_sysctl_argc >= 0) return;
+    cf_rust_sysctl_argc = 0;
+    int mib[3] = { 1 /*CTL_KERN*/, 49 /*KERN_PROCARGS2*/, getpid() };
+    size_t len = 0;
+    if (sysctl(mib, 3, NULL, &len, NULL, 0) < 0 || !len) return;
+    char *buf = (char *)malloc(len);
+    if (!buf) return;
+    if (sysctl(mib, 3, buf, &len, NULL, 0) < 0) { free(buf); return; }
+    int argc = 0;
+    memcpy(&argc, buf, sizeof(int));
+    const char *p = buf + sizeof(int);
+    const char *end = buf + len;
+    /* Layout: [argc][argv0][padding][exec-path dup][argv1..][env..] */
+    while (p < end && cf_rust_sysctl_argc < argc &&
+           cf_rust_sysctl_argc < 256) {
+        while (p < end && *p == '\0') p++;
+        if (p >= end || !*p) break;
+        size_t sl = strlen(p) + 1;
+        if (cf_rust_sysctl_argc == 1 && p + sl < end &&
+            strcmp(p, cf_rust_sysctl_argv[0]) == 0) {
+            /* duplicated exec-path copy: skip it */
+            p += sl;
+            continue;
+        }
+        char *copy = (char *)malloc(sl);
+        if (!copy) break;
+        memcpy(copy, p, sl);
+        cf_rust_sysctl_argv[cf_rust_sysctl_argc++] = copy;
+        p += sl;
+    }
+    free(buf);
+}
+#endif
+
+int cf_rust_guest_argc(void) {
+    if (cf_rust_guest_argv_v) return cf_rust_guest_argc_v;
+#if defined(__APPLE__)
+    cf_rust_load_sysctl_args();
+    return cf_rust_sysctl_argc;
+#elif defined(__linux__)
+    cf_rust_load_proc_cmdline();
+    return cf_rust_proc_cmdline_count;
+#else
+    return 0;
+#endif
+}
+
+const char *cf_rust_guest_arg(int i) {
+    if (i < 0 || i >= cf_rust_guest_argc()) return NULL;
+    if (cf_rust_guest_argv_v) return cf_rust_guest_argv_v[i];
+#if defined(__APPLE__)
+    cf_rust_load_sysctl_args();
+    return (i < cf_rust_sysctl_argc) ? cf_rust_sysctl_argv[i] : NULL;
+#elif defined(__linux__)
+    return cf_rust_proc_cmdline[i];
+#else
+    return NULL;
+#endif
+}
+
+typedef struct CfRustCommand {
+    char *prog;
+    char **argv;
+    size_t argc;
+    size_t cap;
+} CfRustCommand;
+
+static char *cf_rust_dup_range(const char *s, size_t len) {
+    char *p = (char *)malloc(len + 1);
+    if (!p) return NULL;
+    if (s && len) memcpy(p, s, len);
+    p[len] = '\0';
+    return p;
+}
+
+void *cf_rust_command_new(const char *prog, size_t len) {
+    CfRustCommand *cmd = (CfRustCommand *)calloc(1, sizeof(CfRustCommand));
+    if (!cmd) return NULL;
+    cmd->prog = cf_rust_dup_range(prog, len);
+    cmd->cap = 4;
+    cmd->argv = (char **)calloc(cmd->cap + 1, sizeof(char *));
+    if (!cmd->argv || !cmd->prog) return NULL;
+    cmd->argv[0] = cmd->prog;
+    cmd->argc = 1;
+    return cmd;
+}
+
+void cf_rust_command_arg(void *cmdp, const char *arg, size_t len) {
+    CfRustCommand *cmd = (CfRustCommand *)cmdp;
+    if (!cmd) return;
+    if (cmd->argc + 1 >= cmd->cap) {
+        size_t ncap = cmd->cap ? cmd->cap * 2 : 4;
+        char **na = (char **)realloc(cmd->argv, (ncap + 1) * sizeof(char *));
+        if (!na) return;
+        cmd->argv = na;
+        cmd->cap = ncap;
+    }
+    cmd->argv[cmd->argc] = cf_rust_dup_range(arg, len);
+    cmd->argc++;
+    cmd->argv[cmd->argc] = NULL;
+}
+
+static int cf_rust_buf_append(char **buf, size_t *len, size_t *cap,
+                              const char *data, size_t n) {
+    if (*len + n > *cap) {
+        size_t ncap = *cap ? *cap : 256;
+        while (ncap < *len + n) ncap *= 2;
+        char *nb = (char *)realloc(*buf, ncap);
+        if (!nb) return -1;
+        *buf = nb;
+        *cap = ncap;
+    }
+    memcpy(*buf + *len, data, n);
+    *len += n;
+    return 0;
+}
+
+int cf_rust_command_run(void *cmdp, int *status, char **out, size_t *outlen,
+                        char **err, size_t *errlen, int capture) {
+    CfRustCommand *cmd = (CfRustCommand *)cmdp;
+    if (!cmd || !cmd->prog) return -1;
+    int outpipe[2] = { -1, -1 };
+    int errpipe[2] = { -1, -1 };
+    if (capture) {
+        if (pipe(outpipe) < 0 || pipe(errpipe) < 0) return -1;
+    }
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        if (capture) {
+            dup2(outpipe[1], 1);
+            dup2(errpipe[1], 2);
+            close(outpipe[0]); close(outpipe[1]);
+            close(errpipe[0]); close(errpipe[1]);
+        }
+        execvp(cmd->prog, cmd->argv);
+        _exit(127);
+    }
+    char *obuf = NULL, *ebuf = NULL;
+    size_t olen = 0, ocap = 0, elen = 0, ecap = 0;
+    if (capture) {
+        close(outpipe[1]);
+        close(errpipe[1]);
+        int fds[2] = { outpipe[0], errpipe[0] };
+        int open_count = 2;
+        while (open_count > 0) {
+            struct pollfd pf[2];
+            pf[0].fd = fds[0]; pf[0].events = POLLIN; pf[0].revents = 0;
+            pf[1].fd = fds[1]; pf[1].events = POLLIN; pf[1].revents = 0;
+            int r = poll(pf, 2, -1);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            for (int k = 0; k < 2; k++) {
+                if (pf[k].fd < 0 || !pf[k].revents) continue;
+                char chunk[8192];
+                ssize_t n = read(pf[k].fd, chunk, sizeof(chunk));
+                if (n > 0) {
+                    if (k == 0)
+                        cf_rust_buf_append(&obuf, &olen, &ocap, chunk, (size_t)n);
+                    else
+                        cf_rust_buf_append(&ebuf, &elen, &ecap, chunk, (size_t)n);
+                } else {
+                    close(pf[k].fd);
+                    fds[k] = -1;
+                    open_count--;
+                }
+            }
+        }
+    }
+    int wst = 0;
+    while (waitpid(pid, &wst, 0) < 0 && errno == EINTR) { }
+    if (status) {
+        if (WIFEXITED(wst)) *status = WEXITSTATUS(wst);
+        else if (WIFSIGNALED(wst)) *status = 128 + WTERMSIG(wst);
+        else *status = 1;
+    }
+    if (out) { *out = obuf; *outlen = olen; }
+    if (err) { *err = ebuf; *errlen = elen; }
+    return 0;
+}
+
+long cf_rust_fd_write(int fd, const char *ptr, size_t len) {
+    size_t done = 0;
+    while (done < len) {
+        ssize_t n = write(fd, ptr + done, len - done);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return (long)done;
+}
+
 /* Rust f64 Display formatting into a caller buffer (no NUL guarantee
  * needed beyond strlen use); returns length written. Rust spells NaN
  * as "NaN" where %g gives "nan". */
@@ -883,6 +1156,13 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_barrier") == 0) return (void *)(uintptr_t)&cf_rust_barrier;
     if (strcmp(name, "cf_rust_env_collect") == 0) return (void *)(uintptr_t)&cf_rust_env_collect;
     if (strcmp(name, "cf_rust_env_strdup") == 0) return (void *)(uintptr_t)&cf_rust_env_strdup;
+    if (strcmp(name, "cf_rust_vec_from_bytes") == 0) return (void *)(uintptr_t)&cf_rust_vec_from_bytes;
+    if (strcmp(name, "cf_rust_guest_argc") == 0) return (void *)(uintptr_t)&cf_rust_guest_argc;
+    if (strcmp(name, "cf_rust_guest_arg") == 0) return (void *)(uintptr_t)&cf_rust_guest_arg;
+    if (strcmp(name, "cf_rust_command_new") == 0) return (void *)(uintptr_t)&cf_rust_command_new;
+    if (strcmp(name, "cf_rust_command_arg") == 0) return (void *)(uintptr_t)&cf_rust_command_arg;
+    if (strcmp(name, "cf_rust_command_run") == 0) return (void *)(uintptr_t)&cf_rust_command_run;
+    if (strcmp(name, "cf_rust_fd_write") == 0) return (void *)(uintptr_t)&cf_rust_fd_write;
     if (strcmp(name, "cf_rust_collect_range") == 0) return (void *)(uintptr_t)&cf_rust_collect_range;
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
     if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;
