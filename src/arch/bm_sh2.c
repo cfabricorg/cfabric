@@ -239,16 +239,6 @@ static void build_ip(uint8_t *ip, uint32_t ip_base, uint32_t aip_base,
     }
 }
 
-/* AIP that jumps to an already loaded program. */
-static void write_jump_aip(uint8_t *ip, uint32_t prog_base) {
-    Sh2Buf b = {ip + 0x1000, 0, 0x40, false};
-    sh2_movl_load_pcrel(&b, 2, SH2_R0);   /* PC = A+4, literal at A+12 */
-    sh2_jmp(&b, SH2_R0);
-    sh2_nop(&b);
-    sh2_nop(&b);
-    put32be(ip + 0x1000 + 12, prog_base);
-}
-
 /* Fills [from, to) with 16-byte "jump to target" stubs so a hand-over to any
  * address in the unused IP reaches the program. */
 static void fill_jump_stubs(uint8_t *ip, uint32_t from, uint32_t to, uint32_t target) {
