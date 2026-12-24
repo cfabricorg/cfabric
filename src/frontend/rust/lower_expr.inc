@@ -392,16 +392,30 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                 }
             } else {
                 Wire arr_jb = WIRE_NONE;
-                Binding arr_count = {0};
+                /* Count lives in a real stack frame, not an IR slot:
+                 * slots may be promoted across the setjmp edge, which
+                 * would lose the prefix length on unwind. */
+                Wire arr_count = WIRE_NONE;
                 int arr_drop = (el.kind == RS_TY_STRUCT && el.id >= 0 &&
                                 (size_t)el.id < l->mod->struct_count)
                                    ? l->drops[el.id] : -1;
                 unsigned arr_cleanup = label(), arr_done = label();
                 bool arr_guard = arr_drop >= 0 && !(g_cf.cli_flags & CLI_VERILOG);
                 if (arr_guard) {
-                    arr_jb = stack_bytes(l, 512, 8);
-                    arr_count = temporary(l, scalar(RS_TY_USIZE));
-                    set(l, arr_count, value(scalar(RS_TY_USIZE), num(0)));
+                    /* The jb allocation carries a header past the
+                     * jmp_buf: {[512]=count, [520]=dest}. Its address
+                     * is a frame offset recomputed on every use, so it
+                     * survives longjmp; the destination array itself is
+                     * heap allocated so element stores survive too
+                     * (frame locals may be promoted to registers that
+                     * longjmp restores to setjmp-time values). */
+                    arr_jb = stack_bytes(l, 544, 8);
+                    Wire dsz = num(size * t.len ? size * t.len : 1);
+                    dest = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                 scalar(RS_TY_PTR), &dsz, 1);
+                    arr_count = offset(arr_jb, 512);
+                    store(scalar(RS_TY_USIZE), arr_count, 0, num(0));
+                    store(scalar(RS_TY_PTR), arr_count, 8, dest);
                     Type parms[1] = { scalar(RS_TY_PTR) };
                     int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
                     Wire sargs[1] = { arr_jb };
@@ -432,7 +446,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                         }
                     }
                     put(l, dest, i * size, typed_expr(l, items->items[i], el));
-                    if (arr_guard) set(l, arr_count, value(scalar(RS_TY_USIZE), num((int64_t)i + 1)));
+                    if (arr_guard) store(scalar(RS_TY_USIZE), arr_count, 0, num((int64_t)i + 1));
                 }
                 if (arr_guard) {
                     Type parms[1] = { scalar(RS_TY_PTR) };
@@ -442,10 +456,11 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                     call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
                     jump(arr_done);
                     mark(arr_cleanup);
+                    Wire dbase = load(scalar(RS_TY_PTR), arr_count, 8);
                     for (size_t di = t.len; di-- > 0;) {
                         unsigned dnext = label();
-                        branch(OP_BRZ, cmp(CC_GT, get(l, arr_count).w, num((int64_t)di)), dnext);
-                        Wire eaddr = offset(dest, (unsigned)(di * size));
+                        branch(OP_BRZ, cmp(CC_GT, load(scalar(RS_TY_USIZE), arr_count, 0), num((int64_t)di)), dnext);
+                        Wire eaddr = offset(dbase, (unsigned)(di * size));
                         call_resolved(l, arr_drop, scalar(RS_TY_VOID), &eaddr, 1);
                         mark(dnext);
                     }
@@ -1096,6 +1111,9 @@ static Value path_expr(Lower *l, const RsExpr *e) {
             return value(t, dest);
         }
         Type elem = type(hf->elem_type, hf->elem_struct_id);
+        Type bpt;
+        if (lower_box_pointee(l, t, &bpt) && bpt.kind == RS_TY_ARRAY)
+            elem = bpt;
         uint32_t bytes = layout(l, elem).size;
         if (!bytes) bytes = 1;
         Wire sz = num(bytes);
@@ -4730,6 +4748,40 @@ static Value method(Lower *l, const RsExpr *e) {
          * Fall through to iter_method below. */
     }
     Value a = expression(l, e->u.method_call.receiver);
+    /* JoinHandle::join() builds Result<T, Box<dyn Any>> from the eager
+     * spawn state frame ([0]=panicked, [8]=result value). */
+    if (named(e->u.method_call.name, e->u.method_call.name_len, "join") &&
+        a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count &&
+        l->mod->structs[a.type.id].name_len >= 10 &&
+        memcmp(l->mod->structs[a.type.id].name, "JoinHandle", 10) == 0) {
+        Type rt = expr_type(e);
+        if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+            (size_t)rt.id < l->mod->enum_count) {
+            const RsEnumDef *red = &l->mod->enums[rt.id];
+            int ok_v = rs_find_enum_variant(red, "Ok", 2);
+            int err_v = rs_find_enum_variant(red, "Err", 3);
+            if (ok_v >= 0 && err_v >= 0) {
+                Wire inner = load(scalar(RS_TY_PTR), a.w, 0);
+                Wire st = load(scalar(RS_TY_I32), inner, 0);
+                Wire dest = frame(l, rt);
+                unsigned errlab = label(), donelab = label();
+                branch(OP_BRNZ, st, errlab);
+                store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+                if (red->variants[ok_v].has_payload) {
+                    Type pt = variant_type(&red->variants[ok_v]);
+                    put(l, dest, layout(l, rt).offsets[0],
+                        fetch(l, pt, inner, 8));
+                }
+                jump(donelab);
+                mark(errlab);
+                store(scalar(RS_TY_I32), dest, 0, num(err_v));
+                mark(donelab);
+                return value(rt, dest);
+            }
+        }
+        return default_value(l, expr_type(e));
+    }
     {
         bool vec_handled = false;
         Value vv = vec_method(l, e, a, list, &vec_handled);
@@ -9239,7 +9291,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 return value(scalar(RS_TY_PTR), num(0));
         }
         Binding b = l->locals[e->binding];
-        if (e->moves && b.live != WIRE_NONE) write_slot(b.live, num(0));
+        if (e->moves && b.live != WIRE_NONE) live_write(l, b.live, 0);
         return get(l, b);
     }
     case RS_EXPR_UNARY: {

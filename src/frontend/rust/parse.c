@@ -11052,6 +11052,20 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
 
 static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
+    if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN &&
+        path->lens[path->count - 1] == 5 &&
+        memcmp(path->segs[path->count - 1], "spawn", 5) == 0 &&
+        path->lens[path->count - 2] == 6 &&
+        memcmp(path->segs[path->count - 2], "thread", 6) == 0) {
+        advance(p);
+        RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+        ce->struct_id = -1;
+        ce->u.call.name = "__cf_thread_spawn";
+        ce->u.call.name_len = 17;
+        parse_call_args_list(p, &ce->u.call.args);
+        return ce;
+    }
+
     if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN) {
 
         const char *mem = path->segs[path->count - 1];
@@ -36286,6 +36300,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Weak", 1);
 
         register_prelude_struct(mod, "Rc", 1);
+
+        register_prelude_struct(mod, "JoinHandle", 1);
 
         register_prelude_struct(mod, "Mutex", 1);
 

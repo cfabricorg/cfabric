@@ -486,6 +486,69 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             (void)expression(l, e->u.call.args.items[i]);
         return value(scalar(RS_TY_PTR), num(0));
     }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_thread_spawn") &&
+        e->u.call.args.count == 1) {
+        /* Eager thread semantics: run the closure now under a panic
+         * handler; the JoinHandle frame records Ok(value) or Err. */
+        const RsExpr *carg = e->u.call.args.items[0];
+        int fid = -1;
+        if (carg->kind == RS_EXPR_VAR) {
+            for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                if (l->mod->fns[fi9].name_len == carg->u.var.len &&
+                    memcmp(l->mod->fns[fi9].name, carg->u.var.name,
+                           carg->u.var.len) == 0) {
+                    fid = (int)fi9;
+                    break;
+                }
+            }
+        }
+        Type ht = expr_type(e);
+        if (fid < 0) return default_value(l, ht);
+        const RsFn *cf = &l->mod->fns[fid];
+        Type ret = type(cf->ret_type, cf->ret_struct_id);
+        unsigned rsize = rs_type_is_unresolved(ret.kind) ? 8 : layout(l, ret).size;
+        if (rsize < 8) rsize = 8;
+        /* Inner state: [0]=panicked flag, [8]=result value. The
+         * JoinHandle struct's single pointer field points at it, so
+         * moving the handle copies only the pointer word. */
+        Wire handle = stack_bytes(l, 16 + rsize, 8);
+        store(scalar(RS_TY_I32), handle, 0, num(0));
+        bool guard = !(g_cf.cli_flags & CLI_VERILOG);
+        unsigned panicked = label(), sdone = label();
+        Wire jb = WIRE_NONE;
+        if (guard) {
+            jb = stack_bytes(l, 512, 8);
+            Type parms[1] = { scalar(RS_TY_PTR) };
+            int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
+            Wire sargs[1] = { jb };
+            Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
+            branch(OP_BRNZ, sr, panicked);
+            int rgid = runtime_cfrt_fn(l, "cf_panic_register", scalar(RS_TY_VOID),
+                                       parms, 1);
+            call(l, true, rgid, scalar(RS_TY_VOID), sargs, 1);
+        }
+        {
+            RsExprList empty = {0};
+            Value rv = invoke(l, cf, NULL, &empty);
+            put(l, handle, 8, rv);
+        }
+        if (guard) {
+            Type parms[1] = { scalar(RS_TY_PTR) };
+            Wire uargs[1] = { jb };
+            int uid = runtime_cfrt_fn(l, "cf_panic_unregister", scalar(RS_TY_VOID),
+                                      parms, 1);
+            call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
+            jump(sdone);
+            mark(panicked);
+            store(scalar(RS_TY_I32), handle, 0, num(1));
+            mark(sdone);
+        }
+        {
+            Wire outer = stack_bytes(l, 8, 8);
+            store(scalar(RS_TY_PTR), outer, 0, handle);
+            return value(ht, outer);
+        }
+    }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_std_env_var")) {
         Type t = expr_type(e);
         if (t.kind == RS_TY_ENUM && t.id >= 0 &&
@@ -1055,12 +1118,89 @@ static void fail(Lower *l, int line) {
 static Binding direct(Value v) {
     return (Binding){.value = v, .live = WIRE_NONE, .drop = -1};
 }
+/* Box<T> pointee type through its single pointer field, if t is Box. */
+static bool lower_box_pointee(Lower *l, Type t, Type *out) {
+    if (t.kind != RS_TY_STRUCT || t.id < 0 ||
+        (size_t)t.id >= l->mod->struct_count)
+        return false;
+    const RsStructDef *sd = &l->mod->structs[t.id];
+    bool is_box = (sd->name_len == 3 && memcmp(sd->name, "Box", 3) == 0) ||
+                  (sd->name_len > 5 && memcmp(sd->name, "Box__", 5) == 0);
+    if (!is_box || sd->field_count < 1) return false;
+    /* Instances like Box__array_<hash> keep the pointee in template
+     * args; the pointer field's elem info can be incomplete (no array
+     * length), so prefer the template-arg form. */
+    if (sd->template_arg_count >= 1 &&
+        sd->is_instance &&
+        !rs_type_is_unresolved(sd->template_args[0])) {
+        *out = (Type){sd->template_args[0], sd->template_arg_sids[0],
+                      sd->template_arg_elem_types[0],
+                      sd->template_arg_elem_sids[0],
+                      sd->template_arg_array_lens[0]};
+        return true;
+    }
+    *out = element(l, field_type(&sd->fields[0]));
+    return true;
+}
+/* Deepest __drop function reachable from t (through arrays/tuples/Box),
+ * or -1. Used only to decide whether a binding needs a live flag. */
+static int lower_type_drop_fn(Lower *l, Type t) {
+    if (t.kind == RS_TY_ARRAY) return lower_type_drop_fn(l, element(l, t));
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        if (l->drops[t.id] >= 0) return l->drops[t.id];
+        Type pt;
+        if (lower_box_pointee(l, t, &pt)) return lower_type_drop_fn(l, pt);
+    }
+    return -1;
+}
+/* Drop the value at addr according to its type: structs with a __drop
+ * call it; arrays/tuples drop elements in reverse; Box drops through
+ * its pointer. */
+static void drop_value_at(Lower *l, Type t, Wire addr) {
+    if (addr == WIRE_NONE) return;
+    if (t.kind == RS_TY_ARRAY) {
+        /* Array drop glue drops elements in forward order (unlike
+         * partially-constructed array cleanup, which is reverse). */
+        Type el = element(l, t);
+        unsigned esz = layout(l, el).size;
+        for (size_t i = 0; i < t.len; i++)
+            drop_value_at(l, el, offset(addr, (unsigned)(i * esz)));
+        return;
+    }
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        if (l->drops[t.id] >= 0) {
+            Wire a = addr;
+            call_resolved(l, l->drops[t.id], scalar(RS_TY_VOID), &a, 1);
+            return;
+        }
+        Type pt;
+        if (lower_box_pointee(l, t, &pt)) {
+            Wire mem = load(scalar(RS_TY_PTR), addr, 0);
+            drop_value_at(l, pt, mem);
+        }
+        return;
+    }
+    if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+        (size_t)t.id < l->mod->tuple_count) {
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        Layout lay = layout(l, t);
+        for (size_t i = td->count; i-- > 0 && i < RS_MAX_TUPLE;)
+            drop_value_at(l, tuple_elem_type(td, i),
+                          offset(addr, lay.offsets[i]));
+        return;
+    }
+}
 static void bind(Lower *l, Binding b, bool owned, bool initialized,
                  const char *name, size_t name_len) {
     if (l->count == 256) cf_micro_diag_error_at(l->span.line, l->span.col, "too many bindings");
-    if (owned && b.value.type.kind == RS_TY_STRUCT) {
-        b.drop = l->drops[b.value.type.id];
-        if (b.drop >= 0) {
+    if (owned) {
+        b.drop = lower_type_drop_fn(l, b.value.type);
+        if (b.drop >= 0 && l->live_base != WIRE_NONE) {
+            b.live = offset(l->live_base, l->count * 8);
+            live_write(l, b.live, initialized);
+        } else if (b.drop >= 0) {
             b.live = new_slot(l, scalar(RS_TY_BOOL));
             write_slot(b.live, num(initialized));
         }
@@ -1072,9 +1212,9 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
 static void drop_one(Lower *l, Binding b) {
     if (b.drop < 0) return;
     unsigned done = label();
-    branch(OP_BRZ, read_slot(scalar(RS_TY_BOOL), b.live), done);
-    call_resolved(l, b.drop, scalar(RS_TY_VOID), &b.value.w, 1);
-    if (b.live != WIRE_NONE) write_slot(b.live, num(0));
+    branch(OP_BRZ, live_read(l, b.live), done);
+    drop_value_at(l, b.value.type, b.value.w);
+    if (b.live != WIRE_NONE) live_write(l, b.live, 0);
     mark(done);
 }
 static void cleanup(Lower *l, unsigned base) {

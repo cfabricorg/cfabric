@@ -65,6 +65,8 @@ typedef struct {
     size_t local_name_lens[256];
     unsigned count;
     Wire panic_jb; /* active panic handler jmp_buf frame, or WIRE_NONE */
+    Wire live_base; /* pre-zeroed live-flag cells past panic_jb, or
+                       WIRE_NONE for flop-based flags (Verilog) */
     Loop *loop;
     Wire result;
     unsigned unroll;
@@ -456,6 +458,17 @@ static Value fetch(Lower *l, Type t, Wire addr, int off) {
     if (pair(t)) v.hi = load(part(t, 1), addr, off + width(low) / 8);
     return v;
 }
+/* Live-flag access: memory cells (hosted) survive longjmp and are
+ * pre-zeroed at fn entry, unlike flop slots which may be coalesced
+ * or restored to setjmp-time register values on unwind. */
+static void live_write(Lower *l, Wire live, int64_t v) {
+    if (l->live_base != WIRE_NONE) store(scalar(RS_TY_U64), live, 0, num(v));
+    else write_slot(live, num(v));
+}
+static Wire live_read(Lower *l, Wire live) {
+    if (l->live_base != WIRE_NONE) return load(scalar(RS_TY_U64), live, 0);
+    return read_slot(scalar(RS_TY_BOOL), live);
+}
 static void copy_bytes(Wire dest, Wire src, unsigned n) {
     if (dest == src || !n) return;
     if (n >= 32 && cf_bulk_mem_ok()) {
@@ -507,14 +520,14 @@ static Value get(Lower *l, Binding b) {
 static void set(Lower *l, Binding b, Value v) {
     if (b.memory) {
         put(l, b.value.w, 0, v);
-        if (b.live != WIRE_NONE) write_slot(b.live, num(1));
+        if (b.live != WIRE_NONE) live_write(l, b.live, 1);
         return;
     }
     if (b.slots) {
         write_slot(b.value.w, v.w);
         if (pair(v.type)) write_slot(b.value.hi, v.hi);
     } else if (v.type.kind != RS_TY_VOID) put(l, b.value.w, 0, v);
-    if (b.live != WIRE_NONE) write_slot(b.live, num(1));
+    if (b.live != WIRE_NONE) live_write(l, b.live, 1);
 }
 
 static Wire constant_array(Lower *l, Type t, const RsExpr *e);
@@ -2389,11 +2402,23 @@ static void lower_function(Lower *l, unsigned fn_idx) {
     l->count = 0;
     l->unroll = 1;
     const_cache_reset();
+    l->live_base = WIRE_NONE;
+    Wire panic_jb_pre = WIRE_NONE;
     for (const RsAttr *a = fn->attrs; a; a = a->next)
         if (a->kind == RS_ATTR_UNROLL && (g_cf.cli_flags & CLI_VERILOG))
             l->unroll = a->arg < 2 ? 2 : a->arg > 16 ? 16 : a->arg;
     if (CF_DEBUG) CF_DEBUG->current.line = fn->span.line;
     c->start_node = g_cf.node_count;
+    /* Pre-zeroed live-flag cells live past the panic jmp_buf in one
+     * allocation (whose base escapes via setjmp). Allocated before
+     * parameter binding so parameter flags are set after zeroing. */
+    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+        panic_jb_pre = stack_bytes(l, 512 + 2048, 8);
+        l->live_base = offset(panic_jb_pre, 512);
+        for (unsigned li9 = 0; li9 < 256; li9++)
+            store(scalar(RS_TY_U64), offset(l->live_base, li9 * 8), 0,
+                  num(0));
+    }
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     unsigned slot = 0;
     l->result = indirect_result(l, ret) ? read_slot(scalar(RS_TY_PTR), slot++) : WIRE_NONE;
@@ -2445,7 +2470,8 @@ static void lower_function(Lower *l, unsigned fn_idx) {
     unsigned panic_cleanup = label();
     bool do_panic_handler = !(g_cf.cli_flags & CLI_VERILOG);
     if (do_panic_handler) {
-        Wire jb = stack_bytes(l, 512, 8);
+        Wire jb = panic_jb_pre != WIRE_NONE ? panic_jb_pre
+                                            : stack_bytes(l, 512, 8);
         l->panic_jb = jb;
         Type parms[1] = { scalar(RS_TY_PTR) };
         int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);

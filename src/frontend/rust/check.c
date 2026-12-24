@@ -6181,6 +6181,33 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                    memcmp(e->u.call.name, "__cf_generic_trait_fn", 21) == 0) {
             e->type = RS_TY_INFER;
             e->struct_id = -1;
+        } else if (e->u.call.name_len == 17 &&
+                   memcmp(e->u.call.name, "__cf_thread_spawn", 17) == 0) {
+            const RsFn *cf9 = e->u.call.args.count >= 1
+                                  ? iter_closure(ctx->mod, e->u.call.args.items[0])
+                                  : NULL;
+            if (cf9 && cf9->inferred_ret && !cf9->checked) {
+                int cfidx9 = (int)(cf9 - ctx->mod->fns);
+                check_fn_once(ctx->mod, (RsFn *)cf9);
+                cf9 = &ctx->mod->fns[cfidx9];
+            }
+            RsTypeKind rty9 = cf9 ? cf9->ret_type : RS_TY_INFER;
+            int rsid9 = cf9 ? cf9->ret_struct_id : -1;
+            int jtpl9 = rs_find_struct(ctx->mod, "JoinHandle", 10);
+            if (jtpl9 >= 0) {
+                int jinst9 = rs_intern_generic_struct1(ctx->mod, jtpl9, rty9,
+                                                       rsid9, e->span);
+                if (jinst9 >= 0) {
+                    e->type = RS_TY_STRUCT;
+                    e->struct_id = jinst9;
+                } else {
+                    e->type = RS_TY_UNKNOWN;
+                    e->struct_id = -1;
+                }
+            } else {
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+            }
         } else if (e->u.call.name_len >= 20 &&
                    memcmp(e->u.call.name, "__cf_builtin_generic", 20) == 0) {
             e->type = RS_TY_UNKNOWN;
@@ -14551,6 +14578,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = sfn->ret_struct_id;
                 break;
             }
+        }
+        if (e->u.method_call.name_len == 4 &&
+            memcmp(e->u.method_call.name, "join", 4) == 0 &&
+            recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+            (size_t)recv->struct_id < ctx->mod->struct_count &&
+            ctx->mod->structs[recv->struct_id].name_len >= 10 &&
+            memcmp(ctx->mod->structs[recv->struct_id].name, "JoinHandle", 10) == 0) {
+            /* JoinHandle::join() -> Result<T, Box<dyn Any>> (typed here;
+             * executed eagerly at spawn time in lowering). */
+            const RsStructDef *hsd = &ctx->mod->structs[recv->struct_id];
+            RsTypeKind tty = hsd->template_arg_count >= 1 ? hsd->template_args[0] : RS_TY_INFER;
+            int tsid = hsd->template_arg_count >= 1 ? hsd->template_arg_sids[0] : -1;
+            int dynid = rs_intern_dyn(ctx->mod, "Any", 3, false);
+            int errpid = rs_intern_ptr(ctx->mod, RS_TY_DYN, dynid, false);
+            int rid = find_or_intern_result_enum(ctx->mod, tty, tsid, RS_TY_PTR, errpid);
+            e->type = RS_TY_ENUM;
+            e->struct_id = rid;
+            e->elem_type = tty;
+            e->elem_struct_id = tsid;
+            e->u.method_call.recv_struct_id = recv->struct_id;
+            break;
         }
         bool recv_ptr_aggregate = recv->type == RS_TY_PTR &&
             recv->struct_id >= 0 &&

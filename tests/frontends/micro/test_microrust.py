@@ -5747,6 +5747,57 @@ def test_general_debug_format_dispatch():
     run_rs(src, expect_out="42\n255 ff\ntrue")
 
 
+def test_general_thread_spawn_join():
+    # std::thread::spawn runs the closure (eagerly) and join() yields
+    # Ok(value) or Err if the closure panicked.
+    src = (
+        "use std::thread;\n"
+        "fn main() {\n"
+        "    let g = thread::spawn(|| { 42 });\n"
+        "    assert_eq!(g.join().unwrap(), 42);\n"
+        "    let h = std::thread::spawn(|| -> i32 { panic!(\"boom\"); });\n"
+        "    assert!(h.join().is_err());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_array_box_scope_drops():
+    # Scope-end drops: plain arrays and Box<[D; n]> drop elements in
+    # forward order; locals drop in reverse declaration order.
+    src = (
+        "struct D(u8);\n"
+        "impl Drop for D { fn drop(&mut self) { println!(\"Dropping {}\", self.0); } }\n"
+        "fn main() {\n"
+        "    let _arr = [D(1), D(2)];\n"
+        "    let _b: Box<[D; 2]> = Box::new([D(3), D(4)]);\n"
+        "    println!(\"body\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="body\nDropping 3\nDropping 4\nDropping 1\nDropping 2")
+
+
+def test_general_panic_array_prefix_cleanup():
+    # A panic mid-array-construction drops the constructed prefix in
+    # reverse, then enclosing locals (each a complete array dropping
+    # its elements forward).
+    src = (
+        "struct D(u8);\n"
+        "impl Drop for D { fn drop(&mut self) { println!(\"Dropping {}\", self.0); } }\n"
+        "fn die() -> D { panic!(\"Oh no\"); }\n"
+        "fn main() {\n"
+        "    let g = std::thread::spawn(|| {\n"
+        "        let _b1: Box<[D; 2]> = Box::new([D(1), D(2)]);\n"
+        "        let _b2: Box<[D; 4]> = Box::new([D(9), D(10), die(), D(12)]);\n"
+        "    });\n"
+        "    assert!(g.join().is_err());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="Dropping 10\nDropping 9\nDropping 1\nDropping 2\nok")
+
+
 def test_general_nested_generic_closure_calls():
     # A generic fn called inside a closure that is itself passed to a
     # generic fn: template closure bodies must not bake placeholder
@@ -5993,6 +6044,9 @@ def main():
     test_general_ref_to_array_generic_param()
     test_general_generic_call_refinement_through_vec_param()
     test_general_debug_format_dispatch()
+    test_general_thread_spawn_join()
+    test_general_array_box_scope_drops()
+    test_general_panic_array_prefix_cleanup()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

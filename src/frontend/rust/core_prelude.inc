@@ -815,6 +815,15 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         d->struct_id = tf_sid;
         return d;
     }
+    if (mod_tok.text_len == 6 && !memcmp(mod_tok.text, "thread", 6) &&
+        fn_tok.text_len == 5 && !memcmp(fn_tok.text, "spawn", 5) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_thread_spawn";
+        call->u.call.name_len = 17;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
     (void)mod_tok;
     if (a) return a;
     RsExpr *blk = cp_unit(arena, core_tok.span);
