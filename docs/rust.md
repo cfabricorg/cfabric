@@ -72,8 +72,8 @@ then `cfpkg run` must exit 0. Files with `// ctrs-test-only` go through
 signature, so progress is comparable between runs. `--min-pass N` turns the
 pass count into a gate.
 
-Current baseline (first 200 files of `1.1.0/run-pass`, in sorted order):
-**120/200**. This corpus is not a target to pass completely - many tests
+Current baseline (first 220 files of `1.1.0/run-pass`, in sorted order):
+**204/220**. This corpus is not a target to pass completely - many tests
 exercise std APIs or pre-1.0 syntax the frontend does not implement on
 purpose. The value is in the repeating causes; the top signatures are
 runtime assertion failures, crashes (`exit 139`/`132`/`134`), and missing
