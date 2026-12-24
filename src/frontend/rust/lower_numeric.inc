@@ -1192,9 +1192,99 @@ static Value wide_binary(Lower *l, RsBinaryOp op, Value a, Value b) {
 static Wire equal_values(Lower *l, Value a, Value b, Type t);
 static Wire cmp_values(Lower *l, Value a, Value b, Type t);
 
+/* Find a user trait-impl method (`<Type>__<name>`) for operator dispatch. */
+static int find_user_trait_method(Lower *l, Type t, const char *mname) {
+    const char *base = NULL;
+    size_t blen = 0;
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        base = l->mod->structs[t.id].name;
+        blen = l->mod->structs[t.id].name_len;
+    } else if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+               (size_t)t.id < l->mod->enum_count) {
+        base = l->mod->enums[t.id].name;
+        blen = l->mod->enums[t.id].name_len;
+    } else {
+        return -1;
+    }
+    size_t ml = strlen(mname);
+    if (blen + 2 + ml >= 1024) return -1;
+    char mangled[1024];
+    memcpy(mangled, base, blen);
+    mangled[blen] = '_';
+    mangled[blen + 1] = '_';
+    memcpy(mangled + blen + 2, mname, ml);
+    size_t flen = blen + 2 + ml;
+    for (size_t i = 0; i < l->mod->fn_count; i++) {
+        const RsFn *fn = &l->mod->fns[i];
+        if (fn->is_trait_impl && fn->name_len == flen &&
+            memcmp(fn->name, mangled, flen) == 0 && fn->param_count == 2)
+            return (int)i;
+    }
+    return -1;
+}
+
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     Type t = a.type;
     if (wide(t)) return wide_binary(l, op, a, b);
+    /* User PartialEq/PartialOrd impls take precedence over structural
+     * comparison for ==, !=, <, <=, >, >= on struct/enum operands. */
+    if (op >= RS_BIN_EQ && op <= RS_BIN_GE &&
+        (t.kind == RS_TY_STRUCT || t.kind == RS_TY_ENUM) && t.id >= 0 &&
+        b.type.kind == t.kind) {
+        const char *cmname = op == RS_BIN_EQ ? "eq" : op == RS_BIN_NEQ ? "ne"
+            : op == RS_BIN_LT ? "lt" : op == RS_BIN_LE ? "le"
+            : op == RS_BIN_GT ? "gt" : "ge";
+        int fid = find_user_trait_method(l, t, cmname);
+        bool negated = false;
+        if (fid < 0 && op == RS_BIN_NEQ) {
+            fid = find_user_trait_method(l, t, "eq");
+            negated = fid >= 0;
+        }
+        if (fid >= 0) {
+            Wire argv2[2] = { a.w, b.w };
+            Wire res2 = call_fn_value(l, fid, scalar(RS_TY_BOOL), argv2, 2).w;
+            if (negated) res2 = op1(OP_LNOT, res2);
+            return value(scalar(RS_TY_BOOL), res2);
+        }
+        if (op != RS_BIN_EQ && op != RS_BIN_NEQ) {
+            int pcf = find_user_trait_method(l, t, "partial_cmp");
+            int oeid = rs_find_enum(l->mod, "Ordering", 8);
+            if (pcf >= 0 && oeid >= 0) {
+                const RsEnumDef *oed = &l->mod->enums[oeid];
+                int less_v = rs_find_enum_variant(oed, "Less", 4);
+                int equal_v = rs_find_enum_variant(oed, "Equal", 5);
+                Wire argv3[2] = { a.w, b.w };
+                Type ort = type(RS_TY_ENUM, l->mod->fns[pcf].ret_struct_id);
+                Value pc = call_fn_value(l, pcf, ort, argv3, 2);
+                if (pc.type.kind == RS_TY_ENUM && pc.type.id >= 0 &&
+                    (size_t)pc.type.id < l->mod->enum_count) {
+                    const RsEnumDef *ped = &l->mod->enums[pc.type.id];
+                    int some_v = rs_find_enum_variant(ped, "Some", 4);
+                    Wire otag = load(scalar(RS_TY_I32),
+                                     offset(pc.w,
+                                            (int)layout(l, pc.type).offsets[0]),
+                                     0);
+                    Wire is_some = cmp(CC_EQ, load(scalar(RS_TY_I32), pc.w, 0),
+                                       num(some_v));
+                    Wire is_less = cmp(CC_EQ, otag, num(less_v));
+                    Wire is_equal = cmp(CC_EQ, otag, num(equal_v));
+                    Wire cond2;
+                    if (op == RS_BIN_LT)
+                        cond2 = is_less;
+                    else if (op == RS_BIN_LE)
+                        cond2 = op2(OP_OR, is_less, is_equal);
+                    else if (op == RS_BIN_GT)
+                        cond2 = op2(OP_AND, op1(OP_LNOT, is_less),
+                                    op1(OP_LNOT, is_equal));
+                    else
+                        cond2 = op1(OP_LNOT, is_less);
+                    return value(scalar(RS_TY_BOOL),
+                                 op2(OP_AND, is_some, cond2));
+                }
+            }
+        }
+    }
     if (op >= RS_BIN_LT && op <= RS_BIN_GE &&
         (t.kind == RS_TY_SLICE || t.kind == RS_TY_ARRAY) &&
         (b.type.kind == RS_TY_SLICE || b.type.kind == RS_TY_ARRAY)) {
