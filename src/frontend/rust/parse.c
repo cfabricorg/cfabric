@@ -14369,6 +14369,24 @@ static RsExpr *parse_primary(RsParser *p) {
 
         size_t qlen = 0, qinner = 0;
 
+        const char *qtext = NULL;
+
+        size_t qtext_len = 0;
+
+        {
+            RsLexer qlx = p->lex;
+            if (qlx.cur.kind == RS_TOK_ID) {
+                qtext = qlx.cur.text;
+                qtext_len = qlx.cur.text_len;
+                rs_lex_next(&qlx);
+                if (qtext_len == 3 && memcmp(qtext, "dyn", 3) == 0 &&
+                    qlx.cur.kind == RS_TOK_ID) {
+                    qtext = qlx.cur.text;
+                    qtext_len = qlx.cur.text_len;
+                }
+            }
+        }
+
         RsTypeKind qkind = parse_type_full_ex(p, &qsid, &qety, &qesid,
 
                                               &qlen, &qinner);
@@ -14448,6 +14466,12 @@ static RsExpr *parse_primary(RsParser *p) {
             trait_name = p->mod->enums[qsid].name;
 
             trait_len = p->mod->enums[qsid].name_len;
+
+        } else if (qkind == RS_TY_DYN && qtext) {
+
+            trait_name = qtext;
+
+            trait_len = qtext_len;
 
         } else if (qkind != RS_TY_INFER && qkind != RS_TY_UNKNOWN &&
 
@@ -28482,6 +28506,14 @@ static void parse_impl(RsParser *p) {
                 tname_ptr = p->mod->enums[pre_eid].name;
 
                 tname_len = p->mod->enums[pre_eid].name_len;
+
+            } else if (trc > 0 && target.kind == RS_MG_ITEM_TRAIT) {
+
+                /* Inherent impl on a trait type (`impl Trait { .. }`):
+                 * register methods under the trait's mangled name. */
+                tname_ptr = target.mangled;
+
+                tname_len = target.mlen;
 
             } else {
 
