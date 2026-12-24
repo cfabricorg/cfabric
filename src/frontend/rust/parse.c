@@ -30609,7 +30609,25 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
          * find them (find_fn skips generic templates). */
         for (size_t fi3 = fn_before; fi3 < mod->fn_count; fi3++) {
             mod->fns[fi3].mono_instantiated = true;
-            mod->fns[fi3].type_param_count = 0;
+            /* Only drop genericity that came from the impl's own type
+             * parameters (already substituted by the reparse); a
+             * method with its own type parameters stays generic. */
+            {
+                bool own_params = false;
+                for (size_t k3 = 0; k3 < mod->fns[fi3].type_param_count; k3++) {
+                    bool is_impl_param = false;
+                    for (size_t j3 = 0; j3 < tpl->tp_count; j3++) {
+                        if (mod->fns[fi3].type_params[k3].len == tpl->tps[j3].len &&
+                            memcmp(mod->fns[fi3].type_params[k3].name,
+                                   tpl->tps[j3].name,
+                                   tpl->tps[j3].len) == 0)
+                            is_impl_param = true;
+                    }
+                    if (!is_impl_param) own_params = true;
+                }
+                if (!own_params)
+                    mod->fns[fi3].type_param_count = 0;
+            }
         }
 
         if (tpl->trait_name && tpl->trait_len > 0)

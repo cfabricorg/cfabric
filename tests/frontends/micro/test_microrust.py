@@ -5588,6 +5588,28 @@ def test_general_tuple_trait_impl():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_method_on_generic_impl():
+    # A generic method (`fn speak<T>`) on a generic impl (`impl<U> C<U>`)
+    # must stay generic after the impl is instantiated for a concrete
+    # self type; only impl-parameter genericity is substituted away.
+    src = (
+        "struct C<U> { v: Vec<U>, meows: usize }\n"
+        "impl<U> C<U> {\n"
+        "    pub fn speak<T>(&mut self, stuff: Vec<T>) { self.meows += stuff.len(); }\n"
+        "    pub fn meow_count(&mut self) -> usize { self.meows }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let mut c: C<isize> = C { v: vec!(9), meows: 52 };\n"
+        "    c.speak(vec!(1, 2, 3));\n"
+        "    assert_eq!(c.meow_count(), 55);\n"
+        "    c.speak(vec![\"a\".to_string(), \"b\".to_string()]);\n"
+        "    assert_eq!(c.meow_count(), 57);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5787,6 +5809,7 @@ def main():
     test_general_assoc_enum_payload_inference()
     test_general_const_borrow_after_local()
     test_general_tuple_trait_impl()
+    test_general_generic_method_on_generic_impl()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
