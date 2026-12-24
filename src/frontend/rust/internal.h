@@ -717,6 +717,7 @@ typedef struct RsFn {
     RsTypeKind template_arg_elem_types[8];
     int template_arg_elem_sids[8];
     size_t template_arg_array_lens[8];
+    bool ret_never; /* declared `-> !` return type */
 } RsFn;
 
 typedef struct {

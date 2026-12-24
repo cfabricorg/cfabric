@@ -2096,20 +2096,58 @@ static Value zero_value(Lower *l, Type t) {
     return value(t, num(0));
 }
 
+/* Does this statement diverge (never falls through)? Used to type
+ * blocks ending in a diverging statement where a value is expected
+ * (e.g. `if c { my_err(..); } else { return 42; }` with my_err -> !). */
+static bool stmt_diverges(Lower *l, const RsStmt *s) {
+    if (!s) return false;
+    if (s->kind == RS_STMT_RETURN || s->kind == RS_STMT_BREAK ||
+        s->kind == RS_STMT_CONTINUE)
+        return true;
+    if (s->kind != RS_STMT_EXPR || !s->u.expr) return false;
+    const RsExpr *e = s->u.expr;
+    if (e->kind == RS_EXPR_ASSERT && e->u.assert_expr.cond) {
+        const RsExpr *c = e->u.assert_expr.cond;
+        if (c->kind == RS_EXPR_BOOL && !c->u.bool_val) return true;
+        if (c->kind == RS_EXPR_INT && !c->u.int_lit.val) return true;
+        return false;
+    }
+    if (e->kind == RS_EXPR_CALL && e->u.call.name) {
+        for (size_t i = 0; i < l->mod->fn_count; i++) {
+            const RsFn *f = &l->mod->fns[i];
+            if (f->name_len == e->u.call.name_len &&
+                memcmp(f->name, e->u.call.name, e->u.call.name_len) == 0)
+                return f->ret_never;
+        }
+    }
+    if (e->kind == RS_EXPR_IF && e->u.if_expr.then_blk.count > 0 &&
+        !e->u.if_expr.then_blk.tail)
+        return stmt_diverges(l, e->u.if_expr.then_blk.items[
+                                  e->u.if_expr.then_blk.count - 1]);
+    return false;
+}
+
 static Value block(Lower *l, const RsBlock *b, Type expected) {
     unsigned base = l->count;
     for (size_t i = 0; i < b->count; i++) statement(l, b->items[i]);
     Value result = unit();
     if (b->tail) result = typed_expr(l, b->tail, expected);
     RsStmtKind last = b->count ? b->items[b->count - 1]->kind : RS_STMT_BLOCK;
-    if (b->tail || (last != RS_STMT_RETURN && last != RS_STMT_BREAK && last != RS_STMT_CONTINUE)) {
+    bool last_diverges = !b->tail && b->count &&
+        stmt_diverges(l, b->items[b->count - 1]);
+    if (b->tail || (!last_diverges && last != RS_STMT_RETURN && last != RS_STMT_BREAK && last != RS_STMT_CONTINUE)) {
         if (!b->tail && expected.kind != RS_TY_VOID &&
             !rs_type_is_unresolved(expected.kind)) {
             cf_micro_diag_error_at(l->span.line, l->span.col, "expected a value from block");
         }
         cleanup(l, base);
-    } else if (expected.kind != RS_TY_VOID) {
-        result = zero_value(l, expected);
+    } else {
+        if (last_diverges &&
+            last != RS_STMT_RETURN && last != RS_STMT_BREAK &&
+            last != RS_STMT_CONTINUE)
+            cleanup(l, base);
+        if (expected.kind != RS_TY_VOID)
+            result = zero_value(l, expected);
     }
     l->count = base;
     return result;

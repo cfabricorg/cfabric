@@ -128,13 +128,10 @@ static Value convert(Lower *l, Type t, Value v) {
     Type from = v.type;
     if (t.kind == RS_TY_VOID) return unit();
     if (from.kind == RS_TY_VOID) {
-        if (rs_type_is_unresolved(t.kind)) {
-            RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
-            return default_value(l, t);
-        }
-        cf_micro_diag_error_at(l->span.line, l->span.col,
-                               "expected a value (fn=%s)",
-                               s_cur_fn ? s_cur_fn : "-");
+        /* Diverging expressions (panic!(), return, break, calls to
+         * `-> !` fns) have VOID type but coerce to any type: the
+         * value is unreachable, so supply a default. */
+        return default_value(l, t);
     }
     if (rs_type_is_unresolved(t.kind) ||
         rs_type_is_unresolved(from.kind)) {

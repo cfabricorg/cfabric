@@ -6549,6 +6549,32 @@ def test_general_deferred_tuple_let():
     run_rs(src, expect_out="ok")
 
 
+def test_general_never_expressions_as_values():
+    # Diverging expressions (panic!(), return, calls to `-> !`
+    # fns) coerce to any expected type; blocks ending in a
+    # diverging statement satisfy a value expectation.
+    src = (
+        "fn my_err(s: String) -> ! { println!(\"{}\", s); panic!(); }\n"
+        "fn okay(i: usize) -> isize {\n"
+        "    if i == 3 {\n"
+        "        my_err(\"three\".to_string());\n"
+        "    } else {\n"
+        "        return 42;\n"
+        "    }\n"
+        "}\n"
+        "fn id(x: bool) -> bool { x }\n"
+        "fn call_id() {\n"
+        "    let c = panic!();\n"
+        "    id(c);\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(okay(4), 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6914,6 +6940,7 @@ def main():
     test_general_mid_path_turbofish()
     test_general_const_struct_variant_and_local_alias()
     test_general_deferred_tuple_let()
+    test_general_never_expressions_as_values()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

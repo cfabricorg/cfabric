@@ -35317,6 +35317,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
     RsTypeKind ret_type = RS_TY_VOID;
 
+    bool ret_never = false;
+
     int ret_struct_id = -1;
 
     const char *ret_tp = NULL;
@@ -35378,6 +35380,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             }
 
         } else {
+
+            ret_never = cur(p)->kind == RS_TOK_BANG;
 
             ret_type = parse_type(p, &ret_struct_id);
 
@@ -35985,6 +35989,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     }
 
     fn.ret_type = ret_type;
+
+    fn.ret_never = ret_never;
 
     if (is_retain_mut) {
 
