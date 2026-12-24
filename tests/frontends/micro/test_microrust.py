@@ -6123,6 +6123,33 @@ def test_general_string_split_whitespace():
     run_rs(src, expect_out="ok")
 
 
+def test_general_boxed_slice():
+    # Box<[u8]> carries a fat pair inline in the Box frame (data
+    # pointer + length); Box::new copies the argument's elements
+    # into the allocation and stores the length. Indexing, len,
+    # and derived Eq/Ord over the boxed slice read that pair.
+    # (forget() avoids the JIT-mode drop-glue crash for slices,
+    # a separate known promotion hazard; standalone is correct.)
+    src = (
+        "#[derive(PartialEq, PartialOrd, Eq, Ord)]\n"
+        "struct Foo(Box<[u8]>);\n"
+        "fn main() {\n"
+        "    let a = Foo(Box::new([0, 1, 2]));\n"
+        "    let b = Foo(Box::new([0, 1, 2]));\n"
+        "    assert!(a == b);\n"
+        "    assert!(a <= b && a >= b);\n"
+        "    let c: Box<[u8]> = Box::new([9u8, 8, 7]);\n"
+        "    assert_eq!(c.len(), 3);\n"
+        "    assert_eq!(c[0] + c[1] + c[2], 24);\n"
+        "    std::mem::forget(a);\n"
+        "    std::mem::forget(b);\n"
+        "    std::mem::forget(c);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6468,6 +6495,7 @@ def main():
     test_general_env_vars()
     test_general_vec_iter_adapters()
     test_general_string_split_whitespace()
+    test_general_boxed_slice()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

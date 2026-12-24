@@ -1114,6 +1114,36 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         Type bpt;
         if (lower_box_pointee(l, t, &bpt) && bpt.kind == RS_TY_ARRAY)
             elem = bpt;
+        /* A slice pointee's data is a fat pair inline in the Box
+         * frame: word 0 = heap data pointer, word 1 = length. The
+         * allocation holds the elements themselves (the argument
+         * arrives contextualized as a slice pair, so copy its data
+         * words, not the pair); the length comes from the argument. */
+        if (elem.kind == RS_TY_SLICE &&
+            (val.type.kind == RS_TY_ARRAY || val.type.kind == RS_TY_SLICE)) {
+            Type et = element(l, elem);
+            unsigned esz = layout(l, et).size ? layout(l, et).size : 1;
+            Wire count = val.type.kind == RS_TY_ARRAY
+                             ? num((int64_t)val.type.len)
+                             : val.hi;
+            Wire sz = val.type.kind == RS_TY_ARRAY
+                          ? num((int64_t)esz * (int64_t)val.type.len)
+                          : op2(OP_MUL, count, num((int64_t)esz));
+            if (val.type.kind == RS_TY_ARRAY && !esz * val.type.len) sz = num(1);
+            Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                            scalar(RS_TY_PTR), &sz, 1);
+            if (val.type.kind == RS_TY_ARRAY) {
+                copy_bytes(mem, val.w, esz * val.type.len);
+            } else {
+                Wire margs[3] = { mem, val.w, sz };
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), margs, 3);
+            }
+            Wire dest = frame(l, t);
+            store(scalar(RS_TY_PTR), dest, 0, mem);
+            store(scalar(RS_TY_USIZE), dest, 8, count);
+            return value(t, dest);
+        }
         uint32_t bytes = layout(l, elem).size;
         if (!bytes) bytes = 1;
         Wire sz = num(bytes);
@@ -2256,11 +2286,12 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
         int isid = sd->template_arg_sids[0];
         if (ity == RS_TY_SLICE && isid >= 0 &&
             (size_t)isid < l->mod->slice_count) {
-            Wire bh = load(scalar(RS_TY_PTR), v.w, 0);
+            /* The fat pair lives inline in the wrapper frame:
+             * word 0 = data pointer, word 1 = length. */
             Type st = type(RS_TY_SLICE, isid);
             if (st_out) *st_out = st;
-            if (data) *data = load(scalar(RS_TY_PTR), bh, 0);
-            if (len) *len = load(scalar(RS_TY_USIZE), bh, 8);
+            if (data) *data = load(scalar(RS_TY_PTR), v.w, 0);
+            if (len) *len = load(scalar(RS_TY_USIZE), v.w, 8);
             if (et_out) *et_out = element(l, st);
             return true;
         }
@@ -7105,13 +7136,18 @@ static Value method(Lower *l, const RsExpr *e) {
         if (ity == RS_TY_SLICE || ity == RS_TY_ARRAY) {
             const char *mn = e->u.method_call.name;
             size_t ml = e->u.method_call.name_len;
+            /* Length lives in word 1 of the wrapper frame for slice
+             * pointees; array pointees carry it in the type. */
+            Wire blen = ity == RS_TY_SLICE
+                            ? load(scalar(RS_TY_USIZE), a.w, 8)
+                            : num((int64_t)wsd->template_arg_array_lens[0]);
             if (ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
-                return value(scalar(RS_TY_BOOL), num(1));
+                return value(scalar(RS_TY_BOOL), cmp(CC_EQ, blen, num(0)));
             }
             if (ml == 3 && memcmp(mn, "len", 3) == 0) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
-                return value(scalar(RS_TY_USIZE), num(0));
+                return value(scalar(RS_TY_USIZE), blen);
             }
             if ((ml == 6 && memcmp(mn, "as_ref", 6) == 0) ||
                 (ml == 6 && memcmp(mn, "as_mut", 6) == 0) ||
@@ -7121,7 +7157,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 Type rt = expr_type(e);
                 if (rt.kind == RS_TY_SLICE || rt.kind == RS_TY_PTR) {
                     Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
-                    return (Value){rt, ptr, num(0)};
+                    return (Value){rt, ptr, blen};
                 }
             }
         }
@@ -10074,8 +10110,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                     if (ssid >= 0 && (size_t)ssid < l->mod->slice_count) {
                         const RsSliceDef *sl = &l->mod->slices[ssid];
                         Type et = type(sl->elem_type, sl->elem_struct_id);
-                        Wire bh = load(scalar(RS_TY_PTR), base.w, 0);
-                        Wire ptr = load(scalar(RS_TY_PTR), bh, 0);
+                        Wire ptr = load(scalar(RS_TY_PTR), base.w, 0);
                         return fetch(l, et, indexed(l, ptr, et, i), 0);
                     }
                 }
@@ -10180,8 +10215,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                         return value(t, indexed(l, ptr, el, i));
                     }
                     if (ity == RS_TY_SLICE) {
-                        Wire bh = load(scalar(RS_TY_PTR), base.w, 0);
-                        Wire ptr = load(scalar(RS_TY_PTR), bh, 0);
+                        Wire ptr = load(scalar(RS_TY_PTR), base.w, 0);
                         return value(t, indexed(l, ptr, el, i));
                     }
                 }
