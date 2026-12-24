@@ -932,7 +932,7 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path, Cf
             off += snprintf(call + off, sizeof(call) - (size_t)off, "%s(%s)a%u",
                             p ? ", " : "", ct, p);
         }
-        if (f->np == 0) snprintf(call, sizeof(call), "");
+        if (f->np == 0) call[0] = '\0';
         if (f->ret_void) {
             fprintf(fp, "    %s(%s);\n", f->sym, call);
             fprintf(fp, "    _Py_NoneStruct.ob_refcnt++; return &_Py_NoneStruct;\n}\n");
@@ -1153,7 +1153,7 @@ static void apply_target_triple(const char *triple) {
         p = dash + 1;
     }
     int arch = ARCH_ARM64, cpu = CF_CPU_DEFAULT;
-    if (!parse_arch_token(parts[0], &arch, &cpu))
+    if (!nparts || !parse_arch_token(parts[0], &arch, &cpu))
         cf_die(0, "unknown architecture in target triple '%s'", triple);
     int os = -1, sel = OS_SEL_HOST;
     for (int i = 1; i < nparts; i++) {

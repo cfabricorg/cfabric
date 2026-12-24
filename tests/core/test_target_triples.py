@@ -31,9 +31,9 @@ def main():
         if p.returncode != 0 or p.stdout.strip() != "target=" + want:
             print(f"[FAIL] {args}: rc={p.returncode} out={p.stdout!r} err={p.stderr!r}")
             return 1
-    for bad in ("--target=badthing", "--target=x86_64-plan9", "--target=mips64-linux"):
+    for bad in ("--target=", "--target=badthing", "--target=x86_64-plan9", "--target=mips64-linux"):
         p = subprocess.run([CF, "--print-target", bad], capture_output=True, text=True)
-        if p.returncode == 0:
+        if p.returncode <= 0 or "target triple" not in p.stderr:
             print(f"[FAIL] {bad} should be rejected")
             return 1
     print(f"[PASS] {len(CASES)} target triples")
