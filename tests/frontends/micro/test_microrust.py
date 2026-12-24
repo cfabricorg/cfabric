@@ -5564,6 +5564,30 @@ def test_general_const_borrow_after_local():
     run_rs(src, expect_out="ok")
 
 
+def test_general_tuple_trait_impl():
+    # Trait impls for tuple targets are instantiated on demand for the
+    # concrete receiver tuple type, including associated types.
+    src = (
+        "trait Stream { type Car; type Cdr: Stream; fn car(&self) -> Self::Car; fn cdr(self) -> Self::Cdr; }\n"
+        "impl Stream for () { type Car = (); type Cdr = (); fn car(&self) -> () { () } fn cdr(self) -> () { self } }\n"
+        "impl<T, U> Stream for (T, U) where T: Clone, U: Stream {\n"
+        "    type Car = T; type Cdr = U;\n"
+        "    fn car(&self) -> T { self.0.clone() }\n"
+        "    fn cdr(self) -> U { self.1 }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let p = (22, (44, (66, ())));\n"
+        "    assert_eq!(p.car(), 22);\n"
+        "    let p = p.cdr();\n"
+        "    assert_eq!(p.car(), 44);\n"
+        "    let p = p.cdr();\n"
+        "    assert_eq!(p.car(), 66);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5762,6 +5786,7 @@ def main():
     test_general_enum_variant_turbofish()
     test_general_assoc_enum_payload_inference()
     test_general_const_borrow_after_local()
+    test_general_tuple_trait_impl()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

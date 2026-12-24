@@ -383,6 +383,48 @@ static RsGenericImplTpl s_generic_impls[8192];
 
 static size_t s_generic_impl_count = 0;
 
+/* Trait impls for tuple (and unit) targets: `impl<T,U> Stream for (T,U)`.
+ * These have no struct/enum template to key instantiation on, so they are
+ * stored separately and instantiated on demand by receiver tuple type. */
+static RsGenericImplTpl s_tuple_impls[1024];
+
+static size_t s_tuple_impl_count = 0;
+
+typedef struct {
+    int tpl_index;
+    RsTypeKind types[8];
+    int sids[8];
+    size_t count;
+} RsTupleInstKey;
+
+static RsTupleInstKey s_tuple_inst_keys[1024];
+
+static size_t s_tuple_inst_key_count = 0;
+
+typedef struct {
+    const char *name;
+    size_t len;
+    RsTypeKind ty;
+    int sid;
+} RsTupleSelfType;
+
+static RsTupleSelfType s_tuple_self_types[256];
+
+static size_t s_tuple_self_type_count = 0;
+
+static bool tuple_self_lookup(const char *name, size_t len,
+                              RsTypeKind *out_ty, int *out_sid) {
+    for (size_t i = 0; i < s_tuple_self_type_count; i++) {
+        const RsTupleSelfType *e = &s_tuple_self_types[i];
+        if (e->len == len && memcmp(e->name, name, len) == 0) {
+            *out_ty = e->ty;
+            *out_sid = e->sid;
+            return true;
+        }
+    }
+    return false;
+}
+
 
 
 typedef struct {
@@ -27114,15 +27156,92 @@ static void parse_impl(RsParser *p) {
 
     if (match(p, RS_TOK_FOR)) {
 
+        if (cur(p)->kind == RS_TOK_LPAREN) {
+            /* Tuple/unit trait impl: store the template for on-demand
+             * instantiation by concrete receiver tuple type. */
+            const char *ttrait = NULL;
+            size_t ttrait_len = 0;
+            {
+                RsMgResolved tr9;
+                char terr9[192];
+                terr9[0] = '\0';
+                int trc9 = mg_lookup_path(s_parse_module_id, first_path.segs,
+                                          first_path.lens, first_path.count,
+                                          &tr9, terr9, sizeof(terr9));
+                if (trc9 > 0 && tr9.kind == RS_MG_ITEM_TRAIT) {
+                    ttrait = tr9.mangled;
+                    ttrait_len = tr9.mlen;
+                } else if (is_builtin_trait_name(first_path.segs[first_path.count - 1],
+                                                 first_path.lens[first_path.count - 1])) {
+                    ttrait = first_path.segs[first_path.count - 1];
+                    ttrait_len = first_path.lens[first_path.count - 1];
+                }
+            }
+            if (!ttrait) {
+                skip_parser_item_tail(p);
+                return;
+            }
+            const RsTypeParam *saved_atps = s_active_tps;
+            size_t saved_atpc = s_active_tp_count;
+            bool saved_asubst = s_active_subst;
+            if (impl_tp_count > 0) {
+                s_active_tps = impl_tps;
+                s_active_tp_count = impl_tp_count;
+                s_active_subst = false;
+            }
+            advance(p); /* '(' */
+            RsTypeKind ttys9[8];
+            int tsids9[8];
+            size_t tcount9 = 0;
+            if (cur(p)->kind != RS_TOK_RPAREN) {
+                for (;;) {
+                    int tsid9 = -1;
+                    RsTypeKind tty9 = parse_type_full(p, &tsid9, NULL, NULL, NULL);
+                    if (tcount9 < 8) {
+                        ttys9[tcount9] = tty9;
+                        tsids9[tcount9] = tsid9;
+                    }
+                    tcount9++;
+                    if (!match(p, RS_TOK_COMMA)) break;
+                    if (cur(p)->kind == RS_TOK_RPAREN) break;
+                }
+            }
+            expect(p, RS_TOK_RPAREN);
+            s_active_tps = saved_atps;
+            s_active_tp_count = saved_atpc;
+            s_active_subst = saved_asubst;
+            parse_where_clause_bounds(p, impl_tps, impl_tp_count);
+            if (cur(p)->kind == RS_TOK_LBRACE && tcount9 <= 8 &&
+                s_tuple_impl_count < sizeof(s_tuple_impls) / sizeof(s_tuple_impls[0])) {
+                RsGenericImplTpl *tpl = &s_tuple_impls[s_tuple_impl_count++];
+                memset(tpl, 0, sizeof(*tpl));
+                tpl->is_enum = false;
+                tpl->struct_id = -1;
+                tpl->trait_name = ttrait;
+                tpl->trait_len = ttrait_len;
+                memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
+                tpl->tp_count = impl_tp_count;
+                tpl->target_arg_count = tcount9;
+                tpl->has_target_arg_types = true;
+                for (size_t k = 0; k < tcount9 && k < 8; k++) {
+                    tpl->target_arg_types[k] = ttys9[k];
+                    tpl->target_arg_sids[k] = tsids9[k];
+                }
+                tpl->body_start = *p;
+                tpl->module_id = s_parse_module_id;
+                tpl->active = false;
+            }
+            skip_parser_item_tail(p);
+            return;
+        }
+
         if (cur(p)->kind == RS_TOK_LBRACKET ||
 
             cur(p)->kind == RS_TOK_AMP ||
 
-            cur(p)->kind == RS_TOK_LPAREN ||
-
             cur(p)->kind == RS_TOK_STAR) {
 
-            /* Generic array, reference, or tuple trait impl. */
+            /* Generic array, reference, or star trait impl. */
 
             skip_parser_item_tail(p);
 
@@ -30605,6 +30724,203 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
 
 
 
+
+/* Instantiate a tuple/unit trait impl for a concrete receiver tuple type.
+ * Returns the impl instance name (arena-owned), or NULL when no stored
+ * template matches. Method fns are named `<inst>__<method>` like other
+ * inherent/trait impls. */
+const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
+                                    size_t *out_len) {
+    RsTypeKind etys[16];
+    int esids[16];
+    RsTypeKind eelems[16];
+    int eesids[16];
+    size_t earrs[16] = {0};
+    size_t count = 0;
+    if (ty == RS_TY_TUPLE) {
+        if (sid < 0 || (size_t)sid >= mod->tuple_count) return NULL;
+        const RsTupleDef *td = &mod->tuples[sid];
+        count = td->count;
+        for (size_t k = 0; k < count && k < 16; k++) {
+            etys[k] = td->types[k];
+            esids[k] = td->struct_ids[k];
+            eelems[k] = td->elem_types[k];
+            eesids[k] = td->elem_struct_ids[k];
+            earrs[k] = td->array_lens[k];
+        }
+    } else if (ty == RS_TY_VOID) {
+        count = 0;
+    } else {
+        return NULL;
+    }
+    if (count > 8) return NULL;
+    for (size_t ti = 0; ti < s_tuple_impl_count; ti++) {
+        RsGenericImplTpl *tpl = &s_tuple_impls[ti];
+        if (tpl->target_arg_count != count) continue;
+        RsTypeKind fargs[8];
+        int fsids[8];
+        bool fmapped[8] = {0};
+        for (size_t k = 0; k < 8; k++) { fargs[k] = RS_TY_UNKNOWN; fsids[k] = -1; }
+        bool ok = true;
+        for (size_t k = 0; k < count; k++) {
+            if (!match_target_pattern(mod, tpl->target_arg_types[k],
+                                      tpl->target_arg_sids[k],
+                                      etys[k], esids[k],
+                                      fargs, fsids, fmapped, tpl->tp_count, 0)) {
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) continue;
+        for (size_t k = 0; k < tpl->tp_count; k++) {
+            if (!tpl->tps[k].is_const && !fmapped[k]) ok = false;
+            if (rs_type_is_unresolved(fargs[k])) ok = false;
+        }
+        if (!ok) continue;
+        char buf[1024];
+        int n = snprintf(buf, sizeof(buf), "Tuple");
+        for (size_t k = 0; k < count && n > 0 && (size_t)n < sizeof(buf) - 200; k++) {
+            char suf[256];
+            rs_stable_type_suffix(mod, suf, sizeof(suf), etys[k], esids[k],
+                                  eelems[k], eesids[k], earrs[k], 0);
+            n += snprintf(buf + n, sizeof(buf) - (size_t)n, "__%s", suf);
+        }
+        if (n <= 0 || (size_t)n >= sizeof(buf)) continue;
+        char *iname = (char *)rs_alloc(&mod->arena, (size_t)n + 1);
+        memcpy(iname, buf, (size_t)n + 1);
+        bool seen = false;
+        for (size_t ki = 0; ki < s_tuple_inst_key_count; ki++) {
+            const RsTupleInstKey *key = &s_tuple_inst_keys[ki];
+            if (key->tpl_index != (int)ti || key->count != tpl->tp_count) continue;
+            bool same = true;
+            for (size_t k = 0; k < tpl->tp_count; k++) {
+                if (key->types[k] != fargs[k] || key->sids[k] != fsids[k]) { same = false; break; }
+            }
+            if (same) { seen = true; break; }
+        }
+        if (!seen) {
+            if (s_tuple_inst_key_count < sizeof(s_tuple_inst_keys) / sizeof(s_tuple_inst_keys[0])) {
+                RsTupleInstKey *key = &s_tuple_inst_keys[s_tuple_inst_key_count++];
+                memset(key, 0, sizeof(*key));
+                key->tpl_index = (int)ti;
+                key->count = tpl->tp_count;
+                for (size_t k = 0; k < tpl->tp_count && k < 8; k++) {
+                    key->types[k] = fargs[k];
+                    key->sids[k] = fsids[k];
+                }
+            }
+            push_trait_impl(mod, (RsTraitImpl){
+                .trait_name = tpl->trait_name,
+                .trait_len = tpl->trait_len,
+                .type_name = iname,
+                .type_len = (size_t)n,
+                .span = tpl->body_start.lex.cur.span
+            });
+            const RsTypeParam *saved_tps = s_active_tps;
+            size_t saved_tp_count = s_active_tp_count;
+            bool saved_subst = s_active_subst;
+            RsTypeKind saved_stypes[8];
+            int saved_ssids[8];
+            size_t saved_sconsts[8];
+            size_t saved_salens[8];
+            RsTypeKind saved_setypes[8];
+            int saved_sesids[8];
+            memcpy(saved_stypes, s_active_subst_types, sizeof(saved_stypes));
+            memcpy(saved_ssids, s_active_subst_sids, sizeof(saved_ssids));
+            memcpy(saved_sconsts, s_active_subst_consts, sizeof(saved_sconsts));
+            memcpy(saved_salens, s_active_subst_arr_lens, sizeof(saved_salens));
+            memcpy(saved_setypes, s_active_subst_elem_types, sizeof(saved_setypes));
+            memcpy(saved_sesids, s_active_subst_elem_sids, sizeof(saved_sesids));
+            int saved_module = s_parse_module_id;
+            const char *prev_diag_path = s_mg_diag_path;
+            const char *prev_diag_source = s_mg_diag_source;
+            size_t saved_locals = s_parse_local_count;
+            RsParseLocal saved_local_entries[128];
+            memcpy(saved_local_entries, s_parse_locals, sizeof(saved_local_entries));
+            int saved_emit_module = s_active_emit_module;
+            const char *saved_impl_trait = s_impl_trait_name;
+            size_t saved_impl_trait_len = s_impl_trait_len;
+            s_active_tps = tpl->tps;
+            s_active_tp_count = tpl->tp_count;
+            s_active_subst = true;
+            {
+                RsTypeKind felem[8];
+                int fesid[8];
+                size_t farr[8] = {0};
+                size_t finner[8] = {0};
+                for (size_t k = 0; k < 8; k++) { felem[k] = RS_TY_INFER; fesid[k] = -1; }
+                set_last_arg_meta(felem, fesid, farr, finner, tpl->tp_count);
+            }
+            for (size_t k = 0; k < tpl->tp_count; k++) {
+                s_active_subst_types[k] = fargs[k];
+                s_active_subst_sids[k] = fsids[k];
+                s_active_subst_consts[k] = 0;
+                s_active_subst_arr_lens[k] = 0;
+                s_active_subst_elem_types[k] = RS_TY_INFER;
+                s_active_subst_elem_sids[k] = -1;
+            }
+            s_parse_module_id = tpl->module_id;
+            if (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count) {
+                RsMgModule *m = &s_mg.modules[tpl->module_id];
+                if (m->path && m->source) {
+                    s_mg_diag_path = m->path;
+                    s_mg_diag_source = m->source;
+                    cf_micro_diag_set_source("rust", m->path, m->source);
+                }
+            }
+            s_parse_local_count = 0;
+            RsParser ip = tpl->body_start;
+            ip.mod = mod;
+            if (s_tuple_self_type_count < sizeof(s_tuple_self_types) / sizeof(s_tuple_self_types[0])) {
+                RsTupleSelfType *se = &s_tuple_self_types[s_tuple_self_type_count++];
+                se->name = iname;
+                se->len = (size_t)n;
+                se->ty = ty;
+                se->sid = sid;
+            }
+            s_impl_trait_name = tpl->trait_name;
+            s_impl_trait_len = tpl->trait_len;
+            size_t fn_before = mod->fn_count;
+            parse_impl_body(&ip, iname, (size_t)n);
+            for (size_t fi = fn_before; fi < mod->fn_count; fi++) {
+                mod->fns[fi].mono_instantiated = true;
+                mod->fns[fi].type_param_count = 0;
+                mod->fns[fi].emitted_generic_copy = true;
+                if (mod->fns[fi].param_count > 0 &&
+                    mod->fns[fi].params[0].name_len == 4 &&
+                    memcmp(mod->fns[fi].params[0].name, "self", 4) == 0) {
+                    mod->fns[fi].params[0].type = ty;
+                    mod->fns[fi].params[0].struct_id = sid;
+                    mod->fns[fi].params[0].elem_type = RS_TY_INFER;
+                    mod->fns[fi].params[0].elem_struct_id = -1;
+                }
+            }
+            s_impl_trait_name = saved_impl_trait;
+            s_impl_trait_len = saved_impl_trait_len;
+            s_active_emit_module = saved_emit_module;
+            memcpy(s_parse_locals, saved_local_entries, sizeof(saved_local_entries));
+            s_parse_local_count = saved_locals;
+            s_parse_module_id = saved_module;
+            s_mg_diag_path = prev_diag_path;
+            s_mg_diag_source = prev_diag_source;
+            if (prev_diag_path && prev_diag_source)
+                cf_micro_diag_set_source("rust", prev_diag_path, prev_diag_source);
+            memcpy(s_active_subst_elem_sids, saved_sesids, sizeof(saved_sesids));
+            memcpy(s_active_subst_elem_types, saved_setypes, sizeof(saved_setypes));
+            memcpy(s_active_subst_arr_lens, saved_salens, sizeof(saved_salens));
+            memcpy(s_active_subst_consts, saved_sconsts, sizeof(saved_sconsts));
+            memcpy(s_active_subst_sids, saved_ssids, sizeof(saved_ssids));
+            memcpy(s_active_subst_types, saved_stypes, sizeof(saved_stypes));
+            s_active_subst = saved_subst;
+            s_active_tp_count = saved_tp_count;
+            s_active_tps = saved_tps;
+        }
+        if (out_len) *out_len = (size_t)n;
+        return iname;
+    }
+    return NULL;
+}
+
 static void instantiate_generic_impls_for_existing(RsModule *mod, int gsid) {
 
     size_t count = mod->struct_count;
@@ -32935,6 +33251,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     psid = rs_type_param_sid(
                         (size_t)rs_active_tp_index(prefix, prefix_len));
 
+                } else if (tuple_self_lookup(prefix, prefix_len, &pty, &psid)) {
+                    /* Tuple impl self type: registered concrete tuple. */
                 } else {
 
                     cf_micro_diag_error_at(pname.span.line, pname.span.col,

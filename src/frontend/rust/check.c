@@ -14838,6 +14838,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
              * example blanket impls) by their primitive type name. */
             tname = rs_type_name(recv->type);
             tlen = strlen(tname);
+        } else if ((recv->type == RS_TY_TUPLE && recv->struct_id >= 0 &&
+                    (size_t)recv->struct_id < ctx->mod->tuple_count) ||
+                   (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                    (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                    ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_TUPLE)) {
+            /* Tuple receiver: instantiate the matching tuple trait
+             * impl on demand and resolve by its instance name. */
+            RsTypeKind tty9 = recv->type == RS_TY_TUPLE
+                                  ? RS_TY_TUPLE
+                                  : ctx->mod->ptrs[recv->struct_id].elem_type;
+            int tsid9 = recv->type == RS_TY_TUPLE
+                            ? recv->struct_id
+                            : ctx->mod->ptrs[recv->struct_id].elem_struct_id;
+            size_t tilen9 = 0;
+            const char *tin9 = rs_tuple_impl_inst_name(ctx->mod, tty9, tsid9, &tilen9);
+            if (!tin9) {
+                RS_SHIM(RS_SHIM_CHECK_METHOD_FALLBACK, e->span);
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+                break;
+            }
+            tname = tin9;
+            tlen = tilen9;
         } else {
             RS_SHIM(RS_SHIM_CHECK_METHOD_FALLBACK, e->span);
             e->type = RS_TY_UNKNOWN;
