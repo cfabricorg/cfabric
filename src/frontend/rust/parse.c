@@ -377,6 +377,11 @@ static bool s_parsing_pattern = false;
 static bool s_no_struct_lit = false;
 
 
+/* In a match arm body, a block-like expression does not continue
+ * as a binary operand (the next arm may start with '&'). */
+static bool s_no_binary_after_block = false;
+
+
 
 typedef struct {
 
@@ -10114,6 +10119,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                         size_t flens[16];
                         const char *snames[16];
                         size_t slens[16];
+                        bool fmuts[16];
                         size_t fcount = 0;
                         while (cur(p)->kind != RS_TOK_RBRACE &&
                                cur(p)->kind != RS_TOK_EOF) {
@@ -10121,12 +10127,13 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                                 if (!match(p, RS_TOK_COMMA)) break;
                                 continue;
                             }
+                            bool bmut = match(p, RS_TOK_MUT);
                             RsTok ft = expect(p, RS_TOK_ID);
                             RsTok st = ft;
                             if (match(p, RS_TOK_COLON)) {
                                 (void)match(p, RS_TOK_AMP);
-                                (void)match(p, RS_TOK_MUT);
-                                if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); (void)match(p, RS_TOK_MUT); }
+                                bmut = match(p, RS_TOK_MUT) || bmut;
+                                if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); bmut = match(p, RS_TOK_MUT) || bmut; }
                                 st = expect(p, RS_TOK_ID);
                             }
                             if (fcount < 16) {
@@ -10134,6 +10141,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                                 flens[fcount] = ft.text_len;
                                 snames[fcount] = st.text;
                                 slens[fcount] = st.text_len;
+                                fmuts[fcount] = bmut;
                                 fcount++;
                             }
                             if (!match(p, RS_TOK_COMMA)) break;
@@ -10147,7 +10155,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                         for (size_t di = 0; di < fcount; di++) {
                             destr_names[di] = snames[di];
                             destr_lens[di] = slens[di];
-                            destr_mut[di] = false;
+                            destr_mut[di] = fmuts[di];
                             destr_is_field[di] = true;
                             destr_fields[di] = fnames[di];
                             destr_field_lens[di] = flens[di];
@@ -10934,9 +10942,15 @@ static void parse_call_args_list(RsParser *p, RsExprList *args) {
 
             s_no_pipe_binary = 0;
 
+            bool saved_nobb = s_no_binary_after_block;
+
+            s_no_binary_after_block = false;
+
             RsExpr *arg_expr = parse_expr(p);
 
             s_no_pipe_binary = saved_nopipe;
+
+            s_no_binary_after_block = saved_nobb;
 
             rs_expr_list_push(&p->mod->arena, args, arg_expr);
 
@@ -11367,6 +11381,38 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
 
 
 static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
+    /* Struct literal through the type namespace: a same-named fn
+     * or local in the value namespace must not shadow it. */
+    if (!s_no_struct_lit && path->count == 1 &&
+        cur(p)->kind == RS_TOK_LBRACE) {
+
+        for (size_t si3 = 0; si3 < p->mod->struct_count; si3++) {
+
+            const RsStructDef *sd3 = &p->mod->structs[si3];
+
+            if (sd3->is_instance) continue;
+
+            const char *nm = sd3->name;
+
+            size_t nl = sd3->name_len;
+
+            bool eq = nl == path->lens[0] &&
+                      memcmp(nm, path->segs[0], nl) == 0;
+
+            if (!eq && nl > path->lens[0] &&
+                memcmp(nm + nl - path->lens[0], path->segs[0],
+                       path->lens[0]) == 0 &&
+                (nm[nl - path->lens[0] - 1] == '_' ||
+                 nm[nl - path->lens[0] - 1] == ':'))
+                eq = true;
+
+            if (eq && !p->mod->structs[si3].is_union)
+                return parse_struct_lit_body(p, (int)si3, nm, nl, span);
+
+        }
+
+    }
+
 
     if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN &&
         path->lens[path->count - 1] == 5 &&
@@ -12016,6 +12062,38 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
             }
 
+            /* Shadowed by a nested fn/local, but `Name {..}` is a struct
+             * literal through the type namespace. */
+            if (!s_no_struct_lit && cur(p)->kind == RS_TOK_LBRACE) {
+
+                for (size_t si3 = 0; si3 < p->mod->struct_count; si3++) {
+
+                    const RsStructDef *sd3 = &p->mod->structs[si3];
+
+                    if (sd3->is_instance) continue;
+
+                    const char *nm = sd3->name;
+
+                    size_t nl = sd3->name_len;
+
+                    bool eq = nl == len && memcmp(nm, name, nl) == 0;
+
+                    if (!eq && nl > len &&
+
+                        memcmp(nm + nl - len, name, len) == 0 &&
+
+                        (nm[nl - len - 1] == '_' || nm[nl - len - 1] == ':'))
+
+                        eq = true;
+
+                    if (eq)
+
+                        return parse_struct_lit_body(p, (int)si3, nm, nl, span);
+
+                }
+
+            }
+
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
 
             e->u.var.name = name;
@@ -12348,6 +12426,53 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             resolve_type_prefix(p, path, span, &stn, &stl, &stk, &stsid) &&
 
             stk == RS_TY_STRUCT && stsid >= 0) {
+
+        } else if (!s_no_struct_lit && path->count == 1) {
+
+            /* A nested fn with the same name (`fn b() -> b { b {..} }`)
+             * can shadow the type-namespace lookup above; fall back
+             * to a direct struct-def search by (mangled) name. */
+            int fbsid = -1;
+
+            for (size_t si3 = 0; si3 < p->mod->struct_count; si3++) {
+
+                const RsStructDef *sd3 = &p->mod->structs[si3];
+
+                if (sd3->is_instance) continue;
+
+                const char *nm = sd3->name;
+
+                size_t nl = sd3->name_len;
+
+                bool eq = nl == path->lens[0] &&
+                          memcmp(nm, path->segs[0], nl) == 0;
+
+                if (!eq && nl > path->lens[0] &&
+                    memcmp(nm + nl - path->lens[0], path->segs[0],
+                           path->lens[0]) == 0 &&
+                    (nm[nl - path->lens[0] - 1] == '_' ||
+                     nm[nl - path->lens[0] - 1] == ':'))
+                    eq = true;
+
+                if (eq) { fbsid = (int)si3; break; }
+
+            }
+
+            if (fbsid >= 0) {
+
+                stsid = fbsid;
+
+                stn = p->mod->structs[fbsid].name;
+
+                stl = p->mod->structs[fbsid].name_len;
+
+                stk = RS_TY_STRUCT;
+
+            }
+
+        }
+
+        if (!s_no_struct_lit && stk == RS_TY_STRUCT && stsid >= 0) {
 
             if (p->mod->structs[stsid].type_param_count > 0 &&
 
@@ -15023,6 +15148,7 @@ static RsExpr *parse_primary(RsParser *p) {
                             size_t flens[16];
                             const char *snames[16];
                             size_t slens[16];
+                            bool fmuts[16];
                             size_t fcount = 0;
                             while (cur(p)->kind != RS_TOK_RBRACE &&
                                    cur(p)->kind != RS_TOK_EOF) {
@@ -15030,12 +15156,13 @@ static RsExpr *parse_primary(RsParser *p) {
                                     if (!match(p, RS_TOK_COMMA)) break;
                                     continue;
                                 }
+                                bool bmut = match(p, RS_TOK_MUT);
                                 RsTok ft = expect(p, RS_TOK_ID);
                                 RsTok st = ft;
                                 if (match(p, RS_TOK_COLON)) {
                                     (void)match(p, RS_TOK_AMP);
-                                    (void)match(p, RS_TOK_MUT);
-                                    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); (void)match(p, RS_TOK_MUT); }
+                                    bmut = match(p, RS_TOK_MUT) || bmut;
+                                    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); bmut = match(p, RS_TOK_MUT) || bmut; }
                                     st = expect(p, RS_TOK_ID);
                                 }
                                 if (fcount < 16) {
@@ -15043,6 +15170,7 @@ static RsExpr *parse_primary(RsParser *p) {
                                     flens[fcount] = ft.text_len;
                                     snames[fcount] = st.text;
                                     slens[fcount] = st.text_len;
+                                    fmuts[fcount] = bmut;
                                     fcount++;
                                 }
                                 if (!match(p, RS_TOK_COMMA)) break;
@@ -15056,7 +15184,7 @@ static RsExpr *parse_primary(RsParser *p) {
                             for (size_t di = 0; di < fcount; di++) {
                                 destr_names[di] = snames[di];
                                 destr_lens[di] = slens[di];
-                                destr_mut[di] = false;
+                                destr_mut[di] = fmuts[di];
                                 destr_is_field[di] = true;
                                 destr_fields[di] = fnames[di];
                                 destr_field_lens[di] = flens[di];
@@ -16048,7 +16176,13 @@ static RsExpr *parse_primary(RsParser *p) {
 
             expect(p, RS_TOK_FATARROW);
 
-            RsExpr *body = parse_expr(p);
+bool saved_nobb = s_no_binary_after_block;
+
+            s_no_binary_after_block = true;
+
+                        RsExpr *body = parse_expr(p);
+
+            s_no_binary_after_block = saved_nobb;
 
             s_parse_local_count = saved_arm_locals;
 
@@ -18442,6 +18576,10 @@ static RsExpr *parse_bin(RsParser *p, int min_prec) {
     for (;;) {
 
         if (s_no_pipe_binary && cur(p)->kind == RS_TOK_PIPE) break;
+
+        if (s_no_binary_after_block &&
+
+            (lhs->kind == RS_EXPR_IF || lhs->kind == RS_EXPR_MATCH)) break;
 
         RsBinaryOp op;
 

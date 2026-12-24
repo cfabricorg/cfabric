@@ -6457,6 +6457,42 @@ def test_general_closure_struct_pattern_param():
     run_rs(src, expect_out="ok")
 
 
+def test_general_match_block_arms_and_shadowed_struct_lit():
+    # Block-bodied match arms followed by & patterns (the binary
+    # parser must not eat the next arm's '&'), mut bindings in
+    # closure struct patterns, and struct literals whose name is
+    # shadowed by a same-named nested fn.
+    src = (
+        "enum Bar { Foo(i32), Baz(f64, i32) }\n"
+        "struct A { x: i32 }\n"
+        "fn main() {\n"
+        "    let y = Bar::Baz(10.0, 3);\n"
+        "    match &y {\n"
+        "        &Bar::Foo(a) => {\n"
+        "            assert_eq!(a, 0);\n"
+        "        }\n"
+        "        &Bar::Baz(a, b) => {\n"
+        "            assert_eq!(b, 3);\n"
+        "        }\n"
+        "    }\n"
+        "    let c = |A { x: mut t }: A| { t = t + 1; t };\n"
+        "    assert_eq!(c(A { x: 34 }), 35);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src2 = (
+        "struct b { i: i32 }\n"
+        "fn main() {\n"
+        "    fn b(i: i32) -> b { b { i: i } }\n"
+        "    let z = b(42);\n"
+        "    assert_eq!(z.i, 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src2, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6818,6 +6854,7 @@ def main():
     test_general_ref_param_and_turbofish_pattern()
     test_general_loop_exprs_and_alias_where()
     test_general_closure_struct_pattern_param()
+    test_general_match_block_arms_and_shadowed_struct_lit()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
