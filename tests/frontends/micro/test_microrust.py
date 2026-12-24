@@ -4442,6 +4442,25 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_mut_slice_field_assign():
+    # Index assignment through a &mut slice field of an immutable
+    # binding writes through to the pointee array.
+    src = (
+        "struct MS<'a> { data: &'a mut [i32] }\n"
+        "fn main() {\n"
+        "    let mut data: [i32; 3] = [1, 2, 3];\n"
+        "    let slice = MS { data: &mut data };\n"
+        "    assert_eq!(slice.data[0], 1);\n"
+        "    slice.data[0] += 4;\n"
+        "    assert_eq!(data[0], 5);\n"
+        "    slice.data[1] = 9;\n"
+        "    assert_eq!(data[1], 9);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_iterator_next_back():
     # next_back consumes from the back; bound iterators (let-bound and
     # generic parameters) keep their state across calls and loops.
@@ -5316,6 +5335,7 @@ def main():
     test_general_assoc_binding_inference()
     test_general_cross_instance_enum_eq()
     test_general_iterator_next_back()
+    test_general_mut_slice_field_assign()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

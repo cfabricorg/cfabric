@@ -1333,10 +1333,32 @@ static void assignment(Lower *l, const RsStmt *s) {
                         }
                     }
                 }
-                t = element(l, t);
-                addr = indexed(l, offset(addr, off), t,
-                               expression(l, s->u.assign_s.index).w);
-                off = 0;
+                bool slice_elem_ok = false;
+                if (s->u.assign_s.field &&
+                    (t.kind == RS_TY_SLICE ||
+                    (t.kind == RS_TY_PTR && t.id >= 0 &&
+                     (size_t)t.id < l->mod->ptr_count &&
+                     l->mod->ptrs[t.id].elem_type == RS_TY_SLICE))) {
+                    Type slt2 = t.kind == RS_TY_SLICE
+                                    ? t
+                                    : type(RS_TY_SLICE,
+                                           l->mod->ptrs[t.id].elem_struct_id);
+                    Type el2 = element(l, slt2);
+                    if (!rs_type_is_unresolved(el2.kind)) {
+                        Wire base2 = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                        addr = indexed(l, base2, el2,
+                                       expression(l, s->u.assign_s.index).w);
+                        off = 0;
+                        t = el2;
+                        slice_elem_ok = true;
+                    }
+                }
+                if (!slice_elem_ok) {
+                    t = element(l, t);
+                    addr = indexed(l, offset(addr, off), t,
+                                   expression(l, s->u.assign_s.index).w);
+                    off = 0;
+                }
             }
         }
     }

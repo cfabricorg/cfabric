@@ -14967,6 +14967,35 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
             (sym->type == RS_TY_PTR && sym->struct_id >= 0 &&
              (size_t)sym->struct_id < ctx->mod->ptr_count &&
              ctx->mod->ptrs[sym->struct_id].is_mut);
+        if (!indirect_mut && s->u.assign_s.field) {
+            /* Assignment through a `&mut` field (e.g. `slice.data[0] += 1`
+             * where data: &'a mut [T]) is allowed on immutable bindings. */
+            int msid = sym->struct_id;
+            RsTypeKind mkind = sym->type;
+            if (mkind == RS_TY_PTR && msid >= 0 &&
+                (size_t)msid < ctx->mod->ptr_count &&
+                ctx->mod->ptrs[msid].elem_type == RS_TY_STRUCT) {
+                mkind = RS_TY_STRUCT;
+                msid = ctx->mod->ptrs[msid].elem_struct_id;
+            }
+            if (mkind == RS_TY_STRUCT && msid >= 0 &&
+                (size_t)msid < ctx->mod->struct_count) {
+                int mfid = find_field(ctx->mod, msid, s->u.assign_s.field,
+                                      s->u.assign_s.field_len);
+                if (mfid >= 0) {
+                    const RsStructField *mf =
+                        &ctx->mod->structs[msid].fields[mfid];
+                    if (mf->type == RS_TY_PTR && mf->struct_id >= 0 &&
+                        (size_t)mf->struct_id < ctx->mod->ptr_count &&
+                        ctx->mod->ptrs[mf->struct_id].is_mut)
+                        indirect_mut = true;
+                    else if (mf->type == RS_TY_SLICE && mf->struct_id >= 0 &&
+                             (size_t)mf->struct_id < ctx->mod->slice_count &&
+                             ctx->mod->slices[mf->struct_id].is_mut)
+                        indirect_mut = true;
+                }
+            }
+        }
         if (s->u.assign_s.field || s->u.assign_s.index || s->u.assign_s.op != RS_ASSIGN_EQ) {
             bool is_mut_slice_idx = (s->u.assign_s.index && !s->u.assign_s.field &&
                                      sym->type == RS_TY_SLICE && sym->struct_id >= 0 &&
