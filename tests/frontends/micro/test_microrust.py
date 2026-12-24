@@ -4415,6 +4415,22 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_fn_item_const():
+    # A generic function named as a value instantiates at the expected
+    # fn-pointer type of the const that holds it.
+    src = (
+        "fn foo<T>(a: T) -> T { a }\n"
+        "static F: fn(usize) -> usize = { foo };\n"
+        "static BLK: usize = { struct S { a: usize } S { a: 300 }.a };\n"
+        "fn main() {\n"
+        "    assert_eq!(F(41), 41);\n"
+        "    assert_eq!(BLK, 300);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_atomics_and_static_storage():
     # AtomicUsize locals and statics have real places: fetch_add/CAS
     # mutate them, ATOMIC_USIZE_INIT is zero, and static mut persists.
@@ -4872,6 +4888,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_generic_fn_item_const()
     test_general_atomics_and_static_storage()
     test_general_mpsc_and_blanket_traits()
     test_general_pattern_ranges_and_negatives()

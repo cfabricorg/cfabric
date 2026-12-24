@@ -423,6 +423,18 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
         else e->u.float_lit.suffix = ty;
         return;
     }
+    if (e->kind == RS_EXPR_IF && e->u.if_expr.cond &&
+        e->u.if_expr.cond->kind == RS_EXPR_BOOL &&
+        e->u.if_expr.cond->u.bool_val && !e->u.if_expr.has_else) {
+        contextualize_expr(mod, e->u.if_expr.then_blk.tail, ty, sid);
+        return;
+    }
+    if (e->kind == RS_EXPR_VAR && ty == RS_TY_PTR && sid >= 0 &&
+        (size_t)sid < mod->ptr_count && mod->ptrs[sid].is_fn) {
+        e->type = ty;
+        e->struct_id = sid;
+        return;
+    }
     if (e->kind == RS_EXPR_CALL && e->u.call.name &&
         e->u.call.name_len >= 12 &&
         memcmp(e->u.call.name, "_rs_closure_", 12) == 0 &&
@@ -4276,6 +4288,86 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->type = RS_TY_PTR;
                     e->struct_id = intern_fn_ptr_type(ctx->mod, ffn);
                     break;
+                }
+                /* Generic fn item with a known expected fn-pointer type:
+                 * instantiate the template at those argument types. */
+                {
+                    int tpl_idx = -1;
+                    for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                        const RsFn *cand = &ctx->mod->fns[fi];
+                        if (cand->type_param_count == 0) continue;
+                        if (cand->name_len == e->u.var.len &&
+                            memcmp(cand->name, e->u.var.name, e->u.var.len) == 0) {
+                            tpl_idx = (int)fi;
+                            break;
+                        }
+                    }
+                    if (tpl_idx >= 0 && e->type == RS_TY_PTR &&
+                        e->struct_id >= 0 &&
+                        (size_t)e->struct_id < ctx->mod->ptr_count &&
+                        ctx->mod->ptrs[e->struct_id].is_fn) {
+                        const RsFn *tpl = &ctx->mod->fns[tpl_idx];
+                        const RsPtrDef *pd = &ctx->mod->ptrs[e->struct_id];
+                        RsTypeKind tpt[8];
+                        int tpsid[8];
+                        RsTypeKind tpnet[8];
+                        int tpnesid[8];
+                        size_t tpnal[8];
+                        for (size_t ti = 0; ti < 8; ti++) {
+                            tpt[ti] = RS_TY_INFER;
+                            tpsid[ti] = -1;
+                            tpnet[ti] = RS_TY_INFER;
+                            tpnesid[ti] = -1;
+                            tpnal[ti] = 0;
+                        }
+                        for (size_t pj = 0; pj < tpl->param_count && pj < 8; pj++) {
+                            int pidx = rs_type_param_sid_index(tpl->params[pj].struct_id);
+                            if (pidx < 0 && tpl->params[pj].type_param) {
+                                for (size_t ti2 = 0; ti2 < tpl->type_param_count; ti2++)
+                                    if (!tpl->type_params[ti2].is_const &&
+                                        tpl->type_params[ti2].len == tpl->params[pj].type_param_len &&
+                                        memcmp(tpl->type_params[ti2].name, tpl->params[pj].type_param, tpl->params[pj].type_param_len) == 0)
+                                        pidx = (int)ti2;
+                            }
+                            if (pidx >= 0 && (size_t)pidx < tpl->type_param_count &&
+                                pj < pd->fn_arg_count) {
+                                tpt[pidx] = pd->fn_arg_types[pj];
+                                tpsid[pidx] = pd->fn_arg_sids[pj];
+                            }
+                        }
+                        {
+                            int ridx = rs_type_param_sid_index(tpl->ret_struct_id);
+                            if (ridx < 0 && tpl->ret_type_param) {
+                                for (size_t ti2 = 0; ti2 < tpl->type_param_count; ti2++)
+                                    if (!tpl->type_params[ti2].is_const &&
+                                        tpl->type_params[ti2].len == tpl->ret_type_param_len &&
+                                        memcmp(tpl->type_params[ti2].name, tpl->ret_type_param, tpl->ret_type_param_len) == 0)
+                                        ridx = (int)ti2;
+                            }
+                            if (ridx >= 0 && (size_t)ridx < tpl->type_param_count &&
+                                rs_type_is_unresolved(tpl->ret_type))
+                                tpt[ridx] = pd->fn_ret_type;
+                        }
+                        bool all_ok = true;
+                        for (size_t ti = 0; ti < tpl->type_param_count; ti++)
+                            if (!tpl->type_params[ti].is_const &&
+                                rs_type_is_unresolved(tpt[ti]))
+                                all_ok = false;
+                        if (all_ok) {
+                            size_t mlen = 0;
+                            const char *mname = rs_mono_instantiate_fn(
+                                ctx->mod, tpl->module_id, tpl_idx, tpt, tpsid,
+                                tpnet, tpnesid, tpnal, &mlen);
+                            const RsFn *nfn = mname ? find_fn(ctx->mod, mname, mlen) : NULL;
+                            if (nfn) {
+                                e->u.var.name = mname;
+                                e->u.var.len = mlen;
+                                e->type = RS_TY_PTR;
+                                e->struct_id = intern_fn_ptr_type(ctx->mod, nfn);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             if ((e->u.var.len == 15 &&
