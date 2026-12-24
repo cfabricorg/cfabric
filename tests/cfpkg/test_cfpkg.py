@@ -3360,11 +3360,19 @@ def test_build_watch():
         tmp = Path(tmp)
         app = tmp / "app"
         dep = tmp / "dep"
-        write_project(app, simple_manifest("app", '\n[dependencies]\ndep = { path = "../dep" }\n'))
+        write_project(app, simple_manifest("app", '\n[dependencies]\ndep = { path = "../dep" }\n'
+                                           '[[bin]]\nname = "app"\npath = "src/linked/main.rs"\n'))
         write_project(dep, '[package]\nname = "dep"\nversion = "0.1.0"\nlanguage = "rust"\nkind = "lib"\n', None)
         dep_source = dep / "src" / "lib.rs"
         dep_source.write_text("fn value() -> i32 { 1 }\n")
-        main_source = app / "src" / "main.rs"
+        linked = tmp / "linked"
+        linked.mkdir()
+        (app / "src" / "linked").symlink_to(linked, target_is_directory=True)
+        main_source = linked / "main.rs"
+        (app / "src" / "main.rs").rename(main_source)
+        launch_dir = app / "work"
+        launch_dir.mkdir()
+        (app / "src" / "target").mkdir()
         log = tmp / "calls"
         gate = tmp / "gate"
         compiler = tmp / "compiler"
@@ -3375,7 +3383,9 @@ def test_build_watch():
             f"gate = Path({str(gate)!r})\n"
             "source = Path(sys.argv[-1]).read_text()\n"
             "with log.open('a') as f: f.write(source.replace('\\n', ' ') + '\\n')\n"
-            "if source == 'bad': sys.exit(2)\n"
+            "if source == 'bad':\n"
+            "    Path(sys.argv[sys.argv.index('-o') + 1]).write_text('broken')\n"
+            "    sys.exit(2)\n"
             "if source == 'slow':\n"
             "    until = time.monotonic() + 10\n"
             "    while not gate.exists() and time.monotonic() < until: time.sleep(.02)\n"
@@ -3386,7 +3396,7 @@ def test_build_watch():
         with diagnostics.open("w") as out:
             proc = subprocess.Popen(
                 [str(CFPKG), "build", "--watch", "--cfabric", str(compiler)],
-                cwd=app / "src", stdout=subprocess.DEVNULL, stderr=out,
+                cwd=launch_dir, stdout=subprocess.DEVNULL, stderr=out,
                 start_new_session=True,
             )
 
@@ -3417,7 +3427,7 @@ def test_build_watch():
             (app / "cfpkg.lock").touch()
             quiet(1)
             # Added, changed and removed source/header-like inputs.
-            new = app / "src" / "extra.rs"
+            new = app / "src" / "target" / "extra.rs"
             new.write_text("a")
             wait_calls(2)
             new.write_text("b")
@@ -3435,6 +3445,7 @@ def test_build_watch():
             main_source.write_text("slow")
             wait_calls(7)
             main_source.write_text("fixed")
+            launch_dir.rmdir()
             gate.touch()
             wait_calls(8)
             wait_until(lambda: artifact.exists() and artifact.read_text() == "fixed")
@@ -3448,6 +3459,13 @@ def test_build_watch():
             manifest.write_text(valid.replace("0.1.0", "0.2.0"))
             wait_calls(9)
             quiet(9)
+            main_source.write_text("bad")
+            wait_calls(10)
+            wait_until(lambda: artifact.read_text() == "broken")
+            main_source.write_text("fixed")
+            wait_calls(11)
+            wait_until(lambda: artifact.read_text() == "fixed")
+            quiet(11)
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGINT)
@@ -3464,14 +3482,25 @@ def test_watch_build_script_input():
         external = tmp / "input.txt"
         external.write_text("a")
         log = tmp / "calls"
+        gate = tmp / "gate"
+        ready = tmp / "ready"
         compiler = tmp / "compiler"
+        script = (
+            '#!/bin/sh\n'
+            'echo cargo:rerun-if-changed=../input.txt\n'
+            'cp ../input.txt "$OUT_DIR/input.txt"\n'
+            'if [ "$(cat "$OUT_DIR/input.txt")" = b ]; then\n'
+            '  touch ../ready\n'
+            '  while [ ! -e ../gate ]; do sleep 0.02; done\n'
+            'fi\n'
+        )
         compiler.write_text(
             f"#!{sys.executable}\n"
             "import sys\nfrom pathlib import Path\n"
             f"with Path({str(log)!r}).open('a') as f: f.write(Path(sys.argv[-1]).name + '\\n')\n"
             "out = Path(sys.argv[sys.argv.index('-o') + 1])\n"
             "if Path(sys.argv[-1]).name == 'build.rs':\n"
-            "    out.write_text('#!/bin/sh\\necho cargo:rerun-if-changed=../input.txt\\ncp ../input.txt \"$OUT_DIR/input.txt\"\\n')\n"
+            f"    out.write_text({script!r})\n"
             "    out.chmod(0o755)\n"
             "else: out.write_text('artifact')\n"
         )
@@ -3494,9 +3523,17 @@ def test_watch_build_script_input():
             time.sleep(1.2)
             assert log.read_text().splitlines() == ["build.rs", "main.rs"], diagnostics.read_text()
             external.write_text("b")
-            wait_calls(3)
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                assert proc.poll() is None and time.monotonic() < deadline, diagnostics.read_text()
+                time.sleep(.025)
+            external.write_text("c")
+            gate.touch()
+            wait_calls(4)
+            generated = list((app / "target" / "cfg" / "build").glob("*/out/input.txt"))
+            assert len(generated) == 1 and generated[0].read_text() == "c"
             time.sleep(1.2)
-            assert log.read_text().splitlines() == ["build.rs", "main.rs", "main.rs"], diagnostics.read_text()
+            assert log.read_text().splitlines() == ["build.rs", "main.rs", "main.rs", "main.rs"], diagnostics.read_text()
         finally:
             if proc.poll() is None:
                 os.killpg(proc.pid, signal.SIGINT)
