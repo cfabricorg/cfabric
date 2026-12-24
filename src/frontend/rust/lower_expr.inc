@@ -9783,8 +9783,7 @@ static Value expression(Lower *l, const RsExpr *e) {
              inner->u.unary.op == RS_UN_DEREF);
         if (!place &&
             !(inner->constant && const_is_storage_static(l, inner->constant - 1)) &&
-            v.type.kind != RS_TY_STRUCT && v.type.kind != RS_TY_ENUM &&
-            v.type.kind != RS_TY_TUPLE && v.type.kind != RS_TY_ARRAY &&
+            !record(l, v.type) &&
             v.type.kind != RS_TY_SLICE && v.type.kind != RS_TY_DYN &&
             !pair(v.type)) {
             Wire slot = frame(l, v.type);

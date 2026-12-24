@@ -4599,6 +4599,22 @@ def test_general_generic_enum_struct_variants():
     run_rs(src, expect_out="ok")
 
 
+def test_general_borrow_of_payload_free_enum_rvalue():
+    # `&C::B` for a payload-free enum must materialize storage: the enum
+    # is a scalar tag, so handing out the value wire as a pointer loads
+    # from the tag's numeric address.
+    src = (
+        "enum C { A, B, Cc }\n"
+        "fn f(x: &C) -> usize { (*x) as usize }\n"
+        "fn main() {\n"
+        "    assert_eq!(f(&C::B), 1);\n"
+        "    assert_eq!(f(&C::A), 0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5658,6 +5674,7 @@ def main():
     test_general_bound_closure_capture_persists()
     test_general_blanket_impl_methods()
     test_general_generic_enum_struct_variants()
+    test_general_borrow_of_payload_free_enum_rvalue()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()
