@@ -2215,10 +2215,13 @@ def test_env_macro():
         assert res.returncode == 0, res.stderr
         assert res.stdout.strip() == "ok", res.stdout
         with open(src, "w") as f:
-            f.write('fn main() -> i32 { println!("{}", option_env!("MICRO_ENV")); 0 }\n')
+            f.write('fn main() -> i32 { println!("{}", option_env!("MICRO_ENV").unwrap()); 0 }\n')
+        res = subprocess.run([CF, src], capture_output=True, text=True, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == "value", res.stdout
+        env.pop("MICRO_ENV", None)
         res = subprocess.run([CF, src], capture_output=True, text=True, env=env)
         assert res.returncode != 0
-        assert "option_env! is not supported yet" in res.stderr
 
 
 def test_raw_string_active_extern_block_and_use_crate_group():
@@ -5804,6 +5807,36 @@ def test_general_derive_debug_and_float_to_string():
     run_rs(src, expect_out="ok")
 
 
+def test_general_pattern_and_hygiene_parse_edges():
+    # Inner attributes at block end, unit/tuple patterns with `..`,
+    # unit struct scrutinee+pattern, macro label hygiene, and
+    # option_env! of a missing variable.
+    src = (
+        "struct B;\n"
+        "struct A(isize);\n"
+        "macro_rules! loop_x {\n"
+        "    ($e: expr) => { 'x: loop { $e } }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let ((), ()) = ((), ());\n"
+        "    let y = match A(4) { A(..) => 2 };\n"
+        "    assert_eq!(y, 2);\n"
+        "    let x = match B { B(..) => 3 };\n"
+        "    assert_eq!(x, 3);\n"
+        "    'x: for _ in 0..1 {\n"
+        "        loop_x!(break 'x);\n"
+        "        panic!(\"label hygiene\");\n"
+        "    }\n"
+        "    assert!(option_env!(\"__CF_DEFINITELY_MISSING__\").is_none());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+        "fn with_inner() {\n"
+        "    #![doc = \"inner\"]\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6135,6 +6168,7 @@ def main():
     test_general_enum_discr_sizing()
     test_general_float_consts_and_methods()
     test_general_derive_debug_and_float_to_string()
+    test_general_pattern_and_hygiene_parse_edges()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

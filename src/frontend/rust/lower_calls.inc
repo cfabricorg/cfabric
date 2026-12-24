@@ -1098,10 +1098,40 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
     if (fid < 0) {
         bool derived = (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
-                        l->mod->structs[bt.id].derive_debug) ||
+                        (l->mod->structs[bt.id].derive_debug ||
+                         (l->mod->structs[bt.id].is_instance &&
+                          l->mod->structs[bt.id].template_sid >= 0 &&
+                          (size_t)l->mod->structs[bt.id].template_sid <
+                              l->mod->struct_count &&
+                          l->mod->structs[l->mod->structs[bt.id].template_sid]
+                              .derive_debug))) ||
                        (bt.kind == RS_TY_ENUM && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->enum_count &&
-                        l->mod->enums[bt.id].derive_debug);
+                        (l->mod->enums[bt.id].derive_debug ||
+                         (l->mod->enums[bt.id].is_instance &&
+                          l->mod->enums[bt.id].template_eid >= 0 &&
+                          (size_t)l->mod->enums[bt.id].template_eid <
+                              l->mod->enum_count &&
+                          l->mod->enums[l->mod->enums[bt.id].template_eid]
+                              .derive_debug)));
+        if (!derived && bt.kind == RS_TY_ENUM && bt.id >= 0 &&
+            (size_t)bt.id < l->mod->enum_count) {
+            /* Core Option/Result Debug impls are generic templates we
+             * do not instantiate; format them structurally. */
+            const RsEnumDef *bed = &l->mod->enums[bt.id];
+            const char *bn = bed->name;
+            size_t bl = bed->name_len;
+            if (bed->is_instance && bed->template_eid >= 0 &&
+                (size_t)bed->template_eid < l->mod->enum_count) {
+                bn = l->mod->enums[bed->template_eid].name;
+                bl = l->mod->enums[bed->template_eid].name_len;
+            } else {
+                for (size_t i = 0; i + 1 < bl; i++)
+                    if (bn[i] == '_' && bn[i + 1] == '_') { bl = i; break; }
+            }
+            derived = (bl == 6 && memcmp(bn, "Option", 6) == 0) ||
+                      (bl == 6 && memcmp(bn, "Result", 6) == 0);
+        }
         if (!derived) return false;
         Wire buf = load(scalar(RS_TY_PTR), fmtframe, 0);
         Binding pos = temporary(l, scalar(RS_TY_USIZE));
