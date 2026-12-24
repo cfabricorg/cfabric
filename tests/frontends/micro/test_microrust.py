@@ -5610,6 +5610,37 @@ def test_general_generic_method_on_generic_impl():
     run_rs(src, expect_out="ok")
 
 
+def test_general_enum_equality_payload_guard():
+    # Comparing two None options must not dereference the uninitialized
+    # payload slot, and payload-free enum equality (including through
+    # references and a user PartialEq impl) compares tag scalars.
+    src = (
+        "fn main() {\n"
+        "    let o: Option<&String> = None;\n"
+        "    assert_eq!(o, None);\n"
+        "    let s = Some(\"x\".to_string());\n"
+        "    assert!(s.is_some());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src2 = (
+        "use std::cmp;\n"
+        "#[derive(Copy, Clone, Debug)]\n"
+        "enum E { A, B, C }\n"
+        "impl cmp::PartialEq for E { fn eq(&self, other: &E) -> bool { (*self as usize) == (*other as usize) } }\n"
+        "fn get() -> E { E::B }\n"
+        "fn main() {\n"
+        "    let x = E::A;\n"
+        "    assert_eq!(&x, &E::A);\n"
+        "    assert_eq!(get(), E::B);\n"
+        "    assert!(&x != &E::B);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src2, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5810,6 +5841,7 @@ def main():
     test_general_const_borrow_after_local()
     test_general_tuple_trait_impl()
     test_general_generic_method_on_generic_impl()
+    test_general_enum_equality_payload_guard()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

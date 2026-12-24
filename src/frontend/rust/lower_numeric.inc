@@ -1251,6 +1251,19 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
             negated = fid >= 0;
         }
         if (fid >= 0) {
+            /* Scalar-represented aggregates (payload-free enums) travel
+             * as tag values, but trait methods take &self: spill to a
+             * frame slot so the argument is a real address. */
+            if (!record(l, a.type)) {
+                Wire sa9 = frame(l, a.type);
+                store(a.type, sa9, 0, a.w);
+                a.w = sa9;
+            }
+            if (!record(l, b.type)) {
+                Wire sb9 = frame(l, b.type);
+                store(b.type, sb9, 0, b.w);
+                b.w = sb9;
+            }
             Wire argv2[2] = { a.w, b.w };
             Wire res2 = call_fn_value(l, fid, scalar(RS_TY_BOOL), argv2, 2).w;
             if (negated) res2 = op1(OP_LNOT, res2);
@@ -1263,6 +1276,16 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
                 const RsEnumDef *oed = &l->mod->enums[oeid];
                 int less_v = rs_find_enum_variant(oed, "Less", 4);
                 int equal_v = rs_find_enum_variant(oed, "Equal", 5);
+                if (!record(l, a.type)) {
+                    Wire sa9 = frame(l, a.type);
+                    store(a.type, sa9, 0, a.w);
+                    a.w = sa9;
+                }
+                if (!record(l, b.type)) {
+                    Wire sb9 = frame(l, b.type);
+                    store(b.type, sb9, 0, b.w);
+                    b.w = sb9;
+                }
                 Wire argv3[2] = { a.w, b.w };
                 Type ort = type(RS_TY_ENUM, l->mod->fns[pcf].ret_struct_id);
                 Value pc = call_fn_value(l, pcf, ort, argv3, 2);
@@ -1502,6 +1525,21 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     return value(t, w);
 }
 
+/* AND-accumulate a payload comparison only when the tag selects this
+ * variant. Payloads of other variants (e.g. the pointer inside a None
+ * Option) are uninitialized and must never be dereferenced. */
+static Wire equal_values_if_tag(Lower *l, Wire result, Wire ta, int64_t idx,
+                                Value pa, Value pb, Type pt) {
+    Binding slot = temporary(l, scalar(RS_TY_BOOL));
+    set(l, slot, value(scalar(RS_TY_BOOL), result));
+    unsigned done = label();
+    branch(OP_BRNZ, cmp(CC_NE, ta, num(idx)), done);
+    Wire cond = equal_values(l, pa, pb, pt);
+    set(l, slot, value(scalar(RS_TY_BOOL), op2(OP_AND, get(l, slot).w, cond)));
+    mark(done);
+    return get(l, slot).w;
+}
+
 static Wire equal_values(Lower *l, Value a, Value b, Type t) {
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
@@ -1548,6 +1586,11 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
     if (t.kind == RS_TY_ENUM && t.id >= 0 &&
         (size_t)t.id < l->mod->enum_count) {
         const RsEnumDef *ed = &l->mod->enums[t.id];
+        if (!ed->has_any_payload) {
+            /* Payload-free enum values are scalars: a.w/b.w are the tag
+             * values themselves, not frame addresses to load from. */
+            return cmp(CC_EQ, a.w, b.w);
+        }
         Wire ta = load(scalar(RS_TY_I32), a.w, 0);
         Wire tb = load(scalar(RS_TY_I32), b.w, 0);
         Wire result = cmp(CC_EQ, ta, tb);
@@ -1583,10 +1626,14 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
                         cond = binary(l, RS_BIN_EQ, convert(l, common, pa),
                                       convert(l, common, pb)).w;
                     } else {
-                        cond = equal_values(l, pa, pb, pta);
+                        cond = num(1); /* computed under tag guard below */
                     }
-                    Wire not_this = cmp(CC_NE, ta, num((int64_t)i));
-                    result = op2(OP_AND, result, op2(OP_OR, not_this, cond));
+                    if (anum && bnum) {
+                        Wire not_this = cmp(CC_NE, ta, num((int64_t)i));
+                        result = op2(OP_AND, result, op2(OP_OR, not_this, cond));
+                    } else {
+                        result = equal_values_if_tag(l, result, ta, (int64_t)i, pa, pb, pta);
+                    }
                 }
                 return result;
             }
@@ -1598,9 +1645,7 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
             Type pt = variant_type(ev);
             Value pa = fetch(l, pt, a.w, (int)r.offsets[0]);
             Value pb = fetch(l, pt, b.w, (int)r.offsets[0]);
-            Wire cond = equal_values(l, pa, pb, pt);
-            Wire not_this = cmp(CC_NE, ta, num((int64_t)i));
-            result = op2(OP_AND, result, op2(OP_OR, not_this, cond));
+            result = equal_values_if_tag(l, result, ta, (int64_t)i, pa, pb, pt);
         }
         return result;
     }
