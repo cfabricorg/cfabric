@@ -1391,15 +1391,82 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
             l->evaluating[followed2[fi2]] = false;
         return ok;
     }
-    if (e->kind == RS_EXPR_FIELD &&
-        e->u.field.base && e->u.field.base->kind == RS_EXPR_STRUCT_LIT) {
-        const RsExpr *base = e->u.field.base;
-        for (size_t fi = 0; fi < base->u.struct_lit.field_count; fi++) {
-            const RsFieldInit *fld = &base->u.struct_lit.fields[fi];
-            if (fld->index == e->u.field.index)
-                return const_scalar_value(l, t, fld->value, out);
+    if (e->kind == RS_EXPR_FIELD) {
+        /* Collect the field chain, resolve the innermost base through
+         * borrows/const references to a struct literal, then walk in. */
+        unsigned fidx[16];
+        int nf = 0;
+        const RsExpr *base = e;
+        while (base && base->kind == RS_EXPR_FIELD && nf < 16) {
+            fidx[nf++] = base->u.field.index;
+            base = base->u.field.base;
         }
-        return false;
+        unsigned followed3[16];
+        int nfollowed3 = 0;
+        bool bad3 = false;
+        for (int depth = 0; depth < 16 && base; depth++) {
+            if (base->kind == RS_EXPR_BORROW) {
+                base = base->u.borrow.expr;
+                continue;
+            }
+            if (base->kind == RS_EXPR_UNARY &&
+                base->u.unary.op == RS_UN_DEREF) {
+                base = base->u.unary.operand;
+                continue;
+            }
+            if (base->kind == RS_EXPR_VAR && base->constant) {
+                unsigned ci = base->constant - 1;
+                if (ci >= l->mod->const_count || l->evaluating[ci]) {
+                    bad3 = true;
+                    break;
+                }
+                l->evaluating[ci] = true;
+                if (nfollowed3 < 16) followed3[nfollowed3++] = ci;
+                base = l->mod->consts[ci].value;
+                continue;
+            }
+            break;
+        }
+        const RsExpr *cur = base;
+        bool ok3 = !bad3 && cur && cur->kind == RS_EXPR_STRUCT_LIT;
+        for (int fi2 = nf - 1; ok3 && fi2 >= 0; fi2--) {
+            const RsExpr *next = NULL;
+            for (size_t fj = 0; fj < cur->u.struct_lit.field_count; fj++) {
+                if (cur->u.struct_lit.fields[fj].index == fidx[fi2]) {
+                    next = cur->u.struct_lit.fields[fj].value;
+                    break;
+                }
+            }
+            if (!next) { ok3 = false; break; }
+            if (fi2 == 0) {
+                ok3 = const_scalar_value(l, t, next, out);
+                break;
+            }
+            /* Intermediate: resolve to the next struct literal. */
+            cur = next;
+            for (int depth = 0; depth < 16 && cur; depth++) {
+                if (cur->kind == RS_EXPR_BORROW) {
+                    cur = cur->u.borrow.expr;
+                    continue;
+                }
+                if (cur->kind == RS_EXPR_VAR && cur->constant) {
+                    unsigned ci = cur->constant - 1;
+                    if (ci >= l->mod->const_count || l->evaluating[ci]) {
+                        ok3 = false;
+                        break;
+                    }
+                    l->evaluating[ci] = true;
+                    if (nfollowed3 < 16) followed3[nfollowed3++] = ci;
+                    cur = l->mod->consts[ci].value;
+                    continue;
+                }
+                break;
+            }
+            if (!cur || cur->kind != RS_EXPR_STRUCT_LIT) ok3 = false;
+        }
+        for (int fi2 = 0; fi2 < nfollowed3; fi2++)
+            l->evaluating[followed3[fi2]] = false;
+        return ok3;
     }
     if (e->kind == RS_EXPR_TUPLE_INDEX &&
         e->u.tuple_index.base &&

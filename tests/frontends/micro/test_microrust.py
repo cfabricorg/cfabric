@@ -4442,6 +4442,29 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_nested_fields():
+    # Const-eval follows field chains through const references and
+    # nested struct literals (s.b, k.c.e), not just a direct literal.
+    src = (
+        "struct S { a: i32, b: i32 }\n"
+        "struct D { d: i32, e: i32 }\n"
+        "struct K { a: i32, b: i32, c: D }\n"
+        "const s: S = S { a: 10, b: 20 };\n"
+        "const k: K = K { a: 10, b: 20, c: D { d: 30, e: 40 } };\n"
+        "const rs: &S = &s;\n"
+        "static t: i32 = s.b;\n"
+        "static m: i32 = k.c.e;\n"
+        "static u: i32 = rs.b;\n"
+        "fn main() {\n"
+        "    assert_eq!(t, 20);\n"
+        "    assert_eq!(m, 40);\n"
+        "    assert_eq!(u, 20);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_string_len():
     # String::len/is_empty measure the actual bytes (via strlen), not
     # the container placeholder zero.
@@ -5118,6 +5141,7 @@ def main():
     test_general_slice_mutation_and_vec_coercion()
     test_general_glob_variants_nested_types_dyn()
     test_general_string_len()
+    test_general_const_nested_fields()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()
     test_general_vec_clone_and_borrow_call()
