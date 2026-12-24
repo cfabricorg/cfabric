@@ -6364,6 +6364,27 @@ def test_general_utf8_bom():
     run_rs(src, expect_out="ok")
 
 
+def test_general_where_predicate_types():
+    # Where-clause predicate LHS may be any type, not just a bare
+    # type parameter name: Option<T>, &'a T, [T], fn pointers.
+    src = (
+        "trait Foo { fn foo(&self) -> i32; }\n"
+        "impl<T> Foo for Option<T> { fn foo(&self) -> i32 { 7 } }\n"
+        "fn check<T>(x: Option<T>) -> i32 where Option<T>: Foo { x.foo() }\n"
+        "fn sized<K>(x: Option<K>) -> i32 where Option<K>: Sized { let _y = x; 3 }\n"
+        "trait LTrait { fn val(&self) -> i32; }\n"
+        "impl LTrait for i32 { fn val(&self) -> i32 { *self } }\n"
+        "fn byref<'a, T>(x: &'a T) -> i32 where &'a T: LTrait { x.val() }\n"
+        "fn main() {\n"
+        "    assert_eq!(check(Some(23i32)), 7);\n"
+        "    assert_eq!(sized(Some(1i32)), 3);\n"
+        "    assert_eq!(byref(&5i32), 5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6720,6 +6741,7 @@ def main():
     test_general_box_slice_deref()
     test_general_box_slice_in_struct_deref()
     test_general_utf8_bom()
+    test_general_where_predicate_types()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

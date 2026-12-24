@@ -34709,7 +34709,13 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
         while (cur(p)->kind == RS_TOK_ID || cur(p)->kind == RS_TOK_FOR ||
 
-               cur(p)->kind == RS_TOK_LT) {
+               cur(p)->kind == RS_TOK_LT || cur(p)->kind == RS_TOK_AMP ||
+
+               cur(p)->kind == RS_TOK_LBRACKET || cur(p)->kind == RS_TOK_FN ||
+
+               cur(p)->kind == RS_TOK_LPAREN || cur(p)->kind == RS_TOK_MUT ||
+
+               cur(p)->kind == RS_TOK_COLONCOLON) {
 
             if (cur(p)->kind == RS_TOK_FOR) {
 
@@ -34829,11 +34835,42 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
             }
 
-            while (match(p, RS_TOK_COLONCOLON)) {
+            /* Consume the rest of the predicate LHS type (generic
+             * args, references, slices, fn-pointer shapes) up to
+             * the ':' at depth zero. A plain type parameter is
+             * already fully consumed, so this stops immediately. */
+            {
+                int wang = 0, wpar = 0, wbrk = 0;
 
-                has_assoc = true;
+                for (;;) {
 
-                if (cur(p)->kind == RS_TOK_ID) advance(p);
+                    RsTokKind wk = cur(p)->kind;
+
+                    if (wang == 0 && wpar == 0 && wbrk == 0 &&
+                        (wk == RS_TOK_COLON || wk == RS_TOK_COMMA ||
+                         wk == RS_TOK_LBRACE || wk == RS_TOK_EOF))
+                        break;
+
+                    if (wk == RS_TOK_COLONCOLON) has_assoc = true;
+
+                    if (wk == RS_TOK_LT) wang++;
+
+                    else if (wk == RS_TOK_GT && wang > 0) wang--;
+
+                    else if (wk == RS_TOK_SHR && wang > 0)
+                        wang = wang >= 2 ? wang - 2 : 0;
+
+                    else if (wk == RS_TOK_LPAREN) wpar++;
+
+                    else if (wk == RS_TOK_RPAREN && wpar > 0) wpar--;
+
+                    else if (wk == RS_TOK_LBRACKET) wbrk++;
+
+                    else if (wk == RS_TOK_RBRACKET && wbrk > 0) wbrk--;
+
+                    advance(p);
+
+                }
 
             }
 
