@@ -14322,6 +14322,12 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
         }
 
+        RsTypeKind pending_explicit_types[8];
+
+        int pending_explicit_sids[8];
+
+        size_t pending_explicit_count = 0;
+
         const char *mname = "__cf_turbofish_fn";
 
         size_t mlen = 17;
@@ -14336,6 +14342,9 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
             mlen = mt.text_len;
 
+            /* Member turbofish: `Trait::<T>::new::<U>(..)`. */
+            (void)match(p, RS_TOK_COLONCOLON);
+
             if (cur(p)->kind == RS_TOK_LT) {
 
                 RsTypeKind _a[8];
@@ -14344,7 +14353,17 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
                 size_t _c[8] = {0};
 
-                (void)parse_type_arg_list(p, _a, _s, _c);
+                size_t _ac = parse_type_arg_list(p, _a, _s, _c);
+
+                pending_explicit_count = _ac < 8 ? _ac : 8;
+
+                for (size_t ti7 = 0; ti7 < pending_explicit_count; ti7++) {
+
+                    pending_explicit_types[ti7] = _a[ti7];
+
+                    pending_explicit_sids[ti7] = _s[ti7];
+
+                }
 
             }
 
@@ -14363,6 +14382,18 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
             parse_call_args_list(p, &ce->u.call.args);
 
             ce->struct_id = -1;
+
+            ce->explicit_type_count = pending_explicit_count;
+
+            for (size_t ti8 = 0; ti8 < pending_explicit_count; ti8++) {
+
+                ce->explicit_types[ti8] = pending_explicit_types[ti8];
+
+                ce->explicit_sids[ti8] = pending_explicit_sids[ti8];
+
+            }
+
+            pending_explicit_count = 0;
 
             return ce;
 
@@ -14530,6 +14561,39 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
     e->u.path.member = member.text;
 
     e->u.path.member_len = member.text_len;
+
+    /* Second turbofish on the member: `S::<T>::new::<U>(..)`. */
+    if (cur(p)->kind == RS_TOK_COLONCOLON) {
+
+        RsLexer peek_lx = p->lex;
+
+        rs_lex_next(&peek_lx);
+
+        if (peek_lx.cur.kind == RS_TOK_LT) {
+
+            advance(p);
+
+            RsTypeKind margs[8];
+
+            int msids[8];
+
+            size_t mcargs[8] = {0};
+
+            size_t mac = parse_type_arg_list(p, margs, msids, mcargs);
+
+            e->explicit_type_count = mac < 8 ? mac : 8;
+
+            for (size_t ti6 = 0; ti6 < e->explicit_type_count; ti6++) {
+
+                e->explicit_types[ti6] = margs[ti6];
+
+                e->explicit_sids[ti6] = msids[ti6];
+
+            }
+
+        }
+
+    }
 
     if (match(p, RS_TOK_LPAREN)) {
 

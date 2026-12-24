@@ -6493,6 +6493,21 @@ def test_general_match_block_arms_and_shadowed_struct_lit():
     run_rs(src2, expect_out="ok")
 
 
+def test_general_mid_path_turbofish():
+    # Turbofish on both the type prefix and the associated fn:
+    # S::<i32>::new::<f64>(..)
+    src = (
+        "struct S<T> { contents: T }\n"
+        "impl<T> S<T> { fn new<U>(x: T, _: U) -> S<T> { S { contents: x } } }\n"
+        "fn main() {\n"
+        "    let v = S::<i32>::new::<f64>(1, 1.0);\n"
+        "    assert_eq!(v.contents, 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6855,6 +6870,7 @@ def main():
     test_general_loop_exprs_and_alias_where()
     test_general_closure_struct_pattern_param()
     test_general_match_block_arms_and_shadowed_struct_lit()
+    test_general_mid_path_turbofish()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
