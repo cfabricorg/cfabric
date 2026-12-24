@@ -21,6 +21,7 @@ static Wire vec_len_of(Lower *l, Wire h);
 /* Integer extension is explicit at typed boundaries. The frontend permits
  * promoted arithmetic on bytes and halfwords (e.g. summing RGB components). */
 static Wire narrow(Type t, Wire w) {
+    if (fp(t)) return w;
     unsigned bits = width(t);
     if (bits == 64) return w;
     const Node *input = &g_cf.nodes[w];
@@ -1570,7 +1571,10 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
             return convert(l, rt, a);
         return a;
     }
-    if (named(name, len, "abs")) w = uns(t) ? x : op1(OP_ABS, x);
+    if (named(name, len, "abs"))
+        w = uns(t) ? x : fp(t) ? node(OP_FABS, FLAG_PURE | flags(t), 0, x,
+                                      WIRE_NONE, WIRE_NONE, 0)
+                                : op1(OP_ABS, x);
     else if (named(name, len, "clone")) return a;
     else if (named(name, len, "wrapping_neg")) w = op1(OP_NEG, x);
     else if (named(name, len, "swap_bytes")) w = swap_bytes(x, bits);

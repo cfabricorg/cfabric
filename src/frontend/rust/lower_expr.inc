@@ -8908,6 +8908,12 @@ static Value expression(Lower *l, const RsExpr *e) {
                     return iter_index_item(l, iid, iter_addr, i);
             }
         }
+        while (base.type.kind == RS_TY_PTR && base.type.id >= 0 &&
+               (size_t)base.type.id < l->mod->ptr_count) {
+            Type et0 = element(l, base.type);
+            if (et0.kind != RS_TY_ARRAY && et0.kind != RS_TY_SLICE) break;
+            base.type = et0;
+        }
         Type el = element(l, base.type);
         if (rs_type_is_unresolved(el.kind)) {
             RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
@@ -9077,7 +9083,8 @@ static Value expression(Lower *l, const RsExpr *e) {
             (inner->kind == RS_EXPR_UNARY &&
              inner->u.unary.op == RS_UN_DEREF) ||
             inner->kind == RS_EXPR_CALL || inner->kind == RS_EXPR_METHOD_CALL;
-        if (!place && !inner->constant &&
+        if (!place &&
+            !(inner->constant && const_is_storage_static(l, inner->constant - 1)) &&
             v.type.kind != RS_TY_STRUCT && v.type.kind != RS_TY_ENUM &&
             v.type.kind != RS_TY_TUPLE && v.type.kind != RS_TY_ARRAY &&
             v.type.kind != RS_TY_SLICE && v.type.kind != RS_TY_DYN &&

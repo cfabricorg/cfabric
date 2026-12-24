@@ -1300,11 +1300,43 @@ static bool flatten_int_items(const RsExpr *e, unsigned bytes, bool big_endian,
 
 static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out) {
     if (!e) return false;
+    if (e->kind == RS_EXPR_FLOAT) {
+        RsTypeKind fty = fp(t) && t.kind != RS_TY_UNKNOWN
+                             ? t.kind
+                             : (e->u.float_lit.suffix != RS_TY_INFER
+                                    ? e->u.float_lit.suffix : t.kind);
+        if (fty == RS_TY_F32) {
+            float fv = (float)e->u.float_lit.val;
+            uint32_t bits;
+            memcpy(&bits, &fv, sizeof(bits));
+            *out = bits;
+        } else {
+            double dv = e->u.float_lit.val;
+            memcpy(out, &dv, sizeof(dv));
+        }
+        return true;
+    }
     if (e->kind == RS_EXPR_INT) { *out = e->u.int_lit.val; return true; }
     if (e->kind == RS_EXPR_BOOL) { *out = e->u.bool_val ? 1 : 0; return true; }
     if (e->kind == RS_EXPR_UNARY && e->u.unary.op == RS_UN_NEG) {
         uint64_t v = 0;
         if (!const_scalar_value(l, t, e->u.unary.operand, &v)) return false;
+        if (fp(t)) {
+            if (t.kind == RS_TY_F32) {
+                uint32_t bits = (uint32_t)v;
+                float fv;
+                memcpy(&fv, &bits, sizeof(fv));
+                fv = -fv;
+                memcpy(&bits, &fv, sizeof(bits));
+                *out = bits;
+            } else {
+                double dv;
+                memcpy(&dv, &v, sizeof(dv));
+                dv = -dv;
+                memcpy(out, &dv, sizeof(dv));
+            }
+            return true;
+        }
         *out = (uint64_t)(-(int64_t)v);
         return true;
     }
@@ -1404,6 +1436,51 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
         if (!const_scalar_value(l, t, e->u.binary.lhs, &a) ||
             !const_scalar_value(l, t, e->u.binary.rhs, &b))
             return false;
+        if (fp(t)) {
+            double da, db, dr = 0;
+            if (t.kind == RS_TY_F32) {
+                uint32_t ba = (uint32_t)a, bb = (uint32_t)b;
+                float fa, fb;
+                memcpy(&fa, &ba, sizeof(fa));
+                memcpy(&fb, &bb, sizeof(fb));
+                da = fa; db = fb;
+                switch (e->u.binary.op) {
+                case RS_BIN_EQ: *out = fa == fb; return true;
+                case RS_BIN_NEQ: *out = fa != fb; return true;
+                case RS_BIN_LT: *out = fa < fb; return true;
+                case RS_BIN_LE: *out = fa <= fb; return true;
+                case RS_BIN_GT: *out = fa > fb; return true;
+                case RS_BIN_GE: *out = fa >= fb; return true;
+                case RS_BIN_ADD: dr = (float)(fa + fb); break;
+                case RS_BIN_SUB: dr = (float)(fa - fb); break;
+                case RS_BIN_MUL: dr = (float)(fa * fb); break;
+                case RS_BIN_DIV: if (!fb) return false; dr = (double)(fa / fb); break;
+                default: return false;
+                }
+                float fr = (float)dr;
+                uint32_t rb;
+                memcpy(&rb, &fr, sizeof(rb));
+                *out = rb;
+                return true;
+            }
+            memcpy(&da, &a, sizeof(da));
+            memcpy(&db, &b, sizeof(db));
+            switch (e->u.binary.op) {
+            case RS_BIN_ADD: dr = da + db; break;
+            case RS_BIN_SUB: dr = da - db; break;
+            case RS_BIN_MUL: dr = da * db; break;
+            case RS_BIN_DIV: if (!db) return false; dr = da / db; break;
+            case RS_BIN_EQ: *out = da == db; return true;
+            case RS_BIN_NEQ: *out = da != db; return true;
+            case RS_BIN_LT: *out = da < db; return true;
+            case RS_BIN_LE: *out = da <= db; return true;
+            case RS_BIN_GT: *out = da > db; return true;
+            case RS_BIN_GE: *out = da >= db; return true;
+            default: return false;
+            }
+            memcpy(out, &dr, sizeof(dr));
+            return true;
+        }
         switch (e->u.binary.op) {
         case RS_BIN_ADD: *out = a + b; return true;
         case RS_BIN_SUB: *out = a - b; return true;
@@ -1415,6 +1492,24 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
         case RS_BIN_BITXOR: *out = a ^ b; return true;
         case RS_BIN_SHL: *out = a << (b & 63); return true;
         case RS_BIN_SHR: *out = a >> (b & 63); return true;
+        case RS_BIN_AND: *out = (a && b) ? 1 : 0; return true;
+        case RS_BIN_OR: *out = (a || b) ? 1 : 0; return true;
+        case RS_BIN_EQ: case RS_BIN_NEQ:
+        case RS_BIN_LT: case RS_BIN_LE: case RS_BIN_GT: case RS_BIN_GE: {
+            RsTypeKind ot = e->u.binary.lhs->type;
+            bool sgn = (ot >= RS_TY_I8 && ot <= RS_TY_ISIZE) ||
+                       ot == RS_TY_F32 || ot == RS_TY_F64;
+            int64_t sa = (int64_t)a, sb = (int64_t)b;
+            switch (e->u.binary.op) {
+            case RS_BIN_EQ: *out = a == b; break;
+            case RS_BIN_NEQ: *out = a != b; break;
+            case RS_BIN_LT: *out = sgn ? sa < sb : a < b; break;
+            case RS_BIN_LE: *out = sgn ? sa <= sb : a <= b; break;
+            case RS_BIN_GT: *out = sgn ? sa > sb : a > b; break;
+            default: *out = sgn ? sa >= sb : a >= b; break;
+            }
+            return true;
+        }
         default: return false;
         }
     }
@@ -2629,6 +2724,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
         if (!cd->is_static) continue;
         RsTypeKind k = cd->type;
         if (!(k == RS_TY_BOOL || (k >= RS_TY_I8 && k <= RS_TY_USIZE) ||
+              k == RS_TY_F32 || k == RS_TY_F64 ||
               k == RS_TY_I128 || k == RS_TY_U128))
             continue;
         if (g_cf.global_count >= MAX_GLOBALS) continue;
@@ -2652,8 +2748,9 @@ void rs_lower_module(RsModule *mod, const char *path) {
             (void)const_scalar_value(&l, ct, cd->value, &ival);
             l.evaluating[i] = false;
         }
-        cf_record_global_initializer((GlobalInit){off, MEM_I64, INIT_VALUE, 0,
-                                                  (int64_t)ival});
+        cf_record_global_initializer((GlobalInit){
+            off, k == RS_TY_F32 ? MEM_F32 : MEM_I64, INIT_VALUE, 0,
+            (int64_t)ival});
         l.static_offs[i] = off + 1;
     }
     for (size_t i = 0; i < mod->struct_count; i++) l.drops[i] = -1;

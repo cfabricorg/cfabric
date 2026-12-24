@@ -24,6 +24,10 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
                     c->type = cd->type;
                     c->u.int_lit.suffix = cd->type;
                 }
+                if (v->kind == RS_EXPR_FLOAT && cd->type != RS_TY_INFER) {
+                    c->type = cd->type;
+                    c->u.float_lit.suffix = cd->type;
+                }
                 return c;
             }
         }

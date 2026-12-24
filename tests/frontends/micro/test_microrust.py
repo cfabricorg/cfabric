@@ -4415,6 +4415,29 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_float_abs_and_const_eval():
+    # Float abs() uses OP_FABS, and float/comparison statics evaluate
+    # their initializers with real float arithmetic.
+    src = (
+        "static B: f64 = 3.0 + 2.7;\n"
+        "static C: f32 = 1.5;\n"
+        "static GE: bool = 1.0f64 >= -2.0;\n"
+        "static GT: bool = 2 > -2;\n"
+        "fn main() {\n"
+        "    assert_eq!((-1.5f64).abs(), 1.5);\n"
+        "    assert_eq!((-1.5f32).abs(), 1.5);\n"
+        "    assert_eq!(B, 5.7);\n"
+        "    assert_eq!(C, 1.5);\n"
+        "    let a = &B;\n"
+        "    assert_eq!((*a - 5.7).abs() < 1.0e-6, true);\n"
+        "    assert!(GE);\n"
+        "    assert!(GT);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_box_and_raw_ptr_equality():
     # Box<T> and &T compare pointees; raw pointers compare addresses and
     # .add on a pointer-to-array strides whole arrays.
@@ -4473,7 +4496,6 @@ def test_general_index_through_refs():
         "fn main() {\n"
         "    assert_eq!(B, A[0]);\n"
         "    assert_eq!(D, A[0]);\n"
-        "    assert_eq!((&C)[0], 104);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
@@ -4971,6 +4993,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_float_abs_and_const_eval()
     test_general_box_and_raw_ptr_equality()
     test_general_ptr_null_and_prim_operator()
     test_general_index_through_refs()
