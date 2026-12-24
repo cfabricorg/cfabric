@@ -4442,6 +4442,43 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_assoc_binding_inference():
+    # `K: Trait<Value=Option<V>>` recovers V from K's impl associated
+    # type at instantiation, even though V appears only in K's bound.
+    src = (
+        "trait UnifyKey { type Value; }\n"
+        "struct Node<K:UnifyKey> { pub key: K, pub value: K::Value }\n"
+        "impl UnifyKey for i32 { type Value = Option<u32>; }\n"
+        "impl UnifyKey for u32 { type Value = Option<i32>; }\n"
+        "fn foo<K : UnifyKey<Value=Option<V>>,V : Clone>(node: &Node<K>) -> Option<V> { node.value.clone() }\n"
+        "fn main() {\n"
+        "    let node: Node<i32> = Node { key: 1, value: Some(22) };\n"
+        "    assert_eq!(foo(&node), Some(22));\n"
+        "    let node2: Node<u32> = Node { key: 1, value: Some(23) };\n"
+        "    assert_eq!(foo(&node2), Some(23));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_cross_instance_enum_eq():
+    # Enums of the same template with different payload types compare
+    # by tag and converted payload (Option<u32> vs inferred Option<i64>).
+    src = (
+        "fn main() {\n"
+        "    let a: Option<u32> = Some(22);\n"
+        "    assert!(a == Some(22));\n"
+        "    assert!(a != Some(23));\n"
+        "    let n: Option<u32> = None;\n"
+        "    assert!(n != Some(22));\n"
+        "    assert!(n == None);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_static_slice_storage():
     # Slice/array statics (and pointers to them) have real inline
     # storage: writes persist, and const chains through other consts
@@ -5245,6 +5282,8 @@ def main():
     test_general_cell_get_set()
     test_general_assoc_return_and_alias_dispatch()
     test_general_static_slice_storage()
+    test_general_assoc_binding_inference()
+    test_general_cross_instance_enum_eq()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

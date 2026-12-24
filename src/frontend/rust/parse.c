@@ -11250,6 +11250,12 @@ static void parse_trait_bound_args(RsParser *p, RsTypeParam *tp) {
                 tp->bound_has_output = true;
                 tp->bound_output_type = ty;
                 tp->bound_output_sid = sid;
+            } else if (tp->bound_assoc_count < 2) {
+                size_t ai = tp->bound_assoc_count++;
+                tp->bound_assoc_names[ai] = an.text;
+                tp->bound_assoc_lens[ai] = an.text_len;
+                tp->bound_assoc_types[ai] = ty;
+                tp->bound_assoc_sids[ai] = sid;
             }
         } else {
             int sid = -1;
@@ -11405,6 +11411,43 @@ static void parse_generic_param_bounds(RsParser *p, RsTypeParam *tp) {
 static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
     size_t count = 0;
     if (!match(p, RS_TOK_LT)) return 0;
+    /* Pre-scan parameter names so bounds of an early parameter can
+     * reference later ones (`K: Trait<Value=Option<V>>, V: Clone`):
+     * symbolic sids in bound types need the full name table up front. */
+    size_t prescan_count = 0;
+    {
+        RsLexer lx = p->lex;
+        int depth = 1;
+        bool seg_start = true;
+        bool seg_const = false;
+        while (depth > 0 && lx.cur.kind != RS_TOK_EOF) {
+            if (depth == 1 && seg_start) {
+                if (lx.cur.kind == RS_TOK_LABEL) {
+                    seg_start = false;
+                } else if (lx.cur.kind == RS_TOK_CONST) {
+                    seg_const = true;
+                } else if (lx.cur.kind == RS_TOK_ID && prescan_count < 8) {
+                    out[prescan_count].name = lx.cur.text;
+                    out[prescan_count].len = lx.cur.text_len;
+                    out[prescan_count].is_const = seg_const;
+                    prescan_count++;
+                    seg_start = false;
+                    seg_const = false;
+                } else {
+                    seg_start = false;
+                }
+            }
+            RsTokKind k = lx.cur.kind;
+            rs_lex_next(&lx);
+            if (k == RS_TOK_LT) depth++;
+            else if (k == RS_TOK_GT) depth--;
+            else if (k == RS_TOK_SHR) { depth -= 2; if (depth < 0) depth = 0; }
+            else if (k == RS_TOK_COMMA && depth == 1) {
+                seg_start = true;
+                seg_const = false;
+            }
+        }
+    }
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
            cur(p)->kind != RS_TOK_EOF) {
         if (cur(p)->kind == RS_TOK_HASH) {
@@ -11428,7 +11471,11 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
         const RsTypeParam *saved_ptps = s_active_tps;
         size_t saved_ptpc = s_active_tp_count;
         bool saved_psubst = s_active_subst;
-        if (count > 0) {
+        if (prescan_count > 0) {
+            s_active_tps = out;
+            s_active_tp_count = prescan_count;
+            s_active_subst = false;
+        } else if (count > 0) {
             s_active_tps = out;
             s_active_tp_count = count;
             s_active_subst = false;
@@ -14414,6 +14461,92 @@ static bool match_target_pattern(RsModule *mod, RsTypeKind pty, int psid,
     return true;
 }
 
+/* Solve type parameters constrained only by an associated-type binding
+ * (`K: Trait<Value=Option<V>>`): once K is known, unify Option<V> with the
+ * impl's associated type to recover V. */
+void rs_infer_assoc_bound_params(RsModule *mod, const RsTypeParam *tps,
+                                 size_t n, RsTypeKind *types, int *sids) {
+    if (!mod || !tps || !types || !sids || n == 0 || n > 8) return;
+    RsTypeKind fargs[8];
+    int fsids[8];
+    bool fmapped[8];
+    for (size_t i = 0; i < n; i++) {
+        fargs[i] = types[i];
+        fsids[i] = sids[i];
+        fmapped[i] = !tps[i].is_const &&
+                     !rs_type_is_unresolved(types[i]) &&
+                     !type_has_symbolic_params(mod, types[i], sids[i], 0);
+    }
+    for (int guard = 0; guard < 4; guard++) {
+        bool changed = false;
+        for (size_t m = 0; m < n; m++) {
+            if (!fmapped[m] || !tps[m].bound_assoc_count) continue;
+            const char *selfn = NULL;
+            size_t selfnl = 0;
+            if (fargs[m] == RS_TY_STRUCT && fsids[m] >= 0 &&
+                (size_t)fsids[m] < mod->struct_count) {
+                selfn = mod->structs[fsids[m]].name;
+                selfnl = mod->structs[fsids[m]].name_len;
+            } else if (fargs[m] == RS_TY_ENUM && fsids[m] >= 0 &&
+                       (size_t)fsids[m] < mod->enum_count) {
+                selfn = mod->enums[fsids[m]].name;
+                selfnl = mod->enums[fsids[m]].name_len;
+            } else if (fargs[m] >= RS_TY_BOOL && fargs[m] <= RS_TY_F64) {
+                selfn = rs_type_name(fargs[m]);
+                selfnl = strlen(selfn);
+            }
+            if (!selfn) continue;
+            for (size_t a = 0; a < tps[m].bound_assoc_count; a++) {
+                const RsImplAssocType *assoc = find_impl_assoc_type(
+                    selfn, selfnl, tps[m].bound_assoc_names[a],
+                    tps[m].bound_assoc_lens[a]);
+                if (!assoc) {
+                    const char *base = selfn;
+                    size_t bl = selfnl;
+                    for (size_t z = 0; z + 2 < bl; z++) {
+                        if (base[z] == '_' && base[z + 1] == '_') {
+                            base = base + z + 2;
+                            bl = bl - z - 2;
+                            break;
+                        }
+                    }
+                    if (bl != selfnl)
+                        assoc = find_impl_assoc_type(base, bl,
+                                                     tps[m].bound_assoc_names[a],
+                                                     tps[m].bound_assoc_lens[a]);
+                }
+                if (!assoc) {
+                    const char *alias4 = NULL;
+                    if (selfnl == 3 && memcmp(selfn, "i64", 3) == 0) alias4 = "isize";
+                    else if (selfnl == 5 && memcmp(selfn, "isize", 5) == 0) alias4 = "i64";
+                    else if (selfnl == 3 && memcmp(selfn, "u64", 3) == 0) alias4 = "usize";
+                    else if (selfnl == 5 && memcmp(selfn, "usize", 5) == 0) alias4 = "u64";
+                    if (alias4)
+                        assoc = find_impl_assoc_type(alias4, strlen(alias4),
+                                                     tps[m].bound_assoc_names[a],
+                                                     tps[m].bound_assoc_lens[a]);
+                }
+                if (!assoc) continue;
+                bool before[8];
+                for (size_t i = 0; i < n; i++) before[i] = fmapped[i];
+                if (match_target_pattern(mod, tps[m].bound_assoc_types[a],
+                                         tps[m].bound_assoc_sids[a],
+                                         assoc->type, assoc->struct_id,
+                                         fargs, fsids, fmapped, n, 0)) {
+                    for (size_t i = 0; i < n; i++)
+                        if (fmapped[i] && !before[i]) changed = true;
+                }
+            }
+        }
+        if (!changed) break;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (fmapped[i] && !rs_type_is_unresolved(fargs[i])) {
+            types[i] = fargs[i];
+            sids[i] = fsids[i];
+        }
+}
+
 static void infer_extra_impl_params(RsModule *mod, const RsGenericImplTpl *tpl,
                                     size_t nfull, RsTypeKind *fargs,
                                     int *fsids, bool *fmapped) {
@@ -15767,7 +15900,49 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[8];
     size_t tp_count = 0;
+    const RsTypeParam *saved_item_tps = s_active_tps;
+    size_t saved_item_tpc = s_active_tp_count;
     if (match(p, RS_TOK_LT)) {
+        /* Pre-scan names (as in parse_type_param_list) so early bounds
+         * can reference later parameters symbolically. */
+        size_t prescan_count = 0;
+        {
+            RsLexer lx = p->lex;
+            int depth = 1;
+            bool seg_start = true;
+            bool seg_const = false;
+            while (depth > 0 && lx.cur.kind != RS_TOK_EOF) {
+                if (depth == 1 && seg_start) {
+                    if (lx.cur.kind == RS_TOK_LABEL) {
+                        seg_start = false;
+                    } else if (lx.cur.kind == RS_TOK_CONST) {
+                        seg_const = true;
+                    } else if (lx.cur.kind == RS_TOK_ID && prescan_count < 8) {
+                        tps[prescan_count].name = lx.cur.text;
+                        tps[prescan_count].len = lx.cur.text_len;
+                        tps[prescan_count].is_const = seg_const;
+                        prescan_count++;
+                        seg_start = false;
+                        seg_const = false;
+                    } else {
+                        seg_start = false;
+                    }
+                }
+                RsTokKind k = lx.cur.kind;
+                rs_lex_next(&lx);
+                if (k == RS_TOK_LT) depth++;
+                else if (k == RS_TOK_GT) depth--;
+                else if (k == RS_TOK_SHR) { depth -= 2; if (depth < 0) depth = 0; }
+                else if (k == RS_TOK_COMMA && depth == 1) {
+                    seg_start = true;
+                    seg_const = false;
+                }
+            }
+        }
+        if (prescan_count > 0) {
+            s_active_tps = tps;
+            s_active_tp_count = prescan_count;
+        }
         for (;;) {
             if (cur(p)->kind == RS_TOK_GT || cur(p)->kind == RS_TOK_SHR) break;
             if (cur(p)->kind == RS_TOK_HASH) {
@@ -15830,6 +16005,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         }
         expect(p, RS_TOK_GT);
     }
+    s_active_tps = saved_item_tps;
+    s_active_tp_count = saved_item_tpc;
     expect(p, RS_TOK_LPAREN);
     size_t explicit_tp_count = tp_count;
 
@@ -16140,13 +16317,24 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
             ret_type = RS_TY_INFER;
             advance(p);
             if (match(p, RS_TOK_COLONCOLON)) {
+                /* `-> K::Value`: leave an assoc placeholder (keyed by the
+                 * type parameter's index) for monomorphization, instead
+                 * of discarding the associated type name. */
+                int rpi = find_type_param(tps, tp_count, ret_tp, ret_tp_len);
+                const char *assocn = NULL;
+                size_t assocnl = 0;
                 ret_tp = NULL;
                 ret_tp_len = 0;
                 while (cur(p)->kind == RS_TOK_ID) {
+                    assocn = cur(p)->text;
+                    assocnl = cur(p)->text_len;
                     advance(p);
                     if (!match(p, RS_TOK_COLONCOLON)) break;
                 }
                 skip_angle_args_if_any(p);
+                if (rpi >= 0 && assocn)
+                    ret_struct_id = register_assoc_placeholder((size_t)rpi,
+                                                               assocn, assocnl);
             }
         } else {
             ret_type = parse_type(p, &ret_struct_id);

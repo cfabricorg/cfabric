@@ -1433,6 +1433,46 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
         Wire ta = load(scalar(RS_TY_I32), a.w, 0);
         Wire tb = load(scalar(RS_TY_I32), b.w, 0);
         Wire result = cmp(CC_EQ, ta, tb);
+        /* Same-template instances with different payload types (e.g.
+         * Option<u32> vs an inferred Option<i64>): compare tags and
+         * payloads fetched/convered per-side. */
+        if (b.type.kind == RS_TY_ENUM && b.type.id >= 0 &&
+            (size_t)b.type.id < l->mod->enum_count && b.type.id != t.id) {
+            const RsEnumDef *edb = &l->mod->enums[b.type.id];
+            if (ed->template_eid >= 0 && ed->template_eid == edb->template_eid &&
+                ed->variant_count == edb->variant_count) {
+                Layout ra2 = layout(l, a.type);
+                Layout rb2 = layout(l, b.type);
+                for (size_t i = 0; i < ed->variant_count; i++) {
+                    const RsEnumVariant *eva = &ed->variants[i];
+                    const RsEnumVariant *evb = &edb->variants[i];
+                    if (!eva->has_payload || !evb->has_payload) continue;
+                    Type pta = variant_type(eva);
+                    Type ptb = variant_type(evb);
+                    Value pa = fetch(l, pta, a.w, (int)ra2.offsets[0]);
+                    Value pb = fetch(l, ptb, b.w, (int)rb2.offsets[0]);
+                    Wire cond;
+                    bool anum = pta.kind >= RS_TY_BOOL && pta.kind <= RS_TY_F64;
+                    bool bnum = ptb.kind >= RS_TY_BOOL && ptb.kind <= RS_TY_F64;
+                    if (anum && bnum) {
+                        Type common;
+                        if (fp(pta) || fp(ptb))
+                            common = scalar(RS_TY_F64);
+                        else if (uns(pta) && uns(ptb))
+                            common = scalar(RS_TY_U64);
+                        else
+                            common = scalar(RS_TY_I64);
+                        cond = binary(l, RS_BIN_EQ, convert(l, common, pa),
+                                      convert(l, common, pb)).w;
+                    } else {
+                        cond = equal_values(l, pa, pb, pta);
+                    }
+                    Wire not_this = cmp(CC_NE, ta, num((int64_t)i));
+                    result = op2(OP_AND, result, op2(OP_OR, not_this, cond));
+                }
+                return result;
+            }
+        }
         Layout r = layout(l, t);
         for (size_t i = 0; i < ed->variant_count; i++) {
             const RsEnumVariant *ev = &ed->variants[i];

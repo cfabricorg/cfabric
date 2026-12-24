@@ -2379,6 +2379,16 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
                                     const size_t *const_args,
                                     size_t *out_len) {
     const RsFn *tpl = &mod->fns[tpl_idx];
+    RsTypeKind ltypes[8];
+    int lsids[8];
+    if (tpl->type_param_count > 0 && tpl->type_param_count <= 8) {
+        memcpy(ltypes, tp_types, tpl->type_param_count * sizeof(RsTypeKind));
+        memcpy(lsids, tp_sids, tpl->type_param_count * sizeof(int));
+        rs_infer_assoc_bound_params(mod, tpl->type_params,
+                                    tpl->type_param_count, ltypes, lsids);
+        tp_types = ltypes;
+        tp_sids = lsids;
+    }
     for (size_t i = 0; i < tpl->type_param_count; i++) {
         if (!tpl->type_params[i].trait_bound) continue;
         /* i64 with no struct id is the placeholder used when a generic type
