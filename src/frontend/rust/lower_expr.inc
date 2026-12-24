@@ -267,6 +267,12 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
         if (fn_trait) return make_dyn_callable(l, e, t);
     }
     if (e->kind == RS_EXPR_DEFAULT) return default_value(l, t);
+    if (e->kind == RS_EXPR_ASSERT &&
+        e->u.assert_expr.cond->kind == RS_EXPR_BOOL &&
+        !e->u.assert_expr.cond->u.bool_val) {
+        (void)expression(l, e);
+        return default_value(l, t);
+    }
     if (e->kind == RS_EXPR_METHOD_CALL && !e->callee &&
         e->u.method_call.args.count == 0 &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "assume_init") ||
@@ -385,6 +391,26 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                     }
                 }
             } else {
+                Wire arr_jb = WIRE_NONE;
+                Binding arr_count = {0};
+                int arr_drop = (el.kind == RS_TY_STRUCT && el.id >= 0 &&
+                                (size_t)el.id < l->mod->struct_count)
+                                   ? l->drops[el.id] : -1;
+                unsigned arr_cleanup = label(), arr_done = label();
+                bool arr_guard = arr_drop >= 0 && !(g_cf.cli_flags & CLI_VERILOG);
+                if (arr_guard) {
+                    arr_jb = stack_bytes(l, 512, 8);
+                    arr_count = temporary(l, scalar(RS_TY_USIZE));
+                    set(l, arr_count, value(scalar(RS_TY_USIZE), num(0)));
+                    Type parms[1] = { scalar(RS_TY_PTR) };
+                    int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
+                    Wire sargs[1] = { arr_jb };
+                    Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
+                    branch(OP_BRNZ, sr, arr_cleanup);
+                    int rgid = runtime_cfrt_fn(l, "cf_panic_register", scalar(RS_TY_VOID),
+                                               parms, 1);
+                    call(l, true, rgid, scalar(RS_TY_VOID), sargs, 1);
+                }
                 const RsExprList *items = &e->u.array_lit.elems;
                 for (size_t i = 0; i < t.len; i++) {
                     /* Pack runs of literal elements in large, mutable arrays
@@ -406,6 +432,29 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                         }
                     }
                     put(l, dest, i * size, typed_expr(l, items->items[i], el));
+                    if (arr_guard) set(l, arr_count, value(scalar(RS_TY_USIZE), num((int64_t)i + 1)));
+                }
+                if (arr_guard) {
+                    Type parms[1] = { scalar(RS_TY_PTR) };
+                    Wire uargs[1] = { arr_jb };
+                    int uid = runtime_cfrt_fn(l, "cf_panic_unregister", scalar(RS_TY_VOID),
+                                              parms, 1);
+                    call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
+                    jump(arr_done);
+                    mark(arr_cleanup);
+                    for (size_t di = t.len; di-- > 0;) {
+                        unsigned dnext = label();
+                        branch(OP_BRZ, cmp(CC_GT, get(l, arr_count).w, num((int64_t)di)), dnext);
+                        Wire eaddr = offset(dest, (unsigned)(di * size));
+                        call_resolved(l, arr_drop, scalar(RS_TY_VOID), &eaddr, 1);
+                        mark(dnext);
+                    }
+                    Wire zero = num(0);
+                    Type iparms[1] = { scalar(RS_TY_I32) };
+                    int pid = runtime_cfrt_fn(l, "cf_rust_panic", scalar(RS_TY_VOID),
+                                              iparms, 1);
+                    call(l, true, pid, scalar(RS_TY_VOID), &zero, 1);
+                    mark(arr_done);
                 }
             }
         }
