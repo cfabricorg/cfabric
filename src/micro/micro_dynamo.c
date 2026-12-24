@@ -464,7 +464,7 @@ static void dx_target(const char *text, char *name, size_t cap, char *stage) {
 }
 
 static void dx_add_single_eqn(char mode, const char *stmt, int line) {
-    char *eq = strchr(stmt, '=');
+    const char *eq = strchr(stmt, '=');
     char *lhs, *rhs, *lhs_sq, *rhs_sq;
     DxEqn e;
     if (!eq) cf_die(line, "dynamo: equation without '=': %s", stmt);
