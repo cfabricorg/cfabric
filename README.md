@@ -64,7 +64,8 @@ It supports Cargo-style manifests, path dependencies (with renames, optional
 dependencies, and features), multi-target packages, profiles and custom targets,
 workspaces with `default-members`, deterministic lockfiles and fingerprint
 caching, build scripts with rerun directives, Cargo manifest import, JSON
-metadata, source packing, and binary installation.
+metadata, source packing, binary installation, and automatic rebuilding with
+`cfpkg build --watch`.
 
 See [`docs/cfpkg.md`](docs/cfpkg.md) for the full guide, manifest reference,
 known limitations, and the TODO/future-work list (including path-dependency
