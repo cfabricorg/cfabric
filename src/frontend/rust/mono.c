@@ -3081,6 +3081,21 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
+    /* format!(...) has parse-time VOID type but yields String;
+     * handle it before the resolved-type early return below. */
+    if (e->kind == RS_EXPR_PRINTLN && e->u.println.is_format) {
+
+        int ssid = rs_find_struct(ctx->mod, "String", 6);
+
+        if (ssid >= 0) {
+
+            if (out_sid) *out_sid = ssid;
+
+            return RS_TY_STRUCT;
+
+        }
+
+    }
     if (!rs_type_is_unresolved(e->type) &&
 
 
@@ -3110,6 +3125,7 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
     }
+
 
 
 
@@ -3146,6 +3162,27 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
     case RS_EXPR_CAST: return e->u.cast.target;
+
+    case RS_EXPR_PRINTLN: {
+
+        /* format!(...) yields a String; print!/println! yield (). */
+        if (e->u.println.is_format) {
+
+            int ssid = rs_find_struct(ctx->mod, "String", 6);
+
+            if (ssid >= 0) {
+
+                if (out_sid) *out_sid = ssid;
+
+                return RS_TY_STRUCT;
+
+            }
+
+        }
+
+        return RS_TY_VOID;
+
+    }
 
     case RS_EXPR_TUPLE_LIT: {
 
