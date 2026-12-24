@@ -533,6 +533,7 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_FLAG_REV 1
 #define ITER_FLAG_DONE 2
 #define ITER_FLAG_INCL 4
+#define ITER_FLAG_BACKINIT 8
 
 #include "lower_numeric.inc"
 #include "lower_calls.inc"
@@ -1865,6 +1866,19 @@ static void let_statement(Lower *l, const RsStmt *s) {
             init = (Value){t, frame(l, t), word};
             store(scalar(t.len == 4 ? RS_TY_U32 : RS_TY_U64), init.w, 0, word);
         } else init = table == WIRE_NONE ? typed_expr(l, e, t) : value(t, table);
+        /* `let mut it = v.into_iter()` binds a slice pair whose iterator
+         * state would be recreated per method call; materialize the
+         * iterator struct frame at bind time so progress persists. */
+        if (init.type.kind == RS_TY_SLICE && e->kind == RS_EXPR_METHOD_CALL &&
+            (named(e->u.method_call.name, e->u.method_call.name_len, "into_iter") ||
+             named(e->u.method_call.name, e->u.method_call.name_len, "iter") ||
+             named(e->u.method_call.name, e->u.method_call.name_len, "iter_mut"))) {
+            Value sv = iter_slice_from_value(l, init);
+            if (sv.type.kind == RS_TY_STRUCT) {
+                init = sv;
+                t = sv.type;
+            }
+        }
         /* Fresh aggregate constructors already own their frame storage.
          * Copy an existing object so reinitialization cannot alias a move. */
         bool existing = e->kind == RS_EXPR_VAR || e->kind == RS_EXPR_FIELD ||
@@ -2154,6 +2168,194 @@ static void compact_core(IPCore *core) {
     g_cf.node_count = out;
 }
 
+static bool expr_uses_iter_method_on(const RsExpr *e, const char *name,
+                                     size_t name_len, int depth);
+static bool block_uses_iter_method_on(const RsBlock *b, const char *name,
+                                      size_t name_len, int depth);
+
+static bool iter_consumer_name(const char *n, size_t len) {
+    return (len == 4 && memcmp(n, "next", 4) == 0) ||
+           (len == 9 && memcmp(n, "next_back", 9) == 0) ||
+           (len == 3 && memcmp(n, "nth", 3) == 0) ||
+           (len == 5 && memcmp(n, "count", 5) == 0) ||
+           (len == 4 && memcmp(n, "last", 4) == 0) ||
+           (len == 3 && memcmp(n, "sum", 3) == 0) ||
+           (len == 7 && memcmp(n, "for_each", 7) == 0) ||
+           (len == 4 && memcmp(n, "find", 4) == 0) ||
+           (len == 8 && memcmp(n, "position", 8) == 0);
+}
+
+static bool expr_uses_iter_method_on(const RsExpr *e, const char *name,
+                                     size_t name_len, int depth) {
+    if (!e || depth > 64) return false;
+    switch (e->kind) {
+    case RS_EXPR_METHOD_CALL: {
+        const RsExpr *r = e->u.method_call.receiver;
+        if (r && r->kind == RS_EXPR_VAR && r->u.var.len == name_len &&
+            memcmp(r->u.var.name, name, name_len) == 0 &&
+            iter_consumer_name(e->u.method_call.name,
+                               e->u.method_call.name_len))
+            return true;
+        if (expr_uses_iter_method_on(r, name, name_len, depth + 1)) return true;
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            if (expr_uses_iter_method_on(e->u.method_call.args.items[i],
+                                         name, name_len, depth + 1))
+                return true;
+        return false;
+    }
+    case RS_EXPR_CALL:
+        if (expr_uses_iter_method_on(e->u.call.callee_expr, name, name_len,
+                                     depth + 1))
+            return true;
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            if (expr_uses_iter_method_on(e->u.call.args.items[i], name,
+                                         name_len, depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_BINARY:
+        return expr_uses_iter_method_on(e->u.binary.lhs, name, name_len, depth + 1) ||
+               expr_uses_iter_method_on(e->u.binary.rhs, name, name_len, depth + 1);
+    case RS_EXPR_UNARY:
+        return expr_uses_iter_method_on(e->u.unary.operand, name, name_len, depth + 1);
+    case RS_EXPR_BORROW:
+        return expr_uses_iter_method_on(e->u.borrow.expr, name, name_len, depth + 1);
+    case RS_EXPR_CAST:
+        return expr_uses_iter_method_on(e->u.cast.expr, name, name_len, depth + 1);
+    case RS_EXPR_INDEX:
+        return expr_uses_iter_method_on(e->u.index.base, name, name_len, depth + 1) ||
+               expr_uses_iter_method_on(e->u.index.index, name, name_len, depth + 1);
+    case RS_EXPR_FIELD:
+        return expr_uses_iter_method_on(e->u.field.base, name, name_len, depth + 1);
+    case RS_EXPR_TUPLE_INDEX:
+        return expr_uses_iter_method_on(e->u.tuple_index.base, name, name_len, depth + 1);
+    case RS_EXPR_TUPLE_LIT:
+        for (size_t i = 0; i < e->u.tuple_lit.elems.count; i++)
+            if (expr_uses_iter_method_on(e->u.tuple_lit.elems.items[i], name,
+                                         name_len, depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_ARRAY_LIT:
+        for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
+            if (expr_uses_iter_method_on(e->u.array_lit.elems.items[i], name,
+                                         name_len, depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_VEC_LIT:
+        for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+            if (expr_uses_iter_method_on(e->u.vec_lit.elems.items[i], name,
+                                         name_len, depth + 1))
+                return true;
+        return expr_uses_iter_method_on(e->u.vec_lit.repeat_val, name, name_len,
+                                        depth + 1);
+    case RS_EXPR_STRUCT_LIT:
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            if (expr_uses_iter_method_on(e->u.struct_lit.fields[i].value, name,
+                                         name_len, depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_PATH:
+        for (size_t i = 0; i < e->u.path.args.count; i++)
+            if (expr_uses_iter_method_on(e->u.path.args.items[i], name, name_len,
+                                         depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_PRINTLN:
+        for (size_t i = 0; i < e->u.println.args.count; i++)
+            if (expr_uses_iter_method_on(e->u.println.args.items[i], name,
+                                         name_len, depth + 1))
+                return true;
+        return false;
+    case RS_EXPR_IF:
+        return expr_uses_iter_method_on(e->u.if_expr.cond, name, name_len, depth + 1) ||
+               block_uses_iter_method_on(&e->u.if_expr.then_blk, name, name_len, depth + 1) ||
+               block_uses_iter_method_on(&e->u.if_expr.else_blk, name, name_len, depth + 1);
+    case RS_EXPR_MATCH:
+        if (expr_uses_iter_method_on(e->u.match_expr.subject, name, name_len, depth + 1))
+            return true;
+        for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
+            if (expr_uses_iter_method_on(e->u.match_expr.arms[i].guard, name,
+                                         name_len, depth + 1))
+                return true;
+            if (expr_uses_iter_method_on(e->u.match_expr.arms[i].body, name,
+                                         name_len, depth + 1))
+                return true;
+        }
+        return false;
+    case RS_EXPR_RANGE:
+        return expr_uses_iter_method_on(e->u.range_expr.lo, name, name_len, depth + 1) ||
+               expr_uses_iter_method_on(e->u.range_expr.hi, name, name_len, depth + 1);
+    case RS_EXPR_AT_PATTERN:
+        return expr_uses_iter_method_on(e->u.at_pattern.subpat, name, name_len, depth + 1);
+    case RS_EXPR_TRY:
+        return expr_uses_iter_method_on(e->u.try_expr.expr, name, name_len, depth + 1);
+    case RS_EXPR_AWAIT:
+        return expr_uses_iter_method_on(e->u.await_expr.expr, name, name_len, depth + 1);
+    case RS_EXPR_ASSERT:
+        return expr_uses_iter_method_on(e->u.assert_expr.cond, name, name_len, depth + 1);
+    case RS_EXPR_SIZEOF_VAL:
+        return expr_uses_iter_method_on(e->u.sizeof_val.expr, name, name_len, depth + 1);
+    default:
+        return false;
+    }
+}
+
+static bool block_uses_iter_method_on(const RsBlock *b, const char *name,
+                                      size_t name_len, int depth) {
+    if (!b || depth > 64) return false;
+    if (expr_uses_iter_method_on(b->tail, name, name_len, depth + 1))
+        return true;
+    for (size_t i = 0; i < b->count; i++) {
+        const RsStmt *s = b->items[i];
+        if (!s) continue;
+        switch (s->kind) {
+        case RS_STMT_LET:
+            if (expr_uses_iter_method_on(s->u.let_s.init, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_ASSIGN:
+            if (expr_uses_iter_method_on(s->u.assign_s.target, name, name_len, depth + 1) ||
+                expr_uses_iter_method_on(s->u.assign_s.value, name, name_len, depth + 1) ||
+                expr_uses_iter_method_on(s->u.assign_s.index, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_EXPR:
+            if (expr_uses_iter_method_on(s->u.expr, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_RETURN:
+            if (expr_uses_iter_method_on(s->u.ret_expr, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_BLOCK:
+            if (block_uses_iter_method_on(&s->u.block_s, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_IF:
+            if (expr_uses_iter_method_on(s->u.if_s.cond, name, name_len, depth + 1) ||
+                block_uses_iter_method_on(&s->u.if_s.then_blk, name, name_len, depth + 1) ||
+                block_uses_iter_method_on(&s->u.if_s.else_blk, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_FOR:
+            if (block_uses_iter_method_on(&s->u.for_s.body, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_WHILE:
+            if (expr_uses_iter_method_on(s->u.while_s.cond, name, name_len, depth + 1) ||
+                block_uses_iter_method_on(&s->u.while_s.body, name, name_len, depth + 1))
+                return true;
+            break;
+        case RS_STMT_LOOP:
+            if (block_uses_iter_method_on(&s->u.loop_s.body, name, name_len, depth + 1))
+                return true;
+            break;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
 static void lower_function(Lower *l, unsigned fn_idx) {
     const RsFn *fn = &l->mod->fns[fn_idx];
     s_cur_fn = fn->name;
@@ -2199,6 +2401,20 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             if (!p->is_mut) b = direct(get(l, b));
         }
         bind(l, b, !p->is_ref, true, p->name, p->name_len);
+        /* Slice-typed parameters consumed as iterators in the body get
+         * persistent iterator state materialized once at entry. */
+        if (t.kind == RS_TY_SLICE &&
+            block_uses_iter_method_on(&fn->body, p->name, p->name_len, 0)) {
+            Value pv2 = get(l, l->locals[l->count - 1]);
+            Value sv2 = iter_slice_from_value(l, pv2);
+            if (sv2.type.kind == RS_TY_STRUCT) {
+                Binding *bp4 = &l->locals[l->count - 1];
+                bp4->value = sv2;
+                bp4->memory = false;
+                bp4->slots = false;
+                bp4->live = WIRE_NONE;
+            }
+        }
     }
     for (size_t i = 0; i < fn->body.count; i++) statement(l, fn->body.items[i]);
     if (fn->body.tail) {

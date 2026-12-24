@@ -4442,6 +4442,37 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_iterator_next_back():
+    # next_back consumes from the back; bound iterators (let-bound and
+    # generic parameters) keep their state across calls and loops.
+    src = (
+        "fn pairwise_sub<T:DoubleEndedIterator<Item=i32>>(mut t: T) -> i32 {\n"
+        "    let mut result = 0;\n"
+        "    loop {\n"
+        "        let front = t.next();\n"
+        "        let back = t.next_back();\n"
+        "        match (front, back) {\n"
+        "            (Some(f), Some(b)) => { result += b - f; }\n"
+        "            _ => { return result; }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let v = vec![1i32, 2, 3, 4, 5, 6];\n"
+        "    assert_eq!(pairwise_sub(v.clone().into_iter()), 9);\n"
+        "    let mut it = v.into_iter();\n"
+        "    assert_eq!(it.next().unwrap(), 1);\n"
+        "    assert_eq!(it.next_back().unwrap(), 6);\n"
+        "    assert_eq!(it.next().unwrap(), 2);\n"
+        "    let mut sum = 0;\n"
+        "    for x in vec![1i32, 2, 3, 4].into_iter() { sum += x; }\n"
+        "    assert_eq!(sum, 10);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_assoc_binding_inference():
     # `K: Trait<Value=Option<V>>` recovers V from K's impl associated
     # type at instantiation, even though V appears only in K's bound.
@@ -5284,6 +5315,7 @@ def main():
     test_general_static_slice_storage()
     test_general_assoc_binding_inference()
     test_general_cross_instance_enum_eq()
+    test_general_iterator_next_back()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

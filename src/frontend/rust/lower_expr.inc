@@ -3074,7 +3074,12 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
         Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
         Binding bp = temporary(l, scalar(RS_TY_USIZE));
         unsigned empty = label(), rev_lbl = label(), fwd_lbl = label(), have = label();
-        branch(OP_BRNZ, cmp(CC_GE, pos, len), empty);
+        {
+            Wire backc2 = mux(cmp(CC_NE, op2(OP_AND, flags, num(ITER_FLAG_BACKINIT)), num(0)),
+                              load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_SECOND), 0),
+                              num(0));
+            branch(OP_BRNZ, cmp(CC_GE, op2(OP_ADD, pos, backc2), len), empty);
+        }
         branch(OP_BRNZ, op2(OP_AND, flags, num(ITER_FLAG_REV)), rev_lbl);
         jump(fwd_lbl);
         mark(rev_lbl);
@@ -3430,15 +3435,191 @@ static void iter_store_captures(Lower *l, int fid, Wire dest) {
     }
 }
 
+static Value iter_next_back_option(Lower *l, int iter_def_id, Wire iter_base) {
+    if (iter_def_id < 0 || (size_t)iter_def_id >= l->mod->iter_count)
+        return unit();
+    const RsIterDef *def = &l->mod->iters[iter_def_id];
+    Binding result = temporary(l, type(RS_TY_ENUM, def->option_enum));
+    unsigned end = label();
+#define ITERB_SET(v) do { set(l, result, (v)); jump(end); } while (0)
+    if (def->kind == RS_ITER_SLICE) {
+        Wire ptr = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        Wire len = load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_LEN), 0);
+        Wire pos = load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0);
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        Wire backc = mux(cmp(CC_NE, op2(OP_AND, flags, num(ITER_FLAG_BACKINIT)), num(0)),
+                         load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_SECOND), 0),
+                         num(0));
+        unsigned empty = label(), rev_lbl = label(), fwd_lbl = label(), have = label();
+        branch(OP_BRNZ, cmp(CC_GE, op2(OP_ADD, pos, backc), len), empty);
+        branch(OP_BRNZ, op2(OP_AND, flags, num(ITER_FLAG_REV)), rev_lbl);
+        jump(fwd_lbl);
+        mark(rev_lbl);
+        /* Reversed: next_back takes from the front; SECOND counts those. */
+        store(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_SECOND), 0,
+              op2(OP_ADD, backc, num(1)));
+        store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+              op2(OP_OR, flags, num(ITER_FLAG_BACKINIT)));
+        {
+            Type elem = type(def->base_elem_type, def->base_elem_sid);
+            Value item;
+            if (def->item_type == RS_TY_PTR && def->item_sid >= 0 &&
+                (size_t)def->item_sid < l->mod->ptr_count &&
+                l->mod->ptrs[def->item_sid].elem_type == elem.kind &&
+                l->mod->ptrs[def->item_sid].elem_struct_id == elem.id)
+                item = value(type(def->item_type, def->item_sid),
+                             indexed(l, ptr, elem, backc));
+            else
+                item = fetch(l, elem, indexed(l, ptr, elem, backc), 0);
+            ITERB_SET(iter_option(l, def->option_enum, true, item));
+        }
+        mark(fwd_lbl);
+        store(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_SECOND), 0,
+              op2(OP_ADD, backc, num(1)));
+        store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+              op2(OP_OR, flags, num(ITER_FLAG_BACKINIT)));
+        {
+            Wire idxb = op2(OP_SUB, op2(OP_SUB, len, num(1)), backc);
+            Type elem = type(def->base_elem_type, def->base_elem_sid);
+            Value item;
+            if (def->item_type == RS_TY_PTR && def->item_sid >= 0 &&
+                (size_t)def->item_sid < l->mod->ptr_count &&
+                l->mod->ptrs[def->item_sid].elem_type == elem.kind &&
+                l->mod->ptrs[def->item_sid].elem_struct_id == elem.id)
+                item = value(type(def->item_type, def->item_sid),
+                             indexed(l, ptr, elem, idxb));
+            else
+                item = fetch(l, elem, indexed(l, ptr, elem, idxb), 0);
+            ITERB_SET(iter_option(l, def->option_enum, true, item));
+        }
+        mark(empty);
+        ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+    } else if (def->kind == RS_ITER_RANGE) {
+        Wire flags = load(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0);
+        Type it = type(def->item_type, def->item_sid);
+        Value cur = iter_load_value(l, iter_base, ITER_OFF_POS, it);
+        Value lo = iter_load_value(l, iter_base, ITER_OFF_STATE, it);
+        Value hi = iter_load_value(l, iter_base, ITER_OFF_SECOND, it);
+        Wire is_rev = op2(OP_AND, flags, num(ITER_FLAG_REV));
+        Wire is_incl = op2(OP_AND, flags, num(ITER_FLAG_INCL));
+        unsigned fwd = label(), rev_lbl = label();
+        branch(OP_BRNZ, is_rev, rev_lbl);
+        jump(fwd);
+        mark(rev_lbl);
+        {
+            /* Reversed range: next_back takes the low end (STATE). */
+            unsigned have = label();
+            branch(OP_BRNZ, cmp(CC_GT, lo.w, cur.w), have);
+            ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(have);
+            Value nv = convert(l, it, binary(l, RS_BIN_ADD, lo, value(it, num(1))));
+            iter_store_value(l, iter_base, ITER_OFF_STATE, it, nv);
+            ITERB_SET(iter_option(l, def->option_enum, true, lo));
+        }
+        mark(fwd);
+        {
+            /* Forward range: back cursor lives in CAPS (flag-gated). */
+            Binding backv = temporary(l, it);
+            unsigned have = label(), init_lbl = label(), incl_lbl = label(), done_lbl = label();
+            branch(OP_BRNZ, op2(OP_AND, flags, num(ITER_FLAG_BACKINIT)), have);
+            jump(init_lbl);
+            mark(have);
+            set(l, backv, iter_load_value(l, iter_base, ITER_OFF_CAPS, it));
+            jump(done_lbl);
+            mark(init_lbl);
+            branch(OP_BRNZ, is_incl, incl_lbl);
+            set(l, backv, convert(l, it, binary(l, RS_BIN_SUB, hi, value(it, num(1)))));
+            jump(done_lbl);
+            mark(incl_lbl);
+            set(l, backv, hi);
+            mark(done_lbl);
+            unsigned past = label();
+            branch(OP_BRNZ, cmp(CC_LT, get(l, backv).w, cur.w), past);
+            Value nv = convert(l, it, binary(l, RS_BIN_SUB, get(l, backv), value(it, num(1))));
+            iter_store_value(l, iter_base, ITER_OFF_CAPS, it, nv);
+            store(scalar(RS_TY_U32), offset(iter_base, ITER_OFF_FLAGS), 0,
+                  op2(OP_OR, flags, num(ITER_FLAG_BACKINIT)));
+            ITERB_SET(iter_option(l, def->option_enum, true, get(l, backv)));
+            mark(past);
+            ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+        }
+    } else if (def->kind == RS_ITER_ENUMERATE && def->base1 >= 0) {
+        Wire inner = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        Value next = iter_next_back_option(l, def->base1, inner);
+        const RsEnumDef *bed = &l->mod->enums[next.type.id];
+        int bsome = rs_find_enum_variant(bed, "Some", 4);
+        unsigned got = label();
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(bsome)), got);
+        ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+        mark(got);
+        Wire idx2;
+        const RsIterDef *bdef = &l->mod->iters[def->base1];
+        if (bdef->kind == RS_ITER_SLICE) {
+            Wire blen = load(scalar(RS_TY_USIZE), offset(inner, ITER_OFF_LEN), 0);
+            Wire bflags = load(scalar(RS_TY_U32), offset(inner, ITER_OFF_FLAGS), 0);
+            Wire backc2 = mux(cmp(CC_NE, op2(OP_AND, bflags, num(ITER_FLAG_BACKINIT)), num(0)),
+                              load(scalar(RS_TY_USIZE), offset(inner, ITER_OFF_SECOND), 0),
+                              num(0));
+            idx2 = op2(OP_SUB, blen, backc2);
+        } else {
+            idx2 = load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0);
+        }
+        Value item = payload(l, next, bsome);
+        Type tt = type(def->item_type, def->item_sid);
+        const RsTupleDef *td = &l->mod->tuples[def->item_sid];
+        Layout tl = layout(l, tt);
+        Wire dest = frame(l, tt);
+        put(l, dest, (int)tl.offsets[0], value(scalar(RS_TY_USIZE), idx2));
+        put(l, dest, (int)tl.offsets[1], convert(l, tuple_elem_type(td, 1), item));
+        ITERB_SET(iter_option(l, def->option_enum, true, value(tt, dest)));
+    } else if ((def->kind == RS_ITER_TAKE || def->kind == RS_ITER_SKIP ||
+                def->kind == RS_ITER_FLATTEN) && def->base1 >= 0) {
+        Wire inner = load(scalar(RS_TY_PTR), offset(iter_base, ITER_OFF_PTR), 0);
+        if (def->kind == RS_ITER_TAKE) {
+            Wire pos = load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0);
+            Wire limit = load(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_STATE), 0);
+            unsigned done2 = label();
+            branch(OP_BRNZ, cmp(CC_GE, pos, limit), done2);
+            store(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0,
+                  op2(OP_ADD, pos, num(1)));
+            jump(end);
+            mark(done2);
+            ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+        }
+        {
+            Value next = iter_next_back_option(l, def->base1, inner);
+            const RsEnumDef *bed = &l->mod->enums[next.type.id];
+            int bsome = rs_find_enum_variant(bed, "Some", 4);
+            unsigned got = label();
+            branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(bsome)), got);
+            ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+            mark(got);
+            Value item = payload(l, next, bsome);
+            Type ot = type(def->item_type, def->item_sid);
+            ITERB_SET(iter_option(l, def->option_enum, true, convert(l, ot, item)));
+        }
+    } else {
+        ITERB_SET(iter_option(l, def->option_enum, false, unit()));
+    }
+    mark(end);
+    return get(l, result);
+#undef ITERB_SET
+}
+
 static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList *args) {
     const char *name = e->u.method_call.name;
     size_t len = e->u.method_call.name_len;
     int recv_sid = recv.type.id;
-    for (int rd = 0; rd < 4 && recv_sid >= 0 &&
-                        (size_t)recv_sid < l->mod->ptr_count &&
-                        l->mod->ptrs[recv_sid].elem_type == RS_TY_STRUCT &&
-                        l->mod->ptrs[recv_sid].elem_struct_id >= 0; rd++)
-        recv_sid = l->mod->ptrs[recv_sid].elem_struct_id;
+    {
+        RsTypeKind rk2 = recv.type.kind;
+        for (int rd = 0; rd < 4 && rk2 == RS_TY_PTR && recv_sid >= 0 &&
+                            (size_t)recv_sid < l->mod->ptr_count &&
+                            l->mod->ptrs[recv_sid].elem_type == RS_TY_STRUCT &&
+                            l->mod->ptrs[recv_sid].elem_struct_id >= 0; rd++) {
+            recv_sid = l->mod->ptrs[recv_sid].elem_struct_id;
+            rk2 = RS_TY_STRUCT;
+        }
+    }
     int recv_def_id = (recv_sid >= 0 && (size_t)recv_sid < l->mod->struct_count)
                           ? l->mod->structs[recv_sid].iter_def - 1 : -1;
     if (recv_def_id < 0) {
@@ -3715,7 +3896,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         return get(l, result);
     }
     if (named(name, len, "next_back") && !args->count)
-        return default_value(l, expr_type(e));
+        return iter_next_back_option(l, recv_def_id, recv.w);
     if (named(name, len, "for_each") && args->count == 1) {
         int fid = find_fn_idx(l->mod, args->items[0]);
         if (fid >= 0) {
@@ -4426,7 +4607,18 @@ static Value string_from_int(Lower *l, Type rt, Value v) {
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
-    if (e->callee) return invoke(l, e->callee, e->u.method_call.receiver, list);
+    if (e->callee) {
+        const RsExpr *recv0 = e->u.method_call.receiver;
+        bool iter_recv = recv0 && recv0->type == RS_TY_STRUCT &&
+                         recv0->struct_id >= 0 &&
+                         (size_t)recv0->struct_id < l->mod->struct_count &&
+                         l->mod->structs[recv0->struct_id].iter_def > 0;
+        if (!iter_recv)
+            return invoke(l, e->callee, e->u.method_call.receiver, list);
+        /* Iterator state is mutated in place; the by-value callee path
+         * would copy the iterator struct per call and lose progress.
+         * Fall through to iter_method below. */
+    }
     Value a = expression(l, e->u.method_call.receiver);
     {
         bool vec_handled = false;
@@ -5497,6 +5689,19 @@ static Value method(Lower *l, const RsExpr *e) {
         e->struct_id >= 0 && (size_t)e->struct_id < l->mod->struct_count &&
         l->mod->structs[e->struct_id].iter_def > 0) {
         Value sv = iter_slice_from_value(l, a);
+        /* Bound slice-typed iterators (`let mut it = v.into_iter()`)
+         * would otherwise restart from a fresh state on every method
+         * call: materialize the state into the binding on first use. */
+        const RsExpr *recv2 = e->u.method_call.receiver;
+        if (recv2 && recv2->kind == RS_EXPR_VAR &&
+            recv2->binding < l->count &&
+            l->locals[recv2->binding].value.type.kind == RS_TY_SLICE) {
+            Binding *bp2 = &l->locals[recv2->binding];
+            bp2->value = sv;
+            bp2->memory = false;
+            bp2->slots = false;
+            bp2->live = WIRE_NONE;
+        }
         return iter_method(l, e, sv, list);
     }
     if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
@@ -6259,6 +6464,19 @@ static Value method(Lower *l, const RsExpr *e) {
             (iml == 9 && memcmp(im, "next_back", 9) == 0);
         if (iter_consumer) {
             Value sv = iter_slice_from_value(l, a);
+            /* Bound slice-typed iterators (`let mut it = v.into_iter()`)
+             * would restart from fresh state on every call: materialize
+             * the state into the binding on first use. */
+            const RsExpr *recv3 = e->u.method_call.receiver;
+            if (recv3 && recv3->kind == RS_EXPR_VAR &&
+                recv3->binding < l->count &&
+                l->locals[recv3->binding].value.type.kind == RS_TY_SLICE) {
+                Binding *bp3 = &l->locals[recv3->binding];
+                bp3->value = sv;
+                bp3->memory = false;
+                bp3->slots = false;
+                bp3->live = WIRE_NONE;
+            }
             return iter_method(l, e, sv, list);
         }
     }
