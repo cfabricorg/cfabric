@@ -3147,6 +3147,37 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
     case RS_EXPR_CAST: return e->u.cast.target;
 
+    case RS_EXPR_TUPLE_LIT: {
+
+        /* Infer the tuple type from element types so generic
+         * parameters unify against tuple arguments (e.g.
+         * get_third((1, 2, 3)) with param (T, T, T)). */
+        RsTypeKind etys[16];
+
+        int esids[16];
+
+        size_t ecnt = e->u.tuple_lit.elems.count;
+
+        if (ecnt > 16) return RS_TY_UNKNOWN;
+
+        for (size_t ei = 0; ei < ecnt; ei++) {
+
+            esids[ei] = -1;
+
+            etys[ei] = infer_arg_type(ctx, e->u.tuple_lit.elems.items[ei],
+                                      &esids[ei]);
+
+            if (rs_type_is_unresolved(etys[ei])) return RS_TY_UNKNOWN;
+
+        }
+
+        if (out_sid)
+            *out_sid = rs_intern_tuple(ctx->mod, etys, esids, ecnt);
+
+        return RS_TY_TUPLE;
+
+    }
+
 
 
     case RS_EXPR_TRY: {

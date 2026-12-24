@@ -6575,6 +6575,21 @@ def test_general_never_expressions_as_values():
     run_rs(src, expect_out="ok")
 
 
+def test_general_tuple_lit_generic_inference():
+    # Generic parameters unify against tuple-literal arguments:
+    # mono infers the tuple type from element types instead of
+    # leaving the parameter unresolved.
+    src = (
+        "fn get_third<T>(t: (T, T, T)) -> T { let (_, _, x) = t; return x; }\n"
+        "fn main() {\n"
+        "    assert_eq!(get_third((1, 2, 3)), 3);\n"
+        "    assert_eq!(get_third((5u8, 6u8, 7u8)), 7u8);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6941,6 +6956,7 @@ def main():
     test_general_const_struct_variant_and_local_alias()
     test_general_deferred_tuple_let()
     test_general_never_expressions_as_values()
+    test_general_tuple_lit_generic_inference()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
