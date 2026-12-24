@@ -9945,6 +9945,18 @@ static Value expression(Lower *l, const RsExpr *e) {
         return payload(l, v, ok);
     }
     case RS_EXPR_ASSERT: {
+        if (e->u.assert_expr.cond->kind == RS_EXPR_BOOL &&
+            !e->u.assert_expr.cond->u.bool_val) {
+            /* panic!/todo!/unimplemented!/assert!(false): unwind to the
+             * nearest registered handler (scope cleanup / thread
+             * boundary) instead of exiting the process. */
+            Wire ln = num((int64_t)e->span.line);
+            call(l, true, runtime("cf_rust_panic", false), scalar(RS_TY_VOID), &ln, 1);
+            unsigned done = label();
+            jump(done);
+            mark(done);
+            return unit();
+        }
         unsigned good = label();
         branch(OP_BRNZ, expression(l, e->u.assert_expr.cond).w, good);
         fail(l, e->span.line);

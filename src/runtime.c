@@ -18,6 +18,7 @@
 #include <signal.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <setjmp.h>
 #include <unistd.h>
 
 /* CF_ABI_DARWIN (cfabric_ir.h) answers "is the host ABI Darwin?" -- the
@@ -548,6 +549,29 @@ static void *cf_par_worker(void *arg) {
     return NULL;
 }
 
+/* ---- Rust panic unwinding (eager/thread boundary handlers) ---- */
+static void *cf_panic_jbs[256];
+static int cf_panic_sp;
+
+void cf_panic_register(void *jb) {
+    if (cf_panic_sp < 256) cf_panic_jbs[cf_panic_sp++] = jb;
+}
+
+void cf_panic_unregister(void *jb) {
+    while (cf_panic_sp > 0 && cf_panic_jbs[cf_panic_sp - 1] != jb) cf_panic_sp--;
+    if (cf_panic_sp > 0) cf_panic_sp--;
+}
+
+void cf_rust_panic(int line) {
+    if (cf_panic_sp > 0) {
+        void *jb = cf_panic_jbs[--cf_panic_sp];
+        longjmp((jmp_buf *)jb, 1);
+    }
+    printf("assertion failed at line %d\n", line);
+    fflush(stdout);
+    exit(1);
+}
+
 void cf_run_parallel(cf_par_fn fn, int nchunks, void *ctx, int64_t trips) {
     if (!fn || nchunks <= 0) return;
 
@@ -757,6 +781,9 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "exit")     == 0) return (void *)(uintptr_t)&exit;
     if (strcmp(name, "atexit")   == 0) return (void *)(uintptr_t)&atexit;
     if (strcmp(name, "cf_run_parallel") == 0) return (void *)(uintptr_t)&cf_run_parallel;
+    if (strcmp(name, "cf_rust_panic") == 0) return (void *)(uintptr_t)&cf_rust_panic;
+    if (strcmp(name, "cf_panic_register") == 0) return (void *)(uintptr_t)&cf_panic_register;
+    if (strcmp(name, "cf_panic_unregister") == 0) return (void *)(uintptr_t)&cf_panic_unregister;
     /* 3. Dynamic lookup in host libc/libSystem/libm via dlsym */
     void *sym = dlsym(RTLD_DEFAULT, name);
     if (sym != NULL) {

@@ -1600,21 +1600,53 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
  * Wren-native link their runtime groups explicitly; C programs still scan
  * their source for cfrt_* capability mentions. */
 static char *rust_core_runtime_text(const char *source) {
+    static const char panic_src[] =
+        "#include <setjmp.h>\n"
+        "#include <stdio.h>\n"
+        "#include <stdlib.h>\n"
+        "static void *cf_panic_jbs[256];\n"
+        "static int cf_panic_sp;\n"
+        "void cf_panic_register(void *jb) { if (cf_panic_sp < 256) cf_panic_jbs[cf_panic_sp++] = jb; }\n"
+        "void cf_panic_unregister(void *jb) { while (cf_panic_sp > 0 && cf_panic_jbs[cf_panic_sp - 1] != jb) cf_panic_sp--; if (cf_panic_sp > 0) cf_panic_sp--; }\n"
+        "void cf_rust_panic(int line) { if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp((jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n";
     char *scanned = source ? cf_rt_core_unit_text(source) : NULL;
     char *buf = cf_rt_core_group_text(CF_RT_GROUP_BUF);
-    if (!scanned) return buf;
-    if (!buf) return scanned;
-    if (strstr(scanned, "cfrt_buf_new")) { free(buf); return scanned; }
-    size_t al = strlen(scanned), bl = strlen(buf);
-    char *out = malloc(al + bl + 2);
-    if (!out) { free(scanned); free(buf); return NULL; }
-    memcpy(out, scanned, al);
-    out[al] = '\n';
-    memcpy(out + al + 1, buf, bl);
-    out[al + 1 + bl] = '\0';
-    free(scanned);
-    free(buf);
-    return out;
+    char *base;
+    if (!scanned) {
+        base = buf;
+    } else if (!buf) {
+        base = scanned;
+    } else if (strstr(scanned, "cfrt_buf_new")) {
+        free(buf);
+        base = scanned;
+    } else {
+        size_t al = strlen(scanned), bl = strlen(buf);
+        char *out = malloc(al + bl + 2);
+        if (!out) { free(scanned); free(buf); return NULL; }
+        memcpy(out, scanned, al);
+        out[al] = '\n';
+        memcpy(out + al + 1, buf, bl);
+        out[al + 1 + bl] = '\0';
+        free(scanned);
+        free(buf);
+        base = out;
+    }
+    if (!base) {
+        base = malloc(sizeof(panic_src));
+        if (!base) return NULL;
+        memcpy(base, panic_src, sizeof(panic_src));
+        return base;
+    }
+    {
+        size_t bl2 = strlen(base), pl = sizeof(panic_src) - 1;
+        char *out = malloc(bl2 + pl + 2);
+        if (!out) { free(base); return NULL; }
+        memcpy(out, base, bl2);
+        out[bl2] = '\n';
+        memcpy(out + bl2 + 1, panic_src, pl + 1);
+        free(base);
+        return out;
+    }
 }
 
 static char *core_runtime_text(const char *input, const char *source_text, CfLanguage lang) {
@@ -2383,7 +2415,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
             args[link_arg_count++] = core_object;
             args[link_arg_count++] = "-lm";  /* fmod and pow in the TS runtime */
         }
-    } else if (rc == 0 && g_rust_core_link) {
+    } else if (rc == 0 && (g_rust_core_link || g_rust_test_mode)) {
         rc = write_core_object(NULL, CF_LANG_RUST, temp_dir, core_object, sizeof core_object);
         if (rc == 0 && core_object[0])
             args[link_arg_count++] = core_object;
