@@ -157,7 +157,13 @@ static Type element(Lower *l, Type t) {
     }
     if (t.kind == RS_TY_PTR) {
         const RsPtrDef *p = &l->mod->ptrs[t.id];
-        return type(p->elem_type, p->elem_struct_id);
+        Type et = type(p->elem_type, p->elem_struct_id);
+        if (p->elem_type == RS_TY_ARRAY) {
+            et.len = p->arr_len ? p->arr_len : t.len;
+            et.elem = p->arr_elem_type;
+            et.elem_id = p->arr_elem_sid;
+        }
+        return et;
     }
     return type(t.elem, t.elem_id);
 }

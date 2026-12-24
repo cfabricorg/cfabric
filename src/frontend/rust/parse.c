@@ -1058,6 +1058,9 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                            (size_t)asid < mod->enum_count) {
                     selfn = mod->enums[asid].name;
                     selfnl = mod->enums[asid].name_len;
+                } else if (aty >= RS_TY_BOOL && aty <= RS_TY_F64) {
+                    selfn = rs_type_name(aty);
+                    selfnl = strlen(selfn);
                 }
                 const RsImplAssocType *assoc = find_impl_assoc_type(
                     selfn, selfnl, aph->assoc_name, aph->assoc_len);

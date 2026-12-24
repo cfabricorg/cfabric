@@ -8303,6 +8303,15 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
     return value(ret, fp(ret) ? w : narrow(ret, w));
 }
 
+static bool expr_is_box_new(const RsExpr *e) {
+    return e && e->kind == RS_EXPR_PATH && e->u.path.is_call &&
+           e->u.path.member_len == 3 &&
+           memcmp(e->u.path.member, "new", 3) == 0 &&
+           e->u.path.type_len >= 3 &&
+           memcmp(e->u.path.type_name, "Box", 3) == 0 &&
+           (e->u.path.type_len == 3 || e->u.path.type_name[3] == '_');
+}
+
 static Value expression(Lower *l, const RsExpr *e) {
     if (!e) return unit();
     l->span = e->span;
@@ -8508,12 +8517,20 @@ static Value expression(Lower *l, const RsExpr *e) {
         }
         /* `&x == &y` compares the pointees (PartialEq for &T), not the
          * addresses; raw-pointer comparisons do not involve a borrow. */
-        if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
-            a.type.kind == RS_TY_PTR && b.type.kind == RS_TY_PTR &&
-            a.type.id >= 0 && a.type.id == b.type.id &&
-            (size_t)a.type.id < l->mod->ptr_count &&
-            e->u.binary.lhs->kind == RS_EXPR_BORROW &&
-            e->u.binary.rhs->kind == RS_EXPR_BORROW) {
+        {
+            bool lhs_pointee = e->u.binary.lhs->kind == RS_EXPR_BORROW ||
+                               expr_is_box_new(e->u.binary.lhs) ||
+                               e->u.binary.lhs->kind == RS_EXPR_VAR;
+            bool rhs_pointee = e->u.binary.rhs->kind == RS_EXPR_BORROW ||
+                               expr_is_box_new(e->u.binary.rhs) ||
+                               e->u.binary.rhs->kind == RS_EXPR_VAR;
+            if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+                a.type.kind == RS_TY_PTR && b.type.kind == RS_TY_PTR &&
+                a.type.id >= 0 && a.type.id == b.type.id &&
+                (size_t)a.type.id < l->mod->ptr_count &&
+                (element(l, a.type).kind == RS_TY_STRUCT ||
+                 element(l, a.type).kind == RS_TY_ENUM) &&
+                lhs_pointee && rhs_pointee) {
             Type pt = element(l, a.type);
             Value pa = a, pb = b;
             for (int depth = 0; pt.kind == RS_TY_PTR && pt.id >= 0 && depth < 4;
@@ -8528,6 +8545,28 @@ static Value expression(Lower *l, const RsExpr *e) {
                 Wire eq = equal_values(l, pa, pb, pt);
                 if (op == RS_BIN_NEQ) eq = op1(OP_LNOT, eq);
                 return value(scalar(RS_TY_BOOL), eq);
+            }
+            }
+        }
+        /* Box<T> equality compares pointees, not allocation addresses. */
+        if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+            a.type.kind == RS_TY_STRUCT && a.type.id == b.type.id &&
+            a.type.id >= 0 &&
+            (size_t)a.type.id < l->mod->struct_count &&
+            lower_container_name_starts(l->mod->structs[a.type.id].name,
+                                        l->mod->structs[a.type.id].name_len, "Box")) {
+            const RsStructDef *bsd = &l->mod->structs[a.type.id];
+            if (bsd->is_instance && bsd->template_arg_count >= 1) {
+                Type pt = type(bsd->template_args[0], bsd->template_arg_sids[0]);
+                if (!rs_type_is_unresolved(pt.kind)) {
+                    Wire ha = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire hb = load(scalar(RS_TY_PTR), b.w, 0);
+                    Value pa = fetch(l, pt, ha, 0);
+                    Value pb = fetch(l, pt, hb, 0);
+                    Wire eq = equal_values(l, pa, pb, pt);
+                    if (op == RS_BIN_NEQ) eq = op1(OP_LNOT, eq);
+                    return value(scalar(RS_TY_BOOL), eq);
+                }
             }
         }
         return binary(l, op, a, b);

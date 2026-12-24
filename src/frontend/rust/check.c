@@ -14134,7 +14134,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->type = RS_TY_PTR;
             e->elem_type = v->type;
             e->elem_struct_id = v->struct_id;
-            e->struct_id = rs_intern_ptr(ctx->mod, v->type, v->struct_id, e->u.borrow.is_mut);
+            e->array_len = v->array_len;
+            if (v->type == RS_TY_ARRAY)
+                e->struct_id = rs_intern_ptr_array(ctx->mod, v->elem_type,
+                                                   v->elem_struct_id,
+                                                   v->array_len,
+                                                   e->u.borrow.is_mut);
+            else
+                e->struct_id = rs_intern_ptr(ctx->mod, v->type, v->struct_id, e->u.borrow.is_mut);
             break;
         }
         e->type = RS_TY_SLICE;

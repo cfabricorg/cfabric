@@ -4415,6 +4415,28 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_box_and_raw_ptr_equality():
+    # Box<T> and &T compare pointees; raw pointers compare addresses and
+    # .add on a pointer-to-array strides whole arrays.
+    src = (
+        "struct Point { x: isize }\n"
+        "fn main() {\n"
+        "    assert_eq!(Box::new(Point{x:34}), Box::new(Point{x:34}));\n"
+        "    assert!(&Point{x:34} == &Point{x:34});\n"
+        "    let a = Box::new(Point{x:1});\n"
+        "    let b = Box::new(Point{x:2});\n"
+        "    assert!(a != b);\n"
+        "    let arr = [1u8, 2, 3];\n"
+        "    let p = &raw const arr;\n"
+        "    let q = unsafe { p.add(1) };\n"
+        "    assert!(p != q);\n"
+        "    assert_eq!((q as usize) - (p as usize), 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_ptr_null_and_prim_operator():
     # ptr::null() (with and without turbofish) is a null pointer, and a
     # user Mul impl for a primitive receiver desugars the operator.
@@ -4949,6 +4971,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_box_and_raw_ptr_equality()
     test_general_ptr_null_and_prim_operator()
     test_general_index_through_refs()
     test_general_format_and_concat_macros()
