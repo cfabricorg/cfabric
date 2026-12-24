@@ -139,6 +139,42 @@ typedef enum {
     RS_TY_UNKNOWN
 } RsTypeKind;
 
+/* Real values for primitive float associated constants (f32/f64). */
+static inline bool rs_name_eq(const char *name, size_t len, const char *lit) {
+    size_t i = 0;
+    while (lit[i]) {
+        if (i >= len || name[i] != lit[i]) return false;
+        i++;
+    }
+    return i == len;
+}
+static inline double rs_float_const_value(const char *name, size_t len,
+                                          RsTypeKind ty) {
+    double v = 0.0;
+    union { uint64_t u; double d; } pun;
+    if (rs_name_eq(name, len, "NAN")) {
+        pun.u = UINT64_C(0x7ff8000000000000);
+        v = pun.d;
+    } else if (rs_name_eq(name, len, "INFINITY")) {
+        pun.u = UINT64_C(0x7ff0000000000000);
+        v = pun.d;
+    } else if (rs_name_eq(name, len, "NEG_INFINITY")) {
+        pun.u = UINT64_C(0xfff0000000000000);
+        v = pun.d;
+    } else if (rs_name_eq(name, len, "EPSILON")) {
+        v = ty == RS_TY_F32 ? (double)(float)1.1920928955078125e-7f
+                            : 2.2204460492503131e-16;
+    } else if (rs_name_eq(name, len, "MIN_POSITIVE")) {
+        v = ty == RS_TY_F32 ? (double)(float)1.1754943508222875e-38f
+                            : 2.2250738585072014e-308;
+    } else if (rs_name_eq(name, len, "MAX_DIGITS10")) {
+        v = ty == RS_TY_F32 ? 9.0 : 17.0;
+    } else if (rs_name_eq(name, len, "MIN_DIGITS10")) {
+        v = ty == RS_TY_F32 ? 6.0 : 15.0;
+    }
+    return ty == RS_TY_F32 ? (double)(float)v : v;
+}
+
 /* A generic type parameter captured while parsing a template. Negative sids
  * cannot alias real struct/enum/ptr/slice/tuple indices, and remain unresolved
  * to existing rs_type_is_unresolved() checks until substitution. */
@@ -204,6 +240,7 @@ typedef struct RsAttr {
     int arg;
     unsigned repr_flags;
     unsigned repr_align;
+    RsTypeKind repr_int_type; /* payload of #[repr(int)], INFER if none */
     struct RsAttr *next;
 } RsAttr;
 
@@ -828,6 +865,7 @@ typedef struct {
     RsSpan span;
     unsigned repr_flags;
     unsigned repr_align;
+    RsTypeKind repr_int_type; /* #[repr(int)] payload, INFER if none */
 } RsEnumDef;
 
 #define RS_MAX_TUPLE 16

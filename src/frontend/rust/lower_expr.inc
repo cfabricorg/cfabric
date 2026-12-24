@@ -3218,6 +3218,23 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
             Wire next_pos = op2(OP_ADD, pos, num(1));
             store(scalar(RS_TY_USIZE), offset(iter_base, ITER_OFF_POS), 0, next_pos);
             Type elem = type(def->base_elem_type, def->base_elem_sid);
+            /* The def may carry the template element id (layout with
+             * unresolved payloads); the item pointer def, when present,
+             * names the concrete instance used for the stride. */
+            if (def->item_type == RS_TY_PTR && def->item_sid >= 0 &&
+                (size_t)def->item_sid < l->mod->ptr_count) {
+                const RsPtrDef *ip9 = &l->mod->ptrs[def->item_sid];
+                if (rs_type_is_unresolved(elem.kind) ||
+                    ip9->elem_type == elem.kind) {
+                    Type ie9 = type(ip9->elem_type, ip9->elem_struct_id);
+                    if (ip9->elem_type == RS_TY_ARRAY) {
+                        ie9.len = ip9->arr_len;
+                        ie9.elem = ip9->arr_elem_type;
+                        ie9.elem_id = ip9->arr_elem_sid;
+                    }
+                    elem = ie9;
+                }
+            }
             Value item;
             if (def->item_type == RS_TY_PTR && def->item_sid >= 0 &&
                 (size_t)def->item_sid < l->mod->ptr_count &&
@@ -4429,10 +4446,38 @@ static Wire cmp_values(Lower *l, Value a, Value b, Type t) {
         (size_t)t.id < l->mod->enum_count) {
         Wire w;
         if (try_ord_method(l, t, a, b, &w)) return w;
+        const RsEnumDef *ed = &l->mod->enums[t.id];
         Wire ta = record(l, t) ? load(scalar(RS_TY_I32), a.w, 0) : a.w;
         Wire tb = record(l, t) ? load(scalar(RS_TY_I32), b.w, 0) : b.w;
-        return mux(cmp(CC_LT, ta, tb), num(0),
-                   mux(cmp(CC_GT, ta, tb), num(2), num(1)));
+        Wire tag_ord = mux(cmp(CC_LT, ta, tb), num(0),
+                           mux(cmp(CC_GT, ta, tb), num(2), num(1)));
+        if (!ed->has_any_payload || !record(l, t)) return tag_ord;
+        /* Same variant: order by payload (derived Ord semantics).
+         * Guarded per variant like equal_values_if_tag so payload
+         * slots of other variants are never interpreted. */
+        Layout r = layout(l, t);
+        Binding slot = temporary(l, scalar(RS_TY_I64));
+        set(l, slot, value(scalar(RS_TY_I64), tag_ord));
+        unsigned done = label();
+        branch(OP_BRNZ, cmp(CC_NE, ta, tb), done);
+        for (size_t i = 0; i < ed->variant_count; i++) {
+            const RsEnumVariant *ev = &ed->variants[i];
+            if (!ev->has_payload) continue;
+            Type pt = variant_type(ev);
+            unsigned nextv = label();
+            branch(OP_BRNZ, cmp(CC_NE, ta, num((int64_t)i)), nextv);
+            /* Only compare payloads while still tied. */
+            unsigned skip2 = label();
+            branch(OP_BRNZ, cmp(CC_NE, get(l, slot).w, num(1)), skip2);
+            Value pa = fetch(l, pt, a.w, (int)r.offsets[0]);
+            Value pb = fetch(l, pt, b.w, (int)r.offsets[0]);
+            Wire ci = cmp_values(l, pa, pb, pt);
+            set(l, slot, value(scalar(RS_TY_I64), ci));
+            mark(skip2);
+            mark(nextv);
+        }
+        mark(done);
+        return get(l, slot).w;
     }
     if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
         (size_t)t.id < l->mod->tuple_count) {
@@ -4781,6 +4826,80 @@ static Value method(Lower *l, const RsExpr *e) {
             }
         }
         return default_value(l, expr_type(e));
+    }
+    /* Structural Ord/Eq trait methods with no resolved callee
+     * (derived implementations are not synthesized as functions):
+     * compare via cmp_values/equal_values and wrap Ordering. */
+    if (!e->callee && list->count == 1) {
+        const char *mn2 = e->u.method_call.name;
+        size_t ml2 = e->u.method_call.name_len;
+        bool is_cmp_m = named(mn2, ml2, "cmp");
+        bool is_pcmp_m = named(mn2, ml2, "partial_cmp");
+        bool is_eq_m = named(mn2, ml2, "eq") || named(mn2, ml2, "ne");
+        bool is_lt_m = named(mn2, ml2, "lt") || named(mn2, ml2, "le") ||
+                       named(mn2, ml2, "gt") || named(mn2, ml2, "ge");
+        Type at2 = a.type;
+        Type et2 = at2;
+        if (at2.kind == RS_TY_PTR && at2.id >= 0 &&
+            (size_t)at2.id < l->mod->ptr_count)
+            et2 = type(l->mod->ptrs[at2.id].elem_type,
+                       l->mod->ptrs[at2.id].elem_struct_id);
+        bool agg = et2.kind == RS_TY_STRUCT || et2.kind == RS_TY_ENUM ||
+                   et2.kind == RS_TY_TUPLE || et2.kind == RS_TY_ARRAY;
+        if ((is_cmp_m || is_pcmp_m || is_eq_m || is_lt_m) && agg) {
+            Value bv2 = expression(l, list->items[0]);
+            Value av2 = a, bv3 = bv2;
+            if (at2.kind == RS_TY_PTR && av2.type.kind == RS_TY_PTR)
+                av2 = fetch(l, et2, av2.w, 0);
+            if (bv3.type.kind == RS_TY_PTR && bv3.type.kind == RS_TY_PTR &&
+                bv3.type.id >= 0 &&
+                (size_t)bv3.type.id < l->mod->ptr_count &&
+                l->mod->ptrs[bv3.type.id].elem_type == et2.kind &&
+                l->mod->ptrs[bv3.type.id].elem_struct_id == et2.id)
+                bv3 = fetch(l, et2, bv3.w, 0);
+            if (is_eq_m) {
+                Wire eqw = equal_values(l, av2, bv3, et2);
+                if (named(mn2, ml2, "ne")) eqw = op1(OP_LNOT, eqw);
+                return value(scalar(RS_TY_BOOL), eqw);
+            }
+            Wire ord = cmp_values(l, av2, bv3, et2);
+            if (is_lt_m) {
+                Wire cond = named(mn2, ml2, "lt") ? cmp(CC_EQ, ord, num(0))
+                            : named(mn2, ml2, "le") ? cmp(CC_NE, ord, num(2))
+                            : named(mn2, ml2, "gt") ? cmp(CC_EQ, ord, num(2))
+                                                     : cmp(CC_NE, ord, num(0));
+                return value(scalar(RS_TY_BOOL), cond);
+            }
+            Type rt2 = expr_type(e);
+            int oeid2 = rs_find_enum(l->mod, "Ordering", 8);
+            if (oeid2 >= 0 && (size_t)oeid2 < l->mod->enum_count) {
+                const RsEnumDef *oed2 = &l->mod->enums[oeid2];
+                int lv = rs_find_enum_variant(oed2, "Less", 4);
+                int ev = rs_find_enum_variant(oed2, "Equal", 5);
+                int gv = rs_find_enum_variant(oed2, "Greater", 7);
+                if (lv >= 0 && ev >= 0 && gv >= 0) {
+                    Wire dv = mux(cmp(CC_EQ, ord, num(0)),
+                                  num(oed2->variants[lv].discr),
+                                  mux(cmp(CC_EQ, ord, num(2)),
+                                      num(oed2->variants[gv].discr),
+                                      num(oed2->variants[ev].discr)));
+                    Value ov = value(type(RS_TY_ENUM, oeid2), dv);
+                    if (!is_pcmp_m) return ov;
+                    if (rt2.kind == RS_TY_ENUM && rt2.id >= 0 &&
+                        (size_t)rt2.id < l->mod->enum_count) {
+                        const RsEnumDef *ped2 = &l->mod->enums[rt2.id];
+                        int sv = rs_find_enum_variant(ped2, "Some", 4);
+                        if (sv >= 0 && ped2->variants[sv].has_payload) {
+                            Wire dest = frame(l, rt2);
+                            store(scalar(RS_TY_I32), dest, 0, num(sv));
+                            put(l, dest, layout(l, rt2).offsets[0], ov);
+                            return value(rt2, dest);
+                        }
+                    }
+                    return ov;
+                }
+            }
+        }
     }
     {
         bool vec_handled = false;

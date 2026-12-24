@@ -562,6 +562,20 @@ void cf_panic_unregister(void *jb) {
     if (cf_panic_sp > 0) cf_panic_sp--;
 }
 
+/* Rust f64 Display formatting into a caller buffer (no NUL guarantee
+ * needed beyond strlen use); returns length written. Rust spells NaN
+ * as "NaN" where %g gives "nan". */
+long cf_rust_fmt_f64(char *buf, double v) {
+    if (v != v) {
+        buf[0] = 'N'; buf[1] = 'a'; buf[2] = 'N'; buf[3] = '\0';
+        return 3;
+    }
+    return snprintf(buf, 64, "%g", v);
+}
+long cf_rust_fmt_f32(char *buf, float v) {
+    return cf_rust_fmt_f64(buf, (double)v);
+}
+
 void cf_rust_panic(int line) {
     if (cf_panic_sp > 0) {
         void *jb = cf_panic_jbs[--cf_panic_sp];
@@ -781,6 +795,8 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "exit")     == 0) return (void *)(uintptr_t)&exit;
     if (strcmp(name, "atexit")   == 0) return (void *)(uintptr_t)&atexit;
     if (strcmp(name, "cf_run_parallel") == 0) return (void *)(uintptr_t)&cf_run_parallel;
+    if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
+    if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;
     if (strcmp(name, "cf_rust_panic") == 0) return (void *)(uintptr_t)&cf_rust_panic;
     if (strcmp(name, "cf_panic_register") == 0) return (void *)(uintptr_t)&cf_panic_register;
     if (strcmp(name, "cf_panic_unregister") == 0) return (void *)(uintptr_t)&cf_panic_unregister;

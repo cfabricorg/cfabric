@@ -1699,6 +1699,17 @@ static Wire swap_bytes(Wire w, unsigned bits) {
     return result;
 }
 
+static Wire float_const_wire(Type t, double v) {
+    uint64_t bits = 0;
+    if (t.kind == RS_TY_F32) {
+        float x = (float)v;
+        uint32_t u;
+        memcpy(&u, &x, sizeof(u));
+        bits = u;
+    } else memcpy(&bits, &v, sizeof(bits));
+    return node(OP_CONST, FLAG_PURE | flags(t), 0, WIRE_NONE, WIRE_NONE,
+                WIRE_NONE, cf_add_const(bits));
+}
 static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
     Type t = a.type;
     if (e->type == RS_TY_ENUM && e->u.method_call.name_len >= 3 &&
@@ -1807,6 +1818,77 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         if (rt.kind >= RS_TY_BOOL && rt.kind <= RS_TY_F64)
             return convert(l, rt, a);
         return a;
+    }
+    if (fp(t) && !e->u.method_call.args.count) {
+        /* Float classification and rounding (no libm dependency). */
+        Value zero = value(t, float_const_wire(t, 0.0));
+        if (named(name, len, "is_nan"))
+            return value(scalar(RS_TY_BOOL),
+                         binary(l, RS_BIN_NEQ, a, a).w);
+        if (named(name, len, "is_infinite")) {
+            Value inf = value(t, float_const_wire(t, rs_float_const_value("INFINITY", 8, t.kind)));
+            Value ninf = value(t, float_const_wire(t, rs_float_const_value("NEG_INFINITY", 12, t.kind)));
+            return value(scalar(RS_TY_BOOL),
+                         op2(OP_OR, binary(l, RS_BIN_EQ, a, inf).w,
+                             binary(l, RS_BIN_EQ, a, ninf).w));
+        }
+        if (named(name, len, "is_finite")) {
+            Value inf = value(t, float_const_wire(t, rs_float_const_value("INFINITY", 8, t.kind)));
+            Value ninf = value(t, float_const_wire(t, rs_float_const_value("NEG_INFINITY", 12, t.kind)));
+            Wire bad = op2(OP_OR, binary(l, RS_BIN_NEQ, a, a).w,
+                           op2(OP_OR, binary(l, RS_BIN_EQ, a, inf).w,
+                               binary(l, RS_BIN_EQ, a, ninf).w));
+            return value(scalar(RS_TY_BOOL), op1(OP_LNOT, bad));
+        }
+        if (named(name, len, "is_sign_positive") ||
+            named(name, len, "is_sign_negative")) {
+            /* Sign of 1/x matches sign of x (including zeros/inf). */
+            Value one = value(t, float_const_wire(t, 1.0));
+            Wire rec = binary(l, RS_BIN_DIV, one, a).w;
+            Wire neg = binary(l, RS_BIN_LT, value(t, rec), zero).w;
+            if (named(name, len, "is_sign_negative"))
+                return value(scalar(RS_TY_BOOL), neg);
+            return value(scalar(RS_TY_BOOL), op1(OP_LNOT, neg));
+        }
+        if (named(name, len, "floor"))
+            return value(t, node(OP_FFLOOR, FLAG_PURE | flags(t), 0, x,
+                                 WIRE_NONE, WIRE_NONE, 0));
+        if (named(name, len, "sqrt"))
+            return value(t, node(OP_FSQRT, FLAG_PURE | flags(t), 0, x,
+                                 WIRE_NONE, WIRE_NONE, 0));
+        if (named(name, len, "ceil") || named(name, len, "trunc") ||
+            named(name, len, "round") || named(name, len, "fract")) {
+            Wire fl = node(OP_FFLOOR, FLAG_PURE | flags(t), 0, x,
+                           WIRE_NONE, WIRE_NONE, 0);
+            Wire negx = node(OP_FNEG, FLAG_PURE | flags(t), 0, x,
+                             WIRE_NONE, WIRE_NONE, 0);
+            Wire ce = node(OP_FNEG, FLAG_PURE | flags(t), 0,
+                           node(OP_FFLOOR, FLAG_PURE | flags(t), 0, negx,
+                                WIRE_NONE, WIRE_NONE, 0),
+                           WIRE_NONE, WIRE_NONE, 0);
+            Wire nonneg = binary(l, RS_BIN_GE, a, zero).w;
+            if (named(name, len, "ceil")) return value(t, ce);
+            Wire tru = named(name, len, "trunc") || named(name, len, "fract")
+                           ? mux(nonneg, fl, ce)
+                           : mux(nonneg,
+                                 binary(l, RS_BIN_ADD, a,
+                                        value(t, float_const_wire(t, 0.5))).w,
+                                 binary(l, RS_BIN_SUB, a,
+                                        value(t, float_const_wire(t, 0.5))).w);
+            if (named(name, len, "fract"))
+                return value(t, binary(l, RS_BIN_SUB, a, value(t, tru)).w);
+            if (named(name, len, "trunc")) return value(t, tru);
+            /* round half away from zero */
+            Wire fl2 = node(OP_FFLOOR, FLAG_PURE | flags(t), 0, tru,
+                            WIRE_NONE, WIRE_NONE, 0);
+            Wire ce2 = node(OP_FNEG, FLAG_PURE | flags(t), 0,
+                            node(OP_FFLOOR, FLAG_PURE | flags(t), 0,
+                                 node(OP_FNEG, FLAG_PURE | flags(t), 0, tru,
+                                      WIRE_NONE, WIRE_NONE, 0),
+                                 WIRE_NONE, WIRE_NONE, 0),
+                            WIRE_NONE, WIRE_NONE, 0);
+            return value(t, mux(nonneg, fl2, ce2));
+        }
     }
     if (named(name, len, "abs"))
         w = uns(t) ? x : fp(t) ? node(OP_FABS, FLAG_PURE | flags(t), 0, x,

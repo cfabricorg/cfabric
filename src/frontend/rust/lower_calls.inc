@@ -1038,8 +1038,16 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     Wire tsz = num(64);
                     Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
                                     scalar(RS_TY_PTR), &tsz, 1);
-                    Wire fargs[3] = { tmp, num(64), literal("%g", 2) };
-                    (void)call(l, true, runtime("snprintf", true), scalar(RS_TY_I32), fargs, 3);
+                    Type fparms[2] = { scalar(RS_TY_PTR),
+                                       scalar(v.type.kind == RS_TY_F32
+                                                  ? RS_TY_F32 : RS_TY_F64) };
+                    int fid2 = runtime_cfrt_fn(l,
+                                     v.type.kind == RS_TY_F32
+                                         ? "cf_rust_fmt_f32" : "cf_rust_fmt_f64",
+                                     scalar(RS_TY_I64), fparms, 2);
+                    Wire fargs[2] = { tmp,
+                                      convert(l, fparms[1], v).w };
+                    (void)call(l, true, fid2, scalar(RS_TY_I64), fargs, 2);
                     Wire one[1] = { tmp };
                     Wire flen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
                     fmt_append_range(l, buf, &pos, tmp, flen);

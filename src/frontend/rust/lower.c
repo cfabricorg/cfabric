@@ -251,6 +251,32 @@ static Layout layout(Lower *l, Type t) {
             cf_micro_diag_error_at(l->span.line, l->span.col, "array too large");
         return (Layout){.size = el.size * t.len, .align = el.align};
     }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < m->enum_count && !m->enums[t.id].has_any_payload) {
+        /* Payload-free enums are sized by their discriminant type:
+         * the #[repr(int)] type if given, else the smallest integer
+         * type fitting every discriminant. */
+        const RsEnumDef *ed = &m->enums[t.id];
+        uint32_t sz = 4;
+        if (!rs_type_is_unresolved(ed->repr_int_type)) {
+            sz = cf_type_size(abi_type(scalar(ed->repr_int_type)));
+        } else if (ed->variant_count) {
+            int64_t mn = ed->variants[0].discr, mx = mn;
+            for (size_t i = 1; i < ed->variant_count; i++) {
+                int64_t d = ed->variants[i].discr;
+                if (d < mn) mn = d;
+                if (d > mx) mx = d;
+            }
+            if (mn < 0)
+                sz = mn >= -128 && mx <= 127 ? 1 :
+                     mn >= -32768 && mx <= 32767 ? 2 :
+                     mn >= INT64_C(-2147483648) && mx <= 2147483647 ? 4 : 8;
+            else
+                sz = mx <= 255 ? 1 : mx <= 65535 ? 2 :
+                     mx <= INT64_C(4294967295) ? 4 : 8;
+        }
+        return (Layout){.size = sz, .align = sz ? sz : 1};
+    }
     if (!record(l, t)) {
         uint32_t n = cf_type_size(abi_type(part(t, 0)));
         return (Layout){.size = pair(t) ? 2 * n : n, .align = n};
@@ -419,6 +445,14 @@ static Wire stack_bytes(Lower *l, uint32_t size, uint32_t align) {
 }
 static Wire frame(Lower *l, Type t) {
     Layout r = layout(l, t);
+    if (!record(l, t)) {
+        /* Scalar values are stored through their ABI type (e.g. a
+         * payload-free enum's tag as i32) even when their logical
+         * layout is narrower (discriminant-width sizing). */
+        uint32_t abi = cf_type_size(abi_type(part(t, 0)));
+        if (r.size < abi) r.size = abi;
+        if (r.align < abi) r.align = abi;
+    }
     return stack_bytes(l, r.size, r.align);
 }
 static Wire offset(Wire base, unsigned off) {

@@ -9529,7 +9529,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->kind = RS_EXPR_FLOAT;
                     e->type = pty;
                     e->struct_id = -1;
-                    e->u.float_lit.val = 0.0;
+                    e->u.float_lit.val = rs_float_const_value(mn, ml, pty);
                     e->u.float_lit.suffix = pty;
                     break;
                 }

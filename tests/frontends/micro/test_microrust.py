@@ -5747,6 +5747,35 @@ def test_general_debug_format_dispatch():
     run_rs(src, expect_out="42\n255 ff\ntrue")
 
 
+def test_general_float_consts_and_methods():
+    # f32/f64 associated constants carry real values (not 0.0), float
+    # classification/rounding methods work, and format! renders NaN
+    # as "NaN".
+    src = (
+        "fn main() {\n"
+        "    let n = f64::NAN;\n"
+        "    assert!(n.is_nan());\n"
+        "    assert!(n != n);\n"
+        "    assert!(!(n == n));\n"
+        "    assert!((n + 1.0).is_nan());\n"
+        "    assert!(f64::INFINITY.is_infinite());\n"
+        "    assert!(!f64::INFINITY.is_nan());\n"
+        "    assert!(f64::NEG_INFINITY.is_infinite());\n"
+        "    assert!(1.0f64.is_finite());\n"
+        "    assert!(!f64::NAN.is_finite());\n"
+        "    assert_eq!(-f64::INFINITY, f64::NEG_INFINITY);\n"
+        "    assert_eq!((-1.7f64).floor(), -2.0);\n"
+        "    assert_eq!((-1.7f64).ceil(), -1.0);\n"
+        "    assert_eq!((-1.7f64).trunc(), -1.0);\n"
+        "    assert_eq!((-1.7f64).round(), -2.0);\n"
+        "    assert_eq!(format!(\"{}\", f64::NAN), \"NaN\");\n"
+        "    assert_eq!(format!(\"{}\", 1.5f64), \"1.5\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -5796,6 +5825,34 @@ def test_general_panic_array_prefix_cleanup():
         "}\n"
     )
     run_rs(src, expect_out="Dropping 10\nDropping 9\nDropping 1\nDropping 2\nok")
+
+
+def test_general_enum_discr_sizing():
+    # Payload-free enums size by discriminant type: #[repr(int)] when
+    # given, else the smallest integer type fitting all discriminants.
+    src = (
+        "use std::mem::size_of;\n"
+        "enum A { X = 0, Y = 5 }\n"
+        "enum B { X = 0, Y = 0x80 }\n"
+        "enum C { X = -1, Y = 0 }\n"
+        "enum D { X = 0, Y = 0x8000 }\n"
+        "#[repr(u8)]\n"
+        "enum E { X = 0, Y = 1 }\n"
+        "#[repr(i64)]\n"
+        "enum F { X = 0, Y = 1 }\n"
+        "fn main() {\n"
+        "    assert_eq!(size_of::<A>(), 1);\n"
+        "    assert_eq!(size_of::<B>(), 1);\n"
+        "    assert_eq!(size_of::<C>(), 1);\n"
+        "    assert_eq!(size_of::<D>(), 2);\n"
+        "    assert_eq!(size_of::<E>(), 1);\n"
+        "    assert_eq!(size_of::<F>(), 8);\n"
+        "    assert_eq!(B::Y as i32, 128);\n"
+        "    assert_eq!(C::X as i32, -1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
 
 
 def test_general_nested_generic_closure_calls():
@@ -6047,6 +6104,8 @@ def main():
     test_general_thread_spawn_join()
     test_general_array_box_scope_drops()
     test_general_panic_array_prefix_cleanup()
+    test_general_enum_discr_sizing()
+    test_general_float_consts_and_methods()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

@@ -4385,6 +4385,8 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
 
     inst.repr_align = tpl->repr_align;
 
+    inst.repr_int_type = tpl->repr_int_type;
+
     inst.span = tpl->span;
 
     inst.is_instance = true;
@@ -13410,7 +13412,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
                 e->type = pty;
 
-                e->u.float_lit.val = 0.0;
+                e->u.float_lit.val = rs_float_const_value(mn, mnl, pty);
 
                 e->u.float_lit.suffix = pty;
 
@@ -22572,9 +22574,15 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
 
                     } else {
 
-                        if (rs_parse_type_name(r.text, r.text_len) != RS_TY_INFER)
+                        RsTypeKind rtk = rs_parse_type_name(r.text, r.text_len);
+
+                        if (rtk != RS_TY_INFER) {
 
                             attr->repr_flags |= RS_REPR_INT;
+
+                            attr->repr_int_type = rtk;
+
+                        }
 
                         if (match(p, RS_TOK_LPAREN)) {
 
@@ -23678,17 +23686,22 @@ static bool attrs_have_kind(const RsAttr *attrs, RsAttrKind kind) {
 
 static void repr_of_attrs(const RsAttr *attrs, unsigned *flags,
 
-                          unsigned *align) {
+                          unsigned *align, RsTypeKind *int_type) {
 
     *flags = 0;
 
     *align = 0;
+
+    if (int_type) *int_type = RS_TY_INFER;
 
     for (; attrs; attrs = attrs->next) {
 
         if (attrs->kind != RS_ATTR_REPR) continue;
 
         *flags |= attrs->repr_flags;
+
+        if (int_type && attrs->repr_int_type != RS_TY_INFER)
+            *int_type = attrs->repr_int_type;
 
         if (attrs->repr_align > *align) *align = attrs->repr_align;
 
@@ -23786,7 +23799,7 @@ static void set_struct_repr(RsParser *p, RsStructDef *sd,
 
                             const RsAttr *attrs, RsSpan span) {
 
-    repr_of_attrs(attrs, &sd->repr_flags, &sd->repr_align);
+    repr_of_attrs(attrs, &sd->repr_flags, &sd->repr_align, NULL);
 
     if (!(sd->repr_flags & RS_REPR_TRANSPARENT)) return;
 
@@ -25752,7 +25765,7 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
 
     }
 
-    repr_of_attrs(attrs, &ed.repr_flags, &ed.repr_align);
+    repr_of_attrs(attrs, &ed.repr_flags, &ed.repr_align, &ed.repr_int_type);
 
     if (ed.repr_flags & RS_REPR_TRANSPARENT) {
 
