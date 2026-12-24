@@ -6072,6 +6072,21 @@ def test_general_range_patterns():
     run_rs(src, expect_out="ok")
 
 
+def test_general_env_vars():
+    # std::env::var/var_os/vars_os resolve through core-prelude and
+    # glob-imported paths; var() returns a real Result (not Err stub).
+    src = (
+        "fn main() {\n"
+        "    assert!(std::env::var(\"__CF_DEFINITELY_MISSING__\").is_err());\n"
+        "    assert!(std::env::var_os(\"__CF_DEFINITELY_MISSING__\").is_none());\n"
+        "    let all = std::env::vars_os();\n"
+        "    assert!(all.len() > 0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6414,6 +6429,7 @@ def main():
     test_general_block_level_mod_and_qualified_trait_path()
     test_general_leading_coloncolon_and_pattern_edges()
     test_general_range_patterns()
+    test_general_env_vars()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

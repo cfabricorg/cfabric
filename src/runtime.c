@@ -602,6 +602,41 @@ void cf_rust_collect_range(void *field, size_t elem_size,
     }
 }
 
+extern char **environ;
+
+/* Collect environment entries as (key, value) char* pairs into a Vec
+ * handle field (element size 16: two pointers). Buffer manipulation
+ * mirrors CfRtBuf in buf_core.c (see CfRustBufMirror below). */
+void cf_rust_env_collect(void *field) {
+    if (!field || !environ) return;
+    void **slot = (void **)field;
+    if (!*slot) return;
+    CfRustBufMirror *buf = (CfRustBufMirror *)*slot;
+    for (char **ep = environ; *ep; ep++) {
+        const char *eq = strchr(*ep, '=');
+        if (!eq) continue;
+        const char *pair[2];
+        size_t klen = (size_t)(eq - *ep);
+        char *key = (char *)malloc(klen + 1);
+        if (!key) continue;
+        memcpy(key, *ep, klen);
+        key[klen] = '\0';
+        pair[0] = key;
+        pair[1] = eq + 1;
+        if (buf->len + 1 > buf->cap) {
+            size_t ncap = buf->cap ? buf->cap : 4u;
+            while (ncap < buf->len + 1) ncap *= 2u;
+            unsigned char *p =
+                (unsigned char *)realloc(buf->data, ncap * buf->elem_size);
+            if (!p) continue;
+            buf->data = p;
+            buf->cap = ncap;
+        }
+        memcpy(buf->data + buf->len * buf->elem_size, pair, 16);
+        buf->len++;
+    }
+}
+
 /* Rust f64 Display formatting into a caller buffer (no NUL guarantee
  * needed beyond strlen use); returns length written. Rust spells NaN
  * as "NaN" where %g gives "nan". */
@@ -836,6 +871,7 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "atexit")   == 0) return (void *)(uintptr_t)&atexit;
     if (strcmp(name, "cf_run_parallel") == 0) return (void *)(uintptr_t)&cf_run_parallel;
     if (strcmp(name, "cf_rust_barrier") == 0) return (void *)(uintptr_t)&cf_rust_barrier;
+    if (strcmp(name, "cf_rust_env_collect") == 0) return (void *)(uintptr_t)&cf_rust_env_collect;
     if (strcmp(name, "cf_rust_collect_range") == 0) return (void *)(uintptr_t)&cf_rust_collect_range;
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
     if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;

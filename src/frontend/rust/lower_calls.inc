@@ -549,22 +549,82 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             return value(ht, outer);
         }
     }
-    if (named(e->u.call.name, e->u.call.name_len, "__cf_std_env_var")) {
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_vars")) {
         Type t = expr_type(e);
+        if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+            (size_t)t.id < l->mod->struct_count) {
+            const RsStructDef *vsd = &l->mod->structs[t.id];
+            Type vet = scalar(RS_TY_I64);
+            if (vsd->is_instance && vsd->template_arg_count >= 1)
+                vet = (Type){vsd->template_args[0], vsd->template_arg_sids[0],
+                             vsd->template_arg_elem_types[0],
+                             vsd->template_arg_elem_sids[0],
+                             vsd->template_arg_array_lens[0]};
+            unsigned esz = layout(l, vet).size ? layout(l, vet).size : 1;
+            Wire dest = frame(l, t);
+            Type iparms[3] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
+                               scalar(RS_TY_USIZE) };
+            Wire iargs[3] = { dest, num((int64_t)esz), num(0) };
+            (void)call(l, true,
+                       runtime_cfrt_fn(l, "cf_vec_init", scalar(RS_TY_VOID),
+                                       iparms, 3),
+                       scalar(RS_TY_VOID), iargs, 3);
+            Type cparms[1] = { scalar(RS_TY_PTR) };
+            Wire cargs[1] = { dest };
+            (void)call(l, true,
+                       runtime_cfrt_fn(l, "cf_rust_env_collect", scalar(RS_TY_VOID),
+                                       cparms, 1),
+                       scalar(RS_TY_VOID), cargs, 1);
+            return value(t, dest);
+        }
+        return default_value(l, t);
+    }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_var_os") ||
+        named(e->u.call.name, e->u.call.name_len, "__cf_std_env_var")) {
+        bool is_os = named(e->u.call.name, e->u.call.name_len, "__cf_env_var_os");
+        Type t = expr_type(e);
+        Value kv = expression(l, e->u.call.args.items[0]);
+        Wire kdata = kv.w;
+        if (kv.type.kind == RS_TY_STRUCT && kv.type.id >= 0 &&
+            (size_t)kv.type.id < l->mod->struct_count)
+            kdata = load(scalar(RS_TY_PTR), kv.w, 0);
+        Type gparms[1] = { scalar(RS_TY_PTR) };
+        Wire gargs[1] = { kdata };
+        Wire gv = call(l, true,
+                       runtime_cfrt_fn(l, "getenv", scalar(RS_TY_PTR), gparms, 1),
+                       scalar(RS_TY_PTR), gargs, 1);
+        unsigned have = label(), done = label();
+        Wire dest = frame(l, t);
+        branch(OP_BRNZ, cmp(CC_NE, gv, num(0)), have);
         if (t.kind == RS_TY_ENUM && t.id >= 0 &&
             (size_t)t.id < l->mod->enum_count) {
             const RsEnumDef *ed = &l->mod->enums[t.id];
-            int err_v = rs_find_enum_variant(ed, "Err", 3);
+            int err_v = rs_find_enum_variant(ed, is_os ? "None" : "Err",
+                                             is_os ? 4 : 3);
             if (err_v >= 0) {
-                Wire dest = frame(l, t);
                 store(scalar(RS_TY_I32), dest, 0, num(err_v));
                 if (ed->variants[err_v].has_payload)
                     put(l, dest, layout(l, t).offsets[0],
                         default_value(l, variant_type(&ed->variants[err_v])));
-                return value(t, dest);
             }
         }
-        return default_value(l, t);
+        jump(done);
+        mark(have);
+        if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+            (size_t)t.id < l->mod->enum_count) {
+            const RsEnumDef *ed = &l->mod->enums[t.id];
+            int ok_v = rs_find_enum_variant(ed, is_os ? "Some" : "Ok",
+                                            is_os ? 4 : 2);
+            if (ok_v >= 0) {
+                Type pt = variant_type(&ed->variants[ok_v]);
+                Wire sdest = frame(l, pt);
+                store(scalar(RS_TY_PTR), sdest, 0, gv);
+                store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+                put(l, dest, layout(l, t).offsets[0], value(pt, sdest));
+            }
+        }
+        mark(done);
+        return value(t, dest);
     }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_alloc_bytes")) {
         if (g_cf.cli_flags & CLI_VERILOG)

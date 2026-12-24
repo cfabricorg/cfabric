@@ -12412,11 +12412,11 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
     bool is_std_env_var = false;
 
+    const char *env_synth = NULL;
+
+    size_t env_synth_len = 0;
+
     if (rc > 0 && full.kind == RS_MG_ITEM_BUILTIN && path->count >= 2 &&
-
-        path->lens[path->count - 1] == 3 &&
-
-        memcmp(path->segs[path->count - 1], "var", 3) == 0 &&
 
         path->lens[path->count - 2] == 3 &&
 
@@ -12424,9 +12424,24 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
         (path->count == 2 ||
 
-         (path->lens[0] == 3 && memcmp(path->segs[0], "std", 3) == 0)))
+         (path->lens[0] == 3 && memcmp(path->segs[0], "std", 3) == 0))) {
 
-        is_std_env_var = true;
+        const char *last = path->segs[path->count - 1];
+        size_t ll = path->lens[path->count - 1];
+        if (ll == 3 && memcmp(last, "var", 3) == 0) {
+            env_synth = "__cf_std_env_var";
+            env_synth_len = 16;
+        } else if (ll == 6 && memcmp(last, "var_os", 6) == 0) {
+            env_synth = "__cf_env_var_os";
+            env_synth_len = 15;
+        } else if ((ll == 4 && memcmp(last, "vars", 4) == 0) ||
+                   (ll == 7 && memcmp(last, "vars_os", 7) == 0)) {
+            env_synth = "__cf_env_vars";
+            env_synth_len = 13;
+        }
+        is_std_env_var = env_synth != NULL;
+
+    }
 
     if (is_std_env_var && cur(p)->kind == RS_TOK_LPAREN) {
 
@@ -12434,9 +12449,9 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
 
-        e->u.call.name = "__cf_std_env_var";
+        e->u.call.name = env_synth;
 
-        e->u.call.name_len = 16;
+        e->u.call.name_len = env_synth_len;
 
         parse_call_args_list(p, &e->u.call.args);
 

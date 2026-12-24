@@ -6205,6 +6205,39 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                  RS_TY_PTR, err_pid);
             e->type = RS_TY_ENUM;
             e->struct_id = rid;
+        } else if (e->u.call.name_len == 13 &&
+                   memcmp(e->u.call.name, "__cf_env_vars", 13) == 0) {
+            /* std::env::vars()/vars_os() -> Vec<(String, String)> */
+            int str_sid = rs_find_struct(ctx->mod, "String", 6);
+            int vec_sid = rs_find_struct(ctx->mod, "Vec", 3);
+            RsTypeKind tt2[2] = { RS_TY_STRUCT, RS_TY_STRUCT };
+            int ts2[2] = { str_sid, str_sid };
+            int tup_sid = rs_intern_tuple(ctx->mod, tt2, ts2, 2);
+            if (vec_sid >= 0 && tup_sid >= 0) {
+                int inst = rs_intern_generic_struct1(ctx->mod, vec_sid,
+                                                     RS_TY_TUPLE, tup_sid,
+                                                     e->span);
+                if (inst >= 0) {
+                    e->type = RS_TY_STRUCT;
+                    e->struct_id = inst;
+                } else {
+                    e->type = RS_TY_UNKNOWN;
+                    e->struct_id = -1;
+                }
+            } else {
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+            }
+        } else if (e->u.call.name_len == 15 &&
+                   memcmp(e->u.call.name, "__cf_env_var_os", 15) == 0 &&
+                   e->u.call.args.count == 1) {
+            /* std::env::var_os(k) -> Option<String> (OsString modelled
+             * as String in this frontend). */
+            check_expr(ctx, e->u.call.args.items[0]);
+            int str_sid = rs_find_struct(ctx->mod, "String", 6);
+            e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_STRUCT,
+                                                      str_sid);
+            e->type = RS_TY_ENUM;
         } else if (e->u.call.name_len == 21 &&
                    memcmp(e->u.call.name, "__cf_generic_trait_fn", 21) == 0) {
             e->type = RS_TY_INFER;

@@ -813,6 +813,26 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         d->struct_id = tf_sid;
         return d;
     }
+    if (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "env", 3) &&
+        ((fn_tok.text_len == 4 && !memcmp(fn_tok.text, "vars", 4)) ||
+         (fn_tok.text_len == 7 && !memcmp(fn_tok.text, "vars_os", 7)))) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_env_vars";
+        call->u.call.name_len = 13;
+        call->struct_id = -1;
+        return call;
+    }
+    if (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "env", 3) && a &&
+        ((fn_tok.text_len == 3 && !memcmp(fn_tok.text, "var", 3)) ||
+         (fn_tok.text_len == 6 && !memcmp(fn_tok.text, "var_os", 6)))) {
+        bool is_os = fn_tok.text_len == 6;
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = is_os ? "__cf_env_var_os" : "__cf_std_env_var";
+        call->u.call.name_len = is_os ? 15 : 16;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
     if (mod_tok.text_len == 6 && !memcmp(mod_tok.text, "thread", 6) &&
         fn_tok.text_len == 5 && !memcmp(fn_tok.text, "spawn", 5) && a) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);

@@ -1615,7 +1615,48 @@ static int mg_builtin_trait_name(const char *name, size_t len) {
 }
 
 static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
-    if (use->seg_count == 0 || use->is_glob) return;
+    if (use->seg_count == 0) return;
+    if (use->is_glob) {
+        /* `use std::env::*;` brings the env intrinsics into scope. */
+        bool env_glob = (use->seg_count == 1 &&
+                         mg_text_eq(use->segs[0], use->lens[0], "env")) ||
+                        (use->seg_count == 2 &&
+                         (mg_text_eq(use->segs[0], use->lens[0], "std") ||
+                          mg_text_eq(use->segs[0], use->lens[0], "core")) &&
+                         mg_text_eq(use->segs[1], use->lens[1], "env"));
+        if (!env_glob) return;
+        static const struct { const char *name; size_t len; const char *synth; size_t slen; } env_fns[] = {
+            { "var", 3, "__cf_std_env_var", 16 },
+            { "var_os", 6, "__cf_env_var_os", 15 },
+            { "vars", 4, "__cf_env_vars", 13 },
+            { "vars_os", 7, "__cf_env_vars", 13 },
+        };
+        for (size_t fi = 0; fi < sizeof(env_fns) / sizeof(env_fns[0]); fi++) {
+            if (s_mg.item_count >= RS_MG_MAX_ITEMS) return;
+            bool dup = false;
+            for (int i = 0; i < s_mg.item_count; i++) {
+                RsMgItem *it = &s_mg.items[i];
+                if (it->home_module == use->module && it->len == env_fns[fi].len &&
+                    memcmp(it->name, env_fns[fi].name, env_fns[fi].len) == 0)
+                    dup = true;
+            }
+            if (dup) continue;
+            RsMgItem *item = &s_mg.items[s_mg.item_count++];
+            memset(item, 0, sizeof(*item));
+            item->name = mg_arena_copy(&mod->arena, env_fns[fi].name, env_fns[fi].len);
+            item->len = env_fns[fi].len;
+            item->mangled = env_fns[fi].synth;
+            item->mlen = env_fns[fi].slen;
+            item->kind = RS_MG_ITEM_BUILTIN;
+            item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
+            item->home_module = use->module;
+            item->origin = 1;
+            item->target_module = -1;
+            item->line = use->line;
+            item->col = use->col;
+        }
+        return;
+    }
     const char *orig = use->segs[use->seg_count - 1];
     size_t orig_len = use->lens[use->seg_count - 1];
     const char *alias = use->alias_len ? use->alias : orig;
