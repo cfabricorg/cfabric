@@ -41,12 +41,6 @@ Current result: **50/50 active files pass** (5 files are `//@ skip`).
 | `compile-only` | 14/14 |
 | `compile-fail` | 13/13 |
 
-One `run-pass` file remains: `layout/aggregate/enum/variant-fields` calls a
-`const fn` whose type argument is a match binding (`__field: &[u8; 32]`).
-Instances now record their template arguments and can be specialized once
-type checking refines them, but pattern bindings currently drop the
-element/array metadata needed to recover `[u8; 32]` at that point.
-
 ### ctrs
 
 [`brson/ctrs`](https://github.com/brson/ctrs) ("Conformance Tests for Rust")
@@ -58,7 +52,7 @@ grouped by version and source: `run-pass`, `doc`, `doc-core`, `doc-std`,
 
 ```sh
 make fetch-ctrs                  # clone the pinned revision (network)
-make test-ctrs-run-pass          # capped 1.1.0/run-pass sample (CTRS_LIMIT=200)
+make test-ctrs-run-pass          # capped 1.1.0/run-pass sample (CTRS_LIMIT=500)
 make test-ctrs CTRS_ARGS="--version 1.1.0 --group run-pass --limit 50 -v"
 ```
 
@@ -72,23 +66,24 @@ then `cfpkg run` must exit 0. Files with `// ctrs-test-only` go through
 signature, so progress is comparable between runs. `--min-pass N` turns the
 pass count into a gate.
 
-Current baseline (first 220 files of `1.1.0/run-pass`, in sorted order):
-**220/220**. This corpus is not a target to pass completely - many tests
-exercise std APIs or pre-1.0 syntax the frontend does not implement on
-purpose. The value is in the repeating causes; the top signatures are
-runtime assertion failures, crashes (`exit 139`/`132`/`134`), and missing
-std surface.
+Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
+**471/500** (the first 220 all pass). This corpus is not a target to pass
+completely - many tests exercise std APIs or pre-1.0 syntax the frontend
+does not implement on purpose. The value is in the repeating causes; the
+top signatures are runtime assertion failures, crashes
+(`exit 139`/`132`/`134`), and missing std surface.
 
 Known gaps surfaced by ctrs, in rough order of impact:
 
-- `to_string` on primitives still returns an empty `String` (number
-  formatting is not lowered); only `&str`-to-`String` copies bytes.
 - `String` stores just a data pointer and its length is recovered with
-  `strlen`, so slicing (`&s[..]`) and `String`-to-`str` deref are partial.
-- `static` items are modeled as constants, so `&STATIC` has no stable
-  address identity across uses.
-- `&T == &T` compares pointees only when both operands are borrow
-  expressions; raw pointers and reference locals still compare addresses.
+  `strlen`, so slicing (`&s[..]`) and embedded NULs are partial.
+- `std::env::vars_os`/`var_os` iteration and `std::process::Command`
+  are not implemented.
+- Generic `Deref<Target = U>` bound inference and HRTB trait-object
+  dispatch are incomplete; several deriving-cmp/eq cases still fail
+  through iterator-obtained references.
+- DST struct definitional coatings (unsized trailing fields) are not
+  represented; `Box<[T]>` indexing autoderefs incorrectly.
 
 ## Architecture
 

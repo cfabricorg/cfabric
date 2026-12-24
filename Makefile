@@ -790,7 +790,7 @@ test-rust-spec: $(TARGET) $(CFPKG_TARGET)
 # ctrs conformance corpus (https://github.com/brson/ctrs): 2015-era Rust
 # tests grouped by version and source.  Much larger than the spec suite, so
 # runs are subset by group and capped; see tests/frontends/rust/run_ctrs.py.
-CTRS_LIMIT ?= 200
+CTRS_LIMIT ?= 500
 CTRS_ARGS  ?=
 fetch-ctrs:
 	python3 tests/frontends/rust/run_ctrs.py --fetch-only
