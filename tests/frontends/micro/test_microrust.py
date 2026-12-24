@@ -5542,6 +5542,26 @@ def test_general_assoc_enum_payload_inference():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_borrow_after_local():
+    # Borrowing a const array after an unrelated local binding exists
+    # must not resolve through that local's slot (binding indices of
+    # const vars can collide with local indices).
+    src = (
+        "const A: [u8; 2] = ['h' as u8, 'i' as u8];\n"
+        "fn main() {\n"
+        "    unsafe {\n"
+        "        let foo = &A as *const u8;\n"
+        "        assert_eq!(*foo, b'h');\n"
+        "        let s: &[u8] = &A;\n"
+        "        assert_eq!(s, b\"hi\");\n"
+        "        assert_eq!(&A[1], &b'i');\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5739,6 +5759,7 @@ def main():
     test_general_repr_layout_and_validation()
     test_general_enum_variant_turbofish()
     test_general_assoc_enum_payload_inference()
+    test_general_const_borrow_after_local()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

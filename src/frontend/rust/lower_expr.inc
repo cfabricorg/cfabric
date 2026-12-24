@@ -9695,8 +9695,12 @@ static Value expression(Lower *l, const RsExpr *e) {
             return (Value){t, static_global_addr(l, inner->constant - 1),
                            WIRE_NONE};
         }
-        if (inner->kind == RS_EXPR_VAR &&
-            inner->binding < l->count && l->locals[inner->binding].memory) {
+        if (inner->kind == RS_EXPR_VAR && !inner->constant &&
+            inner->binding < l->count &&
+            l->local_name_lens[inner->binding] == inner->u.var.len &&
+            memcmp(l->local_names[inner->binding], inner->u.var.name,
+                   inner->u.var.len) == 0 &&
+            l->locals[inner->binding].memory) {
             Binding b = l->locals[inner->binding];
             return (Value){t, b.value.w, WIRE_NONE};
         }
