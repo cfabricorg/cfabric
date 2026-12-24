@@ -4442,6 +4442,28 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_assoc_return_and_alias_dispatch():
+    # `<I as Foo>::A` return types substitute through the impl assoc
+    # table at monomorphization, including same-width aliases
+    # (impl for isize serving i64 receivers and vice versa).
+    src = (
+        "trait Foo { type A; fn boo(&self) -> Self::A; }\n"
+        "impl Foo for isize { type A = usize; fn boo(&self) -> usize { 42 } }\n"
+        "impl Foo for u64 { type A = i32; fn boo(&self) -> i32 { 7 } }\n"
+        "fn foo2<I: Foo>(x: I) -> <I as Foo>::A { x.boo() }\n"
+        "fn main() {\n"
+        "    let a = 42;\n"
+        "    assert_eq!(foo2(a), 42);\n"
+        "    assert_eq!(foo2(42isize), 42);\n"
+        "    assert_eq!(42i64.boo(), 42);\n"
+        "    assert_eq!(42u64.boo(), 7);\n"
+        "    assert_eq!(foo2(9u64), 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_cell_get_set():
     # Cell::new/get/set/replace/take read and write a real heap cell,
     # including through a &Cell receiver.
@@ -5193,6 +5215,7 @@ def main():
     test_general_string_len()
     test_general_const_nested_fields()
     test_general_cell_get_set()
+    test_general_assoc_return_and_alias_dispatch()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

@@ -1079,6 +1079,16 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                                                      aph->assoc_name,
                                                      aph->assoc_len);
                 }
+                if (!assoc && selfn) {
+                    const char *alias3 = NULL;
+                    if (selfnl == 3 && memcmp(selfn, "i64", 3) == 0) alias3 = "isize";
+                    else if (selfnl == 5 && memcmp(selfn, "isize", 5) == 0) alias3 = "i64";
+                    else if (selfnl == 3 && memcmp(selfn, "u64", 3) == 0) alias3 = "usize";
+                    else if (selfnl == 5 && memcmp(selfn, "usize", 5) == 0) alias3 = "u64";
+                    if (alias3)
+                        assoc = find_impl_assoc_type(alias3, strlen(alias3),
+                                                     aph->assoc_name, aph->assoc_len);
+                }
                 if (!assoc && aty == RS_TY_STRUCT && asid >= 0 &&
                     (size_t)asid < mod->struct_count &&
                     mod->structs[asid].is_instance &&
@@ -2361,6 +2371,33 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             if (out_elem_sid) *out_elem_sid = at->elem_struct_id;
             if (out_arr_len) *out_arr_len = at->array_len;
             return at->type;
+        }
+        /* `<I as Foo>::A` with I a type parameter: leave an assoc
+         * placeholder so monomorphization can substitute the concrete
+         * impl's associated type (as the `I::A` form already does). */
+        if (self_name && assoc_name && out_struct_id) {
+            int pi2 = -1;
+            if (s_active_fn_tps) {
+                for (size_t i2 = 0; i2 < s_active_fn_tp_count; i2++)
+                    if (!s_active_fn_tps[i2].is_const &&
+                        s_active_fn_tps[i2].len == self_len &&
+                        memcmp(s_active_fn_tps[i2].name, self_name, self_len) == 0) {
+                        pi2 = (int)i2;
+                        break;
+                    }
+            }
+            if (pi2 < 0 && s_active_tps) {
+                for (size_t i2 = 0; i2 < s_active_tp_count; i2++)
+                    if (!s_active_tps[i2].is_const &&
+                        s_active_tps[i2].len == self_len &&
+                        memcmp(s_active_tps[i2].name, self_name, self_len) == 0) {
+                        pi2 = (int)i2;
+                        break;
+                    }
+            }
+            if (pi2 >= 0)
+                *out_struct_id = register_assoc_placeholder((size_t)pi2,
+                                                            assoc_name, assoc_len);
         }
         return RS_TY_INFER;
     }

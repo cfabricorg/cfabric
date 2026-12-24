@@ -12843,6 +12843,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                (int)(pml < 100 ? pml : 100), pmn);
             const RsFn *pfmfn = (pfl > 0 && (size_t)pfl < sizeof(pfm))
                                     ? find_fn(ctx->mod, pfm, (size_t)pfl) : NULL;
+            if (!pfmfn) {
+                /* Same-width alias impls: `impl Foo for isize` serves i64
+                 * receivers (and usize/u64 likewise). */
+                const char *aliasn = NULL;
+                if (recv->type == RS_TY_I64) aliasn = "isize";
+                else if (recv->type == RS_TY_ISIZE) aliasn = "i64";
+                else if (recv->type == RS_TY_U64) aliasn = "usize";
+                else if (recv->type == RS_TY_USIZE) aliasn = "u64";
+                if (aliasn) {
+                    int afl = snprintf(pfm, sizeof(pfm), "%s__%.*s", aliasn,
+                                       (int)(pml < 100 ? pml : 100), pmn);
+                    pfmfn = (afl > 0 && (size_t)afl < sizeof(pfm))
+                                ? find_fn(ctx->mod, pfm, (size_t)afl) : NULL;
+                }
+            }
             if (pfmfn && pfmfn->is_trait_impl &&
                 primitive_intrinsic_method(pmn, pml))
                 pfmfn = NULL;
