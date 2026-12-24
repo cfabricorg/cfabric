@@ -10153,6 +10153,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
     bool destr_is_field[16];
     const char *destr_fields[16];
     size_t destr_field_lens[16];
+    unsigned destr_ref_depth[16];
     size_t destr_count = 0;
     const char *destr_synth = NULL;
     size_t destr_synth_len = 0;
@@ -10179,7 +10180,25 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
                 split_andand_to_amp(p);
 
-                (void)match(p, RS_TOK_AMP);
+                
+unsigned ref_depth = 0;
+
+                
+for (;;) {
+
+                
+    split_andand_to_amp(p);
+
+                
+    if (!match(p, RS_TOK_AMP)) break;
+
+                
+    ref_depth++;
+
+                
+}
+
+                
 
                 (void)match(p, RS_TOK_LABEL);
 
@@ -10237,6 +10256,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                                 destr_names[di] = dnames[di];
                                 destr_lens[di] = dlens[di];
                                 destr_mut[di] = dmuts[di];
+                                destr_ref_depth[di] = 0;
                                 destr_is_field[di] = false;
                                 destr_fields[di] = NULL;
                                 destr_field_lens[di] = 0;
@@ -10328,6 +10348,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                             destr_names[di] = snames[di];
                             destr_lens[di] = slens[di];
                             destr_mut[di] = fmuts[di];
+                            destr_ref_depth[di] = 0;
                             destr_is_field[di] = true;
                             destr_fields[di] = fnames[di];
                             destr_field_lens[di] = flens[di];
@@ -10429,9 +10450,9 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
                 RsTypeKind pty = rs_type_unknown(p->mod, pname.span,
 
-                                                  RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                          RS_SHIM_PARSER_GENERIC_UNKNOWN,
 
-                                                  "untyped closure parameter");
+                                                          "untyped closure parameter");
 
                 if (match(p, RS_TOK_COLON)) {
 
@@ -10439,21 +10460,68 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
 
                 }
 
-                tmp[pcount++] = (RsParam){
+                if (ref_depth > 0 && !have_destr) {
 
-                    .name = pname.text,
+                    /* `&name` pattern param: synthetic param + deref binding. */
+                    have_destr = true;
 
-                    .name_len = pname.text_len,
+                    destr_count = 1;
 
-                    .is_mut = is_mut,
+                    destr_names[0] = pname.text;
 
-                    .type = pty,
+                    destr_lens[0] = pname.text_len;
 
-                    .struct_id = psid,
+                    destr_mut[0] = is_mut;
 
-                    .span = pname.span
+                    destr_is_field[0] = false;
 
-                };
+                    destr_fields[0] = NULL;
+
+                    destr_field_lens[0] = 0;
+
+                    destr_ref_depth[0] = ref_depth;
+
+                    char *pn = (char *)rs_alloc(&p->mod->arena, 32);
+
+                    int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+
+                    destr_synth = pn;
+
+                    destr_synth_len = (size_t)pnl;
+
+                    tmp[pcount++] = (RsParam){
+
+                        .name = pn,
+
+                        .name_len = (size_t)pnl,
+
+                        .type = pty,
+
+                        .struct_id = psid,
+
+                        .span = pname.span
+
+                    };
+
+                } else {
+
+                    tmp[pcount++] = (RsParam){
+
+                        .name = pname.text,
+
+                        .name_len = pname.text_len,
+
+                        .is_mut = is_mut,
+
+                        .type = pty,
+
+                        .struct_id = psid,
+
+                        .span = pname.span
+
+                    };
+
+                }
 
                 if (!match(p, RS_TOK_COMMA)) break;
 
@@ -10539,7 +10607,25 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
             pref->u.var.len = destr_synth_len;
             pref->struct_id = -1;
             RsExpr *idx;
-            if (destr_is_field[di]) {
+            if (destr_ref_depth[di] > 0) {
+
+                idx = pref;
+
+                for (unsigned rd = 0; rd < destr_ref_depth[di]; rd++) {
+
+                    RsExpr *dr = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, let_tok.span);
+
+                    dr->struct_id = -1;
+
+                    dr->u.unary.op = RS_UN_DEREF;
+
+                    dr->u.unary.operand = idx;
+
+                    idx = dr;
+
+                }
+
+            } else             if (destr_is_field[di]) {
                 idx = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, let_tok.span);
                 idx->u.field.base = pref;
                 idx->u.field.name = destr_fields[di];
@@ -15320,6 +15406,7 @@ static RsExpr *parse_primary(RsParser *p) {
         const char *destr_fields[16];
 
         size_t destr_field_lens[16];
+        unsigned destr_ref_depth[16];
 
         size_t destr_count = 0;
 
@@ -15346,7 +15433,19 @@ static RsExpr *parse_primary(RsParser *p) {
 
                     split_andand_to_amp(p);
 
-                    (void)match(p, RS_TOK_AMP);
+                    unsigned ref_depth = 0;
+
+                    for (;;) {
+
+                        split_andand_to_amp(p);
+
+                        if (!match(p, RS_TOK_AMP)) break;
+
+                        ref_depth++;
+
+                    }
+
+                    
 
                     bool is_mut = match(p, RS_TOK_MUT);
 
@@ -15460,6 +15559,7 @@ static RsExpr *parse_primary(RsParser *p) {
                                 destr_names[di] = snames[di];
                                 destr_lens[di] = slens[di];
                                 destr_mut[di] = fmuts[di];
+                                destr_ref_depth[di] = 0;
                                 destr_is_field[di] = true;
                                 destr_fields[di] = fnames[di];
                                 destr_field_lens[di] = flens[di];
@@ -15561,9 +15661,9 @@ static RsExpr *parse_primary(RsParser *p) {
 
                     RsTypeKind pty = rs_type_unknown(p->mod, pname.span,
 
-                                                      RS_SHIM_PARSER_GENERIC_UNKNOWN,
+                                                              RS_SHIM_PARSER_GENERIC_UNKNOWN,
 
-                                                      "untyped closure parameter");
+                                                              "untyped closure parameter");
 
                     if (match(p, RS_TOK_COLON)) {
 
@@ -15571,21 +15671,67 @@ static RsExpr *parse_primary(RsParser *p) {
 
                     }
 
-                    tmp[pcount++] = (RsParam){
+                    if (ref_depth > 0 && !have_destr) {
 
-                        .name = pname.text,
+                        have_destr = true;
 
-                        .name_len = pname.text_len,
+                        destr_count = 1;
 
-                        .is_mut = is_mut,
+                        destr_names[0] = pname.text;
 
-                        .type = pty,
+                        destr_lens[0] = pname.text_len;
 
-                        .struct_id = psid,
+                        destr_mut[0] = is_mut;
 
-                        .span = pname.span
+                        destr_is_field[0] = false;
 
-                    };
+                        destr_fields[0] = NULL;
+
+                        destr_field_lens[0] = 0;
+
+                        destr_ref_depth[0] = ref_depth;
+
+                        char *pn = (char *)rs_alloc(&p->mod->arena, 32);
+
+                        int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+
+                        destr_synth = pn;
+
+                        destr_synth_len = (size_t)pnl;
+
+                        tmp[pcount++] = (RsParam){
+
+                            .name = pn,
+
+                            .name_len = (size_t)pnl,
+
+                            .type = pty,
+
+                            .struct_id = psid,
+
+                            .span = pname.span
+
+                        };
+
+                    } else {
+
+                        tmp[pcount++] = (RsParam){
+
+                            .name = pname.text,
+
+                            .name_len = pname.text_len,
+
+                            .is_mut = is_mut,
+
+                            .type = pty,
+
+                            .struct_id = psid,
+
+                            .span = pname.span
+
+                        };
+
+                    }
 
                     if (!match(p, RS_TOK_COMMA)) break;
 
@@ -15680,7 +15826,25 @@ static RsExpr *parse_primary(RsParser *p) {
                 pref->u.var.len = destr_synth_len;
                 pref->struct_id = -1;
                 RsExpr *idxe;
-                if (destr_is_field[di]) {
+                if (destr_ref_depth[di] > 0) {
+
+                    idxe = pref;
+
+                    for (unsigned rd = 0; rd < destr_ref_depth[di]; rd++) {
+
+                        RsExpr *dr = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
+
+                        dr->struct_id = -1;
+
+                        dr->u.unary.op = RS_UN_DEREF;
+
+                        dr->u.unary.operand = idxe;
+
+                        idxe = dr;
+
+                    }
+
+                } else                 if (destr_is_field[di]) {
                     idxe = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, tok.span);
                     idxe->u.field.base = pref;
                     idxe->u.field.name = destr_fields[di];

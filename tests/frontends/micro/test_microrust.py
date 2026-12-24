@@ -6609,6 +6609,23 @@ def test_general_capture_forwarding_name_collision():
     run_rs(src, expect_out="7\n8\n9\nok")
 
 
+def test_general_closure_ref_pattern_param():
+    # `|&x|` closure parameters dereference the argument (the x
+    # binding is the pointee value), locally and through generic
+    # FnMut bounds.
+    src = (
+        "fn apply<F: FnMut(&i32) -> i32>(mut f: F) -> i32 { f(&41) }\n"
+        "fn main() {\n"
+        "    let c = |&x: &i32| x + 1;\n"
+        "    assert_eq!(c(&41), 42);\n"
+        "    assert_eq!(apply(|&x| x + 1), 42);\n"
+        "    assert_eq!(apply(|x: &i32| *x + 1), 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6977,6 +6994,7 @@ def main():
     test_general_never_expressions_as_values()
     test_general_tuple_lit_generic_inference()
     test_general_capture_forwarding_name_collision()
+    test_general_closure_ref_pattern_param()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
