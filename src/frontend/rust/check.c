@@ -4799,6 +4799,37 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
             }
         }
+        if (e->u.binary.lhs->type >= RS_TY_BOOL &&
+            e->u.binary.lhs->type <= RS_TY_F64 &&
+            !(e->u.binary.rhs->type >= RS_TY_BOOL &&
+              e->u.binary.rhs->type <= RS_TY_F64)) {
+            /* Mixed primitive/non-primitive operands can come from a
+             * user trait impl for the primitive type (e.g. `impl Mul<Foo>
+             * for f64`); desugar when such a method exists. */
+            const char *m = NULL;
+            switch (e->u.binary.op) {
+            case RS_BIN_ADD: m = "add"; break;
+            case RS_BIN_SUB: m = "sub"; break;
+            case RS_BIN_MUL: m = "mul"; break;
+            case RS_BIN_DIV: m = "div"; break;
+            case RS_BIN_MOD: m = "rem"; break;
+            case RS_BIN_BITAND: m = "bitand"; break;
+            case RS_BIN_BITOR: m = "bitor"; break;
+            case RS_BIN_BITXOR: m = "bitxor"; break;
+            default: break;
+            }
+            if (m) {
+                const char *ptn = rs_type_name(e->u.binary.lhs->type);
+                char mangled[160];
+                int n = snprintf(mangled, sizeof(mangled), "%s__%s", ptn, m);
+                const RsFn *fn = NULL;
+                if (n > 0 && (size_t)n < sizeof(mangled))
+                    fn = find_fn(ctx->mod, mangled, (size_t)n);
+                if (fn && fn->param_count == 2 &&
+                    desugar_op_call(ctx, e, fn, e->u.binary.lhs, e->u.binary.rhs))
+                    break;
+            }
+        }
         switch (e->u.binary.op) {
         case RS_BIN_EQ: case RS_BIN_NEQ: case RS_BIN_LT: case RS_BIN_LE:
         case RS_BIN_GT: case RS_BIN_GE: case RS_BIN_AND: case RS_BIN_OR:
@@ -6499,6 +6530,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 break;
             }
+        }
+        if (((e->u.path.member_len == 4 && memcmp(e->u.path.member, "null", 4) == 0) ||
+             (e->u.path.member_len == 8 && memcmp(e->u.path.member, "null_mut", 8) == 0) ||
+             (e->u.path.member_len == 8 && memcmp(e->u.path.member, "dangling", 8) == 0)) &&
+            e->u.path.args.count == 0) {
+            RS_SHIM(RS_SHIM_CHECK_STD_PTR_NULL, e->span);
+            for (size_t ai = 0; ai < e->u.path.args.count; ai++)
+                check_expr(ctx, e->u.path.args.items[ai]);
+            bool mut_ptr = e->u.path.member_len == 8;
+            if (e->explicit_type_count > 0) {
+                e->type = RS_TY_PTR;
+                e->struct_id = rs_intern_ptr(ctx->mod, e->explicit_types[0],
+                                             e->explicit_sids[0], mut_ptr);
+            } else if (e->type == RS_TY_PTR && e->struct_id >= 0 &&
+                       (size_t)e->struct_id < ctx->mod->ptr_count) {
+                /* Keep the contextual pointer type. */
+            } else {
+                e->type = RS_TY_PTR;
+                e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, mut_ptr);
+            }
+            break;
         }
         if (type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
                                "Duration")) {

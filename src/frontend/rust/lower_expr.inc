@@ -864,6 +864,14 @@ static Value vec_from_value(Lower *l, Type t, Type et, Value src) {
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
+    if ((e->u.path.member_len == 4 && memcmp(e->u.path.member, "null", 4) == 0) ||
+         (e->u.path.member_len == 8 && memcmp(e->u.path.member, "null_mut", 8) == 0) ||
+         (e->u.path.member_len == 8 && memcmp(e->u.path.member, "dangling", 8) == 0)) {
+        for (size_t ai = 0; ai < e->u.path.args.count; ai++)
+            (void)expression(l, e->u.path.args.items[ai]);
+        if (t.kind == RS_TY_PTR) return value(t, num(0));
+        return value(scalar(RS_TY_PTR), num(0));
+    }
     if (e->u.path.is_call &&
         ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0) ||
          (e->u.path.member_len == 4 && memcmp(e->u.path.member, "from", 4) == 0))) {

@@ -378,7 +378,9 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     /* core::mem::size_of::<T>() / align_of::<T>() / needs_drop::<T>() */
     if (is_mem && cur(p)->kind == RS_TOK_COLONCOLON) {
         bool is_sz = (fn_tok.text_len == 7 && !memcmp(fn_tok.text, "size_of", 7));
-        bool is_al = (fn_tok.text_len == 8 && !memcmp(fn_tok.text, "align_of", 8));
+        bool is_al = (fn_tok.text_len == 8 && !memcmp(fn_tok.text, "align_of", 8)) ||
+                     (fn_tok.text_len == 12 && !memcmp(fn_tok.text, "min_align_of", 12)) ||
+                     (fn_tok.text_len == 12 && !memcmp(fn_tok.text, "max_align_of", 12));
         bool is_nd = (fn_tok.text_len == 10 && !memcmp(fn_tok.text, "needs_drop", 10));
         if (is_sz || is_al || is_nd) {
             advance(p); /* :: */
@@ -458,6 +460,26 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         bool is_mut = fn_tok.text_len == 12;
         advance(p); /* ! */
         return cp_parse_addr_of(p, core_tok.span, is_mut);
+    }
+
+    /* core::ptr::null() / null_mut() without turbofish */
+    if (is_ptr && cur(p)->kind == RS_TOK_LPAREN &&
+        ((fn_tok.text_len == 4 && !memcmp(fn_tok.text, "null", 4)) ||
+         (fn_tok.text_len == 8 && !memcmp(fn_tok.text, "null_mut", 8)))) {
+        bool is_mut = (fn_tok.text_len == 8);
+        advance(p);
+        expect(p, RS_TOK_RPAREN);
+        int pid = rs_intern_ptr(p->mod, RS_TY_U8, -1, is_mut);
+        RsExpr *zero = rs_new_expr(arena, RS_EXPR_INT, core_tok.span);
+        zero->type = RS_TY_USIZE;
+        zero->u.int_lit.val = 0;
+        RsExpr *cast = rs_new_expr(arena, RS_EXPR_CAST, core_tok.span);
+        cast->type = RS_TY_PTR;
+        cast->struct_id = pid;
+        cast->u.cast.expr = zero;
+        cast->u.cast.target = RS_TY_PTR;
+        cast->u.cast.target_struct_id = pid;
+        return cast;
     }
 
     /* core::ptr::null::<T>() / null_mut::<T>() */

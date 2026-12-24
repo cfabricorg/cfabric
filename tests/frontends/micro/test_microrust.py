@@ -4415,6 +4415,30 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ptr_null_and_prim_operator():
+    # ptr::null() (with and without turbofish) is a null pointer, and a
+    # user Mul impl for a primitive receiver desugars the operator.
+    src = (
+        "use std::ptr;\n"
+        "struct S { x: *const u8 }\n"
+        "static A: S = S { x: 0 as *const u8 };\n"
+        "struct Foo { x: f64 }\n"
+        "impl Mul<Foo> for f64 {\n"
+        "    type Output = Foo;\n"
+        "    fn mul(self, rhs: Foo) -> Foo { Foo { x: self + rhs.x } }\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(A.x, ptr::null());\n"
+        "    assert_eq!(A.x, ptr::null::<u8>());\n"
+        "    let f2: Foo = 3.0 * Foo { x: 5.0 };\n"
+        "    assert_eq!(f2.x, 8.0);\n"
+        "    assert_eq!(core::mem::min_align_of::<u64>(), 8);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_index_through_refs():
     # Indexing autoderefs through any number of reference layers, in
     # expressions and in static initializers alike.
@@ -4924,6 +4948,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_ptr_null_and_prim_operator()
     test_general_index_through_refs()
     test_general_format_and_concat_macros()
     test_general_generic_fn_item_const()
