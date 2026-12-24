@@ -308,6 +308,16 @@ static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
                          (item->kind == RS_MG_ITEM_FN ||
                           item->kind == RS_MG_ITEM_CONST) ? 1 : 0;
             /* Rust type, value and macro namespaces are separate. */
+            /* A module and a type may share a name (2015-era rustc
+             * accepted `mod Foo {}` alongside `struct Foo;`). */
+            if ((kind == RS_MG_ITEM_MODULE ||
+
+                 item->kind == RS_MG_ITEM_MODULE) &&
+
+                kind != item->kind)
+
+                continue;
+
             if (new_ns != old_ns) continue;
             cf_micro_diag_error_at(line, col,
                                    "the name '%.*s' is defined multiple times in this module",
@@ -1301,6 +1311,18 @@ static bool mg_item_matches_ns(const RsMgItem *item, int want) {
                item->kind == RS_MG_ITEM_ALIAS ||
                item->kind == RS_MG_ITEM_MODULE ||
                item->kind == RS_MG_ITEM_BUILTIN;
+    if (want == 4)
+
+        return item->kind == RS_MG_ITEM_STRUCT ||
+
+               item->kind == RS_MG_ITEM_ENUM ||
+
+               item->kind == RS_MG_ITEM_TRAIT ||
+
+               item->kind == RS_MG_ITEM_ALIAS ||
+
+               item->kind == RS_MG_ITEM_BUILTIN;
+
     return true;
 }
 
@@ -1423,7 +1445,25 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
     } else {
         RsMgResolved first;
         int found = mg_lookup_scope_ns(from_module, from_module, segs[0], lens[0],
-                                       count == 1 ? want : 2, &first, err, errsz);
+                                       count == 1 ? (want == 2 ? 4 : want) : 2, &first, err, errsz);
+        if (found == 0 && count == 1 && want == 2) {
+
+            RsMgResolved mres;
+
+            if (mg_lookup_scope_ns(from_module, from_module, segs[0], lens[0],
+
+                                 2, &mres, err, errsz) > 0 &&
+
+                mres.kind == RS_MG_ITEM_MODULE) {
+
+                first = mres;
+
+                found = 1;
+
+            }
+
+        }
+
         if (found < 0) return -1;
         if (found == 0 && count == 1 &&
             (want == 0 || want == 2 || want == 3) &&
@@ -1507,8 +1547,16 @@ static int mg_lookup_path_ns(int from_module, const char *const *segs,
     for (; idx < count; idx++) {
         RsMgResolved item;
         int found = mg_lookup_scope_ns(from_module, module, segs[idx], lens[idx],
-                                       idx + 1 == count ? want : 2, &item, err,
+                                       idx + 1 == count ? (want == 2 ? 4 : want) : 2, &item, err,
                                        errsz);
+        if (found == 0 && idx + 1 == count && want == 2) {
+
+            found = mg_lookup_scope_ns(from_module, module, segs[idx],
+
+                                       lens[idx], 2, &item, err, errsz);
+
+        }
+
         if (found <= 0) return found;
         if (idx + 1 == count) {
             if (out) *out = item;
@@ -1562,6 +1610,15 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
             int item_ns = item->kind == RS_MG_ITEM_MACRO ? 2 :
                           (item->kind == RS_MG_ITEM_FN ||
                            item->kind == RS_MG_ITEM_CONST) ? 1 : 0;
+
+            if ((target->kind == RS_MG_ITEM_MODULE ||
+
+                 item->kind == RS_MG_ITEM_MODULE) &&
+
+                target->kind != item->kind)
+
+                continue;
+
             if (item_ns != target_ns)
                 continue;
             cf_micro_diag_error_at(use->line, use->col,

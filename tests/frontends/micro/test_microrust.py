@@ -6730,6 +6730,24 @@ def test_general_int_literal_dyn_coercion():
     run_rs(src, expect_out="ok")
 
 
+def test_general_module_and_type_same_name():
+    # A module and a type may share a name (2015-era rustc
+    # accepted `mod Foo {}` alongside `struct Foo;`); type
+    # lookups prefer the type, path lookups the module.
+    src = (
+        "mod Foo { pub fn bar() -> i32 { 7 } }\n"
+        "struct Foo;\n"
+        "impl Foo { fn get(&self) -> i32 { 3 } }\n"
+        "fn main() {\n"
+        "    let f = Foo;\n"
+        "    assert_eq!(f.get(), 3);\n"
+        "    assert_eq!(Foo::bar(), 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -7104,6 +7122,7 @@ def main():
     test_general_transmuted_enum_fn_ptr()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
+    test_general_module_and_type_same_name()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
