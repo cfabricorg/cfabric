@@ -6760,6 +6760,8 @@ def test_general_process_command_and_env_args():
         "    let mut args = env::args();\n"
         "    assert!(args.len() >= 1);\n"
         "    assert!(args.next().is_some());\n"
+        "    let rest: Vec<String> = env::args().collect();\n"
+        "    assert!(rest.len() >= 1);\n"
         "    let out = Command::new(\"/bin/echo\").arg(\"hello\").output().unwrap();\n"
         "    assert!(out.status.success());\n"
         "    assert_eq!(out.stdout.len(), 6);\n"

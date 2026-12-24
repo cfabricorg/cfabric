@@ -10788,6 +10788,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
                     e->type = RS_TY_ENUM;
 
+                } else if (is_args9 && ml9 == 7 && memcmp(mn9, "collect", 7) == 0) {
+
+                    int str_sid9 = rs_find_struct(ctx->mod, "String", 6);
+
+                    int vec_sid9 = rs_find_struct(ctx->mod, "Vec", 3);
+
+                    int inst9 = (vec_sid9 >= 0)
+
+                        ? rs_intern_generic_struct1(ctx->mod, vec_sid9, RS_TY_STRUCT,
+
+                                                  str_sid9, e->span)
+
+                        : -1;
+
+                    if (inst9 >= 0) {
+
+                        e->type = RS_TY_STRUCT;
+
+                        e->struct_id = inst9;
+
+                    }
                 } else if (is_args9 && (ml9 == 3 && memcmp(mn9, "len", 3) == 0 ||
 
                                           ml9 == 5 && memcmp(mn9, "count", 5) == 0)) {

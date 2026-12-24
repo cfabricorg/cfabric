@@ -5232,6 +5232,76 @@ static Value method(Lower *l, const RsExpr *e) {
 
                      (rsd9->name_len == 6 && memcmp(rsd9->name, "Stderr", 6) == 0);
 
+        if (is_args9 && ml9 == 7 && memcmp(mn9, "collect", 7) == 0) {
+
+            Type rt = expr_type(e);
+
+            Wire cell9 = load(scalar(RS_TY_PTR), a.w, 0);
+
+            Wire dest9 = frame(l, rt);
+
+            int str_sid9 = rs_find_struct(l->mod, "String", 6);
+
+            Type str_ty9 = type(RS_TY_STRUCT, str_sid9);
+
+            vec_init_field(l, dest9, str_ty9, num(0));
+
+            unsigned loop9 = label(), done9 = label();
+
+            mark(loop9);
+
+            Wire pos9 = load(scalar(RS_TY_I64), cell9, 0);
+
+            Wire argc9 = call(l, true,
+
+                                   runtime_cfrt_fn(l, "cf_rust_guest_argc",
+
+                                                   scalar(RS_TY_I64), NULL, 0),
+
+                                   scalar(RS_TY_I64), NULL, 0);
+
+            branch(OP_BRNZ, cmp(CC_GE, pos9, argc9), done9);
+
+            Type ap9[1] = { scalar(RS_TY_I32) };
+
+            Wire aa9[1] = { pos9 };
+
+            Wire s9 = call(l, true,
+
+                              runtime_cfrt_fn(l, "cf_rust_guest_arg",
+
+                                              scalar(RS_TY_PTR), ap9, 1),
+
+                              scalar(RS_TY_PTR), aa9, 1);
+
+            Type dp9[1] = { scalar(RS_TY_PTR) };
+
+            Wire da9[1] = { s9 };
+
+            Wire dup9 = call(l, true,
+
+                                 runtime_cfrt_fn(l, "cf_rust_env_strdup",
+
+                                                 scalar(RS_TY_PTR), dp9, 1),
+
+                                 scalar(RS_TY_PTR), da9, 1);
+
+            store(scalar(RS_TY_I64), cell9, 0, op2(OP_ADD, pos9, num(1)));
+
+            Wire sd9 = frame(l, str_ty9);
+
+            store(scalar(RS_TY_PTR), sd9, 0, dup9);
+
+            vec_push_field(l, dest9, str_ty9, value(str_ty9, sd9));
+
+            jump(loop9);
+
+            mark(done9);
+
+            return value(rt, dest9);
+
+        }
+
         if (is_args9 && ml9 == 4 && memcmp(mn9, "next", 4) == 0) {
 
             Type rt = expr_type(e);
