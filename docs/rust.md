@@ -32,11 +32,11 @@ make test-rust-spec    # run every suite file through cfpkg
 `#[test]`, `#[should_panic]` aware); `compile-only` / `compile-fail` files go
 through `cfpkg check`. Results are per file, matching the suite's own metric.
 
-Current result: **49/50 active files pass** (5 files are `//@ skip`).
+Current result: **50/50 active files pass** (5 files are `//@ skip`).
 
 | Category | Passing |
 | :--- | ---: |
-| `run-pass` | 21/22 |
+| `run-pass` | 22/22 |
 | `run-fail` | 1/1 |
 | `compile-only` | 14/14 |
 | `compile-fail` | 13/13 |
