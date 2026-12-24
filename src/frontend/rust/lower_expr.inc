@@ -1987,8 +1987,10 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
         return true;
     }
     if (t.kind == RS_TY_ARRAY) {
-        Type st = type(RS_TY_SLICE, -1);
-        if (et_out) *et_out = element(l, t);
+        Type et = element(l, t);
+        int slid = rs_intern_slice(l->mod, et.kind, et.id, false);
+        Type st = type(RS_TY_SLICE, slid);
+        if (et_out) *et_out = et;
         if (st_out) *st_out = st;
         if (data) *data = v.w;
         if (len) *len = num((int64_t)t.len);
@@ -7369,6 +7371,11 @@ static Wire slice_value_eq_literal(Lower *l, Value subject, Value lit) {
     return get(l, res).w;
 }
 
+static bool pattern_is_const_var(const RsModule *mod, const RsExpr *e) {
+    return e && e->kind == RS_EXPR_VAR &&
+           rs_find_const(mod, e->u.var.name, e->u.var.len) >= 0;
+}
+
 static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     if (!lo) return num(1);
     if (lo->kind == RS_EXPR_TUPLE_LIT && lo->u.tuple_lit.elems.count == 0)
@@ -7382,7 +7389,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     subject = pattern_subject(l, subject, lo);
     if (lo->kind == RS_EXPR_AT_PATTERN)
         return pattern_value(l, subject, lo->u.at_pattern.subpat);
-    if (lo->kind == RS_EXPR_VAR) return num(1);
+    if (lo->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo)) return num(1);
     if (lo->kind == RS_EXPR_PATH && subject.type.kind != RS_TY_ENUM)
         return num(1);
     if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
@@ -7405,7 +7412,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
             if (lo->u.path.is_struct_lit) {
                 for (size_t i = 0; i < lo->u.path.field_count; i++) {
                     const RsFieldInit *f = &lo->u.path.fields[i];
-                    if (f->value->kind == RS_EXPR_VAR) continue;
+                    if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
                     unsigned fid = f->index;
                     if (fid >= psd->field_count) continue;
                     Type ft = field_type(&psd->fields[fid]);
@@ -7416,7 +7423,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
             } else if (lo->u.path.is_call) {
                 for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++) {
                     const RsExpr *el = lo->u.path.args.items[i];
-                    if (el->kind == RS_EXPR_VAR) continue;
+                    if (el->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, el)) continue;
                     Type ft = field_type(&psd->fields[i]);
                     Value fv = fetch(l, ft, pv.w, (int)pr.offsets[i]);
                     Wire cond = pattern_value(l, fv, el);
@@ -7424,7 +7431,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
                 }
             }
         } else if (lo->u.path.is_call && lo->u.path.args.count == 1 &&
-                   lo->u.path.args.items[0]->kind != RS_EXPR_VAR) {
+                   !(lo->u.path.args.items[0]->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo->u.path.args.items[0]))) {
             Type pt = variant_type(ev);
             if (pt.kind != RS_TY_VOID && !rs_type_is_unresolved(pt.kind) &&
                 !(pt.kind == RS_TY_TUPLE && pt.id < 0)) {
@@ -7442,7 +7449,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
         Wire test = num(1);
         for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
             const RsFieldInit *f = &lo->u.struct_lit.fields[i];
-            if (f->value->kind == RS_EXPR_VAR) continue;
+            if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
             unsigned fid = f->index;
             if (fid >= psd->field_count) continue;
             Type ft = field_type(&psd->fields[fid]);
@@ -7458,7 +7465,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
         Wire test = num(1);
         for (size_t i = 0; i < td->count && i < lo->u.tuple_lit.elems.count; i++) {
             const RsExpr *el = lo->u.tuple_lit.elems.items[i];
-            if (el->kind == RS_EXPR_VAR) continue;
+            if (el->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, el)) continue;
             Type ft = tuple_elem_type(td, i);
             Value fv = fetch(l, ft, subject.w, r.offsets[i]);
             Wire cond = pattern_value(l, fv, el);
@@ -7585,8 +7592,9 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
     }
     subject = pattern_subject(l, subject, lo);
     if (lo->kind == RS_EXPR_VAR) {
-        bind_pattern_value(l, subject, lo->binding_mut,
-                           lo->u.var.name, lo->u.var.len);
+        if (!pattern_is_const_var(l->mod, lo))
+            bind_pattern_value(l, subject, lo->binding_mut,
+                               lo->u.var.name, lo->u.var.len);
         return;
     }
     if (lo->kind == RS_EXPR_PATH && subject.type.kind != RS_TY_ENUM) {
@@ -7673,7 +7681,7 @@ static void bind_pattern_vars(Lower *l, Value subject, const RsExpr *lo) {
 static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     if (p->is_wildcard) return num(1);
     const RsExpr *lo = p->lo;
-    if (lo && lo->kind == RS_EXPR_VAR) return num(1);
+    if (lo && lo->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo)) return num(1);
     if (lo && lo->kind == RS_EXPR_TUPLE_LIT && lo->u.tuple_lit.elems.count == 0)
         return num(1);
     if (lo && lo->kind == RS_EXPR_BINARY &&
@@ -7702,7 +7710,7 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
             if (lo->u.path.is_struct_lit) {
                 for (size_t i = 0; i < lo->u.path.field_count; i++) {
                     const RsFieldInit *f = &lo->u.path.fields[i];
-                    if (f->value->kind == RS_EXPR_VAR) continue;
+                    if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
                     unsigned fid = f->index;
                     if (fid >= psd->field_count) continue;
                     Type ft = field_type(&psd->fields[fid]);
@@ -7713,7 +7721,7 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
             } else if (lo->u.path.is_call) {
                 for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++) {
                     const RsExpr *el = lo->u.path.args.items[i];
-                    if (el->kind == RS_EXPR_VAR) continue;
+                    if (el->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, el)) continue;
                     Type ft = field_type(&psd->fields[i]);
                     Value fv = fetch(l, ft, pv.w, (int)pr.offsets[i]);
                     Wire eq = pattern_value(l, fv, el);
@@ -7721,7 +7729,7 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
                 }
             }
         } else if (lo->u.path.is_call && lo->u.path.args.count == 1 &&
-                   lo->u.path.args.items[0]->kind != RS_EXPR_VAR) {
+                   !(lo->u.path.args.items[0]->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo->u.path.args.items[0]))) {
             Type pt = variant_type(ev);
             if (pt.kind != RS_TY_VOID && !rs_type_is_unresolved(pt.kind) &&
                 !(pt.kind == RS_TY_TUPLE && pt.id < 0)) {
@@ -7739,7 +7747,7 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
         Wire test = num(1);
         for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
             const RsFieldInit *f = &lo->u.struct_lit.fields[i];
-            if (f->value->kind == RS_EXPR_VAR) continue;
+            if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
             unsigned fid = f->index;
             if (fid >= psd->field_count) continue;
             Type ft = field_type(&psd->fields[fid]);
@@ -8087,6 +8095,18 @@ static Value lower_simd_intrinsic(Lower *l, const RsExpr *e) {
 }
 
 static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
+    /* A local bound directly to a function item (including a closure
+     * literal, possibly block-wrapped) calls it directly when it has no
+     * captures to forward. */
+    if (e->u.call.callee_expr && e->u.call.callee_expr->kind == RS_EXPR_VAR &&
+        e->u.call.callee_expr->binding < l->count) {
+        Binding *bp = &l->locals[e->u.call.callee_expr->binding];
+        if (bp->fn_id > 0) {
+            const RsFn *bfn = &l->mod->fns[bp->fn_id - 1];
+            if (bfn->closure_cap_count == 0)
+                return invoke(l, bfn, NULL, &e->u.call.args);
+        }
+    }
     Value tv = expression(l, e->u.call.callee_expr);
     if (tv.type.kind == RS_TY_STRUCT && tv.type.id >= 0 &&
         (size_t)tv.type.id < l->mod->struct_count) {

@@ -6971,6 +6971,14 @@ static RsExpr *parse_primary(RsParser *p) {
         RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
         blk->type = RS_TY_INFER;
         parse_block(p, &blk->u.if_expr.then_blk);
+        /* A block consisting solely of a closure literal is just the
+         * closure (2015 style `{|i| ...}` closures). */
+        if (blk->u.if_expr.then_blk.count == 0 &&
+            blk->u.if_expr.then_blk.tail &&
+            blk->u.if_expr.then_blk.tail->kind == RS_EXPR_VAR &&
+            blk->u.if_expr.then_blk.tail->u.var.len >= 12 &&
+            memcmp(blk->u.if_expr.then_blk.tail->u.var.name, "_rs_closure_", 12) == 0)
+            return blk->u.if_expr.then_blk.tail;
         return blk;
     }
     if (tok.kind == RS_TOK_CONST) {
@@ -13154,7 +13162,21 @@ static void parse_impl(RsParser *p) {
                         target_tn = p->mod->enums[target_id].name;
                         target_tnl = p->mod->enums[target_id].name_len;
                     }
-                } else if (gtrc == 0 && target_path.count == 1) {
+                }
+                if (target_id < 0 && target_path.count == 1) {
+                    /* Builtin/prelude templates (Vec, Box, ...) may not be
+                     * module-graph items; find them by name directly. */
+                    const char *ls = target_path.segs[0];
+                    size_t ll = target_path.lens[0];
+                    int psid = rs_find_struct(p->mod, ls, ll);
+                    if (psid >= 0 && (size_t)psid < p->mod->struct_count) {
+                        target_id = psid;
+                        target_tp_count = p->mod->structs[psid].type_param_count;
+                        target_tn = p->mod->structs[psid].name;
+                        target_tnl = p->mod->structs[psid].name_len;
+                    }
+                }
+                if (target_id < 0 && gtrc == 0 && target_path.count == 1) {
                     const char *ls = target_path.segs[0];
                     size_t ll = target_path.lens[0];
                     int peid = rs_find_enum(p->mod, ls, ll);

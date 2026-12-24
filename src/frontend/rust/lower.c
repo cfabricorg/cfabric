@@ -1364,6 +1364,33 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
             return const_scalar_value(l, t, e->u.if_expr.else_blk.tail, out);
         return false;
     }
+    if (e->kind == RS_EXPR_UNARY && e->u.unary.op == RS_UN_DEREF) {
+        const RsExpr *inner = e->u.unary.operand;
+        unsigned followed2[16];
+        int nfollowed2 = 0;
+        for (int depth = 0; depth < 16 && inner; depth++) {
+            if (inner->kind == RS_EXPR_BORROW) {
+                inner = inner->u.borrow.expr;
+                continue;
+            }
+            if (inner->kind == RS_EXPR_VAR && inner->constant) {
+                unsigned ci = inner->constant - 1;
+                if (ci >= l->mod->const_count || l->evaluating[ci]) {
+                    inner = NULL;
+                    break;
+                }
+                l->evaluating[ci] = true;
+                if (nfollowed2 < 16) followed2[nfollowed2++] = ci;
+                inner = l->mod->consts[ci].value;
+                continue;
+            }
+            break;
+        }
+        bool ok = inner && const_scalar_value(l, t, inner, out);
+        for (int fi2 = 0; fi2 < nfollowed2; fi2++)
+            l->evaluating[followed2[fi2]] = false;
+        return ok;
+    }
     if (e->kind == RS_EXPR_FIELD &&
         e->u.field.base && e->u.field.base->kind == RS_EXPR_STRUCT_LIT) {
         const RsExpr *base = e->u.field.base;

@@ -1797,6 +1797,21 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         return;
     }
     if (pat->kind == RS_EXPR_VAR) {
+        int cid = rs_find_const(ctx->mod, pat->u.var.name, pat->u.var.len);
+        if (cid >= 0 && !find_sym(ctx, pat->u.var.name, pat->u.var.len)) {
+            /* A name resolving to a const/static item is a constant
+             * pattern, not a binding. */
+            RsConstDef *cd = &ctx->mod->consts[cid];
+            check_const_once(ctx->mod, cd);
+            pat->constant = (unsigned)cid + 1;
+            pat->type = cd->type;
+            pat->struct_id = cd->struct_id;
+            pat->elem_type = cd->elem_type;
+            pat->elem_struct_id = cd->elem_struct_id;
+            pat->array_len = cd->array_len;
+            pat->array_inner_len = cd->array_inner_len;
+            return;
+        }
         if (!(pat->u.var.len == 1 && pat->u.var.name[0] == '_'))
             push_pattern_binding(ctx, pat->u.var.name, pat->u.var.len,
                                  bind_mut || pat->binding_mut,
@@ -5045,6 +5060,48 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 if (ctx->mod->ptrs[psid].is_fn) {
                     const RsPtrDef *fpd = &ctx->mod->ptrs[psid];
+                    /* A local bound to a closure literal: patch the
+                     * closure's unknown params from the arguments, check
+                     * it once to infer the return, and call it directly. */
+                    if (ce->kind == RS_EXPR_VAR) {
+                        const RsSym *csym = find_sym(ctx, ce->u.var.name, ce->u.var.len);
+                        const RsExpr *cinit = (csym && csym->decl &&
+                                               csym->decl->kind == RS_STMT_LET)
+                                                  ? csym->decl->u.let_s.init : NULL;
+                        while (cinit && cinit->kind == RS_EXPR_IF &&
+                               cinit->u.if_expr.cond &&
+                               cinit->u.if_expr.cond->kind == RS_EXPR_BOOL &&
+                               cinit->u.if_expr.cond->u.bool_val &&
+                               !cinit->u.if_expr.has_else)
+                            cinit = cinit->u.if_expr.then_blk.tail;
+                        if (cinit && cinit->kind == RS_EXPR_VAR &&
+                            cinit->u.var.len >= 12 &&
+                            memcmp(cinit->u.var.name, "_rs_closure_", 12) == 0) {
+                            RsFn *cfn = (RsFn *)find_fn(ctx->mod, cinit->u.var.name,
+                                                        cinit->u.var.len);
+                            if (cfn && cfn->closure_cap_count == 0 &&
+                                cfn->param_count == e->u.call.args.count) {
+                                for (size_t ai = 0; ai < e->u.call.args.count; ai++) {
+                                    RsExpr *arg = e->u.call.args.items[ai];
+                                    if (rs_type_is_unresolved(cfn->params[ai].type) &&
+                                        !rs_type_is_unresolved(arg->type)) {
+                                        cfn->params[ai].type = arg->type;
+                                        cfn->params[ai].struct_id = arg->struct_id;
+                                        cfn->params[ai].elem_type = arg->elem_type;
+                                        cfn->params[ai].elem_struct_id = arg->elem_struct_id;
+                                        cfn->params[ai].array_len = arg->array_len;
+                                        cfn->checked = false;
+                                    }
+                                }
+                                if (!cfn->checked)
+                                    check_fn_once(ctx->mod, cfn);
+                                e->callee = cfn;
+                                e->type = cfn->ret_type;
+                                e->struct_id = cfn->ret_struct_id;
+                                break;
+                            }
+                        }
+                    }
                     for (size_t ai = 0; ai < e->u.call.args.count &&
                                        ai < fpd->fn_arg_count; ai++) {
                         contextualize_arg(ctx, e->u.call.args.items[ai],
@@ -5235,6 +5292,45 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->u.call.callee_expr = ce;
             e->type = sym->type;
             e->struct_id = sym->struct_id;
+            {
+                /* Local bound to a closure literal: patch the closure's
+                 * unknown params from these arguments and infer its body. */
+                const RsExpr *cinit = (sym->decl &&
+                                       sym->decl->kind == RS_STMT_LET)
+                                          ? sym->decl->u.let_s.init : NULL;
+                while (cinit && cinit->kind == RS_EXPR_IF &&
+                       cinit->u.if_expr.cond &&
+                       cinit->u.if_expr.cond->kind == RS_EXPR_BOOL &&
+                       cinit->u.if_expr.cond->u.bool_val &&
+                       !cinit->u.if_expr.has_else)
+                    cinit = cinit->u.if_expr.then_blk.tail;
+                if (cinit && cinit->kind == RS_EXPR_VAR &&
+                    cinit->u.var.len >= 12 &&
+                    memcmp(cinit->u.var.name, "_rs_closure_", 12) == 0) {
+                    RsFn *cfn = (RsFn *)find_fn(ctx->mod, cinit->u.var.name,
+                                                cinit->u.var.len);
+                    if (cfn && cfn->closure_cap_count == 0 &&
+                        cfn->param_count == e->u.call.args.count) {
+                        for (size_t ai = 0; ai < e->u.call.args.count; ai++) {
+                            RsExpr *arg = e->u.call.args.items[ai];
+                            if (rs_type_is_unresolved(cfn->params[ai].type) &&
+                                !rs_type_is_unresolved(arg->type)) {
+                                cfn->params[ai].type = arg->type;
+                                cfn->params[ai].struct_id = arg->struct_id;
+                                cfn->params[ai].elem_type = arg->elem_type;
+                                cfn->params[ai].elem_struct_id = arg->elem_struct_id;
+                                cfn->params[ai].array_len = arg->array_len;
+                                cfn->checked = false;
+                            }
+                        }
+                        if (!cfn->checked)
+                            check_fn_once(ctx->mod, cfn);
+                        e->callee = cfn;
+                        e->type = cfn->ret_type;
+                        e->struct_id = cfn->ret_struct_id;
+                    }
+                }
+            }
             if (sym->type == RS_TY_PTR && sym->struct_id >= 0 &&
                 (size_t)sym->struct_id < ctx->mod->ptr_count) {
                 int psid = sym->struct_id;
@@ -8759,7 +8855,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             check_field_pattern(ctx, sf, pf->value, subject_mut);
                         }
                     } else if (pat->lo && pat->lo->kind == RS_EXPR_VAR) {
-                        if (!(pat->lo->u.var.len == 1 &&
+                        int ccid = rs_find_const(ctx->mod, pat->lo->u.var.name,
+                                                 pat->lo->u.var.len);
+                        if (ccid >= 0 && !find_sym(ctx, pat->lo->u.var.name,
+                                                   pat->lo->u.var.len)) {
+                            RsConstDef *cd = &ctx->mod->consts[ccid];
+                            check_const_once(ctx->mod, cd);
+                            pat->lo->constant = (unsigned)ccid + 1;
+                            pat->lo->type = cd->type;
+                            pat->lo->struct_id = cd->struct_id;
+                            pat->lo->elem_type = cd->elem_type;
+                            pat->lo->elem_struct_id = cd->elem_struct_id;
+                            pat->lo->array_len = cd->array_len;
+                            pat->lo->array_inner_len = cd->array_inner_len;
+                        } else if (!(pat->lo->u.var.len == 1 &&
                               pat->lo->u.var.name[0] == '_')) {
                             push_pattern_binding(ctx, pat->lo->u.var.name,
                                                  pat->lo->u.var.len,

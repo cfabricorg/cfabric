@@ -4415,6 +4415,31 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_patterns_and_block_closures():
+    # Module constants in patterns match by value (not as bindings);
+    # block-wrapped closures are callable like plain closures.
+    src = (
+        "const FOO: isize = 10;\n"
+        "const BAR: isize = 3;\n"
+        "const C: &'static isize = &1000;\n"
+        "static D: isize = *C;\n"
+        "fn main() {\n"
+        "    let x: isize = 3;\n"
+        "    assert_eq!(match x { FOO => 1, BAR => 2, _ => 3 }, 2);\n"
+        "    let y = match 7 { v => v + 1, _ => 0 };\n"
+        "    assert_eq!(y, 8);\n"
+        "    assert_eq!(D, 1000);\n"
+        "    let f = {|i| i + 1};\n"
+        "    assert_eq!(f(41), 42);\n"
+        "    let g = {|i| i};\n"
+        "    assert_eq!(g(2), 2);\n"
+        "    assert_eq!(g(5), 5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_float_abs_and_const_eval():
     # Float abs() uses OP_FABS, and float/comparison statics evaluate
     # their initializers with real float arithmetic.
@@ -4993,6 +5018,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_const_patterns_and_block_closures()
     test_general_float_abs_and_const_eval()
     test_general_box_and_raw_ptr_equality()
     test_general_ptr_null_and_prim_operator()
