@@ -393,6 +393,26 @@ static Value convert(Lower *l, Type t, Value v) {
                 impl_id = 0;
             }
         }
+        if (impl_id < 0 && tn) {
+            /* char literals are modelled as i64 integers in this frontend;
+             * an impl for char therefore satisfies an i64 receiver. */
+            bool want_char = tl == 3 && memcmp(tn, "i64", 3) == 0;
+            bool want_i64 = tl == 4 && memcmp(tn, "char", 4) == 0;
+            if (want_char || want_i64) {
+                for (size_t ai2 = 0; ai2 < l->mod->trait_impl_count; ai2++) {
+                    const RsTraitImpl *ti2 = &l->mod->trait_impls[ai2];
+                    const char *an2 = want_char ? "char" : "i64";
+                    size_t anl2 = want_char ? 4 : 3;
+                    if (ti2->trait_len == dd->trait_len &&
+                        memcmp(ti2->trait_name, dd->trait_name, dd->trait_len) == 0 &&
+                        ti2->type_len == anl2 &&
+                        memcmp(ti2->type_name, an2, anl2) == 0) {
+                        impl_id = (int)ai2;
+                        break;
+                    }
+                }
+            }
+        }
         if (impl_id < 0) {
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "type '%.*s' does not implement trait '%.*s'",

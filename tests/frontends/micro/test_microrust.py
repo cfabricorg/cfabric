@@ -4415,6 +4415,33 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_glob_variants_nested_types_dyn():
+    # Glob-imported tuple/unit variants work as bare constructors;
+    # nested item definitions resolve regardless of order; bare trait
+    # objects with assoc bindings type as dyn; char literals are u32.
+    src = (
+        "enum E { A(i32), B }\n"
+        "use E::*;\n"
+        "trait Foo { type A; fn boo(&self) -> Self::A; }\n"
+        "impl Foo for char { type A = i32; fn boo(&self) -> i32 { 7 } }\n"
+        "fn baz(x: &Foo<A=i32>) -> i32 { x.boo() }\n"
+        "fn main() {\n"
+        "    let e = A(41);\n"
+        "    assert_eq!(match e { A(x) => x + 1, B => 0 }, 42);\n"
+        "    let u = B;\n"
+        "    assert_eq!(match u { A(x) => x, B => 7 }, 7);\n"
+        "    assert_eq!(baz(&'a'), 7);\n"
+        "    struct Outer { w: Inner }\n"
+        "    struct Inner { a: isize }\n"
+        "    let mut p = Outer { w: Inner { a: 1 } };\n"
+        "    p.w.a = 2;\n"
+        "    assert_eq!(p.w.a, 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_const_patterns_and_block_closures():
     # Module constants in patterns match by value (not as bindings);
     # block-wrapped closures are callable like plain closures.
@@ -5018,6 +5045,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_glob_variants_nested_types_dyn()
     test_general_const_patterns_and_block_closures()
     test_general_float_abs_and_const_eval()
     test_general_box_and_raw_ptr_equality()
