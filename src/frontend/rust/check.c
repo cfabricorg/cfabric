@@ -7579,6 +7579,54 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (shared_path)
                 RS_SHIM(RS_SHIM_CHECK_SHARED_POINTER, e->span);
+            bool cell_path_seg = false;
+            bool cell_path_unsafe = false;
+            {
+                size_t seg = 0;
+                for (size_t si2 = 0; si2 <= e->u.path.type_len; si2++) {
+                    if (si2 == e->u.path.type_len ||
+                        (si2 + 1 < e->u.path.type_len &&
+                         e->u.path.type_name[si2] == '_' &&
+                         e->u.path.type_name[si2 + 1] == '_')) {
+                        size_t sl2 = si2 - seg;
+                        if (sl2 == 4 && memcmp(e->u.path.type_name + seg, "Cell", 4) == 0)
+                            cell_path_seg = true;
+                        if (sl2 == 10 && memcmp(e->u.path.type_name + seg, "UnsafeCell", 10) == 0) {
+                            cell_path_seg = true;
+                            cell_path_unsafe = true;
+                        }
+                        seg = si2 + 2;
+                        si2 = seg - 1;
+                    }
+                }
+            }
+            if (shared_path && cell_path_seg &&
+                e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0 &&
+                e->u.path.args.count == 1) {
+                /* Cell::new(v) is a real Cell<T> cell, not a transparent
+                 * wrapper: keep the path expr typed as the Cell instance. */
+                RsExpr *arg = e->u.path.args.items[0];
+                RsTypeKind aty = RS_TY_INFER;
+                int asid = -1;
+                if (e->explicit_type_count > 0) {
+                    aty = e->explicit_types[0];
+                    asid = e->explicit_sids[0];
+                    contextualize_expr(ctx->mod, arg, aty, asid);
+                }
+                check_expr(ctx, arg);
+                if (aty == RS_TY_INFER) { aty = arg->type; asid = arg->struct_id; }
+                int ctpl = rs_find_struct(ctx->mod,
+                    cell_path_unsafe ? "UnsafeCell" : "Cell",
+                    cell_path_unsafe ? 10 : 4);
+                if (ctpl < 0)
+                    ctpl = rs_find_struct(ctx->mod, e->u.path.type_name, e->u.path.type_len);
+                int csid = ctpl >= 0 ? rs_intern_generic_struct1(ctx->mod, ctpl, aty, asid, e->span) : -1;
+                if (csid < 0)
+                    cf_micro_diag_error_at(e->span.line, e->span.col, "Cell prelude type is unavailable");
+                e->type = RS_TY_STRUCT;
+                e->struct_id = csid;
+                break;
+            }
             if (shared_path &&
                 e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0 &&
                 e->u.path.args.count == 1) {
@@ -9063,13 +9111,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         has_wild = true;
                         break;
                     }
-                    if (pat->lo && pat->lo->kind == RS_EXPR_PATH) {
-                        int vid = rs_find_enum_variant(ed, pat->lo->u.path.member,
-                                                       pat->lo->u.path.member_len);
+                    const RsExpr *plo = pat->lo;
+                    while (plo && plo->kind == RS_EXPR_BORROW)
+                        plo = plo->u.borrow.expr;
+                    if (plo && plo->kind == RS_EXPR_VAR &&
+                        rs_find_enum_variant(ed, plo->u.var.name, plo->u.var.len) >= 0)
+                        covered[rs_find_enum_variant(ed, plo->u.var.name, plo->u.var.len)] = true;
+                    else if (plo && plo->kind == RS_EXPR_PATH) {
+                        int vid = rs_find_enum_variant(ed, plo->u.path.member,
+                                                       plo->u.path.member_len);
                         if (vid >= 0 && vid < 64) covered[vid] = true;
-                        else if (pat->lo->u.path.type_len > 0 &&
-                                 !(pat->lo->u.path.type_len == ed->name_len &&
-                                   memcmp(pat->lo->u.path.type_name, ed->name,
+                        else if (plo->u.path.type_len > 0 &&
+                                 !(plo->u.path.type_len == ed->name_len &&
+                                   memcmp(plo->u.path.type_name, ed->name,
                                           ed->name_len) == 0))
                             saw_foreign_path = true;
                     }
@@ -14159,6 +14213,54 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 (ml == 8 && memcmp(mn, "try_lock", 8) == 0) ||
                 (ml == 4 && memcmp(mn, "read", 4) == 0) ||
                 (ml == 5 && memcmp(mn, "write", 5) == 0);
+            {
+                /* `(&opt).unwrap()` and friends: keep the real method name
+                 * and type it from the pointed-to enum's payload. */
+                RsTypeKind ukind = recv->type;
+                int usid = recv->struct_id;
+                if (ukind == RS_TY_PTR && usid >= 0 &&
+                    (size_t)usid < ctx->mod->ptr_count) {
+                    ukind = ctx->mod->ptrs[usid].elem_type;
+                    usid = ctx->mod->ptrs[usid].elem_struct_id;
+                }
+                bool uw_family =
+                    (ml == 6 && memcmp(mn, "unwrap", 6) == 0) ||
+                    (ml == 6 && memcmp(mn, "expect", 6) == 0) ||
+                    (ml == 9 && memcmp(mn, "unwrap_or", 9) == 0) ||
+                    (ml == 14 && memcmp(mn, "unwrap_or_else", 14) == 0) ||
+                    (ml == 17 && memcmp(mn, "unwrap_or_default", 17) == 0);
+                bool is_family =
+                    e->u.method_call.args.count == 0 &&
+                    ((ml == 7 && memcmp(mn, "is_some", 7) == 0) ||
+                     (ml == 7 && memcmp(mn, "is_none", 7) == 0) ||
+                     (ml == 6 && memcmp(mn, "is_ok", 6) == 0) ||
+                     (ml == 7 && memcmp(mn, "is_err", 7) == 0));
+                if (ukind == RS_TY_ENUM && usid >= 0 &&
+                    (size_t)usid < ctx->mod->enum_count &&
+                    (uw_family || is_family)) {
+                    const RsEnumDef *ued = &ctx->mod->enums[usid];
+                    e->u.method_call.recv_struct_id = usid;
+                    if (is_family) {
+                        e->type = RS_TY_BOOL;
+                        e->struct_id = -1;
+                    } else {
+                        int okv2 = rs_find_enum_variant(ued, "Some", 4);
+                        if (okv2 < 0) okv2 = rs_find_enum_variant(ued, "Ok", 2);
+                        if (okv2 >= 0 && ued->variants[okv2].has_payload) {
+                            e->type = ued->variants[okv2].payload_type;
+                            e->struct_id = ued->variants[okv2].payload_struct_id;
+                            e->elem_type = ued->variants[okv2].payload_elem_type;
+                            e->elem_struct_id = ued->variants[okv2].payload_elem_struct_id;
+                            e->array_len = ued->variants[okv2].payload_array_len;
+                            e->array_inner_len = ued->variants[okv2].payload_array_inner_len;
+                        } else {
+                            e->type = RS_TY_INFER;
+                            e->struct_id = -1;
+                        }
+                    }
+                    break;
+                }
+            }
             if (lockish ||
                 (ml == 6 && memcmp(mn, "unwrap", 6) == 0) ||
                 (ml == 6 && memcmp(mn, "expect", 6) == 0) ||
@@ -14197,6 +14299,58 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 e->u.method_call.recv_struct_id = recv->struct_id;
                 break;
+            }
+            {
+                /* Cell<T>/UnsafeCell<T> get/set/replace/take are lowered
+                 * against the heap cell in method(). */
+                int csid2 = -1;
+                RsTypeKind rkind = recv->type;
+                int rsid2 = recv->struct_id;
+                if (rkind == RS_TY_PTR && rsid2 >= 0 &&
+                    (size_t)rsid2 < ctx->mod->ptr_count) {
+                    rkind = ctx->mod->ptrs[rsid2].elem_type;
+                    rsid2 = ctx->mod->ptrs[rsid2].elem_struct_id;
+                }
+                if (rkind == RS_TY_STRUCT && rsid2 >= 0 &&
+                    (size_t)rsid2 < ctx->mod->struct_count) {
+                    const RsStructDef *csd2 = &ctx->mod->structs[rsid2];
+                    bool is_cell =
+                        (csd2->name_len >= 4 && memcmp(csd2->name, "Cell", 4) == 0 &&
+                         (csd2->name_len == 4 || csd2->name[4] == '_')) ||
+                        (csd2->name_len >= 10 && memcmp(csd2->name, "UnsafeCell", 10) == 0 &&
+                         (csd2->name_len == 10 || csd2->name[10] == '_'));
+                    bool is_get = ml == 3 && memcmp(mn, "get", 3) == 0;
+                    bool is_get_mut = ml == 7 && memcmp(mn, "get_mut", 7) == 0;
+                    bool is_set = ml == 3 && memcmp(mn, "set", 3) == 0;
+                    bool is_replace = ml == 7 && memcmp(mn, "replace", 7) == 0;
+                    bool is_take = ml == 4 && memcmp(mn, "take", 4) == 0;
+                    bool is_into_inner = ml == 10 && memcmp(mn, "into_inner", 10) == 0;
+                    if (is_cell && (is_get || is_get_mut || is_set || is_replace ||
+                                    is_take || is_into_inner)) {
+                        RsTypeKind ity = RS_TY_INFER;
+                        int isid = -1;
+                        if (csd2->is_instance && csd2->template_arg_count >= 1 &&
+                            !rs_type_is_unresolved(csd2->template_args[0])) {
+                            ity = csd2->template_args[0];
+                            isid = csd2->template_arg_sids[0];
+                        }
+                        e->u.method_call.recv_struct_id = rsid2;
+                        if (is_set) {
+                            e->type = RS_TY_VOID;
+                            e->struct_id = -1;
+                        } else if (is_get_mut) {
+                            e->type = RS_TY_PTR;
+                            e->struct_id = rs_intern_ptr(ctx->mod,
+                                ity == RS_TY_INFER ? RS_TY_U8 : ity, isid, true);
+                        } else {
+                            e->type = ity;
+                            e->struct_id = isid;
+                        }
+                        e->elem_type = ity;
+                        e->elem_struct_id = isid;
+                        break;
+                    }
+                }
             }
             RsTypeKind rk = RS_TY_VOID;
             if ((ml >= 3 && memcmp(mn, "is_", 3) == 0) ||

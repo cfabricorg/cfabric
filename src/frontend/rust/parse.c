@@ -17390,6 +17390,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "DebugTuple", 0);
         register_prelude_struct(mod, "DebugSet", 0);
         register_prelude_struct(mod, "RefCell", 1);
+        register_prelude_struct(mod, "Cell", 1);
+        register_prelude_struct(mod, "UnsafeCell", 1);
         register_prelude_struct(mod, "Ref", 1);
         register_prelude_struct(mod, "RefMut", 1);
         register_prelude_struct(mod, "HashMap", 3);

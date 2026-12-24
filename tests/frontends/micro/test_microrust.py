@@ -4442,6 +4442,56 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_cell_get_set():
+    # Cell::new/get/set/replace/take read and write a real heap cell,
+    # including through a &Cell receiver.
+    src = (
+        "use std::cell::Cell;\n"
+        "fn main() {\n"
+        "    let x = Cell::new(5);\n"
+        "    assert_eq!(x.get(), 5);\n"
+        "    x.set(7);\n"
+        "    assert_eq!(x.get(), 7);\n"
+        "    assert_eq!(x.replace(8), 7);\n"
+        "    assert_eq!(x.take(), 8);\n"
+        "    assert_eq!(x.get(), 0);\n"
+        "    let y = &Cell::new(3);\n"
+        "    y.set(4);\n"
+        "    assert_eq!(y.get(), 4);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_ref_enum_patterns():
+    # `&Some(b)` / `&None` patterns test the tag through the reference,
+    # tuple patterns included, and &Option methods autoderef.
+    src = (
+        "fn select<'r>(x: &'r Option<i32>, y: &'r Option<i32>) -> &'r Option<i32> {\n"
+        "    match (x, y) {\n"
+        "        (&None, &None) => x,\n"
+        "        (&Some(_), _) => x,\n"
+        "        (&None, &Some(_)) => y,\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let y: Option<i32> = Some(3);\n"
+        "    let z = match &y { &Some(b) => *b, &None => 0 };\n"
+        "    assert_eq!(z, 3);\n"
+        "    assert_eq!((&y).unwrap(), 3);\n"
+        "    assert!((&y).is_some());\n"
+        "    assert!(!(&y).is_none());\n"
+        "    let n: Option<i32> = None;\n"
+        "    assert_eq!((&n).unwrap_or(-1), -1);\n"
+        "    let x = None;\n"
+        "    assert_eq!(select(&x, &y).unwrap(), 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_const_nested_fields():
     # Const-eval follows field chains through const references and
     # nested struct literals (s.b, k.c.e), not just a direct literal.
@@ -5142,6 +5192,8 @@ def main():
     test_general_glob_variants_nested_types_dyn()
     test_general_string_len()
     test_general_const_nested_fields()
+    test_general_cell_get_set()
+    test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()
     test_general_vec_clone_and_borrow_call()

@@ -1082,6 +1082,38 @@ static Value path_expr(Lower *l, const RsExpr *e) {
             return fetch(l, t, a.w, 0);
         }
         if (shared_path && e->u.path.is_call && e->u.path.args.count == 1 &&
+            e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0 &&
+            t.kind == RS_TY_STRUCT && t.id >= 0 &&
+            (size_t)t.id < l->mod->struct_count &&
+            l->mod->structs[t.id].field_count >= 1) {
+            const RsStructDef *csd3 = &l->mod->structs[t.id];
+            bool is_cell3 =
+                (csd3->name_len >= 4 && memcmp(csd3->name, "Cell", 4) == 0 &&
+                 (csd3->name_len == 4 || csd3->name[4] == '_')) ||
+                (csd3->name_len >= 10 && memcmp(csd3->name, "UnsafeCell", 10) == 0 &&
+                 (csd3->name_len == 10 || csd3->name[10] == '_'));
+            if (is_cell3) {
+                Type inner3 = csd3->is_instance && csd3->template_arg_count >= 1 &&
+                              !rs_type_is_unresolved(csd3->template_args[0])
+                                  ? type(csd3->template_args[0],
+                                         csd3->template_arg_sids[0])
+                                  : type(RS_TY_INFER, -1);
+                Value val3 = expression(l, e->u.path.args.items[0]);
+                if (rs_type_is_unresolved(inner3.kind) ||
+                    inner3.kind == RS_TY_INFER)
+                    inner3 = val3.type;
+                uint32_t bytes3 = layout(l, inner3).size;
+                if (!bytes3) bytes3 = 1;
+                Wire sz3 = num(bytes3);
+                Wire mem3 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                 scalar(RS_TY_PTR), &sz3, 1);
+                put(l, mem3, 0, convert(l, inner3, val3));
+                Wire dest3 = frame(l, t);
+                store(scalar(RS_TY_PTR), dest3, 0, mem3);
+                return value(t, dest3);
+            }
+        }
+        if (shared_path && e->u.path.is_call && e->u.path.args.count == 1 &&
             e->u.path.member_len == 9 &&
             memcmp(e->u.path.member, "downgrade", 9) == 0) {
             (void)expression(l, e->u.path.args.items[0]);
@@ -4371,6 +4403,72 @@ static Value method(Lower *l, const RsExpr *e) {
         Value vv = vec_method(l, e, a, list, &vec_handled);
         if (vec_handled) return vv;
     }
+    /* Method calls on &Enum (e.g. `(&opt).unwrap()`) autoderef to the
+     * enum value so Option/Result methods see an enum receiver. */
+    while (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+           (size_t)a.type.id < l->mod->ptr_count &&
+           l->mod->ptrs[a.type.id].elem_type == RS_TY_ENUM &&
+           l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
+           (size_t)l->mod->ptrs[a.type.id].elem_struct_id < l->mod->enum_count) {
+        Type et2 = type(RS_TY_ENUM, l->mod->ptrs[a.type.id].elem_struct_id);
+        a = fetch(l, et2, a.w, 0);
+    }
+    /* Cell/UnsafeCell get/set/replace/take act on the heap cell. */
+    {
+        int cell_sid = -1;
+        if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+            (size_t)a.type.id < l->mod->struct_count)
+            cell_sid = a.type.id;
+        else if (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+                 (size_t)a.type.id < l->mod->ptr_count &&
+                 l->mod->ptrs[a.type.id].elem_type == RS_TY_STRUCT)
+            cell_sid = l->mod->ptrs[a.type.id].elem_struct_id;
+        if (cell_sid >= 0 && (size_t)cell_sid < l->mod->struct_count) {
+            const RsStructDef *csd4 = &l->mod->structs[cell_sid];
+            bool is_cell4 =
+                (csd4->name_len >= 4 && memcmp(csd4->name, "Cell", 4) == 0 &&
+                 (csd4->name_len == 4 || csd4->name[4] == '_')) ||
+                (csd4->name_len >= 10 && memcmp(csd4->name, "UnsafeCell", 10) == 0 &&
+                 (csd4->name_len == 10 || csd4->name[10] == '_'));
+            const char *cmn = e->u.method_call.name;
+            size_t cml = e->u.method_call.name_len;
+            bool c_get = cml == 3 && memcmp(cmn, "get", 3) == 0 && !list->count;
+            bool c_get_mut = cml == 7 && memcmp(cmn, "get_mut", 7) == 0 && !list->count;
+            bool c_set = cml == 3 && memcmp(cmn, "set", 3) == 0 && list->count == 1;
+            bool c_replace = cml == 7 && memcmp(cmn, "replace", 7) == 0 && list->count == 1;
+            bool c_take = cml == 4 && memcmp(cmn, "take", 4) == 0 && !list->count;
+            bool c_into = cml == 10 && memcmp(cmn, "into_inner", 10) == 0 && !list->count;
+            if (is_cell4 && csd4->field_count >= 1 &&
+                (c_get || c_get_mut || c_set || c_replace || c_take || c_into)) {
+                RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                Type inner4 = csd4->is_instance && csd4->template_arg_count >= 1 &&
+                              !rs_type_is_unresolved(csd4->template_args[0])
+                                  ? type(csd4->template_args[0],
+                                         csd4->template_arg_sids[0])
+                                  : expr_type(e);
+                Wire heap4 = load(scalar(RS_TY_PTR), a.w, 0);
+                if (c_get_mut) {
+                    Type rt4 = expr_type(e);
+                    return value(rt4.kind == RS_TY_PTR ? rt4
+                                                       : scalar(RS_TY_PTR),
+                                 heap4);
+                }
+                if (c_set) {
+                    Value nv4 = typed_expr(l, list->items[0], inner4);
+                    put(l, heap4, 0, convert(l, inner4, nv4));
+                    return unit();
+                }
+                Value old4 = fetch(l, inner4, heap4, 0);
+                if (c_replace) {
+                    Value nv4 = typed_expr(l, list->items[0], inner4);
+                    put(l, heap4, 0, convert(l, inner4, nv4));
+                } else if (c_take) {
+                    put(l, heap4, 0, default_value(l, inner4));
+                }
+                return old4;
+            }
+        }
+    }
     /* Atomic operations act on the receiver place: read-modify-write the
      * stored value and return the previous one.  Ordering arguments are
      * accepted and ignored (single-threaded lowering). */
@@ -6736,6 +6834,16 @@ static Value method(Lower *l, const RsExpr *e) {
                                (a.type.id >= 0 && (size_t)a.type.id < l->mod->struct_count)
                                    ? l->mod->structs[a.type.id].name : "?",
                                a.type.id);
+    /* Method calls on &Enum (e.g. `(&opt).unwrap()`) autoderef to the
+     * enum value for the Option/Result method lowering below. */
+    while (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+           (size_t)a.type.id < l->mod->ptr_count &&
+           l->mod->ptrs[a.type.id].elem_type == RS_TY_ENUM &&
+           l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
+           (size_t)l->mod->ptrs[a.type.id].elem_struct_id < l->mod->enum_count) {
+        Type et2 = type(RS_TY_ENUM, l->mod->ptrs[a.type.id].elem_struct_id);
+        a = fetch(l, et2, a.w, 0);
+    }
     if (a.type.kind != RS_TY_ENUM) return numeric_method(l, e, a, args);
 
     const RsEnumDef *ed = &l->mod->enums[a.type.id];
@@ -7415,9 +7523,75 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     subject = pattern_subject(l, subject, lo);
     if (lo->kind == RS_EXPR_AT_PATTERN)
         return pattern_value(l, subject, lo->u.at_pattern.subpat);
-    if (lo->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo)) return num(1);
-    if (lo->kind == RS_EXPR_PATH && subject.type.kind != RS_TY_ENUM)
+    if (lo->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo)) {
+        /* `&None` parses as a VAR: a name matching a unit variant of the
+         * (possibly pointed-to) enum subject is a variant test. */
+        Value esubj = subject;
+        if (esubj.type.kind == RS_TY_PTR && esubj.type.id >= 0 &&
+            (size_t)esubj.type.id < l->mod->ptr_count &&
+            l->mod->ptrs[esubj.type.id].elem_type == RS_TY_ENUM)
+            esubj = pattern_deref(l, esubj);
+        if (esubj.type.kind == RS_TY_ENUM && esubj.type.id >= 0 &&
+            (size_t)esubj.type.id < l->mod->enum_count) {
+            const RsEnumDef *eed = &l->mod->enums[esubj.type.id];
+            int evid = rs_find_enum_variant(eed, lo->u.var.name, lo->u.var.len);
+            if (evid >= 0)
+                return cmp(CC_EQ, tag(l, esubj), num(evid));
+        } else if (lo->u.var.len > 0 && lo->u.var.name[0] >= 'A' &&
+                   lo->u.var.name[0] <= 'Z') {
+            for (size_t ei2 = 0; ei2 < l->mod->enum_count; ei2++) {
+                int evid2 = rs_find_enum_variant(&l->mod->enums[ei2],
+                                                 lo->u.var.name, lo->u.var.len);
+                if (evid2 >= 0) {
+                    Wire tagw3;
+                    if (subject.type.kind == RS_TY_PTR ||
+                        subject.type.kind == RS_TY_STRUCT ||
+                        subject.type.kind == RS_TY_ARRAY ||
+                        subject.type.kind == RS_TY_TUPLE)
+                        tagw3 = load(scalar(RS_TY_I32), subject.w, 0);
+                    else
+                        tagw3 = op2(OP_AND, subject.w,
+                                    num((int64_t)0xffffffffLL));
+                    return cmp(CC_EQ, tagw3, num(evid2));
+                }
+            }
+        }
         return num(1);
+    }
+    if (lo->kind == RS_EXPR_PATH && subject.type.kind != RS_TY_ENUM) {
+        /* Unresolved pointee type (e.g. `&x` where x: Option<_> has no
+         * payload to infer from): resolve the enum from the pattern's
+         * type name and test the raw tag word. */
+        int eid2 = -1;
+        if (lo->u.path.type_name && lo->u.path.member) {
+            eid2 = rs_find_enum(l->mod, lo->u.path.type_name, lo->u.path.type_len);
+            if (eid2 < 0) {
+                size_t cut2 = lo->u.path.type_len;
+                for (size_t ci2 = 0; ci2 + 1 < lo->u.path.type_len; ci2++)
+                    if (lo->u.path.type_name[ci2] == '_' &&
+                        lo->u.path.type_name[ci2 + 1] == '_') { cut2 = ci2; break; }
+                if (cut2 < lo->u.path.type_len)
+                    eid2 = rs_find_enum(l->mod, lo->u.path.type_name, cut2);
+            }
+        }
+        if (eid2 >= 0) {
+            const RsEnumDef *ed2 = &l->mod->enums[eid2];
+            int vid2 = rs_find_enum_variant(ed2, lo->u.path.member,
+                                            lo->u.path.member_len);
+            if (vid2 >= 0) {
+                Wire tagw2;
+                if (subject.type.kind == RS_TY_PTR ||
+                    subject.type.kind == RS_TY_STRUCT ||
+                    subject.type.kind == RS_TY_ARRAY ||
+                    subject.type.kind == RS_TY_TUPLE)
+                    tagw2 = load(scalar(RS_TY_I32), subject.w, 0);
+                else
+                    tagw2 = op2(OP_AND, subject.w, num((int64_t)0xffffffffLL));
+                return cmp(CC_EQ, tagw2, num(vid2));
+            }
+        }
+        return num(1);
+    }
     if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
         const RsEnumDef *ed = &l->mod->enums[subject.type.id];
         int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
@@ -7861,12 +8035,25 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
             const RsExpr *lo = p->lo;
             if (!lo) continue;
             if (p->bind_name) {
-                if (subject.type.kind != RS_TY_ENUM) {
+                /* `&Some(b)`: unwrap borrow layers on both the pattern
+                 * (to reach the PATH node) and the subject (to the enum). */
+                const RsExpr *lo2 = lo;
+                Value subj2 = subject;
+                while (lo2 && lo2->kind == RS_EXPR_BORROW) {
+                    subj2 = pattern_deref(l, subj2);
+                    lo2 = lo2->u.borrow.expr;
+                }
+                if (subj2.type.kind != RS_TY_ENUM || !lo2 ||
+                    lo2->kind != RS_EXPR_PATH) {
                     bind_pattern_default(l, lo);
                 } else {
-                    const RsEnumDef *ed = &l->mod->enums[subject.type.id];
-                    int vid = rs_find_enum_variant(ed, lo->u.path.member, lo->u.path.member_len);
-                    Value pv = payload(l, subject, vid);
+                    const RsEnumDef *ed = &l->mod->enums[subj2.type.id];
+                    int vid = rs_find_enum_variant(ed, lo2->u.path.member, lo2->u.path.member_len);
+                    if (vid < 0 || !ed->variants[vid].has_payload) {
+                        bind_pattern_default(l, lo);
+                        continue;
+                    }
+                    Value pv = payload(l, subj2, vid);
                     if (p->bind_ref) {
                         int pid = rs_intern_ptr(l->mod, pv.type.kind, pv.type.id,
                                                 p->bind_mut);
