@@ -6508,6 +6508,30 @@ def test_general_mid_path_turbofish():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_struct_variant_and_local_alias():
+    # Top-level consts constructing enum struct variants (needs
+    # enum bodies parsed before consts), plus fn-local type aliases
+    # shadowing a top-level type of the same name in that fn.
+    src = (
+        "enum E { V1(bool), V2 { dir: i32 } }\n"
+        "const C: E = E::V2 { dir: 3 };\n"
+        "struct Foo { bar: i32 }\n"
+        "fn local() -> i32 {\n"
+        "    type Foo = (i32, i32);\n"
+        "    const ON: Foo = (1, 1);\n"
+        "    ON.0 + ON.1\n"
+        "}\n"
+        "fn main() {\n"
+        "    match C { E::V2 { dir } => assert_eq!(dir, 3), _ => panic!(\"x\") }\n"
+        "    assert_eq!(local(), 2);\n"
+        "    let f = Foo { bar: 9 };\n"
+        "    assert_eq!(f.bar, 9);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6871,6 +6895,7 @@ def main():
     test_general_closure_struct_pattern_param()
     test_general_match_block_arms_and_shadowed_struct_lit()
     test_general_mid_path_turbofish()
+    test_general_const_struct_variant_and_local_alias()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

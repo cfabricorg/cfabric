@@ -116,6 +116,8 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled);
 
 static void skip_parser_braces(RsParser *p);
 
+static void parse_type_alias_item(RsParser *p);
+
 static RsExpr *parse_pattern_expr(RsParser *p);
 
 static RsExpr *parse_pattern_expr_ext(RsParser *p);
@@ -343,6 +345,10 @@ typedef struct {
 static RsTypeAlias s_type_aliases[1024];
 
 static size_t s_type_alias_count = 0;
+
+/* Aliases at indices >= this are local to the innermost block
+ * currently being parsed (fn/block-local type aliases). */
+static size_t s_local_alias_base = 0;
 
 static bool is_builtin_trait_name(const char *name, size_t len);
 
@@ -5030,6 +5036,86 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
 
 
+    /* Fn/block-local type alias shadows outer types of the same
+     * name within its block. */
+    if (cur(p)->kind == RS_TOK_ID && s_local_alias_base < s_type_alias_count &&
+
+        !(s_active_tps && rs_active_tp_index(cur(p)->text,
+
+                                            cur(p)->text_len) >= 0)) {
+
+        for (size_t ai = s_local_alias_base; ai < s_type_alias_count; ai++) {
+
+            RsTypeAlias *al = &s_type_aliases[ai];
+
+            bool eq = al->len == cur(p)->text_len &&
+
+                      memcmp(al->name, cur(p)->text, cur(p)->text_len) == 0;
+
+            if (!eq && al->len > cur(p)->text_len &&
+
+                memcmp(al->name + al->len - cur(p)->text_len, cur(p)->text,
+
+                       cur(p)->text_len) == 0 &&
+
+                (al->name[al->len - cur(p)->text_len - 1] == '_' ||
+
+                 al->name[al->len - cur(p)->text_len - 1] == ':'))
+
+                eq = true;
+
+            if (!eq) continue;
+
+            RsTok id = *cur(p);
+
+            advance(p);
+
+            RsTypeKind aty = al->type;
+
+            int asid = al->struct_id;
+
+            RsTypeKind aety = al->elem_type;
+
+            int aesid = al->elem_struct_id;
+
+            size_t aalen = al->array_len;
+
+            if (cur(p)->kind == RS_TOK_LT) {
+
+                RsTypeKind at[8];
+
+                int as[8];
+
+                size_t ac[8] = {0};
+
+                size_t acount = parse_type_arg_list(p, at, as, ac);
+
+                if (al->tp_count > 0 && acount > 0)
+
+                    rs_subst_generic_type(p->mod, &aty, &asid,
+
+                                          &aety, &aesid, &aalen,
+
+                                          at, as, al->tp_count, id.span);
+
+            }
+
+            if (out_struct_id) *out_struct_id = asid;
+
+            if (out_elem_type) *out_elem_type = aety;
+
+            if (out_elem_sid) *out_elem_sid = aesid;
+
+            if (out_arr_len) *out_arr_len = aalen;
+
+            if (out_arr_inner_len) *out_arr_inner_len = 0;
+
+            return aty;
+
+        }
+
+    }
+
     if (match(p, RS_TOK_LT)) {
 
         const char *self_name = NULL;
@@ -8556,7 +8642,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
     if (!resolved_name)
 
-        cf_micro_diag_error_at(id.span.line, id.span.col,
+    cf_micro_diag_error_at(id.span.line, id.span.col,
 
                                "unknown type '%s'", raw_path);
 
@@ -8825,6 +8911,92 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         return RS_TY_INFER;
 
     }
+
+                           /* Fn-local type aliases are not in the mg item table; fall back
+                            * to a direct alias-table lookup by last path segment. */
+                           {
+
+                               const char *seg = raw_path;
+
+                               size_t seglen = strlen(raw_path);
+
+                               for (size_t z = 0; z + 2 < seglen; z++) {
+
+                                   if (seg[z] == ':' && seg[z + 1] == ':') {
+
+                                       seg = seg + z + 2;
+
+                                       seglen = seglen - z - 2;
+
+                                       z = (size_t)-1;
+
+                                   }
+
+                               }
+
+                               for (size_t ai = 0; ai < s_type_alias_count; ai++) {
+
+                                   RsTypeAlias *al = &s_type_aliases[ai];
+
+                                   bool eq = al->len == seglen &&
+
+                                             memcmp(al->name, seg, seglen) == 0;
+
+                                   if (!eq && al->len > seglen &&
+
+                                       memcmp(al->name + al->len - seglen, seg, seglen) == 0 &&
+
+                                       (al->name[al->len - seglen - 1] == '_' ||
+
+                                        al->name[al->len - seglen - 1] == ':'))
+
+                                       eq = true;
+
+                                   if (!eq) continue;
+
+                                   RsTypeKind aty = al->type;
+
+                                   int asid = al->struct_id;
+
+                                   RsTypeKind aety = al->elem_type;
+
+                                   int aesid = al->elem_struct_id;
+
+                                   size_t aalen = al->array_len;
+
+                                   if (cur(p)->kind == RS_TOK_LT) {
+
+                                       RsTypeKind at[8];
+
+                                       int as[8];
+
+                                       size_t ac[8] = {0};
+
+                                       size_t acount = parse_type_arg_list(p, at, as, ac);
+
+                                       if (al->tp_count > 0 && acount > 0)
+
+                                           rs_subst_generic_type(p->mod, &aty, &asid,
+
+                                                                 &aety, &aesid, &aalen,
+
+                                                                 at, as, al->tp_count, id.span);
+
+                                   }
+
+                                   if (out_struct_id) *out_struct_id = asid;
+
+                                   if (out_elem_type) *out_elem_type = aety;
+
+                                   if (out_elem_sid) *out_elem_sid = aesid;
+
+                                   if (out_arr_len) *out_arr_len = aalen;
+
+                                   return aty;
+
+                               }
+
+                           }
 
     cf_micro_diag_error_at(id.span.line, id.span.col,
 
@@ -21041,6 +21213,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
     size_t saved_statics = s_parse_fn_static_count;
 
+    size_t saved_alias_count = s_type_alias_count;
+
+    size_t saved_alias_base = s_local_alias_base;
+
+    s_local_alias_base = s_type_alias_count;
+
     expect(p, RS_TOK_LBRACE);
 
     memset(blk, 0, sizeof(*blk));
@@ -21455,6 +21633,17 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             else parse_struct(p, NULL);
 
             s_parse_item_is_public = saved_pub;
+
+            continue;
+
+        }
+
+        if (tok.kind == RS_TOK_ID && tok.text_len == 4 &&
+
+            memcmp(tok.text, "type", 4) == 0) {
+
+            /* Fn-local type alias: `type Foo = (i32, i32);` */
+            parse_type_alias_item(p);
 
             continue;
 
@@ -23443,6 +23632,10 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     s_parse_local_count = saved_locals;
 
     s_parse_fn_static_count = saved_statics;
+
+    s_type_alias_count = saved_alias_count;
+
+    s_local_alias_base = saved_alias_base;
 
 }
 
@@ -43100,9 +43293,12 @@ static void parse_program_common(const char *source, const char *path,
 
     predeclare_all_type_aliases(mod);
 
-    predeclare_all_consts(mod);
-
+    /* Enum bodies before consts: a const may construct a struct
+     * variant (`Enum::Variant { .. }`), which needs the variant's
+     * payload layout while parsing the initializer. */
     predeclare_all_enum_bodies(mod);
+
+    predeclare_all_consts(mod);
 
     predeclare_all_impl_assoc_types(mod);
 
