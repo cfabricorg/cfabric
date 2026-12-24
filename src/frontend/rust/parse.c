@@ -19637,7 +19637,11 @@ static bool let_tuple_pattern_is_simple(RsParser *p) {
         while (lx.cur.kind == RS_TOK_AMP || lx.cur.kind == RS_TOK_ANDAND)
             rs_lex_next(&lx);
         for (;;) {
-            if (lx.cur.kind == RS_TOK_ID &&
+            if (lx.cur.kind == RS_TOK_MUT)
+
+                rs_lex_next(&lx);
+
+            else             if (lx.cur.kind == RS_TOK_ID &&
                 ((lx.cur.text_len == 3 && memcmp(lx.cur.text, "ref", 3) == 0) ||
                  (lx.cur.text_len == 3 && memcmp(lx.cur.text, "mut", 3) == 0)))
                 rs_lex_next(&lx);

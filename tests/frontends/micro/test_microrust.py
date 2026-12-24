@@ -6532,6 +6532,23 @@ def test_general_const_struct_variant_and_local_alias():
     run_rs(src, expect_out="ok")
 
 
+def test_general_deferred_tuple_let():
+    # Deferred-init tuple lets `let (mut a, mut b);` followed by
+    # later assignments (types inferred from the assignments).
+    src = (
+        "fn main() {\n"
+        "    let (mut a, mut b);\n"
+        "    a = 1;\n"
+        "    b = 2;\n"
+        "    assert_eq!(a + b, 3);\n"
+        "    let (mut c, mut d) = (10, 20);\n"
+        "    assert_eq!(c + d, 30);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6896,6 +6913,7 @@ def main():
     test_general_match_block_arms_and_shadowed_struct_lit()
     test_general_mid_path_turbofish()
     test_general_const_struct_variant_and_local_alias()
+    test_general_deferred_tuple_let()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
