@@ -154,7 +154,8 @@ enum {
 };
 
 static uint32_t x64_host_features(void) {
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    /* CFabric defines __GNUC__ but cannot assemble cpuid or xgetbv yet. */
+#if defined(__x86_64__) && !defined(__CFABRIC__) && (defined(__GNUC__) || defined(__clang__))
     static uint32_t cached;
     static bool have;
     if (have) return cached;
