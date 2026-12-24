@@ -2687,6 +2687,20 @@ static int push_iter_type(RsModule *mod, RsIterDef def) {
     return sid;
 }
 
+int rs_intern_split_ws_iter(RsModule *mod) {
+    for (size_t i = 0; i < mod->iter_count; i++) {
+        RsIterDef *d = &mod->iters[i];
+        if (d->kind == RS_ITER_SPLIT_WS) return d->struct_id;
+    }
+    RsIterDef def;
+    memset(&def, 0, sizeof(def));
+    def.kind = RS_ITER_SPLIT_WS;
+    def.item_type = RS_TY_SLICE;
+    def.item_sid = rs_intern_slice(mod, RS_TY_U8, -1, false);
+    def.option_enum = iter_option_enum(mod, RS_TY_SLICE, def.item_sid);
+    return push_iter_type(mod, def);
+}
+
 int rs_intern_range_iter(RsModule *mod, RsTypeKind item_type, int item_sid) {
     RsIterDef def;
     memset(&def, 0, sizeof(def));
@@ -5419,11 +5433,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (e->u.range_expr.lo) check_expr(ctx, e->u.range_expr.lo);
         if (e->u.range_expr.hi) check_expr(ctx, e->u.range_expr.hi);
         if (e->type == RS_TY_STRUCT && e->struct_id >= 0 &&
-            (size_t)e->struct_id < ctx->mod->struct_count) {
-            const RsStructDef *rsd = &ctx->mod->structs[e->struct_id];
-            if (rsd->iter_def == 0 && rsd->field_count >= 2 &&
-                rsd->name_len >= 5 && memcmp(rsd->name, "Range", 5) == 0)
-                break;
+            (size_t)e->struct_id < ctx->mod->struct_count &&
+            ctx->mod->structs[e->struct_id].iter_def > 0) {
+            break;
         }
         RsTypeKind it = RS_TY_I64;
         if (e->u.range_expr.hi &&
@@ -12364,6 +12376,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
             }
+            if (ml == 16 && memcmp(mn, "split_whitespace", 16) == 0) {
+                e->type = RS_TY_STRUCT;
+                e->struct_id = rs_intern_split_ws_iter(ctx->mod);
+                e->elem_type = RS_TY_SLICE;
+                e->elem_struct_id = -1;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                break;
+            }
             if ((ml == 8 && memcmp(mn, "as_bytes", 8) == 0) ||
                 (ml == 12 && memcmp(mn, "as_bytes_mut", 12) == 0) ||
                 (ml == 6 && memcmp(mn, "as_str", 6) == 0)) {
@@ -15144,6 +15164,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                            (ml == 11 && memcmp(mn, "rotate_left", 11) == 0) ||
                                            (ml == 12 && memcmp(mn, "rotate_right", 12) == 0))) {
                         rty = RS_TY_VOID; rsid = -1; matched = true;
+                    } else if (ac == 0 && ml == 16 &&
+                               memcmp(mn, "split_whitespace", 16) == 0) {
+                        rty = RS_TY_STRUCT;
+                        rsid = rs_intern_split_ws_iter(ctx->mod);
+                        matched = true;
                     }
                     if (matched) {
                         RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);

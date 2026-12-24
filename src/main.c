@@ -1609,6 +1609,9 @@ static char *rust_core_runtime_text(const char *source) {
         "void cf_panic_register(void *jb) { if (cf_panic_sp < 256) cf_panic_jbs[cf_panic_sp++] = jb; }\n"
         "void cf_panic_unregister(void *jb) { while (cf_panic_sp > 0 && cf_panic_jbs[cf_panic_sp - 1] != jb) cf_panic_sp--; if (cf_panic_sp > 0) cf_panic_sp--; }\n"
         "void cf_rust_panic(int line) { if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp((jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n"
+        "void cf_rust_barrier(void *p) { (void)p; }\n"
+        "void cf_vec_push_bits(void *field, size_t elem_size, unsigned long long bits);\n"
+        "void cf_rust_collect_range(void *field, size_t elem_size, unsigned long long lo, unsigned long long hi, int incl) { unsigned long long v = lo; for (;;) { if (incl ? (v > hi) : (v >= hi)) break; cf_vec_push_bits(field, elem_size, v); if (v == hi) break; v++; } }\n"
         "long cf_rust_fmt_f64(char *buf, double v) { if (v != v) { buf[0]='N'; buf[1]='a'; buf[2]='N'; buf[3]=0; return 3; } return snprintf(buf, 64, \"%g\", v); }\n"
         "long cf_rust_fmt_f32(char *buf, float v) { return cf_rust_fmt_f64(buf, (double)v); }\n";
     char *scanned = source ? cf_rt_core_unit_text(source) : NULL;

@@ -562,6 +562,46 @@ void cf_panic_unregister(void *jb) {
     if (cf_panic_sp > 0) cf_panic_sp--;
 }
 
+/* Optimizer barrier: taking the address in an extern call forces
+ * preceding stores to the pointed-to frame to materialize. */
+void cf_rust_barrier(void *p) { (void)p; }
+
+/* Collect a numeric range into a Vec handle field. Done in C because
+ * the equivalent IR loop lags one iteration behind under flop
+ * promotion of the iterator state slots. Items are <= 8 bytes.
+ * The buffer struct mirror must match CfRtBuf in buf_core.c. */
+typedef struct {
+    unsigned char *data;
+    size_t len;
+    size_t cap;
+    size_t elem_size;
+} CfRustBufMirror;
+
+void cf_rust_collect_range(void *field, size_t elem_size,
+                           unsigned long long lo, unsigned long long hi,
+                           int incl) {
+    void **slot = (void **)field;
+    if (!slot || !*slot) return;
+    CfRustBufMirror *buf = (CfRustBufMirror *)*slot;
+    unsigned long long v = lo;
+    for (;;) {
+        if (incl ? (v > hi) : (v >= hi)) break;
+        if (buf->len + 1 > buf->cap) {
+            size_t ncap = buf->cap ? buf->cap : 4u;
+            while (ncap < buf->len + 1) ncap *= 2u;
+            unsigned char *p =
+                (unsigned char *)realloc(buf->data, ncap * buf->elem_size);
+            if (!p) abort();
+            buf->data = p;
+            buf->cap = ncap;
+        }
+        memcpy(buf->data + buf->len * buf->elem_size, &v, elem_size);
+        buf->len++;
+        if (v == hi) break;
+        v++;
+    }
+}
+
 /* Rust f64 Display formatting into a caller buffer (no NUL guarantee
  * needed beyond strlen use); returns length written. Rust spells NaN
  * as "NaN" where %g gives "nan". */
@@ -795,6 +835,8 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "exit")     == 0) return (void *)(uintptr_t)&exit;
     if (strcmp(name, "atexit")   == 0) return (void *)(uintptr_t)&atexit;
     if (strcmp(name, "cf_run_parallel") == 0) return (void *)(uintptr_t)&cf_run_parallel;
+    if (strcmp(name, "cf_rust_barrier") == 0) return (void *)(uintptr_t)&cf_rust_barrier;
+    if (strcmp(name, "cf_rust_collect_range") == 0) return (void *)(uintptr_t)&cf_rust_collect_range;
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
     if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;
     if (strcmp(name, "cf_rust_panic") == 0) return (void *)(uintptr_t)&cf_rust_panic;

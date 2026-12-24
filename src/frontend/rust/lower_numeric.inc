@@ -1478,10 +1478,13 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         b.type.id >= 0 && (size_t)b.type.id < l->mod->ptr_count &&
         !l->mod->ptrs[t.id].is_raw && !l->mod->ptrs[b.type.id].is_raw &&
         l->mod->ptrs[t.id].elem_type == l->mod->ptrs[b.type.id].elem_type &&
-        l->mod->ptrs[t.id].elem_struct_id ==
-            l->mod->ptrs[b.type.id].elem_struct_id &&
-        (l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT ||
-         l->mod->ptrs[t.id].elem_type == RS_TY_ENUM)) {
+        (l->mod->ptrs[t.id].elem_struct_id ==
+             l->mod->ptrs[b.type.id].elem_struct_id ||
+         (l->mod->ptrs[t.id].elem_type >= RS_TY_BOOL &&
+          l->mod->ptrs[t.id].elem_type <= RS_TY_F64)) &&
+        l->mod->ptrs[t.id].elem_type != RS_TY_SLICE &&
+        l->mod->ptrs[t.id].elem_type != RS_TY_DYN &&
+        !rs_type_is_unresolved(l->mod->ptrs[t.id].elem_type)) {
         /* &T == &T compares pointees (raw pointers compare addresses). */
         Type et9 = type(l->mod->ptrs[t.id].elem_type,
                         l->mod->ptrs[t.id].elem_struct_id);

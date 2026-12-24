@@ -5982,6 +5982,26 @@ def test_general_cross_type_eq_and_nested_closure_generic():
     run_rs(src, expect_out="ok")
 
 
+def test_general_range_collect_and_split_whitespace():
+    # Range expressions carry a concrete iterator type (so collect
+    # works), range next() termination is correct in both
+    # directions, and &str::split_whitespace yields tokens.
+    src = (
+        "fn main() {\n"
+        "    let v: Vec<i32> = (0..3).collect();\n"
+        "    assert_eq!(v, [0, 1, 2]);\n"
+        "    let w: Vec<&str> = \"aa bb cc\".split_whitespace().collect();\n"
+        "    assert_eq!(w.len(), 3);\n"
+        "    assert_eq!(w[1], \"bb\");\n"
+        "    let mut s = 0;\n"
+        "    for x in 0..3 { s += x; }\n"
+        "    assert_eq!(s, 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6320,6 +6340,7 @@ def main():
     test_general_closure_pattern_params_and_swap()
     test_general_named_format_args()
     test_general_cross_type_eq_and_nested_closure_generic()
+    test_general_range_collect_and_split_whitespace()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

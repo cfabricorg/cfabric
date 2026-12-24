@@ -903,6 +903,45 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         const RsStructDef *sd = &l->mod->structs[t.id];
+        if ((sd->name_len >= 3 && memcmp(sd->name, "Vec", 3) == 0 &&
+             (sd->name_len == 3 || sd->name[3] == '_')) &&
+            sd->template_arg_count >= 1) {
+            /* Vec<T> Debug prints like a slice: [e0, e1, ...]. */
+            Type fparms[1] = { scalar(RS_TY_PTR) };
+            Wire vargs[1] = { v.w };
+            Wire data = call(l, true,
+                             runtime_cfrt_fn(l, "cf_vec_data", scalar(RS_TY_PTR),
+                                             fparms, 1),
+                             scalar(RS_TY_PTR), vargs, 1);
+            Wire vlen = call(l, true,
+                             runtime_cfrt_fn(l, "cf_vec_len", scalar(RS_TY_USIZE),
+                                             fparms, 1),
+                             scalar(RS_TY_USIZE), vargs, 1);
+            Type el = (Type){sd->template_args[0], sd->template_arg_sids[0],
+                             sd->template_arg_elem_types[0],
+                             sd->template_arg_elem_sids[0],
+                             sd->template_arg_array_lens[0]};
+            debug_append_lit(l, buf, pos, "[");
+            Binding idx = temporary(l, scalar(RS_TY_USIZE));
+            set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
+            unsigned loop = label(), done = label();
+            mark(loop);
+            branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, vlen), done);
+            {
+                unsigned first = label();
+                branch(OP_BRNZ, cmp(CC_EQ, get(l, idx).w, num(0)), first);
+                debug_append_lit(l, buf, pos, ", ");
+                mark(first);
+            }
+            Wire ea = indexed(l, data, el, get(l, idx).w);
+            debug_append_value(l, fetch(l, el, ea, 0), buf, pos, depth + 1);
+            set(l, idx, value(scalar(RS_TY_USIZE),
+                              op2(OP_ADD, get(l, idx).w, num(1))));
+            jump(loop);
+            mark(done);
+            debug_append_lit(l, buf, pos, "]");
+            return;
+        }
         if (sd->name_len >= 6 && memcmp(sd->name, "String", 6) == 0 &&
             sd->field_count >= 1) {
             Wire data = load(scalar(RS_TY_PTR), v.w, 0);
@@ -1099,6 +1138,12 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
     int fid = find_user_trait_method(l, bt, "fmt", bt);
     if (fid < 0) {
         bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY ||
+                       (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
+                        (size_t)bt.id < l->mod->struct_count &&
+                        l->mod->structs[bt.id].name_len >= 3 &&
+                        memcmp(l->mod->structs[bt.id].name, "Vec", 3) == 0 &&
+                        (l->mod->structs[bt.id].name_len == 3 ||
+                         l->mod->structs[bt.id].name[3] == '_')) ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
                         (l->mod->structs[bt.id].derive_debug ||

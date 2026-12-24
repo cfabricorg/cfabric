@@ -793,7 +793,8 @@ typedef enum {
     RS_ITER_USER,
     RS_ITER_FROM_FN,
     RS_ITER_ABSTRACT,
-    RS_ITER_FLATTEN
+    RS_ITER_FLATTEN,
+    RS_ITER_SPLIT_WS
 } RsIterKind;
 
 typedef struct {
