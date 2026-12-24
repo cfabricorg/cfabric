@@ -1463,6 +1463,23 @@ static Value path_expr(Lower *l, const RsExpr *e) {
             }
         }
         put(l, dest, (int)layout(l, t).offsets[0], value(pt, pframe));
+    } else if (e->u.path.is_call &&
+               variant_type(v).kind == RS_TY_TUPLE &&
+               variant_type(v).id >= 0 &&
+               (size_t)variant_type(v).id < l->mod->tuple_count &&
+               e->u.path.args.count > 1) {
+        /* Multi-field tuple variants (E2(T, T)): the payload is a
+         * tuple built from all call arguments. */
+        Type pt = variant_type(v);
+        const RsTupleDef *td = &l->mod->tuples[pt.id];
+        Wire pframe = frame(l, pt);
+        Layout pr = layout(l, pt);
+        for (size_t i = 0; i < e->u.path.args.count && i < td->count; i++) {
+            Type ft = tuple_elem_type(td, i);
+            put(l, pframe, (int)pr.offsets[i],
+                typed_expr(l, e->u.path.args.items[i], ft));
+        }
+        put(l, dest, (int)layout(l, t).offsets[0], value(pt, pframe));
     } else if (e->u.path.is_call) {
         Type pt = variant_type(v);
         put(l, dest, layout(l, t).offsets[0], typed_expr(l, e->u.path.args.items[0], pt));
@@ -5059,11 +5076,14 @@ static Value method(Lower *l, const RsExpr *e) {
                 int ev = rs_find_enum_variant(oed2, "Equal", 5);
                 int gv = rs_find_enum_variant(oed2, "Greater", 7);
                 if (lv >= 0 && ev >= 0 && gv >= 0) {
+                    /* Payload-free enum scalars carry the variant
+                     * index, not the discriminant (the synthesized
+                     * Ordering has discr 0 for every variant). */
                     Wire dv = mux(cmp(CC_EQ, ord, num(0)),
-                                  num(oed2->variants[lv].discr),
+                                  num((int64_t)lv),
                                   mux(cmp(CC_EQ, ord, num(2)),
-                                      num(oed2->variants[gv].discr),
-                                      num(oed2->variants[ev].discr)));
+                                      num((int64_t)gv),
+                                      num((int64_t)ev)));
                     Value ov = value(type(RS_TY_ENUM, oeid2), dv);
                     if (!is_pcmp_m) return ov;
                     if (rt2.kind == RS_TY_ENUM && rt2.id >= 0 &&

@@ -6150,6 +6150,29 @@ def test_general_boxed_slice():
     run_rs(src, expect_out="ok")
 
 
+def test_general_cmp_ordering_and_multi_payload_variants():
+    # (a) Structural .cmp() must return the variant INDEX of the
+    # synthesized Ordering (its discriminants are all zero), so
+    # self-compare is Equal rather than Less. (b) Generic enum
+    # multi-field tuple variants (E2(T, T)) must instantiate from
+    # their call arguments and store every field.
+    src = (
+        "#[derive(PartialEq, Eq, PartialOrd, Ord)]\n"
+        "enum E<T> { E0, E1(T), E2(T, T) }\n"
+        "fn main() {\n"
+        "    let a = E::E2(1, 1);\n"
+        "    let b = E::E2(1, 2);\n"
+        "    assert!(a != b && a < b);\n"
+        "    assert_eq!(a.cmp(&a), std::cmp::Ordering::Equal);\n"
+        "    assert_eq!(a.cmp(&b), std::cmp::Ordering::Less);\n"
+        "    assert_eq!(b.cmp(&a), std::cmp::Ordering::Greater);\n"
+        "    match b { E::E2(x, y) => assert_eq!((x, y), (1, 2)), _ => panic!(\"shape\") }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6496,6 +6519,7 @@ def main():
     test_general_vec_iter_adapters()
     test_general_string_split_whitespace()
     test_general_boxed_slice()
+    test_general_cmp_ordering_and_multi_payload_variants()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

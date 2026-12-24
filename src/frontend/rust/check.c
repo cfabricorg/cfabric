@@ -2578,6 +2578,86 @@ static int intern_generic_enum_variant_payload(RsModule *mod, int tpl_eid,
     return inst >= 0 ? inst : tpl_eid;
 }
 
+static void infer_tpl_type_arg(RsModule *mod, RsTypeKind pt, int psid,
+                               RsTypeKind pet, int pesid,
+                               RsTypeKind at, int asid,
+                               RsTypeKind aet, int aesid,
+                               RsTypeKind *targs, int *tsids,
+                               RsTypeKind *telems, int *telem_sids);
+
+/* Multi-field tuple variants (E2(T, T)) carry a synthetic payload
+ * struct, so payload_type_param is NULL and the helper above cannot
+ * infer the enum's type arguments. Infer them from the per-field
+ * types of the variant's fields instead (mirrors the struct-variant
+ * inference in the PATH case). */
+static int intern_generic_enum_multi_payload(RsModule *mod, int tpl_eid,
+                                             const RsEnumVariant *ev,
+                                             const RsExprList *args,
+                                             RsSpan span) {
+    if (tpl_eid < 0 || (size_t)tpl_eid >= mod->enum_count) return tpl_eid;
+    const RsEnumDef *tpl = &mod->enums[tpl_eid];
+    if (tpl->is_instance || tpl->type_param_count == 0 ||
+        tpl->type_param_count > 8)
+        return tpl_eid;
+    if (!ev || ev->payload_type != RS_TY_STRUCT || !ev->fields ||
+        ev->field_count == 0 || !args || args->count == 0)
+        return tpl_eid;
+    RsTypeKind targs[8];
+    int tsids[8];
+    RsTypeKind telems[8];
+    int tesids[8];
+    bool assigned[8] = {0};
+    bool all_assigned = true;
+    for (size_t k = 0; k < 8; k++) {
+        targs[k] = RS_TY_INFER;
+        tsids[k] = -1;
+        telems[k] = RS_TY_INFER;
+        tesids[k] = -1;
+        if (k < tpl->type_param_count && tpl->type_params[k].is_const) {
+            targs[k] = RS_TY_USIZE;
+            assigned[k] = true;
+        }
+    }
+    size_t nf = ev->field_count < args->count ? ev->field_count : args->count;
+    for (size_t fi = 0; fi < nf; fi++) {
+        const RsStructField *pf = &ev->fields[fi];
+        const RsExpr *val = args->items[fi];
+        if (!val) continue;
+        if (pf->type_param) {
+            for (size_t k = 0; k < tpl->type_param_count; k++) {
+                if (!tpl->type_params[k].is_const &&
+                    tpl->type_params[k].len == pf->type_param_len &&
+                    memcmp(tpl->type_params[k].name, pf->type_param,
+                           pf->type_param_len) == 0 &&
+                    !assigned[k] &&
+                    !rs_type_is_unresolved(val->type)) {
+                    targs[k] = val->type;
+                    tsids[k] = val->struct_id;
+                    telems[k] = val->elem_type;
+                    tesids[k] = val->elem_struct_id;
+                    assigned[k] = true;
+                }
+            }
+        }
+        infer_tpl_type_arg(mod, pf->type, pf->struct_id,
+                           pf->elem_type, pf->elem_struct_id,
+                           val->type, val->struct_id, val->elem_type,
+                           val->elem_struct_id, targs, tsids, telems,
+                           tesids);
+        for (size_t k = 0; k < tpl->type_param_count; k++)
+            if (!tpl->type_params[k].is_const &&
+                !rs_type_is_unresolved(targs[k]))
+                assigned[k] = true;
+    }
+    for (size_t k = 0; k < tpl->type_param_count; k++)
+        if (!tpl->type_params[k].is_const && !assigned[k])
+            all_assigned = false;
+    if (!all_assigned) return tpl_eid;
+    int inst = rs_intern_generic_enum_n(mod, tpl_eid, targs, tsids,
+                                        tpl->type_param_count, span);
+    return inst >= 0 ? inst : tpl_eid;
+}
+
 static int poll_payload_type_of(const RsModule *mod, RsTypeKind ty, int sid,
                                 RsTypeKind *out_ty, int *out_sid,
                                 RsTypeKind *out_elem, int *out_elem_sid,
@@ -8073,8 +8153,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         eid = inst;
                     }
                 } else if (templ && e->u.path.args.count >= 1) {
-                    int inst = intern_generic_enum_variant_payload(
+                    int inst = intern_generic_enum_multi_payload(
                         ctx->mod, eid, ev, &e->u.path.args, e->span);
+                    if (inst == eid)
+                        inst = intern_generic_enum_variant_payload(
+                            ctx->mod, eid, ev, &e->u.path.args, e->span);
                     if (inst >= 0 && (size_t)inst < ctx->mod->enum_count &&
                         ctx->mod->enums[inst].is_instance) {
                         e->u.path.type_name = ctx->mod->enums[inst].name;
