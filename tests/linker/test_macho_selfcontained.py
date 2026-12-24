@@ -68,14 +68,15 @@ def check_x64_gc(td):
     src = os.path.join(td, "gc.c")
     exe = os.path.join(td, "gc")
     with open(src, "w") as f:
-        f.write("int unused(void){return 99;} int kept(void){return 7;} int main(void){return 42;}")
+        f.write("int unused(void){return 99;} int (*dead)(void)=unused;"
+                "int kept(void){return 7;} int main(void){return 42;}")
     env = dict(os.environ, PATH="/nonexistent")
     args = [CF, "--target=x64-macos", "--gc-functions", "-o", exe]
     r = run(args + ["--exe", "--keep-function=kept", src], env=env)
     assert r.returncode == 0, r
     raw = open(exe, "rb").read()
     assert struct.unpack_from("<II", raw) == (0xfeedfacf, 0x01000007)
-    assert b"_kept\0" in raw and b"_unused\0" not in raw
+    assert b"_kept\0" in raw and b"_unused\0" not in raw and b"_dead\0" not in raw
     r = run(args + ["--link", src], env=env)
     assert r.returncode != 0 and "--link does not support --gc-functions" in r.stderr, r
 

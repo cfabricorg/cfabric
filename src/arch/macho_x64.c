@@ -241,7 +241,7 @@ static uint32_t mx_build_export_trie(uint8_t **out, uint64_t code_va,
     }
     for (uint32_t g = 0; g < g_cf.global_count; g++) {
         const GlobalVar *var = &g_cf.globals[g];
-        if (var->replacement || var->is_static) continue;
+        if (var->replacement || var->is_static || !cf_function_gc_init_live(var->data_off)) continue;
         char name[CF_IDENT_SIZE + 2];
         snprintf(name, sizeof(name), "_%s", var->name);
         if (var->thread_local)
@@ -453,7 +453,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     }
     for (uint32_t g = 0; g < g_cf.global_count; g++) {
         const GlobalVar *var = &g_cf.globals[g];
-        if (var->replacement || var->is_static) continue;
+        if (var->replacement || var->is_static || !cf_function_gc_init_live(var->data_off)) continue;
         char name[CF_IDENT_SIZE + 2];
         snprintf(name, sizeof(name), "_%s", var->name);
         uint32_t sx = strtab_len;

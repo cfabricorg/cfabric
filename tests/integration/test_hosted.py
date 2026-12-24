@@ -341,6 +341,12 @@ def check_gc_functions(directory):
         assert result.returncode == 0, result
         result = run(["nm", binary], directory)
         assert result.returncode == 0, result
+        if sys.platform == "linux" and not result.stdout.strip():
+            # The internal ELF writer omits section headers. Read DT_SYMTAB instead.
+            result = run(["readelf", "--use-dynamic", "--symbols", "--wide", binary], directory)
+            assert result.returncode == 0, result
+            rows = (line.split() for line in result.stdout.splitlines())
+            return {row[7].split("@", 1)[0] for row in rows if len(row) >= 8 and row[0][:-1].isdigit()}
         symbols = (line.split()[-1] for line in result.stdout.splitlines() if line)
         return {symbol[len(prefix):].split("@", 1)[0] for symbol in symbols if symbol.startswith(prefix)}
 

@@ -384,6 +384,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+        if (!cf_function_gc_init_live(var->data_off)) continue;
         if (var->thread_local && (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
             continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
