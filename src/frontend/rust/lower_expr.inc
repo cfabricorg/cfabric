@@ -10600,6 +10600,21 @@ static Value expression(Lower *l, const RsExpr *e) {
                     return value(t, dest);
                 }
             }
+            if (!record(l, t) && record(l, v.type) && !pair(t)) {
+                /* Aggregate source to scalar target: reinterpret
+                 * the first word(s) of the frame. */
+                return value(t, load(part(t, 0), v.w, 0));
+            }
+            if (record(l, t) && !record(l, v.type) && !pair(v.type)) {
+                /* Scalar source to aggregate target: zero-fill the
+                 * frame and store the scalar at offset 0. */
+                Wire dest = frame(l, t);
+                unsigned sz = layout(l, t).size;
+                copy_bytes(dest, WIRE_NONE, sz);
+                Type pw = part(t, 0);
+                store(pw, dest, 0, v.w);
+                return value(t, dest);
+            }
             if (!record(l, t) && !record(l, v.type) && !pair(t) && !pair(v.type))
                 return convert(l, t, v);
         }
