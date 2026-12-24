@@ -10830,8 +10830,13 @@ void rs_refine_fn_copy(RsModule *mod, RsFn *fn,
                                  elems, esids, arr_lens);
     rs_subst_generic_type(mod, &fn->ret_type, &fn->ret_struct_id,
                           NULL, NULL, NULL, args, sids, count, fn->span);
-    fn->body = (RsBlock){0};
-    rs_clone_block(&mod->arena, &tpl->body, &fn->body);
+    /* Re-clone from the copy's own body (already mono-processed: call
+     * targets and closure rewrites intact), not from the template. */
+    {
+        RsBlock own = fn->body;
+        fn->body = (RsBlock){0};
+        rs_clone_block(&mod->arena, &own, &fn->body);
+    }
     size_t saved_const_args[8];
     memcpy(saved_const_args, s_mono_const_args, sizeof(saved_const_args));
     for (size_t ci = 0; ci < 8; ci++) s_mono_const_args[ci] = 0;
@@ -10847,7 +10852,6 @@ void rs_refine_fn_copy(RsModule *mod, RsFn *fn,
     s_subst_arr_lens = saved_alens;
     memcpy(s_mono_const_args, saved_const_args, sizeof(saved_const_args));
     rewrite_generic_trait_consts_block(mod, &fn->body, tpl, args, sids, count);
-    specialize_host_closures(mod, fn, args, sids, count, fn->span);
     fn->checked = false;
 }
 
