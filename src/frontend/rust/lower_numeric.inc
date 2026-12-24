@@ -1391,6 +1391,25 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         }
     }
     if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
+        t.kind == RS_TY_PTR && b.type.kind == RS_TY_PTR &&
+        t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
+        b.type.id >= 0 && (size_t)b.type.id < l->mod->ptr_count &&
+        !l->mod->ptrs[t.id].is_raw && !l->mod->ptrs[b.type.id].is_raw &&
+        l->mod->ptrs[t.id].elem_type == l->mod->ptrs[b.type.id].elem_type &&
+        l->mod->ptrs[t.id].elem_struct_id ==
+            l->mod->ptrs[b.type.id].elem_struct_id &&
+        (l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT ||
+         l->mod->ptrs[t.id].elem_type == RS_TY_ENUM)) {
+        /* &T == &T compares pointees (raw pointers compare addresses). */
+        Type et9 = type(l->mod->ptrs[t.id].elem_type,
+                        l->mod->ptrs[t.id].elem_struct_id);
+        Value pa9 = fetch(l, et9, a.w, 0);
+        Value pb9 = fetch(l, et9, b.w, 0);
+        Wire eq9 = binary(l, RS_BIN_EQ, pa9, pb9).w;
+        if (op == RS_BIN_NEQ) eq9 = op1(OP_LNOT, eq9);
+        return value(scalar(RS_TY_BOOL), eq9);
+    }
+    if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
         (record(l, t) || record(l, b.type))) {
         Type et = record(l, t) ? t : b.type;
         Value av = a, bv = b;

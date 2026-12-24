@@ -6852,7 +6852,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     RsTypeKind et = e->explicit_type_count > 0 ? e->explicit_types[0] : RS_TY_U8;
                     int esid = e->explicit_type_count > 0 ? e->explicit_sids[0] : -1;
                     e->type = RS_TY_PTR;
-                    e->struct_id = rs_intern_ptr_ex(ctx->mod, et, esid, true, true);
+                    e->struct_id = rs_intern_ptr_ex(ctx->mod, et, esid, true, true, true);
                 } else {
                     e->type = aty;
                     e->struct_id = -1;

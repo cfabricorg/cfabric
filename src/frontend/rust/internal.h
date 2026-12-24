@@ -853,6 +853,7 @@ typedef struct {
     size_t arr_len;
     bool is_mut;
     bool is_atomic;
+    bool is_raw;
     bool is_fn;
     RsTypeKind fn_arg_types[8];
     int fn_arg_sids[8];
@@ -1041,8 +1042,10 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, boo
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut);
 int rs_intern_ptr_array(RsModule *mod, RsTypeKind elem_type, int elem_sid,
                         size_t arr_len, bool is_mut);
-int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
+int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_raw,
                      bool is_mut, bool is_atomic);
+int rs_intern_raw_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
+                      bool is_mut);
 int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_sids,
                      size_t arg_count, RsTypeKind ret_type, int ret_sid);
 int rs_intern_dyn(RsModule *mod, const char *trait_name, size_t trait_len, bool is_mut);

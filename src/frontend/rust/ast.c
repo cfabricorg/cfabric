@@ -112,14 +112,15 @@ int rs_intern_slice(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, boo
 }
 
 int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
-                     bool is_mut, bool is_atomic) {
+                     bool is_mut, bool is_atomic, bool is_raw) {
     for (size_t i = 0; i < mod->ptr_count; i++) {
         if (mod->ptrs[i].is_fn) continue;
         if (elem_type == RS_TY_ARRAY && mod->ptrs[i].arr_len) continue;
         if (mod->ptrs[i].elem_type == elem_type &&
             mod->ptrs[i].elem_struct_id == elem_struct_id &&
             mod->ptrs[i].is_mut == is_mut &&
-            mod->ptrs[i].is_atomic == is_atomic) {
+            mod->ptrs[i].is_atomic == is_atomic &&
+            mod->ptrs[i].is_raw == is_raw) {
             return (int)i;
         }
     }
@@ -134,12 +135,17 @@ int rs_intern_ptr_ex(RsModule *mod, RsTypeKind elem_type, int elem_struct_id,
     mod->ptrs[mod->ptr_count].elem_struct_id = elem_struct_id;
     mod->ptrs[mod->ptr_count].is_mut = is_mut;
     mod->ptrs[mod->ptr_count].is_atomic = is_atomic;
+    mod->ptrs[mod->ptr_count].is_raw = is_raw;
     mod->ptr_count++;
     return id;
 }
 
 int rs_intern_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
-    return rs_intern_ptr_ex(mod, elem_type, elem_struct_id, is_mut, false);
+    return rs_intern_ptr_ex(mod, elem_type, elem_struct_id, is_mut, false, false);
+}
+
+int rs_intern_raw_ptr(RsModule *mod, RsTypeKind elem_type, int elem_struct_id, bool is_mut) {
+    return rs_intern_ptr_ex(mod, elem_type, elem_struct_id, is_mut, false, true);
 }
 
 int rs_intern_ptr_array(RsModule *mod, RsTypeKind elem_type, int elem_sid,

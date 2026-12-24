@@ -1312,7 +1312,7 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                                arg_elem_sids, arg_arr_lens,
                                arg_count, span, depth + 1)) {
             int nsid = rs_intern_ptr_ex(mod, ety, esid, pd.is_mut,
-                                        pd.is_atomic);
+                                        pd.is_atomic, pd.is_raw);
             if (nsid >= 0) {
                 *sid = nsid;
                 if (elem_ty) *elem_ty = ety;
@@ -1467,7 +1467,7 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                                arg_elem_sids, arg_arr_lens,
                                arg_count, span, depth + 1)) {
             int nid = rs_intern_ptr_ex(mod, ety, esid, pd.is_mut,
-                                       pd.is_atomic);
+                                       pd.is_atomic, pd.is_raw);
             if (nid >= 0) {
                 *sid = nid;
                 return true;
@@ -1802,7 +1802,7 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                             bool is_at_pt = (fields[i].struct_id >= 0 &&
                                              (size_t)fields[i].struct_id < mod->ptr_count)
                                             ? mod->ptrs[fields[i].struct_id].is_atomic : false;
-                            fields[i].struct_id = rs_intern_ptr_ex(mod, args[k], arg_sids[k], is_mut_pt, is_at_pt);
+                            fields[i].struct_id = rs_intern_ptr_ex(mod, args[k], arg_sids[k], is_mut_pt, is_at_pt, false);
                         }
                         fields[i].elem_type_param = NULL;
                         fields[i].elem_type_param_len = 0;
@@ -2121,7 +2121,7 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
                                     bool is_at_pt = (nf[j].struct_id >= 0 &&
                                                      (size_t)nf[j].struct_id < mod->ptr_count)
                                                     ? mod->ptrs[nf[j].struct_id].is_atomic : false;
-                                    nf[j].struct_id = rs_intern_ptr_ex(mod, args[k], arg_sids[k], is_mut_pt, is_at_pt);
+                                    nf[j].struct_id = rs_intern_ptr_ex(mod, args[k], arg_sids[k], is_mut_pt, is_at_pt, false);
                                 }
                                 nf[j].elem_type_param = NULL;
                                 nf[j].elem_type_param_len = 0;
@@ -3019,7 +3019,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         RsTypeKind ety = parse_type_full(p, &esid, NULL, NULL, NULL);
         if (out_elem_type) *out_elem_type = ety;
         if (out_elem_sid) *out_elem_sid = esid;
-        if (out_struct_id) *out_struct_id = rs_intern_ptr(p->mod, ety, esid, is_mut_ptr);
+        if (out_struct_id) *out_struct_id = rs_intern_raw_ptr(p->mod, ety, esid, is_mut_ptr);
         return RS_TY_PTR;
     }
     if (match(p, RS_TOK_LBRACKET)) {
@@ -3814,7 +3814,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                         *out_struct_id = rs_intern_ptr_ex(p->mod,
                                                           _has_at ? _at : RS_TY_U8,
                                                           _has_at ? _asid : -1,
-                                                          true, true);
+                                                          true, true, true);
                     return aty;
                 }
                 RsTypeKind gargs[8];
