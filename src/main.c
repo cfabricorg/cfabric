@@ -3923,7 +3923,7 @@ int main(int argc, char **argv) {
     bool s390x_link = g_cf.target_arch == ARCH_S390X && (link_mode || native_inputs);
     if (s390x_link) {
         if (g_cf.cli_flags & CLI_DEBUG)
-            cf_die(0, "s390x static linking does not support -g; use -c -g for debug objects");
+            cf_die(0, "s390x static linking does not support -g");
         if (g_linker_force_system || shared || g_cf.par_threads || (g_cf.cli_flags &
             (CLI_HOSTED_OBJ | CLI_VERILOG | CLI_INLINE_CODE | CLI_EMIT_ONLY)))
             cf_die(0, "s390x linking requires static ELF output with the built-in linker");
@@ -4761,7 +4761,8 @@ static int emit_or_run(const char *input_arg, const char *out_path,
     if (g_cf.cli_flags & CLI_BARE_METAL) {
         if (!out_path) cf_die(0, "--bare-metal requires -o <output_path>");
         check_debug_output(out_path);
-        if (g_cf.console_code_len && cf_target_cpm() && path_ends_with(out_path, ".dsk")) {
+        bool console_disk = g_cf.console_code_len && cf_target_cpm() && path_ends_with(out_path, ".dsk");
+        if (console_disk) {
             /* The optimized MSX-DOS COM already includes its strings. */
             cf_bm_z80_write_com(out_path, g_cf.jit_buf, g_cf.jit_len, 0, 0, false, NULL, 0, 0);
         } else if (g_cf.console_code_len) {
@@ -4934,7 +4935,7 @@ static int emit_or_run(const char *input_arg, const char *out_path,
                 cf_dwarf_image(out_path, debug_path);
             cf_debug_end();
         }
-        if ((g_cf.cli_flags & CLI_DUMP_STATS) && g_cf.console_code_len) {
+        if ((g_cf.cli_flags & CLI_DUMP_STATS) && g_cf.console_code_len && !console_disk) {
             unsigned header = (cf_target_dos32() || g_cf.i8086_exe) ? 32 : 0;
             fprintf(stderr, "[CFabric %s] compile=%.1f us | code=%u B | text=%u B | header=%u B | file=%u B | out=%s\n",
                     arch_label(g_cf.target_arch), (double)g_cf.compile_ns / 1000.0, g_cf.console_code_len,
