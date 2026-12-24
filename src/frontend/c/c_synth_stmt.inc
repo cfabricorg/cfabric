@@ -637,6 +637,9 @@ static void synth_stmt_value(ExprVal *value) {
                 bound_name = tok_name(right);
                 int b_idx = cf_synth_find_local(bound_name);
                 bound_loc = (b_idx >= 0) ? &s_locals[b_idx] : NULL;
+                /* Counted loops must preserve the usual arithmetic conversions. */
+                if (iv_loc && bound_loc && ty_is_unsigned(iv_loc->type) != ty_is_unsigned(bound_loc->type))
+                    goto generic_for;
                 if (is_unroll_int_var(bound_loc) && bound_loc != iv_loc) bound_is_var = true;
             }
 

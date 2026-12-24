@@ -2180,7 +2180,7 @@ static unsigned hex_digit(unsigned char c) {
     return c <= '9' ? c - '0' : (c | 32) - 'a' + 10;
 }
 
-static int parse_escape(const char **pp, uint32_t line) {
+static int parse_escape(const char **pp) {
     const char *p = *pp;
     char c = *p++;
     int val = 0;
@@ -2230,7 +2230,7 @@ static int narrow_character(const char **pp, uint32_t line) {
     int value;
     if (*p == '\\') {
         *pp = p + 1;
-        value = parse_escape(pp, line);
+        value = parse_escape(pp);
         if (numeric_escape(p[1])) return value;
     } else {
         if (!*p) cf_die((int)line, "unterminated character literal");
@@ -2286,7 +2286,7 @@ static uint32_t parse_universal_character(const char **pp, uint32_t line) {
 static size_t string_escape(const char **pp, uint32_t line, char bytes[4]) {
     const char *p = *pp;
     if (*p != 'u' && *p != 'U') {
-        bytes[0] = (char)parse_escape(pp, line);
+        bytes[0] = (char)parse_escape(pp);
         return 1;
     }
     uint32_t code = parse_universal_character(pp, line);
@@ -2370,7 +2370,7 @@ static uint32_t wide_character(const char **pp, uint32_t line, bool *is_unit) {
         return value;
     }
     *pp = p;
-    return (uint32_t)parse_escape(pp, line);
+    return (uint32_t)parse_escape(pp);
 }
 
 static void check_unit(uint32_t value, uint32_t unit_size, uint32_t line) {

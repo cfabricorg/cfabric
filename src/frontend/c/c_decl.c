@@ -1323,7 +1323,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             } else if (tag.len) {
                 int idx = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
                 bool visible = idx >= 0 &&
-                    !(cf_synth_in_block_scope() &&
+                    !(peek_kind() == TOK_SEMI && cf_synth_in_block_scope() &&
                       !cf_synth_symbol_in_current_scope(SYM_ENUM_TAG, tag));
                 if (!visible) {
                     res = make_type(TY_I32);
