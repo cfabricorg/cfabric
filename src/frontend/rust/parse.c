@@ -204,6 +204,8 @@ typedef struct {
     size_t method_len;
     RsParser start;
     int module_id;
+    RsTypeParam tps[8];
+    size_t tp_count;
 } RsTraitDefaultTpl;
 
 static RsTraitDefaultTpl s_trait_defaults[4096];
@@ -12999,14 +13001,17 @@ static void parse_trait(RsParser *p) {
     for (size_t di = 0; di < default_count; di++) {
         if (s_trait_default_count <
             sizeof(s_trait_defaults) / sizeof(s_trait_defaults[0])) {
-            s_trait_defaults[s_trait_default_count++] = (RsTraitDefaultTpl){
-                .trait_name = td.name,
-                .trait_len = td.name_len,
-                .method_name = default_names[di],
-                .method_len = default_lens[di],
-                .start = default_starts[di],
-                .module_id = s_parse_module_id
-            };
+            RsTraitDefaultTpl *tpl2 = &s_trait_defaults[s_trait_default_count++];
+            memset(tpl2, 0, sizeof(*tpl2));
+            tpl2->trait_name = td.name;
+            tpl2->trait_len = td.name_len;
+            tpl2->method_name = default_names[di];
+            tpl2->method_len = default_lens[di];
+            tpl2->start = default_starts[di];
+            tpl2->module_id = s_parse_module_id;
+            tpl2->tp_count = trait_tp_count;
+            for (size_t ti9 = 0; ti9 < trait_tp_count && ti9 < 8; ti9++)
+                tpl2->tps[ti9] = trait_tps[ti9];
         }
     }
     push_trait(p->mod, td);
@@ -13145,8 +13150,8 @@ static void instantiate_trait_default_methods(RsModule *mod,
         s_impl_trait_len = trait_len;
         s_in_trait_body = false;
         s_parse_module_id = tpl->module_id;
-        s_active_tps = NULL;
-        s_active_tp_count = 0;
+        s_active_tps = tpl->tp_count ? tpl->tps : NULL;
+        s_active_tp_count = tpl->tp_count;
         s_parse_local_count = 0;
         RsParser ip = tpl->start;
         ip.mod = mod;

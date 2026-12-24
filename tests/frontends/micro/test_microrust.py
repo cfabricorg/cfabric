@@ -4442,6 +4442,32 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_trait_param_assoc_in_defaults():
+    # Trait default methods referencing `T::Item` for the trait's own
+    # type parameter T, plus bare PhantomData::<T> values.
+    src = (
+        "use std::marker::PhantomData;\n"
+        "trait Trait { type Item; }\n"
+        "struct Struct;\n"
+        "impl Trait for Struct { type Item = u32; }\n"
+        "trait Wrap<T> where T: Trait {\n"
+        "    fn via(&self, _: T::Item) -> u32;\n"
+        "    fn via_default(&self, _: T::Item) -> u32 { 40 }\n"
+        "}\n"
+        "struct E<T>(PhantomData<T>);\n"
+        "impl<T> Wrap<T> for E<T> where T: Trait {\n"
+        "    fn via(&self, x: T::Item) -> u32 { x }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let e = E(PhantomData::<Struct>);\n"
+        "    assert_eq!(e.via(2), 2);\n"
+        "    assert_eq!(e.via_default(0), 40);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_qualified_assoc_calls():
     # `<Self as Trait>::method()` (and generic variants with turbofish)
     # dispatch to the impl for the qualified self type, including
@@ -5429,6 +5455,7 @@ def main():
     test_general_user_eq_partial_cmp_ops()
     test_general_enumerate_items()
     test_general_qualified_assoc_calls()
+    test_general_trait_param_assoc_in_defaults()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

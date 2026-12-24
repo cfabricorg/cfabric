@@ -4724,6 +4724,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->moves = false;
                 break;
             }
+            {
+                /* Unit-struct values used bare (`PhantomData::<T>`):
+                 * the parser mangles them to the instance name. */
+                int vsid2 = rs_find_struct(ctx->mod, e->u.var.name, e->u.var.len);
+                if (vsid2 >= 0 &&
+                    ctx->mod->structs[vsid2].field_count == 0) {
+                    RsSpan sp2 = e->span;
+                    e->kind = RS_EXPR_DEFAULT;
+                    memset(&e->u, 0, sizeof(e->u));
+                    e->type = RS_TY_STRUCT;
+                    e->struct_id = vsid2;
+                    e->span = sp2;
+                    break;
+                }
+            }
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "undefined variable '%.*s'",
                                    (int)e->u.var.len, e->u.var.name);
