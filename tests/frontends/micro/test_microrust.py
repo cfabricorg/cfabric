@@ -6590,6 +6590,25 @@ def test_general_tuple_lit_generic_inference():
     run_rs(src, expect_out="ok")
 
 
+def test_general_capture_forwarding_name_collision():
+    # A closure capture forwarded through a generic host fn whose
+    # body declares a local with the same name: the synthesized
+    # forwarding argument must bind to the capture parameter, not
+    # the host local.
+    src = (
+        "fn pairs<F>(mut it: F) where F: FnMut((i32, i32)) {\n"
+        "    let mut i: i32 = 7;\n"
+        "    while i < 10 { it((i, 99)); i += 1; }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let mut i: i32 = 10;\n"
+        "    pairs(|p| { assert_eq!(i, 10); println!(\"{}\", p.0); });\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="7\n8\n9\nok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6957,6 +6976,7 @@ def main():
     test_general_deferred_tuple_let()
     test_general_never_expressions_as_values()
     test_general_tuple_lit_generic_inference()
+    test_general_capture_forwarding_name_collision()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
