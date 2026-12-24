@@ -213,6 +213,20 @@ static Value convert(Lower *l, Type t, Value v) {
         }
         return value(t, dest);
     }
+    if (t.kind == RS_TY_ARRAY && from.kind == RS_TY_PTR &&
+        from.id >= 0 && (size_t)from.id < l->mod->ptr_count &&
+        l->mod->ptrs[from.id].elem_type == RS_TY_ARRAY) {
+        /* A pointer to an array used where the array type is expected
+         * (e.g. a substituted `&T` parameter with T an array type):
+         * both values are the array's address on the wire. */
+        return value(t, v.w);
+    }
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count &&
+        l->mod->ptrs[t.id].elem_type == RS_TY_ARRAY &&
+        from.kind == RS_TY_ARRAY) {
+        return value(t, v.w);
+    }
     if (t.kind == RS_TY_SLICE && from.kind == RS_TY_SLICE) {
         const RsSliceDef *dst = &l->mod->slices[t.id], *src = &l->mod->slices[from.id];
         if (src->elem_type != RS_TY_INFER && dst->elem_type != RS_TY_INFER &&

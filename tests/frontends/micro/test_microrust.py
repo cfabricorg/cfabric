@@ -5675,6 +5675,41 @@ def test_general_ref_pattern_array_binding():
     run_rs(src, expect_out="ok")
 
 
+def test_general_macro_mixed_pattern_matching():
+    # macro_rules patterns mixing fixed tokens, $expr fragments with
+    # nested commas/braces, and tt repetitions must match and expand
+    # (previously the general matcher was a stub expanding to nothing).
+    src = (
+        "struct S { a: i32, b: i32 }\n"
+        "macro_rules! first_field { ($e:expr, $f:ident) => { $e.$f } }\n"
+        "macro_rules! list_fields { ($e:expr, $($f:tt),+) => { [$($e.$f),+] } }\n"
+        "fn main() {\n"
+        "    assert_eq!(first_field!(S { a: 7, b: 8 }, a), 7);\n"
+        "    let s = S { a: 1, b: 2 };\n"
+        "    let arr = list_fields!(s, a, b);\n"
+        "    assert_eq!(arr.len(), 2);\n"
+        "    assert_eq!(arr[0] + arr[1], 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_ref_to_array_generic_param():
+    # `&T` generic parameters with T an array type: passing a
+    # reference-to-array pattern binding must convert cleanly.
+    src = (
+        "const fn sz<T>(x: &T) -> usize { core::mem::size_of::<T>() }\n"
+        "struct S { a: [u8; 32] }\n"
+        "fn main() {\n"
+        "    let v = S { a: [0; 32] };\n"
+        "    match &v { S { a: f, .. } => assert_eq!(sz(f), 32), _ => panic!(\"no\") }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5878,6 +5913,8 @@ def main():
     test_general_enum_equality_payload_guard()
     test_general_capture_through_println()
     test_general_ref_pattern_array_binding()
+    test_general_macro_mixed_pattern_matching()
+    test_general_ref_to_array_generic_param()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

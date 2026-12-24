@@ -38938,6 +38938,16 @@ static bool mb_try_general(const RsMacroRule *r, const char *in,
 
     mb_skip_ws(&cur);
 
+    /* The stored pattern includes its outer delimiters; match the inner
+     * contents against the invocation argument contents. */
+    if (pat.p < pat.end && mb_group_open(pat.p[0])) {
+        pat.p++;
+        pat.end--;
+    }
+
+    if (!mb_match_seq(&m, &pat, &cur, 0))
+        return false;
+
     size_t rep_pos = 0;
 
     mb_expand_body(&m, r->body, r->body + r->body_len, -1, &rep_pos, out, olen, ocap);
