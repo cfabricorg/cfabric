@@ -554,7 +554,7 @@ static bool lower_vec_info(Lower *l, Type t, Type *et_out) {
     if (sd->template_arg_count < 1) return false;
     RsTypeKind ek = sd->template_args[0];
     int esid = sd->template_arg_sids[0];
-    if (rs_type_is_unresolved(ek) || ek == RS_TY_VOID) return false;
+    if (rs_type_is_unresolved(ek)) return false;
     if (et_out) *et_out = type(ek, esid);
     return true;
 }
@@ -648,12 +648,18 @@ static void vec_init_field(Lower *l, Wire field, Type et, Wire cap) {
 }
 
 static void vec_push_field(Lower *l, Wire field, Type et, Value val) {
-    if (val.type.kind == RS_TY_VOID) return;
+    /* Unit elements are VOID-typed values; they still count. */
+    if (val.type.kind == RS_TY_VOID && et.kind != RS_TY_VOID) return;
     unsigned esz = layout(l, et).size;
     if (!esz) esz = 1;
     if (!record(l, et) && !pair(et)) {
-        Value cv = convert(l, et, val);
-        Wire bits = convert(l, scalar(RS_TY_U64), cv).w;
+        Wire bits;
+        if (et.kind == RS_TY_VOID) {
+            bits = num(0);
+        } else {
+            Value cv = convert(l, et, val);
+            bits = convert(l, scalar(RS_TY_U64), cv).w;
+        }
         Wire args[3] = { field, num(esz), bits };
         (void)vec_cfrt_call(l, "cf_vec_push_bits", scalar(RS_TY_VOID), args, 3);
         return;
@@ -712,6 +718,16 @@ static Value vec_literal(Lower *l, const RsExpr *e, Type t) {
     Type et = scalar(RS_TY_I64);
     if (sd->template_arg_count >= 1)
         et = type(sd->template_args[0], sd->template_arg_sids[0]);
+    if (rs_type_is_unresolved(et.kind)) {
+        /* Recover the element type from the first element expression
+         * (e.g. Vec<()> where the checker left the argument INFER). */
+        const RsExpr *fe = e->u.vec_lit.is_repeat
+                               ? e->u.vec_lit.repeat_val
+                               : (e->u.vec_lit.elems.count
+                                      ? e->u.vec_lit.elems.items[0]
+                                      : NULL);
+        if (fe) et = expr_type(fe);
+    }
     if (rs_type_is_unresolved(et.kind)) {
         if (e->u.vec_lit.is_repeat) {
             (void)expression(l, e->u.vec_lit.repeat_count);

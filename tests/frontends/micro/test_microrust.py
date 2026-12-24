@@ -6234,6 +6234,25 @@ def test_general_borrow_of_slice_value():
     run_rs(src, expect_out="ok")
 
 
+def test_general_vec_unit_elems():
+    # Vec<()> elements are VOID-typed: pushes must still count,
+    # len/iter/collect must treat VOID as a concrete element type.
+    src = (
+        "fn main() {\n"
+        "    let u = vec![(), (), ()];\n"
+        "    assert_eq!(u.len(), 3);\n"
+        "    assert_eq!(u.iter().count(), 3);\n"
+        "    let mut n = 0;\n"
+        "    for _ in vec![(), ()] { n += 1; }\n"
+        "    assert_eq!(n, 2);\n"
+        "    let c: Vec<()> = (0..2).map(|_| ()).collect();\n"
+        "    assert_eq!(c.len(), 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6584,6 +6603,7 @@ def main():
     test_general_iflet_else_chain()
     test_general_bare_fn_trait_ref_types()
     test_general_borrow_of_slice_value()
+    test_general_vec_unit_elems()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
