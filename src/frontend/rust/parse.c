@@ -2008,6 +2008,8 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[8],
 
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
 
+           cur(p)->kind != RS_TOK_GE && cur(p)->kind != RS_TOK_SHREQ &&
+
            cur(p)->kind != RS_TOK_EOF) {
 
         if (match(p, RS_TOK_LABEL)) {
@@ -5742,6 +5744,8 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
         if (is_iter && match(p, RS_TOK_LT)) {
 
             while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
+
+           cur(p)->kind != RS_TOK_GE && cur(p)->kind != RS_TOK_SHREQ &&
 
                    cur(p)->kind != RS_TOK_EOF) {
 
@@ -23816,6 +23820,8 @@ static void parse_trait_bound_args(RsParser *p, RsTypeParam *tp) {
 
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
 
+           cur(p)->kind != RS_TOK_GE && cur(p)->kind != RS_TOK_SHREQ &&
+
            cur(p)->kind != RS_TOK_EOF) {
 
         if (cur(p)->kind == RS_TOK_LABEL) {
@@ -23927,6 +23933,8 @@ static size_t parse_trait_header_args(RsParser *p, RsTypeKind out_types[4],
     advance(p);
 
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
+
+           cur(p)->kind != RS_TOK_GE && cur(p)->kind != RS_TOK_SHREQ &&
 
            cur(p)->kind != RS_TOK_EOF) {
 
@@ -24277,6 +24285,8 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
     }
 
     while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
+
+           cur(p)->kind != RS_TOK_GE && cur(p)->kind != RS_TOK_SHREQ &&
 
            cur(p)->kind != RS_TOK_EOF) {
 
