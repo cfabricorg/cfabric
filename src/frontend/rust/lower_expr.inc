@@ -999,6 +999,82 @@ static Value vec_from_value(Lower *l, Type t, Type et, Value src) {
     return value(t, dest);
 }
 
+/* Extract (data,len) from a String/str/array-ish value for
+ * C-string consumers (process Command/Args). */
+static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
+
+                        Wire *data_out, Wire *len_out) {
+
+    Wire data = v.w;
+
+    Wire len = v.hi;
+
+    if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+
+        (size_t)v.type.id < l->mod->struct_count &&
+
+        lower_container_name_starts(l->mod->structs[v.type.id].name,
+
+                                    l->mod->structs[v.type.id].name_len,
+
+                                    "String")) {
+
+        data = load(scalar(RS_TY_PTR), v.w, 0);
+
+        len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data, 1);
+
+    } else if (v.type.kind == RS_TY_ARRAY) {
+
+        len = num((int64_t)(v.type.len ? v.type.len : e->array_len));
+
+    } else if (v.type.kind == RS_TY_PTR && v.type.id >= 0 &&
+
+               (size_t)v.type.id < l->mod->ptr_count) {
+
+        const RsPtrDef *pd9 = &l->mod->ptrs[v.type.id];
+
+        if (pd9->elem_type == RS_TY_STRUCT && pd9->elem_struct_id >= 0 &&
+
+            (size_t)pd9->elem_struct_id < l->mod->struct_count &&
+
+            lower_container_name_starts(
+
+                l->mod->structs[pd9->elem_struct_id].name,
+
+                l->mod->structs[pd9->elem_struct_id].name_len, "String")) {
+
+            data = load(scalar(RS_TY_PTR), v.w, 0);
+
+            len = call(l, true, runtime_strlen(),
+
+                       scalar(RS_TY_USIZE), &data, 1);
+
+        } else if (pd9->elem_type == RS_TY_SLICE) {
+
+            data = load(scalar(RS_TY_PTR), v.w, 0);
+
+            len = load(scalar(RS_TY_USIZE), v.w, 8);
+
+        } else if (pd9->elem_type == RS_TY_ARRAY) {
+
+            unsigned alen9 = pd9->arr_len ? pd9->arr_len : v.type.len;
+
+            len = num((int64_t)alen9);
+
+        }
+
+    }
+
+    if (len == WIRE_NONE)
+
+        len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data, 1);
+
+    *data_out = data;
+
+    *len_out = len;
+
+}
+
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
@@ -1022,6 +1098,71 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                 return convert(l, t, expression(l, e->u.path.args.items[0]));
             return default_value(l, t);
         }
+        if (tl == 7 && memcmp(tn, "Command", 7) == 0 &&
+
+            e->u.path.member_len == 3 &&
+
+            memcmp(e->u.path.member, "new", 3) == 0 &&
+
+            e->u.path.args.count >= 1) {
+
+            Type ct9_cmd = t;
+
+            if (rs_type_is_unresolved(ct9_cmd.kind)) {
+
+                int csid9 = rs_find_struct(l->mod, "Command", 7);
+
+                if (csid9 >= 0) ct9_cmd = type(RS_TY_STRUCT, csid9);
+
+            }
+
+            if (!rs_type_is_unresolved(ct9_cmd.kind)) {
+
+                Value av = expression(l, e->u.path.args.items[0]);
+
+                Wire data9 = WIRE_NONE, len9 = WIRE_NONE;
+
+                str_ptr_len(l, e->u.path.args.items[0], av, &data9, &len9);
+
+                Type p9[2] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE) };
+
+                Wire a9[2] = { data9, len9 };
+
+                Wire cmd9 = call(l, true,
+
+                                   runtime_cfrt_fn(l, "cf_rust_command_new",
+
+                                                   scalar(RS_TY_PTR), p9, 2),
+
+                                   scalar(RS_TY_PTR), a9, 2);
+
+                Wire dest9 = frame(l, ct9_cmd);
+
+                store(scalar(RS_TY_PTR), dest9, 0, cmd9);
+
+                return value(ct9_cmd, dest9);
+
+            }
+
+        }
+
+        /* io::stdout() / io::stderr() handles. */
+        if (e->u.path.is_call && e->u.path.member_len == 6 &&
+
+            (memcmp(e->u.path.member, "stdout", 6) == 0 ||
+
+             memcmp(e->u.path.member, "stderr", 6) == 0) &&
+
+            t.kind == RS_TY_STRUCT && t.id >= 0) {
+
+            Wire d9 = frame(l, t);
+
+            store(scalar(RS_TY_PTR), d9, 0, num(0));
+
+            return value(t, d9);
+
+        }
+
     }
     if (rs_type_is_unresolved(t.kind)) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
@@ -5069,6 +5210,452 @@ static Value method(Lower *l, const RsExpr *e) {
         }
         return default_value(l, expr_type(e));
     }
+    /* std::env::Args / process::Command / ExitStatus / io streams:
+     * intercepted by receiver type name (no real impl fns). */
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+
+        (size_t)a.type.id < l->mod->struct_count) {
+
+        const RsStructDef *rsd9 = &l->mod->structs[a.type.id];
+
+        const char *mn9 = e->u.method_call.name;
+
+        size_t ml9 = e->u.method_call.name_len;
+
+        bool is_args9 = rsd9->name_len == 4 && memcmp(rsd9->name, "Args", 4) == 0;
+
+        bool is_cmd9 = rsd9->name_len == 7 && memcmp(rsd9->name, "Command", 7) == 0;
+
+        bool is_exit9 = rsd9->name_len == 10 && memcmp(rsd9->name, "ExitStatus", 10) == 0;
+
+        bool is_out9 = (rsd9->name_len == 6 && memcmp(rsd9->name, "Stdout", 6) == 0) ||
+
+                     (rsd9->name_len == 6 && memcmp(rsd9->name, "Stderr", 6) == 0);
+
+        if (is_args9 && ml9 == 4 && memcmp(mn9, "next", 4) == 0) {
+
+            Type rt = expr_type(e);
+
+            Wire cell9 = load(scalar(RS_TY_PTR), a.w, 0);
+
+            Wire pos9 = load(scalar(RS_TY_I64), cell9, 0);
+
+            Wire argc9 = call(l, true,
+
+                               runtime_cfrt_fn(l, "cf_rust_guest_argc",
+
+                                               scalar(RS_TY_I64), NULL, 0),
+
+                               scalar(RS_TY_I64), NULL, 0);
+
+            Wire dest9 = frame(l, rt);
+
+            unsigned none9 = label(), done9 = label();
+
+            branch(OP_BRNZ, cmp(CC_GE, pos9, argc9), none9);
+
+            Type ap9[1] = { scalar(RS_TY_I32) };
+
+            Wire aa9[1] = { pos9 };
+
+            Wire s9 = call(l, true,
+
+                          runtime_cfrt_fn(l, "cf_rust_guest_arg",
+
+                                          scalar(RS_TY_PTR), ap9, 1),
+
+                          scalar(RS_TY_PTR), aa9, 1);
+
+            Type dp9[1] = { scalar(RS_TY_PTR) };
+
+            Wire da9[1] = { s9 };
+
+            Wire dup9 = call(l, true,
+
+                             runtime_cfrt_fn(l, "cf_rust_env_strdup",
+
+                                             scalar(RS_TY_PTR), dp9, 1),
+
+                             scalar(RS_TY_PTR), da9, 1);
+
+            store(scalar(RS_TY_I64), cell9, 0, op2(OP_ADD, pos9, num(1)));
+
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+
+                (size_t)rt.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt.id];
+
+                int some9 = rs_find_enum_variant(ed9, "Some", 4);
+
+                if (some9 >= 0) {
+
+                    Type pt9 = variant_type(&ed9->variants[some9]);
+
+                    Wire sd9 = frame(l, pt9);
+
+                    store(scalar(RS_TY_PTR), sd9, 0, dup9);
+
+                    store(scalar(RS_TY_I32), dest9, 0, num(some9));
+
+                    put(l, dest9, layout(l, rt).offsets[0], value(pt9, sd9));
+
+                }
+
+            }
+
+            jump(done9);
+
+            mark(none9);
+
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+
+                (size_t)rt.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt.id];
+
+                int nonev9 = rs_find_enum_variant(ed9, "None", 4);
+
+                if (nonev9 >= 0) store(scalar(RS_TY_I32), dest9, 0, num(nonev9));
+
+            }
+
+            mark(done9);
+
+            return value(rt, dest9);
+
+        }
+
+        if (is_args9 && (ml9 == 3 && memcmp(mn9, "len", 3) == 0 ||
+
+                         ml9 == 5 && memcmp(mn9, "count", 5) == 0)) {
+
+            Wire cell9 = load(scalar(RS_TY_PTR), a.w, 0);
+
+            Wire pos9 = load(scalar(RS_TY_I64), cell9, 0);
+
+            Wire argc9 = call(l, true,
+
+                               runtime_cfrt_fn(l, "cf_rust_guest_argc",
+
+                                               scalar(RS_TY_I64), NULL, 0),
+
+                               scalar(RS_TY_I64), NULL, 0);
+
+            if (ml9 == 5) store(scalar(RS_TY_I64), cell9, 0, argc9);
+
+            return value(scalar(RS_TY_USIZE), op2(OP_SUB, argc9, pos9));
+
+        }
+
+        if (is_exit9 && ml9 == 7 && memcmp(mn9, "success", 7) == 0) {
+
+            Wire code9 = load(scalar(RS_TY_I32), a.w, 0);
+
+            return value(scalar(RS_TY_BOOL), cmp(CC_EQ, code9, num(0)));
+
+        }
+
+        if (is_cmd9 && ml9 == 3 && memcmp(mn9, "arg", 3) == 0 &&
+
+            list->count >= 1) {
+
+            Wire cmd9 = load(scalar(RS_TY_PTR), a.w, 0);
+
+            Value av9 = expression(l, list->items[0]);
+
+            Wire data9 = WIRE_NONE, len9 = WIRE_NONE;
+
+            str_ptr_len(l, list->items[0], av9, &data9, &len9);
+
+            Type ap9[3] = { scalar(RS_TY_PTR), scalar(RS_TY_PTR),
+
+                             scalar(RS_TY_USIZE) };
+
+            Wire aa9[3] = { cmd9, data9, len9 };
+
+            (void)call(l, true,
+
+                       runtime_cfrt_fn(l, "cf_rust_command_arg",
+
+                                       scalar(RS_TY_VOID), ap9, 3),
+
+                       scalar(RS_TY_VOID), aa9, 3);
+
+            return a;
+
+        }
+
+        if (is_cmd9 && ((ml9 == 6 && memcmp(mn9, "output", 6) == 0) ||
+
+                        (ml9 == 6 && memcmp(mn9, "status", 6) == 0))) {
+
+            bool want_output9 = ml9 == 6 && mn9[0] == 'o';
+
+            Type rt = expr_type(e);
+
+            Wire cmd9 = load(scalar(RS_TY_PTR), a.w, 0);
+
+            Wire st9 = frame(l, scalar(RS_TY_I32));
+
+            Wire outp9 = frame(l, scalar(RS_TY_PTR));
+
+            Wire olen9 = frame(l, scalar(RS_TY_USIZE));
+
+            Wire errp9 = frame(l, scalar(RS_TY_PTR));
+
+            Wire elen9 = frame(l, scalar(RS_TY_USIZE));
+
+            store(scalar(RS_TY_PTR), outp9, 0, num(0));
+
+            store(scalar(RS_TY_USIZE), olen9, 0, num(0));
+
+            store(scalar(RS_TY_PTR), errp9, 0, num(0));
+
+            store(scalar(RS_TY_USIZE), elen9, 0, num(0));
+
+            Type rp9[7] = { scalar(RS_TY_PTR), scalar(RS_TY_PTR),
+
+                             scalar(RS_TY_PTR), scalar(RS_TY_PTR),
+
+                             scalar(RS_TY_PTR), scalar(RS_TY_PTR),
+
+                             scalar(RS_TY_I32) };
+
+            Wire ra9[7] = { cmd9, st9, outp9, olen9, errp9, elen9,
+
+                           num(want_output9 ? 1 : 0) };
+
+            Wire rc9 = call(l, true,
+
+                            runtime_cfrt_fn(l, "cf_rust_command_run",
+
+                                            scalar(RS_TY_I32), rp9, 7),
+
+                            scalar(RS_TY_I32), ra9, 7);
+
+            Wire dest9 = frame(l, rt);
+
+            unsigned ok9 = label(), done9 = label();
+
+            branch(OP_BRNZ, cmp(CC_EQ, rc9, num(0)), ok9);
+
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+
+                (size_t)rt.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt.id];
+
+                int err9 = rs_find_enum_variant(ed9, "Err", 3);
+
+                if (err9 >= 0) store(scalar(RS_TY_I32), dest9, 0, num(err9));
+
+            }
+
+            jump(done9);
+
+            mark(ok9);
+
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+
+                (size_t)rt.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt.id];
+
+                int okv9 = rs_find_enum_variant(ed9, "Ok", 2);
+
+                if (okv9 >= 0) {
+
+                    Type pt9 = variant_type(&ed9->variants[okv9]);
+
+                    Wire code9 = load(scalar(RS_TY_I32), st9, 0);
+
+                    if (want_output9 && pt9.kind == RS_TY_STRUCT &&
+
+                        pt9.id >= 0 &&
+
+                        (size_t)pt9.id < l->mod->struct_count) {
+
+                        const RsStructDef *osd9 = &l->mod->structs[pt9.id];
+
+                        Wire od9 = frame(l, pt9);
+
+                        Layout ol9 = layout(l, pt9);
+
+                        for (size_t fi9 = 0; fi9 < osd9->field_count && fi9 < 3; fi9++) {
+
+                            Type ft9 = field_type(&osd9->fields[fi9]);
+
+                            Wire fd9 = frame(l, ft9);
+
+                            if (fi9 == 0) {
+
+                                store(scalar(RS_TY_I32), fd9, 0, code9);
+
+                            } else {
+
+                                Wire bp9 = load(scalar(RS_TY_PTR),
+
+                                                fi9 == 1 ? outp9 : errp9, 0);
+
+                                Wire bl9 = load(scalar(RS_TY_USIZE),
+
+                                                fi9 == 1 ? olen9 : elen9, 0);
+
+                                Type ip9[3] = { scalar(RS_TY_PTR),
+
+                                                 scalar(RS_TY_USIZE),
+
+                                                 scalar(RS_TY_USIZE) };
+
+                                store(scalar(RS_TY_PTR), fd9, 0, num(0));
+
+                                Wire ia9[3] = { fd9, num(1), num(0) };
+
+                                (void)call(l, true,
+
+                                           runtime_cfrt_fn(l, "cf_vec_init",
+
+                                                           scalar(RS_TY_VOID),
+
+                                                           ip9, 3),
+
+                                           scalar(RS_TY_VOID), ia9, 3);
+
+                                Type bp9t[3] = { scalar(RS_TY_PTR),
+
+                                                  scalar(RS_TY_PTR),
+
+                                                  scalar(RS_TY_USIZE) };
+
+                                Wire ba9[3] = { fd9, bp9, bl9 };
+
+                                (void)call(l, true,
+
+                                           runtime_cfrt_fn(l,
+
+                                                           "cf_rust_vec_from_bytes",
+
+                                                           scalar(RS_TY_VOID),
+
+                                                           bp9t, 3),
+
+                                           scalar(RS_TY_VOID), ba9, 3);
+
+                            }
+
+                            put(l, od9, ol9.offsets[fi9], value(ft9, fd9));
+
+                        }
+
+                        store(scalar(RS_TY_I32), dest9, 0, num(okv9));
+
+                        put(l, dest9, layout(l, rt).offsets[0], value(pt9, od9));
+
+                    } else {
+
+                        Wire sd9 = frame(l, pt9);
+
+                        store(scalar(RS_TY_I32), sd9, 0, code9);
+
+                        store(scalar(RS_TY_I32), dest9, 0, num(okv9));
+
+                        put(l, dest9, layout(l, rt).offsets[0], value(pt9, sd9));
+
+                    }
+
+                }
+
+            }
+
+            mark(done9);
+
+            return value(rt, dest9);
+
+        }
+
+        if (is_out9 && (ml9 == 5 && memcmp(mn9, "write", 5) == 0 ||
+
+                        ml9 == 9 && memcmp(mn9, "write_all", 9) == 0) &&
+
+            list->count >= 1) {
+
+            Type rt = expr_type(e);
+
+            Value av9 = expression(l, list->items[0]);
+
+            Wire data9 = WIRE_NONE, len9 = WIRE_NONE;
+
+            str_ptr_len(l, list->items[0], av9, &data9, &len9);
+
+            int fd9 = rsd9->name_len == 6 && memcmp(rsd9->name, "Stderr", 6) == 0 ? 2 : 1;
+
+            Type wp9[3] = { scalar(RS_TY_I32), scalar(RS_TY_PTR),
+
+                           scalar(RS_TY_USIZE) };
+
+            Wire wa9[3] = { num(fd9), data9, len9 };
+
+            Wire n9 = call(l, true,
+
+                          runtime_cfrt_fn(l, "cf_rust_fd_write",
+
+                                          scalar(RS_TY_I64), wp9, 3),
+
+                          scalar(RS_TY_I64), wa9, 3);
+
+            Wire dest9 = frame(l, rt);
+
+            unsigned ok9 = label(), done9 = label();
+
+            branch(OP_BRNZ, cmp(CC_GE, n9, num(0)), ok9);
+
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+
+                (size_t)rt.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt.id];
+
+                int err9 = rs_find_enum_variant(ed9, "Err", 3);
+
+                if (err9 >= 0) store(scalar(RS_TY_I32), dest9, 0, num(err9));
+
+            }
+
+            jump(done9);
+
+            mark(ok9);
+
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+
+                (size_t)rt.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt.id];
+
+                int okv9 = rs_find_enum_variant(ed9, "Ok", 2);
+
+                if (okv9 >= 0) {
+
+                    store(scalar(RS_TY_I32), dest9, 0, num(okv9));
+
+                    Type pt9 = variant_type(&ed9->variants[okv9]);
+
+                    put(l, dest9, layout(l, rt).offsets[0],
+
+                        convert(l, pt9, value(scalar(RS_TY_USIZE), n9)));
+
+                }
+
+            }
+
+            mark(done9);
+
+            return value(rt, dest9);
+
+        }
+
+    }
+
     /* Structural Ord/Eq trait methods with no resolved callee
      * (derived implementations are not synthesized as functions):
      * compare via cmp_values/equal_values and wrap Ordering. */

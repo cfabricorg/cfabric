@@ -6404,6 +6404,44 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                  RS_TY_PTR, err_pid);
             e->type = RS_TY_ENUM;
             e->struct_id = rid;
+                   } else if (e->u.call.name_len == 13 &&
+
+                              memcmp(e->u.call.name, "__cf_io_stdout", 13) == 0) {
+
+                       int osid9 = rs_find_struct(ctx->mod, "Stdout", 6);
+
+                       e->type = osid9 >= 0 ? RS_TY_STRUCT : RS_TY_UNKNOWN;
+
+                       e->struct_id = osid9;
+
+                   } else if (e->u.call.name_len == 13 &&
+
+                              memcmp(e->u.call.name, "__cf_io_stderr", 13) == 0) {
+
+                       int osid9 = rs_find_struct(ctx->mod, "Stderr", 6);
+
+                       e->type = osid9 >= 0 ? RS_TY_STRUCT : RS_TY_UNKNOWN;
+
+                       e->struct_id = osid9;
+                   } else if (e->u.call.name_len == 13 &&
+
+                              memcmp(e->u.call.name, "__cf_env_args", 13) == 0) {
+
+                       int asid = rs_find_struct(ctx->mod, "Args", 4);
+
+                       if (asid >= 0) {
+
+                           e->type = RS_TY_STRUCT;
+
+                           e->struct_id = asid;
+
+                       } else {
+
+                           e->type = RS_TY_UNKNOWN;
+
+                           e->struct_id = -1;
+
+                       }
         } else if (e->u.call.name_len == 13 &&
                    memcmp(e->u.call.name, "__cf_env_vars", 13) == 0) {
             /* std::env::vars()/vars_os() -> Vec<(String, String)> */
@@ -6547,15 +6585,56 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->elem_struct_id = out_elem_sid;
             e->array_len = out_len;
         } else if (e->u.call.args.count == 0 &&
-                   ((e->u.call.name_len == 6 &&
-                     memcmp(e->u.call.name, "stdout", 6) == 0) ||
-                    (e->u.call.name_len == 6 &&
-                     memcmp(e->u.call.name, "stderr", 6) == 0) ||
-                    (e->u.call.name_len == 5 &&
-                     memcmp(e->u.call.name, "stdin", 5) == 0))) {
+
+                   ((e->u.call.name_len >= 6 &&
+
+                     memcmp(e->u.call.name + e->u.call.name_len - 6, "stdout", 6) == 0 &&
+
+                     (e->u.call.name_len == 6 ||
+
+                      e->u.call.name[e->u.call.name_len - 7] == '_')) ||
+
+                    (e->u.call.name_len >= 6 &&
+
+                     memcmp(e->u.call.name + e->u.call.name_len - 6, "stderr", 6) == 0 &&
+
+                     (e->u.call.name_len == 6 ||
+
+                      e->u.call.name[e->u.call.name_len - 7] == '_')) ||
+
+                    (e->u.call.name_len >= 5 &&
+
+                     memcmp(e->u.call.name + e->u.call.name_len - 5, "stdin", 5) == 0 &&
+
+                     (e->u.call.name_len == 5 ||
+
+                      e->u.call.name[e->u.call.name_len - 6] == '_')))) {
+
             RS_SHIM(RS_SHIM_CHECK_STD_IO_STREAM, e->span);
-            e->type = RS_TY_PTR;
-            e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+
+            bool is_stderr9 = e->u.call.name_len >= 6 &&
+
+                memcmp(e->u.call.name + e->u.call.name_len - 6, "stderr", 6) == 0;
+
+            bool is_stdin9 = e->u.call.name_len >= 5 &&
+
+                memcmp(e->u.call.name + e->u.call.name_len - 5, "stdin", 5) == 0;
+
+            int io_sid = rs_find_struct(ctx->mod, is_stderr9 ? "Stderr" : "Stdout", 6);
+
+            if (io_sid >= 0 && !is_stdin9) {
+
+                e->type = RS_TY_STRUCT;
+
+                e->struct_id = io_sid;
+
+            } else {
+
+                e->type = RS_TY_PTR;
+
+                e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+
+            }
         } else if (e->u.call.name_len > 5 &&
                    memcmp(e->u.call.name, "cfrt_", 5) == 0) {
             const char *n = e->u.call.name;
@@ -7712,6 +7791,39 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             break;
         }
+        /* io::stdout() / io::stderr() -> Stdout/Stderr handle structs. */
+        if (e->u.path.member_len == 6 &&
+
+            (memcmp(e->u.path.member, "stdout", 6) == 0 ||
+
+             memcmp(e->u.path.member, "stderr", 6) == 0)) {
+
+            bool is_err9 = memcmp(e->u.path.member, "stderr", 6) == 0;
+
+            for (size_t ai9 = 0; ai9 < e->u.path.args.count; ai9++)
+
+                check_expr(ctx, e->u.path.args.items[ai9]);
+
+            int osid9 = rs_find_struct(ctx->mod, is_err9 ? "Stderr" : "Stdout", 6);
+
+            if (osid9 >= 0) {
+
+                e->type = RS_TY_STRUCT;
+
+                e->struct_id = osid9;
+
+            } else {
+
+                e->type = RS_TY_PTR;
+
+                e->struct_id = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+
+            }
+
+            break;
+
+        }
+
         if (type_path_is_ident(e->u.path.type_name, e->u.path.type_len,
                                "Duration")) {
             bool dur_member =
@@ -9599,6 +9711,33 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
                 {
+                    /* Command::new is intercepted in lowering (process spawn). */
+                    if (e->u.path.type_len == 7 &&
+
+                        memcmp(e->u.path.type_name, "Command", 7) == 0 &&
+
+                        e->u.path.member_len == 3 &&
+
+                        memcmp(e->u.path.member, "new", 3) == 0) {
+
+                        int csid9 = rs_find_struct(ctx->mod, "Command", 7);
+
+                        for (size_t ai9 = 0; ai9 < e->u.path.args.count; ai9++)
+
+                            check_expr(ctx, e->u.path.args.items[ai9]);
+
+                        if (csid9 >= 0) {
+
+                            e->type = RS_TY_STRUCT;
+
+                            e->struct_id = csid9;
+
+                        }
+
+                        break;
+
+                    }
+
                     int tsid = rs_find_struct(ctx->mod, e->u.path.type_name,
                                               e->u.path.type_len);
                     if (tsid >= 0 && (size_t)tsid < ctx->mod->struct_count) {
@@ -10606,6 +10745,110 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
 
                 }
+
+            }
+
+        }
+
+        /* std::env::Args / process::Command / ExitStatus / io::Stdout
+         * method typing (lowering intercepts these by receiver type). */
+        if (mrecv && mrecv->type == RS_TY_STRUCT && mrecv->struct_id >= 0 &&
+
+            (size_t)mrecv->struct_id < ctx->mod->struct_count && !e->callee) {
+
+            const RsStructDef *rsd9 = &ctx->mod->structs[mrecv->struct_id];
+
+            bool is_args9 = rsd9->name_len == 4 && memcmp(rsd9->name, "Args", 4) == 0;
+
+            bool is_cmd9 = rsd9->name_len == 7 && memcmp(rsd9->name, "Command", 7) == 0;
+
+            bool is_exit9 = rsd9->name_len == 10 && memcmp(rsd9->name, "ExitStatus", 10) == 0;
+
+            bool is_out9 = (rsd9->name_len == 6 && memcmp(rsd9->name, "Stdout", 6) == 0) ||
+
+                         (rsd9->name_len == 6 && memcmp(rsd9->name, "Stderr", 6) == 0);
+
+            if (is_args9 || is_cmd9 || is_exit9 || is_out9) {
+
+                const char *mn9 = e->u.method_call.name;
+
+                size_t ml9 = e->u.method_call.name_len;
+
+                int err_pid9 = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+
+                if (is_args9 && ml9 == 4 && memcmp(mn9, "next", 4) == 0) {
+                    e->u.method_call.recv_is_ref = true;
+
+
+                    int str_sid9 = rs_find_struct(ctx->mod, "String", 6);
+
+                    e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_STRUCT,
+
+                                                             str_sid9);
+
+                    e->type = RS_TY_ENUM;
+
+                } else if (is_args9 && (ml9 == 3 && memcmp(mn9, "len", 3) == 0 ||
+
+                                          ml9 == 5 && memcmp(mn9, "count", 5) == 0)) {
+
+                    e->u.method_call.recv_is_ref = true;
+
+                    e->type = RS_TY_USIZE;
+
+                    e->struct_id = -1;
+
+                } else if (is_cmd9 && ml9 == 3 && memcmp(mn9, "arg", 3) == 0) {
+
+                    e->type = RS_TY_STRUCT;
+
+                    e->struct_id = mrecv->struct_id;
+
+                } else if (is_cmd9 && ml9 == 6 && memcmp(mn9, "output", 6) == 0) {
+
+                    int out_sid9 = rs_find_struct(ctx->mod, "Output", 6);
+
+                    e->struct_id = find_or_intern_result_enum(ctx->mod, RS_TY_STRUCT,
+
+                                                                 out_sid9, RS_TY_PTR,
+
+                                                                 err_pid9);
+
+                    e->type = RS_TY_ENUM;
+
+                } else if (is_cmd9 && ml9 == 6 && memcmp(mn9, "status", 6) == 0) {
+
+                    int ex_sid9 = rs_find_struct(ctx->mod, "ExitStatus", 10);
+
+                    e->struct_id = find_or_intern_result_enum(ctx->mod, RS_TY_STRUCT,
+
+                                                             ex_sid9, RS_TY_PTR,
+
+                                                                 err_pid9);
+
+                    e->type = RS_TY_ENUM;
+
+                } else if (is_exit9 && ml9 == 7 && memcmp(mn9, "success", 7) == 0) {
+
+                    e->type = RS_TY_BOOL;
+
+                    e->struct_id = -1;
+
+                } else if (is_out9 && (ml9 == 5 && memcmp(mn9, "write", 5) == 0 ||
+
+                                        ml9 == 9 && memcmp(mn9, "write_all", 9) == 0)) {
+
+                    e->struct_id = find_or_intern_result_enum(ctx->mod, RS_TY_USIZE,
+
+                                                                 -1, RS_TY_PTR,
+
+                                                                 err_pid9);
+
+                    e->type = RS_TY_ENUM;
+
+                }
+
+                if (e->type != RS_TY_INFER && e->type != RS_TY_UNKNOWN) break;
 
             }
 

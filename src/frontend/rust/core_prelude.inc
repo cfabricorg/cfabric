@@ -814,6 +814,22 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return d;
     }
     if (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "env", 3) &&
+
+        !a && fn_tok.text_len == 4 && !memcmp(fn_tok.text, "args", 4)) {
+
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+
+        call->u.call.name = "__cf_env_args";
+
+        call->u.call.name_len = 13;
+
+        call->struct_id = -1;
+
+        return call;
+
+    }
+
+    if (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "env", 3) &&
         ((fn_tok.text_len == 4 && !memcmp(fn_tok.text, "vars", 4)) ||
          (fn_tok.text_len == 7 && !memcmp(fn_tok.text, "vars_os", 7)))) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);

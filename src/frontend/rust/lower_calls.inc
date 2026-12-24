@@ -593,6 +593,28 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                 store(scalar(RS_TY_U8), op2(OP_ADD, np, total), -1, num(0));
                 store(scalar(RS_TY_PTR), wv.w, 0, np);
             }
+        if (wsd && ((wsd->name_len == 6 && memcmp(wsd->name, "Stdout", 6) == 0) ||
+
+                      (wsd->name_len == 6 && memcmp(wsd->name, "Stderr", 6) == 0))) {
+
+            int fd9 = wsd->name_len == 6 && memcmp(wsd->name, "Stderr", 6) == 0 ? 2 : 1;
+
+            Type fp9[3] = { scalar(RS_TY_I32), scalar(RS_TY_PTR),
+
+                             scalar(RS_TY_USIZE) };
+
+            Wire fa9[3] = { num(fd9), data, dlen };
+
+            (void)call(l, true,
+
+                       runtime_cfrt_fn(l, "cf_rust_fd_write",
+
+                                       scalar(RS_TY_I64), fp9, 3),
+
+                       scalar(RS_TY_I64), fa9, 3);
+
+        }
+
         }
         return fmt_ok_result(l, expr_type(e));
     }
@@ -667,6 +689,22 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             return value(ht, outer);
         }
     }
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_env_args")) {
+
+        Type t = expr_type(e);
+
+        Wire cell9 = call(l, true, runtime_alloc_fn("calloc", 2, true),
+
+                                 scalar(RS_TY_PTR), (Wire[]){ num(1), num(8) }, 2);
+
+        Wire d9 = frame(l, t);
+
+        store(scalar(RS_TY_PTR), d9, 0, cell9);
+
+        return value(t, d9);
+
+    }
+
     if (named(e->u.call.name, e->u.call.name_len, "__cf_env_vars")) {
         Type t = expr_type(e);
         if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
@@ -822,11 +860,41 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         Wire w = call(l, true, id, ret.kind == RS_TY_PTR ? scalar(RS_TY_PTR) : ret, argv, nargs);
         return ret.kind == RS_TY_VOID ? unit() : value(ret, w);
     }
+        if (named(e->u.call.name, e->u.call.name_len, "__cf_io_stdout") ||
+
+            named(e->u.call.name, e->u.call.name_len, "__cf_io_stderr")) {
+
+            Type tt9 = expr_type(e);
+
+            Wire d9 = frame(l, tt9);
+
+            store(scalar(RS_TY_PTR), d9, 0, num(0));
+
+            return value(tt9, d9);
+
+        }
+
     if (e->u.call.args.count == 0 &&
-        (named(e->u.call.name, e->u.call.name_len, "stdout") ||
-         named(e->u.call.name, e->u.call.name_len, "stderr") ||
-         named(e->u.call.name, e->u.call.name_len, "stdin")))
-        return value(scalar(RS_TY_PTR), num(0));
+        (named_suffix(e->u.call.name, e->u.call.name_len, "stdout") ||
+
+                named_suffix(e->u.call.name, e->u.call.name_len, "stderr") ||
+
+                named_suffix(e->u.call.name, e->u.call.name_len, "stdin"))) {
+            Type tt9 = expr_type(e);
+
+            if (tt9.kind == RS_TY_STRUCT && tt9.id >= 0) {
+
+                Wire d9 = frame(l, tt9);
+
+                store(scalar(RS_TY_PTR), d9, 0, num(0));
+
+                return value(tt9, d9);
+
+            }
+
+            return value(scalar(RS_TY_PTR), num(0));
+
+        }
     if ((named(e->u.call.name, e->u.call.name_len, "drop") ||
          named(e->u.call.name, e->u.call.name_len, "drop_in_place")) &&
         e->u.call.args.count >= 1) {

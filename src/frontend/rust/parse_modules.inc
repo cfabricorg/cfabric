@@ -1711,6 +1711,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
             { "var_os", 6, "__cf_env_var_os", 15 },
             { "vars", 4, "__cf_env_vars", 13 },
             { "vars_os", 7, "__cf_env_vars", 13 },
+            { "args", 4, "__cf_env_args", 13 },
         };
         for (size_t fi = 0; fi < sizeof(env_fns) / sizeof(env_fns[0]); fi++) {
             if (s_mg.item_count >= RS_MG_MAX_ITEMS) return;
@@ -1757,6 +1758,7 @@ static void mg_add_builtin_alias(RsModule *mod, RsMgUse *use) {
     } else {
         static const char *const prelude_structs[] = {
             "Box", "Vec", "String", "Arc", "Rc", "Mutex", "RefCell",
+            "Command", "Output", "ExitStatus", "Args", "Stdout", "Stderr",
             "HashMap", "BTreeMap", "VecDeque"
         };
         for (size_t i = 0; i < sizeof(prelude_structs) / sizeof(prelude_structs[0]); i++) {

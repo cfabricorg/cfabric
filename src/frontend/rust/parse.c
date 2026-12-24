@@ -12912,6 +12912,12 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         if (ll == 3 && memcmp(last, "var", 3) == 0) {
             env_synth = "__cf_std_env_var";
             env_synth_len = 16;
+        } else if (ll == 4 && memcmp(last, "args", 4) == 0) {
+
+            env_synth = "__cf_env_args";
+
+            env_synth_len = 13;
+
         } else if (ll == 6 && memcmp(last, "var_os", 6) == 0) {
             env_synth = "__cf_env_var_os";
             env_synth_len = 15;
@@ -13125,6 +13131,38 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                         return d;
 
                     }
+
+                }
+
+                /* io::stdout() / io::stderr() via use-alias: synthetic calls
+                 * typed/lowered as Stdout/Stderr handles. */
+                if (path->count >= 2 &&
+
+                    path->lens[path->count - 2] == 2 &&
+
+                    memcmp(path->segs[path->count - 2], "io", 2) == 0 &&
+
+                    ((path->lens[path->count - 1] == 6 &&
+
+                      memcmp(path->segs[path->count - 1], "stdout", 6) == 0) ||
+
+                     (path->lens[path->count - 1] == 6 &&
+
+                      memcmp(path->segs[path->count - 1], "stderr", 6) == 0))) {
+
+                    RsExpr *ce2 = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+
+                    bool is_err2 = path->lens[path->count - 1] == 6 &&
+
+                        memcmp(path->segs[path->count - 1], "stderr", 6) == 0;
+
+                    ce2->u.call.name = is_err2 ? "__cf_io_stderr" : "__cf_io_stdout";
+
+                    ce2->u.call.name_len = 13;
+
+                    ce2->struct_id = -1;
+
+                    return ce2;
 
                 }
 
@@ -38394,6 +38432,108 @@ static void register_prelude_duration(RsModule *mod) {
 
 
 
+
+static void register_prelude_process(RsModule *mod) {
+
+    /* ExitStatus { code: i32 } */
+    if (rs_find_struct(mod, "ExitStatus", 10) < 0) {
+
+        RsStructDef sd;
+
+        memset(&sd, 0, sizeof(sd));
+
+        sd.name = "ExitStatus";
+
+        sd.name_len = 10;
+
+        sd.field_count = 1;
+
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                              sizeof(RsStructField));
+
+        memset(sd.fields, 0, sizeof(RsStructField));
+
+        sd.fields[0].name = "code";
+
+        sd.fields[0].name_len = 4;
+
+        sd.fields[0].type = RS_TY_I32;
+
+        sd.fields[0].struct_id = -1;
+
+        sd.derive_copy = true;
+
+        push_struct(mod, sd);
+
+    }
+
+    /* Output { status: ExitStatus, stdout: Vec<u8>, stderr: Vec<u8> } */
+    if (rs_find_struct(mod, "Output", 6) < 0) {
+
+        int exit_sid = rs_find_struct(mod, "ExitStatus", 10);
+
+        int vec_sid = rs_find_struct(mod, "Vec", 3);
+
+        int vec_u8_sid = -1;
+
+        if (vec_sid >= 0) {
+
+            RsTypeKind u8k = RS_TY_U8;
+
+            int neg1 = -1;
+
+            RsSpan sp0 = {0, 0, 0, 0};
+
+            vec_u8_sid = instantiate_generic_struct(mod, vec_sid, &u8k,
+                                                    &neg1, NULL, 1, sp0);
+
+        }
+
+        RsStructDef sd;
+
+        memset(&sd, 0, sizeof(sd));
+
+        sd.name = "Output";
+
+        sd.name_len = 6;
+
+        sd.field_count = 3;
+
+        sd.fields = (RsStructField *)rs_alloc(&mod->arena,
+                                              3 * sizeof(RsStructField));
+
+        memset(sd.fields, 0, 3 * sizeof(RsStructField));
+
+        sd.fields[0].name = "status";
+
+        sd.fields[0].name_len = 6;
+
+        sd.fields[0].type = RS_TY_STRUCT;
+
+        sd.fields[0].struct_id = exit_sid;
+
+        sd.fields[1].name = "stdout";
+
+        sd.fields[1].name_len = 6;
+
+        sd.fields[1].type = RS_TY_STRUCT;
+
+        sd.fields[1].struct_id = vec_u8_sid;
+
+        sd.fields[2].name = "stderr";
+
+        sd.fields[2].name_len = 6;
+
+        sd.fields[2].type = RS_TY_STRUCT;
+
+        sd.fields[2].struct_id = vec_u8_sid;
+
+        push_struct(mod, sd);
+
+    }
+
+}
+
 static void register_prelude_enums(RsModule *mod, const char *src) {
 
     /* Everything registered here is a prelude type: a user definition with
@@ -38433,6 +38573,14 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Vec", 1);
 
         register_prelude_struct(mod, "String", 0);
+        register_prelude_struct(mod, "Command", 0);
+
+        register_prelude_struct(mod, "Args", 0);
+
+        register_prelude_struct(mod, "Stdout", 0);
+
+        register_prelude_struct(mod, "Stderr", 0);
+
 
         register_prelude_struct(mod, "Arc", 1);
 
@@ -38489,6 +38637,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "RawWakerVTable", 0);
 
         register_prelude_duration(mod);
+        register_prelude_process(mod);
 
     }
 

@@ -104,6 +104,14 @@ static int s_cur_line = 0;
 static bool named(const char *s, size_t n, const char *name) {
     return n == strlen(name) && !memcmp(s, name, n);
 }
+/* Suffix match at a name boundary (exact or preceded by '_'),
+ * for mangled names like _rs_m0__stdout. */
+static bool named_suffix(const char *s, size_t n, const char *name) {
+    size_t nl = strlen(name);
+    if (!s || n < nl) return false;
+    if (memcmp(s + n - nl, name, nl) != 0) return false;
+    return n == nl || s[n - nl - 1] == '_';
+}
 static bool lower_name_base_is(const char *name, size_t len,
                                const char *prefix) {
     if (!name) return false;
