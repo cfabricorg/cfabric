@@ -1923,6 +1923,17 @@ static bool parse_array_len_value(RsParser *p, size_t *out_len) {
 
     if (cur(p)->kind == RS_TOK_INT) {
 
+        RsLexer plx = p->lex;
+
+        rs_lex_next(&plx);
+
+        /* Binary operators continue the length expression
+         * (`[u8; 128 * 1024]`): use the general path below. */
+        if (plx.cur.kind == RS_TOK_STAR || plx.cur.kind == RS_TOK_PLUS ||
+            plx.cur.kind == RS_TOK_MINUS || plx.cur.kind == RS_TOK_SLASH ||
+            plx.cur.kind == RS_TOK_PERCENT)
+            goto parse_general;
+
         *out_len = (size_t)cur(p)->int_val;
 
         advance(p);
@@ -1960,6 +1971,8 @@ static bool parse_array_len_value(RsParser *p, size_t *out_len) {
         }
 
     }
+
+parse_general:;
 
     RsLexer saved = p->lex;
 
@@ -2087,6 +2100,15 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[8],
              * Skip sugar parens and `+ bound` chains; keep the first
              * type as the argument. */
             for (;;) {
+                if (cur(p)->kind == RS_TOK_ARROW) {
+                    advance(p);
+                    int dsid = -1, desid = -1;
+                    RsTypeKind dety = RS_TY_INFER;
+                    size_t dalen = 0, dainner = 0;
+                    (void)parse_type_full_ex(p, &dsid, &dety, &desid,
+                                             &dalen, &dainner);
+                    continue;
+                }
                 if (cur(p)->kind == RS_TOK_LPAREN) {
                     int pd2 = 0;
                     do {
@@ -14286,11 +14308,16 @@ static RsExpr *parse_primary(RsParser *p) {
 
         memset(&path, 0, sizeof(path));
 
-        path.segs[0] = first.text;
+        /* Leading :: is an absolute (crate-root) path. */
+        path.segs[0] = "crate";
 
-        path.lens[0] = first.text_len;
+        path.lens[0] = 5;
 
-        path.count = 1;
+        path.segs[1] = first.text;
+
+        path.lens[1] = first.text_len;
+
+        path.count = 2;
 
         while (cur(p)->kind == RS_TOK_COLONCOLON) {
 
@@ -16801,6 +16828,14 @@ static RsExpr *parse_primary(RsParser *p) {
 
                     if (plx.cur.kind == RS_TOK_EQ) {
 
+                        if (e->u.println.named_count < 8) {
+                            size_t ni = e->u.println.named_count++;
+                            e->u.println.named_names[ni] = cur(p)->text;
+                            e->u.println.named_lens[ni] = cur(p)->text_len;
+                            e->u.println.named_index[ni] =
+                                (int)e->u.println.args.count;
+                        }
+
                         advance(p);
 
                         advance(p);
@@ -16811,6 +16846,51 @@ static RsExpr *parse_primary(RsParser *p) {
 
                 rs_expr_list_push(&p->mod->arena, &e->u.println.args, parse_expr(p));
 
+            }
+
+            /* Implicit captured arguments: `{name}` with no explicit
+             * named argument refers to the in-scope local `name`. */
+            {
+                const char *fs = e->u.println.fmt;
+                size_t fl = e->u.println.fmt_len;
+                for (size_t fi = 0; fi < fl; fi++) {
+                    if (fs[fi] == '{' && fi + 1 < fl && fs[fi + 1] == '{') {
+                        fi++;
+                        continue;
+                    }
+                    if (fs[fi] != '{') continue;
+                    size_t sj = fi + 1;
+                    if (sj >= fl ||
+                        !(isalpha((unsigned char)fs[sj]) || fs[sj] == '_'))
+                        continue;
+                    size_t ns = sj;
+                    while (sj < fl &&
+                           (isalnum((unsigned char)fs[sj]) || fs[sj] == '_'))
+                        sj++;
+                    size_t nl = sj - ns;
+                    bool have_named = false;
+                    for (size_t ni = 0; ni < e->u.println.named_count; ni++)
+                        if (e->u.println.named_lens[ni] == nl &&
+                            memcmp(e->u.println.named_names[ni], fs + ns, nl) == 0)
+                            have_named = true;
+                    if (have_named) continue;
+                    bool is_local = false;
+                    for (size_t li = 0; li < s_parse_local_count; li++)
+                        if (s_parse_locals[li].len == nl &&
+                            memcmp(s_parse_locals[li].name, fs + ns, nl) == 0)
+                            is_local = true;
+                    if (!is_local) continue;
+                    if (e->u.println.named_count >= 8) continue;
+                    RsExpr *ve = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+                    ve->u.var.name = fs + ns;
+                    ve->u.var.len = nl;
+                    ve->struct_id = -1;
+                    size_t ni = e->u.println.named_count++;
+                    e->u.println.named_names[ni] = fs + ns;
+                    e->u.println.named_lens[ni] = nl;
+                    e->u.println.named_index[ni] = (int)e->u.println.args.count;
+                    rs_expr_list_push(&p->mod->arena, &e->u.println.args, ve);
+                }
             }
 
             expect(p, RS_TOK_RPAREN);

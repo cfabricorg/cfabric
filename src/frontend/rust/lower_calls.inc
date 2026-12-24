@@ -1180,7 +1180,10 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         if (s[si] == '{') {
             size_t sj = si + 1;
             while (sj < n && s[sj] != '}' && s[sj] != '{') {
-                if (s[sj] == ':') has_spec = true;
+                if (s[sj] == ':' || (s[sj] >= '0' && s[sj] <= '9') ||
+                    (s[sj] >= 'a' && s[sj] <= 'z') ||
+                    (s[sj] >= 'A' && s[sj] <= 'Z') || s[sj] == '_')
+                    has_spec = true;
                 sj++;
             }
             si = sj;
@@ -1290,6 +1293,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             /* Parse `{`, optional index, optional `:spec`, `}`. */
             size_t spec_close = i;
             long explicit_idx = -1;
+            long named_idx = -1;
             char spec_kind = 0;
             bool is_placeholder = false;
             if (s[i] == '{') {
@@ -1300,6 +1304,21 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     if (!has_ix) { ix = 0; has_ix = true; }
                     ix = ix * 10 + (s[sj] - '0');
                     sj++;
+                }
+                if (!has_ix && sj < n &&
+                    ((s[sj] >= 'a' && s[sj] <= 'z') ||
+                     (s[sj] >= 'A' && s[sj] <= 'Z') || s[sj] == '_')) {
+                    size_t ns = sj;
+                    while (sj < n &&
+                           ((s[sj] >= 'a' && s[sj] <= 'z') ||
+                            (s[sj] >= 'A' && s[sj] <= 'Z') ||
+                            (s[sj] >= '0' && s[sj] <= '9') || s[sj] == '_'))
+                        sj++;
+                    for (size_t ni = 0; ni < e->u.println.named_count; ni++) {
+                        if (e->u.println.named_lens[ni] == sj - ns &&
+                            memcmp(e->u.println.named_names[ni], s + ns, sj - ns) == 0)
+                            named_idx = e->u.println.named_index[ni];
+                    }
                 }
                 if (sj < n && s[sj] == ':') {
                     sj++;
@@ -1316,14 +1335,43 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     explicit_idx = ix;
                 }
             }
-            if (is_placeholder &&
-                (explicit_idx >= 0 ? (size_t)explicit_idx < args->count
-                                   : argi < args->count)) {
+            /* Positional selection counts only unnamed arguments;
+             * named arguments are reachable by name (or index into
+             * the full list only via their name). */
+            size_t pos_count = 0;
+            for (size_t ai2 = 0; ai2 < args->count; ai2++) {
+                bool isn = false;
+                for (size_t ni = 0; ni < e->u.println.named_count; ni++)
+                    if (e->u.println.named_index[ni] == (int)ai2) isn = true;
+                if (!isn) pos_count++;
+            }
+            bool ph_ok = false;
+            size_t use_argi = 0;
+            if (is_placeholder && named_idx >= 0 &&
+                (size_t)named_idx < args->count) {
+                ph_ok = true;
+                use_argi = (size_t)named_idx;
+            } else if (is_placeholder) {
+                size_t want = explicit_idx >= 0 ? (size_t)explicit_idx : argi;
+                if (want < pos_count) {
+                    size_t seen = 0;
+                    for (size_t ai2 = 0; ai2 < args->count; ai2++) {
+                        bool isn = false;
+                        for (size_t ni = 0; ni < e->u.println.named_count; ni++)
+                            if (e->u.println.named_index[ni] == (int)ai2) isn = true;
+                        if (isn) continue;
+                        if (seen == want) { use_argi = ai2; break; }
+                        seen++;
+                    }
+                    ph_ok = true;
+                    if (explicit_idx < 0) argi++;
+                }
+            }
+            if (ph_ok) {
                 if (run_len) {
                     fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
                     run_len = 0;
                 }
-                size_t use_argi = explicit_idx >= 0 ? (size_t)explicit_idx : argi++;
                 Value v = expression(l, args->items[use_argi]);
                 Type at = expr_type(args->items[use_argi]);
                 bool handled_debug = false;

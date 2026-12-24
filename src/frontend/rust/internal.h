@@ -417,7 +417,12 @@ struct RsExpr {
         struct { RsExpr *expr; RsTypeKind target; int target_struct_id; bool transmute; } cast;
         struct { RsExpr *lo; RsExpr *hi; bool inclusive; } range_expr;
         struct { const char *name; size_t name_len; RsExprList args; RsExpr *callee_expr; } call;
-        struct { const char *fmt; size_t fmt_len; RsExprList args; bool no_newline; bool is_format; } println;
+        struct {
+            const char *fmt; size_t fmt_len; RsExprList args;
+            bool no_newline; bool is_format;
+            const char *named_names[8]; size_t named_lens[8];
+            int named_index[8]; size_t named_count;
+        } println;
         struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
         struct {
             const char *name;

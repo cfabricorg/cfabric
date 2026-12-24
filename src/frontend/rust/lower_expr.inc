@@ -8122,6 +8122,20 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     subject = pattern_subject(l, subject, lo);
     if (lo->kind == RS_EXPR_AT_PATTERN)
         return pattern_value(l, subject, lo->u.at_pattern.subpat);
+    if (lo->kind == RS_EXPR_RANGE) {
+        Wire test = num(1);
+        if (lo->u.range_expr.lo) {
+            Value lov = expression(l, lo->u.range_expr.lo);
+            test = op2(OP_AND, test, binary(l, RS_BIN_GE, subject, lov).w);
+        }
+        if (lo->u.range_expr.hi) {
+            Value hiv = expression(l, lo->u.range_expr.hi);
+            test = op2(OP_AND, test,
+                       binary(l, lo->u.range_expr.inclusive ? RS_BIN_LE : RS_BIN_LT,
+                              subject, hiv).w);
+        }
+        return test;
+    }
     if (lo->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo)) {
         /* `&None` parses as a VAR: a name matching a unit variant of the
          * (possibly pointed-to) enum subject is a variant test. */
