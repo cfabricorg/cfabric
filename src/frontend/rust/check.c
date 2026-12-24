@@ -11827,6 +11827,31 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (ptr_recv && aml == 3 && memcmp(amn, "get", 3) == 0 && aac == 0 &&
                 !find_receiver_method(ctx, recv, amn, aml)) {
+                /* Cell::get/UnsafeCell::get return T, not the Cell. */
+                bool cell_get = false;
+                if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                    (size_t)recv->struct_id < ctx->mod->ptr_count) {
+                    const RsPtrDef *cpd = &ctx->mod->ptrs[recv->struct_id];
+                    if (cpd->elem_type == RS_TY_STRUCT && cpd->elem_struct_id >= 0 &&
+                        (size_t)cpd->elem_struct_id < ctx->mod->struct_count) {
+                        const RsStructDef *csd3 = &ctx->mod->structs[cpd->elem_struct_id];
+                        bool is_cell3 =
+                            (csd3->name_len >= 4 && memcmp(csd3->name, "Cell", 4) == 0 &&
+                             (csd3->name_len == 4 || csd3->name[4] == '_')) ||
+                            (csd3->name_len >= 10 && memcmp(csd3->name, "UnsafeCell", 10) == 0 &&
+                             (csd3->name_len == 10 || csd3->name[10] == '_'));
+                        if (is_cell3 && csd3->is_instance &&
+                            csd3->template_arg_count >= 1 &&
+                            !rs_type_is_unresolved(csd3->template_args[0])) {
+                            e->type = csd3->template_args[0];
+                            e->struct_id = csd3->template_arg_sids[0];
+                            e->elem_type = csd3->template_arg_elem_types[0];
+                            e->elem_struct_id = csd3->template_arg_elem_sids[0];
+                            cell_get = true;
+                        }
+                    }
+                }
+                if (cell_get) break;
                 e->type = recv->type;
                 e->struct_id = recv->struct_id;
                 e->elem_type = recv->elem_type;
