@@ -5747,6 +5747,26 @@ def test_general_debug_format_dispatch():
     run_rs(src, expect_out="42\n255 ff\ntrue")
 
 
+def test_general_nested_generic_closure_calls():
+    # A generic fn called inside a closure that is itself passed to a
+    # generic fn: template closure bodies must not bake placeholder
+    # copies (Vec__unknown) that specialized copies inherit, and
+    # capture parameter types must come from concrete caller syms.
+    src = (
+        "fn iter_vec<T, F>(v: Vec<T>, mut f: F) where F: FnMut(&T) { for x in &v { f(x); } }\n"
+        "fn main() {\n"
+        "    let v = vec![1, 2, 3, 4, 5];\n"
+        "    let mut sum = 0;\n"
+        "    iter_vec(v.clone(), |i| {\n"
+        "        iter_vec(v.clone(), |j| { sum += *i * *j; });\n"
+        "    });\n"
+        "    assert_eq!(sum, 225);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5954,6 +5974,7 @@ def main():
     test_general_ref_to_array_generic_param()
     test_general_generic_call_refinement_through_vec_param()
     test_general_debug_format_dispatch()
+    test_general_nested_generic_closure_calls()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

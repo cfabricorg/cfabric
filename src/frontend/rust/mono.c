@@ -16505,7 +16505,33 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        if (!dup) caps[extra_caps++] = cf->params[ci];
+                        if (!dup) {
+                            caps[extra_caps] = cf->params[ci];
+                            /* Take the capture's concrete type from the
+                             * caller's syms when known: parse-time capture
+                             * types are often Vec<INFER>-style placeholders
+                             * that would otherwise poison inference for
+                             * generic calls inside the closure. */
+                            const char *cn9 = caps[extra_caps].name;
+                            size_t cl9 = caps[extra_caps].name_len;
+                            if (cl9 >= 10 && memcmp(cn9, "__cf_cap_", 10) == 0) {
+                                size_t spos9 = 10;
+                                while (spos9 < cl9 && cn9[spos9] >= '0' && cn9[spos9] <= '9') spos9++;
+                                if (spos9 < cl9 && cn9[spos9] == '_') { cn9 += spos9 + 1; cl9 -= spos9 + 1; }
+                            }
+                            for (size_t si9 = ctx->sym_count; si9 > 0; si9--) {
+                                const RsMonoSym *sy9 = &ctx->syms[si9 - 1];
+                                if (sy9->len == cl9 && memcmp(sy9->name, cn9, cl9) == 0 &&
+                                    !rs_type_is_unresolved(sy9->type)) {
+                                    caps[extra_caps].type = sy9->type;
+                                    caps[extra_caps].struct_id = sy9->struct_id;
+                                    caps[extra_caps].elem_type = sy9->elem_type;
+                                    caps[extra_caps].elem_struct_id = sy9->elem_struct_id;
+                                    break;
+                                }
+                            }
+                            extra_caps++;
+                        }
 
 
 
@@ -17632,6 +17658,31 @@ void rs_mono_module(RsModule *mod) {
         if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
 
 
+
+        if (mod->fns[i].name_len >= 12 &&
+            memcmp(mod->fns[i].name, "_rs_closure_", 12) == 0 &&
+            !mod->fns[i].mono_instantiated) {
+            /* Template closure: instantiating calls inside it now would
+             * bake placeholder copies (e.g. Vec__unknown) into the shared
+             * body that specialized copies later inherit. Concrete copies
+             * (__sN, mono_instantiated) are processed normally. */
+            bool unresolved = false;
+            for (size_t pi = 0; pi < mod->fns[i].param_count; pi++) {
+                RsTypeKind pty = mod->fns[i].params[pi].type;
+                int psid = mod->fns[i].params[pi].struct_id;
+                if (rs_type_is_unresolved(pty)) unresolved = true;
+                if ((pty == RS_TY_STRUCT || pty == RS_TY_ENUM) && psid >= 0) {
+                    const RsStructDef *psd = pty == RS_TY_STRUCT && (size_t)psid < mod->struct_count ? &mod->structs[psid] : NULL;
+                    const RsEnumDef *ped = pty == RS_TY_ENUM && (size_t)psid < mod->enum_count ? &mod->enums[psid] : NULL;
+                    size_t ptac = psd ? psd->template_arg_count : ped ? ped->template_arg_count : 0;
+                    for (size_t pj = 0; pj < ptac && pj < 8; pj++)
+                        if (rs_type_is_unresolved(psd ? psd->template_args[pj] : ped->template_args[pj]))
+                            unresolved = true;
+                }
+                if (unresolved) break;
+            }
+            if (unresolved) continue;
+        }
 
         if (mod->fns[i].from_generic_template) {
 
