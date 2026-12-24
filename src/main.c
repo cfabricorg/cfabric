@@ -1246,21 +1246,22 @@ static bool self_contained_elf_x86_exe(void) {
            g_cf.target_arch == ARCH_X86 && !cf_target_windows();
 }
 
-static bool self_contained_elf32_exe(void) {
-    if (uses_macho_objects() || cf_target_windows()) return false;
-    if (g_cf.target_os != CF_OS_LINUX) return false;
-    if (!(g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX)) return false;
+static bool elf32_arch(void) {
     return g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
            g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
            g_cf.target_arch == ARCH_OR1K;
 }
 
+static bool self_contained_elf32_exe(void) {
+    if (uses_macho_objects() || cf_target_windows()) return false;
+    if (g_cf.target_os != CF_OS_LINUX) return false;
+    if (!(g_os_sel == OS_SEL_HOST || g_os_sel == OS_SEL_LINUX)) return false;
+    return elf32_arch();
+}
+
 static bool native_object_target(void) {
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
-           g_cf.target_arch == ARCH_X86 || g_cf.target_arch == ARCH_ARM32 ||
-           g_cf.target_arch == ARCH_RV32 || g_cf.target_arch == ARCH_PPC32 ||
-           g_cf.target_arch == ARCH_MIPS32 || g_cf.target_arch == ARCH_OR1K ||
-           g_cf.target_arch == ARCH_S390X ||
+           g_cf.target_arch == ARCH_X86 || elf32_arch() || g_cf.target_arch == ARCH_S390X ||
            (g_cf.target_arch == ARCH_RV64 && !uses_macho_objects());
 }
 
@@ -3051,6 +3052,29 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
     return entry_fn(pi, p_argv);
 }
 
+typedef int (*FileLinker)(const char *const *, int, const char *, bool);
+
+static FileLinker select_file_linker(void) {
+    if (cf_target_windows()) return NULL;
+    if (g_cf.cli_flags & CLI_GC_FUNCTIONS) {
+        if (uses_macho_objects())
+            cf_die(0, "Mach-O --link does not support --gc-functions; use --exe for a single source");
+        return NULL;
+    }
+    if (g_cf.par_threads > 0 && !g_cf.par_unroll) return NULL;
+    if (self_contained_macho_exe()) return cf_arm64_link_files;
+    if (self_contained_macho_x64_exe()) return cf_x64_link_macho_files;
+    if (self_contained_elf_arm64_exe()) return cf_arm64_link_elf_files;
+    if (self_contained_elf_x64_exe()) return cf_x64_link_elf_files;
+    if (self_contained_elf_rv64_exe()) return cf_rv64_link_files;
+    if (g_cf.target_os == CF_OS_LINUX && g_cf.target_arch == ARCH_X86) return cf_x86_link_elf_files;
+    if (self_contained_elf32_exe()) return cf_elf32_hosted_link_files;
+    return NULL;
+}
+
+static int emit_or_run(const char *input_arg, const char *out_path,
+                       int argc, char **argv, int prog_arg_start);
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         if (!strcmp(argv[1], "lsp")) return cf_lsp_run(argv[0]);
@@ -3881,9 +3905,7 @@ int main(int argc, char **argv) {
 
     /* ARM32 and RV32 default to bare-metal from --arch=...; -c asks for an
      * object. */
-    if ((g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
-         g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-         g_cf.target_arch == ARCH_OR1K || g_cf.target_arch == ARCH_S390X) &&
+    if ((elf32_arch() || g_cf.target_arch == ARCH_S390X) &&
         ((g_cf.cli_flags & CLI_HOSTED) || shared))
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     /* The PS1 and N64 have exactly one output format each: a bare-metal
@@ -3967,44 +3989,10 @@ int main(int argc, char **argv) {
      * hosted/object path and no in-process execution on a non-Xtensa host. */
     if (g_cf.target_arch == ARCH_XTENSA && !(g_cf.cli_flags & CLI_BARE_METAL))
         cf_die(0, "Xtensa requires --bare-metal -o <output.elf> (ESP32 image)");
-    /* ARM32 is a bare-metal / cross target in this milestone: there is no
-     * in-process A32 JIT on a 64-bit host. It can also emit ELF32 objects;
-     * -c wins over the bare-metal default that --arch=arm32 implies. */
-    if (g_cf.target_arch == ARCH_ARM32) {
-        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
-            !((g_cf.cli_flags & CLI_HOSTED_EXE) && g_cf.target_os == CF_OS_LINUX) &&
-            !(link_mode && g_cf.target_os == CF_OS_LINUX) &&
-            !(shared && g_cf.target_os == CF_OS_LINUX))
-            cf_die(0, "ARM32 requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>");
-    }
-    if (g_cf.target_arch == ARCH_RV32) {
-        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
-            !((g_cf.cli_flags & CLI_HOSTED_EXE) && g_cf.target_os == CF_OS_LINUX) &&
-            !(link_mode && g_cf.target_os == CF_OS_LINUX) &&
-            !(shared && g_cf.target_os == CF_OS_LINUX))
-            cf_die(0, "RV32 requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>");
-    }
-    if (g_cf.target_arch == ARCH_PPC32) {
-        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
-            !((g_cf.cli_flags & CLI_HOSTED_EXE) && g_cf.target_os == CF_OS_LINUX) &&
-            !(link_mode && g_cf.target_os == CF_OS_LINUX) &&
-            !(shared && g_cf.target_os == CF_OS_LINUX))
-            cf_die(0, "PPC32 requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>");
-    }
-    if (g_cf.target_arch == ARCH_MIPS32) {
-        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
-            !((g_cf.cli_flags & CLI_HOSTED_EXE) && g_cf.target_os == CF_OS_LINUX) &&
-            !(link_mode && g_cf.target_os == CF_OS_LINUX) &&
-            !(shared && g_cf.target_os == CF_OS_LINUX))
-            cf_die(0, "MIPS32 requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>");
-    }
-    if (g_cf.target_arch == ARCH_OR1K) {
-        if (!(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
-            !((g_cf.cli_flags & CLI_HOSTED_EXE) && g_cf.target_os == CF_OS_LINUX) &&
-            !(link_mode && g_cf.target_os == CF_OS_LINUX) &&
-            !(shared && g_cf.target_os == CF_OS_LINUX))
-            cf_die(0, "OpenRISC requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>");
-    }
+    if (elf32_arch() && !(g_cf.cli_flags & (CLI_BARE_METAL | CLI_HOSTED_OBJ)) &&
+        !(g_cf.target_os == CF_OS_LINUX && ((g_cf.cli_flags & CLI_HOSTED_EXE) || link_mode || shared)))
+        cf_die(0, "%s requires --bare-metal -o <output.elf>, --exe, or -c -o <output.o>",
+               arch_label(g_cf.target_arch));
     /* IA-32 is available as a bare-metal Multiboot image or (-c) as an
      * ELF32 relocatable object; there is no in-process IA-32 JIT. */
     if (g_cf.target_arch == ARCH_X86 && !cf_linker && !cf_target_windows() && !link_mode &&
@@ -4296,33 +4284,8 @@ int main(int argc, char **argv) {
     if (link_mode && (g_cf.cli_flags & CLI_HOSTED)) {
         cf_die(0, "--link does not write an object or executable in this mode");
     }
-    if (link_mode && out_path && uses_macho_objects() && (g_cf.cli_flags & CLI_GC_FUNCTIONS))
-        cf_die(0, "Mach-O --link does not support --gc-functions; use --exe for a single source");
-    bool self_macho_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
-                           (self_contained_macho_exe() || self_contained_macho_x64_exe()) &&
-                           !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool self_elf_arm64_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
-                               self_contained_elf_arm64_exe() &&
-                               !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-                               !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool self_elf_x64_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
-                             self_contained_elf_x64_exe() &&
-                             !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-                             !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool self_elf_rv64_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
-                              self_contained_elf_rv64_exe() &&
-                              !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-                              !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool self_elf_x86_link = link_mode && out_path && g_cf.target_os == CF_OS_LINUX &&
-                             g_cf.target_arch == ARCH_X86 &&
-                             !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-                             !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    bool self_elf32_link = link_mode && out_path && self_contained_elf32_exe() &&
-                           !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-                           !(g_cf.par_threads > 0 && !g_cf.par_unroll);
-    if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
-        !self_macho_link && !self_elf_arm64_link && !self_elf_x64_link && !self_elf_rv64_link &&
-        !self_elf_x86_link && !self_elf32_link)
+    FileLinker file_linker = link_mode && out_path ? select_file_linker() : NULL;
+    if (link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS && !file_linker)
         cf_die(0, "--link does not write an output file");
     if (link_mode && g_cf.target_os == CF_OS_WINDOWS && !out_path)
         out_path = shared ? "a.dll" : "a.exe";
@@ -4429,28 +4392,8 @@ int main(int argc, char **argv) {
             fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
             return 1;
         }
-        if (self_macho_link) {
-            if (g_cf.target_arch == ARCH_X64)
-                return cf_x64_link_macho_files((const char *const *)link_inputs, link_count,
-                                               out_path, shared);
-            return cf_arm64_link_files((const char *const *)link_inputs, link_count,
-                                       out_path, shared);
-        }
-        if (self_elf_arm64_link)
-            return cf_arm64_link_elf_files((const char *const *)link_inputs, link_count,
-                                           out_path, shared);
-        if (self_elf_x64_link)
-            return cf_x64_link_elf_files((const char *const *)link_inputs, link_count,
-                                         out_path, shared);
-        if (self_elf_rv64_link)
-            return cf_rv64_link_files((const char *const *)link_inputs, link_count,
-                                      out_path, shared);
-        if (self_elf_x86_link)
-            return cf_x86_link_elf_files((const char *const *)link_inputs, link_count,
-                                         out_path, shared);
-        if (self_elf32_link)
-            return cf_elf32_hosted_link_files((const char *const *)link_inputs, link_count,
-                                              out_path, shared);
+        if (file_linker)
+            return file_linker((const char *const *)link_inputs, link_count, out_path, shared);
         if (cf_target_windows() && g_cf.target_arch == ARCH_ARM64 &&
             !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
             !(g_cf.par_threads > 0 && !g_cf.par_unroll))
@@ -4759,6 +4702,11 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    return emit_or_run(input_arg, out_path, argc, argv, prog_arg_start);
+}
+
+static int emit_or_run(const char *input_arg, const char *out_path,
+                       int argc, char **argv, int prog_arg_start) {
     /* Mode 1: Verilog-2001 HLS RTL emission */
     if (g_cf.cli_flags & CLI_VERILOG) {
         int out_fd = STDOUT_FILENO;
