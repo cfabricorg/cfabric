@@ -5729,6 +5729,24 @@ def test_general_generic_call_refinement_through_vec_param():
     run_rs(src, expect_out="ok")
 
 
+def test_general_debug_format_dispatch():
+    # {: ?} specs dispatch to user Debug impls (including delegation to
+    # a primitive field's fmt), and {:x} formats in hex. Primitive
+    # trait-method calls with non-numeric arguments must not be forced
+    # through the receiver type by numeric method lowering.
+    src = (
+        "use std::fmt;\n"
+        "struct S(u32);\n"
+        "impl fmt::Debug for S { fn fmt(&self, f: &mut fmt::Formatter) -> Result<(), fmt::Error> { self.0.fmt(f) } }\n"
+        "fn main() {\n"
+        "    println!(\"{:?}\", S(42));\n"
+        "    println!(\"{:?} {:x}\", 255u32, 255u32);\n"
+        "    println!(\"{:?}\", true);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="42\n255 ff\ntrue")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5935,6 +5953,7 @@ def main():
     test_general_macro_mixed_pattern_matching()
     test_general_ref_to_array_generic_param()
     test_general_generic_call_refinement_through_vec_param()
+    test_general_debug_format_dispatch()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

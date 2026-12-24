@@ -1838,6 +1838,23 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         else w = op1(OP_CTZ, bits == 64 ? x : op2(OP_OR, x, num(UINT64_C(1) << bits)));
         return value(scalar(RS_TY_U32), w);
     } else {
+        /* Only the checked/wrapping/saturating/rotate families take a
+         * same-typed numeric argument. Other trait methods on
+         * primitives (fmt, ...) must not have their arguments forced
+         * through the receiver type. */
+        if (!(named(name, len, "checked_add") || named(name, len, "checked_sub") ||
+              named(name, len, "checked_mul") || named(name, len, "checked_div") ||
+              named(name, len, "checked_rem") || named(name, len, "checked_shl") ||
+              named(name, len, "checked_shr") || named(name, len, "wrapping_add") ||
+              named(name, len, "wrapping_add_signed") ||
+              named(name, len, "wrapping_add_unsigned") ||
+              named(name, len, "wrapping_sub") || named(name, len, "wrapping_mul") ||
+              named(name, len, "saturating_add") ||
+              named(name, len, "saturating_add_signed") ||
+              named(name, len, "saturating_add_unsigned") ||
+              named(name, len, "saturating_sub") ||
+              named(name, len, "rotate_left") || named(name, len, "rotate_right")))
+            return default_value(l, expr_type(e));
         Wire y = convert(l, t, args[0]).w;
         if (named(name, len, "checked_add") || named(name, len, "checked_sub") ||
             named(name, len, "checked_mul") || named(name, len, "checked_div") ||

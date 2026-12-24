@@ -7163,6 +7163,45 @@ static Value method(Lower *l, const RsExpr *e) {
         Type et2 = type(RS_TY_ENUM, l->mod->ptrs[a.type.id].elem_struct_id);
         a = fetch(l, et2, a.w, 0);
     }
+    /* Primitive Debug/Display: `fmt` appends the formatted receiver
+     * to the Formatter buffer ([0]=buf ptr, [8]=pos) and returns Ok. */
+    if (named(e->u.method_call.name, e->u.method_call.name_len, "fmt") &&
+        list->count == 1 &&
+        ((a.type.kind >= RS_TY_BOOL && a.type.kind <= RS_TY_F64) ||
+         (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+          (size_t)a.type.id < l->mod->ptr_count &&
+          l->mod->ptrs[a.type.id].elem_type >= RS_TY_BOOL &&
+          l->mod->ptrs[a.type.id].elem_type <= RS_TY_F64))) {
+        Value fv = args[0];
+        if (a.type.kind == RS_TY_PTR)
+            a = fetch(l, scalar(l->mod->ptrs[a.type.id].elem_type), a.w, 0);
+        Wire fbuf = load(scalar(RS_TY_PTR), fv.w, 0);
+        Binding fpos = temporary(l, scalar(RS_TY_USIZE));
+        set(l, fpos, value(scalar(RS_TY_USIZE),
+                           load(scalar(RS_TY_USIZE), fv.w, 8)));
+        if (a.type.kind == RS_TY_BOOL) {
+            unsigned is_true = label(), done2 = label();
+            branch(OP_BRZ, a.w, is_true);
+            fmt_append_range(l, fbuf, &fpos, literal("true", 4), num(4));
+            jump(done2);
+            mark(is_true);
+            fmt_append_range(l, fbuf, &fpos, literal("false", 5), num(5));
+            mark(done2);
+        } else if (fp(a.type)) {
+            Wire tsz = num(64);
+            Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                            scalar(RS_TY_PTR), &tsz, 1);
+            Wire fargs[3] = { tmp, num(64), literal("%g", 2) };
+            (void)call(l, true, runtime("snprintf", true), scalar(RS_TY_I32), fargs, 3);
+            Wire one[1] = { tmp };
+            Wire flen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+            fmt_append_range(l, fbuf, &fpos, tmp, flen);
+        } else {
+            fmt_append_int(l, fbuf, &fpos, a);
+        }
+        store(scalar(RS_TY_USIZE), fv.w, 8, get(l, fpos).w);
+        return fmt_ok_result(l, expr_type(e));
+    }
     if (a.type.kind != RS_TY_ENUM) return numeric_method(l, e, a, args);
 
     const RsEnumDef *ed = &l->mod->enums[a.type.id];

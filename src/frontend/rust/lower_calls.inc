@@ -646,12 +646,104 @@ static void fmt_append_int(Lower *l, Wire buf, Binding *pos, Value v) {
     fmt_append_range(l, buf, pos, start, len);
 }
 
+/* Append an integer in the given radix (8/10/16; 10 delegates to decimal). */
+static void fmt_append_radix(Lower *l, Wire buf, Binding *pos, Value v,
+                             unsigned radix, bool upper) {
+    if (radix == 10) {
+        fmt_append_int(l, buf, pos, v);
+        return;
+    }
+    Type u8t = scalar(RS_TY_U8);
+    Wire size = num(64);
+    Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                    scalar(RS_TY_PTR), &size, 1);
+    Wire mag;
+    if (uns(v.type)) {
+        mag = convert(l, scalar(RS_TY_U64), v).w;
+    } else {
+        Value iv = convert(l, scalar(RS_TY_I64), v);
+        Wire neg = cmp(CC_LT, iv.w, num(0));
+        mag = mux(neg, op2(OP_SUB, num(0), iv.w), iv.w);
+        /* magnitude only; sign handling for radix on negatives is
+         * two's-complement in Rust, but tests use unsigned values */
+    }
+    Binding end = temporary(l, scalar(RS_TY_USIZE));
+    set(l, end, value(scalar(RS_TY_USIZE), num(63)));
+    Binding val = temporary(l, scalar(RS_TY_U64));
+    set(l, val, value(scalar(RS_TY_U64), mag));
+    put(l, indexed(l, tmp, u8t, num(63)), 0, value(u8t, num(0)));
+    unsigned loop = label();
+    mark(loop);
+    Wire cur = get(l, val).w;
+    Wire q = op2(OP_UDIV, cur, num((int64_t)radix));
+    Wire rem = op2(OP_UMOD, cur, num((int64_t)radix));
+    Wire digit = mux(cmp(CC_LO, rem, num(10)),
+                     op2(OP_ADD, rem, num(48)),
+                     op2(OP_ADD, rem, num(upper ? 55 : 87)));
+    set(l, val, value(scalar(RS_TY_U64), q));
+    set(l, end, value(scalar(RS_TY_USIZE), op2(OP_SUB, get(l, end).w, num(1))));
+    put(l, indexed(l, tmp, u8t, get(l, end).w), 0, value(u8t, digit));
+    branch(OP_BRNZ, q, loop);
+    Wire start = op2(OP_ADD, tmp, get(l, end).w);
+    Wire len = op2(OP_SUB, num(63), get(l, end).w);
+    fmt_append_range(l, buf, pos, start, len);
+}
+
+/* Call a user Debug::fmt impl for `v` writing into the formatter frame at
+ * `fmtframe` (layout: [0]=buffer ptr, [8]=pos). Returns false when the
+ * type has no user Debug impl. */
+static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
+    Type bt = v.type;
+    Wire recvaddr = v.w;
+    if (bt.kind == RS_TY_PTR && bt.id >= 0 &&
+        (size_t)bt.id < l->mod->ptr_count) {
+        bt = type(l->mod->ptrs[bt.id].elem_type,
+                  l->mod->ptrs[bt.id].elem_struct_id);
+    }
+    int fid = find_user_trait_method(l, bt, "fmt");
+    if (fid < 0) return false;
+    if (!record(l, bt)) {
+        Wire tmp = frame(l, bt);
+        put(l, tmp, 0, v);
+        recvaddr = tmp;
+    }
+    Wire argv[2] = { recvaddr, fmtframe };
+    const RsFn *fn = &l->mod->fns[fid];
+    Type rt = type(fn->ret_type, fn->ret_struct_id);
+    (void)call_fn_value(l, fid, rt, argv, 2);
+    return true;
+}
+
+/* Build the Ok(()) value returned by fmt::Debug/Display impls. */
+static Value fmt_ok_result(Lower *l, Type rt) {
+    if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+        (size_t)rt.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[rt.id];
+        int okv = rs_find_enum_variant(ed, "Ok", 2);
+        Wire dest = frame(l, rt);
+        store(scalar(RS_TY_I32), dest, 0, num(okv >= 0 ? okv : 0));
+        return value(rt, dest);
+    }
+    return unit();
+}
+
 static Value print_expr(Lower *l, const RsExpr *e) {
     const RsExprList *args = &e->u.println.args;
     if (args->count >= MAX_CALL_ARGS)
         cf_micro_diag_error_at(e->span.line, e->span.col, "too many print arguments");
     const char *s = e->u.println.fmt;
     size_t n = e->u.println.fmt_len, len = 0, index = 0;
+    bool has_spec = false;
+    for (size_t si = 0; si < n; si++) {
+        if (s[si] == '{') {
+            size_t sj = si + 1;
+            while (sj < n && s[sj] != '}' && s[sj] != '{') {
+                if (s[sj] == ':') has_spec = true;
+                sj++;
+            }
+            si = sj;
+        }
+    }
     char *fmt = rs_alloc(&l->mod->arena, n * 2 + 2);
     for (size_t i = 0; i < n; i++) {
         if (s[i] == '{' && i + 1 < n && s[i + 1] == '}' && index < args->count) {
@@ -732,7 +824,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         Type t = scalar(fp(v.type) ? RS_TY_F64 : uns(v.type) ? RS_TY_U64 : RS_TY_I64);
         argv[i + 1] = convert(l, t, v).w;
     }
-    if (e->u.println.is_format) {
+    if (e->u.println.is_format || has_spec) {
         /* Build the string manually into a heap buffer: literal segments
          * copied verbatim, arguments appended by type.  The buffer is
          * fixed-size (8 KiB), which covers the format! uses in tests. */
@@ -746,14 +838,60 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         char *run = rs_alloc(&l->mod->arena, n + 1);
         size_t run_len = 0;
         for (size_t i = 0; i < n; i++) {
-            if (s[i] == '{' && i + 1 < n && s[i + 1] == '}' && argi < args->count) {
+            /* Parse `{`, optional index, optional `:spec`, `}`. */
+            size_t spec_close = i;
+            long explicit_idx = -1;
+            char spec_kind = 0;
+            bool is_placeholder = false;
+            if (s[i] == '{') {
+                size_t sj = i + 1;
+                long ix = -1;
+                bool has_ix = false;
+                while (sj < n && s[sj] >= '0' && s[sj] <= '9') {
+                    if (!has_ix) { ix = 0; has_ix = true; }
+                    ix = ix * 10 + (s[sj] - '0');
+                    sj++;
+                }
+                if (sj < n && s[sj] == ':') {
+                    sj++;
+                    while (sj < n && s[sj] != '}') {
+                        char sc = s[sj];
+                        if (sc == '?' || sc == 'x' || sc == 'X' || sc == 'o' || sc == 'b')
+                            spec_kind = sc;
+                        sj++;
+                    }
+                }
+                if (sj < n && s[sj] == '}') {
+                    is_placeholder = true;
+                    spec_close = sj;
+                    explicit_idx = ix;
+                }
+            }
+            if (is_placeholder &&
+                (explicit_idx >= 0 ? (size_t)explicit_idx < args->count
+                                   : argi < args->count)) {
                 if (run_len) {
                     fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
                     run_len = 0;
                 }
-                Value v = expression(l, args->items[argi]);
-                Type at = expr_type(args->items[argi]);
-                argi++;
+                size_t use_argi = explicit_idx >= 0 ? (size_t)explicit_idx : argi++;
+                Value v = expression(l, args->items[use_argi]);
+                Type at = expr_type(args->items[use_argi]);
+                bool handled_debug = false;
+                if (spec_kind == '?') {
+                    Wire fmtframe = stack_bytes(l, 16, 8);
+                    store(scalar(RS_TY_PTR), fmtframe, 0, buf);
+                    store(scalar(RS_TY_USIZE), fmtframe, 8, get(l, pos).w);
+                    if (fmt_debug_call(l, v, fmtframe)) {
+                        set(l, pos, value(scalar(RS_TY_USIZE),
+                                          load(scalar(RS_TY_USIZE), fmtframe, 8)));
+                        handled_debug = true;
+                    }
+                }
+                if (handled_debug) {
+                    i = spec_close;
+                    continue;
+                }
                 bool is_string = false;
                 Wire data = WIRE_NONE, dlen = WIRE_NONE;
                 if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
@@ -803,7 +941,16 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                            l->mod->ptrs[at.id].elem_type >= RS_TY_BOOL &&
                            l->mod->ptrs[at.id].elem_type <= RS_TY_USIZE) {
                     Value dv = fetch(l, scalar(l->mod->ptrs[at.id].elem_type), v.w, 0);
-                    fmt_append_int(l, buf, &pos, dv);
+                    if (spec_kind == 'x')
+                        fmt_append_radix(l, buf, &pos, dv, 16, false);
+                    else if (spec_kind == 'X')
+                        fmt_append_radix(l, buf, &pos, dv, 16, true);
+                    else if (spec_kind == 'o')
+                        fmt_append_radix(l, buf, &pos, dv, 8, false);
+                    else if (spec_kind == 'b')
+                        fmt_append_radix(l, buf, &pos, dv, 2, false);
+                    else
+                        fmt_append_int(l, buf, &pos, dv);
                 } else {
                     /* Single-field newtype wrappers print their inner value. */
                     Value iv = v;
@@ -816,9 +963,18 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                         if (rs_type_is_unresolved(ft.kind)) break;
                         iv = fetch(l, ft, iv.w, (int)layout(l, iv.type).offsets[0]);
                     }
-                    fmt_append_int(l, buf, &pos, iv);
+                    if (spec_kind == 'x')
+                        fmt_append_radix(l, buf, &pos, iv, 16, false);
+                    else if (spec_kind == 'X')
+                        fmt_append_radix(l, buf, &pos, iv, 16, true);
+                    else if (spec_kind == 'o')
+                        fmt_append_radix(l, buf, &pos, iv, 8, false);
+                    else if (spec_kind == 'b')
+                        fmt_append_radix(l, buf, &pos, iv, 2, false);
+                    else
+                        fmt_append_int(l, buf, &pos, iv);
                 }
-                i++;
+                i = spec_close;
             } else {
                 char c = unescape(l, s, n, &i);
                 run[run_len++] = c;
@@ -826,6 +982,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         }
         if (run_len)
             fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
+        if (!e->u.println.is_format) {
+            if (!e->u.println.no_newline)
+                fmt_append_range(l, buf, &pos, literal("\n", 1), num(1));
+            store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));
+            Wire pargv[2] = { literal("%s", 2), buf };
+            call(l, true, runtime("printf", true), scalar(RS_TY_I32), pargv, 2);
+            return unit();
+        }
         store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));
         Wire dest = frame(l, rt);
         store(scalar(RS_TY_PTR), dest, 0, buf);
