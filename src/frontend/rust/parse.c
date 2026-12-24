@@ -6042,13 +6042,33 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
         bool is_mut_slice = match(p, RS_TOK_MUT);
 
-        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+        bool bare_fn_trait = false;
 
-            memcmp(cur(p)->text, "dyn", 3) == 0) {
+        if (cur(p)->kind == RS_TOK_ID &&
 
-            advance(p);
+            ((cur(p)->text_len == 2 && memcmp(cur(p)->text, "Fn", 2) == 0) ||
 
-            RsTok tname = expect(p, RS_TOK_ID);
+             (cur(p)->text_len == 5 && memcmp(cur(p)->text, "FnMut", 5) == 0) ||
+
+             (cur(p)->text_len == 6 && memcmp(cur(p)->text, "FnOnce", 6) == 0))) {
+
+            RsLexer lx2 = p->lex;
+
+            rs_lex_next(&lx2);
+
+            bare_fn_trait = lx2.cur.kind == RS_TOK_LPAREN;
+
+        }
+
+        if ((cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 &&
+
+             memcmp(cur(p)->text, "dyn", 3) == 0) || bare_fn_trait) {
+
+            if (!bare_fn_trait) advance(p);
+
+            RsTok tname = bare_fn_trait ? *cur(p) : expect(p, RS_TOK_ID);
+
+            if (bare_fn_trait) advance(p);
 
             MgPath dpath;
 

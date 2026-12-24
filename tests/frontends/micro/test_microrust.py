@@ -6196,6 +6196,21 @@ def test_general_iflet_else_chain():
     run_rs(src, expect_out="ok")
 
 
+def test_general_bare_fn_trait_ref_types():
+    # 2015-style bare trait objects without `dyn`: &mut FnMut(..) in
+    # type position parses through the dyn fn-signature path.
+    src = (
+        "fn takes(f: &mut FnMut(isize) -> isize) -> isize { let _ = f; 7 }\n"
+        "fn takes2(f: &Fn(isize, isize) -> isize) -> isize { let _ = f; 8 }\n"
+        "fn main() {\n"
+        "    assert_eq!(takes(&mut |x| x), 7);\n"
+        "    assert_eq!(takes2(&|x, y| x + y), 8);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6544,6 +6559,7 @@ def main():
     test_general_boxed_slice()
     test_general_cmp_ordering_and_multi_payload_variants()
     test_general_iflet_else_chain()
+    test_general_bare_fn_trait_ref_types()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
