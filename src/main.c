@@ -29,6 +29,7 @@
 #include "pkgconfig/pkgconfig.h"
 #include "link.h"
 #include "util.h"
+#include "lsp/server.h"
 #if CF_LEGACY_MICRO
 #include "micro/micro_common.h"
 #endif
@@ -273,6 +274,7 @@ static void print_usage(void) {
     fprintf(stderr,
         "CFabric — Quad-target (ARM64, x86-64, RISC-V 64 & wasm32) C99 Compiler & Micro-JIT\n"
         "Usage: cfabric [options] <file.c|file.ts|file.s|-> [prog_args...]\n"
+        "       cfabric lsp       Start the stdio language server\n"
         "       cfabric [options] -e \"<c_code>\"\n"
         "Options:\n"
         "  --arch=arm64|x64|rv64|wasm  Target ISA (default: %s)\n"
@@ -3047,6 +3049,9 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2) {
+        if (!strcmp(argv[1], "lsp")) return cf_lsp_run(argv[0]);
+    }
     g_cf.lib_mode    = 0;
     g_self_contained_shared = false;
     g_windows_dll = false;

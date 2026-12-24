@@ -1,0 +1,454 @@
+#include "server.h"
+#include "json.h"
+#include "frontend/analysis.h"
+#include "util.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <stdint.h>
+#include <limits.h>
+#if defined(__linux__) || defined(__APPLE__)
+#include <unistd.h>
+#include <sys/wait.h>
+
+#define MAX_MESSAGE (8u * 1024u * 1024u)
+
+typedef struct Document {
+    char *uri, *path, *symbols;
+    CfLanguage language;
+    struct Document *next;
+} Document;
+
+typedef struct {
+    Document *docs;
+    char *root, *metadata;
+    char cfpkg[PATH_MAX];
+    bool initialized, shutdown;
+} Server;
+
+static void send(FILE *out, char **text, size_t *length) {
+    if (!out) return;
+    if (!fclose(out)) {
+        printf("Content-Length: %zu\r\n\r\n", *length);
+        fwrite(*text, 1, *length, stdout);
+        fflush(stdout);
+    }
+    free(*text);
+}
+
+static FILE *reply(char **text, size_t *length, const Json *j, size_t id) {
+    FILE *out = open_memstream(text, length);
+    if (out) {
+        fputs("{\"jsonrpc\":\"2.0\",\"id\":", out);
+        json_raw(out, j, id);
+    }
+    return out;
+}
+
+static void result(const Json *j, size_t id, const char *value) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = reply(&text, &length, j, id);
+    if (!out) return;
+    fprintf(out, ",\"result\":%s}", value);
+    send(out, &text, &length);
+}
+
+static void error(const Json *j, size_t id, int code, const char *message) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = reply(&text, &length, j, id);
+    if (!out) return;
+    fprintf(out, ",\"error\":{\"code\":%d,\"message\":", code);
+    json_quote(out, message);
+    fputs("}}", out);
+    send(out, &text, &length);
+}
+
+static char *read_message(void) {
+    char line[1024];
+    size_t length = 0;
+    bool seen = false;
+    unsigned headers = 0;
+    while (fgets(line, sizeof(line), stdin)) {
+        if (++headers > 64 || !strchr(line, '\n')) return NULL;
+        if (!strcmp(line, "\r\n") || !strcmp(line, "\n")) {
+            if (!seen || !length) return NULL;
+            char *text = malloc(length + 1);
+            if (!text) return NULL;
+            if (fread(text, 1, length, stdin) != length || memchr(text, 0, length)) {
+                free(text);
+                return NULL;
+            }
+            text[length] = 0;
+            return text;
+        }
+        if (!strncasecmp(line, "Content-Length:", 15)) {
+            const char *p = line + 15;
+            while (*p == ' ' || *p == '\t') p++;
+            if (seen || !isdigit((unsigned char)*p)) return NULL;
+            char *end;
+            unsigned long n = strtoul(p, &end, 10);
+            while (*end == ' ' || *end == '\t') end++;
+            if (n > MAX_MESSAGE || (strcmp(end, "\r\n") && strcmp(end, "\n"))) return NULL;
+            length = (size_t)n;
+            seen = true;
+        }
+    }
+    return NULL;
+}
+
+static char *file_path(const char *uri) {
+    if (!uri || strncmp(uri, "file://", 7)) return NULL;
+    const char *p = uri + 7;
+    if (!strncmp(p, "localhost/", 10)) p += 9;
+    if (*p != '/') return NULL;
+    char *path = malloc(strlen(p) + 1);
+    if (!path) return NULL;
+    char *out = path;
+    while (*p) {
+        if (*p == '%') {
+            if (!isxdigit((unsigned char)p[1]) || !isxdigit((unsigned char)p[2])) goto bad;
+            char hex[] = {p[1], p[2], 0};
+            int c = (int)strtol(hex, NULL, 16);
+            if (!c) goto bad;
+            *out++ = (char)c;
+            p += 3;
+        } else {
+            if (*p == '?' || *p == '#') goto bad;
+            *out++ = *p++;
+        }
+    }
+    *out = 0;
+    return path;
+bad:
+    free(path);
+    return NULL;
+}
+
+static void find_cfpkg(Server *s, const char *argv0) {
+    char path[PATH_MAX];
+    if ((strchr(argv0, '/') && realpath(argv0, path)) ||
+        (!strchr(argv0, '/') && cf_find_executable(argv0, path))) {
+        char *slash = strrchr(path, '/');
+        if (slash && (size_t)(slash - path) + sizeof("/cfpkg") <= sizeof(path)) {
+            strcpy(slash + 1, "cfpkg");
+            if (access(path, X_OK) == 0) {
+                strcpy(s->cfpkg, path);
+                return;
+            }
+        }
+    }
+    if (!cf_find_executable("cfpkg", s->cfpkg)) s->cfpkg[0] = 0;
+}
+
+/* cfpkg metadata discovers workspace members and path dependencies without
+ * running a compiler, build script, or package's external toolchain. */
+static void refresh_project(Server *s) {
+    free(s->metadata);
+    s->metadata = NULL;
+    if (!s->root || !*s->cfpkg) return;
+    FILE *file = tmpfile();
+    if (!file) return;
+    fflush(NULL);
+    pid_t pid = fork();
+    if (!pid) {
+        alarm(10);
+        if (chdir(s->root) || dup2(fileno(file), STDOUT_FILENO) < 0 ||
+            !freopen("/dev/null", "r", stdin)) _exit(1);
+        execl(s->cfpkg, s->cfpkg, "metadata", "--format-version", "1", (char *)NULL);
+        _exit(1);
+    }
+    if (pid > 0 && cf_wait_child(pid)) {
+        long n;
+        if (!fseek(file, 0, SEEK_END) && (n = ftell(file)) > 0 && n <= MAX_MESSAGE &&
+            !fseek(file, 0, SEEK_SET)) {
+            char *text = malloc((size_t)n + 1);
+            if (text && fread(text, 1, (size_t)n, file) == (size_t)n) {
+                text[n] = 0;
+                Json j;
+                if (!memchr(text, 0, (size_t)n) && json_parse(&j, text)) {
+                    if (json_is(&j, 1, '{')) {
+                        s->metadata = text;
+                        text = NULL;
+                    }
+                    json_free(&j);
+                }
+            }
+            free(text);
+        }
+    }
+    fclose(file);
+}
+
+static CfLanguage language_for(Server *s, const char *path, const char *language) {
+    Json j;
+    if (s->metadata && json_parse(&j, s->metadata)) {
+        size_t packages = json_get(&j, 1, "packages");
+        for (size_t p = json_first(&j, packages); p; p = json_next(&j, packages, p)) {
+            size_t targets = json_get(&j, p, "targets");
+            for (size_t t = json_first(&j, targets); t; t = json_next(&j, targets, t)) {
+                char *src = json_string(&j, json_get(&j, t, "src_path"));
+                bool match = src && !strcmp(src, path);
+                free(src);
+                if (match) {
+                    char *lang = json_string(&j, json_get(&j, p, "language"));
+                    CfLanguage l = lang ? cf_frontend_parse(lang) : CF_LANG_AUTO;
+                    free(lang);
+                    json_free(&j);
+                    return l;
+                }
+            }
+        }
+        json_free(&j);
+    }
+    return language ? cf_frontend_parse(language) : CF_LANG_AUTO;
+}
+
+typedef struct {
+    unsigned line;
+    bool symbol;
+    char text[1024];
+} Record;
+
+typedef struct { FILE *file; const char *path; } Analysis;
+
+static void diagnostic(const CfDiagnostic *d, void *user) {
+    Analysis *a = user;
+    Record r = {.line = d->line > 0 ? (unsigned)d->line : 1};
+    snprintf(r.text, sizeof(r.text), "%s", d->message);
+    fwrite(&r, sizeof(r), 1, a->file);
+}
+
+static void function(const char *name, const char *path, unsigned line, void *user) {
+    Analysis *a = user;
+    if (strcmp(path, a->path)) return;
+    Record r = {.line = line, .symbol = true};
+    snprintf(r.text, sizeof(r.text), "%s", name);
+    fwrite(&r, sizeof(r), 1, a->file);
+}
+
+static void range(FILE *out, unsigned line) {
+    fprintf(out, "{\"start\":{\"line\":%u,\"character\":0},"
+                 "\"end\":{\"line\":%u,\"character\":0}}", line, line);
+}
+
+static void publish(const char *uri, const char *diagnostics) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = open_memstream(&text, &length);
+    if (!out) return;
+    fputs("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":", out);
+    json_quote(out, uri);
+    fprintf(out, ",\"diagnostics\":%s}}", diagnostics);
+    send(out, &text, &length);
+}
+
+static void analyze(Document *doc, const char *source) {
+    free(doc->symbols);
+    doc->symbols = NULL;
+    if (!cf_analysis_supported(doc->language)) return;
+    FILE *file = tmpfile();
+    if (!file) return;
+    Analysis a = {file, doc->path};
+    fflush(NULL);
+    pid_t pid = fork();
+    if (!pid) {
+        alarm(10);
+        /* Never let compiler chatter corrupt the LSP transport. */
+        if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0 ||
+            !freopen("/dev/null", "r", stdin)) _exit(1);
+        int rc = cf_analyze_source(doc->language, source, doc->path, diagnostic, function, &a);
+        fflush(file);
+        _exit(rc ? 1 : 0);
+    }
+    bool ok = pid > 0 && cf_wait_child(pid);
+    unsigned last_line = 0;
+    for (const char *p = source; *p; p++) if (*p == '\n') last_line++;
+    char *diagnostics = NULL;
+    size_t dl = 0, sl = 0;
+    FILE *d = open_memstream(&diagnostics, &dl);
+    FILE *s = open_memstream(&doc->symbols, &sl);
+    if (d && s) {
+        bool first_d = true, first_s = true;
+        fputc('[', d);
+        fputc('[', s);
+        rewind(file);
+        Record r;
+        while (fread(&r, sizeof(r), 1, file) == 1) {
+            unsigned line = r.line ? r.line - 1 : 0;
+            if (line > last_line) line = last_line;
+            if (r.symbol && ok) {
+                if (!first_s) fputc(',', s);
+                first_s = false;
+                fputs("{\"kind\":12,\"name\":", s);
+                json_quote(s, r.text);
+                fputs(",\"range\":", s);
+                range(s, line);
+                fputs(",\"selectionRange\":", s);
+                range(s, line);
+                fputc('}', s);
+            } else if (!r.symbol) {
+                if (!first_d) fputc(',', d);
+                first_d = false;
+                fputs("{\"severity\":1,\"source\":\"cfabric\",\"range\":", d);
+                range(d, line);
+                fputs(",\"message\":", d);
+                json_quote(d, r.text);
+                fputc('}', d);
+            }
+        }
+        if (!ok && first_d)
+            fputs("{\"severity\":2,\"source\":\"cfabric\",\"range\":{\"start\":{\"line\":0,\"character\":0},"
+                  "\"end\":{\"line\":0,\"character\":0}},\"message\":\"CFabric analysis worker failed\"}", d);
+        fputc(']', d);
+        fputc(']', s);
+    }
+    if (d) fclose(d);
+    if (s) fclose(s);
+    fclose(file);
+    if (diagnostics && *diagnostics) publish(doc->uri, diagnostics);
+    free(diagnostics);
+}
+
+static Document **find_doc(Server *s, const char *uri) {
+    Document **d = &s->docs;
+    while (*d && strcmp((*d)->uri, uri)) d = &(*d)->next;
+    return d;
+}
+
+static void close_doc(Document **at) {
+    Document *d = *at;
+    if (!d) return;
+    *at = d->next;
+    free(d->uri);
+    free(d->path);
+    free(d->symbols);
+    free(d);
+}
+
+static void open_doc(Server *s, const Json *j, size_t params) {
+    size_t td = json_get(j, params, "textDocument");
+    char *uri = json_string(j, json_get(j, td, "uri"));
+    char *path = file_path(uri);
+    char *text = json_string(j, json_get(j, td, "text"));
+    char *lang = json_string(j, json_get(j, td, "languageId"));
+    if (uri && path && text) {
+        Document **at = find_doc(s, uri);
+        close_doc(at);
+        Document *d = calloc(1, sizeof(*d));
+        if (d) {
+            d->uri = uri; uri = NULL;
+            d->path = path; path = NULL;
+            d->language = language_for(s, d->path, lang);
+            d->next = *at;
+            *at = d;
+            analyze(d, text);
+        }
+    }
+    free(uri);
+    free(path);
+    free(text);
+    free(lang);
+}
+
+static Document **document(Server *s, const Json *j, size_t params) {
+    char *uri = json_string(j, json_get(j, json_get(j, params, "textDocument"), "uri"));
+    Document **at = uri ? find_doc(s, uri) : NULL;
+    free(uri);
+    return at;
+}
+
+static bool dispatch(Server *s, const Json *j) {
+    size_t id = json_get(j, 1, "id"), params = json_get(j, 1, "params");
+    char *method = json_string(j, json_get(j, 1, "method"));
+    char *version = json_string(j, json_get(j, 1, "jsonrpc"));
+    bool valid_id = !id || json_is(j, id, '"') || json_is(j, id, 'n') ||
+        json_is(j, id, '-') || isdigit((unsigned char)j->text[j->tokens[id].start]);
+    if (!method || !version || strcmp(version, "2.0") || !valid_id) {
+        error(j, valid_id ? id : 0, -32600, "Invalid Request");
+        free(method);
+        free(version);
+        return true;
+    }
+    free(version);
+    bool running = true;
+    if (!strcmp(method, "exit")) running = false;
+    else if (!strcmp(method, "initialize") && id && !s->initialized) {
+        char *uri = json_string(j, json_get(j, params, "rootUri"));
+        if (!uri) {
+            size_t folder = json_first(j, json_get(j, params, "workspaceFolders"));
+            uri = json_string(j, json_get(j, folder, "uri"));
+        }
+        s->root = file_path(uri);
+        free(uri);
+        if (!s->root) s->root = getcwd(NULL, 0);
+        s->initialized = true;
+        result(j, id, "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},"
+                      "\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"CFabric\"}}");
+    } else if (!s->initialized || s->shutdown) {
+        if (id) error(j, id, s->shutdown ? -32600 : -32002, "Server not initialized or shut down");
+    } else if (!strcmp(method, "initialized")) refresh_project(s);
+    else if (!strcmp(method, "shutdown") && id) {
+        s->shutdown = true;
+        result(j, id, "null");
+    } else if (!strcmp(method, "textDocument/didOpen")) open_doc(s, j, params);
+    else if (!strcmp(method, "textDocument/didChange")) {
+        Document **at = document(s, j, params);
+        size_t changes = json_get(j, params, "contentChanges");
+        size_t first = json_first(j, changes);
+        if (at && *at && first && !json_next(j, changes, first) && !json_get(j, first, "range")) {
+            char *text = json_string(j, json_get(j, first, "text"));
+            if (text) analyze(*at, text);
+            free(text);
+        }
+    } else if (!strcmp(method, "textDocument/didClose")) {
+        Document **at = document(s, j, params);
+        if (at && *at) { publish((*at)->uri, "[]"); close_doc(at); }
+    } else if (!strcmp(method, "textDocument/didSave")) {
+        size_t td = json_get(j, params, "textDocument");
+        char *uri = json_string(j, json_get(j, td, "uri"));
+        const char *base = uri ? strrchr(uri, '/') : NULL;
+        if (base && !strcmp(base, "/cfabric.toml")) refresh_project(s);
+        free(uri);
+    } else if (!strcmp(method, "textDocument/documentSymbol") && id) {
+        Document **at = document(s, j, params);
+        result(j, id, at && *at && (*at)->symbols ? (*at)->symbols : "[]");
+    } else if (!strcmp(method, "cfabric/project") && id) {
+        refresh_project(s);
+        result(j, id, s->metadata ? s->metadata : "null");
+    } else if (id) error(j, id, -32601, "Method not found");
+    free(method);
+    return running;
+}
+
+int cf_lsp_run(const char *argv0) {
+    Server s = {0};
+    find_cfpkg(&s, argv0);
+    for (;;) {
+        char *text = read_message();
+        if (!text) break;
+        Json j;
+        bool running = true;
+        if (json_parse(&j, text)) {
+            running = dispatch(&s, &j);
+            json_free(&j);
+        } else error(&j, 0, -32700, "Parse error");
+        free(text);
+        if (!running) break;
+    }
+    while (s.docs) close_doc(&s.docs);
+    free(s.root);
+    free(s.metadata);
+    return s.shutdown ? 0 : 1;
+}
+#else
+int cf_lsp_run(const char *argv0) {
+    (void)argv0;
+    fputs("cfabric: LSP requires a POSIX host\n", stderr);
+    return 1;
+}
+#endif

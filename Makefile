@@ -153,7 +153,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/binopt/arm64_dec.c \
              src/binopt/binopt_arm64.c
 
-CLI_SRCS := src/main.c $(CORE_SRCS)
+CLI_SRCS := src/main.c src/lsp/server.c src/lsp/json.c $(CORE_SRCS)
 LIB_SRCS := src/api.c  $(CORE_SRCS)
 
 # Object mapping for both in-tree src/ sources and vendored third_party/ C.
@@ -343,6 +343,7 @@ test: all x64
 	$(MAKE) test-session-workers
 	$(MAKE) test-checked
 	$(MAKE) test-cfpkg
+	$(MAKE) test-lsp
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	$(if $(filter rust,$(FRONTENDS)),python3 tests/frontends/micro/test_microrust.py)
@@ -947,6 +948,11 @@ test-swift-all: all
 	python3 tests/frontends/swift/test_swift.py --tier all --jobs $(SWIFT_TEST_JOBS)
 test-rust: all
 	python3 tests/frontends/micro/test_microrust.py
+# Protocol tests use the ordinary CLI, and exercise C and TypeScript when enabled.
+.PHONY: test-lsp
+test-lsp: $(TARGET) $(CFPKG_TARGET)
+	python3 tests/integration/test_lsp.py "$(filter c ts,$(FRONTENDS))"
+
 test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
 	python3 tests/cfpkg/test_cfpkg.py
 
@@ -1048,6 +1054,7 @@ test-portable: all
 	$(MAKE) test-rt
 	$(MAKE) test-sched
 	$(MAKE) test-cfpkg
+	$(MAKE) test-lsp
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
