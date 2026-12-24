@@ -1006,6 +1006,38 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "function name");
             mg_add_decl(mod, module_id, name.text, name.text_len,
                         RS_MG_ITEM_FN, vis, name.span.line, name.span.col, -1);
+            {
+                /* Register item modules nested in the fn body (e.g.
+                 * produced by macro expansion) so the parser can
+                 * resolve them when it reaches them. */
+                RsLexer blx = lex;
+                int bdepth = 0;
+                bool in_body = false;
+                while (mcur(&blx)->kind != RS_TOK_EOF) {
+                    RsTokKind bk = mcur(&blx)->kind;
+                    if (bk == RS_TOK_MOD && in_body) {
+                        madv(&blx);
+                        RsTok mname = mexpect_tok(&blx, RS_TOK_ID, "module name");
+                        mg_scan_handle_mod(mod, &blx, module_id,
+                                           RS_MG_VIS_PRIVATE, mname, NULL, 0);
+                        continue;
+                    }
+                    if (bk == RS_TOK_LBRACE) {
+                        bdepth++;
+                        in_body = true;
+                        madv(&blx);
+                        continue;
+                    }
+                    if (bk == RS_TOK_RBRACE) {
+                        bdepth--;
+                        madv(&blx);
+                        if (in_body && bdepth <= 0) break;
+                        continue;
+                    }
+                    if (bk == RS_TOK_SEMI && !in_body) break;
+                    madv(&blx);
+                }
+            }
             mskip_item(&lex);
             continue;
         }

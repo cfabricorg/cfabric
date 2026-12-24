@@ -6002,6 +6002,32 @@ def test_general_range_collect_and_split_whitespace():
     run_rs(src, expect_out="ok")
 
 
+def test_general_block_level_mod_and_qualified_trait_path():
+    # mod items inside function bodies (e.g. macro-generated),
+    # <Trait>::method() qualified calls to inherent trait impls,
+    # and Debug for enums with non-sequential discriminants.
+    src = (
+        "struct Foo;\n"
+        "trait Trait { fn bar(&self); }\n"
+        "impl Foo { fn bar(&self) {} }\n"
+        "impl Trait { fn baz(_: &Foo) {} }\n"
+        "impl Trait for Foo { fn bar(&self) { panic!(\"wrong\"); } }\n"
+        "macro_rules! make_mod {\n"
+        "    ($m:ident) => {{ mod $m { pub fn val() -> isize { 7 } } $m::val() }}\n"
+        "}\n"
+        "#[derive(Debug)]\n"
+        "enum E { V = 23, A = 0 }\n"
+        "fn main() {\n"
+        "    Foo.bar();\n"
+        "    <Trait>::baz(&Foo);\n"
+        "    assert_eq!(make_mod!(inner), 7);\n"
+        "    assert_eq!(format!(\"{:?}\", E::V), \"V\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6341,6 +6367,7 @@ def main():
     test_general_named_format_args()
     test_general_cross_type_eq_and_nested_closure_generic()
     test_general_range_collect_and_split_whitespace()
+    test_general_block_level_mod_and_qualified_trait_path()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

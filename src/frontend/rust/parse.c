@@ -20374,6 +20374,8 @@ static void predeclare_nested_fns(RsParser *p) {
 
 
 
+static void parse_module_tree(RsModule *mod, int module_id);
+
 static void parse_block(RsParser *p, RsBlock *blk) {
 
     size_t saved_locals = s_parse_local_count;
@@ -20414,6 +20416,70 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         }
 
         if (match(p, RS_TOK_SEMI)) continue;
+
+        if (cur(p)->kind == RS_TOK_MOD) {
+
+            /* Item module inside a block (e.g. from macro expansion). */
+            advance(p);
+
+            RsTok mname = expect(p, RS_TOK_ID);
+
+            int child = mg_find_child_module(s_parse_module_id, mname.text,
+                                             mname.text_len);
+
+            if (child < 0) {
+
+                cf_micro_diag_error_at(mname.span.line, mname.span.col,
+
+                                       "internal error: module '%.*s' was not loaded",
+
+                                       (int)mname.text_len, mname.text);
+
+            }
+
+            if (match(p, RS_TOK_SEMI)) {
+
+                parse_module_tree(p->mod, child);
+
+                continue;
+
+            }
+
+            if (cur(p)->kind == RS_TOK_LBRACE) {
+
+                advance(p);
+
+                int depth = 1;
+
+                while (depth > 0) {
+
+                    if (cur(p)->kind == RS_TOK_EOF)
+
+                        cf_micro_diag_error_at(mname.span.line, mname.span.col,
+
+                                               "unterminated module '%.*s'",
+
+                                               (int)mname.text_len, mname.text);
+
+                    if (cur(p)->kind == RS_TOK_LBRACE) depth++;
+
+                    else if (cur(p)->kind == RS_TOK_RBRACE) depth--;
+
+                    advance(p);
+
+                }
+
+                parse_module_tree(p->mod, child);
+
+                continue;
+
+            }
+
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+
+                                   "expected ';' or '{' after module name");
+
+        }
 
         RsTok tok = *cur(p);
 

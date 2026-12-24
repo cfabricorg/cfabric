@@ -1006,7 +1006,9 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         for (size_t i = 0; i < ed->variant_count; i++) {
             const RsEnumVariant *ev = &ed->variants[i];
             unsigned nextv = label();
-            int64_t matchv = record(l, t) ? (int64_t)i : ev->discr;
+            /* Scalar payload-free enums carry the variant index
+             * (casts translate to discriminants), like records. */
+            int64_t matchv = (int64_t)i;
             branch(OP_BRNZ, cmp(CC_NE, tagw, num(matchv)), nextv);
             fmt_append_range(l, buf, pos, literal(ev->name, ev->name_len),
                              num((int64_t)ev->name_len));
