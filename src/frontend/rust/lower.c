@@ -1326,6 +1326,24 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
             return const_scalar_value(l, t, e->u.if_expr.else_blk.tail, out);
         return false;
     }
+    if (e->kind == RS_EXPR_FIELD &&
+        e->u.field.base && e->u.field.base->kind == RS_EXPR_STRUCT_LIT) {
+        const RsExpr *base = e->u.field.base;
+        for (size_t fi = 0; fi < base->u.struct_lit.field_count; fi++) {
+            const RsFieldInit *fld = &base->u.struct_lit.fields[fi];
+            if (fld->index == e->u.field.index)
+                return const_scalar_value(l, t, fld->value, out);
+        }
+        return false;
+    }
+    if (e->kind == RS_EXPR_TUPLE_INDEX &&
+        e->u.tuple_index.base &&
+        e->u.tuple_index.base->kind == RS_EXPR_TUPLE_LIT &&
+        e->u.tuple_index.index < e->u.tuple_index.base->u.tuple_lit.elems.count)
+        return const_scalar_value(
+            l, t,
+            e->u.tuple_index.base->u.tuple_lit.elems.items[e->u.tuple_index.index],
+            out);
     if (e->kind == RS_EXPR_CAST)
         return const_scalar_value(l, t, e->u.cast.expr, out);
     if (e->kind == RS_EXPR_BINARY) {

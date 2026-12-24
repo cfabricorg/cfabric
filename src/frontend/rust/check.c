@@ -8801,12 +8801,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 pm[ptl] = '_'; pm[ptl + 1] = '_';
                 memcpy(pm + ptl + 2, e->u.method_call.name, mnl);
                 const RsFn *pfn = find_fn(ctx->mod, pm, ptl + 2 + mnl);
-                if (!pfn || pfn->param_count != e->u.method_call.args.count + 1)
-                    pfn = NULL;
-                if (!pfn &&
+                bool pfn_preexisting = pfn &&
+                    pfn->param_count == e->u.method_call.args.count + 1;
+                if (!pfn_preexisting &&
                     rs_instantiate_blanket_trait_default(ctx->mod, ptn, ptl,
                                                          e->u.method_call.name, mnl))
                     pfn = find_fn(ctx->mod, pm, ptl + 2 + mnl);
+                else
+                    pfn = NULL;
                 if (pfn && pfn->param_count == e->u.method_call.args.count + 1) {
                     e->callee = pfn;
                     e->u.method_call.recv_is_ref = pfn->params[0].is_ref;
