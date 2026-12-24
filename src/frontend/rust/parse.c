@@ -1334,7 +1334,7 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
                                        args, arg_sids, arg_elem_types,
                                        arg_elem_sids, arg_arr_lens,
                                        arg_count, span, depth + 1)) {
-                    int nid = rs_intern_enumerate_iter(mod, ety, esid, is_mut);
+                    int nid = rs_intern_enumerate_iter(mod, ety, esid, is_mut, is_mut);
                     if (nid >= 0) {
                         *sid = nid;
                         return true;
@@ -2365,6 +2365,32 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
             at = find_impl_assoc_type_trait(self_name, self_len,
                                             trait_name, trait_len,
                                             assoc_name, assoc_len);
+        if (!at && self_name && trait_name && assoc_name &&
+            self_len == 4 && memcmp(self_name, "Self", 4) == 0 &&
+            s_impl_self_name) {
+            /* `<Self as Trait>::Assoc` inside an impl: the table is keyed
+             * by the impl's concrete self type name. */
+            at = find_impl_assoc_type_trait(s_impl_self_name, s_impl_self_len,
+                                            trait_name, trait_len,
+                                            assoc_name, assoc_len);
+        }
+        if (!at && self_name && trait_name && assoc_name) {
+            /* Concrete `<Vec<bool> as Trait>::Assoc`: only the first
+             * path segment was captured; match instance keys by prefix. */
+            for (size_t i2 = s_impl_assoc_count; i2-- > 0;) {
+                const RsImplAssocType *cand = &s_impl_assoc_types[i2];
+                if (cand->trait_len == trait_len && cand->trait_name &&
+                    memcmp(cand->trait_name, trait_name, trait_len) == 0 &&
+                    cand->name_len == assoc_len &&
+                    memcmp(cand->name, assoc_name, assoc_len) == 0 &&
+                    cand->self_len > self_len &&
+                    memcmp(cand->self_name, self_name, self_len) == 0 &&
+                    cand->self_name[self_len] == '_') {
+                    at = cand;
+                    break;
+                }
+            }
+        }
         if (at) {
             if (out_struct_id) *out_struct_id = at->struct_id;
             if (out_elem_type) *out_elem_type = at->elem_type;
@@ -3439,7 +3465,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                 RS_SHIM(RS_SHIM_PARSER_CORE_ITERATOR_TYPES, id.span);
                 int sid = rs_intern_enumerate_iter(p->mod, sl->elem_type,
                                                    sl->elem_struct_id,
-                                                   sl->is_mut);
+                                                   sl->is_mut, sl->is_mut);
                 if (out_struct_id) *out_struct_id = sid;
                 return RS_TY_STRUCT;
             }

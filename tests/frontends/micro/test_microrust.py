@@ -4442,6 +4442,25 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_enumerate_items():
+    # enumerate() over into_iter()/iter() yields (index, value) with
+    # owned values for into_iter and references for iter.
+    src = (
+        "fn main() {\n"
+        "    let vec = vec![10, 20, 30];\n"
+        "    let mut sum = 0;\n"
+        "    for (i, e) in vec.iter().enumerate() { sum += i * 100 + *e; }\n"
+        "    assert_eq!(sum, 0 * 100 + 10 + 1 * 100 + 20 + 2 * 100 + 30);\n"
+        "    let vec2 = vec![1, 2, 3];\n"
+        "    for (i, e) in vec2.into_iter().enumerate() {\n"
+        "        assert_eq!(i + 1, e);\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_user_eq_partial_cmp_ops():
     # ==/!= dispatch to the user's PartialEq::eq and ordering operators
     # derive from PartialOrd::partial_cmp, not structural comparison.
@@ -5382,6 +5401,7 @@ def main():
     test_general_mut_slice_field_assign()
     test_general_ref_pattern_bindings()
     test_general_user_eq_partial_cmp_ops()
+    test_general_enumerate_items()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

@@ -2637,19 +2637,21 @@ int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid) {
 }
 
 int rs_intern_enumerate_iter(RsModule *mod, RsTypeKind elem_type, int elem_sid,
-                             bool is_mut) {
+                             bool is_mut, bool items_are_refs) {
+    RsTypeKind second_ty = elem_type;
+    int second_sid = elem_sid;
+    if (items_are_refs) {
+        second_ty = RS_TY_PTR;
+        second_sid = rs_intern_ptr(mod, elem_type, elem_sid, is_mut);
+    }
     for (size_t i = 0; i < mod->iter_count; i++) {
         const RsIterDef *d = &mod->iters[i];
         if (d->kind == RS_ITER_ENUMERATE &&
             d->base_elem_type == elem_type && d->base_elem_sid == elem_sid &&
-            d->base_mut == is_mut)
+            d->base_mut == is_mut && d->item_sid >= 0 &&
+            (size_t)d->item_sid < mod->tuple_count &&
+            mod->tuples[d->item_sid].types[1] == second_ty)
             return d->struct_id;
-    }
-    RsTypeKind second_ty = elem_type;
-    int second_sid = elem_sid;
-    if (is_mut) {
-        second_ty = RS_TY_PTR;
-        second_sid = rs_intern_ptr(mod, elem_type, elem_sid, true);
     }
     RsTypeKind ttypes[2] = { RS_TY_USIZE, second_ty };
     int tsids[2] = { -1, second_sid };
@@ -3481,8 +3483,29 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
         (void)rs_intern_slice_iter(mod, sl->elem_type, sl->elem_struct_id,
                                    sl->is_mut);
         e->type = RS_TY_STRUCT;
-        e->struct_id = rs_intern_enumerate_iter(mod, sl->elem_type,
-                                                sl->elem_struct_id, sl->is_mut);
+        {
+            /* into_iter() items are owned values, not references, even
+             * though the slice it produces may be marked mut. */
+            bool enum_mut = sl->is_mut;
+            bool enum_refs = sl->is_mut;
+            if (recv->kind == RS_EXPR_METHOD_CALL) {
+                const char *rn = recv->u.method_call.name;
+                size_t rnl = recv->u.method_call.name_len;
+                if (rnl == 9 && memcmp(rn, "into_iter", 9) == 0) {
+                    enum_mut = false;
+                    enum_refs = false;
+                } else if (rnl == 4 && memcmp(rn, "iter", 4) == 0) {
+                    enum_mut = false;
+                    enum_refs = true;
+                } else if (rnl == 8 && memcmp(rn, "iter_mut", 8) == 0) {
+                    enum_mut = true;
+                    enum_refs = true;
+                }
+            }
+            e->struct_id = rs_intern_enumerate_iter(mod, sl->elem_type,
+                                                    sl->elem_struct_id, enum_mut,
+                                                    enum_refs);
+        }
         e->u.method_call.recv_struct_id = recv->struct_id;
         return true;
     }

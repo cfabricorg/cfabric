@@ -2188,6 +2188,7 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
     return false;
 }
 
+static Value iter_slice_from_def(Lower *l, Value s, int def_id);
 static Value vec_method(Lower *l, const RsExpr *e, Value a,
                         const RsExprList *list, bool *handled) {
     *handled = false;
@@ -2235,6 +2236,13 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
         *handled = true;
         Wire data = vec_data_field(l, field);
         Wire len = vec_len_field(l, field);
+            if (rt.kind == RS_TY_STRUCT && rt.id >= 0 &&
+            (size_t)rt.id < l->mod->struct_count &&
+            l->mod->structs[rt.id].iter_def > 0) {
+            Value pair = {rt, data, len};
+            return iter_slice_from_def(l, pair,
+                                       l->mod->structs[rt.id].iter_def - 1);
+        }
         return (Value){rt, data, len};
     }
     if (!list->count && (named(name, nl, "as_ptr") || named(name, nl, "as_mut_ptr"))) {
@@ -2565,19 +2573,26 @@ static Value make_dyn_callable(Lower *l, const RsExpr *e, Type t) {
     return (Value){t, env, num((uint64_t)fid + 1)};
 }
 
-static Value iter_slice_from_value(Lower *l, Value s) {
+static Value iter_slice_from_value_ex(Lower *l, Value s, int want_ptr_item) {
     const RsSliceDef *sl = &l->mod->slices[s.type.id];
     int def_id = -1;
+    int fallback_id = -1;
     for (size_t i = 0; i < l->mod->iter_count; i++) {
         const RsIterDef *d = &l->mod->iters[i];
         if (d->kind == RS_ITER_SLICE &&
             d->base_elem_type == sl->elem_type &&
             d->base_elem_sid == sl->elem_struct_id &&
             d->base_mut == sl->is_mut) {
-            def_id = (int)i;
-            break;
+            if (fallback_id < 0) fallback_id = (int)i;
+            bool is_ptr_item = d->item_type == RS_TY_PTR;
+            if ((want_ptr_item > 0 && is_ptr_item) ||
+                (want_ptr_item < 0 && !is_ptr_item)) {
+                def_id = (int)i;
+                break;
+            }
         }
     }
+    if (def_id < 0) def_id = fallback_id;
     if (def_id < 0) {
         cf_micro_diag_error_at(l->span.line, l->span.col,
                                "missing slice iterator metadata");
@@ -2594,13 +2609,55 @@ static Value iter_slice_from_value(Lower *l, Value s) {
     return value(rt, dest);
 }
 
+static Value iter_slice_from_value(Lower *l, Value s) {
+    return iter_slice_from_value_ex(l, s, 0);
+}
+
+/* -1 = by-value items (into_iter), 1 = reference items (iter/iter_mut),
+ * 0 = unknown (bound slice values). */
+static int slice_iter_want_ptr(const RsExpr *recv) {
+    if (recv && recv->kind == RS_EXPR_METHOD_CALL) {
+        const char *n = recv->u.method_call.name;
+        size_t nl = recv->u.method_call.name_len;
+        if (nl == 9 && memcmp(n, "into_iter", 9) == 0) return -1;
+        if ((nl == 4 && memcmp(n, "iter", 4) == 0) ||
+            (nl == 8 && memcmp(n, "iter_mut", 8) == 0))
+            return 1;
+    }
+    return 0;
+}
+
+/* Materialize slice iterator state for a specific def (adapter bases
+ * like enumerate/chain expect their inner iterator frame, not the raw
+ * data pointer). */
+static Value iter_slice_from_def(Lower *l, Value s, int def_id) {
+    if (def_id < 0 || (size_t)def_id >= l->mod->iter_count)
+        return iter_slice_from_value(l, s);
+    Type rt = type(RS_TY_STRUCT, l->mod->iters[def_id].struct_id);
+    Wire dest = frame(l, rt);
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+    store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
+          num((uint64_t)def_id + 1));
+    store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, s.w);
+    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, s.hi);
+    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_POS), 0, num(0));
+    return value(rt, dest);
+}
+
 static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
     if (def_id < 0 || (size_t)def_id >= l->mod->iter_count)
         return unit();
     const RsIterDef *idf = &l->mod->iters[def_id];
     if (idf->kind == RS_ITER_ENUMERATE) {
-        Wire bp = load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0);
-        Wire n = load(scalar(RS_TY_USIZE), offset(iter_addr, ITER_OFF_LEN), 0);
+        /* Enumerate frames created by enumerate() adapters hold the inner
+         * iterator frame at PTR (DESC == this def); frames passed through
+         * from the base iterator carry the base def's DESC instead. */
+        Wire desc6 = load(scalar(RS_TY_U32), offset(iter_addr, ITER_OFF_DESC), 0);
+        Wire inner = mux(cmp(CC_EQ, desc6, num((uint64_t)def_id + 1)),
+                         load(scalar(RS_TY_PTR), offset(iter_addr, ITER_OFF_PTR), 0),
+                         iter_addr);
+        Wire bp = load(scalar(RS_TY_PTR), offset(inner, ITER_OFF_PTR), 0);
+        Wire n = load(scalar(RS_TY_USIZE), offset(inner, ITER_OFF_LEN), 0);
         Wire flags = load(scalar(RS_TY_U32), offset(iter_addr, ITER_OFF_FLAGS), 0);
         Binding ai = temporary(l, scalar(RS_TY_USIZE));
         unsigned rev_lbl = label(), fwd_lbl = label(), done = label();
@@ -2617,8 +2674,10 @@ static Value iter_index_item(Lower *l, int def_id, Wire iter_addr, Wire idx) {
         Type elem = type(idf->base_elem_type, idf->base_elem_sid);
         Type tt = type(idf->item_type, idf->item_sid);
         Value ev;
-        if (idf->base_mut && idf->item_sid >= 0 &&
-            (size_t)idf->item_sid < l->mod->tuple_count) {
+        if (idf->item_sid >= 0 &&
+            (size_t)idf->item_sid < l->mod->tuple_count &&
+            tuple_elem_type(&l->mod->tuples[idf->item_sid], 1).kind ==
+                RS_TY_PTR) {
             const RsTupleDef *td = &l->mod->tuples[idf->item_sid];
             Type pt = tuple_elem_type(td, 1);
             ev = value(pt, indexed(l, bp, elem, actual));
@@ -3676,13 +3735,15 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         return value(rt, dest);
     }
     if (named(name, len, "enumerate") && !args->count &&
-        def->kind == RS_ITER_ENUMERATE && def->base1 >= 0) {
+        def->kind == RS_ITER_ENUMERATE) {
         Type rt = type(RS_TY_STRUCT, sid);
         Wire dest = frame(l, rt);
         store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
         store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
               num((uint64_t)def_id + 1));
         store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, recv.w);
+        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0,
+              load(scalar(RS_TY_USIZE), offset(recv.w, ITER_OFF_LEN), 0));
         store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_POS), 0, num(0));
         return value(rt, dest);
     }
@@ -5395,7 +5456,9 @@ static Value method(Lower *l, const RsExpr *e) {
         store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
               num((uint64_t)did + 1));
         if (a.type.kind == RS_TY_SLICE) {
-            store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, a.w);
+            int base1c = l->mod->iters[did].base1;
+            Value innerc = iter_slice_from_def(l, a, base1c);
+            store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, innerc.w);
             store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, a.hi);
         } else {
             store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, a.w);
@@ -5688,7 +5751,8 @@ static Value method(Lower *l, const RsExpr *e) {
     if (a.type.kind == RS_TY_SLICE && e->type == RS_TY_STRUCT &&
         e->struct_id >= 0 && (size_t)e->struct_id < l->mod->struct_count &&
         l->mod->structs[e->struct_id].iter_def > 0) {
-        Value sv = iter_slice_from_value(l, a);
+        Value sv = iter_slice_from_value_ex(
+            l, a, slice_iter_want_ptr(e->u.method_call.receiver));
         /* Bound slice-typed iterators (`let mut it = v.into_iter()`)
          * would otherwise restart from a fresh state on every method
          * call: materialize the state into the binding on first use. */
@@ -6446,7 +6510,11 @@ static Value method(Lower *l, const RsExpr *e) {
         store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
         store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
               num((uint64_t)did + 1));
-        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, a.w);
+        {
+            int base1 = l->mod->iters[did].base1;
+            Value inner = iter_slice_from_def(l, a, base1);
+            store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, inner.w);
+        }
         store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, a.hi);
         return value(rt, dest);
     }
@@ -6463,7 +6531,8 @@ static Value method(Lower *l, const RsExpr *e) {
             (iml == 3 && memcmp(im, "nth", 3) == 0) ||
             (iml == 9 && memcmp(im, "next_back", 9) == 0);
         if (iter_consumer) {
-            Value sv = iter_slice_from_value(l, a);
+            Value sv = iter_slice_from_value_ex(
+                l, a, slice_iter_want_ptr(e->u.method_call.receiver));
             /* Bound slice-typed iterators (`let mut it = v.into_iter()`)
              * would restart from fresh state on every call: materialize
              * the state into the binding on first use. */

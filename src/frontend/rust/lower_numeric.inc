@@ -537,6 +537,7 @@ static Value convert(Lower *l, Type t, Value v) {
         store(scalar(RS_TY_PTR), offset(dest, 0), 0, v.w);
         store(scalar(RS_TY_USIZE), offset(dest, 8), 0,
               v.hi != WIRE_NONE ? v.hi : num(0));
+        store(scalar(RS_TY_USIZE), offset(dest, 16), 0, num(0));
         return value(t, dest);
     }
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
@@ -837,6 +838,14 @@ static Value convert(Lower *l, Type t, Value v) {
             (l->mod->iters[td].kind == RS_ITER_ABSTRACT ||
              l->mod->iters[fd].kind == RS_ITER_ABSTRACT))
             return (Value){t, v.w, v.hi};
+    }
+    if (t.kind == RS_TY_SLICE && from.kind == RS_TY_STRUCT &&
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
+        l->mod->structs[from.id].iter_def > 0 &&
+        l->mod->iters[l->mod->structs[from.id].iter_def - 1].kind ==
+            RS_ITER_SLICE) {
+        return (Value){t, load(scalar(RS_TY_PTR), v.w, 0),
+                       load(scalar(RS_TY_USIZE), offset(v.w, 8), 0)};
     }
     if (t.kind == RS_TY_SLICE && from.kind == RS_TY_STRUCT &&
         from.id >= 0 && (size_t)from.id < l->mod->struct_count) {

@@ -1103,7 +1103,7 @@ int rs_intern_abstract_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
 int rs_intern_range_iter(RsModule *mod, RsTypeKind item_type, int item_sid);
 int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
                          bool is_mut);
-int rs_intern_enumerate_iter(RsModule *mod, RsTypeKind elem_type, int elem_sid,
+int rs_intern_enumerate_iter(RsModule *mod, RsTypeKind elem_type, int elem_sid, bool items_are_refs,
                              bool is_mut);
 void rs_ast_dump(const RsModule *mod, FILE *out);
 
