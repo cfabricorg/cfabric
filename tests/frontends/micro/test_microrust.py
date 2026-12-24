@@ -6676,6 +6676,25 @@ def test_general_ref_target_trait_impl():
     run_rs(src2, expect_out="trait-ref\ninherent")
 
 
+def test_general_transmuted_enum_fn_ptr():
+    # A payload-free enum fn item transmute-called through an
+    # integer-returning fn pointer yields the discriminant.
+    src = (
+        "#[repr(u32)]\n"
+        "enum Foo { A = 0, B = 23 }\n"
+        "extern \"C\" fn foo(_x: usize) -> Foo { Foo::B }\n"
+        "fn main() {\n"
+        "    unsafe {\n"
+        "        let f: extern \"C\" fn(usize) -> u32 = ::std::mem::transmute(foo);\n"
+        "        assert_eq!(f(0), 23);\n"
+        "        assert_eq!(foo(0) as u32, 23);\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -7047,6 +7066,7 @@ def main():
     test_general_closure_ref_pattern_param()
     test_general_default_type_param_tuple()
     test_general_ref_target_trait_impl()
+    test_general_transmuted_enum_fn_ptr()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

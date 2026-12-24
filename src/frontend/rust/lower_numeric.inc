@@ -138,6 +138,19 @@ static Value convert(Lower *l, Type t, Value v) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }
+    if (t.kind == RS_TY_ENUM && from.kind != RS_TY_ENUM &&
+        t.id >= 0 && (size_t)t.id < l->mod->enum_count &&
+        !l->mod->enums[t.id].has_any_payload &&
+        from.kind >= RS_TY_I8 && from.kind <= RS_TY_USIZE) {
+        /* Inverse of the discriminant conversion below: an
+         * integer discriminant becomes the variant index. */
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        Wire out = num(ed->variant_count ? (int64_t)ed->variant_count - 1 : 0);
+        for (size_t i = ed->variant_count; i-- > 0;)
+            out = mux(cmp(CC_EQ, v.w, num(ed->variants[i].discr)),
+                      num((int64_t)i), out);
+        return value(t, out);
+    }
     if (from.kind == RS_TY_ENUM && t.kind != RS_TY_ENUM &&
         from.id >= 0 && (size_t)from.id < l->mod->enum_count &&
         !l->mod->enums[from.id].has_any_payload &&
@@ -1678,6 +1691,11 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         return value(t, node(OP_FADD + op, FLAG_PURE | flags(t), 0, a.w, b.w, WIRE_NONE, 0));
     }
     if (op >= RS_BIN_EQ) {
+        /* Mixed scalar representations (e.g. payload-free enum index
+         * vs integer discriminant) compare after converting both
+         * operands to the LHS type. */
+        a = convert(l, t, a);
+        b = convert(l, t, b);
         int cc = op - RS_BIN_EQ;
         if (cc >= CC_LT && uns(t)) cc += CC_LO - CC_LT;
         return value(scalar(RS_TY_BOOL), cmp(cc, a.w, b.w));

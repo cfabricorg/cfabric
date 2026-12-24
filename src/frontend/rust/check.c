@@ -5725,6 +5725,44 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                     e->type = fpd->fn_ret_type;
                     e->struct_id = fpd->fn_ret_sid;
+                    /* Transmuted fn pointer whose signature ret differs from
+                     * the callee's actual ret: a payload-free enum callee
+                     * returns a variant index on the wire, so type the call
+                     * as the enum and let boundary conversion translate the
+                     * index to the discriminant. */
+                    {
+
+                        const RsExpr *ce2 = ce;
+
+                        while (ce2 && ce2->kind == RS_EXPR_CAST) ce2 = ce2->u.cast.expr;
+
+                        const RsFn *cfn2 = NULL;
+
+                        if (ce2 && ce2->kind == RS_EXPR_VAR)
+
+                            cfn2 = find_fn_incl_generic(ctx->mod, ce2->u.var.name,
+
+                                                         ce2->u.var.len);
+
+                        if (cfn2 && cfn2->ret_type == RS_TY_ENUM &&
+
+                            fpd->fn_ret_type >= RS_TY_I8 && fpd->fn_ret_type <= RS_TY_USIZE &&
+
+                            cfn2->ret_struct_id >= 0 &&
+
+                            (size_t)cfn2->ret_struct_id < ctx->mod->enum_count &&
+
+                            !ctx->mod->enums[cfn2->ret_struct_id].has_any_payload) {
+
+                            e->type = cfn2->ret_type;
+
+                            e->struct_id = cfn2->ret_struct_id;
+
+                            e->callee = cfn2;
+
+                        }
+
+                    }
                 } else {
                     e->type = RS_TY_INFER;
                 }
@@ -6065,6 +6103,61 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+            /* Local bound to a transmute of a fn item whose actual
+             * return is a payload-free enum: type the call as the
+             * enum so boundary conversion yields the discriminant. */
+            {
+
+                const RsExpr *cinit8 = (sym->decl &&
+
+                                            sym->decl->kind == RS_STMT_LET)
+
+                                           ? sym->decl->u.let_s.init : NULL;
+
+                while (cinit8 && cinit8->kind == RS_EXPR_CAST)
+
+                    cinit8 = cinit8->u.cast.expr;
+
+                if (cinit8 && cinit8->kind == RS_EXPR_VAR && !e->callee &&
+
+                    sym->type == RS_TY_PTR && sym->struct_id >= 0 &&
+
+                    (size_t)sym->struct_id < ctx->mod->ptr_count &&
+
+                    ctx->mod->ptrs[sym->struct_id].is_fn) {
+
+                    const RsPtrDef *fpd8 = &ctx->mod->ptrs[sym->struct_id];
+
+                    const RsFn *cfn8 = find_fn_incl_generic(ctx->mod,
+
+                                                          cinit8->u.var.name,
+
+                                                          cinit8->u.var.len);
+
+                    if (cfn8 && cfn8->ret_type == RS_TY_ENUM &&
+
+                        fpd8->fn_ret_type >= RS_TY_I8 &&
+
+                        fpd8->fn_ret_type <= RS_TY_USIZE &&
+
+                        cfn8->ret_struct_id >= 0 &&
+
+                        (size_t)cfn8->ret_struct_id < ctx->mod->enum_count &&
+
+                        !ctx->mod->enums[cfn8->ret_struct_id].has_any_payload) {
+
+                        e->type = cfn8->ret_type;
+
+                        e->struct_id = cfn8->ret_struct_id;
+
+                        e->callee = cfn8;
+
+                    }
+
+                }
+
+            }
+
             {
                 /* Local bound to a generic fn template (`let f1 = f;`):
                  * infer template arguments from the call arguments,
@@ -6201,8 +6294,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                           fpd->fn_arg_types[ai],
                                           fpd->fn_arg_sids[ai]);
                     }
-                    e->type = fpd->fn_ret_type;
-                    e->struct_id = fpd->fn_ret_sid;
+                    if (!e->callee) e->type = fpd->fn_ret_type;
+                    if (!e->callee) e->struct_id = fpd->fn_ret_sid;
                 }
             }
             e->elem_type = sym->elem_type;
@@ -6228,8 +6321,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     contextualize_arg(ctx, e->u.call.args.items[ai],
                                       fpd->fn_arg_types[ai],
                                       fpd->fn_arg_sids[ai]);
-                e->type = fpd->fn_ret_type;
-                e->struct_id = fpd->fn_ret_sid;
+                if (!e->callee) e->type = fpd->fn_ret_type;
+                if (!e->callee) e->struct_id = fpd->fn_ret_sid;
             }
         } else if (e->u.call.name_len == 4 &&
                    memcmp(e->u.call.name, "once", 4) == 0 &&
