@@ -6167,7 +6167,9 @@ static Value method(Lower *l, const RsExpr *e) {
             if (rs_type_is_unresolved(et.kind) || et.kind == RS_TY_VOID)
                 return default_value(l, et);
             if (et.kind == RS_TY_PTR)
-                return value(et, load(scalar(RS_TY_PTR), a.w, 0));
+                return value(et, a.w);
+            if (!record(l, et) && !pair(et))
+                return fetch(l, et, a.w, 0);
             Layout el = layout(l, et);
             Wire dest = frame(l, et);
             copy_bytes(dest, a.w, el.size);

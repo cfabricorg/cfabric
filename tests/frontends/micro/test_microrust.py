@@ -4515,6 +4515,33 @@ def test_general_closure_capture_name_collision():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_slice_params():
+    # Generic `&[T]` parameters infer T from array arguments (not UNKNOWN),
+    # iteration over them yields references, `(&x).clone()` copies the
+    # pointee, and generic structs with `&'a mut [T]` fields infer T from
+    # the field initializer.
+    src = (
+        "struct MS<'a, T> { data: &'a mut [T] }\n"
+        "fn first<T>(x: &[T]) -> T where T: Clone { x[0].clone() }\n"
+        "fn each<T, F>(x: &[T], mut f: F) where F: FnMut(&T) { for v in x { f(v) } }\n"
+        "fn main() {\n"
+        "    let a = [10, 20, 30];\n"
+        "    assert_eq!(first(&a), 10);\n"
+        "    let mut sum = 0_usize;\n"
+        "    each(&a, |v| sum += *v);\n"
+        "    assert_eq!(sum, 60);\n"
+        "    let x = 42;\n"
+        "    assert_eq!((&x).clone(), 42);\n"
+        "    let mut d = [1_i64, 2, 3];\n"
+        "    let s = MS { data: &mut d };\n"
+        "    s.data[1] = 9;\n"
+        "    assert_eq!(d[1], 9);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5570,6 +5597,7 @@ def main():
     test_general_prelude_type_shadowing()
     test_general_generic_fn_as_value()
     test_general_closure_capture_name_collision()
+    test_general_generic_slice_params()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

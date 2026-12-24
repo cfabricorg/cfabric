@@ -989,8 +989,14 @@ static void struct_lit_unify(StructLitInfer *u,
         const RsPtrDef *dp = &u->mod->ptrs[dsid];
         const RsPtrDef *ap = &u->mod->ptrs[asid];
         struct_lit_unify(u, dp->elem_type, dp->elem_struct_id,
-                         RS_TY_INFER, -1, ap->elem_type, ap->elem_struct_id,
-                         RS_TY_INFER, -1, depth + 1);
+                         dp->elem_type == RS_TY_ARRAY ? dp->arr_elem_type
+                                                     : RS_TY_INFER,
+                         dp->elem_type == RS_TY_ARRAY ? dp->arr_elem_sid : -1,
+                         ap->elem_type, ap->elem_struct_id,
+                         ap->elem_type == RS_TY_ARRAY ? ap->arr_elem_type
+                                                     : RS_TY_INFER,
+                         ap->elem_type == RS_TY_ARRAY ? ap->arr_elem_sid : -1,
+                         depth + 1);
         return;
     }
     if (dty == RS_TY_PTR && dsid >= 0 &&
@@ -998,6 +1004,24 @@ static void struct_lit_unify(StructLitInfer *u,
         const RsPtrDef *dp = &u->mod->ptrs[dsid];
         struct_lit_unify(u, dp->elem_type, dp->elem_struct_id,
                          RS_TY_INFER, -1, aty, asid, aelem, aelem_sid,
+                         depth + 1);
+        return;
+    }
+    if (dty == RS_TY_SLICE && aty == RS_TY_ARRAY &&
+        dsid >= 0 && (size_t)dsid < u->mod->slice_count) {
+        /* `&[T]` field initialized from `&[T; N]`: unify the slice element
+         * with the array element. */
+        const RsSliceDef *dsx = &u->mod->slices[dsid];
+        struct_lit_unify(u, dsx->elem_type, dsx->elem_struct_id,
+                         RS_TY_INFER, -1, aelem, aelem_sid, RS_TY_INFER, -1,
+                         depth + 1);
+        return;
+    }
+    if (dty == RS_TY_ARRAY && aty == RS_TY_SLICE &&
+        asid >= 0 && (size_t)asid < u->mod->slice_count) {
+        const RsSliceDef *asx = &u->mod->slices[asid];
+        struct_lit_unify(u, delem, delem_sid, RS_TY_INFER, -1,
+                         asx->elem_type, asx->elem_struct_id, RS_TY_INFER, -1,
                          depth + 1);
         return;
     }
@@ -6312,7 +6336,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                            tpl->type_params[k].name,
                                            sf->type_param_len) == 0)
                                     direct_tp = true;
-                        if (direct_tp ||
+                        /* Element type parameter (`&'a mut [T]` fields carry
+                         * it as elem_type_param, not in the slice def). */
+                        int elem_tp = -1;
+                        if (sf->elem_type_param)
+                            for (size_t k = 0; k < tpl->type_param_count; k++)
+                                if (!tpl->type_params[k].is_const &&
+                                    sf->elem_type_param_len ==
+                                        tpl->type_params[k].len &&
+                                    memcmp(sf->elem_type_param,
+                                           tpl->type_params[k].name,
+                                           sf->elem_type_param_len) == 0)
+                                    elem_tp = (int)k;
+                        if (direct_tp || elem_tp >= 0 ||
                             type_mentions_param(ctx->mod, sf->type,
                                                 sf->struct_id, sf->elem_type,
                                                 sf->elem_struct_id, 0)) {
@@ -6337,6 +6373,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                                sf->type_param_len) == 0)
                                         u.seen[k] = true;
                                 }
+                            }
+                            if (elem_tp >= 0 && !assigned[elem_tp]) {
+                                RsTypeKind ety2 = initf->value->elem_type;
+                                int esid2 = initf->value->elem_struct_id;
+                                if (!rs_type_is_unresolved(ety2)) {
+                                    targs[elem_tp] = ety2;
+                                    tsids[elem_tp] = esid2;
+                                    assigned[elem_tp] = true;
+                                }
+                                u.seen[elem_tp] = true;
                             }
                             struct_lit_unify(&u, sf->type, sf->struct_id,
                                              sf->elem_type,
@@ -7029,12 +7075,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 bool slice_mut = base_sid >= 0 &&
                     (size_t)base_sid < ctx->mod->slice_count &&
                     ctx->mod->slices[base_sid].is_mut;
-                /* Mutable slice iteration must yield references so writes
-                 * through the loop variable reach the slice. Immutable
-                 * scalar iteration keeps the value approximation used by
-                 * the existing lowering. */
-                implicit_ref = !e->u.index.implicit_copied && slice_mut;
-                implicit_mut = implicit_ref;
+                /* Iterating a reference slice (`&[T]` parameter or binding)
+                 * yields references, as does mutable slice iteration;
+                 * immutable value iteration keeps the value approximation. */
+                bool base_ref = false;
+                if (ib->kind == RS_EXPR_VAR) {
+                    const RsSym *bsym = find_sym(ctx, ib->u.var.name,
+                                                 ib->u.var.len);
+                    base_ref = bsym && bsym->is_ref;
+                }
+                implicit_ref = !e->u.index.implicit_copied &&
+                               (slice_mut || base_ref);
+                implicit_mut = implicit_ref && slice_mut;
             }
         }
         if (e->u.index.is_range) {
@@ -15351,6 +15403,12 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         ctx->syms[ctx->sym_count - 1].decl = s;
         ctx->syms[ctx->sym_count - 1].is_thread_local =
             s->u.let_s.is_thread_local;
+        if (s->u.let_s.init && s->u.let_s.init->kind == RS_EXPR_VAR) {
+            const RsSym *isym = find_sym(ctx, s->u.let_s.init->u.var.name,
+                                         s->u.let_s.init->u.var.len);
+            if (isym && isym->is_ref)
+                ctx->syms[ctx->sym_count - 1].is_ref = true;
+        }
         break;
     }
     case RS_STMT_ASSIGN: {

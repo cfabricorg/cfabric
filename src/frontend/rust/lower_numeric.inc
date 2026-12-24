@@ -1753,7 +1753,15 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         w = uns(t) ? x : fp(t) ? node(OP_FABS, FLAG_PURE | flags(t), 0, x,
                                       WIRE_NONE, WIRE_NONE, 0)
                                 : op1(OP_ABS, x);
-    else if (named(name, len, "clone")) return a;
+    else if (named(name, len, "clone")) {
+        /* `(&x).clone()` copies the pointee, not the reference. */
+        if (t.kind == RS_TY_PTR) {
+            Type et = element(l, t);
+            if (!rs_type_is_unresolved(et.kind))
+                return fetch(l, et, a.w, 0);
+        }
+        return a;
+    }
     else if (named(name, len, "wrapping_neg")) w = op1(OP_NEG, x);
     else if (named(name, len, "swap_bytes")) w = swap_bytes(x, bits);
     else if (e->type == RS_TY_ARRAY) {

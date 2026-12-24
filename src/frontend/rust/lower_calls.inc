@@ -298,8 +298,22 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         bool borrow_ref = p->is_ref && !record(l, t) &&
                            t.kind != RS_TY_SLICE && t.kind != RS_TY_DYN &&
                            e->kind == RS_EXPR_BORROW;
-        Value v = (direct_ref || rec_ref_direct || borrow_ref)
-                      ? expression(l, e) : typed_expr(l, e, t);
+        /* Autoderef: a reference receiver feeding a by-value `self`
+         * parameter of the pointee type passes the pointee, not the
+         * pointer (`r.clone()` on `r: &i64` clones the i64). */
+        bool recv_autoderef = false;
+        if (recv && !i && !p->is_ref && e && e->type == RS_TY_PTR &&
+            e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count &&
+            !rs_type_is_unresolved(t.kind)) {
+            const RsPtrDef *rpd = &l->mod->ptrs[e->struct_id];
+            recv_autoderef = rpd->elem_type == t.kind &&
+                             rpd->elem_struct_id == t.id;
+        }
+        Value v = recv_autoderef
+                      ? fetch(l, t, expression(l, e).w, 0)
+                      : (direct_ref || rec_ref_direct || borrow_ref)
+                            ? expression(l, e)
+                            : typed_expr(l, e, t);
         if (p->is_ref && !record(l, t)) {
             if (direct_ref || borrow_ref) {
                 argv[n++] = v.w;
