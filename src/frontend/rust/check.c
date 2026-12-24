@@ -14150,6 +14150,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 break;
             }
+            if (e->u.method_call.args.count == 0 &&
+                recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count &&
+                ctx->mod->structs[recv->struct_id].name_len >= 6 &&
+                memcmp(ctx->mod->structs[recv->struct_id].name, "String", 6) == 0 &&
+                ((ml == 3 && memcmp(mn, "len", 3) == 0) ||
+                 (ml == 8 && memcmp(mn, "is_empty", 8) == 0))) {
+                /* String len/is_empty are lowered via strlen in method(). */
+                e->type = ml == 3 ? RS_TY_USIZE : RS_TY_BOOL;
+                e->struct_id = -1;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                break;
+            }
             RsTypeKind rk = RS_TY_VOID;
             if ((ml >= 3 && memcmp(mn, "is_", 3) == 0) ||
                 (ml >= 4 && memcmp(mn, "has_", 4) == 0))

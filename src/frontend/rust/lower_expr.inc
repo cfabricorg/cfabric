@@ -5708,10 +5708,23 @@ static Value method(Lower *l, const RsExpr *e) {
                 (ml == 5 && memcmp(mn, "count", 5) == 0) ||
                 (ml == 8 && memcmp(mn, "capacity", 8) == 0)) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+                    ml == 3) {
+                    Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire len = call(l, true, runtime_strlen(),
+                                    scalar(RS_TY_USIZE), &ptr, 1);
+                    return value(scalar(RS_TY_USIZE), len);
+                }
                 return value(scalar(RS_TY_USIZE), num(0));
             }
             if (ml == 8 && memcmp(mn, "is_empty", 8) == 0) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                if (lower_container_name_starts(csd->name, csd->name_len, "String")) {
+                    Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire len = call(l, true, runtime_strlen(),
+                                    scalar(RS_TY_USIZE), &ptr, 1);
+                    return value(scalar(RS_TY_BOOL), cmp(CC_EQ, len, num(0)));
+                }
                 return value(scalar(RS_TY_BOOL), num(1));
             }
             if (ml == 5 && memcmp(mn, "clone", 5) == 0) return a;

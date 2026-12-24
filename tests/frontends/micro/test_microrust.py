@@ -4442,6 +4442,23 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_len():
+    # String::len/is_empty measure the actual bytes (via strlen), not
+    # the container placeholder zero.
+    src = (
+        "fn main() {\n"
+        "    let s = \"hello\".to_string();\n"
+        "    assert_eq!(s.len(), 5);\n"
+        "    assert!(!s.is_empty());\n"
+        "    let e = \"\".to_string();\n"
+        "    assert_eq!(e.len(), 0);\n"
+        "    assert!(e.is_empty());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_mutable_closure_capture():
     # A closure mutating a captured variable writes through to the
     # caller's local (mutable captures are by-reference parameters).
@@ -5100,6 +5117,7 @@ def main():
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
     test_general_glob_variants_nested_types_dyn()
+    test_general_string_len()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()
     test_general_vec_clone_and_borrow_call()
