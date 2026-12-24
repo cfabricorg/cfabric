@@ -4099,6 +4099,18 @@ static void patch_closure_captures_from_ctx(RsCheckCtx *ctx, const RsExpr *e) {
     for (size_t ci = call_arity; ci < mcf->param_count; ci++) {
         RsParam *cp = &mcf->params[ci];
         const RsSym *sym = find_sym(ctx, cp->name, cp->name_len);
+        if (sym && cp->is_ref) {
+            /* By-reference captures need stable storage at the definition
+             * site, so the lowering spill does not re-initialize the cell
+             * at every call inside a loop. */
+            RsSym *msym = (RsSym *)sym;
+            if (msym->decl) {
+                msym->decl->u.let_s.addr_taken = true;
+            } else if (ctx->fn &&
+                       (size_t)(msym - ctx->syms) < ctx->fn->param_count) {
+                ((RsFn *)ctx->fn)->params[msym - ctx->syms].addr_taken = true;
+            }
+        }
         if (sym && !rs_type_is_unresolved(sym->type) &&
             (rs_type_is_unresolved(cp->type) || cp->type != sym->type ||
              cp->struct_id != sym->struct_id)) {
@@ -4108,6 +4120,30 @@ static void patch_closure_captures_from_ctx(RsCheckCtx *ctx, const RsExpr *e) {
             cp->elem_struct_id = sym->elem_struct_id;
             cp->array_len = sym->array_len;
             mcf->checked = false;
+        }
+    }
+}
+
+/* By-reference captures of a directly-called closure need stable storage
+ * at the definition site (see patch_closure_captures_from_ctx). */
+static void mark_closure_capture_addrs(RsCheckCtx *ctx, const RsFn *fn) {
+    if (!fn || fn->name_len < 12 || memcmp(fn->name, "_rs_closure_", 12) != 0)
+        return;
+    if (fn->closure_cap_count == 0) return;
+    size_t arity = fn->param_count >= fn->closure_cap_count
+                       ? fn->param_count - fn->closure_cap_count
+                       : 0;
+    for (size_t i = arity; i < fn->param_count; i++) {
+        const RsParam *cp = &fn->params[i];
+        if (!cp->is_ref) continue;
+        const RsSym *sym = find_sym(ctx, cp->name, cp->name_len);
+        if (!sym) continue;
+        RsSym *msym = (RsSym *)sym;
+        if (msym->decl) {
+            msym->decl->u.let_s.addr_taken = true;
+        } else if (ctx->fn &&
+                   (size_t)(msym - ctx->syms) < ctx->fn->param_count) {
+            ((RsFn *)ctx->fn)->params[msym - ctx->syms].addr_taken = true;
         }
     }
 }
@@ -5653,6 +5689,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     check_fn_once(ctx->mod, (RsFn *)fn);
             }
             e->callee = fn;
+            mark_closure_capture_addrs(ctx, fn);
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
         } else {
@@ -9014,6 +9051,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             else
                 refine_callee_params_from_args(ctx->mod, fn, &e->u.path.args);
             e->callee = fn;
+            mark_closure_capture_addrs(ctx, fn);
             e->type = fn->ret_type;
             e->struct_id = fn->ret_struct_id;
         } else {

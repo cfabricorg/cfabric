@@ -8747,8 +8747,10 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
         Binding *bp = &l->locals[e->u.call.callee_expr->binding];
         if (bp->fn_id > 0) {
             const RsFn *bfn = &l->mod->fns[bp->fn_id - 1];
-            if (bfn->closure_cap_count == 0)
-                return invoke(l, bfn, NULL, &e->u.call.args);
+            /* invoke forwards captures by reference from the current
+             * locals, so captured closures called through their binding
+             * can (and must) be invoked directly. */
+            return invoke(l, bfn, NULL, &e->u.call.args);
         }
     }
     Value tv = expression(l, e->u.call.callee_expr);

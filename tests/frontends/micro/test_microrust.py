@@ -4542,6 +4542,29 @@ def test_general_generic_slice_params():
     run_rs(src, expect_out="ok")
 
 
+def test_general_bound_closure_capture_persists():
+    # A closure bound with `let` and called in a loop must accumulate into
+    # the captured local: the capture cell is spilled once at the
+    # definition site, not re-initialized at every call.
+    src = (
+        "fn main() {\n"
+        "    let v = vec![1, 2, 3];\n"
+        "    let mut sum = 0;\n"
+        "    let f = |i| { sum += *i; };\n"
+        "    for x in &v { f(x); }\n"
+        "    assert_eq!(sum, 6);\n"
+        "    let mut n = 10;\n"
+        "    let c = || n += 1;\n"
+        "    c();\n"
+        "    assert_eq!(n, 11);\n"
+        "    c();\n"
+        "    assert_eq!(n, 12);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5598,6 +5621,7 @@ def main():
     test_general_generic_fn_as_value()
     test_general_closure_capture_name_collision()
     test_general_generic_slice_params()
+    test_general_bound_closure_capture_persists()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()
