@@ -6626,6 +6626,30 @@ def test_general_closure_ref_pattern_param():
     run_rs(src, expect_out="ok")
 
 
+def test_general_default_type_param_tuple():
+    # A defaulted type parameter whose default is a tuple type:
+    # the prescan must not register identifiers inside the default
+    # tuple as extra type parameters, and clone() works on the
+    # resulting tuple-typed field.
+    src = (
+        "struct Foo<A = (i32, char)> { a: A }\n"
+        "impl Foo {\n"
+        "    fn get(&self) -> (i32, char) { self.a.clone() }\n"
+        "}\n"
+        "fn check(x: Foo) {\n"
+        "    let (i, c): (i32, char) = x.a;\n"
+        "    assert_eq!(i, 1);\n"
+        "    assert_eq!(c, 'a');\n"
+        "    assert_eq!(x.get(), (1, 'a'));\n"
+        "}\n"
+        "fn main() {\n"
+        "    check(Foo { a: (1, 'a') });\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6995,6 +7019,7 @@ def main():
     test_general_tuple_lit_generic_inference()
     test_general_capture_forwarding_name_collision()
     test_general_closure_ref_pattern_param()
+    test_general_default_type_param_tuple()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

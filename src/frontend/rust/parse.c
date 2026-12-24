@@ -25102,6 +25102,8 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
 
         int depth = 1;
 
+        int pdepth = 0;
+
         bool seg_start = true;
 
         bool seg_const = false;
@@ -25118,7 +25120,7 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
 
                     seg_const = true;
 
-                } else if (lx.cur.kind == RS_TOK_ID && prescan_count < 8) {
+                } else if (lx.cur.kind == RS_TOK_ID && prescan_count < 8 && pdepth == 0) {
 
                     out[prescan_count].name = lx.cur.text;
 
@@ -25144,13 +25146,17 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[8]) {
 
             rs_lex_next(&lx);
 
-            if (k == RS_TOK_LT) depth++;
+            if (k == RS_TOK_LPAREN || k == RS_TOK_LBRACKET) pdepth++;
+
+            else if ((k == RS_TOK_RPAREN || k == RS_TOK_RBRACKET) && pdepth > 0) pdepth--;
+
+            else             if (k == RS_TOK_LT) depth++;
 
             else if (k == RS_TOK_GT) depth--;
 
             else if (k == RS_TOK_SHR) { depth -= 2; if (depth < 0) depth = 0; }
 
-            else if (k == RS_TOK_COMMA && depth == 1) {
+            else if (k == RS_TOK_COMMA && depth == 1 && pdepth == 0) {
 
                 seg_start = true;
 

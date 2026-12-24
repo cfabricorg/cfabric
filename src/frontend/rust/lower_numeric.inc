@@ -1899,6 +1899,12 @@ static Wire float_const_wire(Type t, double v) {
 }
 static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
     Type t = a.type;
+    /* Clone on aggregate receivers (tuples, arrays, structs via a
+     * type parameter) has no scalar width; the value itself is the
+     * copy (return conversion materializes it). */
+    if (named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
+        (record(l, t) || pair(t)))
+        return a;
     if (e->type == RS_TY_ENUM && e->u.method_call.name_len >= 3 &&
         memcmp(e->u.method_call.name, "to_", 3) == 0) {
         Type rt = expr_type(e);
