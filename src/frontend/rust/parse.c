@@ -11554,10 +11554,48 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
 
 static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     /* Struct literal through the type namespace: a same-named fn
-     * or local in the value namespace must not shadow it. */
+     * or local in the value namespace must not shadow it. Only
+     * when ordinary type resolution does not already find a
+     * struct (scoped same-name structs and enum variant payloads
+     * must keep resolving through the normal paths below). */
     if (!s_no_struct_lit && path->count == 1 &&
         cur(p)->kind == RS_TOK_LBRACE) {
 
+        bool std_struct = false;
+
+        {
+            const char *rn = NULL;
+            size_t rl = 0;
+            RsTypeKind rk = RS_TY_INFER;
+            int rsid = -1;
+            if (resolve_type_prefix(p, path, span, &rn, &rl, &rk, &rsid) &&
+                rk == RS_TY_STRUCT)
+                std_struct = true;
+        }
+
+        /* The single-name fast path below returns nested-fn closure
+         * aliases and shadowed locals as plain VARs; those must not
+         * preempt a struct literal. Enum variant names (globbed or
+         * aliased) keep their normal variant-literal handling. */
+        bool val_shadow = parse_local_shadowed(path->segs[0], path->lens[0]) ||
+                          find_closure_alias(path->segs[0], path->lens[0]) != NULL;
+
+        bool is_variant = mg_find_var_alias(s_parse_module_id, path->segs[0],
+                                            path->lens[0]) != NULL;
+
+        if (!is_variant) {
+            for (size_t ei9 = 0; ei9 < p->mod->enum_count && !is_variant; ei9++)
+                for (size_t vi9 = 0; vi9 < p->mod->enums[ei9].variant_count; vi9++)
+                    if (p->mod->enums[ei9].variants[vi9].name_len == path->lens[0] &&
+                        memcmp(p->mod->enums[ei9].variants[vi9].name,
+                               path->segs[0], path->lens[0]) == 0) {
+                        is_variant = true;
+                        break;
+                    }
+        }
+
+        for (int pass = 0; pass < 2 && (!std_struct || val_shadow) &&
+             !is_variant; pass++)
         for (size_t si3 = 0; si3 < p->mod->struct_count; si3++) {
 
             const RsStructDef *sd3 = &p->mod->structs[si3];
@@ -11571,7 +11609,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             bool eq = nl == path->lens[0] &&
                       memcmp(nm, path->segs[0], nl) == 0;
 
-            if (!eq && nl > path->lens[0] &&
+            if (!eq && pass == 1 && nl > path->lens[0] &&
                 memcmp(nm + nl - path->lens[0], path->segs[0],
                        path->lens[0]) == 0 &&
                 (nm[nl - path->lens[0] - 1] == '_' ||
@@ -11582,6 +11620,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 return parse_struct_lit_body(p, (int)si3, nm, nl, span);
 
         }
+
 
     }
 
