@@ -4036,6 +4036,23 @@ static const RsFn *find_receiver_method(RsCheckCtx *ctx, const RsExpr *recv,
     mangled[ctl + 1] = '_';
     memcpy(mangled + ctl + 2, mname, ml);
     const RsFn *rf = find_fn(ctx->mod, mangled, ctl + 2 + ml);
+    if (!rf) {
+        const char *alias = NULL;
+        if (ctl == 3 && memcmp(tn, "i64", 3) == 0) alias = "isize";
+        else if (ctl == 5 && memcmp(tn, "isize", 5) == 0) alias = "i64";
+        else if (ctl == 3 && memcmp(tn, "u64", 3) == 0) alias = "usize";
+        else if (ctl == 5 && memcmp(tn, "usize", 5) == 0) alias = "u64";
+        if (alias) {
+            size_t al = strlen(alias);
+            if (al + 2 + ml < sizeof(mangled)) {
+                memcpy(mangled, alias, al);
+                mangled[al] = '_';
+                mangled[al + 1] = '_';
+                memcpy(mangled + al + 2, mname, ml);
+                rf = find_fn(ctx->mod, mangled, al + 2 + ml);
+            }
+        }
+    }
     return rf;
 }
 
@@ -13895,6 +13912,24 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             rs_instantiate_blanket_trait_default(ctx->mod, tname, tlen,
                                                  e->u.method_call.name, mlen))
             fn = find_fn(ctx->mod, mangled, flen);
+        if (!fn) {
+            const char *alias = NULL;
+            if (ctlen == 3 && memcmp(tname, "i64", 3) == 0) alias = "isize";
+            else if (ctlen == 5 && memcmp(tname, "isize", 5) == 0) alias = "i64";
+            else if (ctlen == 3 && memcmp(tname, "u64", 3) == 0) alias = "usize";
+            else if (ctlen == 5 && memcmp(tname, "usize", 5) == 0) alias = "u64";
+            if (alias) {
+                char amangled[1024];
+                size_t al = strlen(alias);
+                if (al + 2 + mlen < sizeof(amangled)) {
+                    memcpy(amangled, alias, al);
+                    amangled[al] = '_';
+                    amangled[al + 1] = '_';
+                    memcpy(amangled + al + 2, e->u.method_call.name, mlen);
+                    fn = find_fn(ctx->mod, amangled, al + 2 + mlen);
+                }
+            }
+        }
         if (!fn || fn->param_count == 0) {
             static const char *const k_deref[2] = { "deref_mut", "deref" };
             const char *wdn = e->u.method_call.name;
