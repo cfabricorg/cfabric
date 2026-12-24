@@ -6694,6 +6694,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         int sid = e->u.struct_lit.struct_id;
         if (sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
             const RsStructDef *tpl = &ctx->mod->structs[sid];
+            int tpl_sid = sid;
+            /* Mono may have pre-created an instance with unresolved
+             * template arguments; re-infer from the template then. */
+            if (tpl->is_instance && tpl->template_sid >= 0 &&
+                (size_t)tpl->template_sid < ctx->mod->struct_count) {
+                const RsStructDef *tsd = &ctx->mod->structs[tpl->template_sid];
+                bool all_unresolved = tsd->type_param_count > 0;
+                for (size_t k = 0; all_unresolved && k < tpl->template_arg_count; k++)
+                    if (!tpl->type_params[k].is_const &&
+                        !rs_type_is_unresolved(tpl->template_args[k]))
+                        all_unresolved = false;
+                if (all_unresolved && tpl->template_arg_count == tsd->type_param_count) {
+                    tpl_sid = tpl->template_sid;
+                    tpl = tsd;
+                }
+            }
             if (tpl->type_param_count > 0 && !tpl->is_instance &&
                 tpl->type_param_count <= 8) {
                 RsTypeKind targs[8];
@@ -6796,7 +6812,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     if (!assigned[k]) inferred = false;
                 }
                 if (inferred) {
-                    int inst = rs_intern_generic_struct_n(ctx->mod, sid, targs,
+                    int inst = rs_intern_generic_struct_n(ctx->mod, tpl_sid, targs,
                                                           tsids, tcargs,
                                                           tpl->type_param_count,
                                                           e->span);

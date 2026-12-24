@@ -6253,6 +6253,26 @@ def test_general_vec_unit_elems():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_struct_lit_inference():
+    # Mono pre-creates struct-literal instances with UNKNOWN type
+    # arguments; the checker must re-infer them from field values
+    # (here a tuple field) instead of skipping instance literals.
+    src = (
+        "struct Foo<A> { a: A }\n"
+        "struct Bar<A, B> { x: A, y: B }\n"
+        "fn main() {\n"
+        "    let f = Foo { a: (2, 98) };\n"
+        "    assert_eq!(f.a.0, 2);\n"
+        "    assert_eq!(f.a.1, 98);\n"
+        "    let b = Bar { x: 3u32, y: \"hi\" };\n"
+        "    assert_eq!(b.x, 3u32);\n"
+        "    assert_eq!(b.y, \"hi\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6604,6 +6624,7 @@ def main():
     test_general_bare_fn_trait_ref_types()
     test_general_borrow_of_slice_value()
     test_general_vec_unit_elems()
+    test_general_generic_struct_lit_inference()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
