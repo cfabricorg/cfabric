@@ -3897,8 +3897,10 @@ int main(int argc, char **argv) {
     }
     bool s390x_link = g_cf.target_arch == ARCH_S390X && (link_mode || native_inputs);
     if (s390x_link) {
+        if (g_cf.cli_flags & CLI_DEBUG)
+            cf_die(0, "s390x static linking does not support -g; use -c -g for debug objects");
         if (g_linker_force_system || shared || g_cf.par_threads || (g_cf.cli_flags &
-            (CLI_HOSTED_OBJ | CLI_VERILOG | CLI_INLINE_CODE | CLI_EMIT_ONLY | CLI_DEBUG)))
+            (CLI_HOSTED_OBJ | CLI_VERILOG | CLI_INLINE_CODE | CLI_EMIT_ONLY)))
             cf_die(0, "s390x linking requires static ELF output with the built-in linker");
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     } else if (g_cf.target_os == CF_OS_ZOS && !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !parse_only)

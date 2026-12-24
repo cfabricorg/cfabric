@@ -179,6 +179,8 @@ def check_program(td):
         path.write_text(code)
     objects = {}
     for os_name in ("linux", "zos"):
+        fails("s390x static linking does not support -g", "--target=s390x-" + os_name,
+              "--link", "-g", *sources, "-o", td / "bad")
         objects[os_name] = []
         for source in sources:
             obj = td / (source.stem + "-" + os_name + ".o")
