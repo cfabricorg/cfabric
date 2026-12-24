@@ -2796,7 +2796,11 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
 
         int esid = pd.elem_struct_id;
 
-        if (subst_generic_type(mod, &ety, &esid, NULL, NULL, NULL,
+        RsTypeKind ney9 = RS_TY_INFER;
+        int nesid9 = -1;
+        size_t nlen9 = 0;
+
+        if (subst_generic_type(mod, &ety, &esid, &ney9, &nesid9, &nlen9,
 
                                args, arg_sids, arg_elem_types,
 
@@ -2804,7 +2808,12 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
 
                                arg_count, span, depth + 1)) {
 
-            int nsid = rs_intern_ptr_ex(mod, ety, esid, pd.is_mut,
+            /* Preserve array element/length when the substituted
+             * pointee is an array type. */
+            int nsid = ety == RS_TY_ARRAY
+                           ? rs_intern_ptr_array(mod, ney9, nesid9, nlen9,
+                                                 pd.is_mut)
+                           : rs_intern_ptr_ex(mod, ety, esid, pd.is_mut,
 
                                         pd.is_atomic, pd.is_raw);
 

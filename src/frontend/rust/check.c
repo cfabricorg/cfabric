@@ -5794,7 +5794,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             improved = true;
                     }
                 }
-                if (improved) {
+                if (improved && fn->param_count > tpl->param_count) {
+                    /* Inline mono copies carry appended capture
+                     * parameters that a fresh instantiation would lose;
+                     * refine those in place. Standard copies are shared
+                     * across call sites, so they take the fresh-copy
+                     * path below. */
+                    rs_refine_fn_copy(ctx->mod, (RsFn *)fn, nargs, nsids,
+                                      netys, nesids, nalens,
+                                      fn->template_arg_count);
+                    check_fn_once(ctx->mod, (RsFn *)fn);
+                } else if (improved) {
                     int tpl_idx = fn->template_fidx;
                     int owner = fn->module_id;
                     size_t mlen = 0;

@@ -10797,6 +10797,60 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
+
+/* Re-specialize an existing generic copy in place once concrete type
+ * arguments become known at checker time: substitute params/return,
+ * re-clone the template body with substituted types, and re-run host
+ * closure specialization. Keeping the same RsFn (and closure-parameter
+ * types) intact preserves capture forwarding prepared at call sites. */
+void rs_refine_fn_copy(RsModule *mod, RsFn *fn,
+                       const RsTypeKind *args, const int *sids,
+                       const RsTypeKind *elems, const int *esids,
+                       const size_t *arr_lens, size_t count) {
+    if (!mod || !fn || fn->template_fidx < 0 ||
+        (size_t)fn->template_fidx >= mod->fn_count)
+        return;
+    const RsFn *tpl = &mod->fns[fn->template_fidx];
+    for (size_t k = 0; k < count && k < 8; k++) {
+        fn->template_args[k] = args[k];
+        fn->template_arg_sids[k] = sids[k];
+        fn->template_arg_elem_types[k] = elems ? elems[k] : RS_TY_INFER;
+        fn->template_arg_elem_sids[k] = esids ? esids[k] : -1;
+        fn->template_arg_array_lens[k] = arr_lens ? arr_lens[k] : 0;
+    }
+    if (fn->template_arg_count < count)
+        fn->template_arg_count = count < 8 ? count : 8;
+    for (size_t i = 0; i < fn->param_count; i++)
+        rs_subst_generic_type_ex(mod, &fn->params[i].type,
+                                 &fn->params[i].struct_id,
+                                 &fn->params[i].elem_type,
+                                 &fn->params[i].elem_struct_id,
+                                 &fn->params[i].array_len,
+                                 args, sids, count, fn->span,
+                                 elems, esids, arr_lens);
+    rs_subst_generic_type(mod, &fn->ret_type, &fn->ret_struct_id,
+                          NULL, NULL, NULL, args, sids, count, fn->span);
+    fn->body = (RsBlock){0};
+    rs_clone_block(&mod->arena, &tpl->body, &fn->body);
+    size_t saved_const_args[8];
+    memcpy(saved_const_args, s_mono_const_args, sizeof(saved_const_args));
+    for (size_t ci = 0; ci < 8; ci++) s_mono_const_args[ci] = 0;
+    const RsTypeKind *saved_ets = s_subst_elem_types;
+    const int *saved_esids = s_subst_elem_sids;
+    const size_t *saved_alens = s_subst_arr_lens;
+    s_subst_elem_types = elems;
+    s_subst_elem_sids = esids;
+    s_subst_arr_lens = arr_lens;
+    subst_block_types(mod, &fn->body, args, sids, count, fn->span);
+    s_subst_elem_types = saved_ets;
+    s_subst_elem_sids = saved_esids;
+    s_subst_arr_lens = saved_alens;
+    memcpy(s_mono_const_args, saved_const_args, sizeof(saved_const_args));
+    rewrite_generic_trait_consts_block(mod, &fn->body, tpl, args, sids, count);
+    specialize_host_closures(mod, fn, args, sids, count, fn->span);
+    fn->checked = false;
+}
+
 const char *rs_mono_instantiate_fn(RsModule *mod, int owner_module_id,
 
 
