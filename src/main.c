@@ -1275,7 +1275,12 @@ static bool native_link_target(void) {
 
 static char *native_gc_flag(void) {
     if (!(g_cf.cli_flags & CLI_GC_FUNCTIONS)) return NULL;
-    return uses_macho_objects() ? "-Wl,-dead_strip" : "-Wl,--gc-sections";
+#ifdef __APPLE__
+    if (uses_macho_objects()) return "-Wl,-dead_strip";
+#else
+    if (uses_macho_objects()) cf_die(0, "external Mach-O linking with --gc-functions requires a Darwin linker");
+#endif
+    return "-Wl,--gc-sections";
 }
 
 static unsigned native_root_count(void) {
@@ -1964,9 +1969,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
                             (self_contained_macho_x64_exe() ||
                              self_contained_elf_x64_exe());
         bool self_x64 = (hosted_image_language(lang) && !rt_core && !g_self_contained_shared &&
-                         ((self_contained_macho_x64_exe() &&
-                           !(g_cf.cli_flags & CLI_GC_FUNCTIONS)) ||
-                          self_contained_elf_x64_exe()) &&
+                         (self_contained_macho_x64_exe() || self_contained_elf_x64_exe()) &&
                          !(g_cf.par_threads > 0 && !g_cf.par_unroll)) ||
                         internal_x64;
         if (!self_x64) {
@@ -4293,9 +4296,10 @@ int main(int argc, char **argv) {
     if (link_mode && (g_cf.cli_flags & CLI_HOSTED)) {
         cf_die(0, "--link does not write an object or executable in this mode");
     }
+    if (link_mode && out_path && uses_macho_objects() && (g_cf.cli_flags & CLI_GC_FUNCTIONS))
+        cf_die(0, "Mach-O --link does not support --gc-functions; use --exe for a single source");
     bool self_macho_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
                            (self_contained_macho_exe() || self_contained_macho_x64_exe()) &&
-                           !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
                            !(g_cf.par_threads > 0 && !g_cf.par_unroll);
     bool self_elf_arm64_link = link_mode && out_path && g_cf.target_os != CF_OS_WINDOWS &&
                                self_contained_elf_arm64_exe() &&

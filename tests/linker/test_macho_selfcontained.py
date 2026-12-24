@@ -64,13 +64,30 @@ def check_dylib_segments(td):
         assert (b"__DATA" in segments) == data
 
 
+def check_x64_gc(td):
+    src = os.path.join(td, "gc.c")
+    exe = os.path.join(td, "gc")
+    with open(src, "w") as f:
+        f.write("int unused(void){return 99;} int kept(void){return 7;} int main(void){return 42;}")
+    env = dict(os.environ, PATH="/nonexistent")
+    args = [CF, "--target=x64-macos", "--gc-functions", "-o", exe]
+    r = run(args + ["--exe", "--keep-function=kept", src], env=env)
+    assert r.returncode == 0, r
+    raw = open(exe, "rb").read()
+    assert struct.unpack_from("<II", raw) == (0xfeedfacf, 0x01000007)
+    assert b"_kept\0" in raw and b"_unused\0" not in raw
+    r = run(args + ["--link", src], env=env)
+    assert r.returncode != 0 and "--link does not support --gc-functions" in r.stderr, r
+
+
 def main():
     if not os.path.exists(CF):
         print("[SKIP] cfabric not built")
         return 0
     with tempfile.TemporaryDirectory() as td:
         check_dylib_segments(td)
-    print("[PASS] arm64 Mach-O dylib load commands")
+        check_x64_gc(td)
+    print("[PASS] arm64 Mach-O dylib load commands and x64 function GC")
     if sys.platform != "darwin" or platform.machine() != "arm64":
         print("[SKIP] self-contained Mach-O arm64 tests require macOS arm64")
         return 0
