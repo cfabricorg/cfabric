@@ -252,14 +252,34 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         const RsExpr *e = recv && !i ? recv : args->items[i - (recv != NULL)];
         Type t = type(p->type, p->struct_id);
         if (!recv && p->is_ref && !record(l, t) && !pair(t) &&
-            e && e->kind == RS_EXPR_VAR && e->binding < l->count &&
-            l->local_name_lens[e->binding] == e->u.var.len &&
-            memcmp(l->local_names[e->binding], e->u.var.name,
-                   e->u.var.len) == 0) {
+            e && e->kind == RS_EXPR_VAR) {
             /* By-reference parameter fed from a plain local (closure
              * captures in specialized generic copies): pass the local's
-             * own address so writes are visible to the caller. */
-            Binding *bp = &l->locals[e->binding];
+             * own address so writes are visible to the caller. The
+             * argument binding may be stale for mono-synthesized capture
+             * arguments; resolve by name when it does not match. */
+            int bli = -1;
+            if (e->binding < l->count &&
+                l->local_name_lens[e->binding] == e->u.var.len &&
+                memcmp(l->local_names[e->binding], e->u.var.name,
+                       e->u.var.len) == 0)
+                bli = (int)e->binding;
+            if (bli < 0)
+                for (unsigned li2 = l->count; li2 > 0; li2--) {
+                    size_t ln = l->local_name_lens[li2 - 1];
+                    const char *lname = l->local_names[li2 - 1];
+                    if ((ln == e->u.var.len &&
+                         memcmp(lname, e->u.var.name, ln) == 0) ||
+                        (ln == p->name_len &&
+                         memcmp(lname, p->name, ln) == 0) ||
+                        (ln > p->name_len + 1 &&
+                         memcmp(lname + ln - p->name_len, p->name,
+                                p->name_len) == 0 &&
+                         lname[ln - p->name_len - 1] == '_'))
+                        { bli = (int)(li2 - 1); break; }
+                }
+            if (bli < 0) goto not_plain_ref;
+            Binding *bp = &l->locals[bli];
             if (!bp->memory) {
                 Value cv = convert(l, t, get(l, *bp));
                 Wire mem = frame(l, t);
@@ -271,12 +291,46 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             argv[n++] = bp->value.w;
             continue;
         }
+    not_plain_ref:
         if (!recv && p->is_ref && !record(l, t) && !pair(t) &&
             p->name_len >= 10 && memcmp(p->name, "__cf_cap_", 10) == 0 &&
-            e && e->kind == RS_EXPR_VAR && e->binding < l->count) {
+            e && e->kind == RS_EXPR_VAR) {
             /* Specialized generic copies carry captures as __cf_cap_*
-             * by-ref params: pass the source local's address. */
-            Binding *bp = &l->locals[e->binding];
+             * by-ref params: pass the source local's address. The
+             * synthetic argument's binding may be stale (mono-created
+             * exprs checked in another fn's context), so validate it
+             * against the local names and fall back to a name lookup. */
+            int cli = -1;
+            if (e->binding < l->count &&
+                l->local_name_lens[e->binding] == e->u.var.len &&
+                memcmp(l->local_names[e->binding], e->u.var.name,
+                       e->u.var.len) == 0)
+                cli = (int)e->binding;
+            if (cli < 0) {
+                size_t spos = 10;
+                while (spos < p->name_len && p->name[spos] >= '0' &&
+                       p->name[spos] <= '9')
+                    spos++;
+                if (spos < p->name_len && p->name[spos] == '_') spos++;
+                for (unsigned li2 = l->count; li2 > 0; li2--) {
+                    size_t ln = l->local_name_lens[li2 - 1];
+                    const char *lname = l->local_names[li2 - 1];
+                    if ((ln == p->name_len &&
+                         memcmp(lname, p->name, p->name_len) == 0) ||
+                        (ln == p->name_len - spos &&
+                         memcmp(lname, p->name + spos, ln) == 0) ||
+                        (ln == e->u.var.len &&
+                         memcmp(lname, e->u.var.name, ln) == 0)) {
+                        cli = (int)(li2 - 1);
+                        break;
+                    }
+                }
+            }
+            if (cli < 0)
+                cf_micro_diag_error_at(l->span.line, l->span.col,
+                                       "unresolved closure capture '%.*s'",
+                                       (int)p->name_len, p->name);
+            Binding *bp = &l->locals[cli];
             if (!bp->memory) {
                 Value cv = convert(l, t, get(l, *bp));
                 Wire mem = frame(l, t);
