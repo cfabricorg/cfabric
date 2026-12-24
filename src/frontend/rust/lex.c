@@ -28,6 +28,15 @@ static char lex_advance(RsLexer *lex) {
 static void lex_skip_ws_and_comments(RsLexer *lex) {
     for (;;) {
         char c = lex_peek(lex);
+        /* Skip a UTF-8 BOM (EF BB BF), normally only at file start. */
+        if ((unsigned char)c == 0xEF &&
+            (unsigned char)lex_peek_at(lex, 1) == 0xBB &&
+            (unsigned char)lex_peek_at(lex, 2) == 0xBF) {
+            lex_advance(lex);
+            lex_advance(lex);
+            lex_advance(lex);
+            continue;
+        }
         if (isspace((unsigned char)c)) {
             lex_advance(lex);
             continue;

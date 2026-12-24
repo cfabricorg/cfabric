@@ -6357,6 +6357,13 @@ def test_general_box_slice_in_struct_deref():
     run_rs(src, expect_out="ok")
 
 
+def test_general_utf8_bom():
+    # A leading UTF-8 BOM is skipped by the lexer instead of being
+    # reported as an unexpected character.
+    src = "\ufefffn main() {\n    println!(\"ok\");\n}\n"
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6712,6 +6719,7 @@ def main():
     test_general_write_macro_and_blanket_debug()
     test_general_box_slice_deref()
     test_general_box_slice_in_struct_deref()
+    test_general_utf8_bom()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
