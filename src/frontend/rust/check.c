@@ -9542,6 +9542,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
             }
+            if (e->explicit_type_count > 0 &&
+                ctx->mod->enums[eid].type_param_count > 0 &&
+                !ctx->mod->enums[eid].is_instance) {
+                RsTypeKind ga9[8];
+                int gs9[8];
+                size_t gn9 = ctx->mod->enums[eid].type_param_count;
+                if (gn9 > 8) gn9 = 8;
+                for (size_t k9 = 0; k9 < gn9; k9++) {
+                    ga9[k9] = k9 < e->explicit_type_count
+                                  ? e->explicit_types[k9] : RS_TY_INFER;
+                    gs9[k9] = k9 < e->explicit_type_count
+                                  ? e->explicit_sids[k9] : -1;
+                }
+                int inst9 = rs_intern_generic_enum_n(ctx->mod, eid, ga9, gs9, gn9, e->span);
+                if (inst9 >= 0 && (size_t)inst9 < ctx->mod->enum_count &&
+                    ctx->mod->enums[inst9].is_instance) {
+                    e->u.path.type_name = ctx->mod->enums[inst9].name;
+                    e->u.path.type_len = ctx->mod->enums[inst9].name_len;
+                    eid = inst9;
+                }
+            }
             e->type = RS_TY_ENUM;
             e->struct_id = eid;
         }

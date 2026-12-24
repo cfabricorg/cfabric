@@ -13337,11 +13337,21 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
         size_t tcargs[8] = {0};
 
-        (void)parse_type_arg_list(p, targs, tsids, tcargs);
+        size_t tac = parse_type_arg_list(p, targs, tsids, tcargs);
 
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
 
         e->struct_id = -1;
+
+        e->explicit_type_count = tac < 8 ? tac : 8;
+
+        for (size_t ti5 = 0; ti5 < e->explicit_type_count; ti5++) {
+
+            e->explicit_types[ti5] = targs[ti5];
+
+            e->explicit_sids[ti5] = tsids[ti5];
+
+        }
 
         e->u.path.type_name = last_seg_len == 2 ? "Result" :
 

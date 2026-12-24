@@ -2988,6 +2988,29 @@ static int infer_enum_variant_instance(const RsMonoCtx *ctx, int teid,
 
             if (rs_type_is_unresolved(at)) return -1;
 
+            /* A bare template type (e.g. `Option` from `None` without
+             * arguments) is not a concrete generic argument: using it
+             * would create bogus instances such as `Option__Option`. */
+            if (at == RS_TY_ENUM && asid >= 0 &&
+
+                (size_t)asid < ctx->mod->enum_count &&
+
+                ctx->mod->enums[asid].type_param_count > 0 &&
+
+                !ctx->mod->enums[asid].is_instance)
+
+                return -1;
+
+            if (at == RS_TY_STRUCT && asid >= 0 &&
+
+                (size_t)asid < ctx->mod->struct_count &&
+
+                ctx->mod->structs[asid].type_param_count > 0 &&
+
+                !ctx->mod->structs[asid].is_instance)
+
+                return -1;
+
 
 
             targs[k] = at;
@@ -4475,6 +4498,62 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
                     return RS_TY_ENUM;
+
+
+
+                }
+
+
+
+                if (e->explicit_type_count > 0 &&
+
+
+
+                    ctx->mod->enums[teid].type_param_count > 0 &&
+
+
+
+                    !ctx->mod->enums[teid].is_instance) {
+
+
+
+                    RsTypeKind ga9[8];
+
+
+
+                    int gs9[8];
+
+
+
+                    size_t gn9 = ctx->mod->enums[teid].type_param_count;
+
+
+
+                    if (gn9 > 8) gn9 = 8;
+
+
+
+                    for (size_t k9 = 0; k9 < gn9; k9++) {
+
+
+
+                        ga9[k9] = k9 < e->explicit_type_count ? e->explicit_types[k9] : RS_TY_INFER;
+
+
+
+                        gs9[k9] = k9 < e->explicit_type_count ? e->explicit_sids[k9] : -1;
+
+
+
+                    }
+
+
+
+                    int inst9 = rs_intern_generic_enum_n(ctx->mod, teid, ga9, gs9, gn9, e->span);
+
+
+
+                    if (inst9 >= 0) { if (out_sid) *out_sid = inst9; return RS_TY_ENUM; }
 
 
 

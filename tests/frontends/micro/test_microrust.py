@@ -5502,6 +5502,25 @@ def test_general_repr_layout_and_validation():
     run_rs('extern "C" { static FOO: u32 = 0; }', expect_fail=True)
 
 
+def test_general_enum_variant_turbofish():
+    # `None::<T>` / `Some(...)` nested in another constructor must keep
+    # the explicit type argument so generic trait impls instantiate
+    # for the concrete nested type.
+    src = (
+        "trait Speak { fn say(&self, s: &str) -> String; fn hi(&self) -> String { hello(self) } }\n"
+        "fn hello<S: Speak>(s: &S) -> String { s.say(\"hello\") }\n"
+        "impl Speak for isize { fn say(&self, s: &str) -> String { format!(\"{}: {}\", s, *self) } }\n"
+        "impl<T: Speak> Speak for Option<T> { fn say(&self, s: &str) -> String { match *self { None => format!(\"{} - none\", s), Some(ref x) => format!(\"something!{}\", x.say(s)) } } }\n"
+        "fn main() {\n"
+        "    assert_eq!(None::<isize>.hi(), \"hello - none\".to_string());\n"
+        "    assert_eq!(Some(None::<isize>).hi(), \"something!hello - none\".to_string());\n"
+        "    assert_eq!(Some(Some(3)).hi(), \"something!something!hello: 3\".to_string());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5697,6 +5716,7 @@ def main():
     test_general_borrow_tuple_field()
     test_general_fat_pointers()
     test_general_repr_layout_and_validation()
+    test_general_enum_variant_turbofish()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
