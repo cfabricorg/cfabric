@@ -4420,6 +4420,7 @@ def test_general_ptr_null_and_prim_operator():
     # user Mul impl for a primitive receiver desugars the operator.
     src = (
         "use std::ptr;\n"
+        "use std::ops::Mul;\n"
         "struct S { x: *const u8 }\n"
         "static A: S = S { x: 0 as *const u8 };\n"
         "struct Foo { x: f64 }\n"
