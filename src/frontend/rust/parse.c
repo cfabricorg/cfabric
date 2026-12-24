@@ -2492,6 +2492,14 @@ static bool subst_generic_type(RsModule *mod, RsTypeKind *ty, int *sid,
 
         int nsid = arg_sids[pi];
 
+        if (rs_type_is_unresolved(nty) && nsid < 0) {
+            /* Keep the symbolic link to this parameter instead of
+             * propagating a bare UNKNOWN: a later substitution pass
+             * (checker refinement) can then still resolve it. */
+            nty = RS_TY_INFER;
+            nsid = rs_type_param_sid((size_t)pi);
+        }
+
         bool is_array = nty == RS_TY_ARRAY;
 
         RsTypeKind nety = is_array && arg_elem_types
