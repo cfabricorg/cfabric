@@ -709,6 +709,7 @@ typedef struct {
     bool is_union;
     bool layout_style_props;
     bool placeholder;
+    bool is_prelude;
     bool is_public;
     bool is_instance;
     bool active_used;
@@ -811,6 +812,7 @@ typedef struct {
     bool derive_copy;
     int default_variant;
     bool placeholder;
+    bool is_prelude;
     bool is_public;
     bool is_instance;
     bool instantiating;

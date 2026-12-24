@@ -4459,6 +4459,62 @@ def test_general_numeric_field_patterns():
     run_rs(src, expect_out="ok")
 
 
+def test_general_prelude_type_shadowing():
+    # A user struct named like a prelude type (Box) shadows the prelude
+    # template instead of resolving to its single `handle` field.
+    src = (
+        "struct Box { x: usize }\n"
+        "impl Box {\n"
+        "    fn get(&self) -> &usize { &self.x }\n"
+        "    fn set(&mut self, x: usize) { self.x = x; }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let mut a_box = Box { x: 0 };\n"
+        "    a_box.set(22);\n"
+        "    let v = *a_box.get();\n"
+        "    a_box.set(v + 1);\n"
+        "    assert_eq!(23, *a_box.get());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_generic_fn_as_value():
+    # A generic fn item bound with `let` instantiates per call site from
+    # the argument types (including several instantiations of one binding).
+    src = (
+        "fn f<T>(x: Vec<T>) -> T { x.into_iter().next().unwrap() }\n"
+        "fn id<T>(x: T) -> T { x }\n"
+        "fn main() {\n"
+        "    let f1 = f;\n"
+        "    assert_eq!(f1(vec![1, 2, 3]), 1);\n"
+        "    assert_eq!(f1(vec![\"a\".to_string()]), \"a\".to_string());\n"
+        "    let g = id;\n"
+        "    assert_eq!(g(41) + 1, 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_closure_capture_name_collision():
+    # A closure passed to a generic fn captures the caller's local even
+    # when the generic fn has a parameter of the same name with a
+    # different type; mono must not retag the capture from the host param.
+    src = (
+        "struct X { x: isize }\n"
+        "fn f2<F>(a: isize, f: F) -> isize where F: FnOnce(isize) { f(1); a }\n"
+        "fn main() {\n"
+        "    let mut a = X { x: 1 };\n"
+        "    assert_eq!(f2(a.x, |_| a.x = 50), 1);\n"
+        "    assert_eq!(a.x, 50);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5511,6 +5567,9 @@ def main():
     test_general_blanket_impl_where_bound()
     test_general_fn_sharing_struct_name()
     test_general_numeric_field_patterns()
+    test_general_prelude_type_shadowing()
+    test_general_generic_fn_as_value()
+    test_general_closure_capture_name_collision()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

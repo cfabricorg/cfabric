@@ -4335,6 +4335,90 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
     return &ctx->mod->fns[idx];
 }
 
+/* Infer generic template arguments by matching a template parameter type
+ * against a concrete argument type (direct parameter references, generic
+ * struct/enum instance arguments, and pointer/slice elements). */
+static void infer_tpl_type_arg(RsModule *mod, RsTypeKind pt, int psid,
+                               RsTypeKind pet, int pesid,
+                               RsTypeKind at, int asid,
+                               RsTypeKind aet, int aesid,
+                               RsTypeKind *targs, int *tsids,
+                               RsTypeKind *telems, int *telem_sids) {
+    int idx = rs_type_param_sid_index(psid);
+    if (idx >= 0 && (size_t)idx < 8) {
+        if (!rs_type_is_unresolved(at) && at != RS_TY_UNKNOWN) {
+            targs[idx] = at;
+            tsids[idx] = asid;
+            telems[idx] = aet;
+            telem_sids[idx] = aesid;
+        }
+        return;
+    }
+    int eidx = rs_type_param_sid_index(pesid);
+    if (eidx >= 0 && (size_t)eidx < 8 && !rs_type_is_unresolved(aet)) {
+        targs[eidx] = aet;
+        tsids[eidx] = aesid;
+    }
+    if (pt == RS_TY_STRUCT && at == RS_TY_STRUCT && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->struct_count && (size_t)asid < mod->struct_count) {
+        const RsStructDef *pd = &mod->structs[psid];
+        const RsStructDef *ad = &mod->structs[asid];
+        if (pd->is_instance && ad->is_instance &&
+            pd->template_sid == ad->template_sid) {
+            size_t n = pd->template_arg_count < ad->template_arg_count
+                           ? pd->template_arg_count : ad->template_arg_count;
+            for (size_t k = 0; k < n && k < 8; k++)
+                infer_tpl_type_arg(mod, pd->template_args[k],
+                                   pd->template_arg_sids[k],
+                                   pd->template_arg_elem_types[k],
+                                   pd->template_arg_elem_sids[k],
+                                   ad->template_args[k], ad->template_arg_sids[k],
+                                   ad->template_arg_elem_types[k],
+                                   ad->template_arg_elem_sids[k],
+                                   targs, tsids, telems, telem_sids);
+        }
+        return;
+    }
+    if (pt == RS_TY_ENUM && at == RS_TY_ENUM && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->enum_count && (size_t)asid < mod->enum_count) {
+        const RsEnumDef *pd = &mod->enums[psid];
+        const RsEnumDef *ad = &mod->enums[asid];
+        if (pd->is_instance && ad->is_instance &&
+            pd->template_eid == ad->template_eid) {
+            size_t n = pd->template_arg_count < ad->template_arg_count
+                           ? pd->template_arg_count : ad->template_arg_count;
+            for (size_t k = 0; k < n && k < 8; k++)
+                infer_tpl_type_arg(mod, pd->template_args[k],
+                                   pd->template_arg_sids[k],
+                                   RS_TY_INFER, -1,
+                                   ad->template_args[k], ad->template_arg_sids[k],
+                                   RS_TY_INFER, -1,
+                                   targs, tsids, telems, telem_sids);
+        }
+        return;
+    }
+    if ((pt == RS_TY_PTR || pt == RS_TY_SLICE) && pt == at && psid >= 0 &&
+        asid >= 0) {
+        if (pt == RS_TY_PTR && (size_t)psid < mod->ptr_count &&
+            (size_t)asid < mod->ptr_count) {
+            const RsPtrDef *ppd = &mod->ptrs[psid];
+            const RsPtrDef *apd = &mod->ptrs[asid];
+            infer_tpl_type_arg(mod, ppd->elem_type, ppd->elem_struct_id,
+                               RS_TY_INFER, -1, apd->elem_type,
+                               apd->elem_struct_id, RS_TY_INFER, -1, targs,
+                               tsids, telems, telem_sids);
+        } else if (pt == RS_TY_SLICE && (size_t)psid < mod->slice_count &&
+                   (size_t)asid < mod->slice_count) {
+            const RsSliceDef *psl = &mod->slices[psid];
+            const RsSliceDef *asl = &mod->slices[asid];
+            infer_tpl_type_arg(mod, psl->elem_type, psl->elem_struct_id,
+                               RS_TY_INFER, -1, asl->elem_type,
+                               asl->elem_struct_id, RS_TY_INFER, -1, targs,
+                               tsids, telems, telem_sids);
+        }
+    }
+}
+
 static void refine_callee_params_from_args(RsModule *mod, const RsFn *fn,
                                             const RsExprList *args) {
     if (!fn || !args) return;
@@ -4549,6 +4633,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 break;
                             }
                         }
+                    }
+                    if (tpl_idx >= 0) {
+                        /* Generic fn item used as a plain value (`let f1 = f;`):
+                         * keep the template name; the call site instantiates
+                         * it from the argument types. */
+                        e->type = RS_TY_PTR;
+                        e->struct_id = -1;
+                        break;
                     }
                 }
             }
@@ -5597,6 +5689,123 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         e->callee = cfn;
                         e->type = cfn->ret_type;
                         e->struct_id = cfn->ret_struct_id;
+                    }
+                }
+            }
+            {
+                /* Local bound to a generic fn template (`let f1 = f;`):
+                 * infer template arguments from the call arguments,
+                 * instantiate, and redirect the callee. */
+                const RsExpr *cinit9 =
+                    (sym->decl && sym->decl->kind == RS_STMT_LET)
+                        ? sym->decl->u.let_s.init
+                        : NULL;
+                if (sym->type == RS_TY_PTR && sym->struct_id < 0 && cinit9 &&
+                    cinit9->kind == RS_EXPR_VAR && !e->callee) {
+                    int tpl_idx9 = -1;
+                    for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
+                        const RsFn *cand9 = &ctx->mod->fns[fi9];
+                        if (cand9->type_param_count == 0) continue;
+                        if (cand9->name_len == cinit9->u.var.len &&
+                            memcmp(cand9->name, cinit9->u.var.name,
+                                   cinit9->u.var.len) == 0) {
+                            tpl_idx9 = (int)fi9;
+                            break;
+                        }
+                    }
+                    if (tpl_idx9 >= 0) {
+                        const RsFn *tpl9 = &ctx->mod->fns[tpl_idx9];
+                        RsTypeKind ta9[8];
+                        int ts9[8];
+                        RsTypeKind te9[8];
+                        int tes9[8];
+                        size_t tal9[8] = {0};
+                        for (size_t ti9 = 0; ti9 < 8; ti9++) {
+                            ta9[ti9] = RS_TY_INFER;
+                            ts9[ti9] = -1;
+                            te9[ti9] = RS_TY_INFER;
+                            tes9[ti9] = -1;
+                        }
+                        for (size_t ai9 = 0;
+                             ai9 < e->u.call.args.count &&
+                             ai9 < tpl9->param_count;
+                             ai9++) {
+                            const RsParam *pm9 = &tpl9->params[ai9];
+                            const RsExpr *arg9 = e->u.call.args.items[ai9];
+                            if (!arg9) continue;
+                            if (pm9->type_param) {
+                                for (size_t k9 = 0; k9 < tpl9->type_param_count;
+                                     k9++) {
+                                    if (tpl9->type_params[k9].is_const) continue;
+                                    if (tpl9->type_params[k9].len !=
+                                                pm9->type_param_len ||
+                                        memcmp(tpl9->type_params[k9].name,
+                                               pm9->type_param,
+                                               pm9->type_param_len) != 0)
+                                        continue;
+                                    RsTypeKind aty9 = arg9->type;
+                                    int asid9 = arg9->struct_id;
+                                    if (pm9->is_ref && aty9 == RS_TY_PTR &&
+                                        asid9 >= 0 &&
+                                        (size_t)asid9 < ctx->mod->ptr_count) {
+                                        const RsPtrDef *apd9 =
+                                            &ctx->mod->ptrs[asid9];
+                                        aty9 = apd9->elem_type;
+                                        asid9 = apd9->elem_struct_id;
+                                    }
+                                    if (!rs_type_is_unresolved(aty9)) {
+                                        ta9[k9] = aty9;
+                                        ts9[k9] = asid9;
+                                        te9[k9] = arg9->elem_type;
+                                        tes9[k9] = arg9->elem_struct_id;
+                                        tal9[k9] = arg9->array_len;
+                                    }
+                                    break;
+                                }
+                            } else {
+                                infer_tpl_type_arg(
+                                    ctx->mod, pm9->type, pm9->struct_id,
+                                    pm9->elem_type, pm9->elem_struct_id,
+                                    arg9->type, arg9->struct_id,
+                                    arg9->elem_type, arg9->elem_struct_id, ta9,
+                                    ts9, te9, tes9);
+                            }
+                        }
+                        bool all9 = true;
+                        for (size_t ti9 = 0; ti9 < tpl9->type_param_count; ti9++)
+                            if (!tpl9->type_params[ti9].is_const &&
+                                rs_type_is_unresolved(ta9[ti9]))
+                                all9 = false;
+                        if (all9) {
+                            size_t mlen9 = 0;
+                            const char *mname9 = rs_mono_instantiate_fn(
+                                ctx->mod, tpl9->module_id, tpl_idx9, ta9, ts9,
+                                te9, tes9, tal9, &mlen9);
+                            const RsFn *nfn9 =
+                                mname9 ? find_fn(ctx->mod, mname9, mlen9) : NULL;
+                            if (nfn9) {
+                                if (e->u.call.callee_expr) {
+                                    e->u.call.callee_expr->u.var.name = mname9;
+                                    e->u.call.callee_expr->u.var.len = mlen9;
+                                    e->u.call.callee_expr->type = RS_TY_PTR;
+                                    e->u.call.callee_expr->struct_id =
+                                        intern_fn_ptr_type(ctx->mod, nfn9);
+                                }
+                                e->callee = nfn9;
+                                for (size_t ai9 = 0;
+                                     ai9 < e->u.call.args.count &&
+                                     ai9 < nfn9->param_count;
+                                     ai9++)
+                                    contextualize_arg(
+                                        ctx, e->u.call.args.items[ai9],
+                                        nfn9->params[ai9].type,
+                                        nfn9->params[ai9].struct_id);
+                                if (!nfn9->checked)
+                                    check_fn_once(ctx->mod, (RsFn *)nfn9);
+                                e->type = nfn9->ret_type;
+                                e->struct_id = nfn9->ret_struct_id;
+                            }
+                        }
                     }
                 }
             }

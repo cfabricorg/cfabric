@@ -11752,7 +11752,8 @@ static void validate_repr_transparent(unsigned flags, unsigned align,
 
 static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
     int existing = rs_find_struct(mod, sd.name, sd.name_len);
-    if (existing >= 0 && mod->structs[existing].placeholder) {
+    if (existing >= 0 && (mod->structs[existing].placeholder ||
+                          mod->structs[existing].is_prelude)) {
         mod->structs[existing] = sd;
         mod->structs[existing].placeholder = false;
         for (size_t i = 0; i < mod->struct_count; i++) {
@@ -11780,7 +11781,8 @@ static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
 
 static int store_or_replace_enum(RsModule *mod, RsEnumDef ed) {
     int existing = rs_find_enum(mod, ed.name, ed.name_len);
-    if (existing >= 0 && mod->enums[existing].placeholder) {
+    if (existing >= 0 && (mod->enums[existing].placeholder ||
+                          mod->enums[existing].is_prelude)) {
         mod->enums[existing] = ed;
         mod->enums[existing].placeholder = false;
         for (size_t i = 0; i < mod->enum_count; i++) {
@@ -17747,6 +17749,10 @@ static void register_prelude_duration(RsModule *mod) {
 }
 
 static void register_prelude_enums(RsModule *mod, const char *src) {
+    /* Everything registered here is a prelude type: a user definition with
+     * the same name (e.g. `struct Box`) shadows it (store_or_replace_*). */
+    size_t prelude_struct_start = mod->struct_count;
+    size_t prelude_enum_start = mod->enum_count;
     if (rs_find_struct(mod, "PhantomData", 11) < 0) {
         RsStructDef pd;
         memset(&pd, 0, sizeof(pd));
@@ -17946,6 +17952,10 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
             });
         }
     }
+    for (size_t i = prelude_struct_start; i < mod->struct_count; i++)
+        mod->structs[i].is_prelude = true;
+    for (size_t i = prelude_enum_start; i < mod->enum_count; i++)
+        mod->enums[i].is_prelude = true;
 }
 
 typedef struct {

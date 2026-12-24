@@ -2101,7 +2101,13 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
             RsParam *cp = &cf.params[pi];
             rs_subst_generic_type(mod, &cp->type, &cp->struct_id, NULL, NULL,
                                   NULL, tp_types, tp_sids, tp_count, span);
-            if (rs_type_is_unresolved(cp->type) || cp->type == RS_TY_UNKNOWN) {
+            /* Only closures defined inside the generic host capture its
+             * locals; a closure passed in from elsewhere captures the
+             * caller's locals, which may coincidentally share a parameter
+             * name with the host. */
+            if (orig.from_generic_template &&
+                (rs_type_is_unresolved(cp->type) ||
+                 cp->type == RS_TY_UNKNOWN)) {
                 for (size_t hi = 0; hi < inst->param_count; hi++) {
                     const RsParam *hp = &inst->params[hi];
                     if (hp->name_len == cp->name_len &&

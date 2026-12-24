@@ -8735,6 +8735,13 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
      * captures to forward. */
     if (e->u.call.callee_expr && e->u.call.callee_expr->kind == RS_EXPR_VAR &&
         e->u.call.callee_expr->binding < l->count) {
+        /* The checker may have rewritten the callee name to a monomorphized
+         * instance (generic fn bound as a value); prefer that over the
+         * template recorded on the binding. */
+        int nfid = find_fn_idx(l->mod, e->u.call.callee_expr);
+        if (nfid >= 0 && l->mod->fns[nfid].closure_cap_count == 0 &&
+            l->mod->fns[nfid].type_param_count == 0)
+            return invoke(l, &l->mod->fns[nfid], NULL, &e->u.call.args);
         Binding *bp = &l->locals[e->u.call.callee_expr->binding];
         if (bp->fn_id > 0) {
             const RsFn *bfn = &l->mod->fns[bp->fn_id - 1];
@@ -9102,6 +9109,11 @@ static Value expression(Lower *l, const RsExpr *e) {
             int fid = find_fn_idx(l->mod, e);
             if (fid >= 0) {
                 Type at = t.kind == RS_TY_PTR ? t : scalar(RS_TY_PTR);
+                /* A generic template referenced as a value (`let f1 = f;`)
+                 * has no core of its own; calls are redirected to a
+                 * monomorphized instance, so the value wire is unused. */
+                if (l->mod->fns[fid].type_param_count > 0)
+                    return value(at, num(0));
                 if (l->fn_core[fid] >= 0) {
                     Wire a = node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                   WIRE_NONE, WIRE_NONE, l->fn_core[fid]);
