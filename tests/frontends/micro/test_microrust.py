@@ -6299,6 +6299,26 @@ def test_general_write_macro_and_blanket_debug():
     run_rs(src, expect_out="ok")
 
 
+def test_general_box_slice_deref():
+    # Dereferencing Box<[T]> (and &*box) yields the fat pair kept
+    # inline in the Box frame (data pointer + length), not a pair
+    # fetched from the element allocation.
+    src = (
+        "fn main() {\n"
+        "    let b: Box<[usize]> = Box::new([1, 2, 3]);\n"
+        "    assert_eq!(b.len(), 3);\n"
+        "    assert_eq!((*b)[0], 1);\n"
+        "    assert_eq!((*b)[2], 3);\n"
+        "    let s: &[usize] = &*b;\n"
+        "    assert_eq!(s.len(), 3);\n"
+        "    assert_eq!(s[1], 2);\n"
+        "    std::mem::forget(b);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6652,6 +6672,7 @@ def main():
     test_general_vec_unit_elems()
     test_general_generic_struct_lit_inference()
     test_general_write_macro_and_blanket_debug()
+    test_general_box_slice_deref()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

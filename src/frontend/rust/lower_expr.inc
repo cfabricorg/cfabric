@@ -9745,7 +9745,14 @@ static Value expression(Lower *l, const RsExpr *e) {
                 }
                 if (lower_container_name_starts(bsd->name, bsd->name_len, "Box") &&
                     bsd->field_count >= 1) {
-                    if (bsd->fields[0].type == RS_TY_DYN)
+                    /* Slice/dyn pointees keep their fat pair inline
+                     * in the Box frame; sized pointees live at the
+                     * heap pointer in word 0. */
+                    Type bpt;
+                    if (bsd->fields[0].type == RS_TY_DYN ||
+                        bsd->fields[0].type == RS_TY_SLICE ||
+                        (lower_box_pointee(l, v.type, &bpt) &&
+                         (bpt.kind == RS_TY_SLICE || bpt.kind == RS_TY_DYN)))
                         return fetch(l, t, v.w, 0);
                     Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
                     return fetch(l, t, ptr, 0);
@@ -10340,6 +10347,18 @@ static Value expression(Lower *l, const RsExpr *e) {
             Value bv = expression(l, inner->u.unary.operand);
             if (bv.type.kind == RS_TY_SLICE || bv.type.kind == RS_TY_DYN)
                 return (Value){t, bv.w, bv.hi};
+            /* `&*box` for a slice/dyn pointee: the fat pair lives
+             * inline in the Box frame. */
+            if (bv.type.kind == RS_TY_STRUCT && bv.type.id >= 0 &&
+                (size_t)bv.type.id < l->mod->struct_count &&
+                lower_container_name_starts(
+                    l->mod->structs[bv.type.id].name,
+                    l->mod->structs[bv.type.id].name_len, "Box")) {
+                Type bpt;
+                if (lower_box_pointee(l, bv.type, &bpt) &&
+                    (bpt.kind == RS_TY_SLICE || bpt.kind == RS_TY_DYN))
+                    return fetch(l, t, bv.w, 0);
+            }
             /* `&*place` is the address of the place, whether the operand is a
              * pointer or a borrowed value. */
             Wire addr = WIRE_NONE;
