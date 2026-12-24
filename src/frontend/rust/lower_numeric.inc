@@ -779,6 +779,49 @@ static Value convert(Lower *l, Type t, Value v) {
                 }
             }
         }
+        /* &Struct with a Deref-to-slice impl coerces through the
+         * impl, not by reinterpreting the struct address. */
+        {
+            int dsid2 = -1;
+            if (from.id >= 0 && (size_t)from.id < l->mod->ptr_count &&
+                l->mod->ptrs[from.id].elem_type == RS_TY_STRUCT &&
+                l->mod->ptrs[from.id].elem_struct_id >= 0 &&
+                (size_t)l->mod->ptrs[from.id].elem_struct_id <
+                    l->mod->struct_count)
+                dsid2 = l->mod->ptrs[from.id].elem_struct_id;
+            else if (from.elem == RS_TY_STRUCT && from.elem_id >= 0 &&
+                     (size_t)from.elem_id < l->mod->struct_count)
+                dsid2 = from.elem_id;
+            if (dsid2 >= 0) {
+                const RsStructDef *dsd2 = &l->mod->structs[dsid2];
+                static const char *const k_ptr_deref[] = {
+                    "deref", "deref_mut", "as_slice", "as_mut_slice"
+                };
+                for (size_t mi = 0;
+                     mi < sizeof(k_ptr_deref) / sizeof(k_ptr_deref[0]); mi++) {
+                    char fnm[1024];
+                    int fl = snprintf(fnm, sizeof(fnm), "%.*s__%s",
+                                      (int)(dsd2->name_len < 800 ? dsd2->name_len : 800),
+                                      dsd2->name, k_ptr_deref[mi]);
+                    if (fl <= 0 || (size_t)fl >= sizeof(fnm)) continue;
+                    int fid = -1;
+                    for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+                        if (l->mod->fns[fi].name_len == (size_t)fl &&
+                            memcmp(l->mod->fns[fi].name, fnm, (size_t)fl) == 0) {
+                            fid = (int)fi;
+                            break;
+                        }
+                    }
+                    if (fid < 0 || l->mod->fns[fid].param_count != 1) continue;
+                    Type mret = type(l->mod->fns[fid].ret_type,
+                                     l->mod->fns[fid].ret_struct_id);
+                    if (mret.kind != RS_TY_SLICE) continue;
+                    Wire argv[1] = { v.w };
+                    Value mv = call_fn_value(l, fid, mret, argv, 1);
+                    return (Value){t, mv.w, mv.hi};
+                }
+            }
+        }
         return (Value){t, v.w, v.hi != WIRE_NONE ? v.hi : num(0)};
     }
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_SLICE) {
@@ -907,6 +950,62 @@ static Value convert(Lower *l, Type t, Value v) {
             }
         }
         return (Value){t, num(0), num(0)};
+    }
+    /* Deref coercion to a slice reference: `&Struct` (or an owned
+     * Struct) used where `&[T]` is expected must run the user's
+     * Deref/as_slice impl instead of reinterpreting the struct
+     * pointer as the fat pair (data = address, length = 0). Only
+     * fires when such an impl exists; otherwise fall through. */
+    if ((t.kind == RS_TY_SLICE || is_fat_ptr(t)) &&
+        (t.kind == RS_TY_SLICE ||
+         t.elem == RS_TY_SLICE ||
+         (t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
+          l->mod->ptrs[t.id].elem_type == RS_TY_SLICE))) {
+        int src_sid = -1;
+        if (from.kind == RS_TY_STRUCT && from.id >= 0 &&
+            (size_t)from.id < l->mod->struct_count)
+            src_sid = from.id;
+        else if (from.kind == RS_TY_PTR && from.id >= 0 &&
+                 (size_t)from.id < l->mod->ptr_count &&
+                 l->mod->ptrs[from.id].elem_type == RS_TY_STRUCT &&
+                 l->mod->ptrs[from.id].elem_struct_id >= 0 &&
+                 (size_t)l->mod->ptrs[from.id].elem_struct_id <
+                     l->mod->struct_count)
+            src_sid = l->mod->ptrs[from.id].elem_struct_id;
+        else if (from.kind == RS_TY_PTR && from.elem == RS_TY_STRUCT &&
+                 from.elem_id >= 0 &&
+                 (size_t)from.elem_id < l->mod->struct_count)
+            src_sid = from.elem_id;
+        if (src_sid >= 0) {
+            const RsStructDef *fsd = &l->mod->structs[src_sid];
+            static const char *const k_deref_methods[] = {
+                "deref", "as_slice"
+            };
+            for (size_t mi = 0;
+                 mi < sizeof(k_deref_methods) / sizeof(k_deref_methods[0]);
+                 mi++) {
+                char fnm[1024];
+                int fl = snprintf(fnm, sizeof(fnm), "%.*s__%s",
+                                  (int)(fsd->name_len < 800 ? fsd->name_len : 800),
+                                  fsd->name, k_deref_methods[mi]);
+                if (fl <= 0 || (size_t)fl >= sizeof(fnm)) continue;
+                int fid = -1;
+                for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
+                    if (l->mod->fns[fi].name_len == (size_t)fl &&
+                        memcmp(l->mod->fns[fi].name, fnm, (size_t)fl) == 0) {
+                        fid = (int)fi;
+                        break;
+                    }
+                }
+                if (fid < 0 || l->mod->fns[fid].param_count != 1) continue;
+                Type mret = type(l->mod->fns[fid].ret_type,
+                                 l->mod->fns[fid].ret_struct_id);
+                if (mret.kind != RS_TY_SLICE) continue;
+                Wire argv[1] = { v.w };
+                Value mv = call_fn_value(l, fid, mret, argv, 1);
+                return (Value){t, mv.w, mv.hi};
+            }
+        }
     }
     if (record(l, t) || record(l, from) || t.kind == RS_TY_SLICE || from.kind == RS_TY_SLICE) {
         if (t.kind != from.kind || (t.kind != RS_TY_ARRAY && t.id != from.id) ||

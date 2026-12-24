@@ -3790,6 +3790,19 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
 
                     fields[0].struct_id = arg_sids[0];
 
+                } else if (args[0] == RS_TY_SLICE) {
+
+                    /* A slice pointee makes the Box field a fat
+                     * pointer: re-intern it as a pointer to the
+                     * slice type instead of keeping the template's
+                     * thin *u8 pointer id, otherwise layout() sizes
+                     * the field (and any struct embedding the Box)
+                     * as one word and the length word is dropped
+                     * when the Box is copied into its parent. */
+                    fields[0].struct_id =
+                        rs_intern_ptr(mod, RS_TY_SLICE, arg_sids[0],
+                                      false);
+
                 }
 
                 continue;

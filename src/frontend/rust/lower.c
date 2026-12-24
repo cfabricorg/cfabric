@@ -178,7 +178,12 @@ static bool wide(Type t) { return t.kind == RS_TY_I128 || t.kind == RS_TY_U128; 
  * at; it is set for the duration of rs_lower_module(). */
 static const RsModule *s_pair_mod;
 static bool is_fat_ptr(Type t) {
-    if (t.kind != RS_TY_PTR || !s_pair_mod || t.id < 0 ||
+    if (t.kind != RS_TY_PTR) return false;
+    /* Types reconstructed from field/param records carry the pointee
+     * kind inline in elem; trust it when present (the ptr-def id can
+     * be a stale template pointer, e.g. Box<T>'s *u8 field). */
+    if (t.elem == RS_TY_SLICE || t.elem == RS_TY_DYN) return true;
+    if (!s_pair_mod || t.id < 0 ||
         (size_t)t.id >= s_pair_mod->ptr_count)
         return false;
     RsTypeKind et = s_pair_mod->ptrs[t.id].elem_type;

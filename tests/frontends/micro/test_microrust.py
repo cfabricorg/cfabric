@@ -6319,6 +6319,44 @@ def test_general_box_slice_deref():
     run_rs(src, expect_out="ok")
 
 
+def test_general_box_slice_in_struct_deref():
+    # A Box<[T]> field inside a user struct keeps its full fat pair:
+    # the struct layout must size the Box field as two words, so
+    # copying the Box into its parent struct does not drop the
+    # length word. Custom Deref impls returning &*self.ptr (and
+    # Deref coercions &arr -> &[T], &*arr, explicit Deref::deref)
+    # then see the correct data pointer and length.
+    src = (
+        "use std::ops::Deref;\n"
+        "pub struct Arr { ptr: Box<[usize]> }\n"
+        "impl Deref for Arr {\n"
+        "    type Target = [usize];\n"
+        "    fn deref(&self) -> &[usize] { &*self.ptr }\n"
+        "}\n"
+        "fn check(arr: &Arr) {\n"
+        "    assert_eq!(arr.ptr.len(), 3);\n"
+        "    assert_eq!(arr.len(), 3);\n"
+        "    let x: &[usize] = &**arr;\n"
+        "    assert_eq!(x[0], 1);\n"
+        "    assert_eq!(x[2], 3);\n"
+        "    let y: &[usize] = &*arr;\n"
+        "    assert_eq!(y.len(), 3);\n"
+        "    assert_eq!(y[1], 2);\n"
+        "}\n"
+        "fn main() {\n"
+        "    let a = Arr { ptr: Box::new([1, 2, 3]) };\n"
+        "    check(&a);\n"
+        "    let s: &[usize] = Deref::deref(&a);\n"
+        "    assert_eq!(s.len(), 3);\n"
+        "    assert_eq!(s[0], 1);\n"
+        "    assert_eq!(a.len(), 3);\n"
+        "    std::mem::forget(a);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6673,6 +6711,7 @@ def main():
     test_general_generic_struct_lit_inference()
     test_general_write_macro_and_blanket_debug()
     test_general_box_slice_deref()
+    test_general_box_slice_in_struct_deref()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
