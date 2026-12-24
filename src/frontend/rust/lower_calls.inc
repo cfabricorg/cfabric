@@ -280,6 +280,16 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 }
             if (bli < 0) goto not_plain_ref;
             Binding *bp = &l->locals[bli];
+            if (bp->value.type.kind == RS_TY_PTR && bp->value.type.id >= 0 &&
+                (size_t)bp->value.type.id < l->mod->ptr_count &&
+                l->mod->ptrs[bp->value.type.id].elem_type == t.kind &&
+                l->mod->ptrs[bp->value.type.id].elem_struct_id == t.id) {
+                /* Binding already holds a reference to the pointee
+                 * (e.g. a `ref` pattern binding): pass it through
+                 * instead of converting the pointer to the pointee type. */
+                argv[n++] = bp->value.w;
+                continue;
+            }
             if (!bp->memory) {
                 Value cv = convert(l, t, get(l, *bp));
                 Wire mem = frame(l, t);
@@ -347,6 +357,41 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count) {
             const RsPtrDef *pd = &l->mod->ptrs[e->struct_id];
             direct_ref = pd->elem_type == t.kind && pd->elem_struct_id == t.id;
+        }
+        if (!direct_ref && p->is_ref && !record(l, t) &&
+            e && e->kind == RS_EXPR_VAR) {
+            /* `ref` pattern bindings hold the pointee address directly;
+             * the checker type on the expr may not (symbolic copies).
+             * Resolve the binding by index, falling back to name. */
+            Binding *bp9 = NULL;
+            if (e->binding < l->count &&
+                l->local_name_lens[e->binding] == e->u.var.len &&
+                memcmp(l->local_names[e->binding], e->u.var.name,
+                       e->u.var.len) == 0)
+                bp9 = &l->locals[e->binding];
+            else
+                for (unsigned li9 = l->count; li9 > 0; li9--) {
+                    if (l->local_name_lens[li9 - 1] == e->u.var.len &&
+                        memcmp(l->local_names[li9 - 1], e->u.var.name,
+                               e->u.var.len) == 0) {
+                        bp9 = &l->locals[li9 - 1];
+                        break;
+                    }
+                }
+            if (bp9 && bp9->value.type.kind == RS_TY_PTR && bp9->value.type.id >= 0 &&
+                (size_t)bp9->value.type.id < l->mod->ptr_count &&
+                ((l->mod->ptrs[bp9->value.type.id].elem_type == t.kind &&
+                  l->mod->ptrs[bp9->value.type.id].elem_struct_id == t.id) ||
+                 (t.id < 0 &&
+                  ((t.kind == RS_TY_ISIZE &&
+                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_I64) ||
+                   (t.kind == RS_TY_I64 &&
+                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_ISIZE) ||
+                   (t.kind == RS_TY_USIZE &&
+                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_U64) ||
+                   (t.kind == RS_TY_U64 &&
+                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_USIZE)))))
+                direct_ref = true;
         }
         bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;
         bool borrow_ref = p->is_ref && !record(l, t) &&

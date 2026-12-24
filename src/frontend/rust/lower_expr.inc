@@ -8522,9 +8522,15 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
                     }
                     Value pv = payload(l, subj2, vid);
                     if (p->bind_ref) {
+                        /* pv.w is the fetched payload *value* for scalar
+                         * payloads, not its address: compute the place
+                         * address from the subject unconditionally. */
+                        Wire paddr = record(l, pv.type)
+                                         ? pv.w
+                                         : offset(subj2.w, (int)layout(l, subj2.type).offsets[0]);
                         int pid = rs_intern_ptr(l->mod, pv.type.kind, pv.type.id,
                                                 p->bind_mut);
-                        bind(l, direct(value(type(RS_TY_PTR, pid), pv.w)),
+                        bind(l, direct(value(type(RS_TY_PTR, pid), paddr)),
                              false, true, p->bind_name, p->bind_len);
                     } else {
                         bind_pattern_value(l, pv, p->bind_mut,

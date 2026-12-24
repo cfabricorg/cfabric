@@ -5767,6 +5767,25 @@ def test_general_nested_generic_closure_calls():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_pattern_binding_address_semantics():
+    # `ref` pattern bindings hold the pointee *address* for both scalar
+    # and record payloads, and passing them to by-reference parameters
+    # (including through recursive generic calls and integer aliases)
+    # must not convert the pointer to a pointee-typed integer.
+    src = (
+        "enum V { R { to: usize }, Root { v: usize } }\n"
+        "fn get(t: &Vec<V>, i: usize) -> usize {\n"
+        "    match t[i] { V::R { to: ref k } => get(t, *k), V::Root { v: ref x, .. } => *x }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let t = vec![V::R { to: 1 }, V::Root { v: 42 }];\n"
+        "    assert_eq!(get(&t, 0), 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5975,6 +5994,7 @@ def main():
     test_general_generic_call_refinement_through_vec_param()
     test_general_debug_format_dispatch()
     test_general_nested_generic_closure_calls()
+    test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
