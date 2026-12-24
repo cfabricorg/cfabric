@@ -6207,25 +6207,53 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
-        if (base_ty == RS_TY_PTR && base_sid >= 0 &&
-            (size_t)base_sid < ctx->mod->ptr_count) {
-            RsTypeKind pety = ctx->mod->ptrs[base_sid].elem_type;
-            if (rs_type_is_unresolved(pety)) {
-                RS_SHIM(RS_SHIM_CHECK_INDEX_PLACEHOLDER, e->span);
-                e->type = pety;
-                e->struct_id = -1;
+        {
+            bool index_unresolved = false;
+            RsTypeKind unresolved_ty = RS_TY_INFER;
+            for (int pd2 = 0; pd2 < 8 && base_ty == RS_TY_PTR &&
+                 base_sid >= 0 &&
+                 (size_t)base_sid < ctx->mod->ptr_count; pd2++) {
+                const RsPtrDef *ipd = &ctx->mod->ptrs[base_sid];
+                RsTypeKind pety = ipd->elem_type;
+                if (rs_type_is_unresolved(pety)) {
+                    index_unresolved = true;
+                    unresolved_ty = pety;
+                    break;
+                }
+                if (pety == RS_TY_PTR) {
+                    /* Multi-level autoderef: &&[T; N], &&&str, ... */
+                    base_sid = ipd->elem_struct_id;
+                    continue;
+                }
+                if (pety == RS_TY_STRUCT) {
+                    /* Auto-deref through &mut Vec<T>/&Vec<T> style places. */
+                    base_ty = RS_TY_STRUCT;
+                    base_sid = ipd->elem_struct_id;
+                } else if (pety == RS_TY_ARRAY) {
+                    RS_SHIM(RS_SHIM_CHECK_INDEX_PLACEHOLDER, e->span);
+                    base_ty = RS_TY_ARRAY;
+                    base_sid = -1;
+                    base_ety = ipd->arr_elem_type != RS_TY_INFER &&
+                                       ipd->arr_elem_type != RS_TY_VOID
+                                   ? ipd->arr_elem_type
+                                   : RS_TY_UNKNOWN;
+                    base_esid = ipd->arr_elem_sid;
+                } else if (pety == RS_TY_SLICE) {
+                    base_ty = RS_TY_SLICE;
+                    base_sid = ipd->elem_struct_id;
+                    if (base_sid >= 0 &&
+                        (size_t)base_sid < ctx->mod->slice_count) {
+                        base_ety = ctx->mod->slices[base_sid].elem_type;
+                        base_esid = ctx->mod->slices[base_sid].elem_struct_id;
+                    }
+                }
                 break;
             }
-            if (pety == RS_TY_STRUCT) {
-                /* Auto-deref through &mut Vec<T>/&Vec<T> style places. */
-                base_ty = RS_TY_STRUCT;
-                base_sid = ctx->mod->ptrs[base_sid].elem_struct_id;
-            } else if (pety == RS_TY_ARRAY) {
+            if (index_unresolved) {
                 RS_SHIM(RS_SHIM_CHECK_INDEX_PLACEHOLDER, e->span);
-                base_ty = RS_TY_ARRAY;
-                base_sid = -1;
-                base_ety = RS_TY_UNKNOWN;
-                base_esid = -1;
+                e->type = unresolved_ty;
+                e->struct_id = -1;
+                break;
             }
         }
         if (base_ty == RS_TY_STRUCT && base_sid >= 0 &&

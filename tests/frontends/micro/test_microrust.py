@@ -4415,6 +4415,24 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_index_through_refs():
+    # Indexing autoderefs through any number of reference layers, in
+    # expressions and in static initializers alike.
+    src = (
+        "static A: [u8; 1] = [104];\n"
+        "static B: u8 = (&A)[0];\n"
+        "static C: &'static &'static [u8; 1] = & &A;\n"
+        "static D: u8 = (&C)[0];\n"
+        "fn main() {\n"
+        "    assert_eq!(B, A[0]);\n"
+        "    assert_eq!(D, A[0]);\n"
+        "    assert_eq!((&C)[0], 104);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_format_and_concat_macros():
     # format! builds a String from literal segments and typed arguments;
     # concat! folds string and literal arguments into one literal.
@@ -4906,6 +4924,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_index_through_refs()
     test_general_format_and_concat_macros()
     test_general_generic_fn_item_const()
     test_general_atomics_and_static_storage()

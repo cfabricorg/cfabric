@@ -1344,6 +1344,53 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
             l, t,
             e->u.tuple_index.base->u.tuple_lit.elems.items[e->u.tuple_index.index],
             out);
+    if (e->kind == RS_EXPR_INDEX && e->u.index.index) {
+        uint64_t idx = 0;
+        if (!const_scalar_value(l, scalar(RS_TY_USIZE), e->u.index.index, &idx))
+            return false;
+        const RsExpr *base = e->u.index.base;
+        unsigned followed[16];
+        int nfollowed = 0;
+        bool follow_bad = false;
+        /* Follow borrows and const references to the underlying array. */
+        for (int depth = 0; depth < 16 && base; depth++) {
+            if (base->kind == RS_EXPR_BORROW) {
+                base = base->u.borrow.expr;
+                continue;
+            }
+            if (base->kind == RS_EXPR_VAR && base->constant) {
+                unsigned ci = base->constant - 1;
+                if (ci >= l->mod->const_count || l->evaluating[ci]) {
+                    follow_bad = true;
+                    break;
+                }
+                l->evaluating[ci] = true;
+                if (nfollowed < 16) followed[nfollowed++] = ci;
+                base = l->mod->consts[ci].value;
+                continue;
+            }
+            break;
+        }
+        bool idx_ok = false;
+        if (base && !follow_bad &&
+            base->kind == RS_EXPR_ARRAY_LIT &&
+            idx < base->u.array_lit.elems.count)
+            idx_ok = const_scalar_value(l, t, base->u.array_lit.elems.items[idx], out);
+        for (int fi2 = 0; fi2 < nfollowed; fi2++) l->evaluating[followed[fi2]] = false;
+        if (idx_ok) return true;
+        if (!base || follow_bad) return false;
+        if (base->kind == RS_EXPR_ARRAY_REPEAT)
+            return const_scalar_value(l, t, base->u.array_repeat.val, out);
+        if (base->kind == RS_EXPR_STR && idx < base->u.str_lit.len) {
+            *out = (unsigned char)base->u.str_lit.ptr[idx];
+            return true;
+        }
+        if (base->kind == RS_EXPR_BSTR && idx < base->u.bstr_lit.len) {
+            *out = (unsigned char)base->u.bstr_lit.ptr[idx];
+            return true;
+        }
+        return false;
+    }
     if (e->kind == RS_EXPR_CAST)
         return const_scalar_value(l, t, e->u.cast.expr, out);
     if (e->kind == RS_EXPR_BINARY) {

@@ -8745,6 +8745,15 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_INDEX: {
         Value base = expression(l, e->u.index.base);
+        while (base.type.kind == RS_TY_PTR && base.type.id >= 0 &&
+               (size_t)base.type.id < l->mod->ptr_count &&
+               l->mod->ptrs[base.type.id].elem_type == RS_TY_PTR) {
+            const RsPtrDef *ipd = &l->mod->ptrs[base.type.id];
+            Wire nw = load(scalar(RS_TY_PTR), base.w, 0);
+            base.type = type(ipd->elem_type, ipd->elem_struct_id);
+            base.w = nw;
+            base.hi = WIRE_NONE;
+        }
         Value idxv;
         if (e->u.index.index) idxv = expression(l, e->u.index.index);
         else idxv = value(scalar(RS_TY_I64), num(0));
