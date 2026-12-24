@@ -4584,6 +4584,21 @@ def test_general_blanket_impl_methods():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_enum_struct_variants():
+    # Generic enum struct variants infer their instance from field values,
+    # and associated-type payloads (`K::Value`) are not mistaken for the
+    # bare type parameter during substitution.
+    src = (
+        "enum E<T> { A { v: T }, B }\n"
+        "fn main() {\n"
+        "    let e = E::A { v: 42 };\n"
+        "    match e { E::A { v } => assert_eq!(v, 42), _ => panic!(\"bad\") }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_fn_sharing_struct_name():
     # A free fn sharing its return struct's name wins the call
     # expression over the struct constructor.
@@ -5642,6 +5657,7 @@ def main():
     test_general_generic_slice_params()
     test_general_bound_closure_capture_persists()
     test_general_blanket_impl_methods()
+    test_general_generic_enum_struct_variants()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

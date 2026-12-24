@@ -7428,6 +7428,74 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 contextualize_expr(ctx->mod, fi->value, pf->type, pf->struct_id);
                 check_expr(ctx, fi->value);
             }
+            /* Generic enum template: infer type arguments from the field
+             * values so the payload struct is the concrete instance. */
+            if (ctx->mod->enums[eid].type_param_count > 0 &&
+                !ctx->mod->enums[eid].is_instance &&
+                ctx->mod->enums[eid].type_param_count <= 8) {
+                const RsEnumDef *etpl = &ctx->mod->enums[eid];
+                RsTypeKind targs[8];
+                int tsids[8];
+                RsTypeKind telems[8];
+                int tesids[8];
+                bool assigned[8] = {0};
+                bool all_assigned = true;
+                for (size_t k = 0; k < 8; k++) {
+                    targs[k] = RS_TY_INFER;
+                    tsids[k] = -1;
+                    telems[k] = RS_TY_INFER;
+                    tesids[k] = -1;
+                    if (k < etpl->type_param_count && etpl->type_params[k].is_const) {
+                        targs[k] = RS_TY_USIZE;
+                        assigned[k] = true;
+                    }
+                }
+                for (size_t i = 0; i < e->u.path.field_count; i++) {
+                    RsFieldInit *fi = &e->u.path.fields[i];
+                    const RsStructField *pf = &psd->fields[fi->index];
+                    const RsExpr *val = fi->value;
+                    if (!val) continue;
+                    if (pf->type_param) {
+                        for (size_t k = 0; k < etpl->type_param_count; k++) {
+                            if (!etpl->type_params[k].is_const &&
+                                etpl->type_params[k].len == pf->type_param_len &&
+                                memcmp(etpl->type_params[k].name, pf->type_param,
+                                       pf->type_param_len) == 0 &&
+                                !assigned[k] &&
+                                !rs_type_is_unresolved(val->type)) {
+                                targs[k] = val->type;
+                                tsids[k] = val->struct_id;
+                                telems[k] = val->elem_type;
+                                tesids[k] = val->elem_struct_id;
+                                assigned[k] = true;
+                            }
+                        }
+                    }
+                    infer_tpl_type_arg(ctx->mod, pf->type, pf->struct_id,
+                                       pf->elem_type, pf->elem_struct_id,
+                                       val->type, val->struct_id, val->elem_type,
+                                       val->elem_struct_id, targs, tsids, telems,
+                                       tesids);
+                    for (size_t k = 0; k < etpl->type_param_count; k++)
+                        if (!etpl->type_params[k].is_const &&
+                            !rs_type_is_unresolved(targs[k]))
+                            assigned[k] = true;
+                }
+                for (size_t k = 0; k < etpl->type_param_count; k++)
+                    if (!etpl->type_params[k].is_const && !assigned[k])
+                        all_assigned = false;
+                if (all_assigned) {
+                    int inst = rs_intern_generic_enum_n(
+                        ctx->mod, eid, targs, tsids, etpl->type_param_count,
+                        e->span);
+                    if (inst >= 0 && (size_t)inst < ctx->mod->enum_count &&
+                        ctx->mod->enums[inst].is_instance) {
+                        eid = inst;
+                        e->u.path.type_name = ctx->mod->enums[inst].name;
+                        e->u.path.type_len = ctx->mod->enums[inst].name_len;
+                    }
+                }
+            }
             e->type = RS_TY_ENUM;
             e->struct_id = eid;
             break;

@@ -3543,7 +3543,8 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
 
                         memcmp(cur_tpl->type_params[k].name, cur_tpl->fields[i].type_param,
 
-                               cur_tpl->fields[i].type_param_len) == 0) {
+                               cur_tpl->fields[i].type_param_len) == 0 &&
+                        !find_assoc_placeholder(cur_tpl->fields[i].struct_id)) {
 
                         fields[i].type = args[k];
 
@@ -3585,7 +3586,8 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
 
                         memcmp(cur_tpl->type_params[k].name, cur_tpl->fields[i].elem_type_param,
 
-                               cur_tpl->fields[i].elem_type_param_len) == 0) {
+                               cur_tpl->fields[i].elem_type_param_len) == 0 &&
+                        !find_assoc_placeholder(cur_tpl->fields[i].elem_struct_id)) {
 
                         fields[i].elem_type = args[k];
 
@@ -4349,6 +4351,12 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
 
                                variants[i].payload_type_param_len) == 0) {
 
+                        /* Only a bare type-parameter payload takes the
+                         * direct substitution; `<K>::Assoc` payloads keep
+                         * their placeholder for subst_generic_type. */
+                        if (find_assoc_placeholder(
+                                variants[i].payload_struct_id))
+                            break;
                         RsTypeKind outer = variants[i].payload_type;
 
                         if (outer == RS_TY_PTR) {
@@ -24805,15 +24813,39 @@ static RsTypeKind parse_variant_field_type(RsParser *p, const RsTypeParam *tps,
 
         is_type_param_name(tps, tp_count, cur(p)->text, cur(p)->text_len)) {
 
+        const char *pname450 = cur(p)->text;
+
+        size_t plen450 = cur(p)->text_len;
+
+        int pidx450 = -1;
+
+        for (size_t tpi = 0; tpi < tp_count; tpi++)
+
+            if (tps[tpi].len == plen450 &&
+                memcmp(tps[tpi].name, pname450, plen450) == 0)
+                pidx450 = (int)tpi;
+
         if (out_type_param) *out_type_param = cur(p)->text;
 
         if (out_type_param_len) *out_type_param_len = cur(p)->text_len;
 
         advance(p);
 
+        const char *aname450 = NULL;
+
+        size_t alen450 = 0;
+
         while (match(p, RS_TOK_COLONCOLON)) {
 
-            if (cur(p)->kind == RS_TOK_ID) advance(p);
+            if (cur(p)->kind == RS_TOK_ID) {
+
+                if (!aname450) {
+                    aname450 = cur(p)->text;
+                    alen450 = cur(p)->text_len;
+                }
+
+                advance(p);
+            }
 
             if (cur(p)->kind == RS_TOK_LT) {
 
@@ -24841,6 +24873,18 @@ static RsTypeKind parse_variant_field_type(RsParser *p, const RsTypeParam *tps,
 
             }
 
+        }
+
+        if (aname450 && pidx450 >= 0) {
+
+            /* `K::Value` payload: keep an assoc placeholder sid instead of
+             * the bare parameter so substitution resolves the associated
+             * type for the concrete K. */
+            if (out_sid)
+                *out_sid = register_assoc_placeholder((size_t)pidx450,
+                                                      aname450, alen450);
+            if (out_type_param) *out_type_param = NULL;
+            if (out_type_param_len) *out_type_param_len = 0;
         }
 
         return RS_TY_INFER;
