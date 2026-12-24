@@ -141,6 +141,19 @@ static Value convert(Lower *l, Type t, Value v) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }
+    if (from.kind == RS_TY_ENUM && t.kind != RS_TY_ENUM &&
+        from.id >= 0 && (size_t)from.id < l->mod->enum_count &&
+        !l->mod->enums[from.id].has_any_payload &&
+        t.kind >= RS_TY_BOOL && t.kind <= RS_TY_F64) {
+        /* Payload-free enum scalars carry the variant index;
+         * integer conversion yields the discriminant. */
+        const RsEnumDef *ed = &l->mod->enums[from.id];
+        Wire out = num(ed->variant_count ? ed->variants[ed->variant_count - 1].discr : 0);
+        for (size_t i = ed->variant_count; i-- > 0;)
+            out = mux(cmp(CC_EQ, v.w, num((int64_t)i)),
+                      num(ed->variants[i].discr), out);
+        return convert(l, t, value(scalar(RS_TY_I64), out));
+    }
     if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
         from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
         t.id >= 0 && (size_t)t.id < l->mod->struct_count &&

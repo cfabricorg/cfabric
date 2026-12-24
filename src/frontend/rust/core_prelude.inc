@@ -631,7 +631,6 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return blk;
     }
     if (is_mem && fn_tok.text_len == 9 && !memcmp(fn_tok.text, "transmute", 9) && a) {
-        if (!tf_have) return a;
         RsExpr *cast = rs_new_expr(arena, RS_EXPR_CAST, core_tok.span);
         cast->u.cast.expr = a;
         cast->u.cast.target = tf_type;
@@ -642,7 +641,6 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         return cast;
     }
     if (is_mem && fn_tok.text_len == 14 && !memcmp(fn_tok.text, "transmute_copy", 14) && a) {
-        if (!tf_have) return a;
         RsExpr *cast = rs_new_expr(arena, RS_EXPR_CAST, core_tok.span);
         cast->u.cast.expr = a;
         cast->u.cast.target = tf_type;

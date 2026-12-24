@@ -26840,6 +26840,15 @@ static void parse_trait(RsParser *p) {
 
         }
 
+        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
+            memcmp(cur(p)->text, "extern", 6) == 0) {
+
+            advance(p);
+
+            if (cur(p)->kind == RS_TOK_STR) advance(p);
+
+        }
+
         RsParser method_start = *p;
 
         RsTok fn_tok = expect(p, RS_TOK_FN);
@@ -33551,6 +33560,16 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
     }
 
+    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
+
+        memcmp(cur(p)->text, "extern", 6) == 0) {
+
+        advance(p);
+
+        if (cur(p)->kind == RS_TOK_STR) advance(p);
+
+    }
+
     RsTok fn_tok = expect(p, RS_TOK_FN);
 
     RsTok name = expect(p, RS_TOK_ID);
@@ -33879,11 +33898,19 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
             bool destr_mut[32];
 
+            bool destr_is_field[32];
+
+            const char *destr_fields[32];
+
+            size_t destr_field_lens[32];
+
             size_t destr_count = 0;
 
             bool is_destr = false;
 
             bool destr_tuple_syntax = false;
+
+            bool destr_struct_syntax = false;
 
             if (match(p, RS_TOK_LPAREN)) {
 
@@ -33902,6 +33929,14 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     advance(p);
 
                     destr_tuple_syntax = true;
+
+                } else if (lx.cur.kind == RS_TOK_LBRACE) {
+
+                    advance(p);
+
+                    advance(p);
+
+                    destr_struct_syntax = true;
 
                 }
 
@@ -33937,6 +33972,12 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
                     destr_lens[destr_count] = bt.text_len;
 
+                    destr_is_field[destr_count] = false;
+
+                    destr_fields[destr_count] = NULL;
+
+                    destr_field_lens[destr_count] = 0;
+
                     destr_count++;
 
                     if (!match(p, RS_TOK_COMMA)) break;
@@ -33945,6 +33986,40 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
                 expect(p, RS_TOK_RPAREN);
 
+            }
+
+            if (destr_struct_syntax) {
+
+                is_destr = true;
+
+                while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+
+                    if (match(p, RS_TOK_DOTDOT)) {
+                        if (!match(p, RS_TOK_COMMA)) break;
+                        continue;
+                    }
+                    RsTok ft = expect(p, RS_TOK_ID);
+                    RsTok st = ft;
+                    if (match(p, RS_TOK_COLON)) {
+                        (void)match(p, RS_TOK_AMP);
+                        destr_mut[destr_count] = match(p, RS_TOK_MUT);
+                        st = expect(p, RS_TOK_ID);
+                    } else {
+                        destr_mut[destr_count] = false;
+                    }
+                    if (destr_count >= 32) {
+                        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                               "too many struct pattern bindings (max 32)");
+                    }
+                    destr_names[destr_count] = st.text;
+                    destr_lens[destr_count] = st.text_len;
+                    destr_is_field[destr_count] = true;
+                    destr_fields[destr_count] = ft.text;
+                    destr_field_lens[destr_count] = ft.text_len;
+                    destr_count++;
+                    if (!match(p, RS_TOK_COMMA)) break;
+                }
+                expect(p, RS_TOK_RBRACE);
             }
 
             bool unnamed_param = false;
@@ -34313,14 +34388,18 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
                     pref->struct_id = -1;
 
-                    RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, pspan);
-
-                    idx->u.tuple_index.base = pref;
-
-                    idx->u.tuple_index.index = di;
-
-                    idx->u.tuple_index.implicit_for = true;
-
+                    RsExpr *idx;
+                    if (destr_is_field[di]) {
+                        idx = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, pspan);
+                        idx->u.field.base = pref;
+                        idx->u.field.name = destr_fields[di];
+                        idx->u.field.name_len = destr_field_lens[di];
+                    } else {
+                        idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, pspan);
+                        idx->u.tuple_index.base = pref;
+                        idx->u.tuple_index.index = di;
+                        idx->u.tuple_index.implicit_for = true;
+                    }
                     idx->struct_id = -1;
 
                     RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, pspan);

@@ -2083,6 +2083,16 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
     Wire w = call_resolved(l, fid, hidden ? scalar(RS_TY_VOID) : ret, full, fnargs);
     if (hidden) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
+    {
+        Type frt = type(fn->ret_type, fn->ret_struct_id);
+        if (frt.kind != ret.kind || frt.id != ret.id) {
+            /* Transmuted signatures (e.g. extern fn returning a
+             * payload-free enum called as returning u32): convert
+             * through the callee's real return type. */
+            Value rv = value(frt, fp(frt) ? w : narrow(frt, w));
+            return convert(l, ret, rv);
+        }
+    }
     return value(ret, fp(ret) ? w : narrow(ret, w));
 }
 
@@ -9194,15 +9204,22 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
          * template recorded on the binding. */
         int nfid = find_fn_idx(l->mod, e->u.call.callee_expr);
         if (nfid >= 0 && l->mod->fns[nfid].closure_cap_count == 0 &&
-            l->mod->fns[nfid].type_param_count == 0)
-            return invoke(l, &l->mod->fns[nfid], NULL, &e->u.call.args);
+            l->mod->fns[nfid].type_param_count == 0) {
+            Value rv = invoke(l, &l->mod->fns[nfid], NULL, &e->u.call.args);
+            if (rv.type.kind != ret.kind || rv.type.id != ret.id)
+                return convert(l, ret, rv);
+            return rv;
+        }
         Binding *bp = &l->locals[e->u.call.callee_expr->binding];
         if (bp->fn_id > 0) {
             const RsFn *bfn = &l->mod->fns[bp->fn_id - 1];
             /* invoke forwards captures by reference from the current
              * locals, so captured closures called through their binding
              * can (and must) be invoked directly. */
-            return invoke(l, bfn, NULL, &e->u.call.args);
+            Value rv = invoke(l, bfn, NULL, &e->u.call.args);
+            if (rv.type.kind != ret.kind || rv.type.id != ret.id)
+                return convert(l, ret, rv);
+            return rv;
         }
     }
     Value tv = expression(l, e->u.call.callee_expr);
@@ -9728,6 +9745,8 @@ static Value expression(Lower *l, const RsExpr *e) {
         }
         if (e->u.cast.transmute) {
             Value v = expression(l, e->u.cast.expr);
+            if (record(l, t) && layout(l, t).size == 0)
+                return default_value(l, t);
             if (t.kind == RS_TY_SLICE && v.type.kind == RS_TY_SLICE)
                 return (Value){t, v.w, v.hi};
             if (t.kind == RS_TY_PTR && v.type.kind == RS_TY_PTR)
