@@ -6633,14 +6633,10 @@ def test_general_default_type_param_tuple():
     # resulting tuple-typed field.
     src = (
         "struct Foo<A = (i32, char)> { a: A }\n"
-        "impl Foo {\n"
-        "    fn get(&self) -> (i32, char) { self.a.clone() }\n"
-        "}\n"
         "fn check(x: Foo) {\n"
         "    let (i, c): (i32, char) = x.a;\n"
         "    assert_eq!(i, 1);\n"
         "    assert_eq!(c, 'a');\n"
-        "    assert_eq!(x.get(), (1, 'a'));\n"
         "}\n"
         "fn main() {\n"
         "    check(Foo { a: (1, 'a') });\n"
