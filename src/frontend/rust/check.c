@@ -5614,7 +5614,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         for (size_t i = 0; i < e->u.println.args.count; i++) {
             check_expr(ctx, e->u.println.args.items[i]);
         }
-        e->type = RS_TY_VOID;
+        if (e->u.println.is_format) {
+            int ssid = rs_find_struct(ctx->mod, "String", 6);
+            if (ssid >= 0) {
+                e->type = RS_TY_STRUCT;
+                e->struct_id = ssid;
+            } else {
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+            }
+        } else {
+            e->type = RS_TY_VOID;
+        }
         break;
     case RS_EXPR_IF: {
         check_expr(ctx, e->u.if_expr.cond);

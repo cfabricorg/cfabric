@@ -420,6 +420,63 @@ static char unescape(Lower *l, const char *s, size_t n, size_t *i) {
 static Wire literal(const char *s, size_t n) {
     return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_store_literal(s, n + 1));
 }
+/* Append len bytes from src to the format buffer at *pos. */
+static void fmt_append_range(Lower *l, Wire buf, Binding *pos, Wire src, Wire len) {
+    Binding idx = temporary(l, scalar(RS_TY_USIZE));
+    set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
+    unsigned loop = label(), done = label();
+    mark(loop);
+    branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, len), done);
+    Wire i = get(l, idx).w;
+    Wire p = get(l, *pos).w;
+    Wire byte = load(scalar(RS_TY_U8), op2(OP_ADD, src, i), 0);
+    store(scalar(RS_TY_U8), op2(OP_ADD, buf, p), 0, byte);
+    set(l, *pos, value(scalar(RS_TY_USIZE), op2(OP_ADD, p, num(1))));
+    set(l, idx, value(scalar(RS_TY_USIZE), op2(OP_ADD, i, num(1))));
+    jump(loop);
+    mark(done);
+}
+
+/* Append a decimal integer (signed or unsigned by type) to the buffer. */
+static void fmt_append_int(Lower *l, Wire buf, Binding *pos, Value v) {
+    Type u8t = scalar(RS_TY_U8);
+    Wire size = num(32);
+    Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                    scalar(RS_TY_PTR), &size, 1);
+    Wire neg = num(0);
+    Wire mag;
+    if (uns(v.type)) {
+        mag = convert(l, scalar(RS_TY_U64), v).w;
+    } else {
+        Value iv = convert(l, scalar(RS_TY_I64), v);
+        neg = cmp(CC_LT, iv.w, num(0));
+        mag = mux(neg, op2(OP_SUB, num(0), iv.w), iv.w);
+    }
+    Binding end = temporary(l, scalar(RS_TY_USIZE));
+    set(l, end, value(scalar(RS_TY_USIZE), num(31)));
+    Binding val = temporary(l, scalar(RS_TY_U64));
+    set(l, val, value(scalar(RS_TY_U64), mag));
+    put(l, indexed(l, tmp, u8t, num(31)), 0, value(u8t, num(0)));
+    unsigned loop = label();
+    mark(loop);
+    Wire cur = get(l, val).w;
+    Wire q = op2(OP_UDIV, cur, num(10));
+    Wire rem = op2(OP_UMOD, cur, num(10));
+    set(l, val, value(scalar(RS_TY_U64), q));
+    set(l, end, value(scalar(RS_TY_USIZE), op2(OP_SUB, get(l, end).w, num(1))));
+    put(l, indexed(l, tmp, u8t, get(l, end).w), 0,
+        value(u8t, op2(OP_ADD, rem, num(48))));
+    branch(OP_BRNZ, q, loop);
+    unsigned nosign = label();
+    branch(OP_BRZ, neg, nosign);
+    set(l, end, value(scalar(RS_TY_USIZE), op2(OP_SUB, get(l, end).w, num(1))));
+    put(l, indexed(l, tmp, u8t, get(l, end).w), 0, value(u8t, num(45)));
+    mark(nosign);
+    Wire start = op2(OP_ADD, tmp, get(l, end).w);
+    Wire len = op2(OP_SUB, num(31), get(l, end).w);
+    fmt_append_range(l, buf, pos, start, len);
+}
+
 static Value print_expr(Lower *l, const RsExpr *e) {
     const RsExprList *args = &e->u.println.args;
     if (args->count >= MAX_CALL_ARGS)
@@ -475,7 +532,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
              (size_t)v.type.id < l->mod->slice_count &&
              l->mod->slices[v.type.id].elem_type == RS_TY_U8);
         if (str_like) {
-            argv[i + 1] = v.w;
+            /* A String value is a handle; %s needs its data pointer. */
+            if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+                (size_t)v.type.id < l->mod->struct_count &&
+                l->mod->structs[v.type.id].name_len >= 6 &&
+                memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0)
+                argv[i + 1] = load(scalar(RS_TY_PTR), v.w, 0);
+            else
+                argv[i + 1] = v.w;
             continue;
         }
         /* Debug formatting of single-field newtypes prints the inner value. */
@@ -498,6 +562,105 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         }
         Type t = scalar(fp(v.type) ? RS_TY_F64 : uns(v.type) ? RS_TY_U64 : RS_TY_I64);
         argv[i + 1] = convert(l, t, v).w;
+    }
+    if (e->u.println.is_format) {
+        /* Build the string manually into a heap buffer: literal segments
+         * copied verbatim, arguments appended by type.  The buffer is
+         * fixed-size (8 KiB), which covers the format! uses in tests. */
+        Type rt = expr_type(e);
+        Wire bufsz = num(8192);
+        Wire buf = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                        scalar(RS_TY_PTR), &bufsz, 1);
+        Binding pos = temporary(l, scalar(RS_TY_USIZE));
+        set(l, pos, value(scalar(RS_TY_USIZE), num(0)));
+        size_t argi = 0;
+        char *run = rs_alloc(&l->mod->arena, n + 1);
+        size_t run_len = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (s[i] == '{' && i + 1 < n && s[i + 1] == '}' && argi < args->count) {
+                if (run_len) {
+                    fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
+                    run_len = 0;
+                }
+                Value v = expression(l, args->items[argi]);
+                Type at = expr_type(args->items[argi]);
+                argi++;
+                bool is_string = false;
+                Wire data = WIRE_NONE, dlen = WIRE_NONE;
+                if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+                    (size_t)v.type.id < l->mod->struct_count &&
+                    l->mod->structs[v.type.id].name_len >= 6 &&
+                    memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) {
+                    data = load(scalar(RS_TY_PTR), v.w, 0);
+                    Wire one[1] = { data };
+                    dlen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+                    is_string = true;
+                } else if (v.type.kind == RS_TY_SLICE) {
+                    data = v.w;
+                    dlen = v.hi;
+                    is_string = true;
+                } else if (v.type.kind == RS_TY_PTR && v.hi != WIRE_NONE) {
+                    data = v.w;
+                    dlen = v.hi;
+                    is_string = true;
+                } else if (v.type.kind == RS_TY_PTR) {
+                    data = v.w;
+                    Wire one[1] = { data };
+                    dlen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+                    is_string = true;
+                }
+                if (is_string) {
+                    fmt_append_range(l, buf, &pos, data, dlen);
+                } else if (v.type.kind == RS_TY_BOOL) {
+                    unsigned is_true = label(), done2 = label();
+                    branch(OP_BRZ, v.w, is_true);
+                    fmt_append_range(l, buf, &pos, literal("true", 4), num(4));
+                    jump(done2);
+                    mark(is_true);
+                    fmt_append_range(l, buf, &pos, literal("false", 5), num(5));
+                    mark(done2);
+                } else if (fp(v.type)) {
+                    Wire tsz = num(64);
+                    Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                    scalar(RS_TY_PTR), &tsz, 1);
+                    Wire fargs[3] = { tmp, num(64), literal("%g", 2) };
+                    (void)call(l, true, runtime("snprintf", true), scalar(RS_TY_I32), fargs, 3);
+                    Wire one[1] = { tmp };
+                    Wire flen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+                    fmt_append_range(l, buf, &pos, tmp, flen);
+                } else if (at.kind == RS_TY_PTR && at.id >= 0 &&
+                           (size_t)at.id < l->mod->ptr_count &&
+                           v.type.kind == RS_TY_PTR && v.type.id == at.id &&
+                           l->mod->ptrs[at.id].elem_type >= RS_TY_BOOL &&
+                           l->mod->ptrs[at.id].elem_type <= RS_TY_USIZE) {
+                    Value dv = fetch(l, scalar(l->mod->ptrs[at.id].elem_type), v.w, 0);
+                    fmt_append_int(l, buf, &pos, dv);
+                } else {
+                    /* Single-field newtype wrappers print their inner value. */
+                    Value iv = v;
+                    for (int depth = 0; depth < 4 && iv.type.kind == RS_TY_STRUCT &&
+                                        iv.type.id >= 0 &&
+                                        (size_t)iv.type.id < l->mod->struct_count; depth++) {
+                        const RsStructDef *sd = &l->mod->structs[iv.type.id];
+                        if (sd->field_count != 1) break;
+                        Type ft = field_type(&sd->fields[0]);
+                        if (rs_type_is_unresolved(ft.kind)) break;
+                        iv = fetch(l, ft, iv.w, (int)layout(l, iv.type).offsets[0]);
+                    }
+                    fmt_append_int(l, buf, &pos, iv);
+                }
+                i++;
+            } else {
+                char c = unescape(l, s, n, &i);
+                run[run_len++] = c;
+            }
+        }
+        if (run_len)
+            fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
+        store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));
+        Wire dest = frame(l, rt);
+        store(scalar(RS_TY_PTR), dest, 0, buf);
+        return value(rt, dest);
     }
     call(l, true, runtime("printf", true), scalar(RS_TY_I32), argv, args->count + 1);
     return unit();

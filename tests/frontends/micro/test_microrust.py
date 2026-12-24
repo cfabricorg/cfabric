@@ -4415,6 +4415,24 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_format_and_concat_macros():
+    # format! builds a String from literal segments and typed arguments;
+    # concat! folds string and literal arguments into one literal.
+    src = (
+        "fn main() {\n"
+        "    assert_eq!(format!(\"x{}\", 1).as_str(), \"x1\");\n"
+        "    assert_eq!(format!(\"{}\", \"a\").as_str(), \"a\");\n"
+        "    assert_eq!(format!(concat!(\"foo\", \"{}\"), \"baz\").as_str(), \"foobaz\");\n"
+        "    assert_eq!(concat!(1, 2, 3, 4f32, 4.0, 'a', true), \"12344.0atrue\");\n"
+        "    assert_eq!(concat!(-1, 0x10, 1_000), \"-1161000\");\n"
+        "    let s = format!(\"{} + {} = {}\", 40, 2, 42);\n"
+        "    assert_eq!(s.as_str(), \"40 + 2 = 42\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_generic_fn_item_const():
     # A generic function named as a value instantiates at the expected
     # fn-pointer type of the const that holds it.
@@ -4888,6 +4906,7 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_format_and_concat_macros()
     test_general_generic_fn_item_const()
     test_general_atomics_and_static_storage()
     test_general_mpsc_and_blanket_traits()

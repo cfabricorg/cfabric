@@ -7758,8 +7758,10 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         if (cur(p)->kind == RS_TOK_BANG &&
             ((tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) ||
-             (tok.text_len == 5 && memcmp(tok.text, "print", 5) == 0))) {
-            bool no_nl = (tok.text_len == 5);
+             (tok.text_len == 5 && memcmp(tok.text, "print", 5) == 0) ||
+             (tok.text_len == 6 && memcmp(tok.text, "format", 6) == 0))) {
+            bool is_format = tok.text_len == 6;
+            bool no_nl = (tok.text_len == 5) || is_format;
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PRINTLN, tok.span);
@@ -7768,6 +7770,7 @@ static RsExpr *parse_primary(RsParser *p) {
             e->u.println.fmt = fmt.text;
             e->u.println.fmt_len = fmt.text_len;
             e->u.println.no_newline = no_nl;
+            e->u.println.is_format = is_format;
             while (match(p, RS_TOK_COMMA)) {
                 if (cur(p)->kind == RS_TOK_RPAREN) break;
                 if (cur(p)->kind == RS_TOK_ID) {
@@ -18911,16 +18914,154 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         continue;
                     }
                     if (*p == ')') { p++; break; }
-                    if (*p != '"') { cok = 0; break; }
-                    const char *ss = p + 1;
-                    p++;
-                    while (*p && *p != '"') {
-                        if (*p == '\\' && p[1]) p += 2;
-                        else p++;
-                    }
-                    if (*p != '"') { cok = 0; break; }
-                    mb_grow_copy(&cbuf, &clen, &ccap, ss, (size_t)(p - ss));
-                    p++;
+                    if (*p == '"') {
+                        const char *ss = p + 1;
+                        p++;
+                        while (*p && *p != '"') {
+                            if (*p == '\\' && p[1]) p += 2;
+                            else p++;
+                        }
+                        if (*p != '"') { cok = 0; break; }
+                        mb_grow_copy(&cbuf, &clen, &ccap, ss, (size_t)(p - ss));
+                        p++;
+                    } else if (*p == '\'') {
+                        /* Char literal: append the decoded character. */
+                        p++;
+                        unsigned long cp = 0;
+                        int cdigits = 0;
+                        if (*p == '\\') {
+                            p++;
+                            if (*p == 'n') { cp = '\n'; p++; }
+                            else if (*p == 'r') { cp = '\r'; p++; }
+                            else if (*p == 't') { cp = '\t'; p++; }
+                            else if (*p == '0') { cp = 0; p++; }
+                            else if (*p == 'x') {
+                                p++;
+                                while (isxdigit((unsigned char)*p)) {
+                                    cp = cp * 16 + (unsigned long)rs_hex_val(*p);
+                                    p++;
+                                    cdigits++;
+                                }
+                            } else if (*p == 'u' && p[1] == '{') {
+                                p += 2;
+                                while (isxdigit((unsigned char)*p)) {
+                                    cp = cp * 16 + (unsigned long)rs_hex_val(*p);
+                                    p++;
+                                    cdigits++;
+                                }
+                                if (*p == '}') p++;
+                            } else if (*p) { cp = (unsigned char)*p; p++; }
+                        } else if (*p) {
+                            /* Copy one UTF-8 sequence verbatim. */
+                            const char *cs = p;
+                            unsigned char c0 = (unsigned char)*p;
+                            int extra = (c0 & 0xE0u) == 0xC0u ? 1 :
+                                        (c0 & 0xF0u) == 0xE0u ? 2 :
+                                        (c0 & 0xF8u) == 0xF0u ? 3 : 0;
+                            p++;
+                            for (int ei = 0; ei < extra && *p; ei++) p++;
+                            if (*p != '\'') { cok = 0; break; }
+                            mb_grow_copy(&cbuf, &clen, &ccap, cs, (size_t)(p - cs));
+                            p++;
+                            cdigits = -1;
+                        }
+                        if (cdigits >= 0) {
+                            if (*p != '\'') { cok = 0; break; }
+                            p++;
+                            char enc[4];
+                            int en = 0;
+                            if (cp < 0x80u) enc[en++] = (char)cp;
+                            else if (cp < 0x800u) {
+                                enc[en++] = (char)(0xC0u | (cp >> 6));
+                                enc[en++] = (char)(0x80u | (cp & 0x3Fu));
+                            } else if (cp < 0x10000u) {
+                                enc[en++] = (char)(0xE0u | (cp >> 12));
+                                enc[en++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                                enc[en++] = (char)(0x80u | (cp & 0x3Fu));
+                            } else {
+                                enc[en++] = (char)(0xF0u | (cp >> 18));
+                                enc[en++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+                                enc[en++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+                                enc[en++] = (char)(0x80u | (cp & 0x3Fu));
+                            }
+                            for (int ei = 0; ei < en; ei++) {
+                                if (enc[ei] == '"' || enc[ei] == '\\')
+                                    mb_grow_copy(&cbuf, &clen, &ccap, "\\", 1);
+                                mb_grow_copy(&cbuf, &clen, &ccap, enc + ei, 1);
+                            }
+                        }
+                    } else if ((*p == '-' && isdigit((unsigned char)p[1])) ||
+                               isdigit((unsigned char)*p)) {
+                        const char *ns = p;
+                        if (*p == '-') p++;
+                        int is_float = 0;
+                        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X' ||
+                                            p[1] == 'o' || p[1] == 'O' ||
+                                            p[1] == 'b' || p[1] == 'B')) {
+                            int base_n2 = (p[1] == 'x' || p[1] == 'X') ? 16 :
+                                          (p[1] == 'o' || p[1] == 'O') ? 8 : 2;
+                            p += 2;
+                            while (*p == '_' || (rs_hex_val(*p) >= 0 &&
+                                                  rs_hex_val(*p) < base_n2))
+                                p++;
+                        } else {
+                        while (isdigit((unsigned char)*p) || *p == '_') p++;
+                        if (*p == '.' && isdigit((unsigned char)p[1])) {
+                            is_float = 1;
+                            p++;
+                            while (isdigit((unsigned char)*p) || *p == '_') p++;
+                        }
+                        if (*p == 'e' || *p == 'E') {
+                            const char *ep = p + 1;
+                            if (*ep == '-' || *ep == '+') ep++;
+                            if (isdigit((unsigned char)*ep)) {
+                                is_float = 1;
+                                p = ep;
+                                while (isdigit((unsigned char)*p) || *p == '_') p++;
+                            }
+                        }
+                        }
+                        const char *num_end = p;
+                        while (isalnum((unsigned char)*p) || *p == '_') p++;
+                        if (is_float) {
+                            /* Keep the literal spelling without its suffix. */
+                            for (const char *t = ns; t < num_end; t++)
+                                if (*t != '_') mb_grow_copy(&cbuf, &clen, &ccap, t, 1);
+                        } else {
+                            char nbuf[64];
+                            size_t nl2 = 0;
+                            int neg2 = 0;
+                            if (ns < num_end && *ns == '-') { neg2 = 1; ns++; }
+                            unsigned long long val = 0;
+                            int base_n = 10;
+                            const char *dp = ns;
+                            if (dp + 1 < num_end && dp[0] == '0' &&
+                                (dp[1] == 'x' || dp[1] == 'X')) { base_n = 16; dp += 2; }
+                            else if (dp + 1 < num_end && dp[0] == '0' &&
+                                     (dp[1] == 'o' || dp[1] == 'O')) { base_n = 8; dp += 2; }
+                            else if (dp + 1 < num_end && dp[0] == '0' &&
+                                     (dp[1] == 'b' || dp[1] == 'B')) { base_n = 2; dp += 2; }
+                            for (; dp < num_end; dp++) {
+                                if (*dp == '_') continue;
+                                int dv = rs_hex_val(*dp);
+                                if (dv < 0 || dv >= base_n) dv = 0;
+                                val = val * (unsigned long long)base_n + (unsigned long long)dv;
+                            }
+                            if (neg2)
+                                nl2 = (size_t)snprintf(nbuf, sizeof(nbuf), "-%llu", val);
+                            else
+                                nl2 = (size_t)snprintf(nbuf, sizeof(nbuf), "%llu", val);
+                            mb_grow_copy(&cbuf, &clen, &ccap, nbuf, nl2);
+                        }
+                    } else if ((p[0] == 't' && p[1] == 'r' && p[2] == 'u' && p[3] == 'e' &&
+                                !(isalnum((unsigned char)p[4]) || p[4] == '_')) ||
+                               (p[0] == 'f' && p[1] == 'a' && p[2] == 'l' && p[3] == 's' &&
+                                p[4] == 'e' && !(isalnum((unsigned char)p[5]) || p[5] == '_'))) {
+                        int is_true = p[0] == 't';
+                        mb_grow_copy(&cbuf, &clen, &ccap, is_true ? "true" : "false",
+                                     is_true ? 4 : 5);
+                        p += is_true ? 4 : 5;
+                    } else { cok = 0; break; }
                     while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
                     if (p[0] == '/' && p[1] == '/') {
                         while (*p && *p != '\n') p++;
