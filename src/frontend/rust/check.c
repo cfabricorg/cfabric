@@ -14413,7 +14413,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         const char *pmn = e->u.method_call.name;
         size_t pml = e->u.method_call.name_len;
         size_t pac = e->u.method_call.args.count;
-        bool ptr_has_real_method = recv_ptr_aggregate &&
+        bool ptr_has_real_method =
             find_receiver_method(ctx, recv, pmn, pml) != NULL;
         if (recv->type == RS_TY_PTR && !ptr_has_real_method) {
             RsTypeKind tgt_t = recv->elem_type;
@@ -14551,7 +14551,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if ((recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) ||
             recv->type == RS_TY_INFER || recv->type == RS_TY_UNKNOWN ||
-            (recv->type == RS_TY_PTR && !recv_ptr_aggregate) ||
+            (recv->type == RS_TY_PTR && !recv_ptr_aggregate &&
+             !ptr_has_real_method) ||
             recv_unresolved_ptr ||
             recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) {
             if (e->u.method_call.name_len == 3 &&
@@ -14744,6 +14745,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             int eid = ctx->mod->ptrs[recv->struct_id].elem_struct_id;
             tname = ctx->mod->enums[eid].name;
             tlen = ctx->mod->enums[eid].name_len;
+        } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                   ctx->mod->ptrs[recv->struct_id].elem_type >= RS_TY_BOOL &&
+                   ctx->mod->ptrs[recv->struct_id].elem_type <= RS_TY_F64) {
+            /* `&T` receiver where T is primitive: resolve by pointee name. */
+            tname = rs_type_name(ctx->mod->ptrs[recv->struct_id].elem_type);
+            tlen = strlen(tname);
         } else if (recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) {
             /* Primitive receivers can still resolve trait methods (for
              * example blanket impls) by their primitive type name. */
@@ -14772,6 +14780,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             rs_instantiate_blanket_trait_default(ctx->mod, tname, tlen,
                                                  e->u.method_call.name, mlen))
             fn = find_fn(ctx->mod, mangled, flen);
+        if (!fn) {
+            /* Generic impl methods for enum instances are instantiated
+             * on demand: activate the receiver enum instance's impls. */
+            int aeid = rs_find_enum(ctx->mod, tname, ctlen);
+            if (aeid >= 0 && ctx->mod->enums[aeid].is_instance) {
+                rs_activate_enum_instance(ctx->mod, aeid);
+                fn = find_fn(ctx->mod, mangled, flen);
+            }
+        }
         if (!fn) {
             const char *alias = NULL;
             if (ctlen == 3 && memcmp(tname, "i64", 3) == 0) alias = "isize";

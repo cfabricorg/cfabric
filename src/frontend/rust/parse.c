@@ -28653,6 +28653,18 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
 
             return true;
 
+        /* Integer literals default to i64/u64 while user impls are
+         * commonly written for isize/usize: treat the pairs as equal. */
+        if ((tnl == 3 && ti->type_len == 5 &&
+             memcmp(tn, "i64", 3) == 0 && memcmp(ti->type_name, "isize", 5) == 0) ||
+            (tnl == 3 && ti->type_len == 5 &&
+             memcmp(tn, "u64", 3) == 0 && memcmp(ti->type_name, "usize", 5) == 0) ||
+            (tnl == 5 && ti->type_len == 3 &&
+             memcmp(tn, "isize", 5) == 0 && memcmp(ti->type_name, "i64", 3) == 0) ||
+            (tnl == 5 && ti->type_len == 3 &&
+             memcmp(tn, "usize", 5) == 0 && memcmp(ti->type_name, "u64", 3) == 0))
+            return true;
+
         /* The impl may be recorded for the generic template while `tn` is a
 
          * concrete instantiation (`Foo__Bar__u64`). The template's own bounds
@@ -30221,6 +30233,14 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_en
 
         parse_impl_body(&ip, inst_name, inst_len);
 
+        /* The reparse already substituted the concrete type arguments:
+         * these are concrete fns, not templates, so name lookup must
+         * find them (find_fn skips generic templates). */
+        for (size_t fi3 = fn_before; fi3 < mod->fn_count; fi3++) {
+            mod->fns[fi3].mono_instantiated = true;
+            mod->fns[fi3].type_param_count = 0;
+        }
+
         if (tpl->trait_name && tpl->trait_len > 0)
 
             instantiate_trait_default_methods(mod, tpl->trait_name,
@@ -31494,6 +31514,16 @@ static void activate_struct_instance(RsModule *mod, int sid) {
 void rs_activate_struct_instance(RsModule *mod, int sid) {
 
     activate_struct_instance(mod, sid);
+
+}
+
+void rs_activate_enum_instance(RsModule *mod, int eid) {
+
+    if (!mod || eid < 0 || (size_t)eid >= mod->enum_count) return;
+
+    if (!mod->enums[eid].is_instance) return;
+
+    instantiate_generic_impls_for_existing_enums(mod, eid);
 
 }
 
