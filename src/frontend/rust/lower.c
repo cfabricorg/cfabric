@@ -2098,7 +2098,8 @@ static Value block(Lower *l, const RsBlock *b, Type expected) {
     if (b->tail) result = typed_expr(l, b->tail, expected);
     RsStmtKind last = b->count ? b->items[b->count - 1]->kind : RS_STMT_BLOCK;
     if (b->tail || (last != RS_STMT_RETURN && last != RS_STMT_BREAK && last != RS_STMT_CONTINUE)) {
-        if (!b->tail && expected.kind != RS_TY_VOID) {
+        if (!b->tail && expected.kind != RS_TY_VOID &&
+            !rs_type_is_unresolved(expected.kind)) {
             cf_micro_diag_error_at(l->span.line, l->span.col, "expected a value from block");
         }
         cleanup(l, base);

@@ -6173,6 +6173,29 @@ def test_general_cmp_ordering_and_multi_payload_variants():
     run_rs(src, expect_out="ok")
 
 
+def test_general_iflet_else_chain():
+    # if-let -> else-if -> else-if-let chains where every branch
+    # assigns (no tail value): the desugared match arms carry an
+    # UNKNOWN expected type, which block() must not reject.
+    src = (
+        "fn main() {\n"
+        "    let clause: usize;\n"
+        "    if let None = Some(\"test\") {\n"
+        "        clause = 1;\n"
+        "    } else if 4usize > 5 {\n"
+        "        clause = 2;\n"
+        "    } else if let Ok(()) = Err::<(), &'static str>(\"test\") {\n"
+        "        clause = 3;\n"
+        "    } else {\n"
+        "        clause = 4;\n"
+        "    }\n"
+        "    assert_eq!(clause, 4usize);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6520,6 +6543,7 @@ def main():
     test_general_string_split_whitespace()
     test_general_boxed_slice()
     test_general_cmp_ordering_and_multi_payload_variants()
+    test_general_iflet_else_chain()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
