@@ -12,7 +12,7 @@ static bool load_object_batch(void *context) {
     return cf_load_object_batch();
 }
 
-static int compile_c_impl(const char *src, bool generated_source, bool check_overflow);
+static int compile_c_impl(const char *src, bool generated_source, bool check_overflow, bool analyze);
 
 /* The 8086/MS-DOS runtime is compiled into the program's translation unit
  * when the source names one of the libc entry points it provides. */
@@ -84,11 +84,11 @@ static char *dos_runtime_for(const char *src) {
 /* A LOWERED capability is C in the catalog, appended to the program before it is
  * lexed so both become one translation unit: the frontend then compiles the body
  * into ordinary netlist cores, and the same body reaches native and RTL. */
-static int compile_c(const char *src, bool generated_source, bool check_overflow) {
-    if (generated_source) return compile_c_impl(src, true, check_overflow);
+static int compile_c(const char *src, bool generated_source, bool check_overflow, bool analyze) {
+    if (generated_source) return compile_c_impl(src, true, check_overflow, analyze);
     char *bodies = cf_rt_cap_lowered_text(src);
     char *dos_rt = dos_runtime_for(src);
-    if (!bodies && !dos_rt) return compile_c_impl(src, false, check_overflow);
+    if (!bodies && !dos_rt) return compile_c_impl(src, false, check_overflow, analyze);
     size_t length = strlen(src);
     size_t extra1 = bodies ? strlen(bodies) : 0;
     size_t extra2 = dos_rt ? strlen(dos_rt) : 0;
@@ -107,22 +107,22 @@ static int compile_c(const char *src, bool generated_source, bool check_overflow
         used += extra2;
     }
     combined[used] = '\0';
-    int rc = compile_c_impl(combined, false, check_overflow);
+    int rc = compile_c_impl(combined, false, check_overflow, analyze);
     free(combined);
     free(bodies);
     free(dos_rt);
     return rc;
 }
 
-static int compile_c_impl(const char *src, bool generated_source, bool check_overflow) {
-    int64_t t0 = cf_now_ns();
+static int compile_c_impl(const char *src, bool generated_source, bool check_overflow, bool analyze) {
+    int64_t t0 = analyze ? 0 : cf_now_ns();
     int trace_phase = getenv("CF_LINK_TRACE") != NULL;
     int trace_step  = getenv("CF_JIT_TRACE") != NULL;
     (void)trace_phase; /* only used by the aarch64 object pipeline */
 
     if (trace_step) fprintf(stderr, "[step] lex\n");
     cf_lex_and_preprocess(src, !generated_source);
-    int64_t t_lex = cf_now_ns();
+    int64_t t_lex = analyze ? 0 : cf_now_ns();
 #if CF_FRONTEND_CHECKED_C
     if (g_cf.cli_flags & CLI_CHECKED) {
         cf_synth_checked_c();
@@ -135,6 +135,7 @@ static int compile_c_impl(const char *src, bool generated_source, bool check_ove
 #endif
     if (trace_step) fprintf(stderr, "[step] synth\n");
     cf_synth_program(check_overflow, generated_source);
+    if (analyze) return 0;
     int64_t t_synth = cf_now_ns();
     if (cf_batches_object_ir()) {
 #if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
@@ -162,9 +163,16 @@ static int compile_c_impl(const char *src, bool generated_source, bool check_ove
 }
 
 int cf_compile_pipeline(const char *src) {
-    return compile_c(src, false, (g_cf.cli_flags & CLI_OVERFLOW) != 0);
+    return compile_c(src, false, (g_cf.cli_flags & CLI_OVERFLOW) != 0, false);
 }
 
 int cf_compile_generated_c(const char *src, bool check_overflow) {
-    return compile_c(src, true, check_overflow);
+    return compile_c(src, true, check_overflow, false);
 }
+
+#ifndef CF_EMBED
+/* Analysis uses the ordinary preprocessor and semantic IR, not the backend. */
+int cf_analyze_c(const char *src) {
+    return compile_c(src, false, false, true);
+}
+#endif

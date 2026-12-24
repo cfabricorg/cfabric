@@ -11,6 +11,9 @@
  *     hardware math (sqrt/fabs/floor/abs) & bare-metal MMIO intrinsics
  * ============================================================================ */
 #include "c_synth_internal.h"
+#ifndef CF_EMBED
+#include "frontend/analysis.h"
+#endif
 #include "c_preprocess.h"
 #include "c_virtual_decls.h"
 #include "rt_caps.h"
@@ -3418,4 +3421,19 @@ const CfScratch cf_scratch_c_synth[] = {
     CF_SCRATCH_ENTRY(s_object_queue),
     {NULL, 0}
 };
+#endif
+
+#ifndef CF_EMBED
+/* Reuse the frontend's actual function definitions and existing source map.
+ * The location is the opening brace, not an inferred identifier column. */
+void cf_analyze_c_functions(CfFunctionVisitor function, void *user) {
+    if (!function || !CF_DEBUG) return;
+    for (uint32_t i = 0; i < s_func_body_count; i++) {
+        const FuncBodyInfo *body = &s_func_bodies[i];
+        cf_debug_at(body->body_tok, g_cf.tokens[body->body_tok].line);
+        CfLocation loc = CF_DEBUG->current;
+        if (loc.file && loc.line)
+            function(g_cf.cores[body->core_id].name, CF_DEBUG->files[loc.file - 1], loc.line, user);
+    }
+}
 #endif
