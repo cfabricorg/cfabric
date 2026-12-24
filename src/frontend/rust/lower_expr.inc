@@ -9107,13 +9107,15 @@ static Value expression(Lower *l, const RsExpr *e) {
         }
         /* `&rvalue` needs storage of its own: the rvalue has no address, so
          * returning its wire would hand out the value as a pointer. */
+        /* Calls are not places for scalar results: their wire is the
+         * value, not an address.  Record/slice results keep their frame
+         * or fat-pair representation via the exclusions below. */
         bool place =
             inner->kind == RS_EXPR_VAR || inner->kind == RS_EXPR_FIELD ||
             inner->kind == RS_EXPR_INDEX ||
             inner->kind == RS_EXPR_TUPLE_INDEX ||
             (inner->kind == RS_EXPR_UNARY &&
-             inner->u.unary.op == RS_UN_DEREF) ||
-            inner->kind == RS_EXPR_CALL || inner->kind == RS_EXPR_METHOD_CALL;
+             inner->u.unary.op == RS_UN_DEREF);
         if (!place &&
             !(inner->constant && const_is_storage_static(l, inner->constant - 1)) &&
             v.type.kind != RS_TY_STRUCT && v.type.kind != RS_TY_ENUM &&

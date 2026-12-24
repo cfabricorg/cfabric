@@ -204,6 +204,7 @@
 "\n"
 "void cf_vec_clone(void *dst_field, void *src_field, size_t elem_size) {\n"
 "    if (!dst_field) return;\n"
+"    *(void **)dst_field = NULL; /* destination slot may be uninitialized */\n"
 "    size_t n = cf_vec_len(src_field);\n"
 "    void *src_data = cf_vec_data(src_field);\n"
 "    cf_vec_init(dst_field, elem_size, n);\n"

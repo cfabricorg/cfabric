@@ -4442,6 +4442,25 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_vec_clone_and_borrow_call():
+    # Vec::clone produces an independent buffer (its destination slot is
+    # zeroed before init), and borrowing a call result materializes a
+    # temporary rather than treating the returned value as an address.
+    src = (
+        "fn bar(v: &mut [usize]) -> Vec<usize> { v.to_vec() }\n"
+        "fn forty_one() -> i32 { 41 }\n"
+        "fn main() {\n"
+        "    let mut v = vec!(1, 2, 3, 100);\n"
+        "    let c = v.clone();\n"
+        "    assert_eq!(c.len(), 4);\n"
+        "    assert_eq!(v.clone(), bar(&mut v));\n"
+        "    assert_eq!(*&forty_one(), 41);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_const_patterns_and_block_closures():
     # Module constants in patterns match by value (not as bindings);
     # block-wrapped closures are callable like plain closures.
@@ -5046,6 +5065,7 @@ def main():
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
     test_general_glob_variants_nested_types_dyn()
+    test_general_vec_clone_and_borrow_call()
     test_general_const_patterns_and_block_closures()
     test_general_float_abs_and_const_eval()
     test_general_box_and_raw_ptr_equality()
