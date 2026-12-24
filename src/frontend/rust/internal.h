@@ -617,6 +617,8 @@ typedef struct {
     int module_id;
     bool checked;
     bool is_thread_local;
+    bool is_static;
+    bool is_mut;
 } RsConstDef;
 
 typedef struct RsFn {
@@ -951,6 +953,14 @@ typedef struct {
     RsTraitImpl *trait_impls;
     size_t trait_impl_count;
     size_t trait_impl_cap;
+    struct RsBlanketImplRec {
+        const char *trait_name;
+        size_t trait_len;
+        const char *bound_name;
+        size_t bound_len;
+    } *blanket_impls;
+    size_t blanket_impl_count;
+    size_t blanket_impl_cap;
     RsLocalImport *local_imports;
     size_t local_import_count;
     size_t local_import_cap;

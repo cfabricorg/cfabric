@@ -59,6 +59,7 @@ typedef struct {
     int *fn_core; /* fn index -> core id, -1 for external functions */
     int *fn_ext;  /* fn index -> extern id, -1 until registered */
     bool *evaluating;
+    uint32_t *static_offs; /* const index -> global data offset + 1 (0 = none) */
     Binding locals[256];
     const char *local_names[256];
     size_t local_name_lens[256];
@@ -555,6 +556,30 @@ static bool replace_fields(Lower *l, Binding b, const RsExpr *e) {
 static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                         unsigned *out_off, Type *out_type) {
     if (!e) cf_micro_diag_error_at(l->span.line, l->span.col, "invalid assignment target");
+    if (e->constant && l->static_offs &&
+        (e->constant - 1) < l->mod->const_count &&
+        l->static_offs[e->constant - 1]) {
+        unsigned ci = e->constant - 1;
+        const RsConstDef *cd = &l->mod->consts[ci];
+        *out_addr = node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                         WIRE_NONE, l->static_offs[ci] - 1);
+        *out_off = 0;
+        *out_type = (Type){cd->type, cd->struct_id, cd->elem_type,
+                           cd->elem_struct_id, cd->array_len};
+        return;
+    }
+    if (e->kind == RS_EXPR_VAR && e->constant &&
+        l->static_offs && (e->constant - 1) < l->mod->const_count &&
+        l->static_offs[e->constant - 1]) {
+        unsigned ci = e->constant - 1;
+        const RsConstDef *cd = &l->mod->consts[ci];
+        *out_addr = node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                         WIRE_NONE, l->static_offs[ci] - 1);
+        *out_off = 0;
+        *out_type = (Type){cd->type, cd->struct_id, cd->elem_type,
+                           cd->elem_struct_id, cd->array_len};
+        return;
+    }
     if (e->kind == RS_EXPR_VAR) {
         Binding b = l->locals[e->binding];
         *out_addr = b.value.w;
@@ -878,6 +903,25 @@ static bool guard_struct_target(Lower *l, Type st, Type *out_t,
 
 static void assignment(Lower *l, const RsStmt *s) {
     if (s->u.assign_s.global_assign) {
+        unsigned ci = s->binding;
+        if (l->static_offs && ci < l->mod->const_count && l->static_offs[ci]) {
+            const RsConstDef *cd = &l->mod->consts[ci];
+            Type ct = {cd->type, cd->struct_id, cd->elem_type,
+                       cd->elem_struct_id, cd->array_len};
+            Wire addr = node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                             WIRE_NONE, l->static_offs[ci] - 1);
+            Value nv;
+            if (s->u.assign_s.op == RS_ASSIGN_EQ) {
+                nv = typed_expr(l, s->u.assign_s.value, ct);
+            } else {
+                Value cur = fetch(l, ct, addr, 0);
+                Value rhs = expression(l, s->u.assign_s.value);
+                RsBinaryOp bop = s->u.assign_s.op - RS_ASSIGN_ADD;
+                nv = convert(l, ct, binary(l, bop, cur, rhs));
+            }
+            put(l, addr, 0, nv);
+            return;
+        }
         (void)expression(l, s->u.assign_s.value);
         return;
     }
@@ -2476,6 +2520,41 @@ void rs_lower_module(RsModule *mod, const char *path) {
     l.fn_core = rs_alloc(&mod->arena, mod->fn_count * sizeof(int));
     l.fn_ext = rs_alloc(&mod->arena, mod->fn_count * sizeof(int));
     l.evaluating = rs_alloc(&mod->arena, mod->const_count * sizeof(bool));
+    l.static_offs = rs_alloc(&mod->arena,
+                             (mod->const_count ? mod->const_count : 1) *
+                                 sizeof(uint32_t));
+    for (size_t i = 0; i < mod->const_count; i++) {
+        const RsConstDef *cd = &mod->consts[i];
+        if (!cd->is_static) continue;
+        RsTypeKind k = cd->type;
+        if (!(k == RS_TY_BOOL || (k >= RS_TY_I8 && k <= RS_TY_USIZE) ||
+              k == RS_TY_I128 || k == RS_TY_U128))
+            continue;
+        if (g_cf.global_count >= MAX_GLOBALS) continue;
+        uint32_t off = (g_cf.data_used + 7u) & ~7u;
+        if (off + 8 > DATA_ARENA_SIZE) continue;
+        GlobalVar *gv = &g_cf.globals[g_cf.global_count++];
+        memset(gv, 0, sizeof(*gv));
+        gv->type = abi_type(scalar(RS_TY_I64));
+        gv->data_off = off;
+        gv->byte_size = 8;
+        gv->alignment = 8;
+        gv->has_init = 1;
+        gv->is_static = 1;
+        snprintf(gv->name, sizeof(gv->name), "__cf_rs_static_%zu", i);
+        g_cf.data_used = off + 8;
+        uint64_t ival = 0;
+        Type ct = {cd->type, cd->struct_id, cd->elem_type,
+                   cd->elem_struct_id, cd->array_len};
+        if (cd->value && !l.evaluating[i]) {
+            l.evaluating[i] = true;
+            (void)const_scalar_value(&l, ct, cd->value, &ival);
+            l.evaluating[i] = false;
+        }
+        cf_record_global_initializer((GlobalInit){off, MEM_I64, INIT_VALUE, 0,
+                                                  (int64_t)ival});
+        l.static_offs[i] = off + 1;
+    }
     for (size_t i = 0; i < mod->struct_count; i++) l.drops[i] = -1;
     for (size_t i = 0; i < mod->fn_count; i++) {
         l.fn_core[i] = -1;

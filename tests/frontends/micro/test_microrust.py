@@ -305,14 +305,17 @@ def test_struct_deref_field_access():
 
 
 def test_static_mut_assignment():
+    # A static mut has real storage: its initializer is read first, and
+    # assignments persist across reads.
     run_rs("""
         static mut G: i32 = 42;
         fn main() -> i32 {
-            unsafe { G = 0; }
+            println!("{}", G);
+            unsafe { G = 7; }
             println!("{}", G);
             0
         }
-    """, expect_out="42")
+    """, expect_out="42\n7")
 
 
 def test_closure_captures_assignment_target():
@@ -4412,6 +4415,54 @@ def test_general_repr_packed():
     run_rs(src, expect_out="ok")
 
 
+def test_general_atomics_and_static_storage():
+    # AtomicUsize locals and statics have real places: fetch_add/CAS
+    # mutate them, ATOMIC_USIZE_INIT is zero, and static mut persists.
+    src = (
+        "use std::sync::atomic::{AtomicUsize, ATOMIC_USIZE_INIT, Ordering};\n"
+        "static LOG: AtomicUsize = ATOMIC_USIZE_INIT;\n"
+        "static mut G: i32 = 42;\n"
+        "fn main() {\n"
+        "    let a = AtomicUsize::new(41);\n"
+        "    assert_eq!(a.fetch_add(1, Ordering::SeqCst), 41);\n"
+        "    assert_eq!(a.load(Ordering::SeqCst), 42);\n"
+        "    assert_eq!(a.compare_and_swap(42, 9, Ordering::SeqCst), 42);\n"
+        "    assert_eq!(a.load(Ordering::SeqCst), 9);\n"
+        "    LOG.fetch_add(5, Ordering::SeqCst);\n"
+        "    LOG.fetch_add(2, Ordering::SeqCst);\n"
+        "    assert_eq!(LOG.load(Ordering::SeqCst), 7);\n"
+        "    assert_eq!(G, 42);\n"
+        "    unsafe { G = 7; }\n"
+        "    assert_eq!(G, 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_mpsc_and_blanket_traits():
+    # mpsc channel over a shared queue, blanket trait impls for
+    # primitives, and trait default methods on primitive receivers.
+    src = (
+        "use std::sync::mpsc::{channel, Sender, Receiver};\n"
+        "trait Foo : Send { fn foo(self, x: i32) -> i32 { x + 1 } }\n"
+        "impl<T: Send> Foo for T {}\n"
+        "fn main() {\n"
+        "    assert_eq!(5i32.foo(41), 42);\n"
+        "    let (tx, rx): (Sender<i64>, Receiver<i64>) = channel();\n"
+        "    tx.send(31337).unwrap();\n"
+        "    assert_eq!(rx.recv().unwrap(), 31337);\n"
+        "    let (tx2, rx2) = channel();\n"
+        "    tx2.send(1).unwrap();\n"
+        "    tx2.send(2).unwrap();\n"
+        "    assert_eq!(rx2.recv().unwrap(), 1);\n"
+        "    assert_eq!(rx2.recv().unwrap(), 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_pattern_ranges_and_negatives():
     # Negative literal patterns, `..`/`..=`/`...` range patterns, and
     # byte-string patterns against slices all match by content.
@@ -4821,6 +4872,8 @@ def main():
     test_general_unit_comparisons()
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
+    test_general_atomics_and_static_storage()
+    test_general_mpsc_and_blanket_traits()
     test_general_pattern_ranges_and_negatives()
     test_general_qualified_hrtb_types()
     test_general_raw_strings_and_blocks()

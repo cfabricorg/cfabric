@@ -1692,6 +1692,27 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
             return true;
         }
     }
+    /* Blanket impls: `impl<T: Bound> Trait for T` applies whenever Bound
+     * holds for the type; auto traits (Send/Sync/Sized/Unpin) always hold
+     * in this single-threaded model, and primitive types satisfy the
+     * usual builtin traits. */
+    for (size_t i = 0; i < mod->blanket_impl_count; i++) {
+        const struct RsBlanketImplRec *bi = &mod->blanket_impls[i];
+        if (bi->trait_len != trait_len ||
+            memcmp(bi->trait_name, trait_name, trait_len) != 0)
+            continue;
+        const char *bn = bi->bound_name;
+        size_t bl = bi->bound_len;
+        if ((bl == 4 && memcmp(bn, "Send", 4) == 0) ||
+            (bl == 4 && memcmp(bn, "Sync", 4) == 0) ||
+            (bl == 5 && memcmp(bn, "Sized", 5) == 0) ||
+            (bl == 5 && memcmp(bn, "Unpin", 5) == 0))
+            return true;
+        if (bl == trait_len && memcmp(bn, trait_name, trait_len) == 0)
+            continue;
+        if (has_trait_impl(mod, bn, bl, type_name, type_len))
+            return true;
+    }
     return false;
 }
 

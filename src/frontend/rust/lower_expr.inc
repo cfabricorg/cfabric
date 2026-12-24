@@ -3,6 +3,13 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t);
 static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                         unsigned *out_off, Type *out_type);
 static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n);
+static Wire static_global_addr(Lower *l, unsigned ci) {
+    return node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                l->static_offs[ci] - 1);
+}
+static bool const_is_storage_static(Lower *l, unsigned ci) {
+    return l->static_offs && ci < l->mod->const_count && l->static_offs[ci];
+}
 static bool lower_container_name_starts(const char *name, size_t len,
                                         const char *prefix);
 
@@ -857,6 +864,19 @@ static Value vec_from_value(Lower *l, Type t, Type et, Value src) {
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
+    if (e->u.path.is_call &&
+        ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0) ||
+         (e->u.path.member_len == 4 && memcmp(e->u.path.member, "from", 4) == 0))) {
+        const char *tn = e->u.path.type_name;
+        size_t tl = e->u.path.type_len;
+        for (size_t si = 0; si + 1 < tl; si++)
+            if (tn[si] == '_' && tn[si + 1] == '_') { tn += si + 2; tl -= si + 2; si = 0; }
+        if (tl >= 6 && memcmp(tn, "Atomic", 6) == 0 && !rs_type_is_unresolved(t.kind)) {
+            if (e->u.path.args.count >= 1)
+                return convert(l, t, expression(l, e->u.path.args.items[0]));
+            return default_value(l, t);
+        }
+    }
     if (rs_type_is_unresolved(t.kind)) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
         return default_value(l, t);
@@ -4327,6 +4347,203 @@ static Value method(Lower *l, const RsExpr *e) {
         bool vec_handled = false;
         Value vv = vec_method(l, e, a, list, &vec_handled);
         if (vec_handled) return vv;
+    }
+    /* Atomic operations act on the receiver place: read-modify-write the
+     * stored value and return the previous one.  Ordering arguments are
+     * accepted and ignored (single-threaded lowering). */
+    {
+        const RsExpr *recv = e->u.method_call.receiver;
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        bool is_atomic_op =
+            named(mn, ml, "load") || named(mn, ml, "store") ||
+            named(mn, ml, "fetch_add") || named(mn, ml, "fetch_sub") ||
+            named(mn, ml, "fetch_and") || named(mn, ml, "fetch_or") ||
+            named(mn, ml, "fetch_xor") || named(mn, ml, "fetch_nand") ||
+            named(mn, ml, "swap") || named(mn, ml, "compare_and_swap") ||
+            named(mn, ml, "compare_exchange") ||
+            named(mn, ml, "compare_exchange_weak");
+        if (is_atomic_op && recv &&
+            (recv->kind == RS_EXPR_VAR || recv->kind == RS_EXPR_FIELD ||
+             recv->constant ||
+             (recv->kind == RS_EXPR_UNARY &&
+              recv->u.unary.op == RS_UN_DEREF))) {
+            Wire addr = WIRE_NONE;
+            unsigned off = 0;
+            Type lt = a.type;
+            bool use_binding = recv->kind == RS_EXPR_VAR && !recv->constant &&
+                               recv->binding < l->count &&
+                               l->locals[recv->binding].slots;
+            Binding *bindp = use_binding ? &l->locals[recv->binding] : NULL;
+            if (recv->kind == RS_EXPR_VAR && !recv->constant &&
+                recv->binding < l->count &&
+                !l->locals[recv->binding].memory &&
+                !l->locals[recv->binding].slots &&
+                l->locals[recv->binding].value.type.kind != RS_TY_VOID) {
+                /* A direct SSA binding cannot be mutated through its wire;
+                 * spill it to a frame so later reads observe atomic writes. */
+                Binding *bp = &l->locals[recv->binding];
+                Wire mem = frame(l, bp->value.type);
+                put(l, mem, 0, bp->value);
+                bp->value.w = mem;
+                bp->memory = true;
+            }
+            if (use_binding) lt = bindp->value.type;
+            else lvalue_addr(l, recv, &addr, &off, &lt);
+            if (lt.kind == RS_TY_PTR && lt.id >= 0 &&
+                (size_t)lt.id < l->mod->ptr_count)
+                lt = element(l, lt);
+            if (lt.kind >= RS_TY_BOOL && lt.kind <= RS_TY_USIZE) {
+                Value argvals[4];
+                unsigned na = list->count < 4 ? list->count : 4;
+                for (unsigned ai = 0; ai < na; ai++)
+                    argvals[ai] = expression(l, list->items[ai]);
+                Value cur = use_binding ? get(l, *bindp) : fetch(l, lt, addr, off);
+                if (named(mn, ml, "load")) return convert(l, lt, cur);
+                if (named(mn, ml, "store")) {
+                    if (na >= 1) {
+                        Value nv = convert(l, lt, argvals[0]);
+                        if (use_binding) set(l, *bindp, nv);
+                        else put(l, addr, off, nv);
+                    }
+                    return unit();
+                }
+                if (named(mn, ml, "fetch_add") || named(mn, ml, "fetch_sub") ||
+                    named(mn, ml, "fetch_and") || named(mn, ml, "fetch_or") ||
+                    named(mn, ml, "fetch_xor") || named(mn, ml, "fetch_nand")) {
+                    RsBinaryOp bop = RS_BIN_ADD;
+                    if (named(mn, ml, "fetch_sub")) bop = RS_BIN_SUB;
+                    else if (named(mn, ml, "fetch_and")) bop = RS_BIN_BITAND;
+                    else if (named(mn, ml, "fetch_or")) bop = RS_BIN_BITOR;
+                    else if (named(mn, ml, "fetch_xor")) bop = RS_BIN_BITXOR;
+                    Value nv = convert(l, lt, binary(l, bop, cur, argvals[0]));
+                    if (named(mn, ml, "fetch_nand"))
+                        nv = convert(l, lt, value(lt, op1(OP_LNOT, binary(l, RS_BIN_BITAND, cur, argvals[0]).w)));
+                    if (use_binding) set(l, *bindp, nv);
+                    else put(l, addr, off, nv);
+                    return convert(l, lt, cur);
+                }
+                if (named(mn, ml, "swap")) {
+                    if (na >= 1) {
+                        Value nv = convert(l, lt, argvals[0]);
+                        if (use_binding) set(l, *bindp, nv);
+                        else put(l, addr, off, nv);
+                    }
+                    return convert(l, lt, cur);
+                }
+                if (named(mn, ml, "compare_and_swap")) {
+                    if (na >= 2) {
+                        Wire eq = binary(l, RS_BIN_EQ, cur,
+                                         convert(l, lt, argvals[0])).w;
+                        Wire keep = mux(eq, convert(l, lt, argvals[1]).w, cur.w);
+                        if (use_binding) set(l, *bindp, value(lt, keep));
+                        else put(l, addr, off, value(lt, keep));
+                    }
+                    return convert(l, lt, cur);
+                }
+                /* compare_exchange / compare_exchange_weak -> Result<T, T> */
+                {
+                    Type ot = expr_type(e);
+                    if (na >= 2 && ot.kind == RS_TY_ENUM && ot.id >= 0 &&
+                        (size_t)ot.id < l->mod->enum_count) {
+                        const RsEnumDef *ed = &l->mod->enums[ot.id];
+                        int ok_v = rs_find_enum_variant(ed, "Ok", 2);
+                        int err_v = rs_find_enum_variant(ed, "Err", 3);
+                        Wire dest = frame(l, ot);
+                        Wire eq = binary(l, RS_BIN_EQ, cur,
+                                         convert(l, lt, argvals[0])).w;
+                        if (ok_v >= 0 && err_v >= 0) {
+                            store(scalar(RS_TY_I32), dest, 0,
+                                  mux(eq, num(ok_v), num(err_v)));
+                            {
+                                Value nv2 = value(lt, mux(eq, convert(l, lt, argvals[1]).w, cur.w));
+                                if (use_binding) set(l, *bindp, nv2);
+                                else put(l, addr, off, nv2);
+                            }
+                            Type pt = variant_type(&ed->variants[ok_v]);
+                            put(l, dest, layout(l, ot).offsets[0],
+                                convert(l, pt, value(lt, mux(eq, cur.w, cur.w))));
+                        }
+                        return value(ot, dest);
+                    }
+                    return cur;
+                }
+            }
+        }
+    }
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count &&
+        ((named(e->u.method_call.name, e->u.method_call.name_len, "send") &&
+          lower_container_name_starts(l->mod->structs[a.type.id].name,
+                                      l->mod->structs[a.type.id].name_len, "Sender")) ||
+         (named(e->u.method_call.name, e->u.method_call.name_len, "recv") &&
+          lower_container_name_starts(l->mod->structs[a.type.id].name,
+                                      l->mod->structs[a.type.id].name_len, "Receiver")))) {
+        const RsStructDef *csd = &l->mod->structs[a.type.id];
+        Type et = scalar(RS_TY_I64);
+        if (csd->is_instance && csd->template_arg_count >= 1 &&
+            !rs_type_is_unresolved(csd->template_args[0]))
+            et = type(csd->template_args[0], csd->template_arg_sids[0]);
+        Wire handle = load(scalar(RS_TY_PTR), a.w, 0);
+        Type rt = expr_type(e);
+        bool is_send = named(e->u.method_call.name, e->u.method_call.name_len, "send");
+        if (is_send) {
+            if (rs_type_is_unresolved(et.kind) && list->count >= 1)
+                et = expr_type(list->items[0]);
+            Value v = typed_expr(l, list->items[0], et);
+            {
+                Wire used = load(scalar(RS_TY_I64), handle, 8);
+                unsigned fresh = label();
+                branch(OP_BRNZ, cmp(CC_NE, used, num(0)), fresh);
+                vec_init_field(l, handle, et, num(0));
+                unsigned esz0 = layout(l, et).size ? layout(l, et).size : 1;
+                store(scalar(RS_TY_I64), handle, 8, num(esz0));
+                mark(fresh);
+            }
+            vec_push_field(l, handle, et, v);
+            if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+                (size_t)rt.id < l->mod->enum_count) {
+                const RsEnumDef *ed = &l->mod->enums[rt.id];
+                int ok_v = rs_find_enum_variant(ed, "Ok", 2);
+                Wire dest = frame(l, rt);
+                store(scalar(RS_TY_I32), dest, 0, num(ok_v < 0 ? 0 : ok_v));
+                return value(rt, dest);
+            }
+            return unit();
+        }
+        /* recv: pop the front of the queue, Err when empty (a blocking recv
+         * on an empty queue would deadlock this single-threaded model). */
+        if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
+            (size_t)rt.id < l->mod->enum_count) {
+            const RsEnumDef *ed = &l->mod->enums[rt.id];
+            int ok_v = rs_find_enum_variant(ed, "Ok", 2);
+            int err_v = rs_find_enum_variant(ed, "Err", 3);
+            if (err_v < 0) err_v = 1;
+            if (ok_v < 0) ok_v = 0;
+            Wire dest = frame(l, rt);
+            copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
+            Wire len = vec_len_field(l, handle);
+            unsigned empty = label(), done = label();
+            branch(OP_BRNZ, cmp(CC_EQ, len, num(0)), empty);
+            store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+            {
+                Type pt = variant_type(&ed->variants[ok_v]);
+                Wire out = frame(l, et);
+                unsigned esz0 = layout(l, et).size ? layout(l, et).size : 1;
+                Wire used = load(scalar(RS_TY_I64), handle, 8);
+                Wire esz = mux(cmp(CC_NE, used, num(0)), used, num(esz0));
+                Wire rargs[5] = { handle, esz, num(0), out, num(0) };
+                (void)vec_cfrt_call(l, "cf_vec_remove", scalar(RS_TY_I32), rargs, 5);
+                Value pv = fetch(l, et, out, 0);
+                put(l, dest, layout(l, rt).offsets[0], convert(l, pt, pv));
+            }
+            jump(done);
+            mark(empty);
+            store(scalar(RS_TY_I32), dest, 0, num(err_v));
+            mark(done);
+            return value(rt, dest);
+        }
+        return default_value(l, rt);
     }
     if (a.type.kind == RS_TY_BOOL && list->count == 1 &&
         named(e->u.method_call.name, e->u.method_call.name_len, "then")) {
@@ -8084,6 +8301,10 @@ static Value expression(Lower *l, const RsExpr *e) {
     s_cur_line = e->span.line;
     if (CF_DEBUG) CF_DEBUG->current.line = e->span.line;
     Type t = expr_type(e);
+    if (e->constant && const_is_storage_static(l, e->constant - 1)) {
+        Wire addr = static_global_addr(l, e->constant - 1);
+        return fetch(l, t, addr, 0);
+    }
     if (e->constant) {
         unsigned i = e->constant - 1;
         if (l->evaluating[i]) cf_micro_diag_error_at(e->span.line, e->span.col, "cyclic constant");
@@ -8339,6 +8560,43 @@ static Value expression(Lower *l, const RsExpr *e) {
         return typed_expr(l, e->u.cast.expr, t);
     }
     case RS_EXPR_CALL:
+        if (!e->u.call.callee_expr && !e->callee && find_fn_idx(l->mod, e) < 0 &&
+            ((e->u.call.name_len == 7 && memcmp(e->u.call.name, "channel", 7) == 0) ||
+             (e->u.call.name_len == 12 && memcmp(e->u.call.name, "sync_channel", 12) == 0)) &&
+            t.kind == RS_TY_TUPLE && t.id >= 0 &&
+            (size_t)t.id < l->mod->tuple_count) {
+            const RsTupleDef *td = &l->mod->tuples[t.id];
+            Type sender_t = tuple_elem_type(td, 0);
+            Type receiver_t = td->count > 1 ? tuple_elem_type(td, 1) : sender_t;
+            Type et = scalar(RS_TY_I64);
+            if (sender_t.kind == RS_TY_STRUCT && sender_t.id >= 0 &&
+                (size_t)sender_t.id < l->mod->struct_count) {
+                const RsStructDef *sd = &l->mod->structs[sender_t.id];
+                if (sd->is_instance && sd->template_arg_count >= 1 &&
+                    !rs_type_is_unresolved(sd->template_args[0]))
+                    et = type(sd->template_args[0], sd->template_arg_sids[0]);
+            }
+            if (e->explicit_type_count > 0 && !rs_type_is_unresolved(e->explicit_types[0]))
+                et = type(e->explicit_types[0], e->explicit_sids[0]);
+            Wire cellsz = num(16);
+            Wire cell = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                             scalar(RS_TY_PTR), &cellsz, 1);
+            /* Queue cell: [0] buffer handle, [8] element size once the
+             * first send initializes the buffer at the real element type. */
+            store(scalar(RS_TY_PTR), cell, 0, num(0));
+            store(scalar(RS_TY_I64), cell, 8, num(0));
+            (void)et;
+            Layout tl = layout(l, t);
+            Wire dest = frame(l, t);
+            Wire sf = frame(l, sender_t);
+            store(scalar(RS_TY_PTR), sf, 0, cell);
+            put(l, dest, (int)tl.offsets[0], value(sender_t, sf));
+            Wire rf = frame(l, receiver_t);
+            store(scalar(RS_TY_PTR), rf, 0, cell);
+            if (td->count > 1)
+                put(l, dest, (int)tl.offsets[1], value(receiver_t, rf));
+            return value(t, dest);
+        }
         if (!e->u.call.callee_expr && e->u.call.name_len == 18 &&
             memcmp(e->u.call.name, "__cf_str_from_utf8", 18) == 0 &&
             e->u.call.args.count == 1) {
@@ -8672,6 +8930,10 @@ static Value expression(Lower *l, const RsExpr *e) {
             if (el.kind == RS_TY_INFER) el = element(l, base.type);
             Wire addr = indexed(l, base.w, el, i);
             return value(t, addr);
+        }
+        if (inner->constant && const_is_storage_static(l, inner->constant - 1)) {
+            return (Value){t, static_global_addr(l, inner->constant - 1),
+                           WIRE_NONE};
         }
         if (inner->kind == RS_EXPR_VAR &&
             inner->binding < l->count && l->locals[inner->binding].memory) {
