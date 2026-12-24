@@ -8737,6 +8737,28 @@ static void bind_pattern_vars_impl(Lower *l, Value subject, const RsExpr *lo) {
         return;
     }
     if (lo->kind == RS_EXPR_PATH && subject.type.kind != RS_TY_ENUM) {
+        /* Tuple-struct pattern (`Foo(x, y)`, incl. turbofish
+         * `Foo::<T>(x, y)`): bind fields from the subject frame. */
+        if (lo->u.path.is_call && subject.type.kind == RS_TY_STRUCT &&
+            subject.type.id >= 0 &&
+            (size_t)subject.type.id < l->mod->struct_count) {
+            const RsStructDef *psd = &l->mod->structs[subject.type.id];
+            Layout sr = layout(l, subject.type);
+            for (size_t ai = 0; ai < lo->u.path.args.count &&
+                                ai < psd->field_count; ai++) {
+                Type ft = field_type(&psd->fields[ai]);
+                const RsExpr *sub = lo->u.path.args.items[ai];
+                if (sub->kind == RS_EXPR_VAR && pattern_binding_is_ref(sub) &&
+                    !pattern_is_const_var(l->mod, sub)) {
+                    bind_pattern_ref_addr(l, offset(subject.w, (int)sr.offsets[ai]),
+                                          ft, sub);
+                    continue;
+                }
+                Value fv = fetch(l, ft, subject.w, (int)sr.offsets[ai]);
+                bind_pattern_vars(l, fv, sub);
+            }
+            return;
+        }
         bind_pattern_default(l, lo);
         return;
     }

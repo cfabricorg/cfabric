@@ -10126,6 +10126,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
                             if (match(p, RS_TOK_COLON)) {
                                 (void)match(p, RS_TOK_AMP);
                                 (void)match(p, RS_TOK_MUT);
+                                if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); (void)match(p, RS_TOK_MUT); }
                                 st = expect(p, RS_TOK_ID);
                             }
                             if (fcount < 16) {
@@ -14325,6 +14326,31 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
                 }
 
             }
+
+        }
+
+        if (s_parsing_pattern && cur(p)->kind == RS_TOK_LPAREN) {
+
+            /* Tuple-struct pattern with turbofish: `Foo::<T>(x, y)`. */
+            RsExpr *pe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+
+            pe->struct_id = -1;
+
+            pe->u.path.type_name = tname;
+
+            pe->u.path.type_len = tlen;
+
+            pe->u.path.member = last_seg;
+
+            pe->u.path.member_len = last_seg_len;
+
+            advance(p);
+
+            pe->u.path.is_call = true;
+
+            parse_call_args_list(p, &pe->u.path.args);
+
+            return pe;
 
         }
 
@@ -34138,6 +34164,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     if (match(p, RS_TOK_COLON)) {
                         (void)match(p, RS_TOK_AMP);
                         destr_mut[destr_count] = match(p, RS_TOK_MUT);
+                        if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); (void)match(p, RS_TOK_MUT); }
                         st = expect(p, RS_TOK_ID);
                     } else {
                         destr_mut[destr_count] = false;
@@ -34190,6 +34217,20 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                     pname = (RsTok){ .kind = RS_TOK_ID, .span = pspan, .text = pn,
                                      .text_len = (size_t)pnl };
                 } else {
+                    /* `ref x: T` / `ref mut x: T` param patterns. */
+
+                    if (cur(p)->kind == RS_TOK_ID &&
+
+                        cur(p)->text_len == 3 &&
+
+                        memcmp(cur(p)->text, "ref", 3) == 0) {
+
+                        advance(p);
+
+                        (void)match(p, RS_TOK_MUT);
+
+                    }
+
                     pname = expect(p, RS_TOK_ID);
                 }
 

@@ -2018,8 +2018,17 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         }
         bool tuple_struct_pat = pat->kind == RS_EXPR_PATH &&
             pat->u.path.is_call &&
-            (pat->u.path.member_len == psd->name_len &&
-             memcmp(pat->u.path.member, psd->name, psd->name_len) == 0);
+            ((pat->u.path.member_len == psd->name_len &&
+              memcmp(pat->u.path.member, psd->name, psd->name_len) == 0) ||
+             /* Turbofish patterns name the template (`Foo::<T>(..)`)
+              * while the subject type is the mangled instance. */
+             (psd->is_instance && psd->template_sid >= 0 &&
+              (size_t)psd->template_sid < ctx->mod->struct_count &&
+              pat->u.path.member_len ==
+                  ctx->mod->structs[psd->template_sid].name_len &&
+              memcmp(pat->u.path.member,
+                     ctx->mod->structs[psd->template_sid].name,
+                     pat->u.path.member_len) == 0));
         if (tuple_struct_pat) {
             pat->u.path.type_name = psd->name;
             pat->u.path.type_len = psd->name_len;

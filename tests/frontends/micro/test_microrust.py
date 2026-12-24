@@ -6402,6 +6402,25 @@ def test_general_type_arg_trailing_comma_ge():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_param_and_turbofish_pattern():
+    # `ref x: T` fn parameters and tuple-struct patterns with
+    # turbofish (`Foo::<T>(x, y)`, incl. `ref` bindings) parse and
+    # bind the actual field values.
+    src = (
+        "fn f(ref x: i32) { assert_eq!(x, 3); }\n"
+        "struct Foo<T>(T, T);\n"
+        "fn main() {\n"
+        "    f(3);\n"
+        "    let v = Foo(2, 3);\n"
+        "    match v { Foo::<i32>(x, y) => { assert_eq!(x, 2); assert_eq!(y, 3); } }\n"
+        "    let w = Foo::<i32>(4, 5);\n"
+        "    match w { Foo::<i32>(ref a, ref b) => { assert_eq!(*a, 4); assert_eq!(*b, 5); } }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6760,6 +6779,7 @@ def main():
     test_general_utf8_bom()
     test_general_where_predicate_types()
     test_general_type_arg_trailing_comma_ge()
+    test_general_ref_param_and_turbofish_pattern()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
