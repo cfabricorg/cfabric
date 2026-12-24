@@ -4809,7 +4809,10 @@ int main(int argc, char **argv) {
     if (g_cf.cli_flags & CLI_BARE_METAL) {
         if (!out_path) cf_die(0, "--bare-metal requires -o <output_path>");
         check_debug_output(out_path);
-        if (g_cf.console_code_len) {
+        if (g_cf.console_code_len && cf_target_cpm() && path_ends_with(out_path, ".dsk")) {
+            /* The optimized MSX-DOS COM already includes its strings. */
+            cf_bm_z80_write_com(out_path, g_cf.jit_buf, g_cf.jit_len, 0, 0, false, NULL, 0, 0);
+        } else if (g_cf.console_code_len) {
             cf_write_console_program(out_path);
         } else if (g_cf.target_arch == ARCH_ARM64) {
             if (!cf_write_file(out_path, g_cf.jit_buf, g_cf.jit_len))

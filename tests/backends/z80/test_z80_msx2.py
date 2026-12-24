@@ -92,6 +92,14 @@ def main():
         size = parse_dsk(open(dsk, "rb").read(), open(com, "rb").read())
         print(f"test_z80_msx2 [dsk]: FAT12 MANDEL.COM {size} bytes matches .com (PASS)")
 
+        tiny = os.path.join(td, "tiny.c")
+        with open(tiny, "w") as f:
+            f.write("int main(void){return 42;}")
+        for path in (dsk, com):
+            subprocess.check_call([CFABRIC, "--msx2", "-o", path, tiny])
+        parse_dsk(open(dsk, "rb").read(), open(com, "rb").read())
+        print("test_z80_msx2 [dsk]: optimized COM matches disk payload (PASS)")
+
         runner = os.path.join(td, "z80_bdos_run")
         subprocess.check_call(["cc", "-O2", "-std=c99", RUNNER_C, "-o", runner])
         vram_path = os.path.join(td, "vram.bin")
@@ -108,7 +116,7 @@ def main():
         assert any(bitmap[:128]), "first SCREEN 5 line was not written"
         print("test_z80_msx2 [run]: V9938 palette and SCREEN 5 bitmap written (PASS)")
 
-        print("test_z80_msx2: 3/3 tests passed")
+        print("test_z80_msx2: 4/4 tests passed")
 
 
 if __name__ == "__main__":
