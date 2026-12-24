@@ -6646,6 +6646,36 @@ def test_general_default_type_param_tuple():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_target_trait_impl():
+    # Trait impls on reference targets (`impl Trait for &Foo`)
+    # register and win over autoderef inherent methods on the
+    # pointee for exact-receiver calls.
+    src = (
+        "struct Foo;\n"
+        "impl Foo { fn foo(self) { panic!(\"wrong method!\"); } }\n"
+        "trait Trait { fn foo(self); }\n"
+        "impl<'a, 'b, 'c> Trait for &'a &'b &'c Foo { fn foo(self) { } }\n"
+        "fn main() {\n"
+        "    let x = &(&(&Foo));\n"
+        "    x.foo();\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src2 = (
+        "struct Foo;\n"
+        "impl Foo { fn foo(self) { println!(\"inherent\"); } }\n"
+        "trait Trait { fn foo(self); }\n"
+        "impl<'a> Trait for &'a Foo { fn foo(self) { println!(\"trait-ref\"); } }\n"
+        "fn main() {\n"
+        "    let x = &Foo;\n"
+        "    x.foo();\n"
+        "    Foo.foo();\n"
+        "}\n"
+    )
+    run_rs(src2, expect_out="trait-ref\ninherent")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -7016,6 +7046,7 @@ def main():
     test_general_capture_forwarding_name_collision()
     test_general_closure_ref_pattern_param()
     test_general_default_type_param_tuple()
+    test_general_ref_target_trait_impl()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

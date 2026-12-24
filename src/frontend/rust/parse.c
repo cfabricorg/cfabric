@@ -28676,6 +28676,10 @@ static void parse_impl(RsParser *p) {
 
     size_t impl_tp_count = parse_type_param_list(p, impl_tps);
 
+    const char *ref_target_synth = NULL;
+
+    size_t ref_target_synth_len = 0;
+
     (void)impl_tp_count;
 
     MgPath first_path;
@@ -28995,17 +28999,141 @@ static void parse_impl(RsParser *p) {
             return;
         }
 
-        if (cur(p)->kind == RS_TOK_LBRACKET ||
 
-            cur(p)->kind == RS_TOK_AMP ||
 
-            cur(p)->kind == RS_TOK_STAR) {
+        if (cur(p)->kind == RS_TOK_LBRACKET) {
 
-            /* Generic array, reference, or star trait impl. */
+            /* Generic array trait impl. */
 
             skip_parser_item_tail(p);
 
             return;
+
+        }
+
+
+        if (cur(p)->kind == RS_TOK_AMP || cur(p)->kind == RS_TOK_STAR) {
+
+            /* Reference/raw-pointer trait impl target: `impl Trait for
+             * &Foo` registers under a synthetic receiver name
+             * (__cf_ref<depth>_<base>) so exact-receiver trait methods
+             * win over autoderef inherent methods. */
+            const RsTypeParam *saved_rtps = s_active_tps;
+
+            size_t saved_rtpc = s_active_tp_count;
+
+            bool saved_rsubst = s_active_subst;
+
+            if (impl_tp_count > 0) {
+
+                s_active_tps = impl_tps;
+
+                s_active_tp_count = impl_tp_count;
+
+                s_active_subst = false;
+
+            }
+
+            int tsid9 = -1;
+
+            RsTypeKind tty9 = parse_type_full(p, &tsid9, NULL, NULL, NULL);
+
+            s_active_tps = saved_rtps;
+
+            s_active_tp_count = saved_rtpc;
+
+            s_active_subst = saved_rsubst;
+
+            /* Follow the pointer chain to the base type. */
+            unsigned ref_depth = 0;
+
+            RsTypeKind bkind = tty9;
+
+            int bsid = tsid9;
+
+            while (bkind == RS_TY_PTR && bsid >= 0 &&
+
+                   (size_t)bsid < p->mod->ptr_count && ref_depth < 16) {
+
+                const RsPtrDef *pd9 = &p->mod->ptrs[bsid];
+
+                if (pd9->is_fn) break;
+
+                ref_depth++;
+
+                bkind = pd9->elem_type;
+
+                bsid = pd9->elem_struct_id;
+
+            }
+
+            const char *bname = NULL;
+
+            size_t bname_len = 0;
+
+            if (ref_depth > 0) {
+
+                if (bkind == RS_TY_STRUCT && bsid >= 0 &&
+
+                    (size_t)bsid < p->mod->struct_count &&
+
+                    (p->mod->structs[bsid].type_param_count == 0 ||
+
+                     p->mod->structs[bsid].is_instance)) {
+
+                    bname = p->mod->structs[bsid].name;
+
+                    bname_len = p->mod->structs[bsid].name_len;
+
+                } else if (bkind == RS_TY_ENUM && bsid >= 0 &&
+
+                           (size_t)bsid < p->mod->enum_count &&
+
+                           (p->mod->enums[bsid].type_param_count == 0 ||
+
+                            p->mod->enums[bsid].is_instance)) {
+
+                    bname = p->mod->enums[bsid].name;
+
+                    bname_len = p->mod->enums[bsid].name_len;
+
+                } else if (bkind >= RS_TY_BOOL && bkind <= RS_TY_F64) {
+
+                    bname = rs_type_name(bkind);
+
+                    bname_len = strlen(bname);
+
+                }
+
+            }
+
+            if (!bname) {
+
+                skip_parser_item_tail(p);
+
+                return;
+
+            }
+
+            char *synth = (char *)rs_alloc(&p->mod->arena, bname_len + 24);
+
+            int synth_len = snprintf(synth, bname_len + 24, "__cf_ref%u_%.*s",
+
+                                     ref_depth, (int)bname_len, bname);
+
+            memset(&target_path, 0, sizeof(target_path));
+
+            target_path.segs[0] = synth;
+
+            target_path.lens[0] = synth_len > 0 ? (size_t)synth_len : 0;
+
+            target_path.count = 1;
+
+            ref_target_synth = synth;
+
+            ref_target_synth_len = target_path.lens[0];
+
+            goto trait_impl_common;
 
         }
 
@@ -29019,6 +29147,7 @@ static void parse_impl(RsParser *p) {
 
         }
 
+        trait_impl_common:
         is_trait_impl = true;
 
         char raw_trait[256];
@@ -29185,7 +29314,7 @@ static void parse_impl(RsParser *p) {
 
             }
 
-            if (!target_parsed) parse_qualified_name(p, &target_path);
+            if (!target_parsed && !ref_target_synth) parse_qualified_name(p, &target_path);
 
         }
 
@@ -29632,6 +29761,14 @@ static void parse_impl(RsParser *p) {
             tname_len = strlen(an);
 
         }
+
+    }
+
+    if (!tname_ptr && ref_target_synth) {
+
+        tname_ptr = ref_target_synth;
+
+        tname_len = ref_target_synth_len;
 
     }
 
@@ -35112,11 +35249,26 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
                 pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0) {
 
-                int sid = rs_find_struct(p->mod, prefix, prefix_len);
+                /* Synthetic ref-target impl prefix: look up the base type. */
+                const char *lpref = prefix;
 
-                int eid = rs_find_enum(p->mod, prefix, prefix_len);
+                size_t lplen = prefix_len;
 
-                RsTypeKind prim = rs_parse_type_name(prefix, prefix_len);
+                if (lplen > 9 && memcmp(lpref, "__cf_ref", 8) == 0) {
+
+                    size_t off9 = 8;
+
+                    while (off9 < lplen && prefix[off9] >= '0' && prefix[off9] <= '9') off9++;
+
+                    if (off9 < lplen && prefix[off9] == '_') { lpref = prefix + off9 + 1; lplen -= off9 + 1; }
+
+                }
+
+                int sid = rs_find_struct(p->mod, lpref, lplen);
+
+                int eid = rs_find_enum(p->mod, lpref, lplen);
+
+                RsTypeKind prim = rs_parse_type_name(lpref, lplen);
 
                 if (sid >= 0) { pty = RS_TY_STRUCT; psid = sid; }
 
@@ -35124,7 +35276,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
                 else if (prim != RS_TY_INFER) { pty = prim; psid = -1; }
 
-                else if (prefix_len == 3 && memcmp(prefix, "str", 3) == 0) {
+                else if (lplen == 3 && memcmp(lpref, "str", 3) == 0) {
 
                     pty = RS_TY_SLICE;
 

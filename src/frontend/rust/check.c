@@ -10416,6 +10416,108 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_METHOD_CALL: {
         check_expr(ctx, e->u.method_call.receiver);
         RsExpr *mrecv = e->u.method_call.receiver;
+        /* Exact-receiver trait impls on reference targets
+         * (`impl Trait for &Foo`): registered under a synthetic
+         * __cf_ref<depth>_<base> name; they win over autoderef
+         * inherent methods on the pointee. */
+        if (mrecv && !e->callee && mrecv->type == RS_TY_PTR) {
+
+            RsTypeKind bk = mrecv->type;
+
+            int bsid = mrecv->struct_id;
+
+            unsigned rdepth = 0;
+
+            while (bk == RS_TY_PTR && bsid >= 0 &&
+
+                   (size_t)bsid < ctx->mod->ptr_count && rdepth < 16) {
+
+                const RsPtrDef *pd9 = &ctx->mod->ptrs[bsid];
+
+                if (pd9->is_fn) break;
+
+                rdepth++;
+
+                bk = pd9->elem_type;
+
+                bsid = pd9->elem_struct_id;
+
+            }
+
+            const char *bn9 = NULL;
+
+            size_t bnl9 = 0;
+
+            if (rdepth > 0 && bk == RS_TY_STRUCT && bsid >= 0 &&
+
+                (size_t)bsid < ctx->mod->struct_count) {
+
+                bn9 = ctx->mod->structs[bsid].name;
+
+                bnl9 = ctx->mod->structs[bsid].name_len;
+
+            } else if (rdepth > 0 && bk == RS_TY_ENUM && bsid >= 0 &&
+
+                       (size_t)bsid < ctx->mod->enum_count) {
+
+                bn9 = ctx->mod->enums[bsid].name;
+
+                bnl9 = ctx->mod->enums[bsid].name_len;
+
+            } else if (rdepth > 0 && bk >= RS_TY_BOOL && bk <= RS_TY_F64) {
+
+                bn9 = rs_type_name(bk);
+
+                bnl9 = strlen(bn9);
+
+            }
+
+            if (bn9 && bnl9 + 24 + e->u.method_call.name_len < 1000) {
+
+                char sm9[1024];
+
+                int sn9 = snprintf(sm9, sizeof(sm9), "__cf_ref%u_%.*s__%.*s",
+
+                                 rdepth, (int)bnl9, bn9,
+
+                                 (int)e->u.method_call.name_len,
+
+                                 e->u.method_call.name);
+
+                const RsFn *sfn = sn9 > 0 ? find_fn(ctx->mod, sm9, (size_t)sn9) : NULL;
+
+                if (sfn && sfn->param_count == e->u.method_call.args.count + 1) {
+
+                    e->callee = sfn;
+
+                    e->u.method_call.recv_is_ref = sfn->params[0].is_ref;
+
+                    e->u.method_call.recv_struct_id = -1;
+
+                    for (size_t ai = 0; ai < e->u.method_call.args.count; ai++) {
+
+                        const RsParam *pp = &sfn->params[ai + 1];
+
+                        contextualize_expr(ctx->mod, e->u.method_call.args.items[ai],
+
+                                           pp->type, pp->struct_id);
+
+                        check_expr(ctx, e->u.method_call.args.items[ai]);
+
+                    }
+
+                    e->type = sfn->ret_type;
+
+                    e->struct_id = sfn->ret_struct_id;
+
+                    break;
+
+                }
+
+            }
+
+        }
+
         if (!e->callee && mrecv && mrecv->type == RS_TY_STRUCT &&
             mrecv->struct_id >= 0 &&
             (size_t)mrecv->struct_id < ctx->mod->struct_count &&
