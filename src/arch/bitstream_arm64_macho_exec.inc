@@ -489,9 +489,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     /* Omit the __DATA segment (command + __data + __bss) when it is empty;
      * small executables then need only two 16 KiB pages (__TEXT and
      * __DATA_CONST) plus link-edit metadata. */
-    uint64_t cmds_size = (dylib ? 1016u + id_cmd_size
-                               : MX_CMDS_SIZE - (has_data ? 0u : 232u)) +
-                         (has_tls ? 160u : 0u);
+    uint64_t cmds_size = (dylib ? 1016u + id_cmd_size : MX_CMDS_SIZE) -
+                         (has_data ? 0u : 232u) + (has_tls ? 160u : 0u);
     uint32_t seg_bias = dylib ? 1u : 0u;
     uint64_t extra_cmds = want_uuid ? (24u + 72u + DW_SECTIONS * 80u) : 0u;
     uint64_t reserved_cmds = cmds_size + extra_cmds;
@@ -874,7 +873,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     mx_put32(file + 4, 0x0100000cu);
     mx_put32(file + 8, 0);
     mx_put32(file + 12, dylib ? 6u : 2u);
-    mx_put32(file + 16, (dylib ? 11u : (has_data ? 13u : 12u)) +
+    mx_put32(file + 16, (dylib ? 10u : 12u) + (has_data ? 1u : 0u) +
                          (want_uuid ? 1u : 0u) +
                          ((emit_debug && dbg) ? 1u : 0u));
     mx_put32(file + 20, (uint32_t)cmds.len);

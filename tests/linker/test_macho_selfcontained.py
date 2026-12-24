@@ -40,12 +40,39 @@ def check_tlv(raw):
     return sections["__thread_vars"][1], sections["__thread_data"][1]
 
 
+def check_dylib_segments(td):
+    src = os.path.join(td, "lib.c")
+    lib = os.path.join(td, "lib.dylib")
+    for data, code in [(False, "int answer(void){return 42;}"),
+                       (True, "int n=3; int answer(void){return n;}")]:
+        with open(src, "w") as f:
+            f.write(code)
+        r = run([CF, "--target=arm64-macos", "-shared", "-o", lib, src],
+                env=dict(os.environ, PATH="/nonexistent"))
+        assert r.returncode == 0, r
+        raw = open(lib, "rb").read()
+        kind, count, size = struct.unpack_from("<III", raw, 12)
+        assert kind == 6  # MH_DYLIB
+        pos, segments = 32, []
+        for _ in range(count):
+            cmd, length = struct.unpack_from("<II", raw, pos)
+            assert length >= 8 and length % 8 == 0
+            if cmd == 0x19:
+                segments.append(raw[pos+8:pos+24].rstrip(b"\0"))
+            pos += length
+        assert pos == 32 + size
+        assert (b"__DATA" in segments) == data
+
+
 def main():
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        print("[SKIP] self-contained Mach-O arm64 tests require macOS arm64")
-        return 0
     if not os.path.exists(CF):
         print("[SKIP] cfabric not built")
+        return 0
+    with tempfile.TemporaryDirectory() as td:
+        check_dylib_segments(td)
+    print("[PASS] arm64 Mach-O dylib load commands")
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        print("[SKIP] self-contained Mach-O arm64 tests require macOS arm64")
         return 0
 
     source = r'''
