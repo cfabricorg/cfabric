@@ -5626,6 +5626,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (!fn && e->explicit_type_count > 0)
             fn = find_fn_incl_generic(ctx->mod, e->u.call.name,
                                       e->u.call.name_len);
+        if (!fn && ctx->fn && ctx->fn->name_len >= 12 &&
+            memcmp(ctx->fn->name, "_rs_closure_", 12) == 0) {
+            /* Inside a template closure, generic calls are resolved
+             * on the monomorphized copies (mono rewrites the callee
+             * name there); defer instead of erroring. */
+            const RsFn *gfn = find_fn_incl_generic(ctx->mod, e->u.call.name,
+                                                   e->u.call.name_len);
+            if (gfn && gfn->type_param_count > 0) {
+                for (size_t ai = 0; ai < e->u.call.args.count; ai++)
+                    check_expr(ctx, e->u.call.args.items[ai]);
+                e->type = RS_TY_INFER;
+                e->struct_id = -1;
+                break;
+            }
+        }
         bool builtin_drop_call =
             (e->u.call.name_len == 4 && memcmp(e->u.call.name, "drop", 4) == 0) ||
             (e->u.call.name_len == 13 &&

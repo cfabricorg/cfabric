@@ -1215,8 +1215,10 @@ static Value wide_binary(Lower *l, RsBinaryOp op, Value a, Value b) {
 static Wire equal_values(Lower *l, Value a, Value b, Type t);
 static Wire cmp_values(Lower *l, Value a, Value b, Type t);
 
-/* Find a user trait-impl method (`<Type>__<name>`) for operator dispatch. */
-static int find_user_trait_method(Lower *l, Type t, const char *mname) {
+/* Find a user trait-impl method (`<Type>__<name>`) for operator dispatch.
+ * When rhs is resolved, prefer the impl whose second parameter type
+ * matches it (cross-type impls like PartialEq<Bar> for Foo). */
+static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs) {
     const char *base = NULL;
     size_t blen = 0;
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
@@ -1238,13 +1240,51 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname) {
     mangled[blen + 1] = '_';
     memcpy(mangled + blen + 2, mname, ml);
     size_t flen = blen + 2 + ml;
+    int first = -1;
+    bool saw_resolved_rhs = false;
+    Type rhs_et = rhs;
+    if (rhs_et.kind == RS_TY_PTR && rhs_et.id >= 0 &&
+        (size_t)rhs_et.id < l->mod->ptr_count)
+        rhs_et = type(l->mod->ptrs[rhs_et.id].elem_type,
+                      l->mod->ptrs[rhs_et.id].elem_struct_id);
     for (size_t i = 0; i < l->mod->fn_count; i++) {
         const RsFn *fn = &l->mod->fns[i];
-        if (fn->is_trait_impl && fn->name_len == flen &&
-            memcmp(fn->name, mangled, flen) == 0 && fn->param_count == 2)
-            return (int)i;
+        /* Exact `<Type>__<name>`, or the disambiguated
+         * `<Type>__ov<hash>__<name>` form used for additional
+         * trait-arg variants of the same trait. */
+        bool name_ok = fn->name_len == flen &&
+                       memcmp(fn->name, mangled, flen) == 0;
+        if (!name_ok && fn->is_trait_impl && fn->name_len > flen + 4) {
+            /* <base>__ov<digits>__<mname>: check suffix method name. */
+            size_t suf = fn->name_len - (ml + 2);
+            if (suf > blen + 4 && fn->name[suf] == '_' &&
+                fn->name[suf + 1] == '_' &&
+                memcmp(fn->name + suf + 2, mname, ml) == 0 &&
+                memcmp(fn->name, base, blen) == 0 &&
+                fn->name[blen] == '_' && fn->name[blen + 1] == '_' &&
+                fn->name[blen + 2] == 'o' && fn->name[blen + 3] == 'v')
+                name_ok = true;
+        }
+        if (fn->is_trait_impl && name_ok && fn->param_count == 2) {
+            if (first < 0) first = (int)i;
+            if (!rs_type_is_unresolved(rhs_et.kind)) {
+                Type pt = param_type(&fn->params[1]);
+                if (pt.kind == RS_TY_PTR && pt.id >= 0 &&
+                    (size_t)pt.id < l->mod->ptr_count)
+                    pt = type(l->mod->ptrs[pt.id].elem_type,
+                              l->mod->ptrs[pt.id].elem_struct_id);
+                if (!rs_type_is_unresolved(pt.kind)) saw_resolved_rhs = true;
+                if (pt.kind == rhs_et.kind && pt.id == rhs_et.id)
+                    return (int)i;
+            }
+        }
     }
-    return -1;
+    /* A resolved RHS with only non-matching resolved impls means no
+     * user impl applies (e.g. Bar == Bar when only
+     * PartialEq<Foo> for Bar exists): fall back structurally. */
+    if (!rs_type_is_unresolved(rhs_et.kind) && saw_resolved_rhs)
+        return -1;
+    return first;
 }
 
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
@@ -1258,10 +1298,10 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         const char *cmname = op == RS_BIN_EQ ? "eq" : op == RS_BIN_NEQ ? "ne"
             : op == RS_BIN_LT ? "lt" : op == RS_BIN_LE ? "le"
             : op == RS_BIN_GT ? "gt" : "ge";
-        int fid = find_user_trait_method(l, t, cmname);
+        int fid = find_user_trait_method(l, t, cmname, b.type);
         bool negated = false;
         if (fid < 0 && op == RS_BIN_NEQ) {
-            fid = find_user_trait_method(l, t, "eq");
+            fid = find_user_trait_method(l, t, "eq", b.type);
             negated = fid >= 0;
         }
         if (fid >= 0) {
@@ -1284,7 +1324,7 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
             return value(scalar(RS_TY_BOOL), res2);
         }
         if (op != RS_BIN_EQ && op != RS_BIN_NEQ) {
-            int pcf = find_user_trait_method(l, t, "partial_cmp");
+            int pcf = find_user_trait_method(l, t, "partial_cmp", b.type);
             int oeid = rs_find_enum(l->mod, "Ordering", 8);
             if (pcf >= 0 && oeid >= 0) {
                 const RsEnumDef *oed = &l->mod->enums[oeid];

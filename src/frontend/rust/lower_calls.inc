@@ -831,7 +831,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             (size_t)bt.id < l->mod->ptr_count)
             bt = type(l->mod->ptrs[bt.id].elem_type,
                       l->mod->ptrs[bt.id].elem_struct_id);
-        int fid = find_user_trait_method(l, bt, "fmt");
+        int fid = find_user_trait_method(l, bt, "fmt", bt);
         if (fid >= 0 && bt.kind != RS_TY_STRUCT && bt.kind != RS_TY_ENUM) {
             /* primitive-style impls handled by callers via fmtframe */
         } else if (fid >= 0) {
@@ -1096,7 +1096,7 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
         bt = type(l->mod->ptrs[bt.id].elem_type,
                   l->mod->ptrs[bt.id].elem_struct_id);
     }
-    int fid = find_user_trait_method(l, bt, "fmt");
+    int fid = find_user_trait_method(l, bt, "fmt", bt);
     if (fid < 0) {
         bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&

@@ -5955,6 +5955,33 @@ def test_general_named_format_args():
     run_rs(src, expect_out="ok")
 
 
+def test_general_cross_type_eq_and_nested_closure_generic():
+    # Cross-type PartialEq impls dispatch by RHS type (including
+    # __ov-disambiguated copies); a generic fn called from inside a
+    # closure body resolves on the monomorphized copy.
+    src = (
+        "#[derive(PartialEq)]\n"
+        "struct Bar;\n"
+        "struct Foo;\n"
+        "struct Fu;\n"
+        "impl PartialEq<Fu> for Foo { fn eq(&self, _: &Fu) -> bool { true } }\n"
+        "impl PartialEq<Bar> for Foo { fn eq(&self, _: &Bar) -> bool { false } }\n"
+        "impl PartialEq<Foo> for Bar { fn eq(&self, _: &Foo) -> bool { false } }\n"
+        "fn two<F>(mut it: F) where F: FnMut(isize) { it(0); it(1); }\n"
+        "fn main() {\n"
+        "    assert!(Foo != Bar);\n"
+        "    assert!(Bar != Foo);\n"
+        "    assert!(Bar == Bar);\n"
+        "    assert!(Foo == Fu);\n"
+        "    let mut sum = 0;\n"
+        "    two(|i| { two(|j| { sum += i * 10 + j; }); });\n"
+        "    assert_eq!(sum, 0 + 1 + 10 + 11);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6292,6 +6319,7 @@ def main():
     test_general_str_slice_compare_and_debug()
     test_general_closure_pattern_params_and_swap()
     test_general_named_format_args()
+    test_general_cross_type_eq_and_nested_closure_generic()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
