@@ -305,6 +305,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         }
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             bool consume_arg = !(cap_count > 0 && i >= call_arity);
+            /* write! borrows its writer mutably; it is not moved. */
+            if (i == 0 && e->u.call.name_len == 14 &&
+                memcmp(e->u.call.name, "__cf_write_fmt", 14) == 0)
+                consume_arg = false;
             if (e->callee && i < e->callee->param_count &&
                 (e->callee->params[i].is_ref ||
                  e->callee->params[i].is_closure_capture))

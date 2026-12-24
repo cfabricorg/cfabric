@@ -16918,29 +16918,84 @@ static RsExpr *parse_primary(RsParser *p) {
 
             ((tok.text_len == 5 && memcmp(tok.text, "write", 5) == 0) ||
 
-             (tok.text_len == 8 && memcmp(tok.text, "writeln", 8) == 0))) {
+             (tok.text_len == 7 && memcmp(tok.text, "writeln", 7) == 0))) {
+
+            /* Desugar to __cf_write_fmt(writer, "fmt", args...);
+             * lowering formats via print_expr and appends to the
+             * writer (Formatter buffer or String). */
+            bool is_writeln = tok.text_len == 7;
 
             advance(p);
 
             expect(p, RS_TOK_LPAREN);
 
-            int depth_p = 1;
+            RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, tok.span);
 
-            while (depth_p > 0 && cur(p)->kind != RS_TOK_EOF) {
+            ce->u.call.name = "__cf_write_fmt";
 
-                if (cur(p)->kind == RS_TOK_LPAREN) depth_p++;
+            ce->u.call.name_len = 14;
 
-                else if (cur(p)->kind == RS_TOK_RPAREN) depth_p--;
+            ce->struct_id = -1;
 
-                advance(p);
+            rs_expr_list_push(&p->mod->arena, &ce->u.call.args, parse_expr(p));
+
+            expect(p, RS_TOK_COMMA);
+
+            RsTok fmt_tok = expect(p, RS_TOK_STR);
+
+            RsExpr *sv = rs_new_expr(&p->mod->arena, RS_EXPR_STR, fmt_tok.span);
+
+            if (is_writeln) {
+
+                char *copy = (char *)rs_alloc(&p->mod->arena, fmt_tok.text_len + 2);
+
+                memcpy(copy, fmt_tok.text, fmt_tok.text_len);
+
+                copy[fmt_tok.text_len] = '\n';
+
+                copy[fmt_tok.text_len + 1] = '\0';
+
+                sv->u.str_lit.ptr = copy;
+
+                sv->u.str_lit.len = fmt_tok.text_len + 1;
+
+            } else {
+
+                sv->u.str_lit.ptr = fmt_tok.text;
+
+                sv->u.str_lit.len = fmt_tok.text_len;
 
             }
 
-            RsExpr *blk = cp_unit(&p->mod->arena, tok.span);
+            rs_expr_list_push(&p->mod->arena, &ce->u.call.args, sv);
 
-            blk->type = RS_TY_INFER;
+            while (match(p, RS_TOK_COMMA)) {
 
-            return blk;
+                if (cur(p)->kind == RS_TOK_RPAREN) break;
+
+                if (cur(p)->kind == RS_TOK_ID) {
+
+                    RsLexer plx = p->lex;
+
+                    rs_lex_next(&plx);
+
+                    if (plx.cur.kind == RS_TOK_EQ) {
+
+                        advance(p);
+
+                        advance(p);
+
+                    }
+
+                }
+
+                rs_expr_list_push(&p->mod->arena, &ce->u.call.args, parse_expr(p));
+
+            }
+
+            expect(p, RS_TOK_RPAREN);
+
+            return ce;
 
         }
 
@@ -23940,6 +23995,8 @@ static void parse_generic_param_bounds(RsParser *p, RsTypeParam *tp) {
 
     bool after_q = false;
 
+    bool after_cc = false;
+
     while (cur(p)->kind != RS_TOK_EOF) {
 
         RsTokKind k = cur(p)->kind;
@@ -23966,7 +24023,21 @@ static void parse_generic_param_bounds(RsParser *p, RsTypeParam *tp) {
 
         if (adepth == 0 && pdepth == 0 && bdepth == 0 &&
 
-            k == RS_TOK_ID && !after_q && !tp->trait_bound &&
+            k == RS_TOK_COLONCOLON) {
+
+            /* Qualified bound path (`std::fmt::Debug`): the trait
+             * name is the LAST segment, handled on the next ident. */
+            after_cc = true;
+
+            advance(p);
+
+            continue;
+
+        }
+
+        if (adepth == 0 && pdepth == 0 && bdepth == 0 &&
+
+            k == RS_TOK_ID && !after_q && (after_cc || !tp->trait_bound) &&
 
             !(cur(p)->text_len == 5 &&
 
@@ -24066,9 +24137,13 @@ static void parse_generic_param_bounds(RsParser *p, RsTypeParam *tp) {
 
             after_q = false;
 
+            after_cc = false;
+
             continue;
 
         }
+
+        after_cc = false;
 
         after_q = false;
 

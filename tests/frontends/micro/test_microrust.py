@@ -6273,6 +6273,32 @@ def test_general_generic_struct_lit_inference():
     run_rs(src, expect_out="ok")
 
 
+def test_general_write_macro_and_blanket_debug():
+    # write! appends formatted output to Formatter/String writers;
+    # blanket impl<T: Debug> dispatch recognizes derived Debug and
+    # path-qualified bounds (std::fmt::Debug), and manual Debug
+    # impls via `use std::fmt;` dispatch in nested formatting.
+    src = (
+        "use std::fmt;\n"
+        "struct Custom;\n"
+        "impl fmt::Debug for Custom { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, \"yay\") } }\n"
+        "#[derive(Debug)]\n"
+        "struct J(Custom);\n"
+        "trait ToDebug { fn to_show(&self) -> String; }\n"
+        "impl<T: fmt::Debug> ToDebug for T { fn to_show(&self) -> String { format!(\"{:?}\", self) } }\n"
+        "fn main() {\n"
+        "    assert_eq!(format!(\"{:?}\", Custom), \"yay\");\n"
+        "    assert_eq!(J(Custom).to_show(), \"J(yay)\");\n"
+        "    let mut s = String::new();\n"
+        "    assert!(write!(s, \"hi {}\", 42).is_ok());\n"
+        "    assert!(writeln!(s, \"bye\").is_ok());\n"
+        "    assert_eq!(s, \"hi 42bye\\n\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6625,6 +6651,7 @@ def main():
     test_general_borrow_of_slice_value()
     test_general_vec_unit_elems()
     test_general_generic_struct_lit_inference()
+    test_general_write_macro_and_blanket_debug()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

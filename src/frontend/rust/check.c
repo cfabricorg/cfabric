@@ -4439,6 +4439,14 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
                                         depth + 1))
             return true;
     }
+    /* Derived Debug impls are flags on the type definition, not
+     * trait_impl records. */
+    if (trait_len == 5 && memcmp(trait, "Debug", 5) == 0) {
+        int sid = rs_find_struct(mod, type_name, type_len);
+        if (sid >= 0 && mod->structs[sid].derive_debug) return true;
+        int eid = rs_find_enum(mod, type_name, type_len);
+        if (eid >= 0 && mod->enums[eid].derive_debug) return true;
+    }
     if (rs_parse_type_name(type_name, type_len) != RS_TY_INFER) {
         static const char *const prim_traits[] = {
             "Copy", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord",
@@ -6275,6 +6283,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->type = RS_TY_ENUM;
                 e->struct_id = eid;
             }
+        } else if (e->u.call.name_len == 14 &&
+                   memcmp(e->u.call.name, "__cf_write_fmt", 14) == 0 &&
+                   e->u.call.args.count >= 2) {
+            /* write!(w, "fmt", args...) -> Result<(), fmt::Error> */
+            int err_pid = rs_intern_ptr(ctx->mod, RS_TY_U8, -1, true);
+            int rid = find_or_intern_result_enum(ctx->mod, RS_TY_VOID, -1,
+                                                 RS_TY_PTR, err_pid);
+            e->type = RS_TY_ENUM;
+            e->struct_id = rid;
         } else if (e->u.call.name_len == 16 &&
                    memcmp(e->u.call.name, "__cf_std_env_var", 16) == 0 &&
                    e->u.call.args.count == 1) {

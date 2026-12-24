@@ -477,7 +477,125 @@ static int runtime_cfrt_fn(Lower *l, const char *name, Type ret,
     return id;
 }
 
+static Value print_expr(Lower *l, const RsExpr *e);
+static Value fmt_ok_result(Lower *l, Type rt);
+static void fmt_append_range(Lower *l, Wire buf, Binding *pos, Wire src, Wire len);
+
 static Value fixed_point(Lower *l, const RsExpr *e) {
+    if (named(e->u.call.name, e->u.call.name_len, "__cf_write_fmt") &&
+        e->u.call.args.count >= 2) {
+        /* write!(writer, "fmt", args...): format into a temp String
+         * via print_expr, then append to the writer. Formatter
+         * writers use the [0]=buf,[8]=pos convention; String
+         * writers realloc-append their NUL-terminated data. */
+        Value wv;
+        {
+            /* Writer var bindings in mono copies can be stale;
+             * resolve by name when the recorded binding mismatches.
+             * For a memory binding with unresolved type, get() would
+             * fetch through the pointer one level too far (the
+             * Formatter buffer instead of the Formatter frame), so
+             * use the binding's raw address wire there. */
+            RsExpr *wexpr = e->u.call.args.items[0];
+            Wire raw_addr = WIRE_NONE;
+            if (wexpr->kind == RS_EXPR_VAR && !wexpr->constant) {
+                int bi = wexpr->binding;
+                bool ok = bi >= 0 && bi < l->count &&
+                          l->local_name_lens[bi] == wexpr->u.var.len &&
+                          memcmp(l->local_names[bi], wexpr->u.var.name,
+                                 wexpr->u.var.len) == 0;
+                if (!ok) {
+                    for (int li2 = (int)l->count; li2 > 0; li2--) {
+                        if (l->local_name_lens[li2 - 1] == wexpr->u.var.len &&
+                            memcmp(l->local_names[li2 - 1], wexpr->u.var.name,
+                                   wexpr->u.var.len) == 0) {
+                            bi = li2 - 1;
+                            break;
+                        }
+                    }
+                }
+                if (bi >= 0 && bi < l->count && l->locals[bi].memory &&
+                    rs_type_is_unresolved(l->locals[bi].value.type.kind))
+                    raw_addr = l->locals[bi].value.w;
+            }
+            wv = expression(l, e->u.call.args.items[0]);
+            if (raw_addr != WIRE_NONE) wv.w = raw_addr;
+        }
+        const RsExpr *fmt_e = e->u.call.args.items[1];
+        RsExpr tmp;
+        memset(&tmp, 0, sizeof(tmp));
+        tmp.kind = RS_EXPR_PRINTLN;
+        tmp.span = e->span;
+        int str_sid = rs_find_struct(l->mod, "String", 6);
+        tmp.type = RS_TY_STRUCT;
+        tmp.struct_id = str_sid;
+        tmp.u.println.fmt = fmt_e->u.str_lit.ptr;
+        tmp.u.println.fmt_len = fmt_e->u.str_lit.len;
+        tmp.u.println.is_format = true;
+        tmp.u.println.no_newline = true;
+        tmp.u.println.args.items = e->u.call.args.items + 2;
+        tmp.u.println.args.count = e->u.call.args.count - 2;
+        tmp.u.println.args.cap = e->u.call.args.cap;
+        Value formatted = print_expr(l, &tmp);
+        Wire data = load(scalar(RS_TY_PTR), formatted.w, 0);
+        Wire dlen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data, 1);
+        {
+            const RsStructDef *wsd = NULL;
+            if (wv.type.kind == RS_TY_STRUCT && wv.type.id >= 0 &&
+                (size_t)wv.type.id < l->mod->struct_count)
+                wsd = &l->mod->structs[wv.type.id];
+            else if (wv.type.kind == RS_TY_PTR && wv.type.id >= 0 &&
+                     (size_t)wv.type.id < l->mod->ptr_count &&
+                     l->mod->ptrs[wv.type.id].elem_type == RS_TY_STRUCT &&
+                     l->mod->ptrs[wv.type.id].elem_struct_id >= 0 &&
+                     (size_t)l->mod->ptrs[wv.type.id].elem_struct_id <
+                         l->mod->struct_count)
+                wsd = &l->mod->structs[l->mod->ptrs[wv.type.id].elem_struct_id];
+            /* Formatter params in mono copies often lose their type
+             * (INFER); those writers follow the Formatter buffer
+             * convention, so treat unresolved writers as Formatters. */
+            bool is_formatter = !wsd && rs_type_is_unresolved(wv.type.kind);
+            bool is_string = false;
+            if (wsd) {
+                is_formatter = wsd->name_len >= 9 &&
+                               memmem(wsd->name, wsd->name_len, "Formatter", 9) != NULL;
+                is_string = lower_container_name_starts(wsd->name, wsd->name_len,
+                                                        "String");
+            }
+            if (is_formatter) {
+                Wire fbuf = load(scalar(RS_TY_PTR), wv.w, 0);
+                Binding fpos = temporary(l, scalar(RS_TY_USIZE));
+                set(l, fpos, value(scalar(RS_TY_USIZE),
+                                   load(scalar(RS_TY_USIZE), wv.w, 8)));
+                fmt_append_range(l, fbuf, &fpos, data, dlen);
+                store(scalar(RS_TY_USIZE), wv.w, 8, get(l, fpos).w);
+            } else if (is_string) {
+                Wire old = load(scalar(RS_TY_PTR), wv.w, 0);
+                /* String::new() leaves the data pointer NULL. */
+                Binding olen_b = temporary(l, scalar(RS_TY_USIZE));
+                unsigned have_old = label(), no_old = label();
+                branch(OP_BRNZ, cmp(CC_EQ, old, num(0)), no_old);
+                set(l, olen_b, value(scalar(RS_TY_USIZE),
+                                     call(l, true, runtime_strlen(),
+                                          scalar(RS_TY_USIZE), &old, 1)));
+                jump(have_old);
+                mark(no_old);
+                set(l, olen_b, value(scalar(RS_TY_USIZE), num(0)));
+                mark(have_old);
+                Wire oldlen = get(l, olen_b).w;
+                Wire total = op2(OP_ADD, op2(OP_ADD, oldlen, dlen), num(1));
+                Wire rargs[2] = { old, total };
+                Wire np = call(l, true, runtime_alloc_fn("realloc", 2, true),
+                               scalar(RS_TY_PTR), rargs, 2);
+                Wire margs[3] = { op2(OP_ADD, np, oldlen), data, dlen };
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), margs, 3);
+                store(scalar(RS_TY_U8), op2(OP_ADD, np, total), -1, num(0));
+                store(scalar(RS_TY_PTR), wv.w, 0, np);
+            }
+        }
+        return fmt_ok_result(l, expr_type(e));
+    }
     if ((named(e->u.call.name, e->u.call.name_len, "null") ||
          named(e->u.call.name, e->u.call.name_len, "null_mut") ||
          named(e->u.call.name, e->u.call.name_len, "dangling")) &&
@@ -901,7 +1019,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
             (size_t)bt.id < l->mod->ptr_count)
             bt = type(l->mod->ptrs[bt.id].elem_type,
                       l->mod->ptrs[bt.id].elem_struct_id);
-        int fid = find_user_trait_method(l, bt, "fmt", bt);
+        int fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
         if (fid >= 0 && bt.kind != RS_TY_STRUCT && bt.kind != RS_TY_ENUM) {
             /* primitive-style impls handled by callers via fmtframe */
         } else if (fid >= 0) {
@@ -1207,7 +1325,7 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
         bt = type(l->mod->ptrs[bt.id].elem_type,
                   l->mod->ptrs[bt.id].elem_struct_id);
     }
-    int fid = find_user_trait_method(l, bt, "fmt", bt);
+    int fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
     if (fid < 0) {
         bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
