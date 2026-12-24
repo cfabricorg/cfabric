@@ -25,6 +25,7 @@ typedef struct Document {
 typedef struct {
     Document *docs;
     char *root, *metadata;
+    Json project;
     char cfpkg[PATH_MAX];
     bool initialized, shutdown;
 } Server;
@@ -148,6 +149,7 @@ static void find_cfpkg(Server *s, const char *argv0) {
 /* cfpkg metadata discovers workspace members and path dependencies without
  * running a compiler, build script, or package's external toolchain. */
 static void refresh_project(Server *s) {
+    json_free(&s->project);
     free(s->metadata);
     s->metadata = NULL;
     if (!s->root || !*s->cfpkg) return;
@@ -173,6 +175,8 @@ static void refresh_project(Server *s) {
                 if (!memchr(text, 0, (size_t)n) && json_parse(&j, text)) {
                     if (json_is(&j, 1, '{')) {
                         s->metadata = text;
+                        s->project = j;
+                        j = (Json){0};
                         text = NULL;
                     }
                     json_free(&j);
@@ -185,25 +189,21 @@ static void refresh_project(Server *s) {
 }
 
 static CfLanguage language_for(Server *s, const char *path, const char *language) {
-    Json j;
-    if (s->metadata && json_parse(&j, s->metadata)) {
-        size_t packages = json_get(&j, 1, "packages");
-        for (size_t p = json_first(&j, packages); p; p = json_next(&j, packages, p)) {
-            size_t targets = json_get(&j, p, "targets");
-            for (size_t t = json_first(&j, targets); t; t = json_next(&j, targets, t)) {
-                char *src = json_string(&j, json_get(&j, t, "src_path"));
-                bool match = src && !strcmp(src, path);
-                free(src);
-                if (match) {
-                    char *lang = json_string(&j, json_get(&j, p, "language"));
-                    CfLanguage l = lang ? cf_frontend_parse(lang) : CF_LANG_AUTO;
-                    free(lang);
-                    json_free(&j);
-                    return l;
-                }
+    const Json *j = &s->project;
+    size_t packages = json_get(j, 1, "packages");
+    for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
+        size_t targets = json_get(j, p, "targets");
+        for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
+            char *src = json_string(j, json_get(j, t, "src_path"));
+            bool match = src && !strcmp(src, path);
+            free(src);
+            if (match) {
+                char *lang = json_string(j, json_get(j, p, "language"));
+                CfLanguage l = lang ? cf_frontend_parse(lang) : CF_LANG_AUTO;
+                free(lang);
+                if (l != CF_LANG_AUTO) return l;
             }
         }
-        json_free(&j);
     }
     return language ? cf_frontend_parse(language) : CF_LANG_AUTO;
 }
@@ -376,7 +376,7 @@ static bool dispatch(Server *s, const Json *j) {
     }
     free(version);
     bool running = true;
-    if (!strcmp(method, "exit")) running = false;
+    if (!strcmp(method, "exit") && !id) running = false;
     else if (!strcmp(method, "initialize") && id && !s->initialized) {
         char *uri = json_string(j, json_get(j, params, "rootUri"));
         if (!uri) {
@@ -389,14 +389,16 @@ static bool dispatch(Server *s, const Json *j) {
         s->initialized = true;
         result(j, id, "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},"
                       "\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"CFabric\"}}");
+    } else if (!strcmp(method, "initialize") && id) {
+        error(j, id, -32600, "Server already initialized");
     } else if (!s->initialized || s->shutdown) {
         if (id) error(j, id, s->shutdown ? -32600 : -32002, "Server not initialized or shut down");
-    } else if (!strcmp(method, "initialized")) refresh_project(s);
+    } else if (!strcmp(method, "initialized") && !id) refresh_project(s);
     else if (!strcmp(method, "shutdown") && id) {
         s->shutdown = true;
         result(j, id, "null");
-    } else if (!strcmp(method, "textDocument/didOpen")) open_doc(s, j, params);
-    else if (!strcmp(method, "textDocument/didChange")) {
+    } else if (!strcmp(method, "textDocument/didOpen") && !id) open_doc(s, j, params);
+    else if (!strcmp(method, "textDocument/didChange") && !id) {
         Document **at = document(s, j, params);
         size_t changes = json_get(j, params, "contentChanges");
         size_t first = json_first(j, changes);
@@ -405,10 +407,10 @@ static bool dispatch(Server *s, const Json *j) {
             if (text) analyze(*at, text);
             free(text);
         }
-    } else if (!strcmp(method, "textDocument/didClose")) {
+    } else if (!strcmp(method, "textDocument/didClose") && !id) {
         Document **at = document(s, j, params);
         if (at && *at) { publish((*at)->uri, "[]"); close_doc(at); }
-    } else if (!strcmp(method, "textDocument/didSave")) {
+    } else if (!strcmp(method, "textDocument/didSave") && !id) {
         size_t td = json_get(j, params, "textDocument");
         char *uri = json_string(j, json_get(j, td, "uri"));
         const char *base = uri ? strrchr(uri, '/') : NULL;
@@ -442,6 +444,7 @@ int cf_lsp_run(const char *argv0) {
     }
     while (s.docs) close_doc(&s.docs);
     free(s.root);
+    json_free(&s.project);
     free(s.metadata);
     return s.shutdown ? 0 : 1;
 }

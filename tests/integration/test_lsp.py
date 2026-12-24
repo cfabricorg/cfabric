@@ -69,6 +69,9 @@ def check(enabled):
         valid = '#include "local.h"\nint main(void)\n{ return header_fn(); }\n'
         msgs = [before, raw(b'{"broken":'), init, frame("initialized"),
                 frame("cfabric/project", {}, 1),
+                frame("initialize", {}, 8),
+                frame("textDocument/didClose", doc(uri), 9),
+                frame("exit", id=10),
                 # Target language comes from cfpkg, not the editor's unknown ID.
                 open_doc(uri, "plaintext", valid),
                 frame("textDocument/documentSymbol", doc(uri), 2),
@@ -92,6 +95,9 @@ def check(enabled):
         assert not (root / "ran-build").exists()
         assert src.read_text() == "invalid disk source\n"
         assert responses[5]["error"]["code"] == -32601
+        assert responses[8]["error"]["code"] == -32600
+        assert responses[9]["error"]["code"] == -32601
+        assert responses[10]["error"]["code"] == -32601
         assert responses[3]["result"] == responses[6]["result"] == []
         # Some custom builds disable either frontend.
         diagnostics = [m["params"] for m in messages if m.get("method") == "textDocument/publishDiagnostics"]
