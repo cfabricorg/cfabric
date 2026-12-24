@@ -4442,6 +4442,23 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_blanket_impl_where_bound():
+    # Blanket impls whose bound comes from a where clause are recorded
+    # for bound checking, and primitives satisfy builtin traits
+    # (Default) when checking generic instantiations.
+    src = (
+        "trait MyTrait { fn get(&self) -> Self; }\n"
+        "impl<T> MyTrait for T where T: Default { fn get(&self) -> T { Default::default() } }\n"
+        "fn test_eq<M>(m: M) where M: MyTrait + Default { assert_eq!(m.get(), m); }\n"
+        "fn main() {\n"
+        "    test_eq(0_usize);\n"
+        "    test_eq(42_i32);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_trait_param_assoc_in_defaults():
     # Trait default methods referencing `T::Item` for the trait's own
     # type parameter T, plus bare PhantomData::<T> values.
@@ -5456,6 +5473,7 @@ def main():
     test_general_enumerate_items()
     test_general_qualified_assoc_calls()
     test_general_trait_param_assoc_in_defaults()
+    test_general_blanket_impl_where_bound()
     test_general_ref_enum_patterns()
     test_general_mutable_closure_capture()
     test_general_enum_ctor_fn_value()

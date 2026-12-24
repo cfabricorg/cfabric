@@ -13613,6 +13613,8 @@ static void parse_impl(RsParser *p) {
     } else {
         target_path = first_path;
     }
+    if (is_trait_impl && impl_tp_count > 0)
+        parse_where_clause_bounds(p, impl_tps, impl_tp_count);
     if (is_trait_impl && impl_tp_count > 0 && target_path.count == 1) {
         for (size_t i = 0; i < impl_tp_count; i++) {
             if (impl_tps[i].len == target_path.lens[0] &&
@@ -13817,6 +13819,39 @@ static void parse_impl(RsParser *p) {
         push_trait_impl(p->mod, ti);
     }
     parse_where_clause_bounds(p, impl_tps, impl_tp_count);
+    if (is_trait_impl && impl_tp_count > 0 && target_path.count == 1) {
+        /* Blanket impl whose bound comes from the where clause (parsed
+         * just above): record it for bound checking. */
+        for (size_t i = 0; i < impl_tp_count; i++) {
+            if (impl_tps[i].len == target_path.lens[0] &&
+                memcmp(impl_tps[i].name, target_path.segs[0], target_path.lens[0]) == 0 &&
+                impl_tps[i].trait_bound && impl_tps[i].trait_bound_len > 0 &&
+                s_blanket_impl_count <
+                    sizeof(s_blanket_impls) / sizeof(s_blanket_impls[0])) {
+                s_blanket_impls[s_blanket_impl_count++] = (RsBlanketImplTpl){
+                    .trait_name = trait_name,
+                    .trait_len = trait_len,
+                    .bound_name = impl_tps[i].trait_bound,
+                    .bound_len = impl_tps[i].trait_bound_len
+                };
+                if (p->mod->blanket_impl_count == p->mod->blanket_impl_cap) {
+                    size_t ncap = p->mod->blanket_impl_cap
+                                      ? p->mod->blanket_impl_cap * 2 : 16;
+                    p->mod->blanket_impls = realloc(
+                        p->mod->blanket_impls,
+                        ncap * sizeof(*p->mod->blanket_impls));
+                    p->mod->blanket_impl_cap = ncap;
+                }
+                p->mod->blanket_impls[p->mod->blanket_impl_count++] =
+                    (struct RsBlanketImplRec){
+                        .trait_name = trait_name,
+                        .trait_len = trait_len,
+                        .bound_name = impl_tps[i].trait_bound,
+                        .bound_len = impl_tps[i].trait_bound_len
+                    };
+            }
+        }
+    }
     const RsTypeParam *saved_body_tps = s_active_tps;
     size_t saved_body_tp_count = s_active_tp_count;
     if (impl_tp_count > 0) {
