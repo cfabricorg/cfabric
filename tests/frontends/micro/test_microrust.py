@@ -6211,6 +6211,29 @@ def test_general_bare_fn_trait_ref_types():
     run_rs(src, expect_out="ok")
 
 
+def test_general_borrow_of_slice_value():
+    # Borrowing a slice-typed place (&s, &v[i], &arr[i] where the
+    # element is a &str) types as SLICE in the checker (reborrow
+    # semantics), so lowering must fetch the fat pair from the
+    # place address instead of returning the address alone.
+    src = (
+        "fn main() {\n"
+        "    let s = \"hello\";\n"
+        "    let x = &s;\n"
+        "    assert_eq!(x.len(), 5);\n"
+        "    assert_eq!(*x, \"hello\");\n"
+        "    let v: Vec<&str> = vec![\"hello\", \"world\"];\n"
+        "    let y = &v[0];\n"
+        "    assert_eq!(*y, \"hello\");\n"
+        "    assert_eq!(*(&v[1]), \"world\");\n"
+        "    let arr = [\"aa\", \"bb\"];\n"
+        "    assert_eq!(*(&arr[1]), \"bb\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6560,6 +6583,7 @@ def main():
     test_general_cmp_ordering_and_multi_payload_variants()
     test_general_iflet_else_chain()
     test_general_bare_fn_trait_ref_types()
+    test_general_borrow_of_slice_value()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

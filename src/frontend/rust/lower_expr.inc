@@ -9574,7 +9574,7 @@ static Value expression(Lower *l, const RsExpr *e) {
         if (t.kind == RS_TY_PTR && t.id >= 0 &&
             (size_t)t.id < l->mod->ptr_count &&
             l->mod->ptrs[t.id].elem_type == RS_TY_ARRAY)
-            return value(t, addr);
+            return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, addr, 0) : value(t, addr);
         return fetch(l, t, addr, 0);
     }
     if (e->constant) {
@@ -10150,7 +10150,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 if (!e->u.index.is_range) {
                     Wire addr = indexed(l, ptr, et, i);
                     if (e->u.index.implicit_for && t.kind == RS_TY_PTR)
-                        return value(t, addr);
+                        return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, addr, 0) : value(t, addr);
                     return fetch(l, et, addr, 0);
                 }
                 Wire hi = e->u.index.hi ? expression(l, e->u.index.hi).w : num(0);
@@ -10195,11 +10195,11 @@ static Value expression(Lower *l, const RsExpr *e) {
         } else {
             addr = indexed(l, base.w, el, i);
         }
-        if (!e->u.index.is_range && flat_row) return value(t, addr);
+        if (!e->u.index.is_range && flat_row) return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, addr, 0) : value(t, addr);
         if (!e->u.index.is_range) {
             if (e->u.index.implicit_for && t.kind == RS_TY_PTR &&
                 (el.kind != RS_TY_PTR || t.id != el.id))
-                return value(t, addr);
+                return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, addr, 0) : value(t, addr);
             return fetch(l, el, addr, 0);
         }
         Wire hi = e->u.index.hi ? expression(l, e->u.index.hi).w :
@@ -10232,11 +10232,11 @@ static Value expression(Lower *l, const RsExpr *e) {
                     RsTypeKind ity = bsd->template_args[0];
                     if (ity == RS_TY_ARRAY) {
                         Wire ptr = load(scalar(RS_TY_PTR), base.w, 0);
-                        return value(t, indexed(l, ptr, el, i));
+                        return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, indexed(l, ptr, el, i), 0) : value(t, indexed(l, ptr, el, i));
                     }
                     if (ity == RS_TY_SLICE) {
                         Wire ptr = load(scalar(RS_TY_PTR), base.w, 0);
-                        return value(t, indexed(l, ptr, el, i));
+                        return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, indexed(l, ptr, el, i), 0) : value(t, indexed(l, ptr, el, i));
                     }
                 }
                 bool vec_like =
@@ -10245,7 +10245,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 if (vec_like && bsd->template_arg_count >= 1) {
                     Wire vh = load(scalar(RS_TY_PTR), base.w, 0);
                     Wire ptr = vec_data_of(l, vh);
-                    return value(t, indexed(l, ptr, el, i));
+                    return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, indexed(l, ptr, el, i), 0) : value(t, indexed(l, ptr, el, i));
                 }
             }
             if (base.type.kind == RS_TY_PTR && base.type.id >= 0 &&
@@ -10259,12 +10259,12 @@ static Value expression(Lower *l, const RsExpr *e) {
                     Wire ptr = base.hi != WIRE_NONE
                                    ? base.w
                                    : load(scalar(RS_TY_PTR), base.w, 0);
-                    return value(t, indexed(l, ptr, el, i));
+                    return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, indexed(l, ptr, el, i), 0) : value(t, indexed(l, ptr, el, i));
                 }
             }
             if (el.kind == RS_TY_INFER) el = element(l, base.type);
             Wire addr = indexed(l, base.w, el, i);
-            return value(t, addr);
+            return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, addr, 0) : value(t, addr);
         }
         if (inner->constant && const_is_storage_static(l, inner->constant - 1)) {
             return (Value){t, static_global_addr(l, inner->constant - 1),
@@ -10277,7 +10277,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                    inner->u.var.len) == 0 &&
             l->locals[inner->binding].memory) {
             Binding b = l->locals[inner->binding];
-            return (Value){t, b.value.w, WIRE_NONE};
+            return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, b.value.w, 0) : (Value){t, b.value.w, WIRE_NONE};
         }
         if (inner->kind == RS_EXPR_FIELD) {
             Value base = expression(l, inner->u.field.base);
@@ -10291,8 +10291,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 (size_t)bt.id < l->mod->struct_count &&
                 (size_t)inner->u.field.index < l->mod->structs[bt.id].field_count) {
                 Layout bl = layout(l, bt);
-                return (Value){t, offset(base.w, (int)bl.offsets[inner->u.field.index]),
-                               WIRE_NONE};
+                return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, offset(base.w, (int)bl.offsets[inner->u.field.index]), 0) : (Value){t, offset(base.w, (int)bl.offsets[inner->u.field.index]), WIRE_NONE};
             }
         }
         if (inner->kind == RS_EXPR_TUPLE_INDEX) {
@@ -10314,8 +10313,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                      l->mod->structs[bt.id].field_count);
             if (in_range) {
                 Layout bl = layout(l, bt);
-                return (Value){t, offset(base.w, (int)bl.offsets[inner->u.tuple_index.index]),
-                               WIRE_NONE};
+                return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, offset(base.w, (int)bl.offsets[inner->u.tuple_index.index]), 0) : (Value){t, offset(base.w, (int)bl.offsets[inner->u.tuple_index.index]), WIRE_NONE};
             }
         }
         if (inner->kind == RS_EXPR_UNARY &&
