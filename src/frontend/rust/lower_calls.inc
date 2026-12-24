@@ -1074,6 +1074,7 @@ static void drop_one(Lower *l, Binding b) {
     unsigned done = label();
     branch(OP_BRZ, read_slot(scalar(RS_TY_BOOL), b.live), done);
     call_resolved(l, b.drop, scalar(RS_TY_VOID), &b.value.w, 1);
+    if (b.live != WIRE_NONE) write_slot(b.live, num(0));
     mark(done);
 }
 static void cleanup(Lower *l, unsigned base) {
@@ -1091,5 +1092,12 @@ static void return_value(Lower *l, Value v) {
         v = unit();
     }
     cleanup(l, 0);
+    if (l->panic_jb != WIRE_NONE) {
+        Type parms[1] = { scalar(RS_TY_PTR) };
+        Wire uargs[1] = { l->panic_jb };
+        int uid = runtime_cfrt_fn(l, "cf_panic_unregister", scalar(RS_TY_VOID),
+                                  parms, 1);
+        call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
+    }
     node(OP_RET, flags(v.type), 0, v.w, WIRE_NONE, WIRE_NONE, 0);
 }

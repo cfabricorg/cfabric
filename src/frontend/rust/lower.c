@@ -64,6 +64,7 @@ typedef struct {
     const char *local_names[256];
     size_t local_name_lens[256];
     unsigned count;
+    Wire panic_jb; /* active panic handler jmp_buf frame, or WIRE_NONE */
     Loop *loop;
     Wire result;
     unsigned unroll;
@@ -2438,6 +2439,25 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             }
         }
     }
+    /* Panic handler for this frame: on unwind, drop live locals in
+     * reverse order, then re-panic to the next enclosing handler. */
+    l->panic_jb = WIRE_NONE;
+    unsigned panic_cleanup = label();
+    bool do_panic_handler = !(g_cf.cli_flags & CLI_VERILOG);
+    if (do_panic_handler) {
+        Wire jb = stack_bytes(l, 512, 8);
+        l->panic_jb = jb;
+        Type parms[1] = { scalar(RS_TY_PTR) };
+        int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
+        Wire sargs[1] = { jb };
+        Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
+        /* Branch before registering: longjmp resumes here with sr != 0
+         * and must not register the handler a second time. */
+        branch(OP_BRNZ, sr, panic_cleanup);
+        int rgid = runtime_cfrt_fn(l, "cf_panic_register", scalar(RS_TY_VOID),
+                                   parms, 1);
+        call(l, true, rgid, scalar(RS_TY_VOID), sargs, 1);
+    }
     for (size_t i = 0; i < fn->body.count; i++) statement(l, fn->body.items[i]);
     if (fn->body.tail) {
         Value v = typed_expr(l, fn->body.tail, ret);
@@ -2446,6 +2466,24 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         if (ret.kind == RS_TY_VOID) return_value(l, unit());
         else if (!indirect_result(l, ret)) return_value(l, value(scalar(RS_TY_I64), num(0)));
         else node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    }
+    if (do_panic_handler) {
+        Type parms[1] = { scalar(RS_TY_PTR) };
+        Wire uargs[1] = { l->panic_jb };
+        int uid = runtime_cfrt_fn(l, "cf_panic_unregister", scalar(RS_TY_VOID),
+                                  parms, 1);
+        call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
+        unsigned panic_end = label();
+        jump(panic_end);
+        mark(panic_cleanup);
+        cleanup(l, 0);
+        Wire zero = num(0);
+        Type iparms[1] = { scalar(RS_TY_I32) };
+        int pid = runtime_cfrt_fn(l, "cf_rust_panic", scalar(RS_TY_VOID),
+                                  iparms, 1);
+        call(l, true, pid, scalar(RS_TY_VOID), &zero, 1);
+        mark(panic_end);
+        l->panic_jb = WIRE_NONE;
     }
     c->end_node = g_cf.node_count;
     uint32_t opt_old_start = c->start_node;
