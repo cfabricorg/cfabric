@@ -13268,6 +13268,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (type_name_starts_with_ident(csd->name, csd->name_len, "String") &&
                 e->u.method_call.args.count == 0 &&
+                cml == 16 && memcmp(cmn, "split_whitespace", 16) == 0) {
+                e->type = RS_TY_STRUCT;
+                e->struct_id = rs_intern_split_ws_iter(ctx->mod);
+                e->elem_type = RS_TY_SLICE;
+                e->elem_struct_id = -1;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                e->u.method_call.recv_is_ref = true;
+                break;
+            }
+            if (type_name_starts_with_ident(csd->name, csd->name_len, "String") &&
+                e->u.method_call.args.count == 0 &&
                 ((cml == 6 && memcmp(cmn, "as_str", 6) == 0) ||
                  (cml == 8 && memcmp(cmn, "as_bytes", 8) == 0))) {
                 RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);

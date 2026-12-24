@@ -6355,6 +6355,30 @@ static Value method(Lower *l, const RsExpr *e) {
         }
         if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
             list->count == 0 &&
+            named(e->u.method_call.name, e->u.method_call.name_len,
+                  "split_whitespace")) {
+            RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+            Type rt = expr_type(e);
+            if (rt.kind == RS_TY_STRUCT && rt.id >= 0 &&
+                (size_t)rt.id < l->mod->struct_count &&
+                l->mod->structs[rt.id].iter_def > 0) {
+                int did = l->mod->structs[rt.id].iter_def - 1;
+                Wire dest = frame(l, rt);
+                Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
+                Wire slen = call(l, true, runtime_strlen(),
+                                 scalar(RS_TY_USIZE), &ptr, 1);
+                store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
+                store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
+                      num((uint64_t)did + 1));
+                store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0, ptr);
+                store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, slen);
+                store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_POS), 0, num(0));
+                return value(rt, dest);
+            }
+            return default_value(l, rt);
+        }
+        if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+            list->count == 0 &&
             (named(e->u.method_call.name, e->u.method_call.name_len, "as_str") ||
              named(e->u.method_call.name, e->u.method_call.name_len, "as_bytes"))) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);

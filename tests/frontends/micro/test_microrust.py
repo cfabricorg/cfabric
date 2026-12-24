@@ -6105,6 +6105,22 @@ def test_general_vec_iter_adapters():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_split_whitespace():
+    # split_whitespace on an owned String receiver (not just &str):
+    # checker container branch types it as the SPLIT_WS iterator and
+    # lowering builds its state from the String data pointer/length.
+    src = (
+        "fn main() {\n"
+        "    let s = \"aa bb cc\".to_string();\n"
+        "    let v: Vec<&str> = s.split_whitespace().collect();\n"
+        "    assert_eq!(v.len(), 3);\n"
+        "    assert_eq!(v[1], \"bb\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6449,6 +6465,7 @@ def main():
     test_general_range_patterns()
     test_general_env_vars()
     test_general_vec_iter_adapters()
+    test_general_string_split_whitespace()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
