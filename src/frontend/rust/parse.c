@@ -7642,6 +7642,7 @@ static RsExpr *parse_primary(RsParser *p) {
         }
         if (((tok.text_len == 3 && (memcmp(tok.text, "mem", 3) == 0 ||
                                     memcmp(tok.text, "ptr", 3) == 0 ||
+                                    memcmp(tok.text, "str", 3) == 0 ||
                                     memcmp(tok.text, "cmp", 3) == 0)) ||
              (tok.text_len == 6 && memcmp(tok.text, "marker", 6) == 0)) &&
             cur(p)->kind == RS_TOK_COLONCOLON &&

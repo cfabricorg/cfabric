@@ -309,6 +309,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     }
     bool bare_mod = (core_tok.text_len == 3 && !memcmp(core_tok.text, "mem", 3)) ||
                     (core_tok.text_len == 3 && !memcmp(core_tok.text, "ptr", 3)) ||
+                    (core_tok.text_len == 3 && !memcmp(core_tok.text, "str", 3)) ||
                     (core_tok.text_len == 3 && !memcmp(core_tok.text, "cmp", 3)) ||
                     (core_tok.text_len == 6 && !memcmp(core_tok.text, "marker", 6));
     bool turbofish_next = false;
@@ -784,6 +785,15 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
         call->u.call.name = "once";
         call->u.call.name_len = 4;
+        call->struct_id = -1;
+        rs_expr_list_push(arena, &call->u.call.args, a);
+        return call;
+    }
+    if (mod_tok.text_len == 3 && !memcmp(mod_tok.text, "str", 3) &&
+        fn_tok.text_len == 19 && !memcmp(fn_tok.text, "from_utf8_unchecked", 19) && a) {
+        RsExpr *call = rs_new_expr(arena, RS_EXPR_CALL, core_tok.span);
+        call->u.call.name = "__cf_str_from_utf8_unchecked";
+        call->u.call.name_len = 28;
         call->struct_id = -1;
         rs_expr_list_push(arena, &call->u.call.args, a);
         return call;

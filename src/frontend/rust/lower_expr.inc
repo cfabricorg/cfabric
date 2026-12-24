@@ -8666,6 +8666,12 @@ static Value expression(Lower *l, const RsExpr *e) {
                 put(l, dest, (int)tl.offsets[1], value(receiver_t, rf));
             return value(t, dest);
         }
+        if (!e->u.call.callee_expr && e->u.call.name_len == 28 &&
+            memcmp(e->u.call.name, "__cf_str_from_utf8_unchecked", 28) == 0 &&
+            e->u.call.args.count == 1) {
+            /* Unchecked: the bytes are already a valid &str slice. */
+            return typed_expr(l, e->u.call.args.items[0], t);
+        }
         if (!e->u.call.callee_expr && e->u.call.name_len == 18 &&
             memcmp(e->u.call.name, "__cf_str_from_utf8", 18) == 0 &&
             e->u.call.args.count == 1) {
@@ -9006,8 +9012,13 @@ static Value expression(Lower *l, const RsExpr *e) {
                 (size_t)base.type.id < l->mod->ptr_count) {
                 Type bt = base.type;
                 base.type = element(l, bt);
-                if (base.type.kind == RS_TY_ARRAY || base.type.kind == RS_TY_SLICE) {
-                    Wire ptr = load(scalar(RS_TY_PTR), base.w, 0);
+                if (base.type.kind == RS_TY_ARRAY) {
+                    return value(t, indexed(l, base.w, el, i));
+                }
+                if (base.type.kind == RS_TY_SLICE) {
+                    Wire ptr = base.hi != WIRE_NONE
+                                   ? base.w
+                                   : load(scalar(RS_TY_PTR), base.w, 0);
                     return value(t, indexed(l, ptr, el, i));
                 }
             }

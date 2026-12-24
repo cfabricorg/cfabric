@@ -4942,6 +4942,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_CALL: {
         if (!e->u.call.callee_expr && check_simd_intrinsic(ctx, e)) break;
+        if (!e->u.call.callee_expr && e->u.call.name_len == 28 &&
+            memcmp(e->u.call.name, "__cf_str_from_utf8_unchecked", 28) == 0 &&
+            e->u.call.args.count == 1) {
+            check_expr(ctx, e->u.call.args.items[0]);
+            e->type = RS_TY_SLICE;
+            e->struct_id = rs_intern_slice(ctx->mod, RS_TY_U8, -1, false);
+            e->elem_type = RS_TY_U8;
+            e->elem_struct_id = -1;
+            break;
+        }
         if (!e->u.call.callee_expr && e->u.call.name_len == 18 &&
             memcmp(e->u.call.name, "__cf_str_from_utf8", 18) == 0 &&
             e->u.call.args.count == 1) {
