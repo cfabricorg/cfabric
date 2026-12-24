@@ -1317,6 +1317,36 @@ static bool const_scalar_value(Lower *l, Type t, const RsExpr *e, uint64_t *out)
             if (ok) return true;
         }
     }
+    if (e->kind == RS_EXPR_IF && e->u.if_expr.cond &&
+        e->u.if_expr.cond->kind == RS_EXPR_BOOL) {
+        /* Block expression with a literal-true condition (make_block_expr). */
+        if (e->u.if_expr.cond->u.bool_val)
+            return const_scalar_value(l, t, e->u.if_expr.then_blk.tail, out);
+        if (e->u.if_expr.has_else)
+            return const_scalar_value(l, t, e->u.if_expr.else_blk.tail, out);
+        return false;
+    }
+    if (e->kind == RS_EXPR_CAST)
+        return const_scalar_value(l, t, e->u.cast.expr, out);
+    if (e->kind == RS_EXPR_BINARY) {
+        uint64_t a = 0, b = 0;
+        if (!const_scalar_value(l, t, e->u.binary.lhs, &a) ||
+            !const_scalar_value(l, t, e->u.binary.rhs, &b))
+            return false;
+        switch (e->u.binary.op) {
+        case RS_BIN_ADD: *out = a + b; return true;
+        case RS_BIN_SUB: *out = a - b; return true;
+        case RS_BIN_MUL: *out = a * b; return true;
+        case RS_BIN_DIV: if (!b) return false; *out = a / b; return true;
+        case RS_BIN_MOD: if (!b) return false; *out = a % b; return true;
+        case RS_BIN_BITAND: *out = a & b; return true;
+        case RS_BIN_BITOR: *out = a | b; return true;
+        case RS_BIN_BITXOR: *out = a ^ b; return true;
+        case RS_BIN_SHL: *out = a << (b & 63); return true;
+        case RS_BIN_SHR: *out = a >> (b & 63); return true;
+        default: return false;
+        }
+    }
     return false;
 }
 
