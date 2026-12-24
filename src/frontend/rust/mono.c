@@ -14246,6 +14246,12 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     inst.source = tpl->source;
+                    inst.template_fidx = (int)(tpl - ctx->mod->fns);
+                    inst.template_arg_count = tpl->type_param_count < 8 ? tpl->type_param_count : 8;
+                    for (size_t k9 = 0; k9 < inst.template_arg_count; k9++) {
+                        inst.template_args[k9] = tp_types[k9];
+                        inst.template_arg_sids[k9] = tp_sids[k9];
+                    }
 
 
 

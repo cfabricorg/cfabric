@@ -5693,11 +5693,31 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 memcpy(nesids, fn->template_arg_elem_sids, sizeof(nesids));
                 memcpy(nalens, fn->template_arg_array_lens, sizeof(nalens));
                 bool improved = false;
+                RsTypeKind prev_args[8], prev_etys[8];
+                int prev_sids[8], prev_esids[8];
+                size_t prev_alens[8];
+                for (size_t k = 0; k < 8; k++) {
+                    prev_args[k] = nargs[k];
+                    prev_sids[k] = nsids[k];
+                    prev_etys[k] = netys[k];
+                    prev_esids[k] = nesids[k];
+                    prev_alens[k] = nalens[k];
+                }
                 for (size_t i = 0;
                      i < e->u.call.args.count && i < tpl->param_count; i++) {
-                    if (!tpl->params[i].type_param) continue;
                     const RsExpr *arg = e->u.call.args.items[i];
                     if (!arg) continue;
+                    /* Params that merely mention a type parameter
+                     * (Vec<T>, &[T], Option<T>, ...) still determine it
+                     * from the checked argument type. */
+                    infer_tpl_type_arg(ctx->mod, tpl->params[i].type,
+                                       tpl->params[i].struct_id,
+                                       tpl->params[i].elem_type,
+                                       tpl->params[i].elem_struct_id,
+                                       arg->type, arg->struct_id,
+                                       arg->elem_type, arg->elem_struct_id,
+                                       nargs, nsids, netys, nesids);
+                    if (!tpl->params[i].type_param) continue;
                     for (size_t k = 0;
                          k < fn->template_arg_count && k < 8; k++) {
                         if (tpl->type_params[k].is_const) continue;
@@ -5736,6 +5756,42 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             }
                         }
                         break;
+                    }
+                }
+                /* Never overwrite template arguments the mono copy already
+                 * resolved concretely (e.g. closure types carrying capture
+                 * forwarding): only placeholders may be refined. */
+                for (size_t k = 0; k < fn->template_arg_count && k < 8; k++) {
+                    bool was_placeholder0 =
+                        rs_type_is_unresolved(prev_args[k]) ||
+                        ((prev_args[k] == RS_TY_PTR || prev_args[k] == RS_TY_SLICE ||
+                          prev_args[k] == RS_TY_STRUCT || prev_args[k] == RS_TY_ENUM ||
+                          prev_args[k] == RS_TY_TUPLE || prev_args[k] == RS_TY_DYN) &&
+                         prev_sids[k] < 0);
+                    if (!was_placeholder0) {
+                        nargs[k] = prev_args[k];
+                        nsids[k] = prev_sids[k];
+                        netys[k] = prev_etys[k];
+                        nesids[k] = prev_esids[k];
+                        nalens[k] = prev_alens[k];
+                    }
+                }
+                if (!improved) {
+                    for (size_t k = 0; k < fn->template_arg_count && k < 8; k++) {
+                        bool was_placeholder =
+                            rs_type_is_unresolved(prev_args[k]) ||
+                            ((prev_args[k] == RS_TY_PTR || prev_args[k] == RS_TY_SLICE ||
+                              prev_args[k] == RS_TY_STRUCT || prev_args[k] == RS_TY_ENUM ||
+                              prev_args[k] == RS_TY_TUPLE || prev_args[k] == RS_TY_DYN) &&
+                             prev_sids[k] < 0);
+                        bool now_placeholder =
+                            rs_type_is_unresolved(nargs[k]) ||
+                            ((nargs[k] == RS_TY_PTR || nargs[k] == RS_TY_SLICE ||
+                              nargs[k] == RS_TY_STRUCT || nargs[k] == RS_TY_ENUM ||
+                              nargs[k] == RS_TY_TUPLE || nargs[k] == RS_TY_DYN) &&
+                             nsids[k] < 0);
+                        if (was_placeholder && !now_placeholder)
+                            improved = true;
                     }
                 }
                 if (improved) {

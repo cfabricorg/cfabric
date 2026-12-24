@@ -5710,6 +5710,25 @@ def test_general_ref_to_array_generic_param():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_call_refinement_through_vec_param():
+    # A generic call whose type argument is only determined through a
+    # Vec<T> parameter (inferred as unresolved by mono inside a
+    # closure) must be refined by the checker from the checked
+    # argument type instead of keeping a Vec__unknown copy.
+    src = (
+        "fn sum_vec<T>(v: Vec<T>) -> usize { v.len() }\n"
+        "fn apply<F: FnMut(&i32)>(x: &i32, mut f: F) { f(x); }\n"
+        "fn main() {\n"
+        "    let v = vec![1, 2, 3];\n"
+        "    let mut sum = 0;\n"
+        "    apply(&1, |i| { let w = v.clone(); sum += sum_vec(w); });\n"
+        "    assert_eq!(sum, 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5915,6 +5934,7 @@ def main():
     test_general_ref_pattern_array_binding()
     test_general_macro_mixed_pattern_matching()
     test_general_ref_to_array_generic_param()
+    test_general_generic_call_refinement_through_vec_param()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
