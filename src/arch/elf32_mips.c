@@ -1,11 +1,11 @@
 /* ============================================================================
- * CFabric - MIPS32 (ELF32, big-endian) Relocatable Object Writer
+ * CFabric - MIPS32 (ELF32) Relocatable Object Writer
  *
  * Emits an ET_REL / EM_MIPS object from the machine code produced by
  * bitstream_mips32.c, so MIPS32 translation units can be compiled one at a
  * time and linked with a MIPS ELF linker (ld.lld -m elf32btsmip,
  * mips-linux-gnu-ld).  MIPS uses REL relocations (the addend lives in the
- * instruction or data word) and every ELF field is big-endian.
+ * instruction or data word) and all fields follow the target byte order.
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "cf_elf.h"
@@ -260,13 +260,15 @@ static int global_symbol(uint32_t id) {
     return s_global_sym[id];
 }
 
-/* --- Big-endian ELF serialisation ------------------------------------------ */
+/* --- Target-endian ELF serialisation ------------------------------------------ */
 
 static void w16(FILE *o, uint16_t v) {
+    if (cf_mips_le()) v = __builtin_bswap16(v);
     uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v };
     fwrite(b, 1, 2, o);
 }
 static void w32(FILE *o, uint32_t v) {
+    if (cf_mips_le()) v = __builtin_bswap32(v);
     uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
     fwrite(b, 1, 4, o);
 }
@@ -291,8 +293,9 @@ static void w_rel(FILE *o, const Elf32Rel *r) {
     w32(o, r->r_offset); w32(o, r->r_info);
 }
 
-/* Write a 32-bit big-endian addend into the data image at `off`. */
+/* Write a 32-bit addend into the data image at `off`. */
 static void data_set32(uint32_t off, uint32_t v) {
+    if (cf_mips_le()) v = __builtin_bswap32(v);
     s_data.p[off + 0] = (uint8_t)(v >> 24);
     s_data.p[off + 1] = (uint8_t)(v >> 16);
     s_data.p[off + 2] = (uint8_t)(v >> 8);
@@ -621,7 +624,7 @@ bool cf_elf32_mips_write(FILE *out) {
     memset(&eh, 0, sizeof(eh));
     eh.e_ident[0] = 0x7F; eh.e_ident[1] = 'E'; eh.e_ident[2] = 'L'; eh.e_ident[3] = 'F';
     eh.e_ident[4] = 1;   /* ELFCLASS32 */
-    eh.e_ident[5] = 2;   /* ELFDATA2MSB */
+    eh.e_ident[5] = cf_mips_le() ? 1 : 2;
     eh.e_ident[6] = 1;
     eh.e_type = 1;
     eh.e_machine = 8;   /* EM_MIPS */

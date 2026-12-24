@@ -77,15 +77,18 @@ static uint32_t h32append(uint8_t **buf, uint32_t *len, uint32_t *cap,
     return at;
 }
 static uint32_t h32align(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
-static void h32put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+static void h32put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
 static void h32put32be(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
 }
-static uint32_t h32get32(uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
-static uint32_t h32get32be(uint8_t *p) {
-    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-           ((uint32_t)p[2] << 8) | p[3];
+static uint32_t h32get32(const uint8_t *p) {
+    if (cf_target_big_endian())
+        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+    return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0];
 }
 static char *h32strdup(const char *s) {
     size_t n = strlen(s ? s : "") + 1;
@@ -94,16 +97,12 @@ static char *h32strdup(const char *s) {
     memcpy(r, s ? s : "", n);
     return r;
 }
-static bool h32_big_endian(void) {
-    return g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_MIPS32 ||
-           g_cf.target_arch == ARCH_OR1K;
-}
 static void h32e16(uint8_t *p, uint16_t v) {
-    if (h32_big_endian()) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+    if (cf_target_big_endian()) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
     else { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 }
 static void h32e32(uint8_t *p, uint32_t v) {
-    if (h32_big_endian()) h32put32be(p, v);
+    if (cf_target_big_endian()) h32put32be(p, v);
     else h32put32(p, v);
 }
 
@@ -550,15 +549,15 @@ static void h32_patch_call(int arch, uint8_t *text, uint32_t off, uint32_t targe
     } else if (arch == ARCH_PPC32) {
         int32_t delta = (int32_t)target_va - (int32_t)(text_va + off);
         uint32_t w = (18u << 26) | ((uint32_t)delta & 0x03fffffcu) | 1u;
-        h32put32be(p, w);
+        h32e32(p, w);
     } else if (arch == ARCH_MIPS32) {
         uint32_t w = (3u << 26) | ((target_va >> 2) & 0x03ffffffu);
-        h32put32be(p, w);
+        h32e32(p, w);
     } else if (arch == ARCH_OR1K) {
         int32_t delta = (int32_t)target_va - (int32_t)(text_va + off);
-        uint32_t old = h32get32be(p);
+        uint32_t old = h32get32(p);
         uint32_t w = (old & 0xfc000000u) | (((uint32_t)delta >> 2) & 0x03ffffffu);
-        h32put32be(p, w);
+        h32e32(p, w);
     }
 }
 
@@ -575,8 +574,7 @@ static void h32_patch_abs(int arch, uint8_t *text, uint32_t off, uint32_t val, u
         return;
     }
     if (kind == HF_ABS_WORD) {
-        if (h32_big_endian()) h32put32be(p, val);
-        else h32put32(p, val);
+        h32e32(p, val);
         return;
     }
     /* HF_ABS_PAIR */
@@ -589,29 +587,21 @@ static void h32_patch_abs(int arch, uint8_t *text, uint32_t off, uint32_t val, u
         w1 = (w1 & 0x000fffffu) | (((uint32_t)lo & 0xfffu) << 20);
         h32put32(p, w0);
         h32put32(p + 4, w1);
-    } else if (arch == ARCH_PPC32) {
-        uint32_t w0 = h32get32be(p);
-        uint32_t w1 = h32get32be(p + 4);
+    } else if (arch == ARCH_MIPS32 || arch == ARCH_PPC32) {
+        uint32_t w0 = h32get32(p);
+        uint32_t w1 = h32get32(p + 4);
         uint32_t hi = (val + 0x8000u) >> 16;
         w0 = (w0 & 0xffff0000u) | (hi & 0xffffu);
         w1 = (w1 & 0xffff0000u) | (val & 0xffffu);
-        h32put32be(p, w0);
-        h32put32be(p + 4, w1);
-    } else if (arch == ARCH_MIPS32) {
-        uint32_t w0 = h32get32be(p);
-        uint32_t w1 = h32get32be(p + 4);
-        uint32_t hi = (val + 0x8000u) >> 16;
-        w0 = (w0 & 0xffff0000u) | (hi & 0xffffu);
-        w1 = (w1 & 0xffff0000u) | (val & 0xffffu);
-        h32put32be(p, w0);
-        h32put32be(p + 4, w1);
+        h32e32(p, w0);
+        h32e32(p + 4, w1);
     } else if (arch == ARCH_OR1K) {
-        uint32_t w0 = h32get32be(p);
-        uint32_t w1 = h32get32be(p + 4);
+        uint32_t w0 = h32get32(p);
+        uint32_t w1 = h32get32(p + 4);
         w0 = (w0 & 0xffff0000u) | ((val >> 16) & 0xffffu);
         w1 = (w1 & 0xffff0000u) | (val & 0xffffu);
-        h32put32be(p, w0);
-        h32put32be(p + 4, w1);
+        h32e32(p, w0);
+        h32e32(p + 4, w1);
     }
 }
 
@@ -620,8 +610,7 @@ static uint32_t h32_emit_entry(int arch, uint8_t *e, uint32_t cap, const H32Agg 
                                const uint32_t *init_vas, uint32_t ninits) {
     (void)agg;
     uint32_t off = 0;
-    #define E32(w) do { h32put32(e + off, (uint32_t)(w)); off += 4; } while (0)
-    #define E32BE(w) do { h32put32be(e + off, (uint32_t)(w)); off += 4; } while (0)
+    #define E32(w) do { h32e32(e + off, (uint32_t)(w)); off += 4; } while (0)
     if (arch == ARCH_ARM32) {
         Arm32Buf b = { .buf = e, .off = 0, .cap = cap };
         for (uint32_t i = 0; i < ninits; i++) {
@@ -668,67 +657,66 @@ static uint32_t h32_emit_entry(int arch, uint8_t *e, uint32_t cap, const H32Agg 
         #undef RV_LI
         return off;
     } else if (arch == ARCH_PPC32) {
-        #define PPC_LI(rd,val) do { uint32_t _v=(uint32_t)(val); E32BE((15u<<26)|((rd)<<21)|((_v>>16)&0xffffu)); E32BE((24u<<26)|((rd)<<21)|((rd)<<16)|(_v&0xffffu)); } while (0)
-        for (uint32_t i = 0; i < ninits; i++) { PPC_LI(12, init_vas[i]); E32BE((31u<<26)|(12u<<21)|(467u<<1)); E32BE((19u<<26)|(20u<<21)|(528u<<1)|1u); }
-        E32BE((32u<<26)|(4u<<21)|(1u<<16));          /* lwz r4,0(r1) argc */
-        E32BE((14u<<26)|(5u<<21)|(1u<<16)|4u);       /* addi r5,r1,4 argv */
+        #define PPC_LI(rd,val) do { uint32_t _v=(uint32_t)(val); E32((15u<<26)|((rd)<<21)|((_v>>16)&0xffffu)); E32((24u<<26)|((rd)<<21)|((rd)<<16)|(_v&0xffffu)); } while (0)
+        for (uint32_t i = 0; i < ninits; i++) { PPC_LI(12, init_vas[i]); E32((31u<<26)|(12u<<21)|(467u<<1)); E32((19u<<26)|(20u<<21)|(528u<<1)|1u); }
+        E32((32u<<26)|(4u<<21)|(1u<<16));          /* lwz r4,0(r1) argc */
+        E32((14u<<26)|(5u<<21)|(1u<<16)|4u);       /* addi r5,r1,4 argv */
         PPC_LI(3, main_va);
-        E32BE((14u<<26)|(6u<<21)|6u);                /* li r6,0 */
-        E32BE((14u<<26)|(7u<<21)|7u);
-        E32BE((14u<<26)|(8u<<21)|8u);
-        E32BE((31u<<26)|(1u<<21)|(9u<<16)|(1u<<11)|(444u<<1)); /* mr r9,r1 */
+        E32((14u<<26)|(6u<<21)|6u);                /* li r6,0 */
+        E32((14u<<26)|(7u<<21)|7u);
+        E32((14u<<26)|(8u<<21)|8u);
+        E32((31u<<26)|(1u<<21)|(9u<<16)|(1u<<11)|(444u<<1)); /* mr r9,r1 */
         PPC_LI(12, start_thunk_va);
-        E32BE((31u<<26)|(12u<<21)|(467u<<1));        /* mtctr r12 */
-        E32BE((19u<<26)|(20u<<21)|(528u<<1)|1u);     /* bctrl */
-        E32BE((18u<<26));                            /* b . */
+        E32((31u<<26)|(12u<<21)|(467u<<1));        /* mtctr r12 */
+        E32((19u<<26)|(20u<<21)|(528u<<1)|1u);     /* bctrl */
+        E32((18u<<26));                            /* b . */
         #undef PPC_LI
         return off;
     } else if (arch == ARCH_MIPS32) {
-        #define M_LI(rt,val) do { uint32_t _v=(uint32_t)(val); E32BE((0x0fu<<26)|((rt)<<16)|((_v>>16)&0xffffu)); E32BE((0x0du<<26)|((rt)<<21)|((rt)<<16)|(_v&0xffffu)); } while (0)
-        for (uint32_t i = 0; i < ninits; i++) { M_LI(25, init_vas[i]); E32BE((25u<<21)|(31u<<11)|0x09u); E32BE(0); }
-        E32BE((0x23u<<26)|(29u<<21)|(8u<<16));       /* lw t0,0(sp) */
-        E32BE((0x09u<<26)|(29u<<21)|(9u<<16)|4u);    /* addiu t1,sp,4 */
-        E32BE((0x09u<<26)|(29u<<21)|(29u<<16)|(uint16_t)-32); /* addiu sp,sp,-32 */
-        E32BE((0x2bu<<26)|(29u<<21)|(0u<<16)|16u);   /* sw zero,16(sp) */
-        E32BE((0x2bu<<26)|(29u<<21)|(0u<<16)|20u);
-        E32BE((0x2bu<<26)|(29u<<21)|(8u<<16)|24u);
+        #define M_LI(rt,val) do { uint32_t _v=(uint32_t)(val); E32((0x0fu<<26)|((rt)<<16)|((_v>>16)&0xffffu)); E32((0x0du<<26)|((rt)<<21)|((rt)<<16)|(_v&0xffffu)); } while (0)
+        for (uint32_t i = 0; i < ninits; i++) { M_LI(25, init_vas[i]); E32((25u<<21)|(31u<<11)|0x09u); E32(0); }
+        E32((0x23u<<26)|(29u<<21)|(8u<<16));       /* lw t0,0(sp) */
+        E32((0x09u<<26)|(29u<<21)|(9u<<16)|4u);    /* addiu t1,sp,4 */
+        E32((0x09u<<26)|(29u<<21)|(29u<<16)|(uint16_t)-32); /* addiu sp,sp,-32 */
+        E32((0x2bu<<26)|(29u<<21)|(0u<<16)|16u);   /* sw zero,16(sp) */
+        E32((0x2bu<<26)|(29u<<21)|(0u<<16)|20u);
+        E32((0x2bu<<26)|(29u<<21)|(8u<<16)|24u);
         M_LI(4, main_va);                            /* a0 */
-        E32BE((0u<<21)|(8u<<16)|(5u<<11)|0x21u);     /* addu a1,t0,zero */
-        E32BE((0u<<21)|(9u<<16)|(6u<<11)|0x21u);     /* addu a2,t1,zero */
-        E32BE((0u<<21)|(0u<<16)|(7u<<11)|0x21u);     /* addu a3,zero,zero */
+        E32((0u<<21)|(8u<<16)|(5u<<11)|0x21u);     /* addu a1,t0,zero */
+        E32((0u<<21)|(9u<<16)|(6u<<11)|0x21u);     /* addu a2,t1,zero */
+        E32((0u<<21)|(0u<<16)|(7u<<11)|0x21u);     /* addu a3,zero,zero */
         M_LI(25, start_thunk_va);
-        E32BE((25u<<21)|(31u<<11)|0x09u);            /* jalr t9 */
-        E32BE(0);                                    /* nop */
-        E32BE((0x04u<<26)|(uint16_t)-1);             /* b . */
-        E32BE(0);
+        E32((25u<<21)|(31u<<11)|0x09u);            /* jalr t9 */
+        E32(0);                                    /* nop */
+        E32((0x04u<<26)|(uint16_t)-1);             /* b . */
+        E32(0);
         #undef M_LI
         return off;
     } else if (arch == ARCH_OR1K) {
-        #define O_LI(rd,val) do { uint32_t _v=(uint32_t)(val); E32BE((0x06u<<26)|((rd)<<21)|((_v>>16)&0xffffu)); E32BE((0x2au<<26)|((rd)<<21)|((rd)<<16)|(_v&0xffffu)); } while (0)
+        #define O_LI(rd,val) do { uint32_t _v=(uint32_t)(val); E32((0x06u<<26)|((rd)<<21)|((_v>>16)&0xffffu)); E32((0x2au<<26)|((rd)<<21)|((rd)<<16)|(_v&0xffffu)); } while (0)
         for (uint32_t i = 0; i < ninits; i++) {
             O_LI(13, init_vas[i]);
-            E32BE(0x48000000u | (13u << 11)); /* l.jalr r13 */
-            E32BE(0x15000000u);              /* nop */
+            E32(0x48000000u | (13u << 11)); /* l.jalr r13 */
+            E32(0x15000000u);              /* nop */
         }
-        E32BE((0x21u<<26)|(4u<<21)|(1u<<16));        /* l.lwz r4,0(r1) */
-        E32BE((0x27u<<26)|(5u<<21)|(1u<<16)|4u);     /* l.addi r5,r1,4 */
+        E32((0x21u<<26)|(4u<<21)|(1u<<16));        /* l.lwz r4,0(r1) */
+        E32((0x27u<<26)|(5u<<21)|(1u<<16)|4u);     /* l.addi r5,r1,4 */
         O_LI(3, main_va);
-        E32BE((0x27u<<26)|(6u<<21)|6u);              /* li r6,0 */
-        E32BE((0x27u<<26)|(7u<<21)|7u);
-        E32BE((0x27u<<26)|(8u<<21)|8u);
-        E32BE((0x38u<<26)|(10u<<21)|(1u<<16));       /* l.add r10,r1,r0 */
-        E32BE((0x27u<<26)|(1u<<21)|(1u<<16)|(uint16_t)-8); /* addi sp,sp,-8 */
-        E32BE((0x35u<<26)|(10u<<16)|(1u<<11));       /* sw r10,0(r1) */
+        E32((0x27u<<26)|(6u<<21)|6u);              /* li r6,0 */
+        E32((0x27u<<26)|(7u<<21)|7u);
+        E32((0x27u<<26)|(8u<<21)|8u);
+        E32((0x38u<<26)|(10u<<21)|(1u<<16));       /* l.add r10,r1,r0 */
+        E32((0x27u<<26)|(1u<<21)|(1u<<16)|(uint16_t)-8); /* addi sp,sp,-8 */
+        E32((0x35u<<26)|(10u<<16)|(1u<<11));       /* sw r10,0(r1) */
         O_LI(13, start_thunk_va);
-        E32BE(0x48000000u | (13u << 11));            /* l.jalr r13 */
-        E32BE(0x15000000u);                          /* nop */
-        E32BE(0x00000000u);                          /* l.j . */
-        E32BE(0x15000000u);
+        E32(0x48000000u | (13u << 11));            /* l.jalr r13 */
+        E32(0x15000000u);                          /* nop */
+        E32(0x00000000u);                          /* l.j . */
+        E32(0x15000000u);
         #undef O_LI
         return off;
     }
     #undef E32
-    #undef E32BE
     return off;
 }
 
@@ -1078,11 +1066,11 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             h32put32be(t + 16, (19u << 26) | (20u << 21) | (528u << 1));
         } else if (arch == ARCH_MIPS32) {
             uint32_t v = (uint32_t)slot;
-            h32put32be(t, (0x0fu << 26) | (25u << 16) | ((v >> 16) & 0xffffu));
-            h32put32be(t + 4, (0x0du << 26) | (25u << 21) | (25u << 16) | (v & 0xffffu));
-            h32put32be(t + 8, (0x23u << 26) | (25u << 21) | (25u << 16));
-            h32put32be(t + 12, (25u << 21) | 0x08u);
-            h32put32be(t + 16, 0);
+            h32e32(t, (0x0fu << 26) | (25u << 16) | ((v >> 16) & 0xffffu));
+            h32e32(t + 4, (0x0du << 26) | (25u << 21) | (25u << 16) | (v & 0xffffu));
+            h32e32(t + 8, (0x23u << 26) | (25u << 21) | (25u << 16));
+            h32e32(t + 12, (25u << 21) | 0x08u);
+            h32e32(t + 16, 0);
         } else if (arch == ARCH_OR1K) {
             uint32_t v = (uint32_t)slot;
             h32put32be(t, (0x06u << 26) | (13u << 21) | ((v >> 16) & 0xffffu));
@@ -1177,39 +1165,20 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             h32put32(text + f->off, 0);
             break;
         case ARCH_PPC32:
-            if (f->kind == HF_ABS_PAIR) {
-                h32put32be(text + f->off, h32get32be(text + f->off) & 0xffff0000u);
-                h32put32be(text + f->off + 4, h32get32be(text + f->off + 4) & 0xffff0000u);
-                typ = 6; type2 = 4; off2 = f->off + 6;
-                ADD_REL((uint32_t)(text_va + f->off), sym, typ, 0);
-                ADD_REL((uint32_t)(text_va + off2), sym, type2, 0);
-            } else {
-                h32put32be(text + f->off, 0);
-                ADD_REL((uint32_t)(text_va + f->off), sym, 1, 0);
-            }
-            continue;
         case ARCH_MIPS32:
-            if (f->kind == HF_ABS_PAIR) {
-                h32put32be(text + f->off, h32get32be(text + f->off) & 0xffff0000u);
-                h32put32be(text + f->off + 4, h32get32be(text + f->off + 4) & 0xffff0000u);
-                ADD_REL((uint32_t)(text_va + f->off), sym, 5, 0);
-                ADD_REL((uint32_t)(text_va + f->off + 4), sym, 6, 0);
-            } else {
-                h32put32be(text + f->off, 0);
-                ADD_REL((uint32_t)(text_va + f->off), sym, 2, 0);
-            }
-            continue;
         case ARCH_OR1K:
             if (f->kind == HF_ABS_PAIR) {
-                h32put32be(text + f->off, h32get32be(text + f->off) & 0xffff0000u);
-                h32put32be(text + f->off + 4, h32get32be(text + f->off + 4) & 0xffff0000u);
-                ADD_REL((uint32_t)(text_va + f->off), sym, 5, 0);
-                ADD_REL((uint32_t)(text_va + f->off + 4), sym, 4, 0);
+                uint8_t *p = text + f->off;
+                h32e32(p, h32get32(p) & 0xffff0000u);
+                h32e32(p + 4, h32get32(p + 4) & 0xffff0000u);
+                typ = arch == ARCH_PPC32 ? 6 : 5;
+                type2 = arch == ARCH_MIPS32 ? 6 : 4;
+                off2 = f->off + (arch == ARCH_PPC32 ? 6 : 4);
             } else {
-                h32put32be(text + f->off, 0);
-                ADD_REL((uint32_t)(text_va + f->off), sym, 1, 0);
+                h32e32(text + f->off, 0);
+                typ = arch == ARCH_MIPS32 ? 2 : 1;
             }
-            continue;
+            break;
         default: break;
         }
         ADD_REL((uint32_t)(text_va + f->off), sym, typ, 0);
@@ -1224,24 +1193,12 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
             if (arch == ARCH_ARM32) {
                 h32put32(text + im[i].thunk_off + 8u, 0);
                 ADD_REL(th + 8u, sym, 2, 0); /* literal word ABS32 */
-            } else if (arch == ARCH_PPC32) {
+            } else {
                 uint8_t *t = text + im[i].thunk_off;
-                h32put32be(t, h32get32be(t) & 0xffff0000u);
-                h32put32be(t + 4, h32get32be(t + 4) & 0xffff0000u);
-                ADD_REL(th, sym, 6, 0);
-                ADD_REL(th + 4u, sym, 4, 0);
-            } else if (arch == ARCH_MIPS32) {
-                uint8_t *t = text + im[i].thunk_off;
-                h32put32be(t, h32get32be(t) & 0xffff0000u);
-                h32put32be(t + 4, h32get32be(t + 4) & 0xffff0000u);
-                ADD_REL(th, sym, 5, 0);
-                ADD_REL(th + 4u, sym, 6, 0);
-            } else if (arch == ARCH_OR1K) {
-                uint8_t *t = text + im[i].thunk_off;
-                h32put32be(t, h32get32be(t) & 0xffff0000u);
-                h32put32be(t + 4, h32get32be(t + 4) & 0xffff0000u);
-                ADD_REL(th, sym, 5, 0);
-                ADD_REL(th + 4u, sym, 4, 0);
+                h32e32(t, h32get32(t) & 0xffff0000u);
+                h32e32(t + 4, h32get32(t + 4) & 0xffff0000u);
+                ADD_REL(th, sym, arch == ARCH_PPC32 ? 6 : 5, 0);
+                ADD_REL(th + 4u, sym, arch == ARCH_MIPS32 ? 6 : 4, 0);
             }
         }
     }
@@ -1263,8 +1220,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
                            arch == ARCH_MIPS32 ? 2u : 1u;
             ADD_REL((uint32_t)(rw_va + p->off), sym, typ, 0);
             /* field stays zero for loader-written value */
-        } else if (h32_big_endian()) h32put32be(file + data_off + p->off, val);
-        else h32put32(file + data_off + p->off, val);
+        } else h32e32(file + data_off + p->off, val);
     }
     /* Entry stub only for executables. */
     if (!shared) {
@@ -1401,7 +1357,7 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
     static const uint8_t ident[16] = {0x7f, 'E', 'L', 'F', 1, 1, 1, 0};
     memcpy(file, ident, 7);
     file[7] = cf_elf_osabi_byte();
-    file[5] = h32_big_endian() ? 2 : 1;
+    file[5] = cf_target_big_endian() ? 2 : 1;
     h32e16(file + 16, shared ? 3 : 2);
     h32e16(file + 18, h32_e_machine());
     h32e32(file + 20, 1);

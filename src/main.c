@@ -3816,7 +3816,7 @@ int main(int argc, char **argv) {
           (g_cf.target_os == CF_OS_ZOS && g_os_sel == OS_SEL_ZOS)))
         cf_die(0, "s390x supports Linux and experimental z/OS ELF output");
     if (print_target) {
-        printf("target=%s-%s\n", target_arch_name(g_cf.target_arch),
+        printf("target=%s-%s\n", cf_mips_le() ? "mipsel" : target_arch_name(g_cf.target_arch),
                target_os_name(g_cf.target_os));
         free(native_inputs);
         return 0;

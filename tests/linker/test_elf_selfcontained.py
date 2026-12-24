@@ -228,6 +228,28 @@ int main(void) { t += 3; z = 4; return t == 8 && z == 4 && hidden == 7 ? 0 : 1; 
                     assert used == slots, (mode, used, slots)
 
 
+def check_mips_object(td, target, endian):
+    args = [CF, "--target=" + target]
+    assert subprocess.check_output(args + ["--print-target"], text=True).strip() == "target=" + target
+    src, obj = os.path.join(td, "m.c"), os.path.join(td, "m.o")
+    with open(src, "w") as f:
+        f.write("int g[2]={0x12345678,42}; int *p=&g[1]; int main(void){return *p;}")
+    subprocess.check_call(args + ["-c", "-o", obj, src])
+    raw = open(obj, "rb").read()
+    assert struct.unpack_from(endian + "HH", raw, 16) == (1, 8)
+    shoff, = struct.unpack_from(endian + "I", raw, 32)
+    size, count, strings = struct.unpack_from(endian + "HHH", raw, 46)
+    headers = [struct.unpack_from(endian + "10I", raw, shoff + i*size) for i in range(count)]
+    names = raw[headers[strings][4]:]
+    sections = {names[h[0]:].split(b"\0", 1)[0]: raw[h[4]:h[4]+h[5]] for h in headers}
+    assert struct.unpack_from(endian + "3I", sections[b".data"]) == (0x12345678, 42, 4)
+    offset, info = struct.unpack_from(endian + "II", sections[b".rel.data"])
+    assert offset == 8 and info & 255 == 2  # R_MIPS_32
+    off, hi, lo_off, lo = struct.unpack_from(endian + "4I", sections[b".rel.text.main"])
+    assert (hi & 255, lo & 255, lo_off - off) == (5, 6, 4)
+    assert struct.unpack_from(endian + "I", sections[b".text.main"], off)[0] >> 26 == 15  # lui
+
+
 def check_elf32_hosted():
     """ARM32/RV32/PPC32/MIPS32/OR1K ELF32 hosted executables and shared libs."""
     targets = [
@@ -235,6 +257,7 @@ def check_elf32_hosted():
         ("riscv32-linux", 243, "<", "/lib/ld-linux-riscv32-ilp32d.so.1"),
         ("powerpc-linux", 20, ">", "/lib/ld.so.1"),
         ("mips-linux", 8, ">", "/lib/ld.so.1"),
+        ("mipsel-linux", 8, "<", "/lib/ld.so.1"),
         ("or1k-linux", 92, ">", "/lib/ld.so.1"),
     ]
     src_text = ('#include <stdio.h>\nint g = 5;\n'
@@ -282,6 +305,12 @@ def check_elf32_hosted():
                 if tag == 0: break
                 tags[tag] = val
             assert 1 in tags and 4 in tags and 5 in tags and 6 in tags and 7 in tags, (target, tags)
+            if machine == 8:
+                # The entry stub starts with lw t0,0(sp). Check its import relocation too.
+                base = load_ranges[0][0]
+                assert struct.unpack_from(endian + "I", b, entry - base)[0] == 0x8fa80000
+                assert struct.unpack_from(endian + "I", b, tags[7] - base + 4)[0] & 255 == 51
+                check_mips_object(td, target, endian)
             # Multi-TU executable.
             a = os.path.join(td, target + "-a.c"); bb = os.path.join(td, target + "-b.c")
             with open(a, "w") as f:
