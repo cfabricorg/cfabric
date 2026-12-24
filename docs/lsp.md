@@ -1,0 +1,174 @@
+# CFabric language server (experimental)
+
+Build with `make` and start the stdio server with:
+
+```sh
+cfabric lsp
+```
+
+Use `./cfabric lsp` from the build directory, or install with `make install`.
+The installed executable is named `cfabric` (not `cf`). The server reads
+LSP JSON-RPC messages from stdin and writes framed responses to stdout.
+It does not accept a network connection.
+
+## Example project
+
+Create a directory with `main.c`:
+
+```c
+static int square(int x) {
+    return x * x;
+}
+
+int main(void) {
+    return square(3) - 9;
+}
+```
+
+and `cfabric.toml`:
+
+```toml
+[package]
+name = "lsp-demo"
+version = "0.1.0"
+language = "c"
+kind = "bin"
+toolchain = "cfabric"
+
+[[bin]]
+name = "lsp-demo"
+path = "main.c"
+```
+
+Open the directory as the editor workspace. Change `return x * x;` to
+`return missing;` without saving: the diagnostic comes from CFabric's
+C frontend. Fix it and the diagnostic disappears. The editor's document
+symbol list contains `square` and `main`.
+
+The server finds the installed `cfpkg` beside `cfabric` or on PATH.
+It reads `cfpkg metadata --format-version 1` from the workspace root,
+so target entry points use the manifest's language rather than guessing
+from their filenames. The metadata includes the package graph, local path
+dependencies and targets. Clients can request refreshed metadata with
+`cfabric/project` (no parameters; returns the metadata object or null).
+Saving an open `cfabric.toml` also refreshes this metadata. For loose files
+without a manifest, the editor's language ID selects the frontend.
+
+The server never calls `cfpkg build`, `run` or `check`, a build script,
+or a package's configured external toolchain.
+
+## Vim
+
+Install [vim-lsp](https://github.com/prabirshrestha/vim-lsp) and put this
+in your `vimrc`. Make sure `cfabric` and `cfpkg` are on PATH.
+
+```vim
+if executable('cfabric')
+  augroup cfabric_lsp
+    autocmd!
+    autocmd User lsp_setup call lsp#register_server({
+          \ 'name': 'cfabric',
+          \ 'cmd': {server_info->['cfabric', 'lsp']},
+          \ 'allowlist': ['c', 'typescript'],
+          \ 'root_uri': {server_info->lsp#utils#path_to_uri(getcwd())},
+          \ })
+  augroup END
+endif
+```
+
+Use `:LspDocumentSymbol` for the outline and `:LspDocumentDiagnostics`
+for diagnostics. Start Vim in the directory containing `cfabric.toml`.
+
+## Neovim 0.11+
+
+No language-server plugin is needed. Add to `init.lua`:
+
+```lua
+vim.lsp.config('cfabric', {
+  cmd = { 'cfabric', 'lsp' },
+  filetypes = { 'c', 'typescript' },
+  root_markers = { 'cfabric.toml', '.git' },
+})
+vim.lsp.enable('cfabric')
+```
+
+Run `:lua vim.lsp.buf.document_symbol()` and `:lua vim.diagnostic.open_float()`.
+Use only one competing language server for those file types if you want to
+avoid duplicate diagnostics.
+
+## Visual Studio Code
+
+VS Code needs a small language client extension to launch a custom server.
+The following minimal example uses the standard `vscode-languageclient`
+package; it is not required by CFabric itself. In a separate directory,
+create `package.json`:
+
+```json
+{
+  "name": "cfabric-lsp-local",
+  "displayName": "CFabric LSP (local)",
+  "version": "0.0.1",
+  "publisher": "local",
+  "engines": { "vscode": "^1.82.0" },
+  "activationEvents": ["onLanguage:c", "onLanguage:typescript"],
+  "main": "./extension.js",
+  "dependencies": { "vscode-languageclient": "^9.0.1" }
+}
+```
+
+and `extension.js`:
+
+```js
+const { LanguageClient, TransportKind } = require('vscode-languageclient/node');
+let client;
+
+exports.activate = function () {
+  client = new LanguageClient('cfabric', 'CFabric', {
+    command: 'cfabric',
+    args: ['lsp'],
+    transport: TransportKind.stdio
+  }, {
+    documentSelector: [
+      { scheme: 'file', language: 'c' },
+      { scheme: 'file', language: 'typescript' }
+    ]
+  });
+  return client.start();
+};
+
+exports.deactivate = function () {
+  return client?.stop();
+};
+```
+
+From that extension directory, run `npm install` and
+`code --extensionDevelopmentPath="$PWD" /path/to/lsp-demo`.
+The Problems and Outline panels display diagnostics and C functions. Configure
+the launch command with an absolute path if GUI-launched VS Code does not
+inherit your shell's PATH.
+
+## Scope of this first implementation
+
+- C uses the normal lexer, preprocessor and semantic/IR synthesis, but
+  stops before machine-code emission, linking or running initializers.
+  TypeScript uses its existing syntax-only parser (no import resolution or
+  semantic type checking).
+- Full-document synchronization uses the text sent by the editor. Analysis
+  is synchronous, in a fresh bounded-duration worker, so compiler errors
+  cannot terminate the server. No symbol tables or analysis state are
+  allocated by normal compilation.
+- C function outline uses the frontend's actual defined functions and
+  debug source map. The location is the function body's opening line,
+  not a fabricated precise name column. Diagnostics currently report
+  the first compiler error at line granularity; C header error locations
+  have the same limitations as the CLI.
+- The package graph is discovered, not indexed. Compiler profile/target
+  flags, include paths beyond the source directory, build-script output,
+  unsaved included files and cross-TU analysis are not yet integrated.
+- Definitions, references, rename, hover, completion, other frontends,
+  incremental analysis, multi-root workspaces and precise source columns
+  are intentionally not advertised. Adding these requires real symbol
+  identity and source ranges, including macro/include provenance.
+- POSIX hosts (Linux and macOS); no new runtime dependency.
+
+Run `make test-lsp` for the protocol and compiler integration test.

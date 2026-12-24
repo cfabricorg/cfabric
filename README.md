@@ -43,6 +43,13 @@ make test-selfhost            # the compiler compiles its own sources
 
 ---
 
+## Language server
+
+Run `cfabric lsp` for the experimental stdio language server. See
+[editor setup and supported features](docs/lsp.md).
+
+---
+
 ## Package tool (`cfpkg`)
 
 CFabric includes `cfpkg`, a standalone zero-dependency C99 package/build tool for
