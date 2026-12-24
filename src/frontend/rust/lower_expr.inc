@@ -8766,6 +8766,8 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
         return pattern_value(l, subject, lo);
     if (lo && lo->kind == RS_EXPR_AT_PATTERN)
         return pattern_value(l, subject, lo->u.at_pattern.subpat);
+    if (lo && lo->kind == RS_EXPR_RANGE)
+        return pattern_value(l, subject, lo);
     subject = pattern_subject(l, subject, lo);
     if (lo->kind == RS_EXPR_PATH && subject.type.kind == RS_TY_ENUM) {
         const RsEnumDef *ed = &l->mod->enums[subject.type.id];

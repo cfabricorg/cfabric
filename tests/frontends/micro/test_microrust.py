@@ -6054,6 +6054,24 @@ def test_general_leading_coloncolon_and_pattern_edges():
     run_rs(src, expect_out="ok")
 
 
+def test_general_range_patterns():
+    # Inclusive/exclusive range patterns in if-let and match arms,
+    # including const paths and negative bounds.
+    src = (
+        "const LO: i32 = 10;\n"
+        "mod m { pub const HI: i32 = 16; }\n"
+        "fn main() {\n"
+        "    if let LO...m::HI = 10 { } else { panic!(\"a\"); }\n"
+        "    if let ::LO..=m::HI = 16 { } else { panic!(\"b\"); }\n"
+        "    if let -13...-10 = 12 { panic!(\"c\"); }\n"
+        "    let v = match 11 { 10..=16 => 1, _ => 0 };\n"
+        "    assert_eq!(v, 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6395,6 +6413,7 @@ def main():
     test_general_range_collect_and_split_whitespace()
     test_general_block_level_mod_and_qualified_trait_path()
     test_general_leading_coloncolon_and_pattern_edges()
+    test_general_range_patterns()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

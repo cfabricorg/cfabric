@@ -18484,6 +18484,8 @@ static RsExpr *parse_pattern_expr_ext(RsParser *p) {
 
     RsExpr *pat = parse_pattern_expr(p);
 
+    pat = parse_range_after_lhs(p, pat);
+
     if (pat && leading_ref) pat->binding_ref = true;
 
     if (pat && leading_mut) pat->binding_mut = true;
