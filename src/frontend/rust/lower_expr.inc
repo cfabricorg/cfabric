@@ -10026,7 +10026,8 @@ static Value expression(Lower *l, const RsExpr *e) {
                 t.kind != RS_TY_PTR && !rs_type_is_unresolved(t.kind))
                 return fetch(l, t, cv.w, 0);
             if ((cv.type.kind != t.kind || cv.type.id != t.id) &&
-                !rs_type_is_unresolved(t.kind))
+                !rs_type_is_unresolved(t.kind) &&
+                !rs_type_is_unresolved(cv.type.kind))
                 return convert(l, t, cv);
             return cv;
         }

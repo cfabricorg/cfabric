@@ -1692,10 +1692,12 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     }
     if (op >= RS_BIN_EQ) {
         /* Mixed scalar representations (e.g. payload-free enum index
-         * vs integer discriminant) compare after converting both
-         * operands to the LHS type. */
-        a = convert(l, t, a);
-        b = convert(l, t, b);
+         * vs integer discriminant) compare after converting the
+         * operand whose type differs from the LHS type. */
+        if (!rs_type_is_unresolved(t.kind) &&
+            !rs_type_is_unresolved(b.type.kind) &&
+            (b.type.kind != t.kind || b.type.id != t.id))
+            b = convert(l, t, b);
         int cc = op - RS_BIN_EQ;
         if (cc >= CC_LT && uns(t)) cc += CC_LO - CC_LT;
         return value(scalar(RS_TY_BOOL), cmp(cc, a.w, b.w));

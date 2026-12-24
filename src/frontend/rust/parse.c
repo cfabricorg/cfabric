@@ -7798,6 +7798,27 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
         resolved_len = s_impl_self_len;
 
+        /* Synthetic ref-target impl self names (__cf_ref<n>_<base>):
+         * resolve Self against the base type. */
+        if (resolved_name && resolved_len > 9 &&
+            memcmp(resolved_name, "__cf_ref", 8) == 0) {
+
+            size_t off9 = 8;
+
+            while (off9 < resolved_len && resolved_name[off9] >= '0' &&
+                   resolved_name[off9] <= '9')
+                off9++;
+
+            if (off9 < resolved_len && resolved_name[off9] == '_') {
+
+                resolved_name += off9 + 1;
+
+                resolved_len -= off9 + 1;
+
+            }
+
+        }
+
         resolved_kind = RS_MG_ITEM_STRUCT;
 
     } else {
@@ -30243,6 +30264,26 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
     s_impl_self_name = tname_ptr;
 
     s_impl_self_len = tname_len;
+
+    /* Synthetic ref-target names (__cf_ref<n>_<base>): Self
+     * resolution uses the base type name. */
+    if (tname_len > 9 && memcmp(tname_ptr, "__cf_ref", 8) == 0) {
+
+        size_t off9 = 8;
+
+        while (off9 < tname_len && tname_ptr[off9] >= '0' &&
+               tname_ptr[off9] <= '9')
+            off9++;
+
+        if (off9 < tname_len && tname_ptr[off9] == '_') {
+
+            s_impl_self_name = tname_ptr + off9 + 1;
+
+            s_impl_self_len = tname_len - off9 - 1;
+
+        }
+
+    }
 
     expect(p, RS_TOK_LBRACE);
 
