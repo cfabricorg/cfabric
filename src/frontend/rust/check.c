@@ -2503,6 +2503,7 @@ static int intern_generic_enum1(RsModule *mod, int tpl_eid, RsTypeKind arg,
     inst.derive_default = tpl.derive_default;
     inst.derive_clone = tpl.derive_clone;
     inst.derive_copy = tpl.derive_copy;
+    inst.derive_debug = tpl.derive_debug;
     inst.default_variant = tpl.default_variant;
     inst.span = span;
     inst.is_instance = true;

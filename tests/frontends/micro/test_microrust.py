@@ -5776,6 +5776,34 @@ def test_general_float_consts_and_methods():
     run_rs(src, expect_out="ok")
 
 
+def test_general_derive_debug_and_float_to_string():
+    # #[derive(Debug)] formats structurally (unit/tuple/named
+    # structs, unit/tuple/struct enum variants, nested values), and
+    # float to_string() renders through the Display helper.
+    src = (
+        "#[derive(Debug)]\n"
+        "struct Unit;\n"
+        "#[derive(Debug)]\n"
+        "struct Tuple(isize, usize);\n"
+        "#[derive(Debug)]\n"
+        "struct Struct { x: isize, y: usize }\n"
+        "#[derive(Debug)]\n"
+        "enum Enum { Nullary, Variant(isize, usize), StructVariant { x: isize, y: usize } }\n"
+        "fn main() {\n"
+        "    assert_eq!(format!(\"{:?}\", Unit), \"Unit\");\n"
+        "    assert_eq!(format!(\"{:?}\", Tuple(1, 2)), \"Tuple(1, 2)\");\n"
+        "    assert_eq!(format!(\"{:?}\", Struct { x: 1, y: 2 }), \"Struct { x: 1, y: 2 }\");\n"
+        "    assert_eq!(format!(\"{:?}\", Enum::Nullary), \"Nullary\");\n"
+        "    assert_eq!(format!(\"{:?}\", Enum::Variant(1, 2)), \"Variant(1, 2)\");\n"
+        "    assert_eq!(format!(\"{:?}\", Enum::StructVariant { x: 1, y: 2 }), \"StructVariant { x: 1, y: 2 }\");\n"
+        "    assert_eq!(1.5f64.to_string(), \"1.5\");\n"
+        "    assert_eq!(f64::NAN.to_string(), \"NaN\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6106,6 +6134,7 @@ def main():
     test_general_panic_array_prefix_cleanup()
     test_general_enum_discr_sizing()
     test_general_float_consts_and_methods()
+    test_general_derive_debug_and_float_to_string()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

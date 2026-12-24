@@ -3593,6 +3593,8 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
 
     inst.derive_copy = tpl->derive_copy;
 
+    inst.derive_debug = tpl->derive_debug;
+
     inst.is_union = tpl->is_union;
 
     inst.layout_style_props = tpl->layout_style_props;
@@ -4378,6 +4380,8 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     inst.derive_clone = tpl->derive_clone;
 
     inst.derive_copy = tpl->derive_copy;
+
+    inst.derive_debug = tpl->derive_debug;
 
     inst.default_variant = tpl->default_variant;
 
@@ -22414,6 +22418,12 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
 
                         make = true;
 
+                    } else if (t.text_len == 5 && memcmp(t.text, "Debug", 5) == 0) {
+
+                        ak = RS_ATTR_DERIVE_DEBUG;
+
+                        make = true;
+
                     }
 
                     if (make) {
@@ -24483,6 +24493,8 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
 
         sd.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
 
+        sd.derive_debug = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEBUG);
+
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
 
         sd.span = stok.span;
@@ -24636,6 +24648,8 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
         sd.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
 
         sd.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
+
+        sd.derive_debug = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEBUG);
 
         sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
 
@@ -24978,6 +24992,8 @@ static void parse_struct(RsParser *p, RsAttr *attrs) {
     sd.is_union = is_union_decl;
 
     sd.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
+
+        sd.derive_debug = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEBUG);
 
     sd.layout_style_props = attrs_have_kind(attrs, RS_ATTR_WITH_LAYOUT_STYLE_PROPS);
 
@@ -25750,6 +25766,8 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
     ed.derive_clone = attrs_have_kind(attrs, RS_ATTR_DERIVE_CLONE);
 
     ed.derive_copy = attrs_have_kind(attrs, RS_ATTR_DERIVE_COPY);
+
+    ed.derive_debug = attrs_have_kind(attrs, RS_ATTR_DERIVE_DEBUG);
 
     ed.default_variant = default_variant_seen;
 

@@ -797,6 +797,292 @@ static void fmt_append_radix(Lower *l, Wire buf, Binding *pos, Value v,
     fmt_append_range(l, buf, pos, start, len);
 }
 
+static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
+                               unsigned depth);
+/* Multi-field variant payloads live in a synthetic struct named after
+ * the enum (template name for instances). */
+static bool debug_payload_struct_is_tuple(Lower *l, Type pt,
+                                          const RsEnumDef *ed) {
+    const RsStructDef *psd = &l->mod->structs[pt.id];
+    const char *ename = ed->name;
+    size_t elen = ed->name_len;
+    if (ed->is_instance && ed->template_eid >= 0 &&
+        (size_t)ed->template_eid < l->mod->enum_count) {
+        ename = l->mod->enums[ed->template_eid].name;
+        elen = l->mod->enums[ed->template_eid].name_len;
+    } else {
+        for (size_t i = 0; i + 1 < elen; i++)
+            if (ename[i] == '_' && ename[i + 1] == '_') { elen = i; break; }
+    }
+    return psd->name_len > elen && psd->name[elen] == '_' &&
+           memcmp(psd->name, ename, elen) == 0;
+}
+static void debug_append_lit(Lower *l, Wire buf, Binding *pos, const char *s) {
+    fmt_append_range(l, buf, pos, literal(s, strlen(s)), num((int64_t)strlen(s)));
+}
+static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
+                               unsigned depth) {
+    if (depth > 32) return;
+    Type t = v.type;
+    /* User Debug impls delegate at any nesting level. */
+    {
+        Type bt = t;
+        if (bt.kind == RS_TY_PTR && bt.id >= 0 &&
+            (size_t)bt.id < l->mod->ptr_count)
+            bt = type(l->mod->ptrs[bt.id].elem_type,
+                      l->mod->ptrs[bt.id].elem_struct_id);
+        int fid = find_user_trait_method(l, bt, "fmt");
+        if (fid >= 0 && bt.kind != RS_TY_STRUCT && bt.kind != RS_TY_ENUM) {
+            /* primitive-style impls handled by callers via fmtframe */
+        } else if (fid >= 0) {
+            Wire tmpf = stack_bytes(l, 16, 8);
+            store(scalar(RS_TY_PTR), tmpf, 0, buf);
+            store(scalar(RS_TY_USIZE), tmpf, 8, get(l, *pos).w);
+            Wire recvaddr = v.w;
+            if (!record(l, bt)) {
+                Wire tmp = frame(l, bt);
+                put(l, tmp, 0, v.type.kind == RS_TY_PTR
+                                   ? fetch(l, bt, v.w, 0) : v);
+                recvaddr = tmp;
+            }
+            Wire argv[2] = { recvaddr, tmpf };
+            const RsFn *fn = &l->mod->fns[fid];
+            (void)call_fn_value(l, fid, type(fn->ret_type, fn->ret_struct_id),
+                                argv, 2);
+            set(l, *pos, value(scalar(RS_TY_USIZE),
+                               load(scalar(RS_TY_USIZE), tmpf, 8)));
+            return;
+        }
+    }
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count) {
+        const RsPtrDef *pd = &l->mod->ptrs[t.id];
+        Type et = type(pd->elem_type, pd->elem_struct_id);
+        if (pd->elem_type == RS_TY_U8 && v.hi == WIRE_NONE) {
+            Wire one[1] = { v.w };
+            Wire dl = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+            debug_append_lit(l, buf, pos, "\"");
+            fmt_append_range(l, buf, pos, v.w, dl);
+            debug_append_lit(l, buf, pos, "\"");
+            return;
+        }
+        if (pd->elem_type == RS_TY_ARRAY) {
+            et.len = pd->arr_len;
+            et.elem = pd->arr_elem_type;
+            et.elem_id = pd->arr_elem_sid;
+        }
+        debug_append_value(l, fetch(l, et, v.w, 0), buf, pos, depth + 1);
+        return;
+    }
+    if (t.kind == RS_TY_BOOL) {
+        unsigned is_true = label(), done = label();
+        branch(OP_BRZ, v.w, is_true);
+        debug_append_lit(l, buf, pos, "true");
+        jump(done);
+        mark(is_true);
+        debug_append_lit(l, buf, pos, "false");
+        mark(done);
+        return;
+    }
+    if (fp(t)) {
+        Wire tsz = num(64);
+        Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                        scalar(RS_TY_PTR), &tsz, 1);
+        Type fparms[2] = { scalar(RS_TY_PTR),
+                           scalar(t.kind == RS_TY_F32 ? RS_TY_F32 : RS_TY_F64) };
+        int fid3 = runtime_cfrt_fn(l, t.kind == RS_TY_F32 ? "cf_rust_fmt_f32"
+                                                          : "cf_rust_fmt_f64",
+                                   scalar(RS_TY_I64), fparms, 2);
+        Wire fargs[2] = { tmp, convert(l, fparms[1], v).w };
+        (void)call(l, true, fid3, scalar(RS_TY_I64), fargs, 2);
+        Wire one[1] = { tmp };
+        Wire flen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+        fmt_append_range(l, buf, pos, tmp, flen);
+        return;
+    }
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        const RsStructDef *sd = &l->mod->structs[t.id];
+        if (sd->name_len >= 6 && memcmp(sd->name, "String", 6) == 0 &&
+            sd->field_count >= 1) {
+            Wire data = load(scalar(RS_TY_PTR), v.w, 0);
+            Wire one[1] = { data };
+            Wire dl = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+            debug_append_lit(l, buf, pos, "\"");
+            fmt_append_range(l, buf, pos, data, dl);
+            debug_append_lit(l, buf, pos, "\"");
+            return;
+        }
+        const char *bname = sd->name;
+        size_t blen = sd->name_len;
+        if (sd->is_instance && sd->template_sid >= 0 &&
+            (size_t)sd->template_sid < l->mod->struct_count) {
+            const RsStructDef *tsd = &l->mod->structs[sd->template_sid];
+            bname = tsd->name;
+            blen = tsd->name_len;
+        } else {
+            for (size_t i = 0; i + 1 < blen; i++)
+                if (bname[i] == '_' && bname[i + 1] == '_') { blen = i; break; }
+        }
+        fmt_append_range(l, buf, pos, literal(bname, blen),
+                         num((int64_t)blen));
+        if (!sd->field_count) return;
+        bool tuple_style = sd->fields[0].name_len >= 2 &&
+                           sd->fields[0].name[0] == '_' &&
+                           sd->fields[0].name[1] >= '0' &&
+                           sd->fields[0].name[1] <= '9';
+        Layout r = layout(l, t);
+        debug_append_lit(l, buf, pos, tuple_style ? "(" : " { ");
+        for (size_t i = 0; i < sd->field_count; i++) {
+            if (i) debug_append_lit(l, buf, pos, ", ");
+            if (!tuple_style) {
+                fmt_append_range(l, buf, pos, literal(sd->fields[i].name,
+                                                      sd->fields[i].name_len),
+                                 num((int64_t)sd->fields[i].name_len));
+                debug_append_lit(l, buf, pos, ": ");
+            }
+            Type ft = field_type(&sd->fields[i]);
+            Value fv = fetch(l, ft, v.w, (int)r.offsets[i]);
+            debug_append_value(l, fv, buf, pos, depth + 1);
+        }
+        debug_append_lit(l, buf, pos, tuple_style ? ")" : " }");
+        return;
+    }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        const char *bname = ed->name;
+        size_t blen = ed->name_len;
+        if (ed->is_instance && ed->template_eid >= 0 &&
+            (size_t)ed->template_eid < l->mod->enum_count) {
+            const RsEnumDef *ted = &l->mod->enums[ed->template_eid];
+            bname = ted->name;
+            blen = ted->name_len;
+        }
+        (void)bname;
+        (void)blen;
+        Wire tagw = record(l, t) ? load(scalar(RS_TY_I32), v.w, 0) : v.w;
+        Layout r = layout(l, t);
+        unsigned done = label();
+        for (size_t i = 0; i < ed->variant_count; i++) {
+            const RsEnumVariant *ev = &ed->variants[i];
+            unsigned nextv = label();
+            int64_t matchv = record(l, t) ? (int64_t)i : ev->discr;
+            branch(OP_BRNZ, cmp(CC_NE, tagw, num(matchv)), nextv);
+            fmt_append_range(l, buf, pos, literal(ev->name, ev->name_len),
+                             num((int64_t)ev->name_len));
+            if (ev->has_payload && record(l, t)) {
+                Type pt = variant_type(ev);
+                Value pv = fetch(l, pt, v.w, (int)r.offsets[0]);
+                if (ev->is_struct_variant && pt.kind == RS_TY_STRUCT) {
+                    const RsStructDef *psd = &l->mod->structs[pt.id];
+                    Layout pr = layout(l, pt);
+                    debug_append_lit(l, buf, pos, " { ");
+                    for (size_t fi = 0; fi < psd->field_count; fi++) {
+                        if (fi) debug_append_lit(l, buf, pos, ", ");
+                        fmt_append_range(l, buf, pos,
+                                         literal(psd->fields[fi].name,
+                                                 psd->fields[fi].name_len),
+                                         num((int64_t)psd->fields[fi].name_len));
+                        debug_append_lit(l, buf, pos, ": ");
+                        Type ft = field_type(&psd->fields[fi]);
+                        Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fi]);
+                        debug_append_value(l, fv, buf, pos, depth + 1);
+                    }
+                    debug_append_lit(l, buf, pos, " }");
+                } else if (pt.kind == RS_TY_TUPLE) {
+                    debug_append_lit(l, buf, pos, "(");
+                    debug_append_value(l, pv, buf, pos, depth + 1);
+                    debug_append_lit(l, buf, pos, ")");
+                } else if (pt.kind == RS_TY_STRUCT && pt.id >= 0 &&
+                           (size_t)pt.id < l->mod->struct_count &&
+                           debug_payload_struct_is_tuple(l, pt, ed)) {
+                    /* Multi-field variant payloads are stored as a
+                     * synthetic struct named after the enum: print as
+                     * a bare tuple. */
+                    const RsStructDef *psd = &l->mod->structs[pt.id];
+                    Layout pr = layout(l, pt);
+                    debug_append_lit(l, buf, pos, "(");
+                    for (size_t fi = 0; fi < psd->field_count; fi++) {
+                        if (fi) debug_append_lit(l, buf, pos, ", ");
+                        Type ft = field_type(&psd->fields[fi]);
+                        Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fi]);
+                        debug_append_value(l, fv, buf, pos, depth + 1);
+                    }
+                    debug_append_lit(l, buf, pos, ")");
+                } else {
+                    debug_append_lit(l, buf, pos, "(");
+                    debug_append_value(l, pv, buf, pos, depth + 1);
+                    debug_append_lit(l, buf, pos, ")");
+                }
+            }
+            jump(done);
+            mark(nextv);
+        }
+        mark(done);
+        return;
+    }
+    if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+        (size_t)t.id < l->mod->tuple_count) {
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        Layout r = layout(l, t);
+        debug_append_lit(l, buf, pos, "(");
+        for (size_t i = 0; i < td->count; i++) {
+            if (i) debug_append_lit(l, buf, pos, ", ");
+            Type ft = tuple_elem_type(td, i);
+            debug_append_value(l, fetch(l, ft, v.w, (int)r.offsets[i]), buf,
+                               pos, depth + 1);
+        }
+        debug_append_lit(l, buf, pos, ")");
+        return;
+    }
+    if (t.kind == RS_TY_ARRAY) {
+        Type el = element(l, t);
+        unsigned esz = layout(l, el).size;
+        debug_append_lit(l, buf, pos, "[");
+        for (size_t i = 0; i < t.len; i++) {
+            if (i) debug_append_lit(l, buf, pos, ", ");
+            debug_append_value(l, fetch(l, el, v.w, (int)(i * esz)), buf, pos,
+                               depth + 1);
+        }
+        debug_append_lit(l, buf, pos, "]");
+        return;
+    }
+    if (t.kind == RS_TY_SLICE && t.id >= 0 &&
+        (size_t)t.id < l->mod->slice_count) {
+        const RsSliceDef *sld = &l->mod->slices[t.id];
+        Type el = type(sld->elem_type, sld->elem_struct_id);
+        if (el.kind == RS_TY_U8) {
+            debug_append_lit(l, buf, pos, "\"");
+            fmt_append_range(l, buf, pos, v.w, v.hi);
+            debug_append_lit(l, buf, pos, "\"");
+            return;
+        }
+        Binding idx = temporary(l, scalar(RS_TY_USIZE));
+        set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
+        unsigned loop = label(), done = label();
+        mark(loop);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, idx).w, v.hi), done);
+        if (true) {
+            unsigned first = label();
+            branch(OP_BRZ, cmp(CC_EQ, get(l, idx).w, num(0)), first);
+            debug_append_lit(l, buf, pos, ", ");
+            mark(first);
+        }
+        Wire ea = indexed(l, v.w, el, get(l, idx).w);
+        debug_append_value(l, fetch(l, el, ea, 0), buf, pos, depth + 1);
+        set(l, idx, value(scalar(RS_TY_USIZE),
+                          op2(OP_ADD, get(l, idx).w, num(1))));
+        jump(loop);
+        mark(done);
+        return;
+    }
+    if (t.kind >= RS_TY_I8 && t.kind <= RS_TY_USIZE) {
+        fmt_append_int(l, buf, pos, v);
+        return;
+    }
+}
+
 /* Call a user Debug::fmt impl for `v` writing into the formatter frame at
  * `fmtframe` (layout: [0]=buffer ptr, [8]=pos). Returns false when the
  * type has no user Debug impl. */
@@ -809,7 +1095,22 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
                   l->mod->ptrs[bt.id].elem_struct_id);
     }
     int fid = find_user_trait_method(l, bt, "fmt");
-    if (fid < 0) return false;
+    if (fid < 0) {
+        bool derived = (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
+                        (size_t)bt.id < l->mod->struct_count &&
+                        l->mod->structs[bt.id].derive_debug) ||
+                       (bt.kind == RS_TY_ENUM && bt.id >= 0 &&
+                        (size_t)bt.id < l->mod->enum_count &&
+                        l->mod->enums[bt.id].derive_debug);
+        if (!derived) return false;
+        Wire buf = load(scalar(RS_TY_PTR), fmtframe, 0);
+        Binding pos = temporary(l, scalar(RS_TY_USIZE));
+        set(l, pos, value(scalar(RS_TY_USIZE),
+                          load(scalar(RS_TY_USIZE), fmtframe, 8)));
+        debug_append_value(l, v, buf, &pos, 0);
+        store(scalar(RS_TY_USIZE), fmtframe, 8, get(l, pos).w);
+        return true;
+    }
     if (!record(l, bt)) {
         Wire tmp = frame(l, bt);
         put(l, tmp, 0, v);
@@ -928,6 +1229,12 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             RsTypeKind et = l->mod->ptrs[at.id].elem_type;
             if (et >= RS_TY_BOOL && et <= RS_TY_USIZE)
                 v = fetch(l, scalar(et), v.w, 0);
+        }
+        if ((e->u.println.is_format || has_spec) && record(l, v.type)) {
+            /* Manual formatting handles aggregates (Debug dispatch);
+             * the printf argv slot is unused on that path. */
+            argv[i + 1] = num(0);
+            continue;
         }
         Type t = scalar(fp(v.type) ? RS_TY_F64 : uns(v.type) ? RS_TY_U64 : RS_TY_I64);
         argv[i + 1] = convert(l, t, v).w;

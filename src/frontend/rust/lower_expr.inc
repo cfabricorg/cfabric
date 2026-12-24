@@ -7277,6 +7277,23 @@ static Value method(Lower *l, const RsExpr *e) {
                 mark(done);
                 return value(rt, dest);
             }
+            if (fp(a.type)) {
+                Wire dest = frame(l, rt);
+                Wire tsz = num(64);
+                Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                scalar(RS_TY_PTR), &tsz, 1);
+                Type fparms[2] = { scalar(RS_TY_PTR),
+                                   scalar(a.type.kind == RS_TY_F32
+                                              ? RS_TY_F32 : RS_TY_F64) };
+                int fid3 = runtime_cfrt_fn(l,
+                                 a.type.kind == RS_TY_F32
+                                     ? "cf_rust_fmt_f32" : "cf_rust_fmt_f64",
+                                 scalar(RS_TY_I64), fparms, 2);
+                Wire fargs[2] = { tmp, convert(l, fparms[1], a).w };
+                (void)call(l, true, fid3, scalar(RS_TY_I64), fargs, 2);
+                store(scalar(RS_TY_PTR), dest, 0, tmp);
+                return value(rt, dest);
+            }
             if (a.type.kind >= RS_TY_I8 && a.type.kind <= RS_TY_USIZE)
                 return string_from_int(l, rt, a);
             /* String is a single data pointer and std code treats it as a
