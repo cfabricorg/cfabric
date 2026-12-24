@@ -6712,6 +6712,24 @@ def test_general_deref_target_inference():
     run_rs(src, expect_out="ok")
 
 
+def test_general_int_literal_dyn_coercion():
+    # Integer literals coerce to a dyn trait object when exactly
+    # one integer type implements the trait; array/slice literals
+    # of &dyn convert their elements to the destination type.
+    src = (
+        "trait Foo { fn dummy(&self) {} }\n"
+        "impl Foo for isize {}\n"
+        "fn main() {\n"
+        "    let x: [&Foo; 2] = [&1, &2];\n"
+        "    let y: &[&Foo] = &[&1, &2];\n"
+        "    let b: [Box<Foo>; 2] = [Box::new(1), Box::new(2)];\n"
+        "    let _ = (x, y, b);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -7085,6 +7103,7 @@ def main():
     test_general_ref_target_trait_impl()
     test_general_transmuted_enum_fn_ptr()
     test_general_deref_target_inference()
+    test_general_int_literal_dyn_coercion()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

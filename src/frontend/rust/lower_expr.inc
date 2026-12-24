@@ -327,6 +327,25 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
         }
         return default_value(l, t);
     }
+    if (e->kind == RS_EXPR_BORROW &&
+        (t.kind == RS_TY_SLICE || t.kind == RS_TY_ARRAY)) {
+        /* Borrow of an array literal with a destination slice/array
+         * type: convert elements to the destination element type
+         * (e.g. &i64 literals to &dyn Trait) while building it. */
+        const RsExpr *inner = e->u.borrow.expr;
+        if (inner->kind == RS_EXPR_ARRAY_LIT ||
+            inner->kind == RS_EXPR_ARRAY_REPEAT) {
+            Type de = element(l, t);
+            if (!rs_type_is_unresolved(de.kind)) {
+                Type at = { RS_TY_ARRAY, -1, de.kind, de.id,
+                            inner->array_len };
+                Value av = typed_expr(l, inner, at);
+                if (t.kind == RS_TY_SLICE)
+                    return (Value){t, av.w, num((int64_t)at.len)};
+                return (Value){t, av.w, WIRE_NONE};
+            }
+        }
+    }
     if (e->kind == RS_EXPR_IF) return conditional(l, e, t);
     if (e->kind == RS_EXPR_MATCH) return match_expr(l, e, t);
     if (e->kind == RS_EXPR_TUPLE_LIT && e->u.tuple_lit.elems.count == 0)
@@ -341,6 +360,15 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
             e->type == RS_TY_ARRAY) {
             Type at = { RS_TY_ARRAY, -1, e->elem_type, e->elem_struct_id,
                         e->array_len };
+            /* Convert elements to the destination element type
+             * (e.g. &i64 literals to &dyn Trait), not the source's. */
+            if (t.kind == RS_TY_SLICE || t.kind == RS_TY_ARRAY) {
+                Type de = element(l, t);
+                if (!rs_type_is_unresolved(de.kind)) {
+                    at.elem = de.kind;
+                    at.elem_id = de.id;
+                }
+            }
             Value av = typed_expr(l, e, at);
             return convert(l, t, av);
         }

@@ -450,6 +450,48 @@ static Value convert(Lower *l, Type t, Value v) {
                 }
             }
         }
+        /* Integer literals default to i64; if exactly one integer
+         * type implements the trait, the literal is that type
+         * (e.g. `&1` as &dyn Foo with only `impl Foo for isize`). */
+        if (impl_id < 0 && ekind >= RS_TY_I8 && ekind <= RS_TY_USIZE) {
+
+            static const RsTypeKind int_kinds[] = { RS_TY_I8, RS_TY_I16,
+
+                RS_TY_I32, RS_TY_I64, RS_TY_ISIZE, RS_TY_U8, RS_TY_U16,
+
+                RS_TY_U32, RS_TY_U64, RS_TY_USIZE };
+
+            int found9 = -1, count9 = 0;
+
+            for (size_t ki9 = 0; ki9 < sizeof(int_kinds) / sizeof(int_kinds[0]); ki9++) {
+
+                const char *kn = rs_type_name(int_kinds[ki9]);
+
+                size_t kl = strlen(kn);
+
+                for (size_t ai3 = 0; ai3 < l->mod->trait_impl_count; ai3++) {
+
+                    const RsTraitImpl *ti3 = &l->mod->trait_impls[ai3];
+
+                    if (ti3->trait_len == dd->trait_len &&
+
+                        memcmp(ti3->trait_name, dd->trait_name, dd->trait_len) == 0 &&
+
+                        ti3->type_len == kl && memcmp(ti3->type_name, kn, kl) == 0) {
+
+                        found9 = (int)ai3;
+
+                        count9++;
+
+                    }
+
+                }
+
+            }
+
+            if (count9 == 1) impl_id = found9;
+
+        }
         if (impl_id < 0) {
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "type '%.*s' does not implement trait '%.*s'",
