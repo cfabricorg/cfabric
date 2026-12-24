@@ -1303,6 +1303,69 @@ static int intern_fn_ptr_type(RsModule *mod, const RsFn *fn) {
     return rs_intern_fn_ptr(mod, args, sids, ac, fn->ret_type, fn->ret_struct_id);
 }
 
+
+static const RsFn *ensure_enum_variant_ctor_fn(RsModule *mod, int eid, int vid,
+                                               RsSpan span) {
+    if (eid < 0 || (size_t)eid >= mod->enum_count) return NULL;
+    const RsEnumDef *ed = &mod->enums[eid];
+    if (vid < 0 || (size_t)vid >= ed->variant_count) return NULL;
+    const RsEnumVariant *ev = &ed->variants[vid];
+    if (!ev->has_payload || ev->is_struct_variant) return NULL;
+    RsTypeKind ptk = ev->payload_type;
+    int ptsid = ev->payload_struct_id;
+    if (rs_type_is_unresolved(ptk)) return NULL;
+    char cname[96];
+    int cn = snprintf(cname, sizeof(cname), "__cf_enumctor_%d_%d", eid, vid);
+    if (cn <= 0 || (size_t)cn >= sizeof(cname)) return NULL;
+    for (size_t i = 0; i < mod->fn_count; i++)
+        if (mod->fns[i].name_len == (size_t)cn &&
+            memcmp(mod->fns[i].name, cname, (size_t)cn) == 0)
+            return &mod->fns[i];
+    char *nm = (char *)rs_alloc(&mod->arena, (size_t)cn + 1);
+    memcpy(nm, cname, (size_t)cn + 1);
+    RsFn fn;
+    memset(&fn, 0, sizeof(fn));
+    fn.name = nm;
+    fn.name_len = (size_t)cn;
+    fn.param_count = 1;
+    fn.params = (RsParam *)rs_alloc(&mod->arena, sizeof(RsParam));
+    fn.params[0] = (RsParam){
+        .name = "__cf_arg", .name_len = 8,
+        .type = ptk, .struct_id = ptsid,
+        .elem_type = ev->payload_elem_type,
+        .elem_struct_id = ev->payload_elem_struct_id,
+        .array_len = ev->payload_array_len, .span = span
+    };
+    fn.ret_type = RS_TY_ENUM;
+    fn.ret_struct_id = eid;
+    fn.span = span;
+    RsExpr *arg = rs_new_expr(&mod->arena, RS_EXPR_VAR, span);
+    arg->u.var.name = "__cf_arg";
+    arg->u.var.len = 8;
+    arg->type = ptk;
+    arg->struct_id = ptsid;
+    arg->elem_type = ev->payload_elem_type;
+    arg->elem_struct_id = ev->payload_elem_struct_id;
+    arg->array_len = ev->payload_array_len;
+    RsExpr *call = rs_new_expr(&mod->arena, RS_EXPR_PATH, span);
+    call->type = RS_TY_ENUM;
+    call->struct_id = eid;
+    call->u.path.type_name = ed->name;
+    call->u.path.type_len = ed->name_len;
+    call->u.path.member = ev->name;
+    call->u.path.member_len = ev->name_len;
+    call->u.path.is_call = true;
+    rs_expr_list_push(&mod->arena, &call->u.path.args, arg);
+    fn.body.tail = call;
+    if (mod->fn_count == mod->fn_cap) {
+        size_t ncap = mod->fn_cap ? mod->fn_cap * 2 : 16;
+        mod->fns = realloc(mod->fns, ncap * sizeof(RsFn));
+        mod->fn_cap = ncap;
+    }
+    mod->fns[mod->fn_count] = fn;
+    return &mod->fns[mod->fn_count++];
+}
+
 static const RsFn *ensure_tuple_struct_ctor_fn(RsModule *mod, int sid,
                                                 RsSpan span) {
     if (sid < 0 || (size_t)sid >= mod->struct_count) return NULL;
@@ -4384,6 +4447,46 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         }
                     }
                 }
+            }
+            if (e->type == RS_TY_PTR && e->struct_id >= 0 &&
+                (size_t)e->struct_id < ctx->mod->ptr_count &&
+                ctx->mod->ptrs[e->struct_id].is_fn) {
+                /* Enum variant used as a function value (`let f = Some;`
+                 * with a known expected fn-pointer type): synthesize a
+                 * constructor function for the instantiated variant. */
+                const RsPtrDef *fpd = &ctx->mod->ptrs[e->struct_id];
+                int ret_eid = fpd->fn_ret_type == RS_TY_ENUM ? fpd->fn_ret_sid : -1;
+                for (size_t ei = 0; ei < ctx->mod->enum_count; ei++) {
+                    const RsEnumDef *ed = &ctx->mod->enums[ei];
+                    int vid = rs_find_enum_variant(ed, e->u.var.name, e->u.var.len);
+                    if (vid < 0) continue;
+                    const RsEnumVariant *ev = &ed->variants[vid];
+                    if (!ev->has_payload || ev->is_struct_variant) continue;
+                    int use_eid = ret_eid;
+                    if (use_eid < 0) {
+                        if (ed->type_param_count == 1 && fpd->fn_arg_count >= 1)
+                            use_eid = rs_intern_generic_enum1(
+                                ctx->mod, (int)ei, fpd->fn_arg_types[0],
+                                fpd->fn_arg_sids[0], e->span);
+                        else
+                            continue;
+                    }
+                    const RsFn *cfn = ensure_enum_variant_ctor_fn(
+                        ctx->mod, use_eid,
+                        rs_find_enum_variant(&ctx->mod->enums[use_eid],
+                                             ev->name, ev->name_len),
+                        e->span);
+                    if (cfn) {
+                        e->u.var.name = cfn->name;
+                        e->u.var.len = cfn->name_len;
+                        e->type = RS_TY_PTR;
+                        e->struct_id = intern_fn_ptr_type(ctx->mod, cfn);
+                        break;
+                    }
+                }
+                if (e->u.var.len >= 14 &&
+                    memcmp(e->u.var.name, "__cf_enumctor_", 14) == 0)
+                    break;
             }
             if ((e->u.var.len == 15 &&
                  memcmp(e->u.var.name, "core::mem::take", 15) == 0) ||

@@ -4826,6 +4826,7 @@ static void parse_closure_let(RsParser *p, RsBlock *blk, RsTok let_tok,
             .name = cap_names[ci],
             .name_len = cap_lens[ci],
             .is_mut = s_capture_muts[ci],
+            .is_ref = s_capture_muts[ci],
             .type = (cap_types[ci] == RS_TY_INFER &&
                      rs_type_param_sid_index(cap_sids[ci]) < 0)
                         ? rs_type_unknown(p->mod, let_tok.span,
@@ -7064,6 +7065,7 @@ static RsExpr *parse_primary(RsParser *p) {
                 .name = cap_names[ci],
                 .name_len = cap_lens[ci],
                 .is_mut = s_capture_muts[ci],
+            .is_ref = s_capture_muts[ci],
                 .type = (cap_types[ci] == RS_TY_INFER &&
                          rs_type_param_sid_index(cap_sids[ci]) < 0)
                             ? rs_type_unknown(p->mod, tok.span,

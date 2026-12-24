@@ -183,8 +183,49 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
     Wire argv[MAX_CALL_ARGS], dest = WIRE_NONE;
     unsigned n = 0;
     if (indirect_result(l, ret)) argv[n++] = dest = frame(l, ret);
+    size_t call_arity2 = fn->param_count >= fn->closure_cap_count
+                             ? fn->param_count - fn->closure_cap_count
+                             : 0;
     for (unsigned i = 0; i < fn->param_count; i++) {
         const RsParam *p = &fn->params[i];
+        if (!recv && fn->closure_cap_count && i >= call_arity2) {
+            /* Trailing closure capture: forward the current local by name,
+             * by address for mutable (by-ref) captures. */
+            int li = -1;
+            for (unsigned li2 = l->count; li2 > 0; li2--) {
+                if (l->local_name_lens[li2 - 1] == p->name_len &&
+                    memcmp(l->local_names[li2 - 1], p->name, p->name_len) == 0) {
+                    li = (int)(li2 - 1);
+                    break;
+                }
+            }
+            if (li < 0)
+                cf_micro_diag_error_at(l->span.line, l->span.col,
+                                       "unresolved closure capture '%.*s'",
+                                       (int)p->name_len, p->name);
+            Type t = type(p->type, p->struct_id);
+            Binding *bp = &l->locals[li];
+            Value v = convert(l, t, get(l, *bp));
+            if (p->is_ref && !record(l, t) && !pair(t)) {
+                if (!bp->memory) {
+                    Wire mem = frame(l, t);
+                    put(l, mem, 0, v);
+                    bp->value = value(t, mem);
+                    bp->memory = true;
+                    bp->slots = false;
+                }
+                argv[n++] = bp->value.w;
+            } else {
+                if (p->is_ref && !record(l, t)) {
+                    Wire tmp = frame(l, t);
+                    put(l, tmp, 0, v);
+                    v.w = tmp;
+                }
+                argv[n++] = v.w;
+                if (pair(t)) argv[n++] = v.hi;
+            }
+            continue;
+        }
         const RsExpr *e = recv && !i ? recv : args->items[i - (recv != NULL)];
         Type t = type(p->type, p->struct_id);
         bool direct_ref = false;

@@ -4442,6 +4442,38 @@ def test_general_glob_variants_nested_types_dyn():
     run_rs(src, expect_out="ok")
 
 
+def test_general_mutable_closure_capture():
+    # A closure mutating a captured variable writes through to the
+    # caller's local (mutable captures are by-reference parameters).
+    src = (
+        "fn main() {\n"
+        "    let mut s = 0;\n"
+        "    let f = |i| { s += i; };\n"
+        "    f(5);\n"
+        "    f(7);\n"
+        "    assert_eq!(s, 12);\n"
+        "    let t = 40;\n"
+        "    let g = |i| i + t;\n"
+        "    assert_eq!(g(2), 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_enum_ctor_fn_value():
+    # An enum variant with a known expected fn-pointer type synthesizes a
+    # constructor function (e.g. `static F: fn(usize) -> Option<usize> = { Some }`).
+    src = (
+        "static MAKE: fn(usize) -> Option<usize> = { Some };\n"
+        "fn main() {\n"
+        "    assert_eq!(MAKE(200), Some(200));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_vec_clone_and_borrow_call():
     # Vec::clone produces an independent buffer (its destination slot is
     # zeroed before init), and borrowing a call result materializes a
@@ -5065,6 +5097,8 @@ def main():
     test_general_tuple_pattern_modifiers()
     test_general_slice_mutation_and_vec_coercion()
     test_general_glob_variants_nested_types_dyn()
+    test_general_mutable_closure_capture()
+    test_general_enum_ctor_fn_value()
     test_general_vec_clone_and_borrow_call()
     test_general_const_patterns_and_block_closures()
     test_general_float_abs_and_const_eval()

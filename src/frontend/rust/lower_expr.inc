@@ -1910,8 +1910,21 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
             return unit();
         }
         Type t = param_type(p);
-        Value v = convert(l, t, get(l, l->locals[li]));
-        if (p->is_ref && !record(l, t)) {
+        Binding *bp = &l->locals[li];
+        Value v = convert(l, t, get(l, *bp));
+        if (p->is_ref && !record(l, t) && !pair(t)) {
+            /* Mutable capture: pass the local's own address (spilling it
+             * to a frame first if needed) so writes are visible. */
+            if (!bp->memory) {
+                Wire mem = frame(l, t);
+                put(l, mem, 0, v);
+                bp->value = value(t, mem);
+                bp->memory = true;
+                bp->slots = false;
+            }
+            v.w = bp->value.w;
+            v.hi = WIRE_NONE;
+        } else if (p->is_ref && !record(l, t)) {
             Wire tmp = frame(l, t);
             put(l, tmp, 0, v);
             v.w = tmp;
