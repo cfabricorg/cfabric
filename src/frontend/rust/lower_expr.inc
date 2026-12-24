@@ -4540,16 +4540,34 @@ static Wire cmp_values(Lower *l, Value a, Value b, Type t) {
         Wire w;
         if (try_ord_method(l, t, a, b, &w)) return w;
         const RsStructDef *sd = &l->mod->structs[t.id];
+        {
+            Type sat, sbt;
+            Wire ad, al, bd, bl;
+            if (lower_slice_view(l, a, &sat, &ad, &al, NULL) &&
+                lower_slice_view(l, b, &sbt, &bd, &bl, NULL) &&
+                sat.kind == RS_TY_SLICE && sbt.kind == RS_TY_SLICE &&
+                (lower_container_name_starts(sd->name, sd->name_len, "String") ||
+                 lower_container_name_starts(sd->name, sd->name_len, "Vec"))) {
+                Value sa = {sat, ad, al}, sb = {sbt, bd, bl};
+                Wire lt = binary(l, RS_BIN_LT, sa, sb).w;
+                Wire gt = binary(l, RS_BIN_GT, sa, sb).w;
+                return mux(lt, num(0), mux(gt, num(2), num(1)));
+            }
+        }
         Layout r = layout(l, t);
-        Wire result = num(1);
+        Binding slot = temporary(l, scalar(RS_TY_I64));
+        set(l, slot, value(scalar(RS_TY_I64), num(1)));
         for (size_t i = 0; i < sd->field_count; i++) {
+            unsigned skip = label();
+            branch(OP_BRNZ, cmp(CC_NE, get(l, slot).w, num(1)), skip);
             Type ft = field_type(&sd->fields[i]);
             Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
             Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
             Wire ci = cmp_values(l, fa, fb, ft);
-            result = mux(cmp(CC_EQ, result, num(1)), ci, result);
+            set(l, slot, value(scalar(RS_TY_I64), ci));
+            mark(skip);
         }
-        return result;
+        return get(l, slot).w;
     }
     if (t.kind == RS_TY_ENUM && t.id >= 0 &&
         (size_t)t.id < l->mod->enum_count) {
@@ -4592,27 +4610,35 @@ static Wire cmp_values(Lower *l, Value a, Value b, Type t) {
         (size_t)t.id < l->mod->tuple_count) {
         const RsTupleDef *td = &l->mod->tuples[t.id];
         Layout r = layout(l, t);
-        Wire result = num(1);
+        Binding slot = temporary(l, scalar(RS_TY_I64));
+        set(l, slot, value(scalar(RS_TY_I64), num(1)));
         for (size_t i = 0; i < td->count; i++) {
+            unsigned skip = label();
+            branch(OP_BRNZ, cmp(CC_NE, get(l, slot).w, num(1)), skip);
             Type ft = tuple_elem_type(td, i);
             Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
             Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
             Wire ci = cmp_values(l, fa, fb, ft);
-            result = mux(cmp(CC_EQ, result, num(1)), ci, result);
+            set(l, slot, value(scalar(RS_TY_I64), ci));
+            mark(skip);
         }
-        return result;
+        return get(l, slot).w;
     }
     if (t.kind == RS_TY_ARRAY) {
         Type el = element(l, t);
         unsigned esz = layout(l, el).size;
-        Wire result = num(1);
+        Binding slot = temporary(l, scalar(RS_TY_I64));
+        set(l, slot, value(scalar(RS_TY_I64), num(1)));
         for (size_t i = 0; i < t.len; i++) {
+            unsigned skip = label();
+            branch(OP_BRNZ, cmp(CC_NE, get(l, slot).w, num(1)), skip);
             Value fa = fetch(l, el, a.w, (int)(i * esz));
             Value fb = fetch(l, el, b.w, (int)(i * esz));
             Wire ci = cmp_values(l, fa, fb, el);
-            result = mux(cmp(CC_EQ, result, num(1)), ci, result);
+            set(l, slot, value(scalar(RS_TY_I64), ci));
+            mark(skip);
         }
-        return result;
+        return get(l, slot).w;
     }
     if (b.type.kind == RS_TY_PTR && b.type.id >= 0 &&
         (size_t)b.type.id < l->mod->ptr_count &&

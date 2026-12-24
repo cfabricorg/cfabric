@@ -1606,44 +1606,74 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         const RsStructDef *sd = &l->mod->structs[t.id];
+        /* String/Vec compare by content, not by handle fields. */
+        {
+            Type sat, sbt;
+            Wire ad, al, bd, bl;
+            if (lower_slice_view(l, a, &sat, &ad, &al, NULL) &&
+                lower_slice_view(l, b, &sbt, &bd, &bl, NULL) &&
+                sat.kind == RS_TY_SLICE && sbt.kind == RS_TY_SLICE &&
+                (lower_container_name_starts(sd->name, sd->name_len, "String") ||
+                 lower_container_name_starts(sd->name, sd->name_len, "Vec"))) {
+                Value sa = {sat, ad, al}, sb = {sbt, bd, bl};
+                return binary(l, RS_BIN_EQ, sa, sb).w;
+            }
+        }
         Layout r = layout(l, t);
-        Wire result = num(1);
+        /* Short-circuit: later fields may panic on compare (and must
+         * not be evaluated once an earlier field already differs). */
+        Binding slot = temporary(l, scalar(RS_TY_BOOL));
+        set(l, slot, value(scalar(RS_TY_BOOL), num(1)));
         for (size_t i = 0; i < sd->field_count; i++) {
+            unsigned skip = label();
+            branch(OP_BRZ, get(l, slot).w, skip);
             Type ft = field_type(&sd->fields[i]);
             Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
             Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
             Wire cond = equal_values(l, fa, fb, ft);
-            result = op2(OP_AND, result, cond);
+            set(l, slot, value(scalar(RS_TY_BOOL),
+                               op2(OP_AND, get(l, slot).w, cond)));
+            mark(skip);
         }
-        return result;
+        return get(l, slot).w;
     }
     if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
         (size_t)t.id < l->mod->tuple_count) {
         const RsTupleDef *td = &l->mod->tuples[t.id];
         Layout r = layout(l, t);
-        Wire result = num(1);
+        Binding slot = temporary(l, scalar(RS_TY_BOOL));
+        set(l, slot, value(scalar(RS_TY_BOOL), num(1)));
         for (size_t i = 0; i < td->count; i++) {
+            unsigned skip = label();
+            branch(OP_BRZ, get(l, slot).w, skip);
             Type ft = tuple_elem_type(td, i);
             Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
             Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
             Wire cond = equal_values(l, fa, fb, ft);
-            result = op2(OP_AND, result, cond);
+            set(l, slot, value(scalar(RS_TY_BOOL),
+                               op2(OP_AND, get(l, slot).w, cond)));
+            mark(skip);
         }
-        return result;
+        return get(l, slot).w;
     }
     if (t.kind == RS_TY_ARRAY) {
         Layout r = layout(l, t);
         Type el = element(l, t);
         unsigned esz = layout(l, el).size;
-        Wire result = num(1);
+        Binding slot = temporary(l, scalar(RS_TY_BOOL));
+        set(l, slot, value(scalar(RS_TY_BOOL), num(1)));
         for (size_t i = 0; i < t.len; i++) {
+            unsigned skip = label();
+            branch(OP_BRZ, get(l, slot).w, skip);
             Value fa = fetch(l, el, a.w, (int)(i * esz));
             Value fb = fetch(l, el, b.w, (int)(i * esz));
             Wire cond = equal_values(l, fa, fb, el);
-            result = op2(OP_AND, result, cond);
+            set(l, slot, value(scalar(RS_TY_BOOL),
+                               op2(OP_AND, get(l, slot).w, cond)));
+            mark(skip);
         }
         (void)r;
-        return result;
+        return get(l, slot).w;
     }
     if (t.kind == RS_TY_ENUM && t.id >= 0 &&
         (size_t)t.id < l->mod->enum_count) {

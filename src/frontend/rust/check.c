@@ -7734,6 +7734,41 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsTraitMethodSig *sig = find_trait_method(ctx->mod, trait_id,
                                                             e->u.path.member,
                                                             e->u.path.member_len);
+            if (!sig && e->u.path.is_call) {
+                /* Inherent impl on the trait type itself
+                 * (`impl Trait { fn baz }` called as `<Trait>::baz(..)`). */
+                char iname[1024];
+                size_t inl = e->u.path.type_len + 2 + e->u.path.member_len;
+                if (inl < sizeof(iname)) {
+                    memcpy(iname, e->u.path.type_name, e->u.path.type_len);
+                    iname[e->u.path.type_len] = '_';
+                    iname[e->u.path.type_len + 1] = '_';
+                    memcpy(iname + e->u.path.type_len + 2, e->u.path.member,
+                           e->u.path.member_len);
+                    const RsFn *ifn = find_fn(ctx->mod, iname, inl);
+                    if (!ifn) {
+                        for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                            const RsFn *cf2 = &ctx->mod->fns[fi];
+                            if (cf2->name_len > inl &&
+                                cf2->name[cf2->name_len - inl - 1] == '_' &&
+                                memcmp(cf2->name + cf2->name_len - inl,
+                                       iname, inl) == 0 &&
+                                cf2->param_count == e->u.path.args.count) {
+                                ifn = cf2;
+                                break;
+                            }
+                        }
+                    }
+                    if (ifn && ifn->param_count == e->u.path.args.count) {
+                        for (size_t i = 0; i < e->u.path.args.count; i++)
+                            check_expr(ctx, e->u.path.args.items[i]);
+                        e->callee = ifn;
+                        e->type = ifn->ret_type;
+                        e->struct_id = ifn->ret_struct_id;
+                        break;
+                    }
+                }
+            }
             if (!sig) {
                 if (!e->u.path.is_call) {
                     RsExpr *d = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT, e->span);
