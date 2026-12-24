@@ -1389,6 +1389,9 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             if (k0 && c0 == 0) { n->op = OP_COPY; n->in0 = n->in1; n->in1 = WIRE_NONE; goto node_done; }
             /* Canonicalize constant to right operand */
             if (k0 && !k1) { uint16_t t = n->in0; n->in0 = n->in1; n->in1 = t; c1 = c0; k1 = true; }
+            /* Keep the constant wire for pass_tail_accum_loop until recursion is lowered. */
+            if (k1 && g_cf.nodes[n->in0].op == OP_CORE_CALL &&
+                g_cf.cores[g_cf.nodes[n->in0].imm].start_node == start) goto vn_check;
             if (k1 && opt_addsub_imm_ok(c1)) {
                 n->op  = OP_ADD_IMM;
                 n->in1 = WIRE_NONE;
