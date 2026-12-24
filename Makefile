@@ -791,6 +791,11 @@ test-rust-spec: $(TARGET) $(CFPKG_TARGET)
 # tests grouped by version and source.  Much larger than the spec suite, so
 # runs are subset by group and capped; see tests/frontends/rust/run_ctrs.py.
 CTRS_LIMIT ?= 500
+# Sampled triage runs by default: always-run regression files plus
+# this many random files from the pool. CTRS_SAMPLE=0 runs the
+# whole pool; CTRS_SEED pins the random selection.
+CTRS_SAMPLE ?= 50
+CTRS_SEED   ?=
 CTRS_ARGS  ?=
 fetch-ctrs:
 	python3 tests/frontends/rust/run_ctrs.py --fetch-only
@@ -799,10 +804,14 @@ fetch-ctrs:
 test-ctrs: $(TARGET) $(CFPKG_TARGET)
 	python3 tests/frontends/rust/run_ctrs.py $(CTRS_ARGS)
 
-# The triage default: a capped sample of the 1.1.0 run-pass group.
+# The triage default: always-run regression files plus a random
+# sample (CTRS_SAMPLE) of the capped 1.1.0 run-pass pool. For a
+# full run: make test-ctrs-run-pass CTRS_SAMPLE=0 CTRS_LIMIT=1270
 test-ctrs-run-pass: $(TARGET) $(CFPKG_TARGET)
 	python3 tests/frontends/rust/run_ctrs.py --version 1.1.0 --group run-pass \
-		--limit $(CTRS_LIMIT) $(CTRS_ARGS)
+		--limit $(CTRS_LIMIT) --sample $(CTRS_SAMPLE) \
+		--always-file tests/frontends/rust/ctrs_always.txt \
+		$(if $(CTRS_SEED),--seed $(CTRS_SEED),) $(CTRS_ARGS)
 
 test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
 	python3 tests/cfpkg/test_cfpkg.py

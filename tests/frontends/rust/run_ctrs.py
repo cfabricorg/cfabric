@@ -22,12 +22,15 @@ Usage:
     python3 tests/frontends/rust/run_ctrs.py --fetch-only
     python3 tests/frontends/rust/run_ctrs.py --version 1.1.0 --group run-pass --limit 200
     python3 tests/frontends/rust/run_ctrs.py --group run-pass --name iterator -v
+    python3 tests/frontends/rust/run_ctrs.py --version 1.1.0 --group run-pass \
+        --limit 500 --sample 50 --always-file tests/frontends/rust/ctrs_always.txt
 """
 
 import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -203,6 +206,19 @@ def main(argv=None):
                         help="only files whose name contains this")
     parser.add_argument("--limit", type=int, default=None,
                         help="run at most N selected files")
+    parser.add_argument("--sample", type=int, default=0,
+                        help="run this many files chosen at random from the "
+                             "selected pool (plus --always matches); "
+                             "0 runs the whole pool")
+    parser.add_argument("--seed", type=int, default=None,
+                        help="seed for --sample (default: random, recorded "
+                             "in the report)")
+    parser.add_argument("--always-file", default=None,
+                        help="file with filenames (one per line, # comments) "
+                             "that are always run when selected")
+    parser.add_argument("--always", action="append", default=None,
+                        help="filename pattern always run when selected "
+                             "(repeatable)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                         help=f"per-file timeout in seconds (default: {DEFAULT_TIMEOUT})")
     parser.add_argument("--min-pass", type=int, default=0,
@@ -243,6 +259,43 @@ def main(argv=None):
         selected.append(case)
     if args.limit is not None:
         selected = selected[:args.limit]
+
+    pool_size = len(selected)
+    sample_seed = None
+    always_count = 0
+    if args.sample:
+        if args.sample < 0:
+            parser.error("--sample must be >= 0")
+        always_names = set()
+        if args.always:
+            always_names.update(args.always)
+        if args.always_file:
+            always_path = os.path.abspath(args.always_file)
+            if not os.path.isfile(always_path):
+                parser.error(f"--always-file {always_path} not found")
+            with open(always_path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#"):
+                        always_names.add(line)
+        def is_always(case):
+            return (case["name"] in always_names or
+                    case["rel"] in always_names or
+                    case["name"][:-3] in always_names)
+        always_cases = [c for c in selected if is_always(c)]
+        rest = [c for c in selected if not is_always(c)]
+        always_count = len(always_cases)
+        if len(rest) > args.sample:
+            sample_seed = args.seed
+            if sample_seed is None:
+                sample_seed = random.SystemRandom().randrange(2 ** 31)
+            chosen = random.Random(sample_seed).sample(rest, args.sample)
+            keep_ids = {id(c) for c in always_cases}
+            keep_ids.update(id(c) for c in chosen)
+            selected = [c for c in selected if id(c) in keep_ids]
+        log(f"sample: {len(selected)} of {pool_size} selected "
+            f"({always_count} always + {len(selected) - always_count} "
+            f"random, seed={sample_seed})")
 
     if args.list:
         for case in selected:
@@ -309,6 +362,10 @@ def main(argv=None):
         "head": head,
         "timeout": args.timeout,
         "selected": len(selected),
+        "pool": pool_size,
+        "sample_requested": args.sample,
+        "sample_seed": sample_seed,
+        "always": always_count,
         "passed": passed,
         "skipped_broken": skipped,
         "results": results,

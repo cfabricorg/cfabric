@@ -1,0 +1,48 @@
+# Always-run ctrs files for sampled gates (one filename per line).
+# These are the regression guards for the general fixes landed in
+# Phases A/B1/B2/B3, plus the known remaining first-500 failures so
+# progress on the deep clusters stays visible in every sampled run.
+# Matched against the corpus filename (any version/group).
+dst-deref.rs
+deref-on-ref.rs
+generic-tup.rs
+struct-partial-move-1.rs
+struct-partial-move-2.rs
+foreach-put-structured.rs
+generic-default-type-params.rs
+inherent-trait-method-order.rs
+enum-clike-ffi-as-int.rs
+issue-11205.rs
+issue-10902.rs
+associated-types-enum-field-named.rs
+issue-14254.rs
+deriving-cmp-generic-enum.rs
+utf8-bom.rs
+method-where-clause.rs
+trait-false-ambiguity-where-clause-builtin-bound.rs
+issue-20616.rs
+issue-8860.rs
+issue-22546.rs
+issue-22471.rs
+issue-18767.rs
+weird-exprs.rs
+mut-in-ident-patterns.rs
+nested-class.rs
+vec_cycle.rs
+vec_cycle_wrapped.rs
+ret-bang.rs
+unreachable-code.rs
+unreachable-code-1.rs
+match-arm-statics.rs
+mid-path-type-params.rs
+# Known remaining failures (deep clusters)
+dst-raw.rs
+dst-struct-sole.rs
+foreach-nested.rs
+generic-static-methods.rs
+hrtb-fn-like-trait.rs
+hrtb-fn-like-trait-object.rs
+issue-13434.rs
+issue-14564.rs
+issue-14940.rs
+issue-15444.rs
