@@ -1560,9 +1560,10 @@ static inline bool cf_uses_quad(void) {
 /* Whether long double has a format that code generation does not have,
  * x87's 80-bit format or binary128, and is computed as double, which keeps
  * it out of the ABI: on x86-64 without native x87 support (see
- * CF_NATIVE_X87_QUAD), except where Windows hosts use MSVC's format. */
+ * CF_NATIVE_X87_QUAD), except for Windows targets outside native MinGW. */
 static inline bool cf_long_double_unsupported(void) {
-    return g_cf.target_arch == ARCH_X64 && !cf_uses_quad() && (!cf_target_windows() || CF_HOST_X87_LONG_DOUBLE);
+    return g_cf.target_arch == ARCH_X64 && !cf_uses_quad() &&
+           (!cf_target_windows() || (CF_HOST_MINGW && CF_HOST_X87_LONG_DOUBLE));
 }
 
 /* That format, as diagnostics name it: the host's, where the host is
