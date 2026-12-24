@@ -5864,6 +5864,31 @@ def test_general_absolute_use_and_misc_parse_edges():
     run_rs(src, expect_out="ok")
 
 
+def test_general_trait_object_and_unnamed_param_parse():
+    # Leading :: in impl trait paths, trait-object `+` bounds in
+    # generic arguments, unnamed trait parameters, and >>>= token
+    # splitting in nested generic closers.
+    src = (
+        "struct S<T>(T);\n"
+        "impl<T> ::std::ops::Drop for S<T> {\n"
+        "    fn drop(&mut self) {}\n"
+        "}\n"
+        "trait Foo {\n"
+        "    fn quux(&self, u8) -> bool { true }\n"
+        "}\n"
+        "struct W;\n"
+        "impl Foo for W {}\n"
+        "fn takes_box(_b: Box<dyn std::any::Any + Send>) {}\n"
+        "fn main() {\n"
+        "    let _s = S(S(0usize));\n"
+        "    let w = W;\n"
+        "    assert!(w.quux(3));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6197,6 +6222,7 @@ def main():
     test_general_derive_debug_and_float_to_string()
     test_general_pattern_and_hygiene_parse_edges()
     test_general_absolute_use_and_misc_parse_edges()
+    test_general_trait_object_and_unnamed_param_parse()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()

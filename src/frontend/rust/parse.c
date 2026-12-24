@@ -200,6 +200,32 @@ static void split_shl_to_lt(RsParser *p) {
 
 
 
+/* `>>` / `>>=` where a single `>` is expected (nested generic
+ * closers): split off the first `>`, leaving the rest to re-lex. */
+static void split_shr_to_gt(RsParser *p) {
+
+    if (cur(p)->kind != RS_TOK_SHR && cur(p)->kind != RS_TOK_SHREQ &&
+        cur(p)->kind != RS_TOK_GE)
+        return;
+
+    RsTok tok = *cur(p);
+
+    tok.kind = RS_TOK_GT;
+
+    tok.text_len = 1;
+
+    tok.span.len = 1;
+
+    p->lex.cur = tok;
+
+    p->lex.pos = tok.span.pos + 1;
+
+    p->lex.col = tok.span.col + 1;
+
+}
+
+
+
 static void skip_angle_args_if_any(RsParser *p) {
 
     if (cur(p)->kind == RS_TOK_SHL) split_shl_to_lt(p);
@@ -244,6 +270,8 @@ static void skip_angle_args_if_any(RsParser *p) {
 
 static bool match(RsParser *p, RsTokKind kind) {
 
+    if (kind == RS_TOK_GT) split_shr_to_gt(p);
+
     if (cur(p)->kind == kind) {
 
         advance(p);
@@ -259,6 +287,8 @@ static bool match(RsParser *p, RsTokKind kind) {
 
 
 static RsTok expect(RsParser *p, RsTokKind kind) {
+
+    if (kind == RS_TOK_GT) split_shr_to_gt(p);
 
     RsTok tok = *cur(p);
 
@@ -2052,6 +2082,32 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[8],
             s_last_arg_elem_types[count] = ety;
 
             s_last_arg_elem_sids[count] = esid;
+
+            /* Trait-object bounds: `Box<FnMut() + 'a>`, `Any + 'static`.
+             * Skip sugar parens and `+ bound` chains; keep the first
+             * type as the argument. */
+            for (;;) {
+                if (cur(p)->kind == RS_TOK_LPAREN) {
+                    int pd2 = 0;
+                    do {
+                        if (cur(p)->kind == RS_TOK_LPAREN) pd2++;
+                        else if (cur(p)->kind == RS_TOK_RPAREN) pd2--;
+                        advance(p);
+                    } while (pd2 > 0 && cur(p)->kind != RS_TOK_EOF);
+                    continue;
+                }
+                if (cur(p)->kind != RS_TOK_PLUS) break;
+                advance(p);
+                if (cur(p)->kind == RS_TOK_LABEL) {
+                    advance(p);
+                } else {
+                    int dsid = -1, desid = -1;
+                    RsTypeKind dety = RS_TY_INFER;
+                    size_t dalen = 0, dainner = 0;
+                    (void)parse_type_full_ex(p, &dsid, &dety, &desid,
+                                             &dalen, &dainner);
+                }
+            }
 
         }
 
@@ -26445,7 +26501,11 @@ static void parse_trait(RsParser *p) {
 
                         npx.cur.kind == RS_TOK_LBRACKET ||
 
-                        npx.cur.kind == RS_TOK_LPAREN) {
+                        npx.cur.kind == RS_TOK_LPAREN ||
+
+                        npx.cur.kind == RS_TOK_COMMA ||
+
+                        npx.cur.kind == RS_TOK_RPAREN) {
 
                         /* Unnamed parameter: a bare type. */
 
@@ -26658,6 +26718,8 @@ static void parse_trait(RsParser *p) {
 static void parse_qualified_name(RsParser *p, MgPath *path) {
 
     memset(path, 0, sizeof(*path));
+
+    while (cur(p)->kind == RS_TOK_COLONCOLON) advance(p);
 
     RsTok first = expect(p, RS_TOK_ID);
 
@@ -33430,6 +33492,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
             }
 
+            bool unnamed_param = false;
+
             RsTok pname;
 
             if (is_destr) {
@@ -33444,7 +33508,25 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
             } else {
 
-                pname = expect(p, RS_TOK_ID);
+                RsLexer ulx = p->lex;
+
+                rs_lex_next(&ulx);
+
+                if (cur(p)->kind == RS_TOK_ID &&
+                    !(cur(p)->text_len == 4 &&
+                      memcmp(cur(p)->text, "self", 4) == 0) &&
+                    (ulx.cur.kind == RS_TOK_COMMA ||
+                     ulx.cur.kind == RS_TOK_RPAREN)) {
+                    /* Unnamed parameter (trait declarations):
+                     * `fn quux(u8)` — the tokens are a type. */
+                    unnamed_param = true;
+                    char *pn = (char *)rs_alloc(&p->mod->arena, 32);
+                    int pnl = snprintf(pn, 32, "_rs_arg_%zu", ++s_closure_seq);
+                    pname = (RsTok){ .kind = RS_TOK_ID, .span = pspan, .text = pn,
+                                     .text_len = (size_t)pnl };
+                } else {
+                    pname = expect(p, RS_TOK_ID);
+                }
 
             }
 
@@ -33458,7 +33540,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
             size_t ptp_len = 0;
 
-            if (prefix && param_count == 0 &&
+            if (!unnamed_param && prefix && param_count == 0 &&
 
                 pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0) {
 
@@ -33549,6 +33631,12 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 }
 
             } else {
+
+                if (unnamed_param) {
+
+                    pty = parse_type_full_ex(p, &psid, &pety, &pesid, &palen, &painner);
+
+                } else {
 
                 expect(p, RS_TOK_COLON);
 
@@ -33749,6 +33837,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 } else {
 
                     pty = parse_type_full_ex(p, &psid, &pety, &pesid, &palen, &painner);
+
+                }
 
                 }
 
