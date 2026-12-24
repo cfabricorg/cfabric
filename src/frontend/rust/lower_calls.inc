@@ -562,6 +562,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                              vsd->template_arg_array_lens[0]};
             unsigned esz = layout(l, vet).size ? layout(l, vet).size : 1;
             Wire dest = frame(l, t);
+            store(scalar(RS_TY_PTR), dest, 0, num(0));
             Type iparms[3] = { scalar(RS_TY_PTR), scalar(RS_TY_USIZE),
                                scalar(RS_TY_USIZE) };
             Wire iargs[3] = { dest, num((int64_t)esz), num(0) };
@@ -610,6 +611,15 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         }
         jump(done);
         mark(have);
+        /* Own a copy: getenv storage is libc-owned and must not reach
+         * String drop glue. */
+        {
+            Wire dargs[1] = { gv };
+            gv = call(l, true,
+                      runtime_cfrt_fn(l, "cf_rust_env_strdup",
+                                      scalar(RS_TY_PTR), gparms, 1),
+                      scalar(RS_TY_PTR), dargs, 1);
+        }
         if (t.kind == RS_TY_ENUM && t.id >= 0 &&
             (size_t)t.id < l->mod->enum_count) {
             const RsEnumDef *ed = &l->mod->enums[t.id];

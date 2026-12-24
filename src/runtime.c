@@ -604,6 +604,16 @@ void cf_rust_collect_range(void *field, size_t elem_size,
 
 extern char **environ;
 
+/* Heap-duplicate a C string (environ/getenv storage is libc-owned and
+ * must never reach String drop glue). */
+char *cf_rust_env_strdup(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
 /* Collect environment entries as (key, value) char* pairs into a Vec
  * handle field (element size 16: two pointers). Buffer manipulation
  * mirrors CfRtBuf in buf_core.c (see CfRustBufMirror below). */
@@ -622,7 +632,7 @@ void cf_rust_env_collect(void *field) {
         memcpy(key, *ep, klen);
         key[klen] = '\0';
         pair[0] = key;
-        pair[1] = eq + 1;
+        pair[1] = cf_rust_env_strdup(eq + 1);
         if (buf->len + 1 > buf->cap) {
             size_t ncap = buf->cap ? buf->cap : 4u;
             while (ncap < buf->len + 1) ncap *= 2u;
@@ -872,6 +882,7 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_run_parallel") == 0) return (void *)(uintptr_t)&cf_run_parallel;
     if (strcmp(name, "cf_rust_barrier") == 0) return (void *)(uintptr_t)&cf_rust_barrier;
     if (strcmp(name, "cf_rust_env_collect") == 0) return (void *)(uintptr_t)&cf_rust_env_collect;
+    if (strcmp(name, "cf_rust_env_strdup") == 0) return (void *)(uintptr_t)&cf_rust_env_strdup;
     if (strcmp(name, "cf_rust_collect_range") == 0) return (void *)(uintptr_t)&cf_rust_collect_range;
     if (strcmp(name, "cf_rust_fmt_f64") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f64;
     if (strcmp(name, "cf_rust_fmt_f32") == 0) return (void *)(uintptr_t)&cf_rust_fmt_f32;

@@ -6081,6 +6081,8 @@ def test_general_env_vars():
         "    assert!(std::env::var_os(\"__CF_DEFINITELY_MISSING__\").is_none());\n"
         "    let all = std::env::vars_os();\n"
         "    assert!(all.len() > 0);\n"
+        "    { let owned = std::env::var(\"PATH\").unwrap(); assert!(owned.len() > 0); }\n"
+        "    { let owned = std::env::var_os(\"PATH\").unwrap(); assert!(owned.len() > 0); }\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
