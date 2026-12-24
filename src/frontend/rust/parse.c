@@ -9646,6 +9646,25 @@ static void collect_captures(const RsExpr *e, const RsParam *params, size_t pcou
 
         break;
 
+    case RS_EXPR_PRINTLN:
+
+        for (size_t i = 0; i < e->u.println.args.count; i++)
+
+            collect_captures(e->u.println.args.items[i], params, pcount,
+
+                             cap_names, cap_lens, cap_types, cap_sids, cap_count);
+
+        break;
+
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+
+        collect_captures(e->u.sizeof_val.expr, params, pcount,
+
+                         cap_names, cap_lens, cap_types, cap_sids, cap_count);
+
+        break;
+
     default: break;
 
     }

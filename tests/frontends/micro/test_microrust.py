@@ -5641,6 +5641,19 @@ def test_general_enum_equality_payload_guard():
     run_rs(src2, expect_out="ok")
 
 
+def test_general_capture_through_println():
+    # Variables used only inside println!/format args are still
+    # captures and must be collected as closure parameters.
+    src = (
+        "fn main() {\n"
+        "    let v = vec![1, 2, 3];\n"
+        "    let f = |i: &i32| { println!(\"{} len={}\", i, v.len()); };\n"
+        "    f(&1);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="1 len=3")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -5842,6 +5855,7 @@ def main():
     test_general_tuple_trait_impl()
     test_general_generic_method_on_generic_impl()
     test_general_enum_equality_payload_guard()
+    test_general_capture_through_println()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
