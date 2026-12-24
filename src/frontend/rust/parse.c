@@ -14907,6 +14907,26 @@ static RsExpr *parse_primary(RsParser *p) {
 
         size_t pcount = 0;
 
+        bool have_destr = false;
+
+        const char *destr_names[16];
+
+        size_t destr_lens[16];
+
+        bool destr_mut[16];
+
+        bool destr_is_field[16];
+
+        const char *destr_fields[16];
+
+        size_t destr_field_lens[16];
+
+        size_t destr_count = 0;
+
+        const char *destr_synth = NULL;
+
+        size_t destr_synth_len = 0;
+
 
         if (!match(p, RS_TOK_OROR)) {
 
@@ -14987,6 +15007,79 @@ static RsExpr *parse_primary(RsParser *p) {
 
                         continue;
 
+                    }
+
+                    {
+                        RsLexer slx = p->lex;
+                        rs_lex_next(&slx);
+                        if (cur(p)->kind == RS_TOK_ID &&
+                            slx.cur.kind == RS_TOK_LBRACE && !have_destr) {
+                            /* Struct pattern parameter, as in
+                             * parse_closure_let. */
+                            RsSpan sspan = cur(p)->span;
+                            advance(p);
+                            advance(p);
+                            const char *fnames[16];
+                            size_t flens[16];
+                            const char *snames[16];
+                            size_t slens[16];
+                            size_t fcount = 0;
+                            while (cur(p)->kind != RS_TOK_RBRACE &&
+                                   cur(p)->kind != RS_TOK_EOF) {
+                                if (match(p, RS_TOK_DOTDOT)) {
+                                    if (!match(p, RS_TOK_COMMA)) break;
+                                    continue;
+                                }
+                                RsTok ft = expect(p, RS_TOK_ID);
+                                RsTok st = ft;
+                                if (match(p, RS_TOK_COLON)) {
+                                    (void)match(p, RS_TOK_AMP);
+                                    (void)match(p, RS_TOK_MUT);
+                                    if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 3 && memcmp(cur(p)->text, "ref", 3) == 0) { advance(p); (void)match(p, RS_TOK_MUT); }
+                                    st = expect(p, RS_TOK_ID);
+                                }
+                                if (fcount < 16) {
+                                    fnames[fcount] = ft.text;
+                                    flens[fcount] = ft.text_len;
+                                    snames[fcount] = st.text;
+                                    slens[fcount] = st.text_len;
+                                    fcount++;
+                                }
+                                if (!match(p, RS_TOK_COMMA)) break;
+                            }
+                            expect(p, RS_TOK_RBRACE);
+                            int dsid = -1;
+                            RsTypeKind dty = RS_TY_INFER;
+                            if (match(p, RS_TOK_COLON)) dty = parse_type(p, &dsid);
+                            have_destr = true;
+                            destr_count = fcount;
+                            for (size_t di = 0; di < fcount; di++) {
+                                destr_names[di] = snames[di];
+                                destr_lens[di] = slens[di];
+                                destr_mut[di] = false;
+                                destr_is_field[di] = true;
+                                destr_fields[di] = fnames[di];
+                                destr_field_lens[di] = flens[di];
+                            }
+                            {
+                                char *pn = (char *)rs_alloc(&p->mod->arena, 32);
+                                int pnl = snprintf(pn, 32, "_rs_dp_%zu", ++s_closure_seq);
+                                destr_synth = pn;
+                                destr_synth_len = (size_t)pnl;
+                                if (pcount < 16) {
+                                    tmp[pcount++] = (RsParam){
+                                        .name = pn,
+                                        .name_len = (size_t)pnl,
+                                        .type = dty,
+                                        .struct_id = dsid,
+                                        .span = sspan
+                                    };
+                                }
+                            }
+                            if (!match(p, RS_TOK_COMMA)) break;
+                            if (cur(p)->kind == RS_TOK_PIPE) break;
+                            continue;
+                        }
                     }
 
                     if (cur(p)->kind == RS_TOK_ID) {
@@ -15173,6 +15266,43 @@ static RsExpr *parse_primary(RsParser *p) {
 
             fn.body.tail = parse_expr(p);
 
+        }
+
+        if (have_destr) {
+            RsStmt **nitems = (RsStmt **)rs_alloc(
+                &p->mod->arena, (destr_count + fn.body.count) * sizeof(RsStmt *));
+            for (size_t di = 0; di < destr_count; di++) {
+                RsExpr *pref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+                pref->u.var.name = destr_synth;
+                pref->u.var.len = destr_synth_len;
+                pref->struct_id = -1;
+                RsExpr *idxe;
+                if (destr_is_field[di]) {
+                    idxe = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, tok.span);
+                    idxe->u.field.base = pref;
+                    idxe->u.field.name = destr_fields[di];
+                    idxe->u.field.name_len = destr_field_lens[di];
+                } else {
+                    idxe = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, tok.span);
+                    idxe->u.tuple_index.base = pref;
+                    idxe->u.tuple_index.index = di;
+                    idxe->u.tuple_index.implicit_for = true;
+                }
+                idxe->struct_id = -1;
+                RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+                bs->u.let_s.is_mut = destr_mut[di];
+                bs->u.let_s.name = destr_names[di];
+                bs->u.let_s.name_len = destr_lens[di];
+                bs->u.let_s.type = RS_TY_INFER;
+                bs->u.let_s.struct_id = -1;
+                bs->u.let_s.init = idxe;
+                nitems[di] = bs;
+            }
+            for (size_t bi = 0; bi < fn.body.count; bi++)
+                nitems[destr_count + bi] = fn.body.items[bi];
+            fn.body.items = nitems;
+            fn.body.count += destr_count;
+            fn.body.cap = fn.body.count;
         }
 
         const char *cap_names[16] = {0};

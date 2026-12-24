@@ -6441,6 +6441,22 @@ def test_general_loop_exprs_and_alias_where():
     run_rs(src, expect_out="ok")
 
 
+def test_general_closure_struct_pattern_param():
+    # Struct patterns as closure parameters in expression position
+    # (e.g. as a generic FnMut argument) destructure like the
+    # let-bound closure form.
+    src = (
+        "struct S { val: i32 }\n"
+        "fn apply<F: FnMut(S) -> S>(mut f: F, s: S) -> S { f(s) }\n"
+        "fn main() {\n"
+        "    let r = apply(|S { val: z }| S { val: z + 1 }, S { val: 41 });\n"
+        "    assert_eq!(r.val, 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_thread_spawn_join():
     # std::thread::spawn runs the closure (eagerly) and join() yields
     # Ok(value) or Err if the closure panicked.
@@ -6801,6 +6817,7 @@ def main():
     test_general_type_arg_trailing_comma_ge()
     test_general_ref_param_and_turbofish_pattern()
     test_general_loop_exprs_and_alias_where()
+    test_general_closure_struct_pattern_param()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_primitive_intrinsic_path_and_trait_impl()
