@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static const char *const new_help =
@@ -54,6 +55,7 @@ static const char *const build_help =
     "  --bin <name>       Build only the named binary target\n"
     "  --lib              Build only the library target\n"
     "  --workspace        Build all workspace members\n"
+    "  --watch            Rebuild when package inputs change\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
 
@@ -537,6 +539,7 @@ typedef struct {
     const char *bin;
     int lib_requested;
     int workspace;
+    int watch;
     const char *root;
     const char *feature_args[32];
     size_t feature_arg_count;
@@ -604,6 +607,11 @@ static int parse_build_options(int argc, char **argv, int run_mode,
         }
         if (!strcmp(arg, "--lib")) {
             opts->lib_requested = 1;
+            continue;
+        }
+        if (!strcmp(arg, "--watch") &&
+            (!strcmp(argv[1], "build") || !strcmp(argv[1], "b"))) {
+            opts->watch = 1;
             continue;
         }
         if (!strcmp(arg, "--workspace")) {
@@ -2006,8 +2014,25 @@ static int sha_hash_file(CfPkgSha256 *ctx, const char *path, char *error,
     return 0;
 }
 
+/* The watch loop shares the cache's input traversal, but hashes metadata
+ * instead of reading every source file at every poll. */
+static void sha_hash_stat(CfPkgSha256 *ctx, const struct stat *st) {
+#ifdef __APPLE__
+    const struct timespec mt = st->st_mtimespec, ct = st->st_ctimespec;
+#else
+    const struct timespec mt = st->st_mtim, ct = st->st_ctim;
+#endif
+    char buf[192];
+    snprintf(buf, sizeof(buf), "%lld:%lld:%lld:%lld:%ld:%lld:%ld",
+             (long long)st->st_dev, (long long)st->st_ino,
+             (long long)st->st_size, (long long)mt.tv_sec, mt.tv_nsec,
+             (long long)ct.tv_sec, ct.tv_nsec);
+    sha_update_text(ctx, buf);
+}
+
 static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
-                         const char *rel, char *error, size_t error_size) {
+                         const char *rel, int watch, char *error,
+                         size_t error_size) {
     char *dir_path = rel && rel[0] ? join_path(root, rel) : dup_text(root, strlen(root));
     if (!dir_path) {
         snprintf(error, error_size, "out of memory");
@@ -2015,6 +2040,10 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
     }
     DIR *dir = opendir(dir_path);
     if (!dir) {
+        if (watch && errno == ENOENT) {
+            free(dir_path);
+            return 0;
+        }
         snprintf(error, error_size, "cannot open directory '%s': %s", dir_path,
                  strerror(errno));
         free(dir_path);
@@ -2040,7 +2069,7 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
     for (size_t i = 0; i < names.count && status == 0; i++) {
         const char *name = names.items[i];
         int at_root = !rel || !rel[0];
-        if (at_root && (!strcmp(name, "target") || !strcmp(name, "cfpkg.lock")))
+        if ((at_root || watch) && (!strcmp(name, "target") || !strcmp(name, "cfpkg.lock")))
             continue;
         if (!strcmp(name, ".git")) continue;
         char *child_rel = (!rel || !rel[0]) ? dup_text(name, strlen(name))
@@ -2055,10 +2084,15 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
         }
         struct stat st;
         if (lstat(child_abs, &st) == 0) {
+            /* Follow links to files, never to directories (which can cycle). */
+            if (S_ISLNK(st.st_mode)) {
+                if (stat(child_abs, &st) != 0 || !S_ISREG(st.st_mode))
+                    st.st_mode = 0;
+            }
             if (S_ISDIR(st.st_mode)) {
                 sha_update_text(ctx, "D");
                 sha_update_text(ctx, child_rel);
-                status = sha_hash_tree(ctx, root, child_rel, error, error_size);
+                status = sha_hash_tree(ctx, root, child_rel, watch, error, error_size);
             } else if (S_ISREG(st.st_mode)) {
                 sha_update_text(ctx, "F");
                 sha_update_text(ctx, child_rel);
@@ -2066,7 +2100,8 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
                 snprintf(size_buf, sizeof(size_buf), "%lld",
                          (long long)st.st_size);
                 sha_update_text(ctx, size_buf);
-                status = sha_hash_file(ctx, child_abs, error, error_size);
+                if (watch) sha_hash_stat(ctx, &st);
+                else status = sha_hash_file(ctx, child_abs, error, error_size);
             }
         }
         free(child_rel);
@@ -2081,7 +2116,7 @@ static int package_tree_checksum(const char *root_abs, char hex[65],
                                  char *error, size_t error_size) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
-    if (sha_hash_tree(&ctx, root_abs, "", error, error_size) != 0) return -1;
+    if (sha_hash_tree(&ctx, root_abs, "", 0, error, error_size) != 0) return -1;
     unsigned char digest[32];
     cfpkg_sha256_final(&ctx, digest);
     cfpkg_sha256_hex(digest, hex);
@@ -3159,6 +3194,28 @@ static void cfabric_identity_text(const char *path, char *buf, size_t size) {
     }
 }
 
+static void build_script_cache_key(const char *root, char key[17]) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    sha_update_text(&ctx, "pkg");
+    sha_update_text(&ctx, root);
+    unsigned char digest[32];
+    cfpkg_sha256_final(&ctx, digest);
+    char hex[65];
+    cfpkg_sha256_hex(digest, hex);
+    memcpy(key, hex, 16);
+    key[16] = '\0';
+}
+
+static int build_script_cache_path(char *path, size_t size,
+                                   const char *target_dir, const char *root,
+                                   const char *name) {
+    char key[17];
+    build_script_cache_key(root, key);
+    int n = snprintf(path, size, "%s/cfg/build/%s/%s", target_dir, key, name);
+    return n >= 0 && (size_t)n < size ? 0 : -1;
+}
+
 static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
                                      const CfPkgProfile *profile,
                                      const CfPkgTarget *target,
@@ -3245,17 +3302,8 @@ static int collect_build_script_cfgs(const CfPkgPackageGraph *graph,
             return -1;
         }
         free(manifest_path);
-        CfPkgSha256 cache_ctx;
-        cfpkg_sha256_init(&cache_ctx);
-        sha_update_text(&cache_ctx, "pkg");
-        sha_update_text(&cache_ctx, node->root);
-        unsigned char cache_digest[32];
-        cfpkg_sha256_final(&cache_ctx, cache_digest);
-        char cache_hex[65];
-        cfpkg_sha256_hex(cache_digest, cache_hex);
         char cache_key[17];
-        memcpy(cache_key, cache_hex, 16);
-        cache_key[16] = '\0';
+        build_script_cache_key(node->root, cache_key);
         size_t cache_len = strlen(build_root) + strlen(cache_key) + 20;
         char *cache_dir = (char *)malloc(cache_len);
         char *bin_path = (char *)malloc(cache_len + 16);
@@ -3681,8 +3729,8 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
                                      const BuildSpec *spec,
                                      const ScriptCfgList *build_cfgs,
                                      const ScriptEnvList *build_envs,
-                                     const char *cfabric_path, int check_only,
-                                     int test_mode, char hex[65], char *error,
+                                     const char *cfabric_path, const char *target_dir,
+                                     int check_only, int test_mode, char hex[65], char *error,
                                      size_t error_size) {
     CfPkgSha256 ctx;
     cfpkg_sha256_init(&ctx);
@@ -3747,6 +3795,15 @@ static int compute_build_fingerprint(const CfPkgManifest *manifest,
         if (package_tree_checksum(node->root, checksum, error, error_size) != 0)
             return -1;
         fp_kv(&ctx, "node.checksum", checksum);
+        char out_path[CFPKG_PATH_MAX];
+        if (node->manifest && !node->manifest->build_disabled &&
+            build_script_cache_path(out_path, sizeof(out_path), target_dir,
+                                    node->root, "out") == 0 &&
+            cfpkg_is_directory(out_path)) {
+            if (package_tree_checksum(out_path, checksum, error, error_size) != 0)
+                return -1;
+            fp_kv(&ctx, "node.build-output", checksum);
+        }
     }
     unsigned char digest[32];
     cfpkg_sha256_final(&ctx, digest);
@@ -3842,7 +3899,7 @@ static int do_build(const CfPkgManifest *manifest,
     char fingerprint[65];
     if (compute_build_fingerprint(manifest, profile, graph, target,
                                   &effective_features, spec, &build_cfgs,
-                                  &build_envs, cfabric_path, check_only,
+                                  &build_envs, cfabric_path, target_dir, check_only,
                                   test_mode, fingerprint, error,
                                   sizeof(error)) != 0) {
         errorf("%s", error);
@@ -4857,6 +4914,12 @@ static int dispatch_single(CmdKind kind, int argc, char **argv,
                            const BuildOptions *opts, const char *argv0) {
     LoadedPackage pkg;
     if (load_build_package(&pkg) != 0) return 1;
+    if (opts->watch && (external_toolchain(pkg.manifest) ||
+                        (pkg.manifest->use_cargo && !opts->cfabric))) {
+        errorf("--watch requires the CFabric toolchain");
+        free_loaded(&pkg);
+        return 2;
+    }
     if (external_toolchain(pkg.manifest)) {
         if (opts->cfabric) {
             errorf("the %s toolchain does not support --cfabric",
@@ -5208,6 +5271,225 @@ static int dispatch_command(CmdKind kind, int argc, char **argv,
     return dispatch_single(kind, argc, argv, opts, argv0);
 }
 
+/* Keep discovery and hashing out of the build path itself. The lockfile
+ * resolves all path dependencies (including optional/dev dependencies), so
+ * those manifests and trees are also inputs to a build command. */
+static int watch_collect_packages(const char *base, const char *root,
+                                  DirList *packages) {
+    if (dirlist_add(packages, base) != 0 || dirlist_add(packages, root) != 0)
+        return -1;
+    for (size_t i = 0; i < packages->count; i++) {
+        const char *dir = packages->items[i];
+        struct stat st;
+        if (stat(dir, &st) == 0) {
+            int seen = 0;
+            for (size_t j = 0; j < i; j++) {
+                struct stat prior;
+                if (stat(packages->items[j], &prior) == 0 &&
+                    st.st_dev == prior.st_dev && st.st_ino == prior.st_ino) {
+                    seen = 1;
+                    break;
+                }
+            }
+            if (seen) continue;
+        }
+        CfPkgManifest *m = NULL;
+        char error[512];
+        /* A missing or malformed manifest is still watched and may be fixed. */
+        if (load_manifest_at(dir, &m, error, sizeof(error)) != 0) continue;
+        int status = 0;
+        if (m->has_workspace && (!strcmp(dir, base) || !strcmp(dir, root))) {
+            char **members = NULL;
+            size_t count = 0;
+            if (expand_workspace_members(dir, m, &members, &count,
+                                         error, sizeof(error)) == 0) {
+                for (size_t j = 0; j < count; j++) {
+                    if (dirlist_add(packages, members[j]) != 0) status = -1;
+                    free(members[j]);
+                }
+                free(members);
+            }
+        }
+        for (size_t j = 0; !status && j < m->dependency_count + m->dev_dependency_count; j++) {
+            const CfPkgDependency *dep = j < m->dependency_count
+                ? &m->dependencies[j] : &m->dev_dependencies[j - m->dependency_count];
+            char *path = resolve_relative_path(dir, dep->path);
+            if (!path || dirlist_add(packages, path) != 0) status = -1;
+            free(path);
+        }
+        cfpkg_manifest_free(m);
+        if (status != 0) return status;
+    }
+    return 0;
+}
+
+static int watch_hash_path(CfPkgSha256 *ctx, const char *path,
+                           char *error, size_t error_size) {
+    struct stat st;
+    sha_update_text(ctx, path);
+    if (stat(path, &st) != 0) {
+        sha_update_text(ctx, "missing");
+        return 0;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        sha_update_text(ctx, "directory");
+        return sha_hash_tree(ctx, path, "", 1, error, error_size);
+    }
+    if (S_ISREG(st.st_mode)) sha_hash_stat(ctx, &st);
+    return 0;
+}
+
+static int watch_snapshot(const DirList *paths, unsigned char digest[32],
+                          char *error, size_t error_size) {
+    CfPkgSha256 ctx;
+    cfpkg_sha256_init(&ctx);
+    for (size_t i = 0; i < paths->count; i++) {
+        if (watch_hash_path(&ctx, paths->items[i], error, error_size) != 0)
+            return -1;
+    }
+    cfpkg_sha256_final(&ctx, digest);
+    return 0;
+}
+
+static int watch_script_inputs(const char *target_base, const DirList *packages,
+                               DirList *paths, int *changed) {
+    char target_dir[CFPKG_PATH_MAX];
+    int n = snprintf(target_dir, sizeof(target_dir), "%s/target", target_base);
+    if (n < 0 || (size_t)n >= sizeof(target_dir)) return -1;
+    for (size_t i = 0; i < packages->count; i++) {
+        char state_path[CFPKG_PATH_MAX];
+        if (build_script_cache_path(state_path, sizeof(state_path), target_dir,
+                                    packages->items[i], "state") != 0) continue;
+        BuildScriptState state;
+        if (build_state_load(state_path, &state) != 0) continue;
+        int status = 0;
+        for (size_t j = 0; j < state.watch_count; j++) {
+            const char *path = state.watches[j].path;
+            size_t len = strlen(target_dir);
+            /* OUT_DIR and other generated files must not retrigger builds. */
+            if (!strncmp(path, target_dir, len) && (!path[len] || path[len] == '/'))
+                continue;
+            size_t count = paths->count;
+            if (dirlist_add(paths, path) != 0) status = -1;
+            else if (changed && paths->count != count) {
+                /* The first script run may have discovered this input before
+                 * a long compilation. Check its recorded build-time hash. */
+                char hash[65], error[256];
+                if (hash_path_value(path, hash, error, sizeof(error)) != 0 ||
+                    strcmp(hash, state.watches[j].hash))
+                    *changed = 1;
+            }
+        }
+        build_state_free(&state);
+        if (status != 0) return status;
+    }
+    return 0;
+}
+
+static int watch_build(int argc, char **argv, const BuildOptions *opts,
+                       const char *argv0) {
+    char error[512], cwd[CFPKG_PATH_MAX];
+    if (!getcwd(cwd, sizeof(cwd))) {
+        errorf("cannot determine current directory: %s", strerror(errno));
+        return 1;
+    }
+    char *root = cfpkg_find_package_root(error, sizeof(error));
+    if (!root) {
+        errorf("%s", error);
+        return 1;
+    }
+    CfPkgManifest *initial = NULL;
+    if (load_manifest_at(root, &initial, error, sizeof(error)) == 0) {
+        int unsupported = external_toolchain(initial) ||
+                          (initial->use_cargo && !opts->cfabric);
+        cfpkg_manifest_free(initial);
+        if (unsupported) {
+            errorf("--watch requires the CFabric toolchain");
+            free(root);
+            return 2;
+        }
+    }
+    fprintf(stderr, "    Watching %s (Ctrl-C to stop)\n", root);
+    for (;;) {
+        DirList packages = {0}, scripts = {0};
+        CfPkgManifest *m = NULL;
+        char *ws = NULL;
+        if (load_manifest_at(root, &m, error, sizeof(error)) == 0) {
+            ws = discover_workspace_root(root, m);
+            cfpkg_manifest_free(m);
+        }
+        const char *base = ws ? ws : root;
+        unsigned char before[32], script_before[32], now[32];
+        error[0] = '\0';
+        int rc = watch_collect_packages(base, root, &packages);
+        if (!rc) rc = watch_script_inputs(base, &packages, &scripts, NULL);
+        if (!rc) rc = watch_snapshot(&packages, before, error, sizeof(error));
+        if (!rc) rc = watch_snapshot(&scripts, script_before, error, sizeof(error));
+        if (rc != 0) {
+            errorf("cannot scan package inputs: %s", error[0] ? error : "out of memory");
+        } else {
+            /* Snapshot *before* dispatch, so edits made while compiling are
+             * still visible on the next poll. The build remains synchronous. */
+            char *manifest_path = join_path(root, "cfabric.toml");
+            int status = 1;
+            if (manifest_path && cfpkg_is_regular_file(manifest_path) &&
+                chdir(root) == 0)
+                status = dispatch_command(CMD_BUILD, argc, argv, opts, argv0);
+            else
+                errorf("package manifest not found");
+            free(manifest_path);
+            if (restore_cwd(cwd, error, sizeof(error)) != 0) {
+                errorf("%s", error);
+                rc = -1;
+            } else {
+                if (status) fprintf(stderr, "cfpkg: build failed; waiting for changes\n");
+                /* Newly discovered rerun-if-changed inputs are not themselves
+                 * a change. Check the original snapshots before adding them. */
+                DirList discovered = {0};
+                int changed = 0;
+                if (watch_collect_packages(base, root, &discovered) != 0)
+                    rc = -1;
+                else if (discovered.count != packages.count)
+                    changed = 1;
+                else for (size_t i = 0; i < packages.count && !changed; i++)
+                    changed = strcmp(packages.items[i], discovered.items[i]) != 0;
+                dirlist_free(&discovered);
+                size_t old_count = scripts.count;
+                if (watch_script_inputs(base, &packages, &scripts, &changed) != 0)
+                    rc = -1;
+                if (!rc && scripts.count != old_count) {
+                    DirList prefix = scripts;
+                    prefix.count = old_count;
+                    if (watch_snapshot(&scripts, now, error, sizeof(error)) != 0)
+                        rc = -1;
+                    else {
+                        unsigned char old_script[32];
+                        changed = changed ||
+                                  watch_snapshot(&prefix, old_script, error, sizeof(error)) != 0 ||
+                                  memcmp(script_before, old_script, sizeof(old_script));
+                        if (!changed) memcpy(script_before, now, sizeof(now));
+                    }
+                }
+                while (!changed && !rc) {
+                    if (watch_snapshot(&packages, now, error, sizeof(error)) != 0 ||
+                        memcmp(before, now, sizeof(now))) break;
+                    if (watch_snapshot(&scripts, now, error, sizeof(error)) != 0 ||
+                        memcmp(script_before, now, sizeof(now))) break;
+                    const struct timespec delay = {0, 500000000};
+                    nanosleep(&delay, NULL);
+                }
+            }
+        }
+        dirlist_free(&scripts);
+        dirlist_free(&packages);
+        free(ws);
+        if (rc != 0) {
+            free(root);
+            return 1;
+        }
+    }
+}
+
 int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
     BuildOptions opts;
     char error[512];
@@ -5219,6 +5501,7 @@ int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
         fputs(build_help, stdout);
         return 0;
     }
+    if (opts.watch) return watch_build(argc, argv, &opts, argv0);
     return dispatch_command(CMD_BUILD, argc, argv, &opts, argv0);
 }
 

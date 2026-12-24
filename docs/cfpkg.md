@@ -235,6 +235,36 @@ default-members = ["crates/app"]
 - `cfpkg build` builds binaries and standalone libraries in the shared target directory.
 - `cfpkg run` requires a single binary or an explicit `-p`/`--bin`.
 
+## Watch mode
+
+During development, keep a build running in the foreground:
+
+```sh
+cfpkg build --watch
+cfpkg b -r --watch
+cfpkg build --workspace --watch
+```
+
+The first build runs normally. Every 500 ms thereafter, cfpkg checks file
+metadata for additions, removals and edits in the package/workspace trees and
+their local path dependencies, including manifests, modules and other files
+such as local headers or data consumed by the compiler. Build-script
+`rerun-if-changed` paths from the saved script state are also watched, even
+outside the package. Changes use the regular build/cache pipeline, so a
+timestamp-only change with identical contents need not recompile a target.
+Builds are serial and changes during a build are checked again afterwards.
+A compilation error leaves the watcher running; press Ctrl-C to stop.
+
+The watcher deliberately uses the same conservative package-tree inputs as
+the build cache rather than attempting to infer language-specific imports.
+Generated `target/`, `cfpkg.lock` and `.git/` entries are ignored (including
+inside nested packages). Arbitrary inputs outside these trees must be declared
+by build scripts; the compiler does not expose a complete imported-file
+list to cfpkg. External toolchains (Cargo, Make, configure, Meson and CMake)
+are not supported in watch mode because their inputs and generated outputs
+are owned by those tools. A Cargo manifest can still be built in watch mode
+with an explicit `--cfabric` override.
+
 ## Lockfile and cache
 
 `cfpkg.lock` is generated at the package/workspace root. It contains one
@@ -248,7 +278,7 @@ Build fingerprints cover:
 - manifest, profile, target, feature, and mode settings
 - cfabric binary identity
 - each package graph node's source path and package tree checksum
-- active dependency features and build-script cfg output
+- active dependency features and build-script cfg and generated output
 
 On a cache hit `cfpkg` prints `Fresh <package> v<version> (<profile>)` and does
 not rerun compilation or build scripts. Package tree checksums include all

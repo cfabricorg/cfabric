@@ -4,10 +4,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -3351,6 +3353,200 @@ def test_cfabric_override_and_run_args():
         assert "unexpected argument" in res.stderr
 
 
+def test_build_watch():
+    # Keep compiler fixtures/logs outside the watched tree. A fake compiler
+    # isolates scheduling and cache behaviour from the Rust frontend.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        dep = tmp / "dep"
+        write_project(app, simple_manifest("app", '\n[dependencies]\ndep = { path = "../dep" }\n'))
+        write_project(dep, '[package]\nname = "dep"\nversion = "0.1.0"\nlanguage = "rust"\nkind = "lib"\n', None)
+        dep_source = dep / "src" / "lib.rs"
+        dep_source.write_text("fn value() -> i32 { 1 }\n")
+        main_source = app / "src" / "main.rs"
+        log = tmp / "calls"
+        gate = tmp / "gate"
+        compiler = tmp / "compiler"
+        compiler.write_text(
+            f"#!{sys.executable}\n"
+            "import sys, time\nfrom pathlib import Path\n"
+            f"log = Path({str(log)!r})\n"
+            f"gate = Path({str(gate)!r})\n"
+            "source = Path(sys.argv[-1]).read_text()\n"
+            "with log.open('a') as f: f.write(source.replace('\\n', ' ') + '\\n')\n"
+            "if source == 'bad': sys.exit(2)\n"
+            "if source == 'slow':\n"
+            "    until = time.monotonic() + 10\n"
+            "    while not gate.exists() and time.monotonic() < until: time.sleep(.02)\n"
+            "Path(sys.argv[sys.argv.index('-o') + 1]).write_text(source)\n"
+        )
+        compiler.chmod(0o755)
+        diagnostics = tmp / "stderr"
+        with diagnostics.open("w") as out:
+            proc = subprocess.Popen(
+                [str(CFPKG), "build", "--watch", "--cfabric", str(compiler)],
+                cwd=app / "src", stdout=subprocess.DEVNULL, stderr=out,
+                start_new_session=True,
+            )
+
+        def wait_until(predicate):
+            deadline = time.monotonic() + 10
+            while not predicate():
+                assert proc.poll() is None, diagnostics.read_text()
+                assert time.monotonic() < deadline, diagnostics.read_text()
+                time.sleep(.025)
+
+        def calls():
+            return log.read_text().splitlines() if log.exists() else []
+
+        def wait_calls(n):
+            wait_until(lambda: len(calls()) >= n)
+            assert len(calls()) == n, calls()
+
+        def quiet(n):
+            time.sleep(1.2)  # More than two idle polls.
+            assert len(calls()) == n, diagnostics.read_text()
+
+        try:
+            artifact = app / "target" / "host" / "dev" / "bin" / "app"
+            wait_calls(1)
+            wait_until(artifact.exists)
+            quiet(1)
+            (app / "target" / "generated.h").write_text("generated")
+            (app / "cfpkg.lock").touch()
+            quiet(1)
+            # Added, changed and removed source/header-like inputs.
+            new = app / "src" / "extra.rs"
+            new.write_text("a")
+            wait_calls(2)
+            new.write_text("b")
+            wait_calls(3)
+            new.unlink()
+            wait_calls(4)
+            # A transitive package lives outside the watched project root.
+            dep_source.write_text("fn value() -> i32 { 2 }\n")
+            wait_calls(5)
+            main_source.write_text("bad")
+            wait_calls(6)
+            wait_until(lambda: "build failed; waiting for changes" in diagnostics.read_text())
+            quiet(6)
+            # Compiler is still running when the next edit arrives.
+            main_source.write_text("slow")
+            wait_calls(7)
+            main_source.write_text("fixed")
+            gate.touch()
+            wait_calls(8)
+            wait_until(lambda: artifact.exists() and artifact.read_text() == "fixed")
+            quiet(8)
+            manifest = app / "cfabric.toml"
+            valid = manifest.read_text()
+            manifest.write_text("broken manifest")
+            wait_until(lambda: "cfabric.toml:" in diagnostics.read_text() or
+                       "error: " in diagnostics.read_text().split("build failed; waiting for changes")[-1])
+            quiet(8)
+            manifest.write_text(valid.replace("0.1.0", "0.2.0"))
+            wait_calls(9)
+            quiet(9)
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGINT)
+            proc.wait(timeout=10)
+        assert proc.returncode == -signal.SIGINT, diagnostics.read_text()
+
+
+def test_watch_build_script_input():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_project(app, simple_manifest("demo"))
+        (app / "build.rs").write_text("fn main() {}")
+        external = tmp / "input.txt"
+        external.write_text("a")
+        log = tmp / "calls"
+        compiler = tmp / "compiler"
+        compiler.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\nfrom pathlib import Path\n"
+            f"with Path({str(log)!r}).open('a') as f: f.write(Path(sys.argv[-1]).name + '\\n')\n"
+            "out = Path(sys.argv[sys.argv.index('-o') + 1])\n"
+            "if Path(sys.argv[-1]).name == 'build.rs':\n"
+            "    out.write_text('#!/bin/sh\\necho cargo:rerun-if-changed=../input.txt\\ncp ../input.txt \"$OUT_DIR/input.txt\"\\n')\n"
+            "    out.chmod(0o755)\n"
+            "else: out.write_text('artifact')\n"
+        )
+        compiler.chmod(0o755)
+        diagnostics = tmp / "stderr"
+        with diagnostics.open("w") as out:
+            proc = subprocess.Popen(
+                [str(CFPKG), "b", "--watch", "--cfabric", str(compiler)],
+                cwd=app, stdout=subprocess.DEVNULL, stderr=out,
+                start_new_session=True,
+            )
+        def wait_calls(n):
+            deadline = time.monotonic() + 10
+            while not log.exists() or len(log.read_text().splitlines()) < n:
+                assert proc.poll() is None and time.monotonic() < deadline, diagnostics.read_text()
+                time.sleep(.025)
+
+        try:
+            wait_calls(2)
+            time.sleep(1.2)
+            assert log.read_text().splitlines() == ["build.rs", "main.rs"], diagnostics.read_text()
+            external.write_text("b")
+            wait_calls(3)
+            time.sleep(1.2)
+            assert log.read_text().splitlines() == ["build.rs", "main.rs", "main.rs"], diagnostics.read_text()
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGINT)
+            proc.wait(timeout=10)
+
+
+def test_watch_workspace_members():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        ws = tmp / "ws"
+        first = ws / "crates" / "first"
+        second = ws / "crates" / "second"
+        write_project(first, simple_manifest("first"))
+        (ws / "cfabric.toml").write_text('[workspace]\nmembers = ["crates/*"]\n')
+        log = tmp / "calls"
+        compiler = tmp / "compiler"
+        compiler.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\nfrom pathlib import Path\n"
+            f"with Path({str(log)!r}).open('a') as f: f.write(Path.cwd().name + '\\n')\n"
+            "Path(sys.argv[sys.argv.index('-o') + 1]).write_text('artifact')\n"
+        )
+        compiler.chmod(0o755)
+        diagnostics = tmp / "stderr"
+        with diagnostics.open("w") as out:
+            proc = subprocess.Popen(
+                [str(CFPKG), "build", "--workspace", "--watch", "--cfabric", str(compiler)],
+                cwd=ws, stdout=subprocess.DEVNULL, stderr=out, start_new_session=True,
+            )
+        def wait_until(predicate):
+            deadline = time.monotonic() + 10
+            while not predicate():
+                assert proc.poll() is None and time.monotonic() < deadline, diagnostics.read_text()
+                time.sleep(.025)
+        try:
+            wait_until(lambda: log.exists() and log.read_text().splitlines() == ["first"])
+            write_project(second, simple_manifest("second"))
+            wait_until(lambda: log.read_text().splitlines() == ["first", "second"])
+            time.sleep(1.2)
+            assert log.read_text().splitlines() == ["first", "second"], diagnostics.read_text()
+            shutil.rmtree(second)
+            wait_until(lambda: "second" not in (ws / "cfpkg.lock").read_text())
+            time.sleep(1.2)
+            assert log.read_text().splitlines() == ["first", "second"], diagnostics.read_text()
+        finally:
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGINT)
+            proc.wait(timeout=10)
+
+
 def main():
     if not CFPKG.is_file():
         print(f"missing cfpkg binary: {CFPKG} (run: make cfpkg)", file=sys.stderr)
@@ -3359,6 +3555,9 @@ def main():
         test_version,
         test_help,
         test_help_command,
+        test_build_watch,
+        test_watch_build_script_input,
+        test_watch_workspace_members,
         test_no_arguments,
         test_unknown_command,
         test_unknown_option,
