@@ -5556,7 +5556,7 @@ def test_general_const_borrow_after_local():
         "        assert_eq!(s.len(), 2);\n"
         "        assert_eq!(s[0], b'h');\n"
         "        assert_eq!(s[1], b'i');\n"
-        "        assert_eq!(&A[1], &b'i');\n"
+        "        assert_eq!(*(&A[1] as *const u8), b'i');\n"
         "    }\n"
         "    println!(\"ok\");\n"
         "}\n"
