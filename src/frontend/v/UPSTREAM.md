@@ -1,10 +1,10 @@
 # Reference V compatibility notes
 
-**11 of 41 upstream findings remain open as of 2026-12-25.** All five
-previously open examples still reproduce on
-[V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad).
-The six new findings concern embedded struct arguments, static methods
-on aliases, generic initializers, two autofree tests and octal rune escapes.
+**14 of 44 upstream findings remain open as of 2026-12-26.** The latest
+checks on [V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad)
+found three more ARM64 issues involving maps in interfaces, closures
+passed through `voidptr` and saved return values in `defer`. The eleven
+earlier findings also reproduced on this revision.
 Unless specified, the checks use macOS ARM64 with
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
 
@@ -23,6 +23,76 @@ discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,328 of 2,703
 executed files (86.13%)**. There were 375 failures, no timeouts and 116
 skips. The two autofree failures below are included in the 375. A CFabric
 failure alone does not establish an upstream issue.
+
+## ARM64 fails to recognize a map in an empty interface
+
+Native ARM64 prints `-1` because the type check fails. Clang and CFabric
+print `2`. Passing `Value(values)` explicitly gives the same discrepancy.
+Reading `values.len` before the call gives `2` on all three.
+
+```v
+interface Value {}
+
+fn size(v Value) int {
+	if v is map[string]int {
+		return v.len
+	}
+	return -1
+}
+
+fn main() {
+	values := {'one': 1, 'two': 2}
+	println(size(values))
+}
+```
+
+## ARM64 crashes when a capturing closure passes through voidptr
+
+On two runs, `v -gc none -b arm64 run main.v` exited with status 139
+without printing a result. Clang and CFabric print `42`. Calling `cb(2)`
+directly or passing a named function that returns `40 + n` through
+`invoke` gives `42` on all three.
+
+```v
+type Callback = fn (int) int
+
+fn invoke(p voidptr) int {
+	cb := Callback(p)
+	return cb(2)
+}
+
+fn main() {
+	base := 40
+	cb := fn [base] (n int) int {
+		return base + n
+	}
+	println(invoke(cb))
+}
+```
+
+## ARM64 rejects saved return values in defer
+
+The native backend reports that `$res()` is unsupported at the first
+indexed read. Clang and CFabric print `41`, `42` and `83` on separate
+lines. A single integer return with `println($res())` in the deferred
+block produces the same ARM64 diagnostic. The upstream file
+`vlib/v/tests/defer/defer_use_returned_value_test.v` fails at line 9
+with `-gc none -b arm64` and passes with `-gc none -cc clang` and CFabric.
+
+```v
+fn compute(x int) (int, int) {
+	defer {
+		println($res(0))
+		println($res(1))
+	}
+	return x, x + 1
+}
+
+fn main() {
+	a, b := compute(41)
+	println(a + b)
+}
+```
 
 ## ARM64 reads the first embedded struct when a call needs the second
 
