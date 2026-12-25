@@ -7983,6 +7983,31 @@ def test_general_iter_min_max():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dyn_iterator():
+    # Box<dyn Iterator> / &mut dyn Iterator dispatch: synthetic
+    # iter types have no trait_impl records, so dyn_method now
+    # branches on the concrete type hash to iter_method, with
+    # real iter frames materialized at Box::new / &mut dyn
+    # conversion (persistent POS), ExactSizeIterator::len as
+    # remaining count, and implicit-for indexing via next().
+    src = (
+        "fn main() {\n"
+        "    let mut b: Box<Iterator<Item=i32>> = Box::new(vec![1, 2, 3].into_iter());\n"
+        "    assert_eq!(b.next(), Some(1));\n"
+        "    assert_eq!(b.max(), Some(3));\n"
+        "    let v = vec![4, 5];\n"
+        "    let mut m: &mut Iterator<Item=i32> = &mut v.into_iter();\n"
+        "    assert_eq!(m.next(), Some(4));\n"
+        "    assert_eq!(m.count(), 1);\n"
+        "    let mut s = 0;\n"
+        "    for x in Box::new(vec![1, 2, 3].into_iter()) as Box<Iterator<Item=i32>> { s += x; }\n"
+        "    assert_eq!(s, 6);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8293,6 +8318,7 @@ def main():
     test_general_cell_new_none_contextual()
     test_general_print_single_eval()
     test_general_iter_min_max()
+    test_general_dyn_iterator()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

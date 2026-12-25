@@ -3453,6 +3453,18 @@ void rs_lower_module(RsModule *mod, const char *path) {
                 reachable[i] = false;
         }
     }
+    /* Pre-intern slice iterator defs for every slice type in the
+     * module (both by-value and mut variants) before Lower layout
+     * caches are sized: lowering materializes iter frames on
+     * demand (into_iter, dyn Iterator boxes) and must find defs
+     * without interning mid-lowering. */
+    for (size_t si9 = 0; si9 < mod->slice_count; si9++) {
+        const RsSliceDef *sl9 = &mod->slices[si9];
+        (void)rs_intern_slice_iter(mod, sl9->elem_type,
+                                   sl9->elem_struct_id, false);
+        (void)rs_intern_slice_iter(mod, sl9->elem_type,
+                                   sl9->elem_struct_id, true);
+    }
     Lower l = {.mod = mod};
     l.records = rs_alloc(&mod->arena, mod->struct_count * sizeof(Layout));
     l.tuples = rs_alloc(&mod->arena, mod->tuple_count * sizeof(Layout));

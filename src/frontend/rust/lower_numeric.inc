@@ -3,6 +3,7 @@ static bool lower_vec_info(Lower *l, Type t, Type *et_out);
 static Wire vec_data_field(Lower *l, Wire field);
 static Wire vec_len_field(Lower *l, Wire field);
 static int runtime_strlen(void);
+static int runtime_alloc_fn(const char *name, unsigned nparams, bool returns_ptr);
 static Wire call(Lower *l, bool external, int id, Type ret, Wire *args,
                  unsigned n);
 static bool lower_slice_view(Lower *l, Value v, Type *st_out, Wire *data,
@@ -13,6 +14,7 @@ static bool lower_container_name_starts(const char *name, size_t len,
                                         const char *prefix);
 static Value default_value(Lower *l, Type t);
 static Value iter_collect_value(Lower *l, Value recv, Type vt);
+static Value iter_slice_from_value_ex(Lower *l, Value s, int want_ptr_item);
 static Value array_collect_value(Lower *l, Value arr, Type vt);
 static Value convert_from_fn(Lower *l, Type t, Value v);
 static Wire vec_data_of(Lower *l, Wire h);
@@ -540,6 +542,41 @@ static Value convert(Lower *l, Type t, Value v) {
         from.id >= 0 && (size_t)from.id < l->mod->ptr_count &&
         l->mod->ptrs[from.id].elem_type == RS_TY_DYN)
         return (Value){t, v.w, num(0)};
+    /* &mut temp slice pair -> &mut dyn Iterator: materialize a
+     * heap iter frame so POS/LEN state persists across calls. */
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count &&
+        l->mod->ptrs[t.id].elem_type == RS_TY_DYN &&
+        l->mod->ptrs[t.id].elem_struct_id >= 0 &&
+        (size_t)l->mod->ptrs[t.id].elem_struct_id < l->mod->dyn_count &&
+        from.kind == RS_TY_PTR && from.id >= 0 &&
+        (size_t)from.id < l->mod->ptr_count &&
+        l->mod->ptrs[from.id].elem_type == RS_TY_SLICE &&
+        l->mod->ptrs[from.id].elem_struct_id >= 0 &&
+        (size_t)l->mod->ptrs[from.id].elem_struct_id < l->mod->slice_count) {
+        const RsDynDef *dd9 = &l->mod->dyns[l->mod->ptrs[t.id].elem_struct_id];
+        if (lower_trait_name_eq(dd9->trait_name, dd9->trait_len, "Iterator", 8)) {
+            Type sl9 = type(RS_TY_SLICE, l->mod->ptrs[from.id].elem_struct_id);
+            Value pair9;
+            if (v.hi != WIRE_NONE) {
+                pair9 = (Value){sl9, v.w, v.hi};
+            } else {
+                pair9 = (Value){sl9, load(scalar(RS_TY_PTR), v.w, 0),
+                                load(scalar(RS_TY_USIZE), v.w, 8)};
+            }
+            Value itf9 = iter_slice_from_value_ex(l, pair9, -1);
+            uint32_t bsz9 = layout(l, itf9.type).size;
+            if (!bsz9) bsz9 = 1;
+            Wire sz9 = num(bsz9);
+            Wire mem9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                             scalar(RS_TY_PTR), &sz9, 1);
+            put(l, mem9, 0, itf9);
+            const RsStructDef *isd9 = &l->mod->structs[itf9.type.id];
+            return (Value){t, mem9,
+                           num(lower_type_hash(isd9->name, isd9->name_len))};
+        }
+    }
+
     /* Fat pointer to a dyn trait object (`*const Trait`,
 
      * `*mut Trait`): form the dyn value (data + vtable hash)
@@ -570,6 +607,25 @@ static Value convert(Lower *l, Type t, Value v) {
     }
 
 
+    if (t.kind == RS_TY_DYN && from.kind == RS_TY_SLICE &&
+        t.id >= 0 && (size_t)t.id < l->mod->dyn_count) {
+        const RsDynDef *dd9 = &l->mod->dyns[t.id];
+        if (lower_trait_name_eq(dd9->trait_name, dd9->trait_len,
+                                "Iterator", 8)) {
+            /* Slice pair -> dyn Iterator: materialize a heap iter
+             * frame (persistent POS) tagged with its struct hash. */
+            Value itf9 = iter_slice_from_value_ex(l, v, -1);
+            uint32_t bsz9 = layout(l, itf9.type).size;
+            if (!bsz9) bsz9 = 1;
+            Wire sz9 = num(bsz9);
+            Wire mem9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                             scalar(RS_TY_PTR), &sz9, 1);
+            put(l, mem9, 0, itf9);
+            const RsStructDef *isd9 = &l->mod->structs[itf9.type.id];
+            return (Value){t, mem9,
+                           num(lower_type_hash(isd9->name, isd9->name_len))};
+        }
+    }
     if (t.kind == RS_TY_DYN &&
         (from.kind == RS_TY_PTR || from.kind == RS_TY_STRUCT || from.kind == RS_TY_ENUM) &&
         t.id >= 0 && (size_t)t.id < l->mod->dyn_count) {
@@ -605,6 +661,12 @@ static Value convert(Lower *l, Type t, Value v) {
         } else {
             tn = rs_type_name(ekind);
             tl = strlen(tn);
+        }
+        if (ekind == RS_TY_STRUCT && esid >= 0 &&
+            (size_t)esid < l->mod->struct_count &&
+            l->mod->structs[esid].iter_def > 0 &&
+            lower_trait_name_eq(dd->trait_name, dd->trait_len, "Iterator", 8)) {
+            return (Value){t, v.w, num(lower_type_hash(tn, tl))};
         }
         int impl_id = -1;
         const char *tmpl_tn = NULL;

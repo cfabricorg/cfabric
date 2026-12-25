@@ -569,6 +569,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
             return value(t, dest);
         }
     }
+    if (rs_type_is_unresolved(t.kind)) return ev;
     return convert(l, t, ev);
 }
 
@@ -1181,6 +1182,39 @@ static Value path_expr(Lower *l, const RsExpr *e) {
 
 
         if (hf->elem_type == RS_TY_DYN && hf->elem_struct_id >= 0) {
+            /* Box<dyn Iterator> from a slice-typed into_iter() (or a
+             * concrete iter struct): materialize a real iter frame
+             * in the box allocation and tag it with the iter struct
+             * hash, so dyn_method can dispatch by iter_def. */
+            {
+                const RsDynDef *dd9 = &l->mod->dyns[hf->elem_struct_id];
+                bool iter_struct9 = val.type.kind == RS_TY_STRUCT &&
+                    val.type.id >= 0 &&
+                    (size_t)val.type.id < l->mod->struct_count &&
+                    l->mod->structs[val.type.id].iter_def > 0;
+                if (lower_trait_name_eq(dd9->trait_name, dd9->trait_len,
+                                        "Iterator", 8) &&
+                    (iter_struct9 || val.type.kind == RS_TY_SLICE)) {
+                    Value itf9 = iter_struct9
+                        ? val
+                        : iter_slice_from_value_ex(l, val, -1);
+                    uint32_t bsz9 = layout(l, itf9.type).size;
+                    if (!bsz9) bsz9 = 1;
+                    Wire sz9 = num(bsz9);
+                    Wire mem9 = call(l, true,
+                                     runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &sz9, 1);
+                    put(l, mem9, 0, itf9);
+                    const RsStructDef *isd9 = &l->mod->structs[itf9.type.id];
+                    Value dynv9 = (Value){type(RS_TY_DYN, hf->elem_struct_id),
+                                          mem9,
+                                          num(lower_type_hash(isd9->name,
+                                                              isd9->name_len))};
+                    Wire dest9 = frame(l, t);
+                    put(l, dest9, 0, dynv9);
+                    return value(t, dest9);
+                }
+            }
             uint32_t bytes = layout(l, val.type).size;
             if (!bytes) bytes = 1;
             Wire sz = num(bytes);
@@ -2119,6 +2153,8 @@ static const RsFn *lower_find_method_for_args(Lower *l, const char *tname,
     return best;
 }
 
+static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList *args);
+
 static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
                         const RsExprList *arg_exprs) {
     size_t argc = arg_exprs->count;
@@ -2327,6 +2363,100 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
         }
         branch(OP_JMP, WIRE_NONE, end);
         mark(next);
+    }
+    {
+        /* Synthetic iterator types have no trait_impl record: their
+         * Iterator methods live in iter_method keyed by iter_def.
+         * When the dyn trait is Iterator, branch on the concrete
+         * type hash (recv.hi) to each iter struct and consume it
+         * through iter_method on the concrete receiver. */
+        const char *seg9 = dd->trait_name;
+        size_t sl9 = dd->trait_len;
+        for (size_t k9 = 0; k9 + 1 < sl9; k9++) {
+            if (seg9[k9] == '_' && seg9[k9 + 1] == '_') {
+                seg9 += k9 + 2;
+                sl9 -= k9 + 2;
+                k9 = 0;
+            }
+        }
+        bool is_iter9 = sl9 == 8 && memcmp(seg9, "Iterator", 8) == 0;
+        bool consumer9 =
+            (mlen == 4 && memcmp(mname, "next", 4) == 0) ||
+            (mlen == 9 && memcmp(mname, "next_back", 9) == 0) ||
+            (mlen == 3 && memcmp(mname, "len", 3) == 0) ||
+            (mlen == 5 && memcmp(mname, "count", 5) == 0) ||
+            (mlen == 4 && memcmp(mname, "last", 4) == 0) ||
+            (mlen == 3 && (memcmp(mname, "min", 3) == 0 ||
+                           memcmp(mname, "max", 3) == 0 ||
+                           memcmp(mname, "sum", 3) == 0 ||
+                           memcmp(mname, "nth", 3) == 0)) ||
+            (mlen == 7 && memcmp(mname, "product", 7) == 0) ||
+            (mlen == 4 && memcmp(mname, "fold", 4) == 0) ||
+            (mlen == 4 && memcmp(mname, "find", 4) == 0);
+        if (is_iter9 && consumer9) {
+            /* The checker leaves dyn method returns unresolved
+             * (assoc Item not substituted), so convert() to ret
+             * would zero the value. Derive the concrete return
+             * type from the first candidate iter def instead. */
+            Type dynret9 = ret;
+            if (rs_type_is_unresolved(ret.kind)) {
+                for (size_t si9 = 0; si9 < l->mod->struct_count; si9++) {
+                    const RsStructDef *sd0 = &l->mod->structs[si9];
+                    if (!sd0->name || sd0->iter_def <= 0) continue;
+                    const RsIterDef *rd0 = &l->mod->iters[sd0->iter_def - 1];
+                    if ((mlen == 4 && memcmp(mname, "next", 4) == 0) ||
+                        (mlen == 9 && memcmp(mname, "next_back", 9) == 0) ||
+                        (mlen == 4 && memcmp(mname, "last", 4) == 0) ||
+                        (mlen == 3 && (memcmp(mname, "min", 3) == 0 ||
+                                       memcmp(mname, "max", 3) == 0 ||
+                                       memcmp(mname, "nth", 3) == 0)))
+                        dynret9 = type(RS_TY_ENUM, rd0->option_enum);
+                    else if (mlen == 5 && memcmp(mname, "count", 5) == 0)
+                        dynret9 = scalar(RS_TY_USIZE);
+                    else if (mlen == 3 && memcmp(mname, "len", 3) == 0)
+                        dynret9 = scalar(RS_TY_USIZE);
+                    else if (mlen == 3 && memcmp(mname, "sum", 3) == 0)
+                        dynret9 = type(rd0->item_type, rd0->item_sid);
+                    else if (mlen == 7 && memcmp(mname, "product", 7) == 0)
+                        dynret9 = type(rd0->item_type, rd0->item_sid);
+                    break;
+                }
+                if (!rs_type_is_unresolved(dynret9.kind) &&
+                    dynret9.kind != RS_TY_VOID)
+                    result = temporary(l, dynret9);
+            }
+            for (size_t si9 = 0; si9 < l->mod->struct_count; si9++) {
+                const RsStructDef *sd9 = &l->mod->structs[si9];
+                if (!sd9->name || sd9->iter_def <= 0) continue;
+                unsigned next9 = label();
+                branch(OP_BRNZ,
+                       cmp(CC_NE, recv.hi,
+                           num(lower_type_hash(sd9->name, sd9->name_len))), next9);
+                Value conc9 = value(type(RS_TY_STRUCT, (int)si9), recv.w);
+                Value r9;
+                if (mlen == 3 && memcmp(mname, "len", 3) == 0) {
+                    Wire ilen9 = load(scalar(RS_TY_USIZE),
+                                      offset(recv.w, ITER_OFF_LEN), 0);
+                    Wire ipos9 = load(scalar(RS_TY_USIZE),
+                                      offset(recv.w, ITER_OFF_POS), 0);
+                    Wire rem9 = op2(OP_SUB, ilen9, ipos9);
+                    rem9 = mux(cmp(CC_LT, rem9, num(0)), num(0), rem9);
+                    r9 = value(scalar(RS_TY_USIZE), rem9);
+                } else {
+                    r9 = iter_method(l, e, conc9, arg_exprs);
+                }
+
+                matched++;
+                if (hidden) {
+                    put(l, dest, 0, convert(l, ret, r9));
+                } else if (ret.kind != RS_TY_VOID) {
+                    set(l, result,
+                        convert(l, rs_type_is_unresolved(ret.kind) ? dynret9 : ret, r9));
+                }
+                branch(OP_JMP, WIRE_NONE, end);
+                mark(next9);
+            }
+        }
     }
     if (matched == 0) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
@@ -11427,6 +11557,89 @@ static Value expression(Lower *l, const RsExpr *e) {
         if (e->u.index.index) idxv = expression(l, e->u.index.index);
         else idxv = value(scalar(RS_TY_I64), num(0));
         Wire i = idxv.w;
+        if (e->u.index.implicit_for && !e->u.index.is_range) {
+            /* For-loop desugar indexes the iterator sequentially:
+             * on a dyn Iterator receiver each index consumes one
+             * next() item. */
+            Value dynv9 = base;
+            bool have_dyn9 = true;
+            if (base.type.kind == RS_TY_STRUCT && base.type.id >= 0 &&
+                (size_t)base.type.id < l->mod->struct_count &&
+                l->mod->structs[base.type.id].field_count >= 1 &&
+                l->mod->structs[base.type.id].fields[0].type == RS_TY_DYN &&
+                l->mod->structs[base.type.id].fields[0].struct_id >= 0 &&
+                (size_t)l->mod->structs[base.type.id].fields[0].struct_id <
+                    l->mod->dyn_count) {
+                dynv9 = fetch(l, type(RS_TY_DYN,
+                                      l->mod->structs[base.type.id]
+                                          .fields[0].struct_id), base.w, 0);
+            } else if (base.type.kind == RS_TY_PTR && base.type.id >= 0 &&
+                       (size_t)base.type.id < l->mod->ptr_count &&
+                       l->mod->ptrs[base.type.id].elem_type == RS_TY_DYN &&
+                       l->mod->ptrs[base.type.id].elem_struct_id >= 0 &&
+                       (size_t)l->mod->ptrs[base.type.id].elem_struct_id <
+                           l->mod->dyn_count) {
+                dynv9 = (Value){type(RS_TY_DYN,
+                                     l->mod->ptrs[base.type.id].elem_struct_id),
+                                base.w,
+                                base.hi != WIRE_NONE ? base.hi : num(0)};
+            } else if (base.type.kind != RS_TY_DYN) {
+                have_dyn9 = false;
+            }
+            if (have_dyn9 && dynv9.type.id >= 0 &&
+                (size_t)dynv9.type.id < l->mod->dyn_count) {
+                const RsDynDef *dd9 = &l->mod->dyns[dynv9.type.id];
+                if (lower_trait_name_eq(dd9->trait_name, dd9->trait_len,
+                                        "Iterator", 8)) {
+                    Type ity9 = scalar(RS_TY_I64);
+                    for (size_t si9 = 0; si9 < l->mod->struct_count; si9++) {
+                        const RsStructDef *sd9 = &l->mod->structs[si9];
+                        if (sd9->name && sd9->iter_def > 0) {
+                            const RsIterDef *rd9 =
+                                &l->mod->iters[sd9->iter_def - 1];
+                            ity9 = type(rd9->item_type, rd9->item_sid);
+                            break;
+                        }
+                    }
+                    /* Frame cell: a flop-slot result would not join
+                     * across the hash branches, and a malloc result
+                     * wire is itself branch-fragile. */
+                    Wire cell9 = frame(l, ity9);
+                    copy_bytes(cell9, WIRE_NONE, layout(l, ity9).size);
+                    unsigned end9 = label();
+                    bool any9 = false;
+                    for (size_t si9 = 0; si9 < l->mod->struct_count; si9++) {
+                        const RsStructDef *sd9 = &l->mod->structs[si9];
+                        if (!sd9->name || sd9->iter_def <= 0) continue;
+                        any9 = true;
+                        unsigned next9 = label();
+                        branch(OP_BRNZ,
+                               cmp(CC_NE, dynv9.hi,
+                                   num(lower_type_hash(sd9->name,
+                                                       sd9->name_len))), next9);
+                        Value nxt9 = iter_next_option(l, sd9->iter_def - 1,
+                                                      dynv9.w);
+                        const RsEnumDef *ed9 =
+                            &l->mod->enums[nxt9.type.id];
+                        int some9 = rs_find_enum_variant(ed9, "Some", 4);
+                        unsigned have9 = label();
+                        branch(OP_BRNZ, cmp(CC_EQ, tag(l, nxt9), num(some9)), have9);
+                        put(l, cell9, 0, default_value(l, ity9));
+                        jump(end9);
+                        mark(have9);
+                        put(l, cell9, 0, convert(l, ity9, payload(l, nxt9, some9)));
+                        jump(end9);
+                        mark(next9);
+                    }
+                    if (any9) {
+                        mark(end9);
+                        Value out9 = fetch(l, ity9, cell9, 0);
+                        return rs_type_is_unresolved(t.kind) ? out9
+                             : convert(l, t, out9);
+                    }
+                }
+            }
+        }
         if (!e->u.index.is_range &&
             (base.type.kind == RS_TY_SLICE || base.type.kind == RS_TY_ARRAY) &&
             e->u.index.index && e->u.index.index->type == RS_TY_STRUCT &&
@@ -11747,6 +11960,41 @@ static Value expression(Lower *l, const RsExpr *e) {
             return (Value){t, offset(addr, (int)off), WIRE_NONE};
         }
         Value v = expression(l, inner);
+        /* &mut slice-pair / iter-struct temp as &mut dyn Iterator:
+         * materialize (or tag) a real iter frame so dyn_method
+         * can dispatch by iter_def with persistent POS state. */
+        if (t.kind == RS_TY_PTR && t.id >= 0 &&
+            (size_t)t.id < l->mod->ptr_count &&
+            l->mod->ptrs[t.id].elem_type == RS_TY_DYN &&
+            l->mod->ptrs[t.id].elem_struct_id >= 0 &&
+            (size_t)l->mod->ptrs[t.id].elem_struct_id < l->mod->dyn_count) {
+            const RsDynDef *dd9 = &l->mod->dyns[l->mod->ptrs[t.id].elem_struct_id];
+            if (lower_trait_name_eq(dd9->trait_name, dd9->trait_len,
+                                    "Iterator", 8)) {
+                if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+                    (size_t)v.type.id < l->mod->struct_count &&
+                    l->mod->structs[v.type.id].iter_def > 0) {
+                    const RsStructDef *isd9 = &l->mod->structs[v.type.id];
+                    return (Value){t, v.w,
+                                   num(lower_type_hash(isd9->name,
+                                                       isd9->name_len))};
+                }
+                if (v.type.kind == RS_TY_SLICE) {
+                    Value itf9 = iter_slice_from_value_ex(l, v, -1);
+                    uint32_t bsz9 = layout(l, itf9.type).size;
+                    if (!bsz9) bsz9 = 1;
+                    Wire sz9 = num(bsz9);
+                    Wire mem9 = call(l, true,
+                                     runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &sz9, 1);
+                    put(l, mem9, 0, itf9);
+                    const RsStructDef *isd9 = &l->mod->structs[itf9.type.id];
+                    return (Value){t, mem9,
+                                   num(lower_type_hash(isd9->name,
+                                                       isd9->name_len))};
+                }
+            }
+        }
         /* Borrow of a sized struct place where a DST instance of the
 
          * same generic struct is expected: rebuild the destination
