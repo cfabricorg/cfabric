@@ -161,6 +161,14 @@ def check_decks(td, objects):
         syms = {s["name"]: s["value"] for s in elf.symbols()}
         assert "sum" not in syms and "total" not in syms
         run_zos(elf, {"MATH": {"sum": syms["dll_sum"], "total": syms["dll_total"]}})
+    # Exercise both direct PC-relative data access and an imported pointer.
+    consumer = td / "data.c"
+    consumer.write_text("extern int total; int *saved = &total;"
+                        "int main(void) { return total + *saved + 22; }")
+    run(CFABRIC, "--zos", "--link", consumer, provider, generated, "-o", image)
+    elf = Elf64(image.read_bytes())
+    syms = {s["name"]: s["value"] for s in elf.symbols()}
+    run_zos(elf, {"MATH": {"total": syms["dll_total"]}})
     # Static providers take precedence. No loader tables are needed.
     run(CFABRIC, "--zos", "--link", *objects, text, "-o", image)
     run_zos(Elf64(image.read_bytes()))
