@@ -109,6 +109,7 @@ typedef struct {
     uint16_t buffer_capacity; /* Remaining capacity of a byte array address, plus one. */
     uint32_t narrow_if_true, narrow_if_false;
     CfStr numeric_spelling;
+    uint8_t sum_arms;
     bool shared, writable, terminates, shared_owner, borrowed_array, addressable_record, stable_record, reference_result;
     bool record_reference; /* A mut parameter or reference receiver passed by address. */
     bool iteration_ref; /* A mutable for-in binding backed by the collection. */
@@ -211,7 +212,8 @@ typedef struct {
 
 typedef struct {
     uint16_t slot, buffer_slot, string_size_slot;
-    VType type, expected, fallback_payload;
+    VType type, expected, fallback_payload, arm_enum;
+    uint8_t sum_arms;
     uint32_t offset, pending_enum, none_label;
     bool writable_array, has_string_size, discard, returns_result, infer_branch_integer;
 } VJoin;
@@ -4811,6 +4813,8 @@ static VValue array_literal(VParser *p, VType expected) {
     return finish_array_items(p, type, base);
 }
 
+enum { V_ARM_INT = 1, V_ARM_FLOAT = 2, V_ARM_OTHER = 4 };
+
 static VValue join_value(VParser *p, VJoin join) {
     if (join.pending_enum)
         cf_die(pending_enums.data[join.pending_enum - 1].member.line, "V: shorthand enum member needs a known enum type");
@@ -4836,7 +4840,28 @@ static VValue join_value(VParser *p, VJoin join) {
         mark(p, done);
         return stack_record(p, type, offset);
     }
-    if (record_type(join.type)) return stack_record(p, join.type, join.offset);
+    if (record_type(join.type)) {
+        VValue result = stack_record(p, join.type, join.offset);
+        result.sum_arms = join.sum_arms;
+        /* Once every arm is known, promote mixed numeric matches before
+         * exposing the selected payload to the destination sum. */
+        if (join.sum_arms == (V_ARM_INT | V_ARM_FLOAT)) {
+            const VRecord *sum = record_of(join.type);
+            int integer = sum_variant_index(sum, VT_INT, (CfStr){0});
+            int real = sum_variant_index(sum, VT_F64, (CfStr){0});
+            if (integer >= 0 && real >= 0) {
+                uint32_t done = label(p);
+                VValue tag = load_field(p, result, &sum_tag_field);
+                branch(p, OP_BRNZ, compare(p, CC_NE, tag, constant(p, VT_INT, integer)).wire, done);
+                VValue number = load_field(p, result, &sum->fields[integer]);
+                store_field(p, result, &sum->fields[real], coerce(p, VT_F64, number, line(p), false));
+                store_field(p, result, &sum_tag_field, constant(p, VT_INT, real));
+                mark(p, done);
+                result.sum_arms = V_ARM_FLOAT;
+            }
+        }
+        return result;
+    }
     VValue value = read_slot(p, join.type, join.slot);
     value.writable = join.writable_array;
     if (join.type == VT_I32) value = normalize_register(p, value);
@@ -4846,6 +4871,15 @@ static VValue join_value(VParser *p, VJoin join) {
 }
 
 static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
+    if (sum_type(join->expected) && !option_type(join->expected)) {
+        if (enum_type(value.type)) join->arm_enum = value.type;
+        const VRecord *sum = record_of(join->expected);
+        if (value.type == VT_INT && sum_variant_index(sum, VT_INT, value.numeric_spelling) < 0 &&
+            sum_variant_index(sum, VT_F64, (CfStr){0}) >= 0)
+            value = coerce(p, VT_F64, value, at, false);
+        join->sum_arms |= value.type == VT_INT ? V_ARM_INT : value.type == VT_F64 ? V_ARM_FLOAT :
+                          value.type == join->expected && value.sum_arms ? value.sum_arms : V_ARM_OTHER;
+    }
     /* Leading integer literals share the integer slot with a later
      * explicitly sized signed arm. Only i32 needs narrowing at the join. */
     if (join->infer_branch_integer && !value.untyped_integer) {
@@ -14171,6 +14205,7 @@ static VValue tuple_expression(VParser *p, VType type, int at) {
 }
 
 static VValue branch_expression(VParser *p, const VJoin *join, int at) {
+    if (join->arm_enum && kind(p) == '.') return typed_expression(p, 1, join->arm_enum);
     if (join->fallback_payload) return tuple_expression(p, join->fallback_payload, at);
     VType expected = tuple_type(join->type) ? join->type : join->expected;
     if (record_type(expected) && record_of(expected)->anonymous_source &&
