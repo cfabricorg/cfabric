@@ -8055,6 +8055,34 @@ def test_general_generic_fn_string_arg():
     run_rs(src, expect_out="ok")
 
 
+def test_general_digit_sum_blanket():
+    # Blanket-impl provided methods (digit_iter) were never
+    # instantiated for synthetic iter receivers, and method()'s
+    # iter-receiver bypass sent the call to iter_method's default
+    # instead of the specialized copy. The checker tail now
+    # specializes generic blanket templates, and the bypass only
+    # applies to iterator-proper method names.
+    src = (
+        "trait DigitCollection: Sized {\n"
+        "    type Iter: Iterator<Item = u8>;\n"
+        "    fn digit_iter(self) -> Self::Iter;\n"
+        "    fn digit_sum(self) -> u32 {\n"
+        "        self.digit_iter().map(|d: u8| d as u32).fold(0, |s, d| s + d)\n"
+        "    }\n"
+        "}\n"
+        "impl<I> DigitCollection for I where I: Iterator<Item=u8> {\n"
+        "    type Iter = I;\n"
+        "    fn digit_iter(self) -> I { self }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let xs = vec![1u8, 2, 3, 4, 5];\n"
+        "    assert_eq!(xs.into_iter().digit_sum(), 15);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8368,6 +8396,7 @@ def main():
     test_general_dyn_iterator()
     test_general_exit_status_code()
     test_general_generic_fn_string_arg()
+    test_general_digit_sum_blanket()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

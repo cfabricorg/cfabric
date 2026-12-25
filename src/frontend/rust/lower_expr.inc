@@ -5217,7 +5217,114 @@ static Value method(Lower *l, const RsExpr *e) {
         bool iter_recv = recv0 && recv0->type == RS_TY_STRUCT &&
                          recv0->struct_id >= 0 &&
                          (size_t)recv0->struct_id < l->mod->struct_count &&
-                         l->mod->structs[recv0->struct_id].iter_def > 0;
+                         l->mod->structs[recv0->struct_id].iter_def > 0 &&
+                         (!e->callee ||
+                          /* Only iterator-proper methods may bypass a
+                           * concrete callee: user trait methods on an
+                           * iter struct (e.g. DigitCollection::
+                           * digit_iter from a blanket impl) must invoke
+                           * their specialized copy, not iter_method's
+                           * default-value fallback. */
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "next") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "next_back") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "count") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "sum") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "product") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "fold") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "try_fold") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "reduce") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "find") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "any") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "all") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "position") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "rposition") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "last") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "min") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "max") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "min_by") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "max_by") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "min_by_key") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "max_by_key") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "nth") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "map") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "filter") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "filter_map") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "flat_map") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "flatten") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "enumerate") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "zip") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "chain") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "take") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "skip") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "take_while") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "skip_while") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "scan") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "by_ref") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "clone") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "copied") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "cloned") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "rev") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "collect") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "size_hint") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "len") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "for_each") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "inspect") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "step_by") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "partition") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "unzip") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "is_sorted") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "is_sorted_by") ||
+                          named(e->u.method_call.name,
+                                e->u.method_call.name_len, "is_empty"));
         /* Dyn receivers (Box<dyn T>, &dyn T, dyn T values) must go
          * through dyn_method dispatch below: the checker-resolved
          * callee is a trait template whose self type is not the

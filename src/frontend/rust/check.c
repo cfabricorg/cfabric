@@ -16785,6 +16785,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
 
         if (!fn || fn->param_count == 0) {
+            if (!fn && recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count) {
+                /* Blanket/generic impl template providing this method
+                 * (e.g. `impl<I> DigitCollection for I` digit_iter for
+                 * a synthetic iter receiver): specialize the template
+                 * copy for the concrete receiver instead of erasing
+                 * the call to a default value. */
+                for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
+                    const RsFn *cf9 = &ctx->mod->fns[fi9];
+                    size_t mlen9 = e->u.method_call.name_len;
+                    if (!cf9->generic_impl_body ||
+                        cf9->param_count != e->u.method_call.args.count + 1 ||
+                        cf9->name_len <= mlen9 + 2 ||
+                        memcmp(cf9->name + cf9->name_len - mlen9,
+                               e->u.method_call.name, mlen9) != 0 ||
+                        cf9->name[cf9->name_len - mlen9 - 1] != '_' ||
+                        cf9->name[cf9->name_len - mlen9 - 2] != '_')
+                        continue;
+                    fn = specialize_shared_fn(ctx, cf9, recv,
+                                                &e->u.method_call.args);
+                    if (fn) break;
+                }
+            }
             static const char *const k_deref[2] = { "deref_mut", "deref" };
             const char *wdn = e->u.method_call.name;
             size_t wdl = e->u.method_call.name_len;
