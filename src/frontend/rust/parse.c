@@ -18365,6 +18365,21 @@ bool saved_nobb = s_no_binary_after_block;
         }
 
         if (cur(p)->kind == RS_TOK_BANG &&
+            ((tok.text_len == 4 && memcmp(tok.text, "line", 4) == 0) ||
+             (tok.text_len == 6 && memcmp(tok.text, "column", 6) == 0))) {
+            bool is_line9 = tok.text_len == 4;
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *lv9 = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
+            lv9->u.int_lit.val =
+                is_line9 ? (uint64_t)tok.span.line : (uint64_t)tok.span.col;
+            lv9->u.int_lit.suffix = RS_TY_USIZE;
+            lv9->type = RS_TY_USIZE;
+            return lv9;
+        }
+
+        if (cur(p)->kind == RS_TOK_BANG &&
 
             tok.text_len == 10 && memcmp(tok.text, "option_env", 10) == 0) {
 
@@ -39951,6 +39966,77 @@ static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, si
 
 
 
+/* Invocation-site tracking for line!/column! inside macro bodies:
+ * bodies are emitted on the invocation's line (newlines collapsed
+ * outside literals) so both macros and diagnostics keep call-site
+ * line numbers. */
+static const RsMacroRule *s_mb_rules;
+static size_t s_mb_rule_count;
+static int s_mb_inv_line;
+static int s_mb_inv_col;
+static int s_mb_depth;
+
+static void mb_grow_copy_collapsed(char **buf, size_t *len, size_t *cap,
+                                   const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        if (s[i] == '"') {
+            size_t st9 = i++;
+            while (i < n && s[i] != '"') {
+                if (s[i] == '\\' && i + 1 < n) i++;
+                if (i < n) i++;
+            }
+            if (i < n) i++;
+            mb_grow_copy(buf, len, cap, s + st9, i - st9);
+            continue;
+        }
+        if (s[i] == 'r' && (i == 0 || !(isalnum((unsigned char)s[i - 1]) ||
+                                        s[i - 1] == '_'))) {
+            size_t k9 = i + 1;
+            int hashes9 = 0;
+            while (k9 < n && s[k9] == '#') { k9++; hashes9++; }
+            if (k9 < n && s[k9] == '"') {
+                size_t st9 = i;
+                i = k9 + 1;
+                while (i < n) {
+                    if (s[i] == '"') {
+                        int h9 = 0;
+                        while (i + 1 + (size_t)h9 < n &&
+                               s[i + 1 + h9] == '#')
+                            h9++;
+                        if (h9 >= hashes9) { i += 1 + (size_t)h9; break; }
+                    }
+                    i++;
+                }
+                mb_grow_copy(buf, len, cap, s + st9, i - st9);
+                continue;
+            }
+        }
+        char c9 = s[i] == '\n' ? ' ' : s[i];
+        mb_grow_copy(buf, len, cap, &c9, 1);
+        i++;
+    }
+}
+
+static bool mb_line_col_at(const char *is, size_t il, const char *after,
+                           const char **end_out, int *val_out) {
+    bool isline9 = il == 4 && memcmp(is, "line", 4) == 0;
+    bool iscol9 = il == 6 && memcmp(is, "column", 6) == 0;
+    if (!isline9 && !iscol9) return false;
+    const char *q = after;
+    while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+    if (*q != '!') return false;
+    q++;
+    while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+    if (*q != '(') return false;
+    q++;
+    while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+    if (*q != ')') return false;
+    *end_out = q + 1;
+    *val_out = isline9 ? s_mb_inv_line : s_mb_inv_col;
+    return true;
+}
+
 static const char *mb_skip_noise(const char *p) {
 
     if (p[0] == '/' && p[1] == '/') {
@@ -42229,6 +42315,39 @@ static bool mb_hyg_copy(char **out, size_t *olen, size_t *ocap,
     return true;
 }
 
+static bool mb_try_general(const RsMacroRule *r, const char *in,
+                           const char *in_end, char **out, size_t *olen,
+                           size_t *ocap);
+
+/* If the identifier at `is` starts a nested macro_rules invocation,
+ * expand it now (keeping the outermost invocation site for
+ * line!/column! substitution and collapsed single-line output). */
+static bool mb_try_nested(const char *is, size_t il, const char *after,
+                          const char **end_out, char **out, size_t *olen,
+                          size_t *ocap) {
+    if (s_mb_depth >= 8 || !s_mb_rules) return false;
+    const char *q = after;
+    while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+    if (*q != '!') return false;
+    for (size_t ri = 0; ri < s_mb_rule_count; ri++) {
+        if (s_mb_rules[ri].name_len != il ||
+            memcmp(s_mb_rules[ri].name, is, il) != 0)
+            continue;
+        const char *cs9 = NULL, *ce9 = NULL;
+        const char *aft9 = mb_pin_project_end(q + 1, &cs9, &ce9);
+        if (!aft9 || !cs9 || !ce9) return false;
+        s_mb_depth++;
+        bool ok9 = mb_try_general(&s_mb_rules[ri], cs9, ce9, out, olen, ocap);
+        s_mb_depth--;
+        if (ok9) {
+            *end_out = aft9;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygState *hyg,
 
                            int iter, size_t *rep_pos,
@@ -42303,7 +42422,7 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
 
                                  ? (size_t)iter : 0;
 
-                mb_grow_copy(out, olen, ocap, m->caps[ci].vals[idx],
+                mb_grow_copy_collapsed(out, olen, ocap, m->caps[ci].vals[idx],
 
                              m->caps[ci].val_lens[idx]);
 
@@ -42336,6 +42455,26 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
             const char *is9 = bp;
 
             while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
+            {
+                const char *lc_end9 = NULL;
+                int lc_val9 = 0;
+                if (mb_line_col_at(is9, (size_t)(bp - is9), bp, &lc_end9,
+                                   &lc_val9)) {
+                    char nb9[24];
+                    int nn9 = snprintf(nb9, sizeof(nb9), "%d", lc_val9);
+                    if (nn9 > 0)
+                        mb_grow_copy(out, olen, ocap, nb9, (size_t)nn9);
+                    bp = lc_end9;
+                    hyg->last_char = 'x';
+                    continue;
+                }
+                if (mb_try_nested(is9, (size_t)(bp - is9), bp, &lc_end9, out,
+                                  olen, ocap)) {
+                    bp = lc_end9;
+                    hyg->last_char = 'x';
+                    continue;
+                }
+            }
             mb_hyg_emit_ident(hyg, out, olen, ocap, is9, (size_t)(bp - is9));
             continue;
         }
@@ -42343,9 +42482,11 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
         if (mb_hyg_copy(out, olen, ocap, &bp, be, m->hygiene_id))
             continue;
 
-        mb_grow_copy(out, olen, ocap, bp, 1);
-
-        if (hyg) mb_hyg_char(hyg, *bp);
+        {
+            char cc9 = *bp == '\n' ? ' ' : *bp;
+            mb_grow_copy(out, olen, ocap, &cc9, 1);
+            if (hyg) mb_hyg_char(hyg, cc9);
+        }
         bp++;
 
     }
@@ -43770,6 +43911,18 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                     }
 
+                    s_mb_rules = rules;
+                    s_mb_rule_count = rule_count;
+                    s_mb_inv_line = 1;
+                    s_mb_inv_col = 0;
+                    for (const char *q9 = cur_src; q9 < is; q9++) {
+                        if (*q9 == '\n') {
+                            s_mb_inv_line++;
+                            s_mb_inv_col = 0;
+                        } else {
+                            s_mb_inv_col++;
+                        }
+                    }
                     int matched = -1;
 
                     bool general_matched = false;
@@ -43920,7 +44073,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                                                 memcmp(ps, r->rep_param, pl) == 0)
 
-                                                mb_grow_copy(&out, &olen, &ocap,
+                                                mb_grow_copy_collapsed(&out, &olen, &ocap,
 
                                                              args[ai], arg_lens[ai]);
 
@@ -43936,14 +44089,27 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                                             const char *is9 = ip;
 
                                             while (ip < inner_end && (isalnum((unsigned char)*ip) || *ip == '_')) ip++;
-                                            mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(ip - is9));
+                                            {
+                                                const char *lc_end9 = NULL;
+                                                int lc_val9 = 0;
+                                                if (mb_line_col_at(is9, (size_t)(ip - is9), ip, &lc_end9, &lc_val9)) {
+                                                    char nb9[24];
+                                                    int nn9 = snprintf(nb9, sizeof(nb9), "%d", lc_val9);
+                                                    if (nn9 > 0) mb_grow_copy(&out, &olen, &ocap, nb9, (size_t)nn9);
+                                                    ip = lc_end9;
+                                                } else if (mb_try_nested(is9, (size_t)(ip - is9), ip, &lc_end9, &out, &olen, &ocap)) {
+                                                    ip = lc_end9;
+                                                } else {
+                                                    mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(ip - is9));
+                                                }
+                                            }
                                         } else if (mb_hyg_copy(&out, &olen, &ocap, &ip, inner_end, hyg_id)) {
 
                                             continue;
 
                                         } else {
 
-                                            mb_grow_copy(&out, &olen, &ocap, ip, 1);
+                                            { char cc9 = *ip == '\n' ? ' ' : *ip; mb_grow_copy(&out, &olen, &ocap, &cc9, 1); }
 
                                             mb_hyg_char(&hyg, *ip);
                                             ip++;
@@ -43998,7 +44164,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                                 if (r->param_lens[pi] == pl && memcmp(r->params[pi], ps, pl) == 0) {
 
-                                    mb_grow_copy(&out, &olen, &ocap, args[pi], arg_lens[pi]);
+                                    mb_grow_copy_collapsed(&out, &olen, &ocap, args[pi], arg_lens[pi]);
 
                                     replaced = true;
 
@@ -44028,14 +44194,27 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             const char *is9 = bp;
 
                             while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
-                            mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(bp - is9));
+                            {
+                                const char *lc_end9 = NULL;
+                                int lc_val9 = 0;
+                                if (mb_line_col_at(is9, (size_t)(bp - is9), bp, &lc_end9, &lc_val9)) {
+                                    char nb9[24];
+                                    int nn9 = snprintf(nb9, sizeof(nb9), "%d", lc_val9);
+                                    if (nn9 > 0) mb_grow_copy(&out, &olen, &ocap, nb9, (size_t)nn9);
+                                    bp = lc_end9;
+                                } else if (mb_try_nested(is9, (size_t)(bp - is9), bp, &lc_end9, &out, &olen, &ocap)) {
+                                    bp = lc_end9;
+                                } else {
+                                    mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(bp - is9));
+                                }
+                            }
                         } else if (mb_hyg_copy(&out, &olen, &ocap, &bp, be, hyg_id)) {
 
                             continue;
 
                         } else {
 
-                            mb_grow_copy(&out, &olen, &ocap, bp, 1);
+                            { char cc9 = *bp == '\n' ? ' ' : *bp; mb_grow_copy(&out, &olen, &ocap, &cc9, 1); }
 
                             mb_hyg_char(&hyg, *bp);
                             bp++;

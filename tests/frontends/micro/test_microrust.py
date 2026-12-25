@@ -8687,6 +8687,24 @@ def test_general_drop_statement_and_match_order():
     run_rs(src, expect_out="ok")
 
 
+def test_general_line_column_macros():
+    # line!/column! report the invocation site, including inside
+    # macro_rules bodies (nested macros keep the outermost site);
+    # macro expansion must not shift later line numbers.
+    src = (
+        "macro_rules! columnline {\n"
+        "    () => ((column!(), line!()))\n"
+        "}\n"
+        "fn main() {\n"
+        "    let a = columnline!();\n"
+        "    assert!(a == (12, 5));\n"
+        "    assert!(line!() == 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9024,6 +9042,7 @@ def main():
     test_general_static_fn_pointer_assign()
     test_general_tuple_eq_mixed_widths()
     test_general_drop_statement_and_match_order()
+    test_general_line_column_macros()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
