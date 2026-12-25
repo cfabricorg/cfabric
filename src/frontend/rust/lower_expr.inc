@@ -11676,14 +11676,65 @@ static Value expression(Lower *l, const RsExpr *e) {
         bool have0 = false, have1 = false;
         if (e->u.struct_lit.field_count < l->mod->structs[t.id].field_count)
             copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+        /* Struct update (`..base`): the parser expands missing
+         * fields to FIELD accesses on the shared base expr.
+         * Evaluate a temporary base once, fetch missing fields
+         * from it, and drop its overridden fields (issue-17302). */
+        struct UpdBase9 { const RsExpr *expr; Value v; } ub9[4];
+        unsigned nub9 = 0;
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
+            const RsFieldInit *f = &e->u.struct_lit.fields[i];
+            if (f->value->kind != RS_EXPR_FIELD || !f->value->u.field.base)
+                continue;
+            const RsExpr *be = f->value->u.field.base;
+            if (be->kind != RS_EXPR_STRUCT_LIT && be->kind != RS_EXPR_CALL &&
+                be->kind != RS_EXPR_METHOD_CALL)
+                continue;
+            bool seen9 = false;
+            for (unsigned u9 = 0; u9 < nub9; u9++)
+                if (ub9[u9].expr == be) seen9 = true;
+            if (!seen9 && nub9 < 4) {
+                ub9[nub9].expr = be;
+                ub9[nub9].v = expression(l, be);
+                nub9++;
+            }
+        }
         for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
             const RsFieldInit *f = &e->u.struct_lit.fields[i];
             Type ft = field_type(&l->mod->structs[t.id].fields[f->index]);
             unsigned off = layout(l, t).offsets[f->index];
-            Value fv9 = typed_expr(l, f->value, ft);
+            Value fv9;
+            int ubi9 = -1;
+            if (f->value->kind == RS_EXPR_FIELD && f->value->u.field.base) {
+                for (unsigned u9 = 0; u9 < nub9; u9++)
+                    if (ub9[u9].expr == f->value->u.field.base) ubi9 = (int)u9;
+            }
+            if (ubi9 >= 0)
+                fv9 = fetch(l, ft, ub9[ubi9].v.w, (int)off);
+            else
+                fv9 = typed_expr(l, f->value, ft);
             put(l, dest, off, fv9);
             if (f->index == 0) { hv0 = fv9; have0 = true; }
             if (f->index == 1) have1 = true;
+        }
+        for (unsigned u9 = 0; u9 < nub9; u9++) {
+            const RsStructDef *bsd9 = &l->mod->structs[t.id];
+            for (size_t fi9 = 0; fi9 < bsd9->field_count; fi9++) {
+                bool from_base9 = false;
+                for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
+                    const RsFieldInit *f = &e->u.struct_lit.fields[i];
+                    if (f->index == fi9 && f->value->kind == RS_EXPR_FIELD &&
+                        f->value->u.field.base == ub9[u9].expr)
+                        from_base9 = true;
+                }
+                if (!from_base9)
+                    drop_value_at(l, field_type(&bsd9->fields[fi9]),
+                                  offset(ub9[u9].v.w,
+                                         (unsigned)layout(l, t).offsets[fi9]));
+            }
+            /* Taken fields were copied into dest and overridden
+             * fields dropped above: the base temporary is consumed. */
+            temp_unregister(l, ub9[u9].v.w);
         }
         if (have0 && !have1 && t.kind == RS_TY_STRUCT && t.id >= 0 &&
             (size_t)t.id < l->mod->struct_count &&
@@ -11708,6 +11759,7 @@ static Value expression(Lower *l, const RsExpr *e) {
             }
             store(scalar(RS_TY_USIZE), dest, (int)layout(l, t).offsets[1], slen9);
         }
+        temp_register(l, dest, t);
         return value(t, dest);
     }
     case RS_EXPR_FIELD: {

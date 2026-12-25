@@ -182,6 +182,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     Wire argv[MAX_CALL_ARGS], dest = WIRE_NONE;
     unsigned n = 0;
+    Wire consumed9[MAX_CALL_ARGS];
+    unsigned nc9 = 0;
     if (indirect_result(l, ret)) argv[n++] = dest = frame(l, ret);
     size_t call_arity2 = fn->param_count >= fn->closure_cap_count
                              ? fn->param_count - fn->closure_cap_count
@@ -472,12 +474,17 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 put(l, tmp, 0, v);
                 v.w = tmp;
             }
+            if (record(l, t) && !p->is_ref) consumed9[nc9++] = v.w;
             argv[n++] = v.w;
             if (pair(t)) argv[n++] = v.hi;
         }
     }
     Wire w = call_resolved(l, (int)(fn - l->mod->fns),
                            dest == WIRE_NONE ? ret : scalar(RS_TY_VOID), argv, n);
+    /* By-value record arguments are owned (and dropped) by the callee:
+     * a caller-side temporary must not drop them again at panic
+     * cleanup or statement end. */
+    for (unsigned ci9 = 0; ci9 < nc9; ci9++) temp_unregister(l, consumed9[ci9]);
     if (dest != WIRE_NONE) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
     return value(ret, fp(ret) ? w : narrow(ret, w));
@@ -1991,6 +1998,30 @@ static bool lower_box_pointee(Lower *l, Type t, Type *out) {
 }
 /* Deepest __drop function reachable from t (through arrays/tuples/Box),
  * or -1. Used only to decide whether a binding needs a live flag. */
+static bool type_has_drops(Lower *l, Type t, int depth) {
+    if (depth > 8) return false;
+    if (t.kind == RS_TY_ARRAY) return type_has_drops(l, element(l, t), depth + 1);
+    if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
+        (size_t)t.id < l->mod->tuple_count) {
+        const RsTupleDef *td = &l->mod->tuples[t.id];
+        for (size_t i = 0; i < td->count; i++)
+            if (type_has_drops(l, tuple_elem_type(td, i), depth + 1))
+                return true;
+        return false;
+    }
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        if (l->drops[t.id] >= 0) return true;
+        Type pt;
+        if (lower_box_pointee(l, t, &pt)) return type_has_drops(l, pt, depth + 1);
+        const RsStructDef *sd = &l->mod->structs[t.id];
+        for (size_t i = 0; i < sd->field_count; i++)
+            if (type_has_drops(l, field_type(&sd->fields[i]), depth + 1))
+                return true;
+    }
+    return false;
+}
+
 static int lower_type_drop_fn(Lower *l, Type t) {
     if (t.kind == RS_TY_ARRAY) return lower_type_drop_fn(l, element(l, t));
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
@@ -1999,7 +2030,9 @@ static int lower_type_drop_fn(Lower *l, Type t) {
         Type pt;
         if (lower_box_pointee(l, t, &pt)) return lower_type_drop_fn(l, pt);
     }
-    return -1;
+    /* Sentinel 0: this type's drop glue is drop_value_at field
+     * traversal (no single user fn); callers only gate on >= 0. */
+    return type_has_drops(l, t, 0) ? 0 : -1;
 }
 /* Drop the value at addr according to its type: structs with a __drop
  * call it; arrays/tuples drop elements in reverse; Box drops through
@@ -2141,8 +2174,9 @@ static void temp_drop_from(Lower *l, unsigned base) {
          * created at registration time may not survive longjmp. */
         Wire cell9 = offset(l->temp_live_base,
                             (unsigned)(l->temp_count - 1) * 8);
-        branch(OP_BRZ, cmp(CC_EQ, load(scalar(RS_TY_USIZE), cell9, 0),
-                           num(0)), done);
+        /* Skip only when the live cell is clear. (Branching on the
+         * load directly: a cmp(cell==0) fed to BRZ inverts this.) */
+        branch(OP_BRZ, load(scalar(RS_TY_USIZE), cell9, 0), done);
         store(scalar(RS_TY_USIZE), cell9, 0, num(0));
         drop_value_at(l, tr->type, tr->addr);
         mark(done);

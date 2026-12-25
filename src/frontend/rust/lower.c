@@ -550,6 +550,7 @@ static void copy_bytes(Wire dest, Wire src, unsigned n) {
         off += width(t) / 8;
     }
 }
+static void temp_unregister(Lower *l, Wire addr);
 static void put(Lower *l, Wire addr, int off, Value v) {
     if (record(l, v.type)) {
         Layout r = layout(l, v.type);
@@ -560,6 +561,14 @@ static void put(Lower *l, Wire addr, int off, Value v) {
             store(word, addr, off, load(word, v.w, 0));
             store(word, addr, off + 4, load(word, v.w, 4));
         } else copy_bytes(offset(addr, off), v.w, r.size);
+        /* Copying a registered temporary's bytes into another record
+         * value transfers ownership: the destination now drops those
+         * bytes, so the source temp must not drop them again during
+         * panic cleanup (array elements, struct fields, enum payloads,
+         * conversions, assignments of fresh aggregates). Self-copies
+         * keep ownership with the source. */
+        if (!(off == 0 && addr == v.w))
+            temp_unregister(l, v.w);
     } else {
         Type low = part(v.type, 0);
         store(low, addr, off, v.w);
@@ -2085,6 +2094,7 @@ static Wire constant_array(Lower *l, Type t, const RsExpr *e) {
 }
 
 static void let_statement(Lower *l, const RsStmt *s) {
+    unsigned let_tb9 = l->temp_count;
     Type t = {s->u.let_s.type, s->u.let_s.struct_id, s->u.let_s.elem_type,
 
               s->u.let_s.elem_struct_id, s->u.let_s.array_len};
@@ -2153,7 +2163,20 @@ static void let_statement(Lower *l, const RsStmt *s) {
         }
         if (fid >= 0) b.fn_id = fid + 1;
     }
-    bind(l, b, true, e != NULL, s->u.let_s.name, s->u.let_s.name_len);
+    /* Synthetic pattern-let subjects (_rs_lp_/_rs_tup_) initialized
+     * from a deref own only a snapshot copy of a borrowed place:
+     * dropping it would drop the borrower's value a second time
+     * (and recurse when the pattern-let runs inside Drop::drop on
+     * `*self`). The real owner drops the place. */
+    bool borrowed_subj = e && e->kind == RS_EXPR_UNARY &&
+                         e->u.unary.op == RS_UN_DEREF &&
+                         s->u.let_s.name_len >= 7 &&
+                         (memcmp(s->u.let_s.name, "_rs_lp_", 7) == 0 ||
+                          memcmp(s->u.let_s.name, "_rs_tup_", 8) == 0);
+    bind(l, b, !borrowed_subj, e != NULL, s->u.let_s.name, s->u.let_s.name_len);
+    /* Temporaries created while evaluating the initializer that were
+     * not transferred to this binding (nested rvalues) die here. */
+    temp_drop_from(l, let_tb9);
 }
 
 static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
@@ -2188,7 +2211,15 @@ static void statement(Lower *l, const RsStmt *s) {
     switch (s->kind) {
     case RS_STMT_LET: let_statement(l, s); break;
     case RS_STMT_ASSIGN: assignment(l, s); break;
-    case RS_STMT_EXPR: expression(l, s->u.expr); break;
+    case RS_STMT_EXPR: {
+        unsigned tb9 = l->temp_count;
+        expression(l, s->u.expr);
+        /* Unconsumed rvalue temporaries (bare `Foo{...};`) die at
+         * statement end. Temps consumed by move (put/invoke/Box/
+         * bindings) were unregistered or transferred by then. */
+        temp_drop_from(l, tb9);
+        break;
+    }
     case RS_STMT_RETURN: {
         Type ret = type(l->fn->ret_type, l->fn->ret_struct_id);
         return_value(l, s->u.ret_expr ? typed_expr(l, s->u.ret_expr, ret) : unit());

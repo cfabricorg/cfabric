@@ -8357,6 +8357,35 @@ def test_general_const_str_pattern():
     run_rs(src, expect_out="ok")
 
 
+def test_general_struct_update_drops():
+    # Bare struct-update rvalue statement: overridden base field
+    # drops during construction, taken fields drop at statement
+    # end; also exercises `let A(i) = *self` inside Drop (a
+    # pattern-let on a borrowed place must not drop the place).
+    src = (
+        "static mut DROPPED: [bool; 2] = [false, false];\n"
+        "struct A(usize);\n"
+        "struct Foo { _a: A, _b: isize }\n"
+        "impl Drop for A {\n"
+        "    fn drop(&mut self) {\n"
+        "        let A(i) = *self;\n"
+        "        unsafe { DROPPED[i] = true; }\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    {\n"
+        "        Foo { _a: A(0), ..Foo { _a: A(1), _b: 2 } };\n"
+        "    }\n"
+        "    unsafe {\n"
+        "        assert!(DROPPED[0]);\n"
+        "        assert!(DROPPED[1]);\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8683,6 +8712,7 @@ def main():
     test_general_dyn_generic_trait_ref_arg()
     test_general_borrow_deref_string_pattern()
     test_general_const_str_pattern()
+    test_general_struct_update_drops()
     test_general_enum_discriminant_order()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
