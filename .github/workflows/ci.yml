@@ -8,6 +8,9 @@ on:
 
 env:
   V_REFERENCE_REVISION: 3845720b31fa49dcf02005fcbc49dd266015a93c
+  # Pinned Lean toolchain for the --lean-check oracle tier in
+  # tests/frontends/lean/test_lean_output.py (skips cleanly without it).
+  LEAN_TOOLCHAIN: leanprover/lean4:v4.37.1
 
 jobs:
   # Full gate.  macOS is where the project is developed and where the whole
@@ -53,6 +56,14 @@ jobs:
           brew install vala
           valac --version
           pkg-config --modversion gio-2.0
+
+      # --lean-check oracle tier: install the pinned Lean toolchain so the
+      # lean generation tests elaborate/Axiom-audit instead of skipping.
+      - name: Install Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/v4.5.0/elan-init.sh | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          lean --version
 
       - name: Full test suite
         run: |
@@ -249,6 +260,14 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends nodejs
           python3 tests/differential/run_tests.py --wasm
+
+      # --lean-check oracle tier in test-portable: install the pinned Lean
+      # toolchain so the lean generation tests run instead of skipping.
+      - name: Install Lean toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/v4.5.0/elan-init.sh | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          lean --version
 
       # gcc is the default toolchain on Linux and does not share clang's
       # warning set, but its binary still has to link libm for dlsym to find
