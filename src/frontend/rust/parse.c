@@ -27080,16 +27080,62 @@ static void parse_where_clause_bounds(RsParser *p, RsTypeParam *tps,
                 }
             }
             if (!captured9) {
-                /* Constructed-subject bound (`Option<T>: Foo`): parse
-                 * the subject type; if it is a generic instance
-                 * mentioning a type parameter, record the bound on
-                 * that parameter with the subject shape attached. */
-                RsLexer saved9 = p->lex;
+                /* Constructed-subject bound (`Option<T>: Foo`): peek
+                 * with a cloned lexer for `Path<...Param...>:`. Only
+                 * a confirmed shape triggers the real parse below —
+                 * speculatively parsing arbitrary predicates corrupts
+                 * token state and can emit spurious diagnostics. */
+                bool shape9 = false;
+                {
+                    RsLexer lx9 = p->lex;
+                    if (lx9.cur.kind == RS_TOK_ID) {
+                        rs_lex_next(&lx9);
+                        while (lx9.cur.kind == RS_TOK_COLONCOLON) {
+                            rs_lex_next(&lx9);
+                            if (lx9.cur.kind != RS_TOK_ID) break;
+                            rs_lex_next(&lx9);
+                        }
+                        if (lx9.cur.kind == RS_TOK_LT) {
+                            int depth9 = 1;
+                            rs_lex_next(&lx9);
+                            while (depth9 > 0 &&
+                                   lx9.cur.kind != RS_TOK_EOF) {
+                                if (lx9.cur.kind == RS_TOK_LT) {
+                                    depth9++;
+                                } else if (lx9.cur.kind == RS_TOK_GT) {
+                                    depth9--;
+                                } else if (lx9.cur.kind == RS_TOK_SHR) {
+                                    depth9 -= 2;
+                                } else if (depth9 == 1 &&
+                                           lx9.cur.kind == RS_TOK_ID) {
+                                    for (size_t pi9 = 0; pi9 < tp_count; pi9++)
+                                        if (tps[pi9].len == lx9.cur.text_len &&
+                                            memcmp(tps[pi9].name,
+                                                   lx9.cur.text,
+                                                   lx9.cur.text_len) == 0)
+                                            shape9 = true;
+                                }
+                                if (depth9 <= 0) break;
+                                rs_lex_next(&lx9);
+                            }
+                            if (depth9 == 0) {
+                                rs_lex_next(&lx9);
+                                if (lx9.cur.kind != RS_TOK_COLON)
+                                    shape9 = false;
+                            } else {
+                                shape9 = false;
+                            }
+                        }
+                    }
+                }
                 int ssid9 = -1;
-                RsTypeKind sty9 = parse_type_full_ex(p, &ssid9, NULL, NULL,
-                                                     NULL, NULL);
+                RsTypeKind sty9 = RS_TY_INFER;
                 int pj9 = -1, apos9 = -1;
-                if (ssid9 >= 0 && cur(p)->kind == RS_TOK_COLON &&
+                if (shape9) {
+                    sty9 = parse_type_full_ex(p, &ssid9, NULL, NULL,
+                                              NULL, NULL);
+                }
+                if (shape9 && ssid9 >= 0 && cur(p)->kind == RS_TOK_COLON &&
                     (sty9 == RS_TY_STRUCT || sty9 == RS_TY_ENUM)) {
                     if (sty9 == RS_TY_STRUCT &&
                         (size_t)ssid9 < p->mod->struct_count &&
@@ -27156,10 +27202,7 @@ static void parse_where_clause_bounds(RsParser *p, RsTypeParam *tps,
                     dst9->bound_self_arg_pos = apos9;
                     captured9 = true;
                 }
-                if (!captured9) {
-                    p->lex = saved9;
-                    skip_where_predicate(p);
-                }
+                if (!captured9) skip_where_predicate(p);
             }
 
         }
