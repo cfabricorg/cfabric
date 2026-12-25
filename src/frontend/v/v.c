@@ -1193,12 +1193,16 @@ static bool compatible_callback(VType left, VType right, unsigned depth) {
     if (depth == V_MAX_DEPTH || !callback_type(left) || !callback_type(right)) return false;
     const VCallback *a = callback_of(left), *b = callback_of(right);
     if (a->count != b->count || a->variadic != b->variadic ||
-        !same_parameter_mask(a->mutable_params, b->mutable_params) ||
         underlying(a->result) != underlying(b->result)) return false;
     for (uint8_t i = 0; i < a->count; i++) {
         VType x = underlying(a->params[i]), y = underlying(b->params[i]);
+        bool mut = parameter_bit(a->mutable_params, i);
+        if (mut != parameter_bit(b->mutable_params, i)) {
+            if (!mut && x == VT_POINTER && record_type(y)) continue;
+            return false;
+        }
         if (x == y) continue;
-        if (parameter_bit(a->mutable_params, i)) return false;
+        if (mut) return false;
         if ((x == VT_POINTER && c_pointer(y)) || (y == VT_POINTER && c_pointer(x))) continue;
         VType xt = single_pointer_target(x), yt = single_pointer_target(y);
         if (xt && yt && underlying(xt) == underlying(yt)) continue;
@@ -14344,7 +14348,7 @@ static void return_statement(VParser *p, int at) {
 /* Find the end of a control expression when deciding whether it is the tail
  * value of an enclosing block. Inside parenthesized tests, braces belong to
  * the nested expression and cannot start this construct's body. */
-static bool control_is_tail(VLexer lex) {
+static bool control_is_tail(VLexer lex, bool fallback_only) {
     int control = lex.token.kind;
     int alternative = control == V_CT_IF ? V_CT_ELSE : control == V_IF ? V_ELSE : 0;
     do {
@@ -14363,6 +14367,8 @@ static bool control_is_tail(VLexer lex) {
         skip_block(&lex);
         break;
     } while (lex.token.kind == control);
+    if (lex.token.kind == V_OR_BLOCK) return true;
+    if (fallback_only) return false;
     if (lex.token.kind == '.' || (!lex.newline_before && (lex.token.kind == '[' || precedence(lex.token.kind))))
         return true;
     if (lex.token.kind == ';') v_advance(&lex);
@@ -14392,7 +14398,7 @@ static bool select_start(VParser *p) {
 static bool takes_value(VParser *p) {
     switch (kind(p)) {
     case V_STRUCT: return peek(p) != V_NAME;
-    case V_IF: case V_MATCH: case V_CT_IF: case V_CT_MATCH: case V_UNSAFE: return control_is_tail(p->lex);
+    case V_IF: case V_MATCH: case V_CT_IF: case V_CT_MATCH: case V_UNSAFE: return control_is_tail(p->lex, false);
     case V_FOR: case V_CT_FOR: case V_BREAK: case V_CONTINUE: case V_RETURN: case V_DEFER:
     case V_GOTO: case V_ASSERT: case V_MUT: case '{': case ';': return false;
     case '*': return !assignment_start(p);
@@ -15886,6 +15892,14 @@ static void declare_static_local(VParser *p) {
 
 static void local_struct_declaration(VParser *p);
 
+static bool discard_expression(VParser *p) {
+    unsigned outer = p->discard_expression_depth;
+    p->discard_expression_depth = p->depth + 1;
+    VValue discarded = expression(p, 1);
+    p->discard_expression_depth = outer;
+    return discarded.terminates;
+}
+
 static bool statement(VParser *p) {
     if (lock_start(p)) return lock_block(p, NULL);
     VToken tok = token(p);
@@ -15896,6 +15910,9 @@ static bool statement(VParser *p) {
         return false;
     }
     if (tok.kind == '{') return block(p, NULL);
+    if ((tok.kind == V_IF || tok.kind == V_MATCH) && control_is_tail(p->lex, true)) {
+        return discard_expression(p);
+    }
     if (take(p, V_IF)) return if_control(p, NULL);
     if (take(p, V_MATCH)) return match_control(p, NULL);
     if (take(p, V_CT_IF)) return comptime_control(p, NULL, false);
@@ -15967,11 +15984,7 @@ static bool statement(VParser *p) {
              type_application_followed_by(after_name, '(') ||
              (peek(p) == '[' && assignment_path(&after_name) &&
               (after_name.token.kind == '(' || after_name.token.kind == V_OR_BLOCK))))) {
-        unsigned outer = p->discard_expression_depth;
-        p->discard_expression_depth = p->depth + 1;
-        VValue discarded = expression(p, 1);
-        p->discard_expression_depth = outer;
-        return discarded.terminates;
+        return discard_expression(p);
     }
     else cf_die(tok.line, "V: unsupported statement near '%.*s'", CF_STR_FMT(tok.text));
     return false;
