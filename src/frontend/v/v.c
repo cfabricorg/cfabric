@@ -5311,6 +5311,7 @@ static VValue sum_field_value(VParser *p, VValue base, VToken member, VField fie
     return join_value(p, join);
 }
 
+static bool comptime_struct_type(VType type);
 static VValue record_init(VParser *p, VRecord *record, int end, int opening_line);
 static void layout_record(VParser *p, VRecord *record);
 
@@ -5567,12 +5568,20 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         zero_record(p, record, value);
     if (kind(p) == end && record->union_default)
         initialize_field(p, record, value, &record->fields[record->union_default - 1]);
+    VValue source = {0};
     bool spread = end == '}' && take(p, V_INCLUSIVE);
     if (spread) {
         if (record->is_union) cf_die(opening_line, "V: a union literal cannot copy a base value");
         int at = line(p);
-        VValue base = coerce(p, value.type, expression(p, 1), at, false);
-        copy_record(p, value, base);
+        VValue base = expression(p, 1);
+        VType target = single_pointer_target(base.type);
+        if (record_type(target)) {
+            guard_or_panic(p, base.wire, "nil struct spread");
+            base.type = target;
+        }
+        if (comptime_struct_type(base.type) && underlying(base.type) != underlying(value.type))
+            source = snapshot_record(p, base);
+        else copy_record(p, value, coerce(p, value.type, base, at, false));
         if (!take(p, ',') && kind(p) != end && line(p) == at)
             cf_die(line(p), "V: expected ',' or '}' after struct base value");
     }
@@ -5602,7 +5611,7 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
         }
         if (embedded) record_literal_field(record, initialized, &field, at);
         else mark_field_initialized(record, initialized + (size_t)index, at);
-        check_field_access(p, owner, &field, at);
+        if (named) check_field_access(p, owner, &field, at);
         VValue initial = typed_expression(p, 1, field.type);
         initial = clone_bound_slice(p, initial, field.mutable);
         bool convert = owner->module == V_C_NAMESPACE && c_integer_conversion(field.type, initial.type);
@@ -5626,7 +5635,34 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
     if (end == '}') expect(p, '}', "'}' after struct fields");
     if (position && position != record->field_count)
         cf_die(line(p), "V: positional '%s' literal requires all fields", record->name);
-    if (!spread && !record->is_union) {
+    if (source.type) {
+        /* Cross-type spreads match by name. Explicit fields win and
+         * missing members still receive the destination defaults. */
+        const VRecord *from = record_of(source.type);
+        for (uint32_t i = 0; i < record->field_count; i++) {
+            const VField *dst = &record->fields[i];
+            int index = field_index(from, dst->name);
+            if (index < 0) continue;
+            if (embedded) {
+                bool written = false;
+                for (size_t j = initialized; j < literal_fields.count; j++) {
+                    uint32_t offset = literal_fields.data[j].offset;
+                    if (offset >= dst->offset && offset - dst->offset < literal_field_size(dst)) written = true;
+                }
+                if (written) continue;
+                record_literal_field(record, initialized, dst, opening_line);
+            } else {
+                if (initialized_fields.data[initialized + i]) continue;
+                mark_field_initialized(record, initialized + i, opening_line);
+            }
+            const VField *src = &from->fields[index];
+            check_field_access(p, from, src, opening_line);
+            check_field_access(p, record, dst, opening_line);
+            VValue item = load_field(p, source, src);
+            store_field(p, value, dst, coerce(p, dst->type, item, opening_line, false));
+        }
+    }
+    if ((!spread || source.type) && !record->is_union) {
         if (embedded) complete_record_literal(p, record, value, initialized, 0, !record->generic, opening_line);
         else {
             check_literal_fields(p, record, initialized, opening_line);
@@ -6641,7 +6677,6 @@ static VValue mutable_argument(VParser *p, VValue value) {
 
 static VValue mutable_field_address(VParser *p, VType type, int at);
 
-static bool comptime_struct_type(VType type);
 static VValue subscript_expression(VParser *p, int at);
 static void check_index_bounds(VParser *p, VValue collection, VValue index, int at);
 
@@ -17452,7 +17487,7 @@ static void layout_fields(VParser *p, VRecord *record) {
                 ? generic_records.data[nested->generic - 1].name : cf_str_cstr(type_name(type));
         }
         named_fields |= !embedded;
-        VField member = {.type = type, .shared = shared, .public = field_public, .mutable = field_mutable || embedded,
+        VField member = {.type = type, .shared = shared, .public = field_public || (embedded && nested->public), .mutable = field_mutable || embedded,
                          .embedded = embedded && !record->is_union, .name = field.text};
         if (take(p, '=')) {
             if (record->is_union && !record->union_default) {
