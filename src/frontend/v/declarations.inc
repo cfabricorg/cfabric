@@ -109,6 +109,7 @@ static VAttributes declaration_attributes(VParser *p) {
                 attrs.no_trace = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noalloc"))) {
                 attrs.noalloc = true;
+                if (take(p, ':')) argument = metadata_argument(p);
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("nosuspend"))) {
                 attrs.nosuspend = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noreturn"))) {
@@ -176,7 +177,9 @@ static VAttributes declaration_attributes(VParser *p) {
                 if (!c_symbol(name) || cf_str_eq(name, CF_STR_LIT("main")))
                     cf_die(string.line, "V: invalid or reserved C export name '%.*s'", CF_STR_FMT(name));
                 attrs.export_name = name;
-            } else if (cf_str_eq(attribute.text, CF_STR_LIT("minify")) ||
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("must_use")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("translated")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("minify")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("type")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("json")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("doc")) ||
@@ -349,6 +352,10 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         cf_die(name.line, "V: a comparison method requires two operands of the same type and returns bool");
     bool free_function = !function.receiver && !function.owner.len;
     bool is_main = module == 0 && free_function && cf_str_eq(name.text, CF_STR_LIT("main"));
+    /* Bodyless prototypes introduce no callable implementation. */
+    if (!generic && !is_main && !export_name.len && replaced < 0 &&
+        (!kind(p) || (p->lex.newline_before && (kind(p) == V_FN || kind(p) == V_PUB || kind(p) == '@'))))
+        return UINT16_MAX;
     if (is_main && (count || result != VT_VOID)) cf_die(name.line, "V: main must have no parameters or return type");
     if (export_name.len) check_export(export_name, name, &function, count, result, replaced);
     uint32_t id = replaced < 0 ? g_cf.core_count++ : (uint32_t)replaced;
@@ -414,7 +421,6 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     v_bind_builtin_imports(p->program, p->file, builtin_c_condition, p);
     VAttributes attrs = declaration_attributes(p);
     bool public = take(p, V_PUB);
-    if (attrs.noalloc && !foreign) cf_die(line(p), "V: noalloc is currently supported on C declarations");
     if (attrs.nosuspend && !foreign) cf_die(line(p), "V: nosuspend is currently supported on C declarations");
     int function = -1;
     if (foreign) register_foreign(p, true, attrs.noreturn);
@@ -565,7 +571,10 @@ static void read_generic_receiver(VParser *p, VGenericFunction *generic) {
 }
 
 static void skip_function_body(VParser *p) {
+    const char *start = token(p).text.ptr;
     while (kind(p) && kind(p) != '{' && kind(p) != '}') {
+        if (token(p).text.ptr != start && p->lex.newline_before && (kind(p) == V_FN || kind(p) == V_PUB || kind(p) == '@'))
+            return;
         int group = kind(p);
         if (group == '(' || group == '[') {
             if (!v_skip_group(&p->lex, group)) cf_die(line(p), "V: unterminated function signature");
@@ -1999,8 +2008,8 @@ static void register_declarations(VParser *p, bool allow_script) {
             cf_die(line(p), "V: markused requires a constant, struct, type, or function declaration");
         if (attrs.c_extern && !foreign)
             cf_die(line(p), "V: c_extern is currently supported on C functions");
-        if (attrs.noalloc && !foreign)
-            cf_die(line(p), "V: noalloc is currently supported on C declarations");
+        if (attrs.noalloc && kind(p) != V_FN)
+            cf_die(line(p), "V: noalloc requires a function");
         if (attrs.nosuspend && !foreign)
             cf_die(line(p), "V: nosuspend is currently supported on C declarations");
         if (attrs.noreturn && kind(p) != V_FN)

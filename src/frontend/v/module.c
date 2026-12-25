@@ -413,6 +413,10 @@ static void resolve_alias(const char *root_directory, char path[PATH_MAX]) {
         g_cf.diagnostic_file = alias_file;
         VLexer lex = {.next = source, .token.line = 1};
         v_advance(&lex);
+        if (lex.token.kind == V_MODULE) {
+            g_cf.diagnostic_file = previous;
+            return;
+        }
         expect(&lex, '@', "'@' in module alias");
         expect(&lex, '[', "'[' in module alias");
         VToken attribute = expect(&lex, V_NAME, "'alias'");
@@ -460,6 +464,7 @@ static void read_project_manifest(VProgram *program) {
     if (!source) cf_die(0, "V: cannot read module manifest '%s'", manifest);
     const char *previous = g_cf.diagnostic_file;
     g_cf.diagnostic_file = manifest;
+    if (!strncmp(source, "#V Project#", 11)) source += 11;
     VLexer lex = {.next = source, .token.line = 1};
     v_advance(&lex);
     /* A project can mark its root without declaring package metadata. */

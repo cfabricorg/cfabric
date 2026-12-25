@@ -19,7 +19,9 @@ static void v_skip_trivia(VLexer *p) {
             s += 2;
             while (depth) {
                 if (!*s) cf_die(start_line, "V: unterminated block comment");
-                if (s[0] == '/' && s[1] == '*') {
+                if (s[0] == '/' && s[1] == '/' && s[2] == '*' && s[3] == '/') {
+                    s += 2;
+                } else if (s[0] == '/' && s[1] == '*') {
                     depth++;
                     s += 2;
                 } else if (s[0] == '*' && s[1] == '/') {
@@ -363,6 +365,9 @@ static uint32_t store_string_bytes(CfStr text, int line, bool c_string, uint32_t
         if (ch == '\\') {
             if (s == end) cf_die(line, "V: incomplete string escape");
             switch (ch = *s++) {
+            case '\n':
+                while (s < end && (*s == ' ' || *s == '\t')) s++;
+                continue;
             case 'a': ch = '\a'; break;
             case 'b': ch = '\b'; break;
             case 'f': ch = '\f'; break;

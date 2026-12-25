@@ -59,7 +59,7 @@ enum {
     VT_ARRAY_BASE = UINT16_MAX + 1, VT_THREAD_BASE = 1u << 30,
 };
 enum {
-    V_MAX_TYPE_PARAMS = 8, V_MAX_TUPLE_ITEMS = 8, V_MAX_DEPTH = 128, V_MAX_SUM_VARIANTS = 32,
+    V_MAX_TYPE_PARAMS = 8, V_MAX_TUPLE_ITEMS = 16, V_MAX_DEPTH = 128, V_MAX_SUM_VARIANTS = 32,
     V_MAX_RECORDS = VT_ALIAS_BASE - VT_RECORD_BASE, V_RECORD_BLOCK = 32,
     /* The public prefix follows builtin.array. CFabric ownership fields follow it. */
     V_ARRAY_OFFSET = 8, V_ARRAY_LENGTH = 16, V_ARRAY_CAPACITY = 24, V_ARRAY_FLAGS = 32,
@@ -5458,6 +5458,17 @@ static void record_literal_field(const VRecord *record, size_t first, const VFie
 
 static void complete_record_literal(VParser *p, const VRecord *record, VValue result,
                                     size_t first, uint32_t offset, bool references, int at) {
+    if (record->is_union) {
+        /* Any promoted member initializes the entire shared storage. */
+        for (size_t j = first; j < literal_fields.count; j++) {
+            uint32_t address = literal_fields.data[j].offset;
+            if (address >= offset && address - offset < record->size) return;
+        }
+        zero_record(p, record, result);
+        if (record->union_default)
+            initialize_field(p, record, result, &record->fields[record->union_default - 1]);
+        return;
+    }
     enter(p);
     for (uint32_t i = 0; i < record->field_count; i++) {
         const VField *field = &record->fields[i];
@@ -7561,9 +7572,11 @@ static VValue is_reference_type(VParser *p, VType type) {
     return constant(p, VT_BOOL, contains_references(p, type, path, 0));
 }
 
+static VType parse_return_type(VParser *p);
+
 static VType reflected_type_argument(VParser *p) {
     expect(p, '[', "'[' before reflected type");
-    VType type = parse_type(p);
+    VType type = kind(p) == '!' ? parse_return_type(p) : parse_type(p);
     expect(p, ']', "']' after reflected type");
     expect(p, '(', "'(' after reflected type");
     expect(p, ')', "')' after reflected type");
@@ -11609,6 +11622,11 @@ static VValue expression(VParser *p, int min_prec) {
             }
             VType target = map_pointer_target(rhs.type);
             if (target) rhs = read_map_reference(p, rhs, target);
+            target = array_pointer_target(rhs.type);
+            if (target) {
+                guard_or_panic(p, rhs.wire, "nil array reference");
+                rhs.type = target;
+            }
             bool map = map_type(rhs.type);
             if (map) rhs = load_field(p, rhs, &record_of(rhs.type)->fields[0]);
             if (!array_type(rhs.type)) cf_die(tok.line, "V: membership requires an array or map");
@@ -15717,6 +15735,7 @@ static VType parse_pointer_target(VParser *p, unsigned depth) {
         v_advance(&p->lex);
     }
     if (kind(p) == V_FN || kind(p) == '[' || kind(p) == '?' || kind(p) == V_CT_EVAL ||
+        (kind(p) == V_NAME && builtin_type(token(p)) == VT_THREAD) ||
         (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("map")))) {
         int at = line(p);
         return typed_pointer_tag(parse_type(p), depth, at);
@@ -17234,12 +17253,22 @@ static void layout_fields(VParser *p, VRecord *record) {
             public_fields = mutable_fields = true;
             continue;
         }
-        if (((kind(p) == V_PUB || kind(p) == V_MUT) && peek(p) == ':') ||
-            (kind(p) == V_PUB && peek(p) == V_MUT)) {
-            public_fields = take(p, V_PUB);
-            mutable_fields = take(p, V_MUT);
-            expect(p, ':', "':' after field visibility");
-            continue;
+        bool field_public = public_fields, field_mutable = mutable_fields;
+        if (kind(p) == V_PUB || kind(p) == V_MUT) {
+            VLexer saved = p->lex;
+            bool pub = take(p, V_PUB), mut = take(p, V_MUT);
+            if (take(p, ':')) {
+                public_fields = pub;
+                mutable_fields = mut;
+                continue;
+            }
+            VLexer after = p->lex;
+            if (kind(p) == V_NAME) v_advance(&after);
+            if (kind(p) == V_NAME && !after.newline_before && type_starts(after.token.kind) &&
+                !cf_str_eq(token(p).text, CF_STR_LIT("map"))) {
+                field_public |= pub;
+                field_mutable |= mut;
+            } else p->lex = saved;
         }
         VLexer start = p->lex;
         VToken field = expect_member_name(p, "a struct field name");
@@ -17261,17 +17290,16 @@ static void layout_fields(VParser *p, VRecord *record) {
         VRecord *nested = record_type(type) ? record_of(type) : NULL;
         if (embedded) {
             if (named_fields) cf_die(field.line, "V: embedded types must precede named fields");
-            if (!nested || nested->is_sum || nested->is_union || nested->is_interface || nested->is_map)
+            if (!nested || nested->is_sum || nested->is_interface || nested->is_map)
                 cf_die(field.line, "V: an embedded type must be a struct");
             field.text = nested->generic && !alias_type(type)
                 ? generic_records.data[nested->generic - 1].name : cf_str_cstr(type_name(type));
         }
         named_fields |= !embedded;
-        VField member = {.type = type, .shared = shared, .public = public_fields, .mutable = mutable_fields || embedded,
+        VField member = {.type = type, .shared = shared, .public = field_public, .mutable = field_mutable || embedded,
                          .embedded = embedded && !record->is_union, .name = field.text};
         if (take(p, '=')) {
-            if (record->is_union) {
-                if (record->union_default) cf_die(field.line, "V: a union can have only one field default");
+            if (record->is_union && !record->union_default) {
                 record->union_default = record->field_count + 1;
             }
             if (kind(p) == V_UNSAFE && !c_pointer(type) && !callback_type(type)) {

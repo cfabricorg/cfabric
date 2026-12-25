@@ -6205,6 +6205,32 @@ fn main() {}
     assert "GLOB_ADDR" in marked.stderr, marked
 
 
+def test_inline_fields_and_reference_membership():
+    run(CFABRIC, "--lang=v", "-e", r"""
+/* disabled
+//*/
+struct Sample {
+    pub mut count int
+    label string
+}
+fn pending(x int) int
+@[noalloc: strict]
+fn positive(x int) bool { return x > 0 }
+fn main() {
+    mut s := Sample{label: 'ab\
+        cd'}
+    s.count++
+    assert s.label == 'abcd'
+    a := [1, 2]
+    p := &a
+    assert s.count in p
+    assert 3 !in p
+    assert positive(s.count)
+    assert typeof[!string]().name == '!string'
+}
+""")
+
+
 def test_instrumentation_attributes():
     run(CFABRIC, "--lang=v", "-e", """
 @[noalloc; nosuspend]
@@ -7681,6 +7707,7 @@ def main():
     test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()
+    test_inline_fields_and_reference_membership()
     test_instrumentation_attributes()
     test_conditional_functions()
     test_noreturn_functions()
