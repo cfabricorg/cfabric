@@ -1127,6 +1127,9 @@ typedef struct {
 
     /* Compilation Config & Telemetry */
     uint32_t  cli_flags;
+    bool      lean_output;    /* --lean: emit a Lean model of the IR (--lean-check/--lean-force) */
+    bool      lean_check;
+    bool      lean_force;
     bool      tls_desc;      /* emit TLSDESC TLS accesses where supported */
     int       c_std;           /* 0 = default (C17), 99 = C99, 11 = C11, 17 = C17, 23 = C23 */
     bool      holyc_core;      /* -std=holyc disables HolyC extensions */
@@ -2365,6 +2368,19 @@ void     cf_i8086_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint3
 uint32_t cf_i8086_code_base(void);
 void     cf_verilog_emit(int out_fd);
 void     cf_verilog_emit_tb(int out_fd);
+/* Lean model output (--lean): combinational-subset emitter plus the
+ * region-aware update/check helpers used by main.c's emit stage. */
+bool     cf_lean_precheck(char *errbuf, size_t errsz);
+void     cf_lean_emit(int out_fd, const char *source_name,
+                     const char *human_text, size_t human_len);
+/* 0 = fresh (no file), 1 = marked (human extracted, hash verified),
+ * 2 = exists without markers, -1 = read/hash error (errbuf set). */
+int      cf_lean_existing_state(const char *path, char **human_out,
+                               size_t *human_len_out, char *errbuf, size_t errsz);
+/* 0 = checked clean, 1 = elaboration/audit failure, 2 = lean missing/broken. */
+int      cf_lean_check_file(const char *path, char *version_out, size_t version_sz,
+                           char *errbuf, size_t errsz);
+bool     cf_lean_mark_checked(const char *path, const char *version);
 
 enum CfHlsPragmaKind {
     CF_HLS_PRAGMA_NONE = 0,

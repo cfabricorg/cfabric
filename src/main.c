@@ -363,6 +363,9 @@ static void print_usage(void) {
         "  --parallel[=N]         Split eligible loops across N threads (default: all CPUs)\n"
         "  --par-unroll[=N]       Force spatial unroll (N lanes, no threads; testing)\n"
         "  --verilog              Emit Verilator-clean Verilog-2001 RTL\n"
+        "  --lean                 Emit a checkable Lean model of the compiled IR (combinational subset; -o path or stdout)\n"
+        "  --lean-check           With --lean: elaborate the generated file with Lean before publishing it\n"
+        "  --lean-force           With --lean: overwrite an existing output without cfabric regions\n"
         "  --bare-metal           Emit bootable bare-metal kernel (-o path)\n"
         "  --exe                  Emit a native executable or Windows x64 PE32+ (default: a.out / a.exe)\n"
         "  -c                     Emit an ELF, Mach-O, or Windows x64 COFF object\n"
@@ -3390,6 +3393,9 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--verilog-comb-div") == 0) { g_cf.cli_flags |= CLI_VERILOG_COMB_DIV; continue; }
         if (strcmp(a, "--verilog-stream") == 0)   { g_cf.cli_flags |= CLI_VERILOG_STREAM;   continue; }
         if (strcmp(a, "--tb") == 0)               { g_verilog_tb = true;                    continue; }
+        if (strcmp(a, "--lean") == 0)             { g_cf.lean_output = true;                continue; }
+        if (strcmp(a, "--lean-check") == 0)       { g_cf.lean_check = true; g_cf.lean_output = true; continue; }
+        if (strcmp(a, "--lean-force") == 0)       { g_cf.lean_force = true;                 continue; }
         if (strcmp(a, "--bare-metal") == 0) { g_cf.cli_flags |= CLI_BARE_METAL;   continue; }
         if (strcmp(a, "--exe") == 0)        { g_cf.cli_flags |= CLI_HOSTED_EXE;  continue; }
         if (strcmp(a, "-c") == 0)           { g_cf.cli_flags |= CLI_HOSTED_OBJ;  continue; }
@@ -3902,6 +3908,13 @@ int main(int argc, char **argv) {
             cf_die(0, "GPU targets replace --parallel; remove it");
         if (out_path) g_cf.cli_flags |= CLI_GPU_DUMP;
     }
+    if (g_cf.lean_output) {
+        if (link_mode || native_inputs || gpu_mode || shared ||
+            (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_HOSTED | CLI_SHARED)))
+            cf_die(0, "--lean cannot be combined with --link, --verilog, GPU, -c/--exe, --bare-metal or shared output");
+        if (g_cf.target_arch != HOST_ARCH)
+            cf_die(0, "--lean currently requires the host target");
+    }
 
     /* ARM32 and RV32 default to bare-metal from --arch=...; -c asks for an
      * object. */
@@ -3932,7 +3945,7 @@ int main(int argc, char **argv) {
         cf_die(0, "use -c for a z/OS ELF object or --link for an experimental static ELF image");
     bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_LLVM ||
-                          g_cf.target_arch == ARCH_JVM ||
+                          g_cf.target_arch == ARCH_JVM || g_cf.lean_output ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
     if (parse_only) {
 #if CF_FRONTEND_TS
@@ -3983,8 +3996,8 @@ int main(int argc, char **argv) {
          (g_cf.cli_flags & (CLI_CHECKED | CLI_HOSTED)) || out_path))
         cf_die(0, "--checked-views requires a single Vala source in native JIT or --emit-only mode");
 #endif
-    if ((g_cf.cli_flags & CLI_DENSITY) && (gpu_mode || (g_cf.cli_flags & CLI_VERILOG)))
-        cf_die(0, "--density is not meaningful for GPU or Verilog output");
+    if ((g_cf.cli_flags & CLI_DENSITY) && (gpu_mode || (g_cf.cli_flags & CLI_VERILOG) || g_cf.lean_output))
+        cf_die(0, "--density is not meaningful for GPU, Verilog or Lean output");
     /* The Xtensa backend currently emits a bare-metal image only; there is no
      * hosted/object path and no in-process execution on a non-Xtensa host. */
     if (g_cf.target_arch == ARCH_XTENSA && !(g_cf.cli_flags & CLI_BARE_METAL))
@@ -4707,6 +4720,74 @@ int main(int argc, char **argv) {
 
 static int emit_or_run(const char *input_arg, const char *out_path,
                        int argc, char **argv, int prog_arg_start) {
+    /* Mode 0: Lean model emission (--lean; --lean-check verifies before publishing) */
+    if (g_cf.lean_output) {
+        char errbuf[2048];
+        char *human = NULL;
+        size_t human_len = 0;
+        const char *source_name =
+            (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : (input_arg ? input_arg : "<unknown>");
+        char dir[PATH_MAX];
+        char staged[PATH_MAX];
+        int fd;
+        if (!cf_lean_precheck(errbuf, sizeof(errbuf)))
+            cf_die(0, "%s", errbuf);
+        if (out_path) {
+            int st = cf_lean_existing_state(out_path, &human, &human_len, errbuf, sizeof(errbuf));
+            if (st == 2 && !g_cf.lean_force)
+                cf_die(0, "--lean refuses to overwrite '%s' (no cfabric regions; use --lean-force)", out_path);
+            if (st < 0)
+                cf_die(0, "%s", errbuf);
+            stage_output(out_path, dir);
+        } else {
+            snprintf(dir, sizeof(dir), "./.cfabric-lean-XXXXXX");
+            if (!mkdtemp(dir))
+                cf_die(0, "cannot stage Lean output: %s", strerror(errno));
+        }
+        if (snprintf(staged, sizeof(staged), "%s/out.lean", dir) >= (int)sizeof(staged))
+            cf_die(0, "Lean output path is too long");
+        fd = open(staged, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0)
+            cf_die(0, "cannot create Lean file '%s': %s", staged, strerror(errno));
+        cf_lean_emit(fd, source_name, human, human_len);
+        close(fd);
+        free(human);
+        if (g_cf.lean_check) {
+            char version[64];
+            int crc = cf_lean_check_file(staged, version, sizeof(version), errbuf, sizeof(errbuf));
+            if (crc != 0) {
+                unlink(staged);
+                rmdir(dir);
+                cf_die(0, "%s", errbuf);
+            }
+            cf_lean_mark_checked(staged, version);
+        }
+        if (out_path) {
+            int rc = publish_output(0, staged, out_path);
+            unlink(staged);
+            rmdir(dir);
+            if (rc) return rc;
+        } else {
+            FILE *f = fopen(staged, "rb");
+            if (!f)
+                cf_die(0, "cannot read staged Lean file '%s': %s", staged, strerror(errno));
+            for (;;) {
+                char chunk[8192];
+                size_t got = fread(chunk, 1, sizeof(chunk), f);
+                if (got == 0) break;
+                fwrite(chunk, 1, got, stdout);
+            }
+            fclose(f);
+            unlink(staged);
+            rmdir(dir);
+        }
+        if (g_cf.cli_flags & CLI_DUMP_STATS) {
+            fprintf(stderr, "[CFabric Lean] compile=%.1f us | nodes=%u live=%u\n",
+                    (double)g_cf.compile_ns / 1000.0, g_cf.node_count, g_cf.stat_nodes_live);
+        }
+        return 0;
+    }
+
     /* Mode 1: Verilog-2001 HLS RTL emission */
     if (g_cf.cli_flags & CLI_VERILOG) {
         int out_fd = STDOUT_FILENO;

@@ -2618,6 +2618,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern int execl(const char *, const char *, ...);\n"
                 "extern int execlp(const char *, const char *, ...);\n"
                 "extern int execv(const char *, char *const *);\n"
+                "extern int execvp(const char *, char *const *);\n"
                 "extern void _exit(int);\n"
                 "extern pid_t getppid(void);\n"
             );

@@ -1750,12 +1750,17 @@ static const VirtualDeclToken vdecl_unistd_tokens[] = {
     {0, TOK_STAR, 1, 47, 0}, {0, TOK_COMMA, 1, 47, 0}, {1604, TOK_KW_CHAR, 4, 47, 0},
     {0, TOK_STAR, 1, 47, 0}, {1610, TOK_KW_CONST, 5, 47, 0}, {0, TOK_STAR, 1, 47, 0},
     {0, TOK_RPAREN, 1, 47, 0}, {0, TOK_SEMI, 1, 47, 0},
-    {1620, TOK_VIRTUAL_EXTERN, 6, 48, 33}, {1627, TOK_KW_VOID, 4, 48, 0}, {1632, TOK_IDENT, 5, 48, 0},
-    {0, TOK_LPAREN, 1, 48, 0}, {1638, TOK_KW_INT, 3, 48, 0}, {0, TOK_RPAREN, 1, 48, 0},
-    {0, TOK_SEMI, 1, 48, 0},
-    {1644, TOK_KW_EXTERN, 6, 49, 0}, {1651, TOK_IDENT, 5, 49, 0}, {1657, TOK_IDENT, 7, 49, 0},
-    {0, TOK_LPAREN, 1, 49, 0}, {1665, TOK_KW_VOID, 4, 49, 0}, {0, TOK_RPAREN, 1, 49, 0},
+    {1620, TOK_VIRTUAL_EXTERN, 6, 48, 33}, {1627, TOK_KW_INT, 3, 48, 0}, {1631, TOK_IDENT, 6, 48, 0},
+    {0, TOK_LPAREN, 1, 48, 0}, {1638, TOK_KW_CONST, 5, 48, 0}, {1644, TOK_KW_CHAR, 4, 48, 0},
+    {0, TOK_STAR, 1, 48, 0}, {0, TOK_COMMA, 1, 48, 0}, {1652, TOK_KW_CHAR, 4, 48, 0},
+    {0, TOK_STAR, 1, 48, 0}, {1658, TOK_KW_CONST, 5, 48, 0}, {0, TOK_STAR, 1, 48, 0},
+    {0, TOK_RPAREN, 1, 48, 0}, {0, TOK_SEMI, 1, 48, 0},
+    {1668, TOK_VIRTUAL_EXTERN, 6, 49, 34}, {1675, TOK_KW_VOID, 4, 49, 0}, {1680, TOK_IDENT, 5, 49, 0},
+    {0, TOK_LPAREN, 1, 49, 0}, {1686, TOK_KW_INT, 3, 49, 0}, {0, TOK_RPAREN, 1, 49, 0},
     {0, TOK_SEMI, 1, 49, 0},
+    {1692, TOK_KW_EXTERN, 6, 50, 0}, {1699, TOK_IDENT, 5, 50, 0}, {1705, TOK_IDENT, 7, 50, 0},
+    {0, TOK_LPAREN, 1, 50, 0}, {1713, TOK_KW_VOID, 4, 50, 0}, {0, TOK_RPAREN, 1, 50, 0},
+    {0, TOK_SEMI, 1, 50, 0},
 };
 static const VirtualPrototype vdecl_unistd_prototypes[] = {
     {{VTYPE_SSIZE, 0}, {{TY_I32, 0}, {TY_VOID, 1}, {VTYPE_SIZE, 0}}, 2, 12, 3, 0},
@@ -1790,11 +1795,12 @@ static const VirtualPrototype vdecl_unistd_prototypes[] = {
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 1}}, 2, 15, 2, 1},
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 1}}, 2, 15, 2, 1},
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 2}}, 2, 14, 2, 0},
+    {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 2}}, 2, 14, 2, 0},
     {{TY_VOID, 0}, {{TY_I32, 0}}, 2, 7, 1, 0},
 };
 static const VirtualDeclBlock vdecl_unistd = {
     vdecl_unistd_tokens, vdecl_unistd_prototypes,
-    sizeof(vdecl_unistd_tokens) / sizeof(*vdecl_unistd_tokens), 50,
+    sizeof(vdecl_unistd_tokens) / sizeof(*vdecl_unistd_tokens), 51,
 };
 
 static const VirtualDeclToken vdecl_unistd_2_tokens[] = {

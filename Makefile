@@ -120,6 +120,7 @@ CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $
              src/arch/bitstream_wasm.c \
              src/arch/jvm_classfile.c \
              src/arch/object.c \
+             src/arch/lean_emit.c \
              src/arch/coff_x64.c \
              src/arch/pe_x64.c \
              src/arch/pe_x86.c \
@@ -204,7 +205,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -356,6 +357,7 @@ test: all x64
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/wren/test_wren_native.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
+	$(if $(and $(filter c,$(FRONTENDS)),$(filter vala,$(FRONTENDS))),python3 tests/frontends/lean/test_lean_output.py)
 	$(if $(filter miniperl,$(FRONTENDS)),python3 tests/frontends/miniperl/test_miniperl.py)
 	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
 	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
@@ -930,6 +932,9 @@ test-holyc-lang: $(TARGET)
 test-lisp: all
 	python3 tests/frontends/lisp/test_lisp.py
 
+test-lean: all
+	python3 tests/frontends/lean/test_lean_output.py
+
 # miniperl source through the compiler: the bootstrap subset, lowered to IR.
 test-miniperl: all
 	python3 tests/frontends/miniperl/test_miniperl.py
@@ -1066,6 +1071,7 @@ test-portable: all
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_dynamo.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
+	$(if $(and $(filter c,$(FRONTENDS)),$(filter vala,$(FRONTENDS))),python3 tests/frontends/lean/test_lean_output.py)
 	$(if $(filter miniperl,$(FRONTENDS)),python3 tests/frontends/miniperl/test_miniperl.py)
 	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
 	python3 tests/integration/test_pkgconfig.py

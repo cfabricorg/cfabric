@@ -292,7 +292,7 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
     cf_pnr_allocate(g_cf.target_arch);
     int64_t t_pnr = cf_now_ns();
 
-    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+    if (!(g_cf.cli_flags & CLI_VERILOG) && !g_cf.lean_output) {
         prepare_jit_unit_data();
         apply_scalar_global_inits();
         if (trace_step) fprintf(stderr, "[step] emit\n");
