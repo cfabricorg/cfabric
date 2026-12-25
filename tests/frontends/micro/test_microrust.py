@@ -9483,6 +9483,30 @@ def test_general_trait_map_method():
     run_rs(src, expect_out="ok")
 
 
+def test_general_trait_method_mut_capture():
+    # Trait method on a primitive receiver taking FnMut(usize):
+    # the closure's &mut capture must alias the caller's local
+    # through the synthesized __cf_cap_ parameter (prefix match is
+    # 9 chars), and the generic-param call must resolve directly.
+    src = (
+        "trait uint_utils { fn multi<F>(&self, f: F) "
+        "where F: FnMut(usize); }\n"
+        "impl uint_utils for usize {\n"
+        "    fn multi<F>(&self, mut f: F) where F: FnMut(usize) {\n"
+        "        let mut c = 0_usize;\n"
+        "        while c < *self { f(c); c += 1_usize; }\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let mut x = 0_usize;\n"
+        "    10_usize.multi(|_n| x += 2_usize);\n"
+        "    assert_eq!(x, 20_usize);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9857,6 +9881,7 @@ def main():
     test_general_where_constructed_subject()
     test_general_generic_closure_ref_param()
     test_general_trait_map_method()
+    test_general_trait_method_mut_capture()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

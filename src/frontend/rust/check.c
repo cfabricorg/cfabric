@@ -6123,6 +6123,110 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                      ctx->mod->dyns[ce->struct_id].fn_ret_type) &&
                   ctx->mod->dyns[ce->struct_id].fn_ret_type != RS_TY_VOID))) {
                 const RsDynDef *dd = &ctx->mod->dyns[ce->struct_id];
+                /* Generic-param callee in a monomorphized copy:
+                 * resolve to the unique closure candidate by dyn
+                 * signature so captures forward by invoke. */
+                if (!e->callee && ce->kind == RS_EXPR_VAR &&
+                    ctx->fn && ctx->fn->mono_instantiated) {
+                    int cand9 = -1, cand_root9 = -1;
+                    bool multi9 = false;
+                    for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
+                        const RsFn *cf9 = &ctx->mod->fns[fi9];
+                        if (cf9->name_len < 12 ||
+                            memcmp(cf9->name, "_rs_closure_", 12) != 0)
+                            continue;
+                        if (cf9->is_test) continue;
+                        size_t ca9 = (cf9->param_count >=
+                                      cf9->closure_cap_count)
+                                         ? (cf9->param_count -
+                                            cf9->closure_cap_count)
+                                         : 0;
+                        if (ca9 != e->u.call.args.count) continue;
+                        if (ca9 != dd->fn_arg_count && dd->fn_arg_count > 0)
+                            continue;
+                        bool ret_ok9 =
+                            cf9->ret_type == dd->fn_ret_type ||
+                            rs_type_is_unresolved(cf9->ret_type) ||
+                            rs_type_is_unresolved(dd->fn_ret_type) ||
+                            rs_int_type_alias(cf9->ret_type,
+                                              dd->fn_ret_type) ||
+                            (cf9->ret_type >= RS_TY_BOOL &&
+                             cf9->ret_type <= RS_TY_F64 &&
+                             dd->fn_ret_type >= RS_TY_BOOL &&
+                             dd->fn_ret_type <= RS_TY_F64);
+                        if (!ret_ok9) continue;
+                        bool args_ok9 = true;
+                        for (size_t ai9 = 0; ai9 < ca9; ai9++) {
+                            RsTypeKind ck9 = cf9->params[ai9].type;
+                            int cs9 = cf9->params[ai9].struct_id;
+                            RsTypeKind fk9 = dd->fn_arg_types[ai9];
+                            int fs9 = dd->fn_arg_sids[ai9];
+                            if (rs_type_is_unresolved(ck9) ||
+                                rs_type_is_unresolved(fk9))
+                                continue;
+                            if (ck9 != fk9 && !rs_int_type_alias(ck9, fk9)) {
+                                args_ok9 = false;
+                                break;
+                            }
+                            if ((ck9 == RS_TY_STRUCT || ck9 == RS_TY_ENUM ||
+                                 ck9 == RS_TY_PTR || ck9 == RS_TY_SLICE) &&
+                                cs9 != fs9) {
+                                args_ok9 = false;
+                                break;
+                            }
+                        }
+                        if (!args_ok9) continue;
+                        int root9 = (int)fi9;
+                        for (int depth9 = 0; depth9 < 4; depth9++) {
+                            int tf9 = ctx->mod->fns[root9].template_fidx;
+                            if (tf9 < 0 ||
+                                (size_t)tf9 >= ctx->mod->fn_count ||
+                                tf9 == root9)
+                                break;
+                            root9 = tf9;
+                        }
+                        if (cand9 < 0) {
+                            cand9 = (int)fi9;
+                            cand_root9 = root9;
+                        } else if (root9 != cand_root9) {
+                            multi9 = true;
+                            break;
+                        } else if (ctx->mod->fns[cand9].template_fidx < 0 &&
+                                   cf9->template_fidx >= 0) {
+                            cand9 = (int)fi9;
+                        }
+                    }
+                    if (!multi9 && cand9 >= 0) {
+                        RsFn *cfn9 = (RsFn *)&ctx->mod->fns[cand9];
+                        size_t ca9 = (cfn9->param_count >=
+                                      cfn9->closure_cap_count)
+                                         ? (cfn9->param_count -
+                                            cfn9->closure_cap_count)
+                                         : 0;
+                        for (size_t ai9 = 0;
+                             ai9 < e->u.call.args.count && ai9 < ca9;
+                             ai9++) {
+                            RsExpr *arg9 = e->u.call.args.items[ai9];
+                            if (rs_type_is_unresolved(
+                                    cfn9->params[ai9].type) &&
+                                !rs_type_is_unresolved(arg9->type)) {
+                                cfn9->params[ai9].type = arg9->type;
+                                cfn9->params[ai9].struct_id =
+                                    arg9->struct_id;
+                                cfn9->params[ai9].elem_type =
+                                    arg9->elem_type;
+                                cfn9->params[ai9].elem_struct_id =
+                                    arg9->elem_struct_id;
+                                cfn9->params[ai9].array_len =
+                                    arg9->array_len;
+                                cfn9->checked = false;
+                            }
+                        }
+                        if (!cfn9->checked)
+                            check_fn_once(ctx->mod, cfn9);
+                        e->callee = cfn9;
+                    }
+                }
                 for (size_t ai = 0; ai < e->u.call.args.count &&
                                    ai < dd->fn_arg_count; ai++) {
                     contextualize_arg(ctx, e->u.call.args.items[ai],
@@ -6217,6 +6321,116 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 e->struct_id = cfn->ret_struct_id;
                                 break;
                             }
+                        }
+                    }
+                    /* Generic-param callee in a monomorphized copy
+                     * (`f(i)` where f: F): resolve to the unique
+                     * closure candidate by signature so captures are
+                     * forwarded by invoke instead of dropping through
+                     * the fn-ptr slot (which carries no env). */
+                    if (!e->callee && ce->kind == RS_EXPR_VAR &&
+                        ctx->fn && ctx->fn->mono_instantiated) {
+                        int cand9 = -1, cand_root9 = -1;
+                        bool multi9 = false;
+                        for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
+                            const RsFn *cf9 = &ctx->mod->fns[fi9];
+                            if (cf9->name_len < 12 ||
+                                memcmp(cf9->name, "_rs_closure_", 12) != 0)
+                                continue;
+                            if (cf9->is_test) continue;
+                            size_t ca9 = (cf9->param_count >=
+                                          cf9->closure_cap_count)
+                                             ? (cf9->param_count -
+                                                cf9->closure_cap_count)
+                                             : 0;
+                            if (ca9 != e->u.call.args.count) continue;
+                            if (ca9 != fpd->fn_arg_count &&
+                                fpd->fn_arg_count > 0)
+                                continue;
+                            bool ret_ok9 =
+                                cf9->ret_type == fpd->fn_ret_type ||
+                                rs_type_is_unresolved(cf9->ret_type) ||
+                                rs_type_is_unresolved(fpd->fn_ret_type) ||
+                                rs_int_type_alias(cf9->ret_type,
+                                                  fpd->fn_ret_type) ||
+                                (cf9->ret_type >= RS_TY_BOOL &&
+                                 cf9->ret_type <= RS_TY_F64 &&
+                                 fpd->fn_ret_type >= RS_TY_BOOL &&
+                                 fpd->fn_ret_type <= RS_TY_F64);
+                            if (!ret_ok9) continue;
+                            bool args_ok9 = true;
+                            for (size_t ai9 = 0; ai9 < ca9; ai9++) {
+                                RsTypeKind ck9 = cf9->params[ai9].type;
+                                int cs9 = cf9->params[ai9].struct_id;
+                                RsTypeKind fk9 = fpd->fn_arg_types[ai9];
+                                int fs9 = fpd->fn_arg_sids[ai9];
+                                if (rs_type_is_unresolved(ck9) ||
+                                    rs_type_is_unresolved(fk9))
+                                    continue;
+                                if (ck9 != fk9 &&
+                                    !rs_int_type_alias(ck9, fk9)) {
+                                    args_ok9 = false;
+                                    break;
+                                }
+                                if ((ck9 == RS_TY_STRUCT ||
+                                     ck9 == RS_TY_ENUM ||
+                                     ck9 == RS_TY_PTR ||
+                                     ck9 == RS_TY_SLICE) &&
+                                    cs9 != fs9) {
+                                    args_ok9 = false;
+                                    break;
+                                }
+                            }
+                            if (!args_ok9) continue;
+                            int root9 = (int)fi9;
+                            for (int depth9 = 0; depth9 < 4; depth9++) {
+                                int tf9 = ctx->mod->fns[root9].template_fidx;
+                                if (tf9 < 0 ||
+                                    (size_t)tf9 >= ctx->mod->fn_count ||
+                                    tf9 == root9)
+                                    break;
+                                root9 = tf9;
+                            }
+                            if (cand9 < 0) {
+                                cand9 = (int)fi9;
+                                cand_root9 = root9;
+                            } else if (root9 != cand_root9) {
+                                multi9 = true;
+                                break;
+                            } else if (ctx->mod->fns[cand9].template_fidx < 0 &&
+                                       cf9->template_fidx >= 0) {
+                                cand9 = (int)fi9;
+                            }
+                        }
+                        if (!multi9 && cand9 >= 0) {
+                            RsFn *cfn9 = (RsFn *)&ctx->mod->fns[cand9];
+                            size_t ca9 = (cfn9->param_count >=
+                                          cfn9->closure_cap_count)
+                                             ? (cfn9->param_count -
+                                                cfn9->closure_cap_count)
+                                             : 0;
+                            for (size_t ai9 = 0;
+                                 ai9 < e->u.call.args.count && ai9 < ca9;
+                                 ai9++) {
+                                RsExpr *arg9 = e->u.call.args.items[ai9];
+                                if (rs_type_is_unresolved(
+                                        cfn9->params[ai9].type) &&
+                                    !rs_type_is_unresolved(arg9->type)) {
+                                    cfn9->params[ai9].type = arg9->type;
+                                    cfn9->params[ai9].struct_id =
+                                        arg9->struct_id;
+                                    cfn9->params[ai9].elem_type =
+                                        arg9->elem_type;
+                                    cfn9->params[ai9].elem_struct_id =
+                                        arg9->elem_struct_id;
+                                    cfn9->params[ai9].array_len =
+                                        arg9->array_len;
+                                    cfn9->checked = false;
+                                }
+                            }
+                            if (!cfn9->checked)
+                                check_fn_once(ctx->mod, cfn9);
+                            e->callee = cfn9;
                         }
                     }
                     for (size_t ai = 0; ai < e->u.call.args.count &&
@@ -6797,6 +7011,142 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         e->struct_id = cfn->ret_struct_id;
                     }
                 }
+            /* Generic-param callee in a monomorphized copy (name-only
+             * call through a parameter): resolve to the unique closure
+             * candidate by signature so captures forward by invoke
+             * instead of dropping through the fn-ptr slot. */
+            if (!e->callee && ctx->fn && ctx->fn->mono_instantiated &&
+                (sym->type == RS_TY_PTR || sym->type == RS_TY_DYN)) {
+                const RsPtrDef *fpd9 = NULL;
+                const RsDynDef *dd9 = NULL;
+                RsTypeKind sret9 = RS_TY_INFER;
+                int sret_sid9 = -1;
+                size_t sargc9 = 0;
+                RsTypeKind sargs9[8];
+                int sarg_sids9[8];
+                if (sym->type == RS_TY_PTR && sym->struct_id >= 0 &&
+                    (size_t)sym->struct_id < ctx->mod->ptr_count &&
+                    ctx->mod->ptrs[sym->struct_id].is_fn) {
+                    fpd9 = &ctx->mod->ptrs[sym->struct_id];
+                    sret9 = fpd9->fn_ret_type;
+                    sret_sid9 = fpd9->fn_ret_sid;
+                    sargc9 = fpd9->fn_arg_count;
+                    for (size_t ai9 = 0; ai9 < sargc9 && ai9 < 8; ai9++) {
+                        sargs9[ai9] = fpd9->fn_arg_types[ai9];
+                        sarg_sids9[ai9] = fpd9->fn_arg_sids[ai9];
+                    }
+                } else if (sym->type == RS_TY_DYN && sym->struct_id >= 0 &&
+                           (size_t)sym->struct_id < ctx->mod->dyn_count &&
+                           ctx->mod->dyns[sym->struct_id].is_fn) {
+                    dd9 = &ctx->mod->dyns[sym->struct_id];
+                    sret9 = dd9->fn_ret_type;
+                    sret_sid9 = dd9->fn_ret_sid;
+                    sargc9 = dd9->fn_arg_count;
+                    for (size_t ai9 = 0; ai9 < sargc9 && ai9 < 8; ai9++) {
+                        sargs9[ai9] = dd9->fn_arg_types[ai9];
+                        sarg_sids9[ai9] = dd9->fn_arg_sids[ai9];
+                    }
+                }
+                if (fpd9 || dd9) {
+                    int cand9 = -1, cand_root9 = -1;
+                    bool multi9 = false;
+                    for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
+                        const RsFn *cf9 = &ctx->mod->fns[fi9];
+                        if (cf9->name_len < 12 ||
+                            memcmp(cf9->name, "_rs_closure_", 12) != 0)
+                            continue;
+                        if (cf9->is_test) continue;
+                        size_t ca9 = (cf9->param_count >=
+                                      cf9->closure_cap_count)
+                                         ? (cf9->param_count -
+                                            cf9->closure_cap_count)
+                                         : 0;
+                        if (ca9 != e->u.call.args.count) continue;
+                        bool ret_ok9 =
+                            cf9->ret_type == sret9 ||
+                            rs_type_is_unresolved(cf9->ret_type) ||
+                            rs_type_is_unresolved(sret9) ||
+                            rs_int_type_alias(cf9->ret_type, sret9) ||
+                            (cf9->ret_type >= RS_TY_BOOL &&
+                             cf9->ret_type <= RS_TY_F64 &&
+                             sret9 >= RS_TY_BOOL && sret9 <= RS_TY_F64);
+                        if (!ret_ok9) continue;
+                        bool args_ok9 = true;
+                        for (size_t ai9 = 0; ai9 < ca9; ai9++) {
+                            RsTypeKind ck9 = cf9->params[ai9].type;
+                            int cs9 = cf9->params[ai9].struct_id;
+                            RsTypeKind fk9 = ai9 < sargc9 ? sargs9[ai9]
+                                                          : RS_TY_INFER;
+                            int fs9 = ai9 < sargc9 ? sarg_sids9[ai9] : -1;
+                            if (rs_type_is_unresolved(ck9) ||
+                                rs_type_is_unresolved(fk9))
+                                continue;
+                            if (ck9 != fk9 && !rs_int_type_alias(ck9, fk9)) {
+                                args_ok9 = false;
+                                break;
+                            }
+                            if ((ck9 == RS_TY_STRUCT || ck9 == RS_TY_ENUM ||
+                                 ck9 == RS_TY_PTR || ck9 == RS_TY_SLICE) &&
+                                cs9 != fs9) {
+                                args_ok9 = false;
+                                break;
+                            }
+                        }
+                        if (!args_ok9) continue;
+                        int root9 = (int)fi9;
+                        for (int depth9 = 0; depth9 < 4; depth9++) {
+                            int tf9 = ctx->mod->fns[root9].template_fidx;
+                            if (tf9 < 0 ||
+                                (size_t)tf9 >= ctx->mod->fn_count ||
+                                tf9 == root9)
+                                break;
+                            root9 = tf9;
+                        }
+                        if (cand9 < 0) {
+                            cand9 = (int)fi9;
+                            cand_root9 = root9;
+                        } else if (root9 != cand_root9) {
+                            multi9 = true;
+                            break;
+                        } else if (ctx->mod->fns[cand9].template_fidx < 0 &&
+                                   cf9->template_fidx >= 0) {
+                            cand9 = (int)fi9;
+                        }
+                    }
+                    if (!multi9 && cand9 >= 0) {
+                        RsFn *cfn9 = (RsFn *)&ctx->mod->fns[cand9];
+                        size_t ca9 = (cfn9->param_count >=
+                                      cfn9->closure_cap_count)
+                                         ? (cfn9->param_count -
+                                            cfn9->closure_cap_count)
+                                         : 0;
+                        for (size_t ai9 = 0;
+                             ai9 < e->u.call.args.count && ai9 < ca9;
+                             ai9++) {
+                            RsExpr *arg9 = e->u.call.args.items[ai9];
+                            if (rs_type_is_unresolved(
+                                    cfn9->params[ai9].type) &&
+                                !rs_type_is_unresolved(arg9->type)) {
+                                cfn9->params[ai9].type = arg9->type;
+                                cfn9->params[ai9].struct_id =
+                                    arg9->struct_id;
+                                cfn9->params[ai9].elem_type =
+                                    arg9->elem_type;
+                                cfn9->params[ai9].elem_struct_id =
+                                    arg9->elem_struct_id;
+                                cfn9->params[ai9].array_len =
+                                    arg9->array_len;
+                                cfn9->checked = false;
+                            }
+                        }
+                        if (!cfn9->checked)
+                            check_fn_once(ctx->mod, cfn9);
+                        e->callee = cfn9;
+                        e->type = cfn9->ret_type;
+                        e->struct_id = cfn9->ret_struct_id;
+                    }
+                }
+            }
             }
             /* Local bound to a transmute of a fn item whose actual
              * return is a payload-free enum: type the call as the
@@ -12936,6 +13286,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                        (size_t)rsid < ctx->mod->enum_count) {
                 ctn = ctx->mod->enums[rsid].name;
                 ctl = ctx->mod->enums[rsid].name_len;
+            } else if (rt >= RS_TY_BOOL && rt <= RS_TY_F64) {
+                /* Primitive receivers (e.g. usize::multi): still
+                 * contextualize closure args against the method. */
+                ctn = rs_type_name(rt);
+                ctl = ctn ? strlen(ctn) : 0;
             }
             if (ctn && ctl < 160) {
                 char cm[320];

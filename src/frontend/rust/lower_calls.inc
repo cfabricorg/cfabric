@@ -297,9 +297,14 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             }
             continue;
         }
-        const RsExpr *e = recv && !i ? recv : args->items[i - (recv != NULL)];
+        const RsExpr *e = NULL;
+        if (recv && !i) e = recv;
+        else if (i - (recv != NULL) < args->count)
+            e = args->items[i - (recv != NULL)];
         Type t = type(p->type, p->struct_id);
-        if (!recv && p->is_ref && !record(l, t) && !pair(t) &&
+        if ((!recv || (p->name_len >= 10 &&
+                        memcmp(p->name, "__cf_cap_", 9) == 0)) &&
+            p->is_ref && !record(l, t) && !pair(t) &&
             e && e->kind == RS_EXPR_VAR) {
             /* By-reference parameter fed from a plain local (closure
              * captures in specialized generic copies): pass the local's
@@ -307,7 +312,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
              * argument binding may be stale for mono-synthesized capture
              * arguments; resolve by name when it does not match. */
             int bli = -1;
-            if (e->binding < l->count &&
+            if (e && e->binding < l->count &&
                 l->local_name_lens[e->binding] == e->u.var.len &&
                 memcmp(l->local_names[e->binding], e->u.var.name,
                        e->u.var.len) == 0)
@@ -347,16 +352,16 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             continue;
         }
     not_plain_ref:
-        if (!recv && p->is_ref && !record(l, t) && !pair(t) &&
-            p->name_len >= 10 && memcmp(p->name, "__cf_cap_", 10) == 0 &&
-            e && e->kind == RS_EXPR_VAR) {
+        if (p->is_ref && !record(l, t) && !pair(t) &&
+            p->name_len >= 10 && memcmp(p->name, "__cf_cap_", 9) == 0 &&
+            (!e || e->kind == RS_EXPR_VAR)) {
             /* Specialized generic copies carry captures as __cf_cap_*
              * by-ref params: pass the source local's address. The
              * synthetic argument's binding may be stale (mono-created
              * exprs checked in another fn's context), so validate it
              * against the local names and fall back to a name lookup. */
             int cli = -1;
-            if (e->binding < l->count &&
+            if (e && e->binding < l->count &&
                 l->local_name_lens[e->binding] == e->u.var.len &&
                 memcmp(l->local_names[e->binding], e->u.var.name,
                        e->u.var.len) == 0)
@@ -374,7 +379,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                          memcmp(lname, p->name, p->name_len) == 0) ||
                         (ln == p->name_len - spos &&
                          memcmp(lname, p->name + spos, ln) == 0) ||
-                        (ln == e->u.var.len &&
+                        (e && ln == e->u.var.len &&
                          memcmp(lname, e->u.var.name, ln) == 0)) {
                         cli = (int)(li2 - 1);
                         break;
@@ -398,7 +403,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             continue;
         }
         bool direct_ref = false;
-        if (p->is_ref && !record(l, t) && e->type == RS_TY_PTR &&
+        if (p->is_ref && !record(l, t) && e && e->type == RS_TY_PTR &&
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count) {
             direct_ref = ref_pointee_matches(l, t, type(e->type, e->struct_id));
         }
@@ -408,7 +413,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
              * the checker type on the expr may not (symbolic copies).
              * Resolve the binding by index, falling back to name. */
             Binding *bp9 = NULL;
-            if (e->binding < l->count &&
+            if (e && e->binding < l->count &&
                 l->local_name_lens[e->binding] == e->u.var.len &&
                 memcmp(l->local_names[e->binding], e->u.var.name,
                        e->u.var.len) == 0)

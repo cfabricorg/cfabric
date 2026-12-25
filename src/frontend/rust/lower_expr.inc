@@ -3298,6 +3298,18 @@ static Value make_dyn_callable(Lower *l, const RsExpr *e, Type t) {
             memcmp(src->u.var.name, "_rs_closure_", 12) == 0)
             fid = find_fn_idx(l->mod, src);
     }
+    if (fid < 0 && src && src->kind == RS_EXPR_CALL &&
+        src->u.call.name_len >= 12 &&
+        memcmp(src->u.call.name, "_rs_closure_", 12) == 0) {
+        /* Inline closure literal: resolve by the call name. */
+        for (size_t k9 = 0; k9 < l->mod->fn_count; k9++)
+            if (l->mod->fns[k9].name_len == src->u.call.name_len &&
+                memcmp(l->mod->fns[k9].name, src->u.call.name,
+                       src->u.call.name_len) == 0) {
+                fid = (int)k9;
+                break;
+            }
+    }
     if (fid < 0) return convert(l, t, expression(l, e));
     const RsFn *fn = &l->mod->fns[fid];
     size_t call_arity = (fn->param_count >= fn->closure_cap_count)

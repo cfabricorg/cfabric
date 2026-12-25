@@ -16886,6 +16886,21 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+        } else if (rty >= RS_TY_BOOL && rty <= RS_TY_F64) {
+
+
+
+            /* Primitive receivers (e.g. usize::multi): resolve the
+             * trait method copy by primitive type name so generic
+             * instantiation (and capture appending) still runs. */
+            tn = rs_type_name(rty);
+
+
+
+            tl = tn ? strlen(tn) : 0;
+
+
+
         }
 
 
@@ -17795,7 +17810,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                              * generic calls inside the closure. */
                             const char *cn9 = caps[extra_caps].name;
                             size_t cl9 = caps[extra_caps].name_len;
-                            if (cl9 >= 10 && memcmp(cn9, "__cf_cap_", 10) == 0) {
+                            if (cl9 >= 10 && memcmp(cn9, "__cf_cap_", 9) == 0) {
                                 size_t spos9 = 10;
                                 while (spos9 < cl9 && cn9[spos9] >= '0' && cn9[spos9] <= '9') spos9++;
                                 if (spos9 < cl9 && cn9[spos9] == '_') { cn9 += spos9 + 1; cl9 -= spos9 + 1; }
