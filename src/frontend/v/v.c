@@ -9872,7 +9872,8 @@ static VValue check_option_value(VParser *p, VValue value, int at, bool fallback
     jump(p, done);
     mark(p, missing);
     int locals = p->local;
-    bind_error(p, channel ? load_field(p, *channel, &channel_error) : none_error(p));
+    if (channel || find_local(p, CF_STR_LIT("err")) < 0)
+        bind_error(p, channel ? load_field(p, *channel, &channel_error) : none_error(p));
     block(p, empty ? NULL : &join);
     p->local = locals;
     mark(p, done);
@@ -14231,16 +14232,18 @@ static VValue tuple_expression(VParser *p, VType type, int at) {
         if (!tuple_type(first.type) || first.type == payload) return first;
         return coerce(p, payload, first, at, false);
     }
+    bool all_none = option_type(type) && first.type == VT_NONE;
     VValue value = new_record(p, payload);
     store_field(p, value, &tuple->fields[0], coerce(p, tuple->fields[0].type, first, at, false));
     for (uint8_t i = 1; i < tuple->field_count; i++) {
         expect(p, ',', "',' between tuple values");
         const VField *field = &tuple->fields[i];
         VValue item = typed_expression(p, 1, field->type);
+        all_none &= item.type == VT_NONE;
         store_field(p, value, field, coerce(p, field->type, item, at, false));
     }
     if (kind(p) == ',') cf_die(line(p), "V: too many tuple values");
-    return value;
+    return all_none ? (VValue){.type = VT_NONE} : value;
 }
 
 static VValue branch_expression(VParser *p, const VJoin *join, int at) {
