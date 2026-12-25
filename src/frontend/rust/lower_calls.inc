@@ -387,15 +387,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 (size_t)bp9->value.type.id < l->mod->ptr_count &&
                 ((l->mod->ptrs[bp9->value.type.id].elem_type == t.kind &&
                   l->mod->ptrs[bp9->value.type.id].elem_struct_id == t.id) ||
-                 (t.id < 0 &&
-                  ((t.kind == RS_TY_ISIZE &&
-                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_I64) ||
-                   (t.kind == RS_TY_I64 &&
-                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_ISIZE) ||
-                   (t.kind == RS_TY_USIZE &&
-                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_U64) ||
-                   (t.kind == RS_TY_U64 &&
-                    l->mod->ptrs[bp9->value.type.id].elem_type == RS_TY_USIZE)))))
+                 (t.id < 0 && rs_int_type_alias(t.kind, l->mod->ptrs[bp9->value.type.id].elem_type))))
                 direct_ref = true;
         }
         bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;

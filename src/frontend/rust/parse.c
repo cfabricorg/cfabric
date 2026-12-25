@@ -29753,11 +29753,8 @@ static void parse_impl(RsParser *p) {
 
             }
 
-            char *synth = (char *)rs_alloc(&p->mod->arena, bname_len + 24);
-
-            int synth_len = snprintf(synth, bname_len + 24, "__cf_ref%u_%.*s",
-
-                                     ref_depth, (int)bname_len, bname);
+            size_t synth_len = 0;
+            char *synth = rs_synth_ref_name(&p->mod->arena, ref_depth, bname, bname_len, &synth_len);
 
             memset(&target_path, 0, sizeof(target_path));
 

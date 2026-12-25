@@ -4471,13 +4471,9 @@ static const RsFn *find_receiver_method(RsCheckCtx *ctx, const RsExpr *recv,
     const RsFn *rf = find_fn(ctx->mod, mangled, ctl + 2 + ml);
     if (!rf) rf = find_fn_incl_generic(ctx->mod, mangled, ctl + 2 + ml);
     if (!rf) {
-        const char *alias = NULL;
-        if (ctl == 3 && memcmp(tn, "i64", 3) == 0) alias = "isize";
-        else if (ctl == 5 && memcmp(tn, "isize", 5) == 0) alias = "i64";
-        else if (ctl == 3 && memcmp(tn, "u64", 3) == 0) alias = "usize";
-        else if (ctl == 5 && memcmp(tn, "usize", 5) == 0) alias = "u64";
+        size_t al = 0;
+        const char *alias = rs_int_alias_name(tn, ctl, &al);
         if (alias) {
-            size_t al = strlen(alias);
             if (al + 2 + ml < sizeof(mangled)) {
                 memcpy(mangled, alias, al);
                 mangled[al] = '_';
@@ -16358,8 +16354,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
              * ref-target name at depth 1. */
             const RsSliceDef *sld8 = &ctx->mod->slices[recv->struct_id];
             const char *en8 = rs_type_name(sld8->elem_type);
-            char *sn8 = (char *)rs_alloc(&ctx->mod->arena, strlen(en8) + 24);
-            int snl8 = snprintf(sn8, strlen(en8) + 24, "__cf_ref1_[%s]", en8);
+            size_t snl8 = 0;
+            char *sn8 = rs_synth_ref_name(&ctx->mod->arena, 1, en8, strlen(en8), &snl8);
 
             tname = sn8;
             tlen = snl8 > 0 ? (size_t)snl8 : 0;
@@ -16385,9 +16381,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsSliceDef *sld9 =
                 &ctx->mod->slices[ctx->mod->ptrs[recv->struct_id].elem_struct_id];
             const char *en9 = rs_type_name(sld9->elem_type);
-            char *sn9 = (char *)rs_alloc(&ctx->mod->arena, strlen(en9) + 24);
-            int snl9 = snprintf(sn9, strlen(en9) + 24, "__cf_ref%d_[%s]",
-                                sl_depth9, en9);
+            size_t snl9 = 0;
+            char *sn9 = rs_synth_ref_name(&ctx->mod->arena, (unsigned)sl_depth9, en9, strlen(en9), &snl9);
 
             tname = sn9;
             tlen = snl9 > 0 ? (size_t)snl9 : 0;
@@ -16502,14 +16497,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
         }
         if (!fn) {
-            const char *alias = NULL;
-            if (ctlen == 3 && memcmp(tname, "i64", 3) == 0) alias = "isize";
-            else if (ctlen == 5 && memcmp(tname, "isize", 5) == 0) alias = "i64";
-            else if (ctlen == 3 && memcmp(tname, "u64", 3) == 0) alias = "usize";
-            else if (ctlen == 5 && memcmp(tname, "usize", 5) == 0) alias = "u64";
+            size_t al;
+            const char *alias = rs_int_alias_name(tname, ctlen, &al);
             if (alias) {
                 char amangled[1024];
-                size_t al = strlen(alias);
                 if (al + 2 + mlen < sizeof(amangled)) {
                     memcpy(amangled, alias, al);
                     amangled[al] = '_';
@@ -16550,14 +16541,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
             if (is_vec9 && rsd9->is_instance && rsd9->template_arg_count >= 1) {
                 const char *en9 = rs_type_name(rsd9->template_args[0]);
-                static const char *const k_el9[5] = { NULL, "isize", "i64", "usize", "u64" };
-                for (size_t ai9 = 0; ai9 < 5 && !fn; ai9++) {
-                    const char *enm9 = ai9 == 0 ? en9 : k_el9[ai9];
-                    if (ai9 > 0 && strcmp(enm9, en9) == 0) continue;
-                    if (ai9 > 0 && !((ai9 == 1 && strcmp(en9, "i64") == 0) ||
-                                     (ai9 == 2 && strcmp(en9, "isize") == 0) ||
-                                     (ai9 == 3 && strcmp(en9, "u64") == 0) ||
-                                     (ai9 == 4 && strcmp(en9, "usize") == 0))) continue;
+                for (size_t ai9 = 0; ai9 < 2 && !fn; ai9++) {
+                    const char *enm9 = en9;
+                    if (ai9 == 1) {
+                        size_t al9;
+                        enm9 = rs_int_alias_name(en9, strlen(en9), &al9);
+                        if (!enm9) break;
+                    }
                     char sm9[1024];
                     int sn9 = snprintf(sm9, sizeof(sm9), "__cf_ref1_[%s]__%.*s",
                                        enm9, (int)e->u.method_call.name_len,
@@ -16706,8 +16696,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                      * synthetic __cf_ref1_[Elem] name. */
                     const RsSliceDef *sld9 = &ctx->mod->slices[dsid];
                     const char *en9 = rs_type_name(sld9->elem_type);
-                    char *sn9 = (char *)rs_alloc(&ctx->mod->arena, strlen(en9) + 24);
-                    int snl9 = snprintf(sn9, strlen(en9) + 24, "__cf_ref1_[%s]", en9);
+                    size_t snl9 = 0;
+                    char *sn9 = rs_synth_ref_name(&ctx->mod->arena, 1, en9, strlen(en9), &snl9);
                     dtname = sn9;
                     dtlen = snl9 > 0 ? (size_t)snl9 : 0;
                 }

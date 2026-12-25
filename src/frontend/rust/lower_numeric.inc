@@ -87,10 +87,7 @@ static bool lower_types_compatible(const RsModule *mod, RsTypeKind a, int asid,
         /* Same-width integer aliases (i64/isize, u64/usize on all
          * targets) are layout-compatible; literal inference defaults
          * to i64 while annotations often say isize. */
-        if ((a == RS_TY_I64 && b == RS_TY_ISIZE) ||
-            (a == RS_TY_ISIZE && b == RS_TY_I64) ||
-            (a == RS_TY_U64 && b == RS_TY_USIZE) ||
-            (a == RS_TY_USIZE && b == RS_TY_U64))
+        if (rs_int_type_alias(a, b))
             return true;
         return false;
     }

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <string.h>
 #include <stdint.h>
 
 #include "shims.h"
@@ -1063,6 +1064,40 @@ void rs_block_push(RsArena *arena, RsBlock *blk, RsStmt *stmt);
 void rs_module_init(RsModule *mod);
 void rs_module_free(RsModule *mod);
 const char *rs_type_name(RsTypeKind kind);
+/* Same-width integer type aliases: literal inference defaults to
+ * i64/u64 while annotations often say isize/usize. One predicate
+ * for kind pairs and one for names, used by every alias site. */
+static inline bool rs_int_type_alias(RsTypeKind a, RsTypeKind b) {
+    return (a == RS_TY_I64 && b == RS_TY_ISIZE) ||
+           (a == RS_TY_ISIZE && b == RS_TY_I64) ||
+           (a == RS_TY_U64 && b == RS_TY_USIZE) ||
+           (a == RS_TY_USIZE && b == RS_TY_U64);
+}
+
+static inline const char *rs_int_alias_name(const char *name, size_t len,
+                                            size_t *out_len) {
+    const char *alias = NULL;
+    if (len == 3 && memcmp(name, "i64", 3) == 0) alias = "isize";
+    else if (len == 5 && memcmp(name, "isize", 5) == 0) alias = "i64";
+    else if (len == 3 && memcmp(name, "u64", 3) == 0) alias = "usize";
+    else if (len == 5 && memcmp(name, "usize", 5) == 0) alias = "u64";
+    if (alias && out_len) *out_len = strlen(alias);
+    return alias;
+}
+
+/* Synthetic ref-target impl base name: __cf_ref<depth>_<base>,
+ * used identically by impl registration (parse.c) and resolution
+ * (check.c exact-receiver, deref fallback, Vec autoderef). */
+static inline char *rs_synth_ref_name(RsArena *arena, unsigned depth,
+                                      const char *base, size_t base_len,
+                                      size_t *out_len) {
+    char *buf = (char *)rs_alloc(arena, base_len + 24);
+    int n = snprintf(buf, base_len + 24, "__cf_ref%u_%.*s", depth,
+                     (int)base_len, base);
+    if (out_len) *out_len = n > 0 ? (size_t)n : 0;
+    return n > 0 ? buf : NULL;
+}
+
 int rs_stable_type_suffix(const RsModule *mod, char *buf, size_t cap,
                           RsTypeKind ty, int sid,
                           RsTypeKind elem_ty, int elem_sid,
