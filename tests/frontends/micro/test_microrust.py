@@ -8034,6 +8034,27 @@ def test_general_exit_status_code():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_fn_string_arg():
+    # Generic Fn(&String) -> String application segfaulted: the
+    # String->PTR convert loaded the data word even when the
+    # destination was &String itself, so the closure received a
+    # pointer to the bytes instead of the String frame. Also pin
+    # closure params seeded from fn-pointer types.
+    src = (
+        "fn apply<F: Fn(&String) -> String>(x: &String, f: F) -> String { f(x) }\n"
+        "fn main() {\n"
+        "    let s = \"hi\".to_string();\n"
+        "    let r = apply(&s, |x| x.clone());\n"
+        "    assert_eq!(r.len(), 2);\n"
+        "    assert_eq!(r, \"hi\");\n"
+        "    let f: fn(&String) -> String = |x| x.clone();\n"
+        "    assert_eq!(f(&s), \"hi\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8346,6 +8367,7 @@ def main():
     test_general_iter_min_max()
     test_general_dyn_iterator()
     test_general_exit_status_code()
+    test_general_generic_fn_string_arg()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

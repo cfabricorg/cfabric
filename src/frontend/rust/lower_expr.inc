@@ -5192,7 +5192,27 @@ static Value method(Lower *l, const RsExpr *e) {
             l->mod->structs[e->u.method_call.receiver->struct_id].name_len, "Vec");
 
 
-    if (e->callee && !vec_swap9) {
+    /* String::clone via the core template loses the stored length
+     * (its struct lit only initializes the handle field); the
+     * container/PTR clone intercepts below copy the whole frame.
+     * Bypass the callee invoke like Vec::swap. */
+    bool str_clone9 = false;
+    if (named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
+        list->count == 0 && e->u.method_call.receiver) {
+        const RsExpr *r9 = e->u.method_call.receiver;
+        int sid9 = -1;
+        if (r9->type == RS_TY_STRUCT) sid9 = r9->struct_id;
+        else if (r9->type == RS_TY_PTR && r9->struct_id >= 0 &&
+                 (size_t)r9->struct_id < l->mod->ptr_count)
+            sid9 = l->mod->ptrs[r9->struct_id].elem_struct_id;
+        if (sid9 >= 0 && (size_t)sid9 < l->mod->struct_count &&
+            lower_container_name_starts(l->mod->structs[sid9].name,
+                                        l->mod->structs[sid9].name_len,
+                                        "String"))
+            str_clone9 = true;
+    }
+
+    if (e->callee && !vec_swap9 && !str_clone9) {
         const RsExpr *recv0 = e->u.method_call.receiver;
         bool iter_recv = recv0 && recv0->type == RS_TY_STRUCT &&
                          recv0->struct_id >= 0 &&
@@ -7540,6 +7560,17 @@ static Value method(Lower *l, const RsExpr *e) {
         }
         if (!list->count && named(pmn, pml, "clone")) {
             Type et = expr_type(e);
+            if (rs_type_is_unresolved(et.kind) &&
+                a.type.id >= 0 &&
+                (size_t)a.type.id < l->mod->ptr_count) {
+                /* Clone return type is often INFER inside generic /
+                 * closure copies; the pointee type is the clone type. */
+                const RsPtrDef *pd9 = &l->mod->ptrs[a.type.id];
+                et = type(pd9->elem_type, pd9->elem_struct_id);
+                et.elem = pd9->elem_type;
+                et.elem_id = pd9->elem_struct_id;
+                et.len = pd9->arr_len;
+            }
             if (rs_type_is_unresolved(et.kind) || et.kind == RS_TY_VOID)
                 return default_value(l, et);
             if (et.kind == RS_TY_PTR)

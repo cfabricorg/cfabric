@@ -419,6 +419,8 @@ static bool trait_inherits_builtin_any(const RsModule *mod, const RsTraitDef *td
     return false;
 }
 
+static void patch_closure_item_type(RsModule *mod, RsFn *cf, size_t pstart,
+                                    RsTypeKind item_ty, int item_sid);
 static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
                                 int sid) {
     if (!e) return;
@@ -494,6 +496,21 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
                     cf->ret_struct_id = sid;
                     cf->inferred_ret = false;
                     cf->checked = false;
+                }
+                if (ty == RS_TY_PTR && sid >= 0 &&
+                    (size_t)sid < mod->ptr_count && mod->ptrs[sid].is_fn) {
+                    /* Closure passed where a fn pointer is expected:
+                     * seed unresolved params from the signature
+                     * (previously only the return was patched, so
+                     * &String params stayed UNKNOWN and clone/len
+                     * on them silently defaulted). */
+                    const RsPtrDef *fpd9 = &mod->ptrs[sid];
+                    size_t arity9 = cf->param_count >= cf->closure_cap_count
+                        ? cf->param_count - cf->closure_cap_count : 0;
+                    for (size_t pi9 = 0; pi9 < fpd9->fn_arg_count && pi9 < arity9; pi9++)
+                        patch_closure_item_type(mod, cf, pi9,
+                                                fpd9->fn_arg_types[pi9],
+                                                fpd9->fn_arg_sids[pi9]);
                 }
                 break;
             }

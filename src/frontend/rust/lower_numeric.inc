@@ -1286,7 +1286,14 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_STRUCT && from.id >= 0 &&
         (size_t)from.id < l->mod->struct_count &&
         lower_container_name_starts(l->mod->structs[from.id].name,
-                                    l->mod->structs[from.id].name_len, "String"))
+                                    l->mod->structs[from.id].name_len, "String") &&
+        !(t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
+          l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT &&
+          l->mod->ptrs[t.id].elem_struct_id == from.id))
+        /* String -> &str/*const u8 coercion loads the data word. A
+         * destination of &String itself (pointee is the String
+         * struct) must instead fall through to the record branch
+         * below and pass the frame address. */
         return value(t, load(scalar(RS_TY_PTR), v.w, 0));
     if (t.kind == RS_TY_PTR && record(l, from)) {
         return value(t, v.w);
