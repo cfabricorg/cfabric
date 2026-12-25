@@ -26,7 +26,7 @@
 #define STATIC_LABELS     65536
 #define MAX_LABELS        (2 * STATIC_LABELS) /* Label IDs are shared across object batches */
 #define MAX_FIXUPS        16384     /* Forward branch/call patch entries */
-#define MAX_LOCALS        512       /* Up to 512 scalar variables per function */
+#define MAX_LOCALS        4096      /* Up to 4096 scalar variables per function */
 #define PNR_WORDS         ((MAX_LOCALS + 63) / 64)  /* 64-bit words per Flip-Flop
                                      * liveness/def bitset.  These used to be a
                                      * hard-coded [2] (128 slots) while

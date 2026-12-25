@@ -8972,6 +8972,23 @@ def test_general_fn_local_static_mut_and_diverging_loop():
     run_rs(src, expect_out="ok")
 
 
+def test_general_debug_format_many_slots():
+    # Debug-formatting a many-field enum exhausts hundreds of flop
+    # slots in the caller core; MAX_LOCALS must accommodate it.
+    src = (
+        "#[derive(Debug)]\n"
+        "enum Token { Text(String), Section(Vec<String>, bool, Vec<Token>, String, String) }\n"
+        "fn main() {\n"
+        "    let t = Token::Text(\"foo\".to_string());\n"
+        "    let u = Token::Section(vec![\"a\".to_string()], true, vec![t], \"x\".to_string(), \"y\".to_string());\n"
+        "    let v = format!(\"{:?}\", u);\n"
+        "    assert!(!v.is_empty());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9322,6 +9339,7 @@ def main():
     test_general_unit_receiver_trait_methods()
     test_general_borrow_mut_temporary()
     test_general_fn_local_static_mut_and_diverging_loop()
+    test_general_debug_format_many_slots()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
