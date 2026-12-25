@@ -1,4 +1,5 @@
 #include "manifest.h"
+#include "provider.h"
 #include "toml.h"
 
 #include <stdarg.h>
@@ -243,17 +244,18 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
                                         "package.language", pkg_line,
                                         pkg_column);
     if (!manifest->language) return 0;
-    if (strcmp(manifest->language, "rust") != 0 &&
-        strcmp(manifest->language, "python") != 0 &&
-        strcmp(manifest->language, "vala") != 0 &&
-        strcmp(manifest->language, "v") != 0 &&
-        strcmp(manifest->language, "c") != 0) {
+    const char *language = cfpkg_language_name(manifest->language);
+    if (!language) {
         CfPkgTomlEntry *entry = find_entry(package, "language");
         fail(ctx, entry ? entry->value->line : pkg_line,
              entry ? entry->value->column : pkg_column,
-             "unsupported language '%s' (expected rust, python, vala, v or c)",
-             manifest->language);
+             "unsupported language '%s'", manifest->language);
         return 0;
+    }
+    if (strcmp(language, manifest->language)) {
+        free(manifest->language);
+        manifest->language = dup_string(language, strlen(language));
+        if (!manifest->language) { fail(ctx, 1, 1, "out of memory"); return 0; }
     }
     CfPkgTomlEntry *tool = find_entry(package, "toolchain");
     if (tool) {
@@ -324,11 +326,7 @@ static char *dup_literal(const char *text) {
 }
 
 static const char *lang_source_ext(const char *language) {
-    if (language && !strcmp(language, "python")) return ".py";
-    if (language && !strcmp(language, "c")) return ".c";
-    if (language && !strcmp(language, "vala")) return ".vala";
-    if (language && !strcmp(language, "v")) return ".v";
-    return ".rs";
+    return cfpkg_language_ext(language);
 }
 
 static char *bin_name_from_path(const char *path, const char *package_name,

@@ -1,0 +1,86 @@
+/* Native and cross-target compiler frontends without a package-specific IR
+ * graph. Delegate actual language/target checks to CFabric. */
+#include "provider.h"
+#include "manifest.h"
+#include "util.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int validate(const CfPkgManifest *manifest, int test_mode, char *error, size_t size) {
+    (void)manifest; (void)test_mode; (void)error; (void)size;
+    return 0;
+}
+
+static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
+    const char *lang = r->manifest->language;
+    const char *backend = r->target && r->target->backend ? r->target->backend : "native";
+    const CfPkgPackageGraph *graph = r->graph;
+    size_t nodes = graph ? graph->node_count : 0;
+    int library = r->build_kind && !strcmp(r->build_kind, "lib");
+    int multi = nodes > 1;
+    if (r->test_mode || r->env_count || r->extra_cfg_count || r->feature_count) {
+        snprintf(error, size, "%s does not support the Rust/Python test, feature or build-script protocol", lang);
+        return 1;
+    }
+    if (multi) {
+        if (library || strcmp(backend, "native") || (strcmp(lang, "c") && strcmp(lang, "ts"))) {
+            snprintf(error, size, "native executable C or TypeScript + C package linking is supported; %s/%s is not", lang, backend);
+            return 1;
+        }
+        for (size_t i = 0; i < nodes; i++) {
+            if (i == graph->root_index) continue;
+            if (strcmp(graph->nodes[i].language, "c")) {
+                snprintf(error, size, "cannot link dependency '%s' (%s) with %s yet", graph->nodes[i].package_name, graph->nodes[i].language, lang);
+                return 1;
+            }
+        }
+    }
+    size_t pf = r->profile ? r->profile->flag_count : 0, tf = r->target ? r->target->flag_count : 0;
+    char **argv = calloc(16 + pf + tf + nodes, sizeof(*argv));
+    if (!argv) { snprintf(error, size, "out of memory"); return 1; }
+    char flag[48];
+    snprintf(flag, sizeof(flag), "--lang=%s", lang);
+    size_t n = 0;
+    argv[n++] = (char *)r->cfabric_path;
+    /* For multiple TUs the compiler must infer each input's own language. */
+    if (!multi) argv[n++] = flag;
+    if (multi && (!strcmp(lang, "c") || r->check_only)) argv[n++] = "--link";
+    for (size_t i = 0; i < pf; i++) argv[n++] = r->profile->flags[i];
+    for (size_t i = 0; i < tf; i++) argv[n++] = r->target->flags[i];
+    if (r->check_only) argv[n++] = "--emit-only";
+    else {
+        if (library) argv[n++] = "-c";
+        else if (!strcmp(backend, "wasm")) argv[n++] = "--wasm";
+        else if (!strcmp(backend, "verilog")) argv[n++] = "--verilog";
+        argv[n++] = "-o";
+        argv[n++] = (char *)r->output_path;
+    }
+    argv[n++] = (char *)r->build_path;
+    if (multi) for (size_t i = 0; i < nodes; i++) {
+        if (i != graph->root_index) argv[n++] = (char *)graph->nodes[i].source_path;
+    }
+    int rc = cfpkg_run_process(argv);
+    free(argv);
+    if (rc < 0) { snprintf(error, size, "failed to start cfabric"); return 1; }
+    if (rc) return rc;
+    if (!r->check_only && !cfpkg_is_regular_file(r->output_path)) {
+        snprintf(error, size, "compiler did not produce the requested %s artifact (this frontend may be direct-run only)", lang);
+        return 1;
+    }
+    return 0;
+}
+
+static const CfPkgProvider providers[] = {
+#define CFPKG_LANG(name, ext, a, b, c, d, bin, lib) \
+    { .language=name, .description="CFabric " name " frontend", .source_ext=ext, \
+      .default_bin_path="src/main" ext, .default_lib_path="src/lib" ext, .default_bin_dir="src/bin", \
+      .bin_template=bin, .lib_template=lib, .native_lib_object=1, .validate=validate, .build=build },
+#include "languages.def"
+#undef CFPKG_LANG
+};
+
+void cfpkg_register_generic_providers(void) {
+    for (size_t i = 0; i < sizeof(providers)/sizeof(*providers); i++)
+        if (!cfpkg_provider_find(providers[i].language)) cfpkg_provider_register(&providers[i]);
+}

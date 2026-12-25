@@ -3318,16 +3318,39 @@ def test_profile_options():
         assert "unknown option '--unknown-option'" in res.stderr
 
 
-def test_language_without_provider():
+def test_all_frontend_providers():
+    # Every name in the compiler registry is a valid package language, including
+    # aliases where cfpkg uses the older Rust spelling. Build on a fully hosted x64
+    # compiler; other architectures may intentionally disable frontends.
+    import platform
+    registry = (ROOT / "src/frontend/frontend.c").read_text()
+    languages = re.findall(r'\[CF_LANG_\w+\]\s*=\s*\{"([^"\n]+)"', registry)
+    assert len(languages) >= 39
     with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        write_project(
-            tmp,
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"vala\"\n",
-        )
-        res = run(["build"], cwd=tmp)
-        assert res.returncode != 0
-        assert "no language provider registered for 'vala'" in res.stderr
+        for language in languages:
+            path = Path(tmp) / language
+            made = run(["new", "--lang", language, str(path)])
+            assert made.returncode == 0, (language, made.stderr)
+            if sys.platform != "linux" or platform.machine() != "x86_64":
+                continue
+            built = run(["run" if language == "wrenvm" else "build", "--cfabric", str(CFABRIC)], cwd=path)
+            assert built.returncode == 0, (language, built.stderr)
+        # Real multi-TU native link; no subprocess or generated JS computation.
+        if sys.platform == "linux" and platform.machine() == "x86_64":
+            app, math = Path(tmp) / "app", Path(tmp) / "math"
+            assert run(["new", "--lang", "typescript", str(app)]).returncode == 0
+            assert run(["new", "--lang", "c", "--lib", str(math)]).returncode == 0
+            with (app / "cfabric.toml").open("a") as f:
+                f.write('\n[dependencies]\nmath = { path = "../math" }\n')
+            (app / "src/Math.ts").write_text(
+                'import type { Int32, NativeModule } from "cfabric:native";\n'
+                'import { NativeModuleRegistry } from "cfabric:native";\n'
+                'export interface Spec extends NativeModule { add(a: Int32, b: Int32): Int32; }\n'
+                'export default NativeModuleRegistry.getEnforcing<Spec>("");\n')
+            (app / "src/main.ts").write_text('import math from "./Math.js";\nconsole.log(math.add(20, 22));\n')
+            result = run(["run", "--cfabric", str(CFABRIC)], cwd=app)
+            assert result.returncode == 0 and result.stdout == "42\n", result
+            assert run(["check", "--cfabric", str(CFABRIC)], cwd=app).returncode == 0
 
 
 def test_cfabric_override_and_run_args():
@@ -3641,7 +3664,7 @@ def main():
         test_examples_cfpkg_demo,
         test_examples_cargo_import_demo,
         test_profile_options,
-        test_language_without_provider,
+        test_all_frontend_providers,
         test_cfabric_override_and_run_args,
     ]
     for test in tests:

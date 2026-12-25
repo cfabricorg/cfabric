@@ -16,6 +16,18 @@ make cfpkg
 `cfpkg` executable, or `PATH`.
 
 Use `b` for `build`, `r` for `run`, `c` for `check`, and `t` for `test`.
+`cfpkg new --lang <language>` accepts all 39 compiler frontend IDs and their aliases.
+Each package uses its language's source extension and a matching scaffold.
+`build` and `check` delegate target compatibility to CFabric; not all frontends
+support every native architecture or output kind. In particular, `wrenvm` is a
+hosted direct runner (`cfpkg run`), not an artifact generator. Assembly, DYNAMO,
+MicroPython and the static Wren variants may require explicit target flags.
+Rust and Python retain their own package-graph and test protocols; the generic
+providers accept single-source packages and genuine native C dependency trees
+for C and TypeScript executables. Other mixed-language graphs are rejected
+rather than silently dropping a dependency. A library scaffold is available
+only where a matching template is defined.
+
 The `-r` flag selects the release profile. For example, `cfpkg b -r` runs
 `cfpkg build --release`, and `cfpkg help b` shows the build options.
 

@@ -2,6 +2,32 @@
 
 #include <string.h>
 
+static const struct {
+    const char *name, *ext, *aliases[4];
+} languages[] = {
+#define CFPKG_LANG(name, ext, a, b, c, d, bin, lib) {name, ext, {a,b,c,d}},
+#include "languages.def"
+#undef CFPKG_LANG
+};
+
+const char *cfpkg_language_name(const char *language) {
+    if (!language) return NULL;
+    for (size_t i = 0; i < sizeof(languages)/sizeof(*languages); i++) {
+        if (!strcmp(language, languages[i].name)) return languages[i].name;
+        for (size_t j = 0; j < 4; j++)
+            if (languages[i].aliases[j] && !strcmp(language, languages[i].aliases[j]))
+                return languages[i].name;
+    }
+    return NULL;
+}
+
+const char *cfpkg_language_ext(const char *language) {
+    const char *name = cfpkg_language_name(language);
+    if (name) for (size_t i = 0; i < sizeof(languages)/sizeof(*languages); i++)
+        if (!strcmp(name, languages[i].name)) return languages[i].ext;
+    return NULL;
+}
+
 static const CfPkgProvider *registry[CFPKG_PROVIDER_MAX];
 static size_t registry_count;
 
@@ -36,6 +62,8 @@ int cfpkg_provider_register(const CfPkgProvider *provider) {
 
 const CfPkgProvider *cfpkg_provider_find(const char *language) {
     if (!language) return NULL;
+    const char *canonical = cfpkg_language_name(language);
+    if (canonical) language = canonical;
     for (size_t i = 0; i < registry_count; i++) {
         if (!strcmp(registry[i]->language, language)) return registry[i];
     }

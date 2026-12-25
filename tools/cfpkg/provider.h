@@ -79,7 +79,7 @@ typedef struct CfPkgProvider {
                  size_t error_size);
 } CfPkgProvider;
 
-#define CFPKG_PROVIDER_MAX 16
+#define CFPKG_PROVIDER_MAX 64
 
 /* Clear the registry. Intended for tests and future process-level setup. */
 void cfpkg_provider_registry_reset(void);
@@ -91,6 +91,11 @@ int cfpkg_provider_register(const CfPkgProvider *provider);
 
 /* Look up a provider by language id; NULL when unknown. */
 const CfPkgProvider *cfpkg_provider_find(const char *language);
+
+/* Compiler language metadata, independent of provider registration. */
+const char *cfpkg_language_name(const char *language);
+const char *cfpkg_language_ext(const char *language);
+void cfpkg_register_generic_providers(void);
 
 size_t cfpkg_provider_count(void);
 const CfPkgProvider *cfpkg_provider_at(size_t index);

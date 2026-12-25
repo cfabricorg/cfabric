@@ -285,6 +285,10 @@ static int parse_scaffold_options(int argc, char **argv,
         errorf("unsupported language '%s'", opts->lang);
         return -1;
     }
+    if (opts->lang && opts->lib && !cfpkg_provider_find(opts->lang)->lib_template) {
+        errorf("no library scaffold for '%s'; write the library source and manifest explicitly", opts->lang);
+        return -1;
+    }
     if (opts->name && !cfpkg_valid_package_name(opts->name)) {
         errorf("invalid package name '%s' (expected 1-64 characters: letters, digits, '_' or '-', not starting with '-')",
                opts->name);
@@ -1382,7 +1386,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             free(dep_packages);
             return 1;
         }
-        if (strcmp(dep_manifest->language, manifest->language) != 0) {
+        if (strcmp(dep_manifest->language, manifest->language) != 0 &&
+            (strcmp(manifest->language, "ts") || strcmp(dep_manifest->language, "c"))) {
             errorf("dependency '%s' uses language '%s' (expected '%s' to match '%s')",
                    dep->name, dep_manifest->language, manifest->language, manifest->name);
             cfpkg_manifest_free(dep_manifest);
@@ -4380,6 +4385,32 @@ static int single_run(int argc, char **argv, const BuildOptions *opts,
         free(cfabric_path);
         free_loaded(&pkg);
         return 1;
+    }
+    /* Hosted Wren is explicitly a compiler-owned direct runner, not an
+     * executable-producing frontend. Never create a pretend artifact. */
+    if (!strcmp(pkg.manifest->language, "wrenvm")) {
+        if (pkg.graph.node_count != 1 || strcmp(target->backend, "native") || target->runner_count || features.count) {
+            errorf("wrenvm requires a single native package without an artifact runner");
+            status = 1;
+        } else {
+            size_t program_args = (size_t)(argc - opts->arg_start);
+            char **args = calloc(4 + profile.flag_count + target->flag_count + program_args, sizeof(*args));
+            if (!args) { errorf("out of memory"); status = 1; }
+            else {
+                size_t n = 0;
+                args[n++] = cfabric_path;
+                args[n++] = "--lang=wrenvm";
+                for (size_t i = 0; i < profile.flag_count; i++) args[n++] = profile.flags[i];
+                for (size_t i = 0; i < target->flag_count; i++) args[n++] = target->flags[i];
+                args[n++] = chosen_bin->path;
+                for (size_t i = 0; i < program_args; i++) args[n++] = argv[opts->arg_start + i];
+                status = cfpkg_run_process(args);
+                free(args);
+            }
+        }
+        free(cfabric_path);
+        free_loaded(&pkg);
+        return status < 0 ? 1 : status;
     }
     status = do_build(pkg.manifest, &profile, &pkg.graph, pkg.target_base,
                       target, &features, &run_spec, cfabric_path, 0, 0,

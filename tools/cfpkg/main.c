@@ -60,6 +60,7 @@ int main(int argc, char **argv) {
     cfpkg_provider_registry_reset();
     cfpkg_provider_register(&cfpkg_provider_rust);
     cfpkg_provider_register(&cfpkg_provider_python);
+    cfpkg_register_generic_providers();
 
     if (argc < 2) {
         print_help(stderr);
