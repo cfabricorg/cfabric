@@ -1879,6 +1879,118 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     size_t n = e->u.method_call.name_len;
     Type t = expr_type(e), el = element(l, s.type);
     if (named(name, n, "parse") && !e->u.method_call.args.count) {
+
+        /* str::parse::<T>() for integer T: decimal parse with sign
+         * and overflow checks, into Result<T, ParseIntError>. */
+        if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+            (size_t)t.id < l->mod->enum_count) {
+            const RsEnumDef *ped = &l->mod->enums[t.id];
+            int okv = rs_find_enum_variant(ped, "Ok", 2);
+            int errv = rs_find_enum_variant(ped, "Err", 3);
+            if (okv >= 0 && errv >= 0 && ped->variants[okv].has_payload) {
+                Type pt = variant_type(&ped->variants[okv]);
+                bool is_signed = pt.kind >= RS_TY_I8 && pt.kind <= RS_TY_I64;
+                bool is_unsigned = pt.kind >= RS_TY_U8 && pt.kind <= RS_TY_USIZE;
+                if (is_signed || is_unsigned ||
+                    pt.kind == RS_TY_ISIZE || pt.kind == RS_TY_USIZE) {
+                    unsigned bits = width(pt);
+                    uint64_t pos_limit = bits >= 64 ? UINT64_MAX
+                        : (is_signed ? ((1ULL << (bits - 1)) - 1)
+                                     : ((1ULL << bits) - 1));
+                    uint64_t neg_limit = bits >= 64 ? (1ULL << 63)
+                        : (1ULL << (bits - 1));
+                    /* Heap cells: loop-carried flop slots lag and
+                     * do not join across the sign-test branches. */
+                    Wire accsz = num(8);
+                    Wire accw = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &accsz, 1);
+                    Wire errw = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &accsz, 1);
+                    Wire idxw = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &accsz, 1);
+                    Wire negw = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &accsz, 1);
+                    Wire anyw = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &accsz, 1);
+                    store(scalar(RS_TY_U64), accw, 0, num(0));
+                    store(scalar(RS_TY_U64), errw, 0, num(0));
+                    store(scalar(RS_TY_U64), idxw, 0, num(0));
+                    store(scalar(RS_TY_U64), negw, 0, num(0));
+                    store(scalar(RS_TY_U64), anyw, 0, num(0));
+                    /* Optional sign byte at position 0. */
+                    {
+                        unsigned dosign = label(), signok = label();
+                        branch(OP_BRNZ, cmp(CC_GE, s.hi, num(1)), dosign);
+                        jump(signok);
+                        mark(dosign);
+                        Wire b0 = load(scalar(RS_TY_U8), s.w, 0);
+                        unsigned notminus = label(), notplus = label();
+                        branch(OP_BRNZ, cmp(CC_NE, b0, num('-')), notminus);
+                        store(scalar(RS_TY_U64), negw, 0, num(1));
+                        store(scalar(RS_TY_U64), idxw, 0, num(1));
+                        store(scalar(RS_TY_U64), errw, 0,
+                              num(is_signed ? 0 : 1));
+                        jump(signok);
+                        mark(notminus);
+                        branch(OP_BRNZ, cmp(CC_NE, b0, num('+')), notplus);
+                        store(scalar(RS_TY_U64), idxw, 0, num(1));
+                        mark(notplus);
+                        mark(signok);
+                    }
+                    unsigned loop = label(), done = label();
+                    mark(loop);
+                    branch(OP_BRNZ, cmp(CC_GE, load(scalar(RS_TY_U64), idxw, 0), s.hi), done);
+                    {
+                        Wire i9 = load(scalar(RS_TY_U64), idxw, 0);
+                        Wire byte = load(scalar(RS_TY_U8), op2(OP_ADD, s.w, i9), 0);
+                        unsigned digit_ok = label(), bad = label();
+                        branch(OP_BRNZ, cmp(CC_LO, byte, num('0')), bad);
+                        branch(OP_BRNZ, cmp(CC_HI, byte, num('9')), bad);
+                        jump(digit_ok);
+                        mark(bad);
+                        store(scalar(RS_TY_U64), errw, 0, num(1));
+                        jump(done);
+                        mark(digit_ok);
+                        Wire digit = op2(OP_SUB, byte, num('0'));
+                        Wire accv = load(scalar(RS_TY_U64), accw, 0);
+                        Wire limitv = mux(load(scalar(RS_TY_U64), negw, 0), num(neg_limit), num(pos_limit));
+                        Wire over = cmp(CC_HI, accv,
+                                        op2(OP_UDIV, op2(OP_SUB, limitv, digit), num(10)));
+                        store(scalar(RS_TY_U64), errw, 0,
+                              op2(OP_OR, load(scalar(RS_TY_U64), errw, 0), over));
+                        store(scalar(RS_TY_U64), accw, 0,
+                              op2(OP_ADD, op2(OP_MUL, accv, num(10)), digit));
+                        store(scalar(RS_TY_U64), anyw, 0, num(1));
+                    }
+                    store(scalar(RS_TY_U64), idxw, 0,
+                          op2(OP_ADD, load(scalar(RS_TY_U64), idxw, 0), num(1)));
+                    jump(loop);
+                    mark(done);
+                    Wire dest = frame(l, t);
+                    Layout lr = layout(l, t);
+                    unsigned iserr = label(), end9 = label();
+                    branch(OP_BRNZ, cmp(CC_NE, load(scalar(RS_TY_U64), errw, 0), num(0)), iserr);
+                    branch(OP_BRZ, load(scalar(RS_TY_U64), anyw, 0), iserr);
+                    store(scalar(RS_TY_I32), dest, 0, num(okv));
+                    {
+                        Wire accv = load(scalar(RS_TY_U64), accw, 0);
+                        Wire signed9 = mux(load(scalar(RS_TY_U64), negw, 0), op2(OP_SUB, num(0), accv), accv);
+                        put(l, dest, (int)lr.offsets[0],
+                            convert(l, pt, value(scalar(RS_TY_U64), signed9)));
+                    }
+                    jump(end9);
+                    mark(iserr);
+                    store(scalar(RS_TY_I32), dest, 0, num(errv));
+                    {
+                        unsigned esz9 = layout(l, variant_type(&ped->variants[errv])).size;
+                        for (unsigned off9 = 0; off9 < esz9; off9 += 8)
+                            store(scalar(RS_TY_U64), offset(dest, (int)lr.offsets[0] + (int)off9), 0, num(0));
+                    }
+                    mark(end9);
+                    return value(t, dest);
+                }
+            }
+        }
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
         return default_value(l, t);
     }

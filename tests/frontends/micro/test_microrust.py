@@ -7808,6 +7808,27 @@ def test_general_or_pattern_bindings():
     run_rs(src, expect_out="ok")
 
 
+def test_general_str_parse_int():
+    # str::parse::<T>() for integers must actually parse (sign,
+    # overflow, invalid digit, empty), not return a default Ok(0).
+    src = (
+        "fn main() {\n"
+        "    assert_eq!(\"1234\".parse::<usize>().unwrap(), 1234);\n"
+        "    assert_eq!(\"-42\".parse::<i64>().unwrap(), -42);\n"
+        "    assert_eq!(\"+42\".parse::<u32>().unwrap(), 42);\n"
+        "    assert!(\"\".parse::<i64>().is_err());\n"
+        "    assert!(\"12a\".parse::<i64>().is_err());\n"
+        "    assert!(\"-1\".parse::<u32>().is_err());\n"
+        "    assert!(\"256\".parse::<u8>().is_err());\n"
+        "    assert!(\" 12\".parse::<i64>().is_err());\n"
+        "    let v: Result<usize, ()> = \"42\".parse();\n"
+        "    assert_eq!(v.unwrap(), 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8111,6 +8132,7 @@ def main():
     test_general_box_fn_array_and_closure_ret_fallback()
     test_general_format_large_output()
     test_general_or_pattern_bindings()
+    test_general_str_parse_int()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

@@ -90,3 +90,4 @@ issue-2748-b.rs
 regions-borrow-evec-fixed.rs
 issue-20575.rs
 string-self-append.rs
+match-with-ret-arm.rs
