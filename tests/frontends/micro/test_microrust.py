@@ -9390,6 +9390,30 @@ def test_general_string_to_string():
     run_rs(src, expect_out="a=[Hello, world!] len=13\nf0=[Hello, world!] f1=23")
 
 
+def test_general_where_constructed_subject():
+    # `where Option<T>: Foo` bounds are recorded at parse; an
+    # unconstrained integer T falls back to i32 (the Result/Option
+    # impl set), not the i64 literal placeholder.
+    src = (
+        "trait Foo { fn foo(&self) -> i32; }\n"
+        "impl Foo for Option<i32> { fn foo(&self) -> i32 "
+        "{ self.unwrap_or(22) } }\n"
+        "impl Foo for Option<u32> { fn foo(&self) -> i32 "
+        "{ self.unwrap_or(22) as i32 } }\n"
+        "fn check<T>(x: Option<T>) -> (i32, i32) "
+        "where Option<T> : Foo {\n"
+        "    let y: Option<T> = None;\n"
+        "    (x.foo(), y.foo())\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(check(Some(23u32)), (23, 22));\n"
+        "    assert_eq!(check(Some(23)), (23, 22));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9761,6 +9785,7 @@ def main():
     test_general_arc_box_closure_call()
     test_general_channel_pairing_order()
     test_general_string_to_string()
+    test_general_where_constructed_subject()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

@@ -657,6 +657,13 @@ typedef struct {
     RsTypeKind bound_assoc_types[2];
     int bound_assoc_sids[2];
     size_t bound_assoc_count;
+    /* Constructed-subject where bound (`where Option<T>: Foo`): the
+     * bound subject is the instance bound_self_type/bound_self_sid
+     * with type parameter bound_self_arg_pos as its argument. */
+    bool bound_on_constructed;
+    RsTypeKind bound_self_type;
+    int bound_self_sid;
+    int bound_self_arg_pos;
 } RsTypeParam;
 
 typedef struct {

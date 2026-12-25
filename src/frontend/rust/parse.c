@@ -27079,7 +27079,88 @@ static void parse_where_clause_bounds(RsParser *p, RsTypeParam *tps,
                     }
                 }
             }
-            if (!captured9) skip_where_predicate(p);
+            if (!captured9) {
+                /* Constructed-subject bound (`Option<T>: Foo`): parse
+                 * the subject type; if it is a generic instance
+                 * mentioning a type parameter, record the bound on
+                 * that parameter with the subject shape attached. */
+                RsLexer saved9 = p->lex;
+                int ssid9 = -1;
+                RsTypeKind sty9 = parse_type_full_ex(p, &ssid9, NULL, NULL,
+                                                     NULL, NULL);
+                int pj9 = -1, apos9 = -1;
+                if (ssid9 >= 0 && cur(p)->kind == RS_TOK_COLON &&
+                    (sty9 == RS_TY_STRUCT || sty9 == RS_TY_ENUM)) {
+                    if (sty9 == RS_TY_STRUCT &&
+                        (size_t)ssid9 < p->mod->struct_count &&
+                        p->mod->structs[ssid9].is_instance) {
+                        const RsStructDef *sd9 = &p->mod->structs[ssid9];
+                        for (size_t ai9 = 0; ai9 < sd9->template_arg_count; ai9++) {
+                            int pjv9 = rs_type_param_sid_index(
+                                sd9->template_arg_sids[ai9]);
+                            if (pjv9 >= 0 && (size_t)pjv9 < tp_count) {
+                                pj9 = pjv9; apos9 = (int)ai9; break;
+                            }
+                        }
+                    } else if (sty9 == RS_TY_ENUM &&
+                               (size_t)ssid9 < p->mod->enum_count &&
+                               p->mod->enums[ssid9].is_instance) {
+                        const RsEnumDef *ed9 = &p->mod->enums[ssid9];
+                        for (size_t ai9 = 0; ai9 < ed9->template_arg_count; ai9++) {
+                            int pjv9 = rs_type_param_sid_index(
+                                ed9->template_arg_sids[ai9]);
+                            if (pjv9 >= 0 && (size_t)pjv9 < tp_count) {
+                                pj9 = pjv9; apos9 = (int)ai9; break;
+                            }
+                        }
+                    }
+                }
+                if (pj9 >= 0) {
+                    advance(p); /* : */
+                    RsTypeParam tmp9;
+                    memset(&tmp9, 0, sizeof(tmp9));
+                    parse_generic_param_bounds(p, &tmp9);
+                    RsTypeParam *dst9 = &tps[pj9];
+                    dst9->trait_bound = tmp9.trait_bound;
+                    dst9->trait_bound_len = tmp9.trait_bound_len;
+                    dst9->bound_ref_self = tmp9.bound_ref_self;
+                    dst9->has_fn_sig = tmp9.has_fn_sig;
+                    dst9->fn_arg_count = tmp9.fn_arg_count;
+                    for (size_t ai9 = 0; ai9 < 4; ai9++) {
+                        dst9->fn_arg_types[ai9] = tmp9.fn_arg_types[ai9];
+                        dst9->fn_arg_sids[ai9] = tmp9.fn_arg_sids[ai9];
+                    }
+                    dst9->fn_ret_type = tmp9.fn_ret_type;
+                    dst9->fn_ret_sid = tmp9.fn_ret_sid;
+                    dst9->has_iter_item = tmp9.has_iter_item;
+                    dst9->iter_item_type = tmp9.iter_item_type;
+                    dst9->iter_item_sid = tmp9.iter_item_sid;
+                    dst9->bound_arg_count = tmp9.bound_arg_count;
+                    for (size_t ai9 = 0; ai9 < 4; ai9++) {
+                        dst9->bound_arg_types[ai9] = tmp9.bound_arg_types[ai9];
+                        dst9->bound_arg_sids[ai9] = tmp9.bound_arg_sids[ai9];
+                    }
+                    dst9->bound_has_output = tmp9.bound_has_output;
+                    dst9->bound_output_type = tmp9.bound_output_type;
+                    dst9->bound_output_sid = tmp9.bound_output_sid;
+                    dst9->bound_assoc_count = tmp9.bound_assoc_count;
+                    for (size_t ai9 = 0; ai9 < 2; ai9++) {
+                        dst9->bound_assoc_names[ai9] = tmp9.bound_assoc_names[ai9];
+                        dst9->bound_assoc_lens[ai9] = tmp9.bound_assoc_lens[ai9];
+                        dst9->bound_assoc_types[ai9] = tmp9.bound_assoc_types[ai9];
+                        dst9->bound_assoc_sids[ai9] = tmp9.bound_assoc_sids[ai9];
+                    }
+                    dst9->bound_on_constructed = true;
+                    dst9->bound_self_type = sty9;
+                    dst9->bound_self_sid = ssid9;
+                    dst9->bound_self_arg_pos = apos9;
+                    captured9 = true;
+                }
+                if (!captured9) {
+                    p->lex = saved9;
+                    skip_where_predicate(p);
+                }
+            }
 
         }
 
