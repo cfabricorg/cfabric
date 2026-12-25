@@ -153,6 +153,10 @@ void cf_link_free_imports(CfLinkImports *in) {
     free(in->relocs);
 }
 
+bool cf_link_has_import(const CfLinkImports *in, const char *name) {
+    return find_import(in, name) != NULL;
+}
+
 bool cf_link_import_reloc(CfLinkImports *in, const CfLinkSymbol *sym, const CfLinkReloc *r,
                           uint64_t addr, bool text, char *err, size_t errcap) {
     Import *s = find_import(in, sym->name);

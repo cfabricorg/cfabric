@@ -489,8 +489,9 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
                 goto done;
             }
             uint64_t P = sc->out_addr + rl->offset;
-            if (!relative && !sy->defined && sy->bind != CF_LINK_WEAK) {
-                if (opts->imports && sy->bind == CF_LINK_GLOBAL) {
+            if (!relative && !sy->defined &&
+                (sy->bind != CF_LINK_WEAK || (opts->imports && cf_link_has_import(opts->imports, sy->name)))) {
+                if (opts->imports && (sy->bind == CF_LINK_GLOBAL || sy->bind == CF_LINK_WEAK)) {
                     if (!cf_link_import_reloc(opts->imports, sy, rl, P, sec_is_text(sc),
                                               err, errcap)) goto done;
                     continue;

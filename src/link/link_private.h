@@ -41,6 +41,7 @@ bool cf_link_read_side_deck(CfLinkImports *imports, const char *path, char *err,
 bool cf_link_write_side_deck(const char *dll, const CfLinkSymbol *const *symbols, uint32_t count,
                              const char *path, char *err, size_t errcap);
 void cf_link_free_imports(CfLinkImports *imports);
+bool cf_link_has_import(const CfLinkImports *in, const char *name);
 bool cf_link_import_reloc(CfLinkImports *imports, const CfLinkSymbol *sym, const CfLinkReloc *r,
                           uint64_t addr, bool text, char *err, size_t errcap);
 bool cf_link_build_dynamic(const CfLinkImports *imports, CfLinkDynamic *out);
