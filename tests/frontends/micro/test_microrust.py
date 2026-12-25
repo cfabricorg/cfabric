@@ -6695,6 +6695,22 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_slice_trait_impl():
+    # Trait impls on &[T] register under a synthetic ref-target
+    # name and resolve for slice-typed receivers.
+    src = (
+        "trait sum { fn sum_(self) -> isize; }\n"
+        "impl<'a> sum for &'a [isize] { fn sum_(self) -> isize { self.len() as isize + self[0] } }\n"
+        "fn call_sum(x: &[isize]) -> isize { x.sum_() }\n"
+        "fn main() {\n"
+        "    let x = vec!(1, 2, 3);\n"
+        "    assert_eq!(call_sum(&x), 4);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_derefmut_assignment():
     # Assignment through *x invokes DerefMut and writes through
     # the returned pointer (counting each deref_mut call).
@@ -7774,6 +7790,7 @@ def main():
     test_general_operator_overload_by_rhs_type()
     test_general_generic_struct_manual_debug()
     test_general_derefmut_assignment()
+    test_general_ref_slice_trait_impl()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

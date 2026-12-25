@@ -29638,7 +29638,7 @@ static void parse_impl(RsParser *p) {
 
             size_t bname_len = 0;
 
-            if (ref_depth > 0) {
+            if (ref_depth > 0 || bkind == RS_TY_SLICE) {
 
                 if (bkind == RS_TY_STRUCT && bsid >= 0 &&
 
@@ -29664,6 +29664,20 @@ static void parse_impl(RsParser *p) {
 
                     bname_len = p->mod->enums[bsid].name_len;
 
+                } else if (bkind == RS_TY_SLICE && bsid >= 0 &&
+                               (size_t)bsid < p->mod->slice_count) {
+                    const RsSliceDef *sld9 = &p->mod->slices[bsid];
+                    const char *en9 = rs_type_name(sld9->elem_type);
+
+                    char *bn9 = (char *)rs_alloc(&p->mod->arena, strlen(en9) + 3);
+
+                    bn9[0] = '[';
+                    memcpy(bn9 + 1, en9, strlen(en9));
+                    bn9[strlen(en9) + 1] = ']';
+                    bn9[strlen(en9) + 2] = '\0';
+                    bname = bn9;
+                    bname_len = strlen(bn9);
+                    if (ref_depth == 0) ref_depth = 1;
                 } else if (bkind >= RS_TY_BOOL && bkind <= RS_TY_F64) {
 
                     bname = rs_type_name(bkind);
@@ -30410,6 +30424,11 @@ static void parse_impl(RsParser *p) {
 
                 tname_len = p->mod->enums[pre_eid].name_len;
 
+            } else if (ref_target_synth) {
+                /* Reference-target impl: methods register under the
+                 * synthetic __cf_ref<depth>_<base> name. */
+                tname_ptr = ref_target_synth;
+                tname_len = ref_target_synth_len;
             } else if (trc > 0 && target.kind == RS_MG_ITEM_TRAIT) {
 
                 /* Inherent impl on a trait type (`impl Trait { .. }`):
@@ -35953,6 +35972,28 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                 else if (eid >= 0) { pty = RS_TY_ENUM; psid = eid; }
 
                 else if (prim != RS_TY_INFER) { pty = prim; psid = -1; }
+
+                else if (lplen >= 3 && lpref[0] == '[' &&
+                           lpref[lplen - 1] == ']') {
+                    /* Slice ref-target: elem is the bracketed name. */
+                    RsTypeKind et9 = rs_parse_type_name(lpref + 1, lplen - 2);
+
+                    if (et9 != RS_TY_INFER) {
+                        pty = RS_TY_SLICE;
+                        psid = rs_intern_slice(p->mod, et9, -1, false);
+                    } else {
+                        int esid9 = rs_find_struct(p->mod, lpref + 1, lplen - 2);
+
+                        if (esid9 >= 0) {
+                            pty = RS_TY_SLICE;
+                            psid = rs_intern_slice(p->mod, RS_TY_STRUCT, esid9, false);
+                        } else {
+                            cf_micro_diag_error_at(pname.span.line, pname.span.col,
+                                                   "unknown impl type '%.*s'",
+                                                   (int)prefix_len, prefix);
+                        }
+                    }
+                }
 
                 else if (lplen == 3 && memcmp(lpref, "str", 3) == 0) {
 

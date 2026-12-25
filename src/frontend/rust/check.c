@@ -11056,7 +11056,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
          * (`impl Trait for &Foo`): registered under a synthetic
          * __cf_ref<depth>_<base> name; they win over autoderef
          * inherent methods on the pointee. */
-        if (mrecv && !e->callee && mrecv->type == RS_TY_PTR) {
+        if (mrecv && !e->callee &&
+            (mrecv->type == RS_TY_PTR || mrecv->type == RS_TY_SLICE)) {
 
             RsTypeKind bk = mrecv->type;
 
@@ -11100,6 +11101,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
                 bnl9 = ctx->mod->enums[bsid].name_len;
 
+            } else if (bk == RS_TY_SLICE && bsid >= 0 &&
+                       (size_t)bsid < ctx->mod->slice_count) {
+                /* Bare &[T] receiver: depth-1 ref target. */
+                const RsSliceDef *sld9 = &ctx->mod->slices[bsid];
+                const char *en9 = rs_type_name(sld9->elem_type);
+                char *bn9buf = (char *)rs_alloc(&ctx->mod->arena, strlen(en9) + 3);
+
+                bn9buf[0] = '[';
+                memcpy(bn9buf + 1, en9, strlen(en9));
+                bn9buf[strlen(en9) + 1] = ']';
+                bn9buf[strlen(en9) + 2] = '\0';
+                bn9 = bn9buf;
+                bnl9 = strlen(bn9buf);
+                rdepth = 1;
             } else if (rdepth > 0 && bk >= RS_TY_BOOL && bk <= RS_TY_F64) {
 
                 bn9 = rs_type_name(bk);
@@ -16142,6 +16157,45 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                    (size_t)recv->struct_id < ctx->mod->enum_count) {
             tname = ctx->mod->enums[recv->struct_id].name;
             tlen = ctx->mod->enums[recv->struct_id].name_len;
+        } else if (recv->type == RS_TY_SLICE && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->slice_count) {
+            /* Bare &[T] receiver (slice-typed param): synthetic
+             * ref-target name at depth 1. */
+            const RsSliceDef *sld8 = &ctx->mod->slices[recv->struct_id];
+            const char *en8 = rs_type_name(sld8->elem_type);
+            char *sn8 = (char *)rs_alloc(&ctx->mod->arena, strlen(en8) + 24);
+            int snl8 = snprintf(sn8, strlen(en8) + 24, "__cf_ref1_[%s]", en8);
+
+            tname = sn8;
+            tlen = snl8 > 0 ? (size_t)snl8 : 0;
+        } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                   ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_SLICE &&
+                   ctx->mod->ptrs[recv->struct_id].elem_struct_id >= 0 &&
+                   (size_t)ctx->mod->ptrs[recv->struct_id].elem_struct_id <
+                       ctx->mod->slice_count) {
+            /* &[T] receiver: synthetic ref-target name matching
+             * impl Trait for &[T] registration. */
+            int sl_depth9 = 0;
+            RsTypeKind sk9 = recv->type;
+            int ssid9 = recv->struct_id;
+
+            while (sk9 == RS_TY_PTR && ssid9 >= 0 &&
+                   (size_t)ssid9 < ctx->mod->ptr_count &&
+                   sl_depth9 < 16) {
+                sl_depth9++;
+                sk9 = ctx->mod->ptrs[ssid9].elem_type;
+                ssid9 = ctx->mod->ptrs[ssid9].elem_struct_id;
+            }
+            const RsSliceDef *sld9 =
+                &ctx->mod->slices[ctx->mod->ptrs[recv->struct_id].elem_struct_id];
+            const char *en9 = rs_type_name(sld9->elem_type);
+            char *sn9 = (char *)rs_alloc(&ctx->mod->arena, strlen(en9) + 24);
+            int snl9 = snprintf(sn9, strlen(en9) + 24, "__cf_ref%d_[%s]",
+                                sl_depth9, en9);
+
+            tname = sn9;
+            tlen = snl9 > 0 ? (size_t)snl9 : 0;
         } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
                    (size_t)recv->struct_id < ctx->mod->ptr_count &&
                    ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_STRUCT &&
