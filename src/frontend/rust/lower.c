@@ -30,6 +30,10 @@ typedef struct {
     bool memory; /* value.w is the address of a frame slot holding the value */
     Wire live;
     int drop;
+    Type drop_ty;      /* when has_drop_ty: drop as this type instead
+                          of value.type (transferred array temp bound
+                          as a slice) */
+    bool has_drop_ty;
     int fn_id; /* 1-based function index when bound to a function item */
 } Binding;
 
@@ -64,6 +68,14 @@ typedef struct {
     const char *local_names[256];
     size_t local_name_lens[256];
     unsigned count;
+    /* Expression temporaries with drops (array-literal backing
+     * frames): registered at creation, dropped at statement end
+     * unless transferred to a binding by bind(), and dropped
+     * during panic unwinding. Live flags live in a heap cell
+     * stack (temp_live_base) allocated per function. */
+    struct TempReg { Wire addr; Type type; int drop; Wire live; } temps[256];
+    unsigned temp_count;
+    Wire temp_live_base;
     Wire panic_jb; /* active panic handler jmp_buf frame, or WIRE_NONE */
     Wire live_base; /* pre-zeroed live-flag cells past panic_jb, or
                        WIRE_NONE for flop-based flags (Verilog) */
@@ -2162,6 +2174,7 @@ static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
 }
 
 static void statement(Lower *l, const RsStmt *s) {
+    unsigned temp_base9 = l->temp_count;
     l->span = s->span;
     if (CF_DEBUG) CF_DEBUG->current.line = s->span.line;
     Type void_type = scalar(RS_TY_VOID);
@@ -2235,6 +2248,7 @@ static void statement(Lower *l, const RsStmt *s) {
         break;
     }
     }
+    temp_drop_from(l, temp_base9);
 }
 
 static Value zero_value(Lower *l, Type t) {
@@ -2648,6 +2662,17 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         for (unsigned li9 = 0; li9 < 256; li9++)
             store(scalar(RS_TY_U64), offset(l->live_base, li9 * 8), 0,
                   num(0));
+        /* Heap live-flag stack for expression temporaries. */
+        {
+            Wire tsz9 = num(256 * 8);
+            l->temp_live_base = call(l, true,
+                                     runtime_alloc_fn("malloc", 1, true),
+                                     scalar(RS_TY_PTR), &tsz9, 1);
+            for (unsigned li9 = 0; li9 < 256; li9++)
+                store(scalar(RS_TY_USIZE),
+                      offset(l->temp_live_base, li9 * 8), 0, num(0));
+        }
+        l->temp_count = 0;
     }
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     /* Closures whose return type was never inferred (ret stays
@@ -2742,6 +2767,7 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         jump(panic_end);
         mark(panic_cleanup);
         cleanup(l, 0);
+        temp_drop_from(l, 0);
         Wire zero = num(0);
         Type iparms[1] = { scalar(RS_TY_I32) };
         int pid = runtime_cfrt_fn(l, "cf_rust_panic", scalar(RS_TY_VOID),

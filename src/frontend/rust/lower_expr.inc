@@ -502,6 +502,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                 }
             }
         }
+        temp_register(l, dest, t);
         return value(t, dest);
     }
     if (e->kind == RS_EXPR_METHOD_CALL && !e->callee &&

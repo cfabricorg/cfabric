@@ -8083,6 +8083,29 @@ def test_general_digit_sum_blanket():
     run_rs(src, expect_out="ok")
 
 
+def test_general_slice_temp_drops():
+    # Array-literal temporaries borrowed as slices must drop
+    # their elements at scope exit and during panic unwinding
+    # (phase-4 temp registry: register, transfer-on-bind,
+    # drop at statement end / panic cleanup).
+    src = (
+        "struct Foo;\n"
+        "static mut DTOR_COUNT: isize = 0;\n"
+        "impl Drop for Foo { fn drop(&mut self) { unsafe { DTOR_COUNT += 1; } } }\n"
+        "fn main() {\n"
+        "    { let x: &[_] = &[Foo, Foo]; }\n"
+        "    unsafe { assert_eq!(DTOR_COUNT, 2); }\n"
+        "    let _ = std::thread::spawn(|| {\n"
+        "        let x: &[_] = &[Foo, Foo];\n"
+        "        let _ = &x[3..4];\n"
+        "    }).join();\n"
+        "    unsafe { assert_eq!(DTOR_COUNT, 4); }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8397,6 +8420,7 @@ def main():
     test_general_exit_status_code()
     test_general_generic_fn_string_arg()
     test_general_digit_sum_blanket()
+    test_general_slice_temp_drops()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

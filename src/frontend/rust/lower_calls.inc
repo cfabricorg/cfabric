@@ -2046,6 +2046,37 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
 static unsigned s_bind_reuse_base = 0;
 static unsigned s_bind_reuse_count = 0;
 
+/* Phase-4 temporary registry: drop-typed expression temporaries
+ * (array-literal backing frames) live here until transferred to a
+ * binding by bind(), dropped at statement end, or dropped during
+ * panic unwinding. */
+static void temp_register(Lower *l, Wire addr, Type t) {
+    if (addr == WIRE_NONE || l->temp_live_base == WIRE_NONE ||
+        l->temp_count >= 256)
+        return;
+    int df = lower_type_drop_fn(l, t);
+    if (df < 0) return;
+    unsigned idx = l->temp_count++;
+    l->temps[idx].addr = addr;
+    l->temps[idx].type = t;
+    l->temps[idx].drop = df;
+    l->temps[idx].live = offset(l->temp_live_base, idx * 8);
+    store(scalar(RS_TY_USIZE), l->temps[idx].live, 0, num(1));
+}
+
+static void temp_drop_from(Lower *l, unsigned base) {
+    while (l->temp_count > base) {
+        unsigned done = label();
+        struct TempReg *tr = &l->temps[l->temp_count - 1];
+        branch(OP_BRZ, cmp(CC_EQ, load(scalar(RS_TY_USIZE), tr->live, 0),
+                           num(0)), done);
+        drop_value_at(l, tr->type, tr->addr);
+        store(scalar(RS_TY_USIZE), tr->live, 0, num(0));
+        mark(done);
+        l->temp_count--;
+    }
+}
+
 static void bind(Lower *l, Binding b, bool owned, bool initialized,
                  const char *name, size_t name_len) {
     if (s_bind_reuse_count && l->count >= s_bind_reuse_base) {
@@ -2060,8 +2091,28 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
         }
     }
     if (l->count == 256) cf_micro_diag_error_at(l->span.line, l->span.col, "too many bindings");
+    if (b.value.w != WIRE_NONE) {
+        for (unsigned ti9 = 0; ti9 < l->temp_count; ti9++) {
+            if (l->temps[ti9].addr == b.value.w) {
+                if (b.drop < 0) {
+                    b.drop = l->temps[ti9].drop;
+                    b.live = l->temps[ti9].live;
+                    if (l->temps[ti9].type.kind != b.value.type.kind ||
+                        l->temps[ti9].type.id != b.value.type.id ||
+                        l->temps[ti9].type.len != b.value.type.len) {
+                        b.drop_ty = l->temps[ti9].type;
+                        b.has_drop_ty = true;
+                    }
+                }
+                for (unsigned tj9 = ti9 + 1; tj9 < l->temp_count; tj9++)
+                    l->temps[tj9 - 1] = l->temps[tj9];
+                l->temp_count--;
+                break;
+            }
+        }
+    }
     if (owned) {
-        b.drop = lower_type_drop_fn(l, b.value.type);
+        if (b.drop < 0) b.drop = lower_type_drop_fn(l, b.value.type);
         if (b.drop >= 0 && l->live_base != WIRE_NONE) {
             b.live = offset(l->live_base, l->count * 8);
             live_write(l, b.live, initialized);
@@ -2078,7 +2129,7 @@ static void drop_one(Lower *l, Binding b) {
     if (b.drop < 0) return;
     unsigned done = label();
     branch(OP_BRZ, live_read(l, b.live), done);
-    drop_value_at(l, b.value.type, b.value.w);
+    drop_value_at(l, b.has_drop_ty ? b.drop_ty : b.value.type, b.value.w);
     if (b.live != WIRE_NONE) live_write(l, b.live, 0);
     mark(done);
 }
