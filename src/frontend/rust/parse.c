@@ -30600,23 +30600,9 @@ static void parse_impl(RsParser *p) {
 
     if (impl_tp_count > 0) {
 
-        for (size_t fi = fn_before; fi < p->mod->fn_count; fi++) {
+        for (size_t fi = fn_before; fi < p->mod->fn_count; fi++)
 
             p->mod->fns[fi].generic_impl_body = true;
-
-            if (impl_tp_count <= 8 &&
-
-                p->mod->fns[fi].type_param_count == 0) {
-
-                memcpy(p->mod->fns[fi].type_params, impl_tps,
-
-                       impl_tp_count * sizeof(RsTypeParam));
-
-                p->mod->fns[fi].type_param_count = impl_tp_count;
-
-            }
-
-        }
 
     }
 

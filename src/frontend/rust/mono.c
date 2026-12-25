@@ -6703,7 +6703,7 @@ static bool mono_infer_nested_param(RsModule *mod, const RsMonoCtx *ctx,
 
      * to the (reference-unwrapped) argument type. */
 
-    if (rs_type_is_unresolved(pm->type) &&
+    if (pm->type == RS_TY_UNKNOWN && pm->is_ref &&
 
         !rs_type_is_unresolved(arg_ty)) {
 

@@ -2203,25 +2203,28 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
             if (l->mod->fns[k].type_param_count == 0 &&
             l->mod->fns[k].name_len == tlen + 2 + nlen &&
                 memcmp(l->mod->fns[k].name, mangled, tlen + 2 + nlen) == 0) {
-                fn = &l->mod->fns[k];
-                break;
+                bool bad9 = false;
+
+                for (size_t pi9 = 0; pi9 < l->mod->fns[k].param_count; pi9++)
+
+                    if (rs_type_is_unresolved(l->mod->fns[k].params[pi9].type)) bad9 = true;
+
+                if (!bad9) {
+
+                    fn = &l->mod->fns[k];
+
+                    break;
+
+                }
             }
-        }
+
+            }
+
+
         /* Prefer a concrete (non-template) exact or instantiated
 
          * copy; generic templates have no lowered core. */
 
-        for (size_t k = 0; k < l->mod->fn_count && !fn; k++) {
-
-            if (l->mod->fns[k].type_param_count == 0 &&
-
-                l->mod->fns[k].name_len == tlen + 2 + nlen &&
-
-                memcmp(l->mod->fns[k].name, mangled, tlen + 2 + nlen) == 0)
-
-                fn = &l->mod->fns[k];
-
-        }
 
         for (size_t k = 0; k < l->mod->fn_count && !fn; k++) {
 
