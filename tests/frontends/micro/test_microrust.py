@@ -9117,6 +9117,22 @@ def test_general_placeholder_vec_annotation():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_slice_arg_from_vec():
+    # Generic fn taking &[T] called with &Vec<T> infers T (the Vec
+    # element), not Vec<T> itself.
+    src = (
+        "fn view<T>(x: &[T]) -> &[T] { x }\n"
+        "fn main() {\n"
+        "    let v = vec!(1, 2, 3);\n"
+        "    let x = view(&v);\n"
+        "    let a: i32 = x[0];\n"
+        "    assert_eq!(a, 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9475,6 +9491,7 @@ def main():
     test_general_inherent_dyn_impl_parse()
     test_general_default_ufcs_fn_local_import()
     test_general_placeholder_vec_annotation()
+    test_general_generic_slice_arg_from_vec()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

@@ -6334,6 +6334,29 @@ static bool mono_unify_type_param(RsModule *mod, RsTypeKind pty, int psid,
 
 
 
+    /* `&[T]` parameter against a `Vec<T>` argument (autoderef to
+     * slice): unify the slice element with Vec's template arg. */
+    if (pty == RS_TY_SLICE && aty == RS_TY_STRUCT && psid >= 0 && asid >= 0 &&
+        (size_t)psid < mod->slice_count &&
+        (size_t)asid < mod->struct_count) {
+
+        const RsStructDef *ad9 = &mod->structs[asid];
+
+        int vec_sid9 = rs_find_struct(mod, "Vec", 3);
+
+        if (ad9->is_instance && ad9->template_arg_count >= 1 &&
+            ad9->template_sid == vec_sid9) {
+
+            return mono_unify_type_param(
+                mod, mod->slices[psid].elem_type,
+                mod->slices[psid].elem_struct_id, ad9->template_args[0],
+                ad9->template_arg_sids[0], tp_types, tp_sids, tp_count,
+                depth + 1);
+
+        }
+
+    }
+
     return false;
 
 
