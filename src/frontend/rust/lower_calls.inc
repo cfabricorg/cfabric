@@ -211,6 +211,32 @@ static bool ref_pointee_matches(Lower *l, Type t, Type src) {
     return pd->elem_type == pk && pd->elem_struct_id == psid;
 }
 
+static void temp_register(Lower *l, Wire addr, Type t);
+static bool temp_is_registered(Lower *l, Wire addr);
+static void live_clear_binding(Lower *l, Binding b);
+static void drop_value_at(Lower *l, Type t, Wire addr);
+static int find_local_binding(Lower *l, const char *name, size_t len);
+
+/* Expression kinds whose evaluation yields a fresh rvalue frame (a
+ * temporary), as opposed to a place (variable/field/index/deref). */
+static bool expr_is_rvalue_temp(const RsExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_CALL:
+    case RS_EXPR_METHOD_CALL:
+    case RS_EXPR_STRUCT_LIT:
+    case RS_EXPR_ARRAY_LIT:
+    case RS_EXPR_ARRAY_REPEAT:
+    case RS_EXPR_TUPLE_LIT:
+    case RS_EXPR_VEC_LIT:
+        return true;
+    case RS_EXPR_BORROW:
+        return expr_is_rvalue_temp(e->u.borrow.expr);
+    default:
+        return false;
+    }
+}
+
 static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprList *args) {
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     Wire argv[MAX_CALL_ARGS], dest = WIRE_NONE;
@@ -492,6 +518,21 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                                     v = convert(l, t, v);
 
                             }
+        /* Rvalue temporaries borrowed by this call (a by-ref method
+         * receiver like `make().vals()`, or &T arguments of call
+         * results) die at statement end. Register them now; the
+         * by-value record transfer below unregisters again via
+         * consumed9 after the call. For &temp arguments the temp
+         * frame is registered under its pointee type. */
+        if (expr_is_rvalue_temp(e)) {
+            Type rt9 = v.type;
+            if (rt9.kind == RS_TY_PTR && rt9.id >= 0 &&
+                (size_t)rt9.id < l->mod->ptr_count)
+                rt9 = type(l->mod->ptrs[rt9.id].elem_type,
+                           l->mod->ptrs[rt9.id].elem_struct_id);
+            if (record(l, rt9) && !temp_is_registered(l, v.w))
+                temp_register(l, v.w, rt9);
+        }
         if (p->is_ref && !record(l, t)) {
             if (direct_ref || borrow_ref) {
                 argv[n++] = v.w;
@@ -1026,7 +1067,25 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
     if ((named(e->u.call.name, e->u.call.name_len, "drop") ||
          named(e->u.call.name, e->u.call.name_len, "drop_in_place")) &&
         e->u.call.args.count >= 1) {
-        (void)expression(l, e->u.call.args.items[0]);
+        /* drop(x): evaluate x and drop it here. Takes ownership:
+         * clear the source binding's live flag / unregister the
+         * temp so scope-end and statement-end cleanup do not drop
+         * the same bytes twice. Place expressions other than plain
+         * variables keep the old evaluate-only behavior. */
+        const RsExpr *darg = e->u.call.args.items[0];
+        Value dv = expression(l, darg);
+        if (dv.type.kind != RS_TY_VOID &&
+            (darg->kind == RS_EXPR_VAR || expr_is_rvalue_temp(darg))) {
+            drop_value_at(l, dv.type, dv.w);
+            if (temp_is_registered(l, dv.w))
+                temp_unregister(l, dv.w);
+            if (darg->kind == RS_EXPR_VAR) {
+                int li9 = find_local_binding(l, darg->u.var.name,
+                                             darg->u.var.len);
+                if (li9 >= 0 && (unsigned)li9 < l->count)
+                    live_clear_binding(l, l->locals[li9]);
+            }
+        }
         return unit();
     }
     Type t = expr_type(e);

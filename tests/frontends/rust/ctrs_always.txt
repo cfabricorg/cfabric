@@ -145,3 +145,4 @@ overloaded-autoderef-count.rs
 trait-with-bounds-default.rs
 unboxed-closures-infer-upvar.rs
 trait-to-str.rs
+issue-21486.rs

@@ -9720,6 +9720,39 @@ def test_general_vec_connect_join():
     run_rs(src, expect_out="[a-bb-ccc]\n[]\n[only]\n[x, yy]")
 
 
+def test_general_rvalue_temp_receiver_drop():
+    # Rvalue temporaries borrowed as method receivers or &T call
+    # arguments drop at statement end (exactly once); by-value
+    # transfers and let bindings still drop exactly once.
+    src = (
+        "use std::sync::atomic::{Ordering, AtomicUsize, ATOMIC_USIZE_INIT};\n"
+        "struct Noisy(u8);\n"
+        "impl Drop for Noisy { fn drop(&mut self) { event(self.0); } }\n"
+        "#[derive(Debug)]\n"
+        "struct Foo { n0: Noisy, n1: Noisy }\n"
+        "impl Foo { fn vals(&self) -> (u8, u8) { (self.n0.0, self.n1.0) } }\n"
+        "static LOG: AtomicUsize = ATOMIC_USIZE_INIT;\n"
+        "fn event_log() -> usize { LOG.load(Ordering::SeqCst) }\n"
+        "fn event(i: u8) { let old = LOG.load(Ordering::SeqCst); LOG.store(old << 4 | i as usize, Ordering::SeqCst); }\n"
+        "fn make() -> Foo { Foo { n0: Noisy(3), n1: Noisy(4) } }\n"
+        "fn take_ref(f: &Foo) -> (u8, u8) { f.vals() }\n"
+        "fn take_val(f: Foo) -> (u8, u8) { f.vals() }\n"
+        "fn main() {\n"
+        "    make().vals();\n"
+        "    println!(\"{:x}\", event_log());\n"
+        "    take_ref(&make());\n"
+        "    println!(\"{:x}\", event_log());\n"
+        "    take_val(make());\n"
+        "    println!(\"{:x}\", event_log());\n"
+        "    let bound = make();\n"
+        "    println!(\"{:x}\", event_log());\n"
+        "    drop(bound);\n"
+        "    println!(\"{:x}\", event_log());\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="34\n3434\n343434\n343434\n34343434")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10105,6 +10138,7 @@ def main():
     test_general_deref_value_compare()
     test_general_trait_default_tuple_return()
     test_general_vec_connect_join()
+    test_general_rvalue_temp_receiver_drop()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
