@@ -638,7 +638,7 @@ static void *load_glib_library(bool gobject, int line) {
     cf_safe_check_load(gobject ? "libgobject" : "libglib");
     const char *setting = gobject ? "CFABRIC_GOBJECT" : "CFABRIC_GLIB";
     const char *library = gobject ? "GObject" : "GLib";
-    const char *path = getenv(setting);
+    const char *path = cf_safe_getenv(setting);
     if (path && *path) {
         void *handle = dlopen(path, RTLD_LAZY | RTLD_GLOBAL);
         if (!handle) cf_die(line, "cannot load %s from '%s': %s", library, path, dlerror());
@@ -663,6 +663,8 @@ static void *load_glib_library(bool gobject, int line) {
 }
 
 void cf_load_host_runtime_libraries(uint32_t libraries, int line) {
+    if (libraries & CF_RUNTIME_GLIB) cf_safe_check_load("libglib");
+    if (libraries & CF_RUNTIME_GOBJECT) cf_safe_check_load("libgobject");
     static void *glib, *gobject;
     if ((libraries & CF_RUNTIME_GLIB) && !glib) glib = load_glib_library(false, line);
     if ((libraries & CF_RUNTIME_GOBJECT) && !gobject) gobject = load_glib_library(true, line);
