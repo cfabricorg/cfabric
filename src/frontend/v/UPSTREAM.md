@@ -28,6 +28,8 @@ A CFabric failure alone does not establish an upstream issue.
 
 ## ARM64 fails to recognize a map in an empty interface
 
+**Proposed fix in [vlang/v#36272](https://github.com/vlang/v/pull/36272)**
+
 Native ARM64 prints `-1` because the type check fails. Clang and CFabric
 print `2`. Passing `Value(values)` explicitly gives the same discrepancy.
 Reading `values.len` before the call gives `2` on all three.
@@ -49,6 +51,8 @@ fn main() {
 ```
 
 ## ARM64 crashes when a capturing closure passes through voidptr
+
+**Proposed fix in [vlang/v#36274](https://github.com/vlang/v/pull/36274)**
 
 On two runs, `v -gc none -b arm64 run main.v` exited with status 139
 without printing a result. Clang and CFabric print `42`. Calling `cb(2)`
@@ -74,6 +78,8 @@ fn main() {
 
 ## ARM64 rejects saved return values in defer
 
+**Proposed fix in [vlang/v#36273](https://github.com/vlang/v/pull/36273)**
+
 The native backend reports that `$res()` is unsupported at the first
 indexed read. Clang and CFabric print `41`, `42` and `83` on separate
 lines. A single integer return with `println($res())` in the deferred
@@ -97,6 +103,8 @@ fn main() {
 ```
 
 ## ARM64 reads the first embedded struct when a call needs the second
+
+**Proposed fix in [vlang/v#36263](https://github.com/vlang/v/pull/36263)**
 
 On V `b4ad92c93d`, native ARM64 prints `11` twice, taking the value from
 `Padding`. Clang and CFabric print `42` twice. Explicitly selecting the
@@ -127,6 +135,8 @@ It passes with `-cc clang` and under CFabric.
 
 ## A second record alias loses static methods
 
+**Proposed fix in [vlang/v#36264](https://github.com/vlang/v/pull/36264)**
+
 The upstream [static method test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/fns/static_method_as_map_arg_test.v)
 checks one alias. On V `b4ad92c93d`, changing `Second.from` below to
 `Alias.from` prints `[1, 2]` with both backends. Using `Second.from`
@@ -156,6 +166,8 @@ with `println(Second.from(7).n)` makes both V backends report that
 
 ## ARM64 drops positional values in generic initializers
 
+**Proposed fix in [vlang/v#36265](https://github.com/vlang/v/pull/36265)**
+
 On V `b4ad92c93d`, Clang and CFabric print `3`, `3.0` and `[3, 5]`.
 Native ARM64 prints `0`, `0.0` and `[0, 0]`. The nonzero initializers
 distinguish this case from `T{}`, which requests the default value.
@@ -184,6 +196,8 @@ passes when both arrays are empty.
 
 ## Autofree counts change with the number of compiler jobs
 
+**Proposed fix in [vlang/v#35873](https://github.com/vlang/v/pull/35873)**
+
 The upstream [pop loop test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/autofree_pop_in_loop_test.v)
 compiles the same program twice. Between `BEGIN pop` and `END pop`,
 `VJOBS=1` gives 54 allocations and 54 frees. With `VJOBS=4`, the trace
@@ -191,6 +205,8 @@ has 54 allocations and 45 frees. The inner program prints `ok` in both
 runs. The outer test fails at line 98 when it checks the counts.
 
 ## Autofree counts disagree for a returned array alias
+
+**Proposed fix in [vlang/v#36268](https://github.com/vlang/v/pull/36268)**
 
 The [returned columns test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/autofree_returned_columns_fresh_test.v)
 fails at line 174. In the `alias` region, `alias_columns()` reserves
@@ -213,6 +229,8 @@ and allocation tracing. The counts above describe the marked regions
 only. They do not establish which allocations survive program exit.
 
 ## Clang sign-extends high octal rune escapes
+
+**Proposed fix in [vlang/v#36267](https://github.com/vlang/v/pull/36267)**
 
 CFabric and native ARM64 print `128`, `255`, `255`. V with Clang prints
 `-128`, `-1`, `255`. The generated C emits the octal literals as
@@ -337,6 +355,8 @@ fn main() {
 ```
 
 ## Compound assignment to a mutable sum parameter updates the wrong value
+
+**Proposed fix in [vlang/v#36266](https://github.com/vlang/v/pull/36266)**
 
 On macOS ARM64, CFabric prints `true`. With V `aa13c8111c`,
 `v -gc none -cc clang run main.v` generates `*value += (CounterValue){...}`.
