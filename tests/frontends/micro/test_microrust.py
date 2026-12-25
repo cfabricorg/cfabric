@@ -7789,15 +7789,29 @@ def test_general_format_large_output():
 
 def test_general_or_pattern_bindings():
     # Or-pattern alternatives must bind from the alternative that
-    # actually matched (previously all alternatives bound in order,
-    # so the last one's values won), and binding registration must
-    # dedupe names per arm in both parser locals and checker syms
-    # so lowering bind slots stay aligned with checker indices.
+    # actually matched, in BOTH alternatives (previously alt1+
+    # binds landed in slots the body never read). Lowering now
+    # pre-binds canonical slots for every distinct name in
+    # first-appearance order and writes the taken alternative
+    # through into them; VAR lookup falls back to the innermost
+    # binding of that name when checker indices misalign.
     # By-value pattern bindings also snapshot record subjects.
     src = (
         "fn main() {\n"
         "    match (1, 2, 3) {\n"
         "        (1, a, b) | (2, b, a) => { assert_eq!(a, 2); assert_eq!(b, 3); },\n"
+        "        _ => panic!(),\n"
+        "    }\n"
+        "    match (2, 3, 4) {\n"
+        "        (1, a, b) | (2, b, a) => { assert_eq!(a, 4); assert_eq!(b, 3); },\n"
+        "        _ => panic!(),\n"
+        "    }\n"
+        "    match ((1, \"a\".to_string()), (2, \"b\".to_string())) {\n"
+        "        ((1, a), (2, b)) | ((2, b), (1, a)) => { assert_eq!(a, \"a\"); assert_eq!(b, \"b\"); },\n"
+        "        _ => panic!(),\n"
+        "    }\n"
+        "    match ((2, \"b\".to_string()), (1, \"a\".to_string())) {\n"
+        "        ((1, a), (2, b)) | ((2, b), (1, a)) => { assert_eq!(a, \"a\"); assert_eq!(b, \"b\"); },\n"
         "        _ => panic!(),\n"
         "    }\n"
         "    let mut x = Box::new(1);\n"

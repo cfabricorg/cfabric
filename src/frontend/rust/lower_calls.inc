@@ -2025,8 +2025,26 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
         return;
     }
 }
+/* Or-pattern write-through window: while set, bind() writes into
+ * the pre-created canonical slots instead of appending, so the
+ * arm body sees the taken alternative's values at the binding
+ * indices the checker assigned (first-alternative order). */
+static unsigned s_bind_reuse_base = 0;
+static unsigned s_bind_reuse_count = 0;
+
 static void bind(Lower *l, Binding b, bool owned, bool initialized,
                  const char *name, size_t name_len) {
+    if (s_bind_reuse_count && l->count >= s_bind_reuse_base) {
+        unsigned end9 = s_bind_reuse_base + s_bind_reuse_count;
+        if (end9 > l->count) end9 = l->count;
+        for (unsigned i = s_bind_reuse_base; i < end9; i++) {
+            if (l->local_name_lens[i] == name_len &&
+                memcmp(l->local_names[i], name, name_len) == 0) {
+                set(l, l->locals[i], b.value);
+                return;
+            }
+        }
+    }
     if (l->count == 256) cf_micro_diag_error_at(l->span.line, l->span.col, "too many bindings");
     if (owned) {
         b.drop = lower_type_drop_fn(l, b.value.type);

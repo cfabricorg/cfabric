@@ -9789,6 +9789,211 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
 
 /* Bind one matched alternative's pattern (or-pattern dispatch calls
  * this only for the alternative whose test succeeded). */
+/* Or-pattern canonical bindings: collect every distinct binding
+ * name across the arm's alternatives in first-appearance order
+ * (the order the checker assigns binding indices), with the type
+ * recorded on the pattern variable. */
+typedef struct {
+    const char *name;
+    size_t len;
+    Type type;
+} OrBind;
+
+static void or_bind_add(OrBind *tab, unsigned *n, unsigned cap,
+                        const char *name, size_t len, Type ty) {
+    if (!name || (len == 1 && name[0] == '_')) return;
+    for (unsigned i = 0; i < *n; i++) {
+        if (tab[i].len == len && memcmp(tab[i].name, name, len) == 0) {
+            if (rs_type_is_unresolved(tab[i].type.kind) &&
+                !rs_type_is_unresolved(ty.kind))
+                tab[i].type = ty;
+            return;
+        }
+    }
+    if (*n < cap) {
+        tab[*n].name = name;
+        tab[*n].len = len;
+        tab[*n].type = ty;
+        (*n)++;
+    }
+}
+
+/* Subject-typed variant of or_collect_expr: binding types come
+ * from walking the subject type alongside the pattern (the same
+ * types bind_pattern_vars_impl would fetch), not from the pattern
+ * variable nodes, whose types are often unresolved. */
+static Type or_ref_ptr_type(Lower *l, Type ft, bool mut) {
+    int pid = ft.kind == RS_TY_ARRAY
+        ? rs_intern_ptr_array(l->mod, ft.elem, ft.elem_id, ft.len, mut)
+        : rs_intern_ptr(l->mod, ft.kind, ft.id, mut);
+    Type pt = type(RS_TY_PTR, pid);
+    pt.elem = ft.kind;
+    pt.elem_id = ft.id;
+    pt.len = ft.len;
+    return pt;
+}
+
+static void or_collect_typed(Lower *l, Type subj, const RsExpr *lo,
+                             OrBind *tab, unsigned *n, unsigned cap) {
+    if (!lo) return;
+    switch (lo->kind) {
+    case RS_EXPR_VAR: {
+        if (pattern_is_const_var(l->mod, lo)) return;
+        Type ty = subj;
+        if (lo->binding_ref ||
+            (pattern_binding_is_ref(lo) && subj.kind != RS_TY_PTR))
+            ty = or_ref_ptr_type(l, subj, lo->binding_mut);
+        if (rs_type_is_unresolved(ty.kind)) ty = expr_type(lo);
+        or_bind_add(tab, n, cap, lo->u.var.name, lo->u.var.len, ty);
+        return;
+    }
+    case RS_EXPR_BORROW: {
+        Type inner = subj;
+        if (subj.kind == RS_TY_PTR && subj.id >= 0 &&
+            (size_t)subj.id < l->mod->ptr_count &&
+            !l->mod->ptrs[subj.id].is_fn) {
+            const RsPtrDef *pd = &l->mod->ptrs[subj.id];
+            inner = type(pd->elem_type, pd->elem_struct_id);
+            inner.elem = pd->elem_type;
+            inner.elem_id = pd->elem_struct_id;
+            inner.len = pd->arr_len ? pd->arr_len : subj.len;
+        }
+        or_collect_typed(l, inner, lo->u.borrow.expr, tab, n, cap);
+        return;
+    }
+    case RS_EXPR_AT_PATTERN:
+        or_bind_add(tab, n, cap, lo->u.at_pattern.name,
+                    lo->u.at_pattern.name_len, subj);
+        or_collect_typed(l, subj, lo->u.at_pattern.subpat, tab, n, cap);
+        return;
+    case RS_EXPR_TUPLE_LIT:
+        if (subj.kind == RS_TY_TUPLE && subj.id >= 0 &&
+            (size_t)subj.id < l->mod->tuple_count) {
+            const RsTupleDef *td = &l->mod->tuples[subj.id];
+            for (size_t i = 0; i < td->count && i < lo->u.tuple_lit.elems.count; i++)
+                or_collect_typed(l, tuple_elem_type(td, (unsigned)i),
+                                 lo->u.tuple_lit.elems.items[i], tab, n, cap);
+        } else {
+            for (size_t i = 0; i < lo->u.tuple_lit.elems.count; i++)
+                or_collect_typed(l, expr_type(lo->u.tuple_lit.elems.items[i]),
+                                 lo->u.tuple_lit.elems.items[i], tab, n, cap);
+        }
+        return;
+    case RS_EXPR_ARRAY_LIT: {
+        Type et = subj.kind == RS_TY_ARRAY ? element(l, subj)
+                  : subj.kind == RS_TY_SLICE && subj.id >= 0 &&
+                    (size_t)subj.id < l->mod->slice_count
+                      ? type(l->mod->slices[subj.id].elem_type,
+                             l->mod->slices[subj.id].elem_struct_id)
+                      : expr_type(lo);
+        for (size_t i = 0; i < lo->u.array_lit.elems.count; i++)
+            or_collect_typed(l, et, lo->u.array_lit.elems.items[i], tab, n, cap);
+        return;
+    }
+    case RS_EXPR_STRUCT_LIT:
+        if (subj.kind == RS_TY_STRUCT && subj.id >= 0 &&
+            (size_t)subj.id < l->mod->struct_count) {
+            const RsStructDef *sd = &l->mod->structs[subj.id];
+            for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
+                unsigned fid = lo->u.struct_lit.fields[i].index;
+                if (fid >= sd->field_count) continue;
+                or_collect_typed(l, field_type(&sd->fields[fid]),
+                                 lo->u.struct_lit.fields[i].value, tab, n, cap);
+            }
+        }
+        return;
+    case RS_EXPR_PATH:
+        if (subj.kind == RS_TY_ENUM && subj.id >= 0 &&
+            (size_t)subj.id < l->mod->enum_count &&
+            lo->u.path.member) {
+            const RsEnumDef *ed = &l->mod->enums[subj.id];
+            int vid = rs_find_enum_variant(ed, lo->u.path.member,
+                                           lo->u.path.member_len);
+            if (vid < 0 || !ed->variants[vid].has_payload) return;
+            const RsEnumVariant *ev = &ed->variants[vid];
+            Type pt = variant_type(ev);
+            if (ev->payload_type == RS_TY_STRUCT && pt.id >= 0 &&
+                (size_t)pt.id < l->mod->struct_count &&
+                (ev->is_struct_variant || ev->field_count > 1)) {
+                const RsStructDef *psd = &l->mod->structs[pt.id];
+                if (lo->u.path.is_struct_lit) {
+                    for (size_t i = 0; i < lo->u.path.field_count; i++) {
+                        unsigned fid = lo->u.path.fields[i].index;
+                        if (fid >= psd->field_count) continue;
+                        or_collect_typed(l, field_type(&psd->fields[fid]),
+                                         lo->u.path.fields[i].value, tab, n, cap);
+                    }
+                } else if (lo->u.path.is_call) {
+                    for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++)
+                        or_collect_typed(l, field_type(&psd->fields[i]),
+                                         lo->u.path.args.items[i], tab, n, cap);
+                }
+            } else if (ev->payload_type == RS_TY_TUPLE && pt.id >= 0 &&
+                       (size_t)pt.id < l->mod->tuple_count) {
+                const RsTupleDef *td = &l->mod->tuples[pt.id];
+                if (lo->u.path.is_struct_lit) {
+                    for (size_t i = 0; i < lo->u.path.field_count; i++) {
+                        unsigned idx3 = lo->u.path.fields[i].index;
+                        if (idx3 >= td->count) continue;
+                        or_collect_typed(l, tuple_elem_type(td, idx3),
+                                         lo->u.path.fields[i].value, tab, n, cap);
+                    }
+                } else if (lo->u.path.is_call) {
+                    for (size_t i = 0; i < lo->u.path.args.count && i < td->count; i++)
+                        or_collect_typed(l, tuple_elem_type(td, (unsigned)i),
+                                         lo->u.path.args.items[i], tab, n, cap);
+                }
+            } else if (lo->u.path.is_call && lo->u.path.args.count == 1) {
+                or_collect_typed(l, pt, lo->u.path.args.items[0], tab, n, cap);
+            }
+            return;
+        }
+        if (subj.kind == RS_TY_STRUCT && subj.id >= 0 &&
+            (size_t)subj.id < l->mod->struct_count && lo->u.path.is_call) {
+            const RsStructDef *sd = &l->mod->structs[subj.id];
+            for (size_t i = 0; i < lo->u.path.args.count && i < sd->field_count; i++)
+                or_collect_typed(l, field_type(&sd->fields[i]),
+                                 lo->u.path.args.items[i], tab, n, cap);
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+static void or_collect_pat(Lower *l, Value subject, const RsMatchPat *p,
+                           OrBind *tab, unsigned *n, unsigned cap) {
+    if (p->bind_name) {
+        /* Type from the variant payload, mirroring
+         * match_bind_one_pattern's bind_ref handling. */
+        Type ty = scalar(RS_TY_I64);
+        const RsExpr *lo2 = p->lo;
+        Value subj2 = subject;
+        while (lo2 && lo2->kind == RS_EXPR_BORROW) {
+            subj2 = pattern_deref(l, subj2);
+            lo2 = lo2->u.borrow.expr;
+        }
+        if (subj2.type.kind == RS_TY_ENUM && lo2 &&
+            lo2->kind == RS_EXPR_PATH && subj2.type.id >= 0 &&
+            (size_t)subj2.type.id < l->mod->enum_count) {
+            const RsEnumDef *ed = &l->mod->enums[subj2.type.id];
+            int vid = rs_find_enum_variant(ed, lo2->u.path.member,
+                                           lo2->u.path.member_len);
+            if (vid >= 0 && ed->variants[vid].has_payload) {
+                ty = variant_type(&ed->variants[vid]);
+                if (p->bind_ref && !rs_type_is_unresolved(ty.kind)) {
+                    int pid = rs_intern_ptr(l->mod, ty.kind, ty.id,
+                                            p->bind_mut);
+                    ty = type(RS_TY_PTR, pid);
+                }
+            }
+        }
+        or_bind_add(tab, n, cap, p->bind_name, p->bind_len, ty);
+        return;
+    }
+    or_collect_typed(l, subject.type, p->lo, tab, n, cap);
+}
+
 static void match_bind_one_pattern(Lower *l, Value subject,
                                    const RsMatchPat *p, bool subject_ref) {
     const RsExpr *lo = p->lo;
@@ -9858,6 +10063,32 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
         if (!wildcard) branch(OP_BRZ, test, next);
         {
             unsigned bind_done = label();
+            if (arm->pat_count > 1) {
+                /* Pre-bind canonical memory-backed slots for every
+                 * distinct name (first-alternative order = checker
+                 * binding indices), zero them, then let the taken
+                 * alternative write through bind()'s reuse window.
+                 * Flop slots would not join across the alt branches;
+                 * frame stores do. */
+                OrBind tab9[64];
+                unsigned tn9 = 0;
+                for (size_t j = 0; j < arm->pat_count; j++)
+                    or_collect_pat(l, subject, &arm->pats[j], tab9, &tn9, 64);
+                s_bind_reuse_base = l->count;
+                for (unsigned bi9 = 0; bi9 < tn9; bi9++) {
+                    Type ty9 = tab9[bi9].type;
+                    if (rs_type_is_unresolved(ty9.kind) ||
+                        ty9.kind == RS_TY_VOID)
+                        ty9 = scalar(RS_TY_I64);
+                    Binding nb9 = temporary(l, ty9);
+                    if (record(l, ty9))
+                        copy_bytes(nb9.value.w, WIRE_NONE, layout(l, ty9).size);
+                    else
+                        set(l, nb9, value(ty9, num(0)));
+                    bind(l, nb9, false, true, tab9[bi9].name, tab9[bi9].len);
+                }
+                s_bind_reuse_count = tn9;
+            }
             for (size_t j = 0; j < arm->pat_count; j++) {
                 if (j + 1 < arm->pat_count && j < 16) {
                     unsigned alt_next = label();
@@ -9873,6 +10104,7 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
                                            e->u.match_expr.subject_ref != 0);
                 }
             }
+            s_bind_reuse_count = 0;
             mark(bind_done);
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
@@ -10612,7 +10844,20 @@ static Value expression(Lower *l, const RsExpr *e) {
                  memcmp(e->u.var.name, "core::mem::take", 15) == 0))
                 return value(scalar(RS_TY_PTR), num(0));
         }
-        Binding b = l->locals[e->binding];
+        Binding b;
+        if (bound) {
+            b = l->locals[e->binding];
+        } else {
+            /* Checker binding indices for or-pattern arms need not
+             * line up with lowering append order (the same name in
+             * alternative 2 may carry a fresh index while its
+             * canonical slot was pre-bound under alternative 1's
+             * index). Fall back to the innermost live binding of
+             * that name, which is the canonical slot. */
+            int li9 = find_local_binding(l, e->u.var.name, e->u.var.len);
+            if (li9 < 0) return default_value(l, t);
+            b = l->locals[li9];
+        }
 
 
         if (e->moves && b.live != WIRE_NONE) live_write(l, b.live, 0);
