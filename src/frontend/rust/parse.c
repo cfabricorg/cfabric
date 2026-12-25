@@ -15090,6 +15090,9 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
         }
 
+        RsTypeKind chan_types[8];
+        int chan_sids[8];
+        size_t chan_count = 0;
         if (cur(p)->kind == RS_TOK_LT) {
 
             RsTypeKind _a[8];
@@ -15098,8 +15101,9 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
             size_t _c[8] = {0};
 
-            (void)parse_type_arg_list(p, _a, _s, _c);
 
+            chan_count = parse_type_arg_list(p, _a, _s, _c);
+            for (size_t ti9 = 0; ti9 < chan_count && ti9 < 8; ti9++) { chan_types[ti9] = _a[ti9]; chan_sids[ti9] = _s[ti9]; }
         }
 
         RsTypeKind pending_explicit_types[8];
@@ -15111,6 +15115,21 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
         const char *mname = "__cf_turbofish_fn";
 
         size_t mlen = 17;
+        if (chan_count > 0 && base->count > 0 &&
+            ((base->lens[base->count - 1] == 7 &&
+              memcmp(base->segs[base->count - 1], "channel", 7) == 0) ||
+             (base->lens[base->count - 1] == 12 &&
+              memcmp(base->segs[base->count - 1], "sync_channel", 12) == 0))) {
+            /* Preserve name + turbofish types for channel(): the
+             * checker/lowering model it directly (no generic fn). */
+            mname = base->segs[base->count - 1];
+            mlen = base->lens[base->count - 1];
+            pending_explicit_count = chan_count < 8 ? chan_count : 8;
+            for (size_t ti9 = 0; ti9 < pending_explicit_count; ti9++) {
+                pending_explicit_types[ti9] = chan_types[ti9];
+                pending_explicit_sids[ti9] = chan_sids[ti9];
+            }
+        }
 
         if (match(p, RS_TOK_COLONCOLON) && cur(p)->kind == RS_TOK_ID) {
 

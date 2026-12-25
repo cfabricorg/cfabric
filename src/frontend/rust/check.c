@@ -5786,6 +5786,34 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_CALL: {
 
         if (!e->u.call.callee_expr && check_simd_intrinsic(ctx, e)) break;
+        if (!e->u.call.callee_expr && e->explicit_type_count > 0 &&
+            ((e->u.call.name_len >= 7 &&
+              memcmp(e->u.call.name + e->u.call.name_len - 7, "channel", 7) == 0) ||
+             (e->u.call.name_len >= 12 &&
+              memcmp(e->u.call.name + e->u.call.name_len - 12, "sync_channel", 12) == 0))) {
+            /* Turbofish channel::<T>(): the generic prelude template
+             * has no usable body; model it like plain channel(). */
+            for (size_t ai9 = 0; ai9 < e->u.call.args.count; ai9++)
+                check_expr(ctx, e->u.call.args.items[ai9]);
+            RsTypeKind et9 = e->explicit_types[0];
+            int esid9 = e->explicit_sids[0];
+            if (rs_type_is_unresolved(et9)) { et9 = RS_TY_I64; esid9 = -1; }
+            int ssid9 = rs_find_struct(ctx->mod, "Sender", 6);
+            int rsid9 = rs_find_struct(ctx->mod, "Receiver", 8);
+            if (ssid9 < 0 || rsid9 < 0) {
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+                break;
+            }
+            int sdone9 = rs_instantiate_generic_struct(ctx->mod, ssid9, et9, esid9, e->span);
+            int rdone9 = rs_instantiate_generic_struct(ctx->mod, rsid9, et9, esid9, e->span);
+            RsTypeKind tt9[2] = { RS_TY_STRUCT, RS_TY_STRUCT };
+            int ts9[2] = { sdone9, rdone9 };
+            e->type = RS_TY_TUPLE;
+            e->struct_id = rs_intern_tuple(ctx->mod, tt9, ts9, 2);
+            e->callee = NULL;
+            break;
+        }
         if (!e->u.call.callee_expr && e->u.call.name_len == 28 &&
             memcmp(e->u.call.name, "__cf_str_from_utf8_unchecked", 28) == 0 &&
             e->u.call.args.count == 1) {

@@ -1183,6 +1183,7 @@ static Value str_search9(Lower *l, Wire hay, Wire hlen, Wire needle,
 
 static Value path_expr(Lower *l, const RsExpr *e) {
 
+
     if (!e->callee && e->u.path.is_call && e->u.path.member_len == 4 &&
         memcmp(e->u.path.member, "exit", 4) == 0 &&
         e->u.path.type_name && e->u.path.type_len >= 7 &&
@@ -1403,6 +1404,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                                    "Box::new is not supported with --verilog");
         Value val = expression(l, e->u.path.args.items[0]);
         const RsStructField *hf = &l->mod->structs[t.id].fields[0];
+
         if (hf->elem_type == RS_TY_DYN && hf->elem_struct_id >= 0) {
             uint32_t bytes = layout(l, val.type).size;
             if (!bytes) bytes = 1;
@@ -11063,6 +11065,8 @@ static Value expression(Lower *l, const RsExpr *e) {
     }
     case RS_EXPR_CALL:
 
+
+
         if (!e->u.call.callee_expr && !e->callee && find_fn_idx(l->mod, e) < 0 &&
             e->u.call.name_len >= 4 &&
             memcmp(e->u.call.name + e->u.call.name_len - 4, "exit", 4) == 0 &&
@@ -11086,8 +11090,10 @@ static Value expression(Lower *l, const RsExpr *e) {
             return unit();
         }
         if (!e->u.call.callee_expr && !e->callee && find_fn_idx(l->mod, e) < 0 &&
-            ((e->u.call.name_len == 7 && memcmp(e->u.call.name, "channel", 7) == 0) ||
-             (e->u.call.name_len == 12 && memcmp(e->u.call.name, "sync_channel", 12) == 0)) &&
+            ((e->u.call.name_len >= 7 &&
+              memcmp(e->u.call.name + e->u.call.name_len - 7, "channel", 7) == 0) ||
+             (e->u.call.name_len >= 12 &&
+              memcmp(e->u.call.name + e->u.call.name_len - 12, "sync_channel", 12) == 0)) &&
             t.kind == RS_TY_TUPLE && t.id >= 0 &&
             (size_t)t.id < l->mod->tuple_count) {
             const RsTupleDef *td = &l->mod->tuples[t.id];

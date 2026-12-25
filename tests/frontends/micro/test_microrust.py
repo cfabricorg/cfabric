@@ -7730,6 +7730,26 @@ def test_general_box_dyn_fn_call():
     run_rs(src, expect_out="ok")
 
 
+def test_general_channel_turbofish_element_type():
+    # channel::<T>() turbofish used to lose both its name and type
+    # arguments in finish_turbofish_path (unresolved std paths fell
+    # into the __cf_turbofish_fn discard path), so the modeled
+    # queue was never created and recv() yielded Err/default.
+    # The last path segment and turbofish types are now preserved
+    # for channel/sync_channel; checker and lowering intercept by
+    # suffix name.
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "fn main() {\n"
+        "    let (tx, rx) = channel::<i64>();\n"
+        "    tx.send(7).unwrap();\n"
+        "    assert_eq!(rx.recv().unwrap(), 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8029,6 +8049,7 @@ def main():
     test_general_process_exit_and_status_code()
     test_general_result_eq_unresolved_payload_and_slice_alias()
     test_general_box_dyn_fn_call()
+    test_general_channel_turbofish_element_type()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
