@@ -8386,7 +8386,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
              * by expected return type, else the sole impl candidate. */
 
-            if (!e->callee) {
+            if (!e->callee && !sig->has_default_body) {
 
                 /* Expected Self type from the enclosing instantiation:
 
@@ -8397,6 +8397,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 int expss9[12];
 
                 size_t nexp9 = 0;
+
+
+                if (ctx->fn && ctx->fn->param_count > 0 && nexp9 < 12) {
+
+                    expks9[nexp9] = ctx->fn->params[0].type;
+
+                    expss9[nexp9++] = ctx->fn->params[0].struct_id;
+
+                }
 
 
                 expks9[nexp9] = e->type;
@@ -8446,6 +8455,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 for (size_t ti9 = 0; ti9 < ctx->mod->trait_impl_count; ti9++) {
 
                     const RsTraitImpl *impl9 = &ctx->mod->trait_impls[ti9];
+
+
+                    /* Ref-target synthetic impls are dispatched by the
+
+                     * ref-target resolution above, not here. */
+
+                    if (impl9->type_len > 8 && !memcmp(impl9->type_name, "__cf_ref", 8)) continue;
 
 
                     if (impl9->is_template ||
@@ -9811,81 +9827,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 const RsFn *ifn5 = mname5 ? find_fn(ctx->mod, mname5, mlen5) : NULL;
                 if (ifn5) fn = ifn5;
             }
-            /* Trait-qualified assoc call (`NumCast::from(1)`): search
-
-             * the trait's impls for a matching method fn. */
-
-            if (rs_find_trait(ctx->mod, e->u.path.type_name,
-
-                                       e->u.path.type_len) >= 0) {
-
-                const RsFn *cand9 = NULL;
-
-
-                for (size_t ti9 = 0; ti9 < ctx->mod->trait_impl_count; ti9++) {
-
-                    const RsTraitImpl *impl9 = &ctx->mod->trait_impls[ti9];
-
-
-                    if (impl9->is_template ||
-
-                        impl9->trait_len != e->u.path.type_len ||
-
-                        memcmp(impl9->trait_name, e->u.path.type_name,
-
-                               e->u.path.type_len) != 0)
-
-                        continue;
-
-                    {
-
-                        char mb9[1024];
-
-                        size_t tl9 = impl9->type_len < 800 ? impl9->type_len : 800;
-
-                        size_t ml9 = e->u.path.member_len < 160 ? e->u.path.member_len : 160;
-
-
-                        memcpy(mb9, impl9->type_name, tl9);
-
-                        mb9[tl9] = '_';
-
-                        mb9[tl9 + 1] = '_';
-
-                        memcpy(mb9 + tl9 + 2, e->u.path.member, ml9);
-
-                        const RsFn *cf9 = find_fn_incl_generic(ctx->mod, mb9, tl9 + 2 + ml9);
-
-
-                        if (!cf9 || cf9->param_count != e->u.path.args.count) continue;
-
-                        if (cand9 && e->u.path.args.count > 0 &&
-
-                            !assoc_candidate_arg0_matches(ctx->mod, cf9,
-
-                                                        e->u.path.args.items[0]))
-
-                            continue;
-
-                        cand9 = cf9;
-
-                        if (e->u.path.args.count == 0 ||
-
-                            assoc_candidate_arg0_matches(ctx->mod, cf9,
-
-                                                       e->u.path.args.items[0]))
-
-                            break;
-
-                    }
-
-                }
-
-                if (cand9) fn = cand9;
-
-            }
-
-
             if (!fn) {
                 RsTypeKind aat[8];
                 int aas[8];
