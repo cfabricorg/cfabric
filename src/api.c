@@ -60,6 +60,7 @@ struct CfSession {
     UserSym symbols[MAX_USER_SYMS];
     uint32_t symbol_count;
     uint8_t *slab, *cursor, *code, *arena, *data;
+    void (*initializer)(void);
     uint32_t slab_size, code_size, data_size;
     int64_t compile_ns;
     bool grow;
@@ -346,13 +347,12 @@ void cf_run_global_initializers(void) {
         strcpy(g_cf.last_err, "--safe: global initializers must not run in safe mode");
         return;
     }
-    if (g_cf.init_core_id >= 0 && g_cf.jit_buf) {
-        void (*init_fn)(void) = (void (*)(void))(void *)(g_cf.jit_buf + g_cf.cores[g_cf.init_core_id].jit_offset);
-        init_fn();
-    }
+    if (cf_result_kind == CF_RESULT_JIT && active->initializer)
+        active->initializer();
 }
 
 static int compile_jit_inner(const char *source, CfLanguage language, uint32_t flags) {
+    active->initializer = NULL;
     cf_result_kind = CF_RESULT_NONE;
     if (!source) {
         strcpy(g_cf.last_err, "cfabric: NULL source string");
@@ -398,9 +398,12 @@ static int compile_jit_inner(const char *source, CfLanguage language, uint32_t f
 
     /* Run global initializer core if present (never in safe mode: the
      * embedder opts in explicitly with cf_run_global_initializers()). */
-    if (!g_cf.safe_mode && g_cf.init_core_id >= 0) {
-        void (*init_fn)(void) = (void (*)(void))(void *)(g_cf.jit_buf + g_cf.cores[g_cf.init_core_id].jit_offset);
-        init_fn();
+    if (g_cf.init_core_id >= 0 && (uint32_t)g_cf.init_core_id < g_cf.core_count) {
+        uint32_t offset = g_cf.cores[g_cf.init_core_id].jit_offset;
+        if (offset < g_cf.jit_len) {
+            active->initializer = (void (*)(void))(void *)(g_cf.jit_buf + offset);
+            if (!g_cf.safe_mode) active->initializer();
+        }
     }
 
     cf_result_kind = CF_RESULT_JIT;
