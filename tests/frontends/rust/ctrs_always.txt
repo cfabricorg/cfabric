@@ -39,11 +39,11 @@ trivial_casts.rs
 issue-13434.rs
 dst-raw.rs
 dst-struct-sole.rs
+hrtb-fn-like-trait.rs
+hrtb-fn-like-trait-object.rs
 # Known remaining failures (deep clusters)
 foreach-nested.rs
 generic-static-methods.rs
-hrtb-fn-like-trait.rs
-hrtb-fn-like-trait-object.rs
 issue-14564.rs
 issue-14940.rs
 issue-15444.rs

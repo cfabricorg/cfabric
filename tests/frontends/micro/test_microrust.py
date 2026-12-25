@@ -6695,6 +6695,42 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_impl_method_ref_return():
+    # Generic trait impl methods (`impl<'a, T> FnLike<&'a T, &'a T>`)
+    # called directly, through a generic `for<'a>` bound, and through
+    # a trait object: impl type parameters are recorded on methods,
+    # mono/checker copies bind T from the argument, erased `&T`
+    # parameters patch to the reference type, and dyn trait arguments
+    # substitute into signature types.
+    src = (
+        "trait FnLike<A, R> { fn call(&self, arg: A) -> R; }\n"
+        "type FnObject<'b> = for<'a> FnLike<&'a isize, &'a isize> + 'b;\n"
+        "struct Identity;\n"
+        "impl<'a, T> FnLike<&'a T, &'a T> for Identity {\n"
+        "    fn call(&self, arg: &'a T) -> &'a T { arg }\n"
+        "}\n"
+        "fn call_generic<F>(f: F) where F: for<'a> FnLike<&'a isize, &'a isize> {\n"
+        "    let x = 3;\n"
+        "    let y = f.call(&x);\n"
+        "    assert_eq!(3, *y);\n"
+        "}\n"
+        "fn call_dyn(f: &FnObject) {\n"
+        "    let x = 3;\n"
+        "    let y = f.call(&x);\n"
+        "    assert_eq!(3, *y);\n"
+        "}\n"
+        "fn main() {\n"
+        "    let x = 3;\n"
+        "    let y = Identity.call(&x);\n"
+        "    assert_eq!(3, *y);\n"
+        "    call_generic(Identity);\n"
+        "    call_dyn(&Identity);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_dst_struct_and_raw_ptrs():
     # DST struct unsizing (sized instance -> fat instance frame with
     # inline slice pair), hole slice annotations (`&[_]`,
@@ -7237,6 +7273,7 @@ def main():
     test_general_closure_let_shadows_prior_local()
     test_general_blanket_impl_fn_ptr_receiver()
     test_general_dst_struct_and_raw_ptrs()
+    test_general_generic_impl_method_ref_return()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()

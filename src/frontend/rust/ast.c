@@ -215,7 +215,7 @@ int rs_intern_fn_ptr(RsModule *mod, const RsTypeKind *arg_types, const int *arg_
     return id;
 }
 
-int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
+int rs_intern_dyn_assoc_args(RsModule *mod, const char *trait_name, size_t trait_len,
                         bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
                         const int *fn_arg_sids, size_t fn_arg_count,
                         RsTypeKind fn_ret_type, int fn_ret_sid,
@@ -225,9 +225,16 @@ int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
                         const int *assoc_elem_sids,
                         const size_t *assoc_array_lens,
                         const size_t *assoc_array_inner_lens,
-                        size_t assoc_count) {
+                        size_t assoc_count,
+                        const RsTypeKind *trait_arg_types,
+                        const int *trait_arg_sids,
+                        const RsTypeKind *trait_arg_elem_types,
+                        const int *trait_arg_elem_sids,
+                        const size_t *trait_arg_array_lens,
+                        size_t trait_arg_count) {
     if (fn_arg_count > 8) fn_arg_count = 8;
     if (assoc_count > 4) assoc_count = 4;
+    if (trait_arg_count > 4) trait_arg_count = 4;
     for (size_t i = 0; i < mod->dyn_count; i++) {
         const RsDynDef *d = &mod->dyns[i];
         if (d->trait_len == trait_len &&
@@ -236,7 +243,8 @@ int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
             bool same = d->fn_arg_count == fn_arg_count &&
                         d->fn_ret_type == fn_ret_type &&
                         d->fn_ret_sid == fn_ret_sid &&
-                        d->assoc_count == assoc_count;
+                        d->assoc_count == assoc_count &&
+                        d->trait_arg_count == trait_arg_count;
             for (size_t k = 0; same && k < fn_arg_count; k++) {
                 if (d->fn_arg_types[k] != fn_arg_types[k] ||
                     d->fn_arg_sids[k] != fn_arg_sids[k])
@@ -253,6 +261,23 @@ int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
                     d->assoc_array_inner_lens[k] != assoc_array_inner_lens[k])
                     same = false;
             }
+            for (size_t k = 0; same && k < trait_arg_count; k++) {
+
+                if (d->trait_arg_types[k] != trait_arg_types[k] ||
+
+                    d->trait_arg_sids[k] != trait_arg_sids[k] ||
+
+                    d->trait_arg_elem_types[k] != trait_arg_elem_types[k] ||
+
+                    d->trait_arg_elem_sids[k] != trait_arg_elem_sids[k] ||
+
+                    d->trait_arg_array_lens[k] != trait_arg_array_lens[k])
+
+                    same = false;
+
+            }
+
+
             if (same) return (int)i;
         }
     }
@@ -286,9 +311,67 @@ int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
         dd.assoc_array_lens[k] = assoc_array_lens[k];
         dd.assoc_array_inner_lens[k] = assoc_array_inner_lens[k];
     }
+    dd.trait_arg_count = trait_arg_count;
+
+    for (size_t k = 0; k < trait_arg_count; k++) {
+
+        dd.trait_arg_types[k] = trait_arg_types ? trait_arg_types[k] : RS_TY_INFER;
+
+        dd.trait_arg_sids[k] = trait_arg_sids ? trait_arg_sids[k] : -1;
+
+        dd.trait_arg_elem_types[k] = trait_arg_elem_types ? trait_arg_elem_types[k] : RS_TY_INFER;
+
+        dd.trait_arg_elem_sids[k] = trait_arg_elem_sids ? trait_arg_elem_sids[k] : -1;
+
+        dd.trait_arg_array_lens[k] = trait_arg_array_lens ? trait_arg_array_lens[k] : 0;
+
+    }
+
+
     mod->dyns[mod->dyn_count++] = dd;
     return id;
 }
+
+int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
+
+                        bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
+
+                        const int *fn_arg_sids, size_t fn_arg_count,
+
+                        RsTypeKind fn_ret_type, int fn_ret_sid,
+
+                        const char **assoc_names, const size_t *assoc_lens,
+
+                        const RsTypeKind *assoc_types, const int *assoc_sids,
+
+                        const RsTypeKind *assoc_elem_types,
+
+                        const int *assoc_elem_sids,
+
+                        const size_t *assoc_array_lens,
+
+                        const size_t *assoc_array_inner_lens,
+
+                        size_t assoc_count) {
+
+    return rs_intern_dyn_assoc_args(mod, trait_name, trait_len, is_mut, is_fn,
+
+                                    fn_arg_types, fn_arg_sids, fn_arg_count,
+
+                                    fn_ret_type, fn_ret_sid,
+
+                                    assoc_names, assoc_lens, assoc_types,
+
+                                    assoc_sids, assoc_elem_types,
+
+                                    assoc_elem_sids, assoc_array_lens,
+
+                                    assoc_array_inner_lens, assoc_count,
+
+                                    NULL, NULL, NULL, NULL, NULL, 0);
+
+}
+
 
 int rs_intern_dyn_ex(RsModule *mod, const char *trait_name, size_t trait_len,
                      bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,

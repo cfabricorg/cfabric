@@ -5591,6 +5591,18 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
         size_t dassoc_count = 0;
 
+        RsTypeKind dtarg_types[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+        int dtarg_sids[4] = {-1, -1, -1, -1};
+
+        RsTypeKind dtarg_etypes[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+        int dtarg_esids[4] = {-1, -1, -1, -1};
+
+        size_t dtarg_alens[4] = {0};
+
+        size_t dtarg_count = 0;
+
         if (match(p, RS_TOK_LPAREN)) {
 
             if (is_fn_trait) {
@@ -5677,57 +5689,116 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
             advance(p);
 
-            int adepth = 1;
 
-            while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+            while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
 
-                if (cur(p)->kind == RS_TOK_LT) { adepth++; advance(p); continue; }
+                   cur(p)->kind != RS_TOK_EOF) {
 
-                if (cur(p)->kind == RS_TOK_GT) { adepth--; advance(p); continue; }
-
-                if (cur(p)->kind == RS_TOK_SHR) {
-
-                    if (adepth >= 2) { adepth -= 2; advance(p); continue; }
-
-                    p->lex.cur.kind = RS_TOK_GT;
-
-                    p->lex.cur.text_len = 1;
-
-                    adepth = 0;
-
-                    continue;
-
-                }
-
-                if (adepth == 1 && cur(p)->kind == RS_TOK_ID) {
-
-                    RsTok an = *cur(p);
+                bool is_assoc = false;
+                if (cur(p)->kind == RS_TOK_LABEL) {
 
                     advance(p);
 
-                    if (match(p, RS_TOK_EQ) && dassoc_count < 4) {
-
-                        size_t ai = dassoc_count++;
-
-                        dassoc_names[ai] = an.text;
-
-                        dassoc_lens[ai] = an.text_len;
-
-                        dassoc_types[ai] = parse_type_full_ex(
-
-                            p, &dassoc_sids[ai], &dassoc_etypes[ai],
-
-                            &dassoc_esids[ai], &dassoc_alens[ai],
-
-                            &dassoc_ainners[ai]);
-
-                    }
+                    if (!match(p, RS_TOK_COMMA)) break;
 
                     continue;
 
                 }
 
-                advance(p);
+
+
+
+                if (cur(p)->kind == RS_TOK_ID && dtarg_count == 0) {
+
+                    RsLexer save_lex = p->lex;
+
+                    RsTok an = *cur(p);
+
+
+                    advance(p);
+
+                    if (match(p, RS_TOK_EQ)) {
+
+                        is_assoc = true;
+
+                        if (dassoc_count < 4) {
+
+                            size_t ai = dassoc_count++;
+
+
+                            dassoc_names[ai] = an.text;
+
+                            dassoc_lens[ai] = an.text_len;
+
+                            dassoc_types[ai] = parse_type_full_ex(
+
+                                p, &dassoc_sids[ai], &dassoc_etypes[ai],
+
+                                &dassoc_esids[ai], &dassoc_alens[ai],
+
+                                &dassoc_ainners[ai]);
+
+                        } else {
+
+                            (void)parse_type_full(p, NULL, NULL, NULL, NULL);
+
+                        }
+
+                    } else {
+
+                        p->lex = save_lex;
+
+                    }
+
+                }
+
+                if (!is_assoc) {
+
+                    RsTypeKind aty;
+
+                    int asid = -1;
+
+                    RsTypeKind aety = RS_TY_INFER;
+
+                    int aesid = -1;
+
+                    size_t aalen = 0, aainner = 0;
+
+
+                    aty = parse_type_full_ex(p, &asid, &aety, &aesid, &aalen, &aainner);
+
+                    if (dtarg_count < 4) {
+
+                        size_t ai2 = dtarg_count++;
+
+
+                        dtarg_types[ai2] = aty;
+
+                        dtarg_sids[ai2] = asid;
+
+                        dtarg_etypes[ai2] = aety;
+
+                        dtarg_esids[ai2] = aesid;
+
+                        dtarg_alens[ai2] = aalen;
+
+                    }
+
+                }
+
+                if (!match(p, RS_TOK_COMMA)) break;
+
+            }
+
+            if (cur(p)->kind == RS_TOK_SHR) {
+
+                p->lex.cur.kind = RS_TOK_GT;
+
+                p->lex.cur.text_len = 1;
+
+            } else {
+
+                (void)match(p, RS_TOK_GT);
 
             }
 
@@ -5787,7 +5858,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
             }
 
-            *out_struct_id = rs_intern_dyn_assoc(
+            *out_struct_id = rs_intern_dyn_assoc_args(
 
                 p->mod, mname, mlen, false,
 
@@ -5797,7 +5868,9 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
                 dassoc_etypes, dassoc_esids, dassoc_alens, dassoc_ainners,
 
-                dassoc_count);
+                dassoc_count,
+                dtarg_types, dtarg_sids, dtarg_etypes,
+                dtarg_esids, dtarg_alens, dtarg_count);
 
         }
 
@@ -6267,21 +6340,150 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
             bool has_dfn_sig = false;
 
-            if (cur(p)->kind == RS_TOK_LT) {
+            const char *bassoc_names[4] = {0};
 
-                int adepth = 1;
+            size_t bassoc_lens[4] = {0};
+
+            RsTypeKind bassoc_types[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+            int bassoc_sids[4] = {-1, -1, -1, -1};
+
+            RsTypeKind bassoc_etypes[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+            int bassoc_esids[4] = {-1, -1, -1, -1};
+
+            size_t bassoc_alens[4] = {0};
+
+            size_t bassoc_ainners[4] = {0};
+
+            size_t bassoc_count = 0;
+
+            RsTypeKind btarg_types[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+            int btarg_sids[4] = {-1, -1, -1, -1};
+
+            RsTypeKind btarg_etypes[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+            int btarg_esids[4] = {-1, -1, -1, -1};
+
+            size_t btarg_alens[4] = {0};
+
+            size_t btarg_count = 0;
+
+            if (cur(p)->kind == RS_TOK_LT) {
 
                 advance(p);
 
-                while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
 
-                    if (cur(p)->kind == RS_TOK_LT) adepth++;
+                while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
 
-                    else if (cur(p)->kind == RS_TOK_GT) adepth--;
+                       cur(p)->kind != RS_TOK_EOF) {
 
-                    else if (cur(p)->kind == RS_TOK_SHR) { if (adepth >= 2) adepth -= 2; else { p->lex.cur.kind = RS_TOK_GT; p->lex.cur.text_len = 1; adepth = 0; break; } }
+                    bool is_assoc = false;
+                    if (cur(p)->kind == RS_TOK_LABEL) {
 
-                    advance(p);
+                        advance(p);
+
+                        if (!match(p, RS_TOK_COMMA)) break;
+
+                        continue;
+
+                    }
+
+
+
+
+                    if (cur(p)->kind == RS_TOK_ID && btarg_count == 0) {
+
+                        RsLexer save_lex = p->lex;
+
+                        RsTok an = *cur(p);
+
+
+                        advance(p);
+
+                        if (match(p, RS_TOK_EQ)) {
+
+                            is_assoc = true;
+
+                            if (bassoc_count < 4) {
+
+                                size_t ai = bassoc_count++;
+
+
+                                bassoc_names[ai] = an.text;
+
+                                bassoc_lens[ai] = an.text_len;
+
+                                bassoc_types[ai] = parse_type_full_ex(
+
+                                    p, &bassoc_sids[ai], &bassoc_etypes[ai],
+
+                                    &bassoc_esids[ai], &bassoc_alens[ai],
+
+                                    &bassoc_ainners[ai]);
+
+                            } else {
+
+                                (void)parse_type_full(p, NULL, NULL, NULL, NULL);
+
+                            }
+
+                        } else {
+
+                            p->lex = save_lex;
+
+                        }
+
+                    }
+
+                    if (!is_assoc) {
+
+                        RsTypeKind aty;
+
+                        int asid = -1;
+
+                        RsTypeKind aety = RS_TY_INFER;
+
+                        int aesid = -1;
+
+                        size_t aalen = 0, aainner = 0;
+
+
+                        aty = parse_type_full_ex(p, &asid, &aety, &aesid, &aalen, &aainner);
+
+                        if (btarg_count < 4) {
+
+                            size_t ai2 = btarg_count++;
+
+
+                            btarg_types[ai2] = aty;
+
+                            btarg_sids[ai2] = asid;
+
+                            btarg_etypes[ai2] = aety;
+
+                            btarg_esids[ai2] = aesid;
+
+                            btarg_alens[ai2] = aalen;
+
+                        }
+
+                    }
+
+                    if (!match(p, RS_TOK_COMMA)) break;
+
+                }
+
+                if (cur(p)->kind == RS_TOK_SHR) {
+
+                    p->lex.cur.kind = RS_TOK_GT;
+
+                    p->lex.cur.text_len = 1;
+
+                } else {
+
+                    (void)match(p, RS_TOK_GT);
 
                 }
 
@@ -6429,13 +6631,18 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
                 }
 
-                *out_struct_id = rs_intern_dyn_ex(p->mod, mname, mlen,
+                *out_struct_id = rs_intern_dyn_assoc_args(p->mod, mname, mlen,
 
                                                   is_mut_slice, has_dfn_sig,
 
                                                   dfn_args, dfn_sids, dfn_argc,
 
-                                                  dfn_ret, dfn_ret_sid);
+                                                  dfn_ret, dfn_ret_sid,
+                                                  bassoc_names, bassoc_lens, bassoc_types,
+                                                  bassoc_sids, bassoc_etypes, bassoc_esids,
+                                                  bassoc_alens, bassoc_ainners, bassoc_count,
+                                                  btarg_types, btarg_sids, btarg_etypes,
+                                                  btarg_esids, btarg_alens, btarg_count);
 
             }
 
@@ -8316,61 +8523,132 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
                 size_t dassoc_count = 0;
 
+                RsTypeKind dtarg_types[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+                int dtarg_sids[4] = {-1, -1, -1, -1};
+
+                RsTypeKind dtarg_etypes[4] = {RS_TY_INFER, RS_TY_INFER, RS_TY_INFER, RS_TY_INFER};
+
+                int dtarg_esids[4] = {-1, -1, -1, -1};
+
+                size_t dtarg_alens[4] = {0};
+
+                size_t dtarg_count = 0;
+
                 if (cur(p)->kind == RS_TOK_LT) {
 
                     advance(p);
 
-                    int adepth = 1;
 
-                    while (adepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    while (cur(p)->kind != RS_TOK_GT && cur(p)->kind != RS_TOK_SHR &&
 
-                        if (cur(p)->kind == RS_TOK_LT) { adepth++; advance(p); continue; }
+                           cur(p)->kind != RS_TOK_EOF) {
 
-                        if (cur(p)->kind == RS_TOK_GT) { adepth--; advance(p); continue; }
-
-                        if (cur(p)->kind == RS_TOK_SHR) {
-
-                            if (adepth >= 2) { adepth -= 2; advance(p); continue; }
-
-                            p->lex.cur.kind = RS_TOK_GT;
-
-                            p->lex.cur.text_len = 1;
-
-                            adepth = 0;
-
-                            continue;
-
-                        }
-
-                        if (adepth == 1 && cur(p)->kind == RS_TOK_ID) {
-
-                            RsTok an = *cur(p);
+                        bool is_assoc = false;
+                        if (cur(p)->kind == RS_TOK_LABEL) {
 
                             advance(p);
 
-                            if (match(p, RS_TOK_EQ) && dassoc_count < 4) {
-
-                                size_t ai = dassoc_count++;
-
-                                dassoc_names[ai] = an.text;
-
-                                dassoc_lens[ai] = an.text_len;
-
-                                dassoc_types[ai] = parse_type_full_ex(
-
-                                    p, &dassoc_sids[ai], &dassoc_etypes[ai],
-
-                                    &dassoc_esids[ai], &dassoc_alens[ai],
-
-                                    &dassoc_ainners[ai]);
-
-                            }
+                            if (!match(p, RS_TOK_COMMA)) break;
 
                             continue;
 
                         }
 
-                        advance(p);
+
+
+
+                        if (cur(p)->kind == RS_TOK_ID && dtarg_count == 0) {
+
+                            RsLexer save_lex = p->lex;
+
+                            RsTok an = *cur(p);
+
+
+                            advance(p);
+
+                            if (match(p, RS_TOK_EQ)) {
+
+                                is_assoc = true;
+
+                                if (dassoc_count < 4) {
+
+                                    size_t ai = dassoc_count++;
+
+
+                                    dassoc_names[ai] = an.text;
+
+                                    dassoc_lens[ai] = an.text_len;
+
+                                    dassoc_types[ai] = parse_type_full_ex(
+
+                                        p, &dassoc_sids[ai], &dassoc_etypes[ai],
+
+                                        &dassoc_esids[ai], &dassoc_alens[ai],
+
+                                        &dassoc_ainners[ai]);
+
+                                } else {
+
+                                    (void)parse_type_full(p, NULL, NULL, NULL, NULL);
+
+                                }
+
+                            } else {
+
+                                p->lex = save_lex;
+
+                            }
+
+                        }
+
+                        if (!is_assoc) {
+
+                            RsTypeKind aty;
+
+                            int asid = -1;
+
+                            RsTypeKind aety = RS_TY_INFER;
+
+                            int aesid = -1;
+
+                            size_t aalen = 0, aainner = 0;
+
+
+                            aty = parse_type_full_ex(p, &asid, &aety, &aesid, &aalen, &aainner);
+
+                            if (dtarg_count < 4) {
+
+                                size_t ai2 = dtarg_count++;
+
+
+                                dtarg_types[ai2] = aty;
+
+                                dtarg_sids[ai2] = asid;
+
+                                dtarg_etypes[ai2] = aety;
+
+                                dtarg_esids[ai2] = aesid;
+
+                                dtarg_alens[ai2] = aalen;
+
+                            }
+
+                        }
+
+                        if (!match(p, RS_TOK_COMMA)) break;
+
+                    }
+
+                    if (cur(p)->kind == RS_TOK_SHR) {
+
+                        p->lex.cur.kind = RS_TOK_GT;
+
+                        p->lex.cur.text_len = 1;
+
+                    } else {
+
+                        (void)match(p, RS_TOK_GT);
 
                     }
 
@@ -8428,7 +8706,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
                 if (out_struct_id)
 
-                    *out_struct_id = rs_intern_dyn_assoc(
+                    *out_struct_id = rs_intern_dyn_assoc_args(
 
                         p->mod, res.mangled, res.mlen, false,
 
@@ -8438,7 +8716,9 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
                         dassoc_etypes, dassoc_esids, dassoc_alens, dassoc_ainners,
 
-                        dassoc_count);
+                        dassoc_count,
+                        dtarg_types, dtarg_sids, dtarg_etypes,
+                        dtarg_esids, dtarg_alens, dtarg_count);
 
                 return RS_TY_DYN;
 
@@ -30320,9 +30600,23 @@ static void parse_impl(RsParser *p) {
 
     if (impl_tp_count > 0) {
 
-        for (size_t fi = fn_before; fi < p->mod->fn_count; fi++)
+        for (size_t fi = fn_before; fi < p->mod->fn_count; fi++) {
 
             p->mod->fns[fi].generic_impl_body = true;
+
+            if (impl_tp_count <= 8 &&
+
+                p->mod->fns[fi].type_param_count == 0) {
+
+                memcpy(p->mod->fns[fi].type_params, impl_tps,
+
+                       impl_tp_count * sizeof(RsTypeParam));
+
+                p->mod->fns[fi].type_param_count = impl_tp_count;
+
+            }
+
+        }
 
     }
 
@@ -31199,6 +31493,38 @@ bool rs_subst_dyn_assoc_type(RsModule *mod, RsTypeKind *ty, int *sid,
                              size_t *arr_len, size_t *arr_inner_len,
 
                              int dyn_id, int depth) {
+
+    /* Trait type parameters (`FnLike<A, R>`'s R) arrive as
+
+     * type-param sentinels; map them to the dyn trait args. */
+
+    if (dyn_id >= 0 && (size_t)dyn_id < mod->dyn_count) {
+
+        const RsDynDef *dd = &mod->dyns[dyn_id];
+
+        int pi = rs_type_param_sid_index(*sid);
+
+
+        if (pi >= 0 && (size_t)pi < dd->trait_arg_count) {
+
+            *ty = dd->trait_arg_types[pi];
+
+            *sid = dd->trait_arg_sids[pi];
+
+            if (elem_ty) *elem_ty = dd->trait_arg_elem_types[pi];
+
+            if (elem_sid) *elem_sid = dd->trait_arg_elem_sids[pi];
+
+            if (arr_len) *arr_len = dd->trait_arg_array_lens[pi];
+
+            if (arr_inner_len) *arr_inner_len = 0;
+
+            return true;
+
+        }
+
+    }
+
 
     if (!ty || !sid || depth > 12) return false;
 

@@ -4633,6 +4633,7 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
         if (rs_type_is_unresolved(arg->type) || arg->type == RS_TY_VOID)
             continue;
         tmp[pi].type = arg->type;
+        if (tmp[pi].is_ref && arg->type == RS_TY_PTR) { tmp[pi].is_ref = false; tmp[pi].addr_taken = false; }
         tmp[pi].struct_id = arg->struct_id;
         tmp[pi].elem_type = arg->elem_type;
         tmp[pi].elem_struct_id = arg->elem_struct_id;
@@ -4826,8 +4827,6 @@ static void refine_callee_params_from_args(RsModule *mod, const RsFn *fn,
         if (!arg || rs_type_is_unresolved(arg->type) ||
             arg->type == RS_TY_VOID || arg->type == RS_TY_UNKNOWN)
             continue;
-        pm->type = arg->type;
-        pm->struct_id = arg->struct_id;
         pm->elem_type = arg->elem_type;
         pm->elem_struct_id = arg->elem_struct_id;
         pm->array_len = arg->array_len;
@@ -12990,6 +12989,77 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = abs;
                 break;
             }
+            /* Pre-instantiate generic impl method copies for dyn
+
+             * dispatch (dyn_method resolves <Type>__<method> at
+
+             * lowering time; generic templates have no lowered core). */
+
+            for (size_t ti9 = 0; ti9 < ctx->mod->trait_impl_count; ti9++) {
+
+                const RsTraitImpl *ti9p = &ctx->mod->trait_impls[ti9];
+
+
+                if (ti9p->is_template ||
+
+                    !(ti9p->trait_len == td->name_len &&
+
+                      !memcmp(ti9p->trait_name, td->name, td->name_len)))
+
+                    continue;
+
+                {
+
+                    char mb9[1024];
+
+                    size_t tl9 = ti9p->type_len < 800 ? ti9p->type_len : 800;
+
+                    size_t ml9 = ml < 160 ? ml : 160;
+
+
+                    memcpy(mb9, ti9p->type_name, tl9);
+
+                    mb9[tl9] = '_';;
+
+                    mb9[tl9 + 1] = '_';;
+
+                    memcpy(mb9 + tl9 + 2, mn, ml9);
+
+                    const RsFn *tpl9 = find_fn_incl_generic(ctx->mod, mb9, tl9 + 2 + ml9);
+
+
+                    if (tpl9 && tpl9->generic_impl_body) {
+
+                        int isid9 = rs_find_struct(ctx->mod, ti9p->type_name, ti9p->type_len);
+
+
+                        if (isid9 >= 0) {
+
+                            RsExpr fake9;
+
+
+                            memset(&fake9, 0, sizeof(fake9));
+
+                            fake9.type = RS_TY_STRUCT;
+
+                            fake9.struct_id = isid9;
+
+                            const RsFn *cp9 = specialize_shared_fn(ctx, tpl9, &fake9,
+
+                                                     &e->u.method_call.args);
+                                                     /* Not a generic copy for reachability purposes: dyn
+                                                      * dispatch cannot reach it through callee links. */
+                                                     if (cp9) ((RsFn *)cp9)->emitted_generic_copy = false;
+
+                        }
+
+                    }
+
+                }
+
+            }
+
+
             {
                 RsTypeKind rty = sig->ret_type;
                 int rsid = sig->ret_struct_id;
@@ -16289,15 +16359,41 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (fn->generic_impl_body)
             fn = specialize_shared_fn(ctx, fn, recv, &e->u.method_call.args);
-        if (!fn->mono_instantiated) {
+        /* Patch unresolved parameter types from the receiver and
+
+         * arguments: template fns directly, and mono copies whose
+
+         * parameters stayed UNKNOWN (type erased at parse time). */
+
+        bool patch_params9 = !fn->mono_instantiated;
+
+
+        if (!patch_params9) {
+
+            for (size_t pi9 = 0; pi9 < fn->param_count; pi9++)
+
+                if (rs_type_is_unresolved(fn->params[pi9].type)) {
+
+                    patch_params9 = true;
+
+                    break;
+
+                }
+
+        }
+
+        if (patch_params9) {
             RsFn *mfn = (RsFn *)fn;
             bool ch = false;
             if (fn->param_count > 0 &&
                 rs_type_is_unresolved(fn->params[0].type) &&
                 !rs_type_is_unresolved(recv->type)) {
                 mfn->params[0].type = recv->type;
+
                 mfn->params[0].struct_id = recv->struct_id;
+
                 mfn->params[0].elem_type = recv->elem_type;
+
                 mfn->params[0].elem_struct_id = recv->elem_struct_id;
                 ch = true;
             }
@@ -16310,7 +16406,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     arg->type == RS_TY_VOID || arg->type == RS_TY_UNKNOWN)
                     continue;
                 pm->type = arg->type;
+
                 pm->struct_id = arg->struct_id;
+
+                /* A reference-typed argument patched into an erased
+
+                 * by-ref parameter becomes a plain value parameter:
+
+                 * the callee must see the pointer itself, not fetch
+
+                 * through it. */
+
+                if (pm->is_ref && arg->type == RS_TY_PTR) { pm->is_ref = false; pm->addr_taken = false; }
                 pm->elem_type = arg->elem_type;
                 pm->elem_struct_id = arg->elem_struct_id;
                 pm->array_len = arg->array_len;
@@ -17917,6 +18024,14 @@ static void check_trait_impls(RsModule *mod) {
             mangled[tlen + 1] = '_';
             memcpy(mangled + tlen + 2, sig->name, mlen);
             const RsFn *fn = find_fn(mod, mangled, tlen + 2 + mlen);
+            /* Generic impl methods carry the impl type parameters on
+
+             * the fn; find_fn skips templates, so fall back to the
+
+             * incl-generic finder for the exact name. */
+
+            if (!fn) fn = find_fn_incl_generic(mod, mangled, tlen + 2 + mlen);
+
             if (!fn) {
                 for (size_t fi = 0; fi < mod->fn_count; fi++) {
                     const RsFn *cf = &mod->fns[fi];

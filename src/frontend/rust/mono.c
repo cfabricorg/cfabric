@@ -6697,6 +6697,43 @@ static bool mono_infer_nested_param(RsModule *mod, const RsMonoCtx *ctx,
 
 
 
+    /* A `&T` parameter whose pointee type was erased to UNKNOWN
+
+     * (is_ref only): bind the sole unresolved type parameter
+
+     * to the (reference-unwrapped) argument type. */
+
+    if (rs_type_is_unresolved(pm->type) &&
+
+        !rs_type_is_unresolved(arg_ty)) {
+
+        int found9 = -1;
+
+        size_t nun9 = 0;
+
+
+        for (size_t k9 = 0; k9 < tp_count; k9++) {
+
+            if (!rs_type_is_unresolved(tp_types[k9])) continue;
+
+            found9 = (int)k9;
+
+            nun9++;
+
+        }
+
+        if (nun9 == 1 && found9 >= 0) {
+
+            tp_types[found9] = arg_ty;
+
+            tp_sids[found9] = arg_sid;
+
+            return true;
+
+        }
+
+    }
+
     if (pm->type == RS_TY_ENUM && pm->struct_id >= 0 &&
 
 
@@ -6762,6 +6799,9 @@ static bool mono_infer_nested_param(RsModule *mod, const RsMonoCtx *ctx,
 
 
                 }
+
+
+
 
 
 
@@ -15952,7 +15992,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    if (!pm->type_param) {
+                    if (!pm->type_param || pm->type_param_len == 0) {
 
 
 

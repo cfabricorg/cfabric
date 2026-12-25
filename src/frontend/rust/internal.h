@@ -931,6 +931,12 @@ typedef struct {
     size_t assoc_array_lens[4];
     size_t assoc_array_inner_lens[4];
     size_t assoc_count;
+    RsTypeKind trait_arg_types[4];
+    int trait_arg_sids[4];
+    RsTypeKind trait_arg_elem_types[4];
+    int trait_arg_elem_sids[4];
+    size_t trait_arg_array_lens[4];
+    size_t trait_arg_count;
 } RsDynDef;
 
 typedef struct {
@@ -1130,6 +1136,23 @@ int rs_intern_dyn_assoc(RsModule *mod, const char *trait_name, size_t trait_len,
                         const size_t *assoc_array_lens,
                         const size_t *assoc_array_inner_lens,
                         size_t assoc_count);
+int rs_intern_dyn_assoc_args(RsModule *mod, const char *trait_name, size_t trait_len,
+                         bool is_mut, bool is_fn, const RsTypeKind *fn_arg_types,
+                         const int *fn_arg_sids, size_t fn_arg_count,
+                         RsTypeKind fn_ret_type, int fn_ret_sid,
+                         const char **assoc_names, const size_t *assoc_lens,
+                         const RsTypeKind *assoc_types, const int *assoc_sids,
+                         const RsTypeKind *assoc_elem_types,
+                         const int *assoc_elem_sids,
+                         const size_t *assoc_array_lens,
+                         const size_t *assoc_array_inner_lens,
+                         size_t assoc_count,
+                         const RsTypeKind *trait_arg_types,
+                         const int *trait_arg_sids,
+                         const RsTypeKind *trait_arg_elem_types,
+                         const int *trait_arg_elem_sids,
+                         const size_t *trait_arg_array_lens,
+                         size_t trait_arg_count);
 void rs_instantiate_generic_impls_arg(RsModule *mod, int target_sid,
                                       RsTypeKind arg, int arg_sid);
 int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,

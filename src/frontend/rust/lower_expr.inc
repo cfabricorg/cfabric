@@ -2200,12 +2200,60 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
         memcpy(mangled + tlen + 2, mname, nlen);
         const RsFn *fn = NULL;
         for (size_t k = 0; k < l->mod->fn_count; k++) {
-            if (l->mod->fns[k].name_len == tlen + 2 + nlen &&
+            if (l->mod->fns[k].type_param_count == 0 &&
+            l->mod->fns[k].name_len == tlen + 2 + nlen &&
                 memcmp(l->mod->fns[k].name, mangled, tlen + 2 + nlen) == 0) {
                 fn = &l->mod->fns[k];
                 break;
             }
         }
+        /* Prefer a concrete (non-template) exact or instantiated
+
+         * copy; generic templates have no lowered core. */
+
+        for (size_t k = 0; k < l->mod->fn_count && !fn; k++) {
+
+            if (l->mod->fns[k].type_param_count == 0 &&
+
+                l->mod->fns[k].name_len == tlen + 2 + nlen &&
+
+                memcmp(l->mod->fns[k].name, mangled, tlen + 2 + nlen) == 0)
+
+                fn = &l->mod->fns[k];
+
+        }
+
+        for (size_t k = 0; k < l->mod->fn_count && !fn; k++) {
+
+            const RsFn *cf9 = &l->mod->fns[k];
+
+
+            if (cf9->type_param_count == 0 &&
+
+                cf9->name_len > tlen + 2 + nlen &&
+
+                memcmp(cf9->name, mangled, tlen + 2 + nlen) == 0 &&
+
+                cf9->name[tlen + 2 + nlen] == '_' &&
+
+                cf9->name[tlen + 2 + nlen + 1] == '_')
+
+                fn = cf9;
+
+        }
+
+
+        for (size_t k = 0; k < l->mod->fn_count && !fn; k++) {
+
+            if (l->mod->fns[k].name_len == tlen + 2 + nlen &&
+
+                memcmp(l->mod->fns[k].name, mangled, tlen + 2 + nlen) == 0)
+
+                fn = &l->mod->fns[k];
+
+        }
+
+
         if (!fn) continue;
         matched++;
         unsigned next = label();
