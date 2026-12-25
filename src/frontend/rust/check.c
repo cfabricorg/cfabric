@@ -5010,6 +5010,9 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
                 }
             }
         }
+        if (fn->type_param_count > 0)
+            rs_solve_bound_params(ctx->mod, fn->type_params,
+                                  fn->type_param_count, tpt, tpsid);
 rs_subst_generic_type(ctx->mod, &cf.ret_type, &cf.ret_struct_id,
                               NULL, NULL, NULL, tpt, tpsid,
                               fn->type_param_count, fn->span);
@@ -11643,13 +11646,28 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
          * __cf_ref<depth>_<base> name; they win over autoderef
          * inherent methods on the pointee. */
         if (mrecv && !e->callee &&
-            (mrecv->type == RS_TY_PTR || mrecv->type == RS_TY_SLICE)) {
+            (mrecv->type == RS_TY_PTR || mrecv->type == RS_TY_SLICE ||
+             e->u.method_call.receiver->type == RS_TY_PTR ||
+             (mrecv->kind == RS_EXPR_VAR &&
+              mrecv->binding < ctx->sym_count &&
+              ctx->syms[mrecv->binding].is_ref))) {
 
-            RsTypeKind bk = mrecv->type;
+            /* In mono copies the receiver may already be autoderefed
+             * to the pointee value (ref params); walk from the
+             * original receiver expr in that case. */
+            const RsExpr *base9 = mrecv;
+            if (mrecv->type != RS_TY_PTR && mrecv->type != RS_TY_SLICE)
+                base9 = e->u.method_call.receiver;
 
-            int bsid = mrecv->struct_id;
+            RsTypeKind bk = base9->type;
+
+            int bsid = base9->struct_id;
 
             unsigned rdepth = 0;
+
+            if (base9 == e->u.method_call.receiver &&
+                base9->type != RS_TY_PTR && base9->type != RS_TY_SLICE)
+                rdepth = 1;
 
             while (bk == RS_TY_PTR && bsid >= 0 &&
 
@@ -17010,6 +17028,38 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             /* `&T` receiver where T is primitive: resolve by pointee name. */
             tname = rs_type_name(ctx->mod->ptrs[recv->struct_id].elem_type);
             tlen = strlen(tname);
+            {
+                /* Impls for `&Primitive` register under the synth ref
+                 * name (`__cf_ref1_u32`): prefer it when the method
+                 * exists there. */
+                unsigned rdepth9 = 0;
+                RsTypeKind rk9 = recv->type;
+                int rsid9 = recv->struct_id;
+                while (rk9 == RS_TY_PTR && rsid9 >= 0 &&
+                       (size_t)rsid9 < ctx->mod->ptr_count && rdepth9 < 8) {
+                    rdepth9++;
+                    rk9 = ctx->mod->ptrs[rsid9].elem_type;
+                    rsid9 = ctx->mod->ptrs[rsid9].elem_struct_id;
+                }
+                size_t synl9 = 0;
+                char *syn9 = rs_synth_ref_name(&ctx->mod->arena, rdepth9,
+                                               tname, tlen, &synl9);
+                if (syn9 && synl9 > 0 && synl9 + 2 +
+                                              e->u.method_call.name_len <
+                                          1024) {
+                    char mb9[1024];
+                    memcpy(mb9, syn9, synl9);
+                    mb9[synl9] = '_';
+                    mb9[synl9 + 1] = '_';
+                    memcpy(mb9 + synl9 + 2, e->u.method_call.name,
+                           e->u.method_call.name_len);
+                    if (find_fn(ctx->mod, mb9,
+                                synl9 + 2 + e->u.method_call.name_len)) {
+                        tname = syn9;
+                        tlen = synl9;
+                    }
+                }
+            }
         } else if (recv->type == RS_TY_VOID) {
             /* Unit receiver: tuple-template impls (zero target args). */
             size_t tilen9 = 0;

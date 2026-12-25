@@ -10212,6 +10212,200 @@ static void rewrite_generic_trait_consts_expr(RsModule *mod, RsExpr *e,
 
 
 
+void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
+
+                                  size_t tpc, RsTypeKind *ltypes, int *lsids) {
+
+        /* A bound parameter left at the i64 placeholder can be unified
+         * when exactly one impl of the bound trait has a concrete Self
+         * type matching the (already resolved) bound arguments. */
+        for (size_t bi9 = 0; bi9 < tpc; bi9++) {
+            const RsTypeParam *btp9 = &tps[bi9];
+            if (!btp9->trait_bound || btp9->is_const) continue;
+            if (!rs_type_is_unresolved(ltypes[bi9]) &&
+                !(ltypes[bi9] == RS_TY_I64 && lsids[bi9] < 0)) continue;
+            RsTypeKind bself9 = RS_TY_INFER; int bsid9 = -1; bool bmulti9 = false;
+            for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
+                const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
+                if (impl9->trait_len != btp9->trait_bound_len ||
+                    memcmp(impl9->trait_name, btp9->trait_bound, btp9->trait_bound_len) != 0) continue;
+                bool args_ok9 = true;
+                for (size_t ak9 = 0; ak9 < btp9->bound_arg_count; ak9++) {
+                    RsTypeKind want9 = btp9->bound_arg_types[ak9];
+                    int wsid9 = btp9->bound_arg_sids[ak9];
+                    int pj9 = rs_type_param_sid_index(wsid9);
+                    if (pj9 >= 0 && (size_t)pj9 < tpc) {
+                        want9 = ltypes[pj9]; wsid9 = lsids[pj9];
+                    }
+                    if (rs_type_is_unresolved(want9)) continue;
+                    if (ak9 < impl9->trait_arg_count) {
+                        RsTypeKind have9 = impl9->trait_arg_types[ak9];
+                        if (rs_type_is_unresolved(have9) ||
+                            rs_type_param_sid_index(impl9->trait_arg_sids[ak9]) >= 0) continue;
+                        if (have9 != want9 ||
+                            (have9 == RS_TY_STRUCT || have9 == RS_TY_ENUM ||
+                             have9 == RS_TY_PTR || have9 == RS_TY_SLICE ||
+                             have9 == RS_TY_TUPLE || have9 == RS_TY_ARRAY ||
+                             have9 == RS_TY_DYN) &&
+                            impl9->trait_arg_sids[ak9] != wsid9) { args_ok9 = false; break; }
+                    }
+                }
+                if (!args_ok9) continue;
+                const char *stn9 = impl9->type_name;
+                size_t stl9 = impl9->type_len;
+                if (btp9->bound_ref_self) {
+                    if (stl9 > 8 && memcmp(stn9, "__cf_ref", 8) == 0) {
+                        size_t spos9 = 8;
+                        while (spos9 < stl9 && stn9[spos9] >= '0' && stn9[spos9] <= '9') spos9++;
+                        if (spos9 < stl9 && stn9[spos9] == '_') { stn9 += spos9 + 1; stl9 -= spos9 + 1; }
+                        else continue;
+                    } else if (stl9 > 1 && stn9[0] == '&') {
+                        stn9++; stl9--;
+                        if (stl9 > 4 && memcmp(stn9, "mut ", 4) == 0) { stn9 += 4; stl9 -= 4; }
+                    } else continue;
+                }
+                RsTypeKind st9 = rs_parse_type_name(impl9->type_name, impl9->type_len);
+                int ssid9 = -1;
+                if (st9 == RS_TY_INFER) {
+                    ssid9 = rs_find_struct(mod, stn9, stl9);
+                    if (ssid9 >= 0 && mod->structs[ssid9].type_param_count > 0) continue;
+                    if (ssid9 >= 0) st9 = RS_TY_STRUCT;
+                    else {
+                        ssid9 = rs_find_enum(mod, stn9, stl9);
+                        if (ssid9 >= 0) st9 = RS_TY_ENUM;
+                    }
+                }
+                if (st9 == RS_TY_INFER) continue;
+                if (bself9 == RS_TY_INFER) { bself9 = st9; bsid9 = ssid9; }
+                else if (bself9 != st9 || bsid9 != ssid9) bmulti9 = true;
+            }
+            if (!bmulti9 && bself9 != RS_TY_INFER) {
+                ltypes[bi9] = bself9; lsids[bi9] = bsid9;
+            }
+        }
+
+        /* Bound-argument solving: `T: Convert<U>` with T known and
+         * U unresolved — bind U from the unique impl for T. */
+        for (size_t bi9 = 0; bi9 < tpc; bi9++) {
+            const RsTypeParam *btp9 = &tps[bi9];
+            if (!btp9->trait_bound || btp9->is_const) continue;
+            if (rs_type_is_unresolved(ltypes[bi9]) ||
+                (ltypes[bi9] == RS_TY_I64 && lsids[bi9] < 0))
+                continue;
+            const char *sname9 = NULL;
+            size_t snlen9 = 0;
+            char sbuf9[64];
+            if (ltypes[bi9] == RS_TY_STRUCT && lsids[bi9] >= 0 &&
+                (size_t)lsids[bi9] < mod->struct_count) {
+                sname9 = mod->structs[lsids[bi9]].name;
+                snlen9 = mod->structs[lsids[bi9]].name_len;
+            } else if (ltypes[bi9] == RS_TY_ENUM && lsids[bi9] >= 0 &&
+                       (size_t)lsids[bi9] < mod->enum_count) {
+                sname9 = mod->enums[lsids[bi9]].name;
+                snlen9 = mod->enums[lsids[bi9]].name_len;
+            } else {
+                const char *pn9 = rs_type_name(ltypes[bi9]);
+                if (!pn9) continue;
+                snprintf(sbuf9, sizeof(sbuf9), "%s", pn9);
+                sname9 = sbuf9;
+                snlen9 = strlen(sbuf9);
+            }
+            for (size_t ak9 = 0; ak9 < btp9->bound_arg_count; ak9++) {
+                int pj9 = rs_type_param_sid_index(btp9->bound_arg_sids[ak9]);
+                if (pj9 < 0 || (size_t)pj9 >= tpc) continue;
+                if (pj9 == (int)bi9) continue;
+                if (!rs_type_is_unresolved(ltypes[pj9]) &&
+                    !(ltypes[pj9] == RS_TY_I64 && lsids[pj9] < 0))
+                    continue;
+                RsTypeKind cand9 = RS_TY_INFER;
+                int csid9 = -1;
+                bool multi9 = false;
+                for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
+                    const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
+                    if (impl9->trait_len != btp9->trait_bound_len ||
+                        memcmp(impl9->trait_name, btp9->trait_bound,
+                               btp9->trait_bound_len) != 0)
+                        continue;
+                    if (impl9->type_len != snlen9 ||
+                        memcmp(impl9->type_name, sname9, snlen9) != 0)
+                        continue;
+                    if (ak9 >= impl9->trait_arg_count) continue;
+                    RsTypeKind have9 = impl9->trait_arg_types[ak9];
+                    int hsid9 = impl9->trait_arg_sids[ak9];
+                    if (rs_type_is_unresolved(have9) ||
+                        rs_type_param_sid_index(hsid9) >= 0)
+                        continue;
+                    if (cand9 == RS_TY_INFER) { cand9 = have9; csid9 = hsid9; }
+                    else if (cand9 != have9 || csid9 != hsid9) multi9 = true;
+                }
+                if (!multi9 && cand9 != RS_TY_INFER) {
+                    ltypes[pj9] = cand9;
+                    lsids[pj9] = csid9;
+                }
+            }
+        }
+
+        /* HRTB ref-subject solving: `for<'a> &'a T: Bar<'b>` with T
+         * unresolved — bind T from the unique `&Concrete` impl. */
+        for (size_t bi9 = 0; bi9 < tpc; bi9++) {
+            const RsTypeParam *btp9 = &tps[bi9];
+            if (!btp9->bound_ref_self || !btp9->trait_bound || btp9->is_const)
+                continue;
+            if (!rs_type_is_unresolved(ltypes[bi9]) &&
+                !(ltypes[bi9] == RS_TY_I64 && lsids[bi9] < 0))
+                continue;
+            RsTypeKind cand9 = RS_TY_INFER;
+            int csid9 = -1;
+            bool multi9 = false;
+            for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
+                const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
+                if (impl9->trait_len != btp9->trait_bound_len ||
+                    memcmp(impl9->trait_name, btp9->trait_bound,
+                           btp9->trait_bound_len) != 0)
+                    continue;
+                const char *tn9 = impl9->type_name;
+                size_t tl9 = impl9->type_len;
+                if (tl9 > 8 && memcmp(tn9, "__cf_ref", 8) == 0) {
+                    size_t spos9 = 8;
+                    while (spos9 < tl9 && tn9[spos9] >= '0' && tn9[spos9] <= '9')
+                        spos9++;
+                    if (spos9 < tl9 && tn9[spos9] == '_') spos9++;
+                    tn9 += spos9;
+                    tl9 -= spos9;
+                } else if (tl9 > 1 && tn9[0] == '&') {
+                    tn9++;
+                    tl9--;
+                    if (tl9 > 4 && memcmp(tn9, "mut ", 4) == 0) {
+                        tn9 += 4;
+                        tl9 -= 4;
+                    }
+                } else {
+                    continue;
+                }
+                RsTypeKind st9 = rs_parse_type_name(tn9, tl9);
+                int ssid9 = -1;
+                if (st9 == RS_TY_INFER) {
+                    ssid9 = rs_find_struct(mod, tn9, tl9);
+                    if (ssid9 >= 0 && mod->structs[ssid9].type_param_count > 0)
+                        continue;
+                    if (ssid9 >= 0) st9 = RS_TY_STRUCT;
+                    else {
+                        ssid9 = rs_find_enum(mod, tn9, tl9);
+                        if (ssid9 >= 0) st9 = RS_TY_ENUM;
+                    }
+                }
+                if (st9 == RS_TY_INFER) continue;
+                if (cand9 == RS_TY_INFER) { cand9 = st9; csid9 = ssid9; }
+                else if (cand9 != st9 || csid9 != ssid9) multi9 = true;
+            }
+            if (!multi9 && cand9 != RS_TY_INFER) {
+                ltypes[bi9] = cand9;
+                lsids[bi9] = csid9;
+            }
+        }
+
+}
+
 static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_idx,
 
 
@@ -10272,60 +10466,9 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-        /* A bound parameter left at the i64 placeholder can be unified
-         * when exactly one impl of the bound trait has a concrete Self
-         * type matching the (already resolved) bound arguments. */
-        for (size_t bi9 = 0; bi9 < tpl->type_param_count; bi9++) {
-            const RsTypeParam *btp9 = &tpl->type_params[bi9];
-            if (!btp9->trait_bound || btp9->is_const) continue;
-            if (!rs_type_is_unresolved(ltypes[bi9]) &&
-                !(ltypes[bi9] == RS_TY_I64 && lsids[bi9] < 0)) continue;
-            RsTypeKind bself9 = RS_TY_INFER; int bsid9 = -1; bool bmulti9 = false;
-            for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++) {
-                const RsTraitImpl *impl9 = &mod->trait_impls[ii9];
-                if (impl9->trait_len != btp9->trait_bound_len ||
-                    memcmp(impl9->trait_name, btp9->trait_bound, btp9->trait_bound_len) != 0) continue;
-                bool args_ok9 = true;
-                for (size_t ak9 = 0; ak9 < btp9->bound_arg_count; ak9++) {
-                    RsTypeKind want9 = btp9->bound_arg_types[ak9];
-                    int wsid9 = btp9->bound_arg_sids[ak9];
-                    int pj9 = rs_type_param_sid_index(wsid9);
-                    if (pj9 >= 0 && (size_t)pj9 < tpl->type_param_count) {
-                        want9 = ltypes[pj9]; wsid9 = lsids[pj9];
-                    }
-                    if (rs_type_is_unresolved(want9)) continue;
-                    if (ak9 < impl9->trait_arg_count) {
-                        RsTypeKind have9 = impl9->trait_arg_types[ak9];
-                        if (rs_type_is_unresolved(have9) ||
-                            rs_type_param_sid_index(impl9->trait_arg_sids[ak9]) >= 0) continue;
-                        if (have9 != want9 ||
-                            (have9 == RS_TY_STRUCT || have9 == RS_TY_ENUM ||
-                             have9 == RS_TY_PTR || have9 == RS_TY_SLICE ||
-                             have9 == RS_TY_TUPLE || have9 == RS_TY_ARRAY ||
-                             have9 == RS_TY_DYN) &&
-                            impl9->trait_arg_sids[ak9] != wsid9) { args_ok9 = false; break; }
-                    }
-                }
-                if (!args_ok9) continue;
-                RsTypeKind st9 = rs_parse_type_name(impl9->type_name, impl9->type_len);
-                int ssid9 = -1;
-                if (st9 == RS_TY_INFER) {
-                    ssid9 = rs_find_struct(mod, impl9->type_name, impl9->type_len);
-                    if (ssid9 >= 0 && mod->structs[ssid9].type_param_count > 0) continue;
-                    if (ssid9 >= 0) st9 = RS_TY_STRUCT;
-                    else {
-                        ssid9 = rs_find_enum(mod, impl9->type_name, impl9->type_len);
-                        if (ssid9 >= 0) st9 = RS_TY_ENUM;
-                    }
-                }
-                if (st9 == RS_TY_INFER) continue;
-                if (bself9 == RS_TY_INFER) { bself9 = st9; bsid9 = ssid9; }
-                else if (bself9 != st9 || bsid9 != ssid9) bmulti9 = true;
-            }
-            if (!bmulti9 && bself9 != RS_TY_INFER) {
-                ltypes[bi9] = bself9; lsids[bi9] = bsid9;
-            }
-        }
+        rs_solve_bound_params(mod, tpl->type_params,
+
+                            tpl->type_param_count, ltypes, lsids);
 
         tp_types = ltypes;
 
@@ -10545,6 +10688,22 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
             }
         }
 
+        /* HRTB ref-subject bounds (`&'a T: Bar`) are satisfied by an
+         * impl for &Concrete, registered under the synth ref name. */
+        bool ref_self_ok9 = false;
+        if (tpl->type_params[i].bound_ref_self) {
+            char synth9[256];
+            const char *pfxs9[3] = { "__cf_ref1_", "__cf_ref2_", "&" };
+            for (size_t pi9 = 0; pi9 < 3 && !ref_self_ok9; pi9++) {
+                size_t pl9 = strlen(pfxs9[pi9]);
+                if (pl9 + tl >= sizeof(synth9)) continue;
+                memcpy(synth9, pfxs9[pi9], pl9);
+                memcpy(synth9 + pl9, tn, tl);
+                if (has_trait_impl(mod, tb, tbl, synth9, pl9 + tl))
+                    ref_self_ok9 = true;
+            }
+        }
+
         bool trait_declared = rs_find_trait(mod, tb, tbl) >= 0;
 
 
@@ -10583,7 +10742,7 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-            !has_trait_impl(mod, tb, tbl, tn, tl) && trait_declared) {
+            !ref_self_ok9 && !has_trait_impl(mod, tb, tbl, tn, tl) && trait_declared) {
 
 
 

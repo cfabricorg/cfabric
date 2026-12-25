@@ -9209,6 +9209,39 @@ def test_general_ref_pattern_unsized():
     run_rs(src, expect_out="ok")
 
 
+def test_general_bound_solving():
+    # Type args are solved from trait bounds: Convert<U> impls pin
+    # U from T, and HRTB `&'a T: Bar` bounds pin T itself.
+    src = (
+        "trait Convert<Target> { fn convert(&self) -> Target; }\n"
+        "impl Convert<u32> for i16 { fn convert(&self) -> u32 { *self as u32 } }\n"
+        "fn test<T,U>(_: T, _: U) where T : Convert<U> {\n"
+        "    assert_eq!(std::mem::size_of::<U>(), 4);\n"
+        "}\n"
+        "fn main() {\n"
+        "    use std::default::Default;\n"
+        "    test(22_i16, Default::default());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src = (
+        "static mut COUNT: u32 = 1;\n"
+        "trait Bar<'a> { fn bar(&self); }\n"
+        "impl<'a, 'b> Bar<'b> for &'a u32 {\n"
+        "    fn bar(&self) { unsafe { COUNT *= 2; } }\n"
+        "}\n"
+        "fn foo1<T>(x: &T) where for<'a, 'b> &'a T: Bar<'b> { x.bar() }\n"
+        "fn main() {\n"
+        "    let x = 42;\n"
+        "    foo1(&x);\n"
+        "    unsafe { assert_eq!(COUNT, 2); }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9573,6 +9606,7 @@ def main():
     test_general_const_field_array_lengths()
     test_general_module_const_discriminant()
     test_general_ref_pattern_unsized()
+    test_general_bound_solving()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

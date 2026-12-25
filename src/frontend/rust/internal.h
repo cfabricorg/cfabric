@@ -636,6 +636,7 @@ typedef struct {
     bool has_default;
     RsTypeKind default_type;
     int default_sid;
+    bool bound_ref_self; /* HRTB where bound subject was &'a T / &'a mut T */
     bool has_fn_sig;
     RsTypeKind fn_arg_types[4];
     int fn_arg_sids[4];
@@ -1307,6 +1308,8 @@ int rs_instantiate_any_trait_default(RsModule *mod,
 
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);
+void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
+                           size_t tpc, RsTypeKind *ltypes, int *lsids);
 void rs_check_module_begin(RsModule *mod);
 void rs_check_crate(RsModule *mod, int crate);
 

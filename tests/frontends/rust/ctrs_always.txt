@@ -127,3 +127,5 @@ resolve-issue-2428.rs
 match-ref-unsized.rs
 vec-macro-with-brackets.rs
 issue-5917.rs
+where-for-self.rs
+traits-multidispatch-infer-convert-target.rs

@@ -27024,7 +27024,62 @@ static void parse_where_clause_bounds(RsParser *p, RsTypeParam *tps,
 
         } else {
 
-            skip_where_predicate(p);
+            /* HRTB ref-subject bound: for<'a, ..> &'a T: Trait —
+             * record on T so mono can solve T from the impl. */
+            bool captured9 = false;
+            if (cur(p)->kind == RS_TOK_FOR) {
+                RsLexer lx9 = p->lex;
+                rs_lex_next(&lx9);
+                if (lx9.cur.kind == RS_TOK_LT) {
+                    int hd9 = 0;
+                    do {
+                        if (lx9.cur.kind == RS_TOK_LT) hd9++;
+                        else if (lx9.cur.kind == RS_TOK_GT) hd9--;
+                        else if (lx9.cur.kind == RS_TOK_SHR && hd9 > 0)
+                            hd9 = hd9 >= 2 ? hd9 - 2 : 0;
+                        rs_lex_next(&lx9);
+                    } while (hd9 > 0 && lx9.cur.kind != RS_TOK_EOF);
+                }
+                if (lx9.cur.kind == RS_TOK_AMP) {
+                    rs_lex_next(&lx9);
+                    if (lx9.cur.kind == RS_TOK_LABEL) rs_lex_next(&lx9);
+                    if (lx9.cur.kind == RS_TOK_MUT) rs_lex_next(&lx9);
+                    if (lx9.cur.kind == RS_TOK_ID) {
+                        int ridx9 = -1;
+                        for (size_t i = 0; i < tp_count && i < 8; i++)
+                            if (tps[i].len == lx9.cur.text_len &&
+                                memcmp(tps[i].name, lx9.cur.text,
+                                       lx9.cur.text_len) == 0)
+                                ridx9 = (int)i;
+                        if (ridx9 >= 0) {
+                            rs_lex_next(&lx9);
+                            if (lx9.cur.kind == RS_TOK_COLON) {
+                                advance(p); /* for */
+                                if (cur(p)->kind == RS_TOK_LT) {
+                                    int hd9 = 1;
+                                    advance(p);
+                                    while (hd9 > 0 && cur(p)->kind != RS_TOK_EOF) {
+                                        if (cur(p)->kind == RS_TOK_LT) hd9++;
+                                        else if (cur(p)->kind == RS_TOK_GT) hd9--;
+                                        else if (cur(p)->kind == RS_TOK_SHR && hd9 > 0)
+                                            hd9 = hd9 >= 2 ? hd9 - 2 : 0;
+                                        advance(p);
+                                    }
+                                }
+                                advance(p); /* & */
+                                if (cur(p)->kind == RS_TOK_LABEL) advance(p);
+                                if (cur(p)->kind == RS_TOK_MUT) advance(p);
+                                advance(p); /* T */
+                                advance(p); /* : */
+                                tps[ridx9].bound_ref_self = true;
+                                parse_generic_param_bounds(p, &tps[ridx9]);
+                                captured9 = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!captured9) skip_where_predicate(p);
 
         }
 
@@ -37378,6 +37433,13 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     if (cur(p)->kind == RS_TOK_ID &&
 
         cur(p)->text_len == 5 && memcmp(cur(p)->text, "where", 5) == 0) {
+
+        /* Record bounds on the fn's type params via a cloned parser
+         * (the manual loop below still consumes the tokens). */
+        {
+            RsParser wp9 = *p;
+            parse_where_clause_bounds(&wp9, tps, tp_count);
+        }
 
         advance(p);
 
