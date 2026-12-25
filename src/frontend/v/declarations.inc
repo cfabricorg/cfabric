@@ -254,6 +254,42 @@ static void index_function(uint32_t id) {
     function_heads[bucket] = (uint16_t)(id + 1);
 }
 
+/* A manual destructor can free the receiver itself or just its children.
+ * Only the former needs separate storage for a stack value. */
+static bool releases_receiver(VLexer lex, CfStr receiver) {
+    unsigned depth = 0;
+    do {
+        if (lex.token.kind == '{') depth++;
+        if (lex.token.kind == '}') depth--;
+        if (lex.token.kind == V_FN) {
+            while (lex.token.kind && lex.token.kind != '{' && lex.token.kind != '}') v_advance(&lex);
+            if (lex.token.kind == '{') skip_block(&lex);
+            continue;
+        }
+        if (lex.token.kind == V_NAME && cf_str_eq(lex.token.text, CF_STR_LIT("free"))) {
+            VLexer arg = lex;
+            v_advance(&arg);
+            if (arg.token.kind == '(') {
+                v_advance(&arg);
+                bool cast = cf_str_eq(arg.token.text, CF_STR_LIT("voidptr"));
+                if (cast) {
+                    v_advance(&arg);
+                    if (arg.token.kind != '(') return false;
+                    v_advance(&arg);
+                }
+                if (cf_str_eq(arg.token.text, receiver)) {
+                    v_advance(&arg);
+                    if (cast && arg.token.kind != ')') return false;
+                    if (cast) v_advance(&arg);
+                    if (arg.token.kind == ')') return true;
+                }
+            }
+        }
+        v_advance(&lex);
+    } while (depth && lex.token.kind);
+    return false;
+}
+
 static uint16_t register_function(VParser *p, bool public, VAttributes attrs, uint16_t generic) {
     CfStr export_name = attrs.export_name;
     expect(p, V_FN, "a function declaration");
@@ -397,6 +433,8 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     function.name_column = (uint32_t)(name_start - line_start);
     function.attributes = attrs.metadata;
     function.body = p->lex;
+    if (function.receiver && record_type(function.receiver) && cf_str_eq(name.text, CF_STR_LIT("free")))
+        function.releases_receiver = releases_receiver(p->lex, names[1]);
     function.result = result;
     function.param_count = count;
     function.inactive = attrs.inactive;

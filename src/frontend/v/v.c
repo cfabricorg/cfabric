@@ -267,7 +267,7 @@ typedef struct {
     uint16_t string_abi_variant;
     bool sized_params;
     uint32_t mutable_visit;
-    bool public, direct_array_access, unsafe_call, inactive, borrow_receiver, noreturn, variadic, markused;
+    bool public, direct_array_access, unsafe_call, releases_receiver, inactive, borrow_receiver, noreturn, variadic, markused;
     VDeprecation deprecated;
 } VFunction;
 
@@ -7040,6 +7040,9 @@ static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bo
         args[0] = *receiver;
         if (parameter_bit(function->mutable_params, 0))
             args[0] = mutable_receiver(p, *receiver, function->receiver, at);
+        if (function->releases_receiver && !receiver->record_reference && !receiver->addressable_record &&
+            !receiver->stable_record && !pointer_type(receiver->type) && !record_of(function->receiver)->heap)
+            args[0] = retain_record_storage(p, args[0], at);
         if (function->borrow_receiver) args[0] = borrowed_receiver(p, args[0], function, at);
     }
     bool stderr_print = !receiver && function->param_count == 1 && function->params[0] == VT_STRING &&
@@ -10692,6 +10695,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (method < 0) method = find_method(p, value, member, true);
             /* V also permits a reflected call to a mutable method on a value receiver. */
             if (record_type(target) || reflected_call) value.writable = true;
+            if (record_type(target) && functions[method].releases_receiver) value.record_reference = true;
             VValue result = parse_function_call(p, method, &value, reflected_call);
             value = boxed_method_text(p, value, member, result);
             if (reflected_call && !option_type(value.type) && !result_type(value.type) && take(p, V_OR_BLOCK))
