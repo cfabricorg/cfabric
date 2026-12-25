@@ -8678,7 +8678,8 @@ static VValue operand(VParser *p) {
                 return parse_type_member(p, (uint16_t)owner_module, tok);
             }
             int module = v_find_import(&p->program->files[p->file], tok.text, false);
-            if (module < 0 && cf_str_eq(tok.text, p->program->modules[current_module(p)].name))
+            if (module < 0 && cf_str_eq(tok.text, p->program->modules[current_module(p)].name) &&
+                !find_global(current_module(p), tok.text) && !find_constant(current_module(p), tok.text))
                 module = current_module(p);
             if (module >= 0) {
                 v_advance(&p->lex);
