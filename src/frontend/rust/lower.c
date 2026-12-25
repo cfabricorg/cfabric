@@ -3159,18 +3159,19 @@ static void mark_reachable_fns(RsModule *mod, bool *keep) {
         bool root;
         if (small_crate) {
             root = !active_has_main || !fn->emitted_generic_copy ||
-                   fn_name_ends(fn, "__from");
+                   fn_name_ends(fn, "__from") || fn->is_trait_impl;
             if (!fn->emitted_generic_copy && !is_closure)
                 ((RsFn *)fn)->export_symbol = true;
         } else {
             bool local_trait = reach_trait_impl_is_dyn_trait(mod, fn);
+            bool any_trait_impl = fn->is_trait_impl;
             bool vec_index_overload =
                 (fn_name_ends(fn, "__index") || fn_name_ends(fn, "__index_mut")) &&
                 ((fn->name_len >= 5 && memcmp(fn->name, "Vec__", 5) == 0) ||
                  (fn->name_len >= 9 && memcmp(fn->name, "VecDeque__", 9) == 0));
             root = (fn->is_public && root_public_api) ||
                     part_owned_fn(fn, i) ||
-                    local_trait ||
+                    local_trait || any_trait_impl ||
                     fn->is_test ||
                     (fn->name_len == 4 && memcmp(fn->name, "main", 4) == 0) ||
                     fn_name_ends(fn, "__default") ||

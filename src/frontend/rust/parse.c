@@ -28785,7 +28785,9 @@ static bool builtin_trait_allows_generic_impl(const char *name, size_t len) {
 
            mg_text_eq(name, len, "IndexMut") ||
 
-           mg_text_eq(name, len, "Future");
+           mg_text_eq(name, len, "Future") ||
+           mg_text_eq(name, len, "Debug") ||
+           mg_text_eq(name, len, "Display");
 
 }
 
@@ -30076,6 +30078,7 @@ static void parse_impl(RsParser *p) {
                             }
 
                         }
+
 
                         RsGenericImplTpl *tpl = &s_generic_impls[s_generic_impl_count++];
 

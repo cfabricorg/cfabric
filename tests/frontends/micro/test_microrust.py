@@ -6695,6 +6695,22 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_struct_manual_debug():
+    # A manual Debug impl for a generic struct resolves for
+    # concrete instances created in checked expressions.
+    src = (
+        "struct Thingy { x: isize, y: isize }\n"
+        "impl std::fmt::Debug for Thingy { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"T\") } }\n"
+        "struct Poly<T> { x: T }\n"
+        "impl<T: std::fmt::Debug> std::fmt::Debug for Poly<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"{:?}\", self.x) } }\n"
+        "fn main() {\n"
+        "    println!(\"{:?}\", Poly { x: Thingy { x: 1, y: 2 } });\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="T\nok")
+
+
 def test_general_operator_overload_by_rhs_type():
     # Binary operators resolve to the trait impl whose RHS
     # parameter type matches (including __ov<hash> impl names
@@ -7732,6 +7748,7 @@ def main():
     test_general_glob_reexport_variant_path()
     test_general_str_contains_and_tuple_debug()
     test_general_operator_overload_by_rhs_type()
+    test_general_generic_struct_manual_debug()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()
