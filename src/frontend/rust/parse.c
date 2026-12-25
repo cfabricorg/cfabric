@@ -28984,9 +28984,24 @@ static void instantiate_trait_default_methods(RsModule *mod,
         memcpy(saved_setypes, s_active_subst_elem_types, sizeof(saved_setypes));
         memcpy(saved_sesids, s_active_subst_elem_sids, sizeof(saved_sesids));
         s_active_subst = true;
+        /* Trait arguments for this concrete impl, when recorded, give
+         * the trait parameters their real types in the copy; otherwise
+         * they stay unresolved for call-site patching. */
+        const RsTraitImpl *impl9 = NULL;
+        for (size_t ii9 = 0; ii9 < mod->trait_impl_count && !impl9; ii9++) {
+            const RsTraitImpl *cand9 = &mod->trait_impls[ii9];
+            if (cand9->is_template) continue;
+            if (cand9->type_len == inst_len &&
+                memcmp(cand9->type_name, inst_name, inst_len) == 0 &&
+                trait_names_match(cand9->trait_name, cand9->trait_len,
+                                  trait_name, trait_len))
+                impl9 = cand9;
+        }
         for (size_t k9 = 0; k9 < tpl->tp_count && k9 < 8; k9++) {
-            s_active_subst_types[k9] = RS_TY_UNKNOWN;
-            s_active_subst_sids[k9] = -1;
+            s_active_subst_types[k9] = (impl9 && k9 < impl9->trait_arg_count)
+                ? impl9->trait_arg_types[k9] : RS_TY_UNKNOWN;
+            s_active_subst_sids[k9] = (impl9 && k9 < impl9->trait_arg_count)
+                ? impl9->trait_arg_sids[k9] : -1;
             s_active_subst_consts[k9] = 0;
             s_active_subst_arr_lens[k9] = 0;
             s_active_subst_elem_types[k9] = RS_TY_INFER;

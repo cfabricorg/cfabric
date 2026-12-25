@@ -79,3 +79,7 @@ new-impl-syntax.rs
 issue-14564.rs
 issue-14940.rs
 issue-15444.rs
+trait-default-method-bound-subst.rs
+trait-default-method-bound-subst2.rs
+trait-default-method-bound-subst3.rs
+trait-default-method-bound-subst4.rs

@@ -7523,6 +7523,28 @@ def test_general_ref_pattern_binding_address_semantics():
     run_rs(src, expect_out="ok")
 
 
+def test_general_trait_default_generic_method_bound_subst():
+    # Generic trait default methods on primitive Self types: trait
+    # parameters bake from the impl's trait arguments, method type
+    # parameters specialize per call, and a bound parameter left at
+    # the i64 placeholder unifies to the unique matching impl Self.
+    src = (
+        "trait A<T> { fn g<U>(&self, x: T, y: U) -> (T, U) { (x, y) } }\n"
+        "impl A<i32> for i32 { }\n"
+        "impl<T> A<T> for u32 { }\n"
+        "fn f<T, U, V: A<T>>(i: V, j: T, k: U) -> (T, U) { i.g(j, k) }\n"
+        "trait B { fn h<W>(&self, x: W, y: W) -> (W, W) { (x, y) } }\n"
+        "impl B for isize { }\n"
+        "fn f2<T, V: B>(i: V, j: T, k: T) -> (T, T) { i.h(j, k) }\n"
+        "fn main() {\n"
+        "    assert_eq!(f(0, 1, 2), (1, 2));\n"
+        "    assert_eq!(f2(0, 1u8, 2u8), (1u8, 2u8));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7813,6 +7835,7 @@ def main():
     test_general_process_command_and_env_args()
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
+    test_general_trait_default_generic_method_bound_subst()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

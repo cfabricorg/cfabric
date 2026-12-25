@@ -4388,6 +4388,7 @@ static const RsFn *find_receiver_method(RsCheckCtx *ctx, const RsExpr *recv,
     mangled[ctl + 1] = '_';
     memcpy(mangled + ctl + 2, mname, ml);
     const RsFn *rf = find_fn(ctx->mod, mangled, ctl + 2 + ml);
+    if (!rf) rf = find_fn_incl_generic(ctx->mod, mangled, ctl + 2 + ml);
     if (!rf) {
         const char *alias = NULL;
         if (ctl == 3 && memcmp(tn, "i64", 3) == 0) alias = "isize";
@@ -4402,6 +4403,7 @@ static const RsFn *find_receiver_method(RsCheckCtx *ctx, const RsExpr *recv,
                 mangled[al + 1] = '_';
                 memcpy(mangled + al + 2, mname, ml);
                 rf = find_fn(ctx->mod, mangled, al + 2 + ml);
+                if (!rf) rf = find_fn_incl_generic(ctx->mod, mangled, al + 2 + ml);
             }
         }
     }
@@ -4672,7 +4674,7 @@ static void reserve_fn_slots(RsModule *mod, size_t extra) {
 static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
                                         const RsExpr *recv,
                                         const RsExprList *args) {
-    if (!fn || !fn->generic_impl_body || fn->param_count > 16) return fn;
+    if (!fn || (!fn->generic_impl_body && fn->type_param_count == 0) || fn->param_count > 16) return fn;
     RsParam tmp[16];
     for (size_t i = 0; i < fn->param_count; i++) tmp[i] = fn->params[i];
     if (recv && fn->param_count > 0 &&
@@ -15986,12 +15988,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
         }
-        if ((recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) ||
+        if (!find_receiver_method(ctx, recv, e->u.method_call.name, e->u.method_call.name_len) &&
+            ((recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) ||
             recv->type == RS_TY_INFER || recv->type == RS_TY_UNKNOWN ||
             (recv->type == RS_TY_PTR && !recv_ptr_aggregate &&
              !ptr_has_real_method && !recv_fn_ptr_generic) ||
             recv_unresolved_ptr ||
-            recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) {
+            recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY)) {
             if (e->u.method_call.name_len == 3 &&
                 memcmp(e->u.method_call.name, "fmt", 3) == 0 &&
                 e->u.method_call.args.count == 1) {
@@ -16296,6 +16299,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         memcpy(mangled + ctlen + 2, e->u.method_call.name, mlen);
         size_t flen = ctlen + 2 + mlen;
         const RsFn *fn = find_fn(ctx->mod, mangled, flen);
+        if (!fn) fn = find_fn_incl_generic(ctx->mod, mangled, flen);
         if (!fn || fn->param_count != e->u.method_call.args.count + 1)
             fn = find_overloaded_method(ctx->mod, tname, ctlen,
                                         e->u.method_call.name, mlen, recv,
@@ -16328,6 +16332,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     amangled[al + 1] = '_';
                     memcpy(amangled + al + 2, e->u.method_call.name, mlen);
                     fn = find_fn(ctx->mod, amangled, al + 2 + mlen);
+                    if (!fn) fn = find_fn_incl_generic(ctx->mod, amangled, al + 2 + mlen);
                 }
             }
         }
@@ -16775,7 +16780,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                    (int)e->u.method_call.name_len, e->u.method_call.name,
                                    fn->param_count - 1, e->u.method_call.args.count);
         }
-        if (fn->generic_impl_body)
+        if (fn->generic_impl_body || fn->type_param_count > 0)
             fn = specialize_shared_fn(ctx, fn, recv, &e->u.method_call.args);
         /* Patch unresolved parameter types from the receiver and
 
