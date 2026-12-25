@@ -8867,6 +8867,25 @@ def test_general_drop_exactly_once_moves():
     run_rs(src, expect_out="ok")
 
 
+def test_general_channel_unit_payload():
+    # Zero-sized channel payloads (inferred or explicit) round-trip.
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "fn main() {\n"
+        "    let (tx, rx) = channel();\n"
+        "    tx.send(()).unwrap();\n"
+        "    let n: () = rx.recv().unwrap();\n"
+        "    assert_eq!(n, ());\n"
+        "    let (tx, rx) = channel::<()>();\n"
+        "    tx.send(()).unwrap();\n"
+        "    let n: () = rx.recv().unwrap();\n"
+        "    assert_eq!(n, ());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9212,6 +9231,7 @@ def main():
     test_general_cfg_on_macro_rules()
     test_general_macro_body_comments_and_nested()
     test_general_drop_exactly_once_moves()
+    test_general_channel_unit_payload()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

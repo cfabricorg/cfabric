@@ -6318,17 +6318,26 @@ static Value method(Lower *l, const RsExpr *e) {
                     !(at9.kind == et.kind && at9.id == et.id))
                     et = at9;
             }
-            Value v = typed_expr(l, list->items[0], et);
+            /* Zero-sized elements (e.g. ()) ride in synthetic i64
+             * slots so queue byte-length/count math stays sane. */
+            Type stor_et = (et.kind == RS_TY_VOID ||
+                            rs_type_is_unresolved(et.kind) ||
+                            layout(l, et).size == 0)
+                               ? scalar(RS_TY_I64)
+                               : et;
+            Value v = typed_expr(l, list->items[0], stor_et);
+            if (v.type.kind == RS_TY_VOID && stor_et.kind != RS_TY_VOID)
+                v = value(stor_et, num(0));
             {
                 Wire used = load(scalar(RS_TY_I64), handle, 8);
                 unsigned fresh = label();
                 branch(OP_BRNZ, cmp(CC_NE, used, num(0)), fresh);
-                vec_init_field(l, handle, et, num(0));
-                unsigned esz0 = layout(l, et).size ? layout(l, et).size : 1;
+                vec_init_field(l, handle, stor_et, num(0));
+                unsigned esz0 = layout(l, stor_et).size;
                 store(scalar(RS_TY_I64), handle, 8, num(esz0));
                 mark(fresh);
             }
-            vec_push_field(l, handle, et, v);
+            vec_push_field(l, handle, stor_et, v);
             if (rt.kind == RS_TY_ENUM && rt.id >= 0 &&
                 (size_t)rt.id < l->mod->enum_count) {
                 const RsEnumDef *ed = &l->mod->enums[rt.id];
@@ -6360,13 +6369,20 @@ static Value method(Lower *l, const RsExpr *e) {
                      (et.kind == RS_TY_I64 && et.id < 0)) &&
                     !rs_type_is_unresolved(pt.kind) && pt.kind != RS_TY_VOID)
                     et = pt;
-                Wire out = frame(l, et);
-                unsigned esz0 = layout(l, et).size ? layout(l, et).size : 1;
+                /* Zero-sized payloads were stored in synthetic i64
+                 * slots by send (see above). */
+                Type fet = (et.kind == RS_TY_VOID ||
+                            rs_type_is_unresolved(et.kind) ||
+                            layout(l, et).size == 0)
+                               ? scalar(RS_TY_I64)
+                               : et;
+                Wire out = frame(l, fet);
+                unsigned esz0 = layout(l, fet).size;
                 Wire used = load(scalar(RS_TY_I64), handle, 8);
                 Wire esz = mux(cmp(CC_NE, used, num(0)), used, num(esz0));
                 Wire rargs[5] = { handle, esz, num(0), out, num(0) };
                 (void)vec_cfrt_call(l, "cf_vec_remove", scalar(RS_TY_I32), rargs, 5);
-                Value pv = fetch(l, et, out, 0);
+                Value pv = fetch(l, fet, out, 0);
                 put(l, dest, layout(l, rt).offsets[0], convert(l, pt, pv));
             }
             jump(done);
