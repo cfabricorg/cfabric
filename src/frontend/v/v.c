@@ -113,7 +113,7 @@ typedef struct {
     bool record_reference; /* A mut parameter or reference receiver passed by address. */
     bool iteration_ref; /* A mutable for-in binding backed by the collection. */
     bool failure, numeric_literal, global_record, borrowed_option, reflected_option, reflected_enum, mutable_reference;
-    bool boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
+    bool single_c_byte, boxed_argument, fresh_array, slice_view, fixed_slice, sort_reference, untyped_float, untyped_integer, pointer_identity, local_method;
 } VValue;
 
 typedef struct {
@@ -213,7 +213,7 @@ typedef struct {
     uint16_t slot, buffer_slot, string_size_slot;
     VType type, expected, fallback_payload;
     uint32_t offset, pending_enum, none_label;
-    bool has_string_size, discard, returns_result, infer_match_integer;
+    bool writable_array, has_string_size, discard, returns_result, infer_match_integer;
 } VJoin;
 
 typedef struct {
@@ -1293,6 +1293,9 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return value;
     }
     VType target = single_pointer_target(type);
+    if (p->unsafe && type == VT_BYTE && value.type == VT_C_STRING && value.single_c_byte &&
+        g_cf.nodes[value.wire].op == OP_STR_ADDR)
+        return constant(p, type, (unsigned char)g_cf.str_pool[g_cf.nodes[value.wire].imm]);
     if (underlying(value.type) == VT_C_STRING && integer_width(underlying(target)) == 8) {
         value.type = type;
         return value;
@@ -4828,6 +4831,7 @@ static VValue join_value(VParser *p, VJoin join) {
     }
     if (record_type(join.type)) return stack_record(p, join.type, join.offset);
     VValue value = read_slot(p, join.type, join.slot);
+    value.writable = join.writable_array;
     if (join.type == VT_I32) value = normalize_register(p, value);
     if (join.buffer_slot) value.buffer_storage = read_slot(p, VT_POINTER, join.buffer_slot - 1).wire + 1;
     if (join.has_string_size) value.string_size = read_slot(p, VT_INT, join.string_size_slot - 1).wire + 1;
@@ -4864,6 +4868,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             (value.iteration_address && pointer_type(join->expected)))
             value = coerce(p, join->expected, value, at, false);
         join->type = value.type;
+        join->writable_array = array_type(value.type) && !array_of(value.type).length;
         if (record_type(value.type)) {
             const VRecord *record = record_of(value.type);
             join->offset = reserve_stack(p, record->size, record->alignment);
@@ -4874,6 +4879,7 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             if (underlying(value.type) == VT_STRING) join->string_size_slot = typed_slot(p, VT_INT) + 1;
         }
     }
+    join->writable_array &= value.writable;
     value = snapshot_array_value(p, coerce(p, join->type, value, at, false));
     if (array_type(value.type) && array_of(value.type).length) {
         value = transfer_array_value(p, value, p->array_scope);
@@ -7439,11 +7445,14 @@ static void branch_on_application_address(VParser *p, VValue address, uint32_t f
     jump(p, loop);
 }
 
-static VValue free_raw_bytes(VParser *p, int at) {
+static VValue free_raw_bytes(VParser *p, int at, const VValue *receiver) {
     if (!p->unsafe) cf_die(at, "V: free requires unsafe");
     const VType params[] = {VT_POINTER};
     VValue args[MAX_CALL_ARGS];
-    parse_args(p, params, 0, 1, (VParameterMask){0}, false, args);
+    if (receiver) {
+        expect(p, ')', "')' after free");
+        args[0] = coerce(p, VT_POINTER, *receiver, at, false);
+    } else parse_args(p, params, 0, 1, (VParameterMask){0}, false, args);
     if (args[0].buffer_storage) {
         VValue storage = {.type = VT_POINTER, .wire = args[0].buffer_storage - 1};
         uint32_t unchecked = label(p);
@@ -7769,7 +7778,7 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("vcalloc_heap")))
         return parse_vcalloc_heap(p, name.line);
     if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("free")))
-        return free_raw_bytes(p, name.line);
+        return free_raw_bytes(p, name.line, NULL);
     if (id < 0 && local && module == V_BUILTIN_NAMESPACE &&
         cf_str_eq(name.text, CF_STR_LIT("_memory_panic")))
         return allocation_failure(p);
@@ -8334,7 +8343,9 @@ static VValue operand(VParser *p) {
     }
     if (take(p, V_CSTRING)) {
         tok.text = cf_str(tok.text.ptr + 1, tok.text.len - 1);
-        VValue value = literal(p, v_store_string(tok));
+        uint32_t offset = v_store_string(tok);
+        VValue value = literal(p, offset);
+        value.single_c_byte = g_cf.str_used == offset + 2;
         if (!p->lex.newline_before && kind(p) == '(' && peek(p) == ')') {
             v_advance(&p->lex);
             v_advance(&p->lex);
@@ -8982,13 +8993,7 @@ static VValue mutable_map_reference(VParser *p, VValue reference, VType target) 
 static VValue scalar_pointer_index(VParser *p, VValue pointer, int at) {
     if (!p->unsafe) cf_die(at, "V: indexing a %s pointer requires unsafe",
                            byte_pointer(pointer.type) ? "byte" : "scalar");
-    bool negative_literal = kind(p) == '-' && peek(p) == V_INTEGER;
     VValue index = expression(p, 1);
-    if (negative_literal && !translated_file(p)) {
-        const Node *value = &g_cf.nodes[index.wire];
-        if (value->op == OP_CONST && g_cf.consts[value->imm] < 0)
-            cf_die(at, "V: negative pointer index");
-    }
     expect(p, ']', "']' after pointer index");
     return offset_scalar_pointer(p, pointer, index, OP_ADD, at);
 }
@@ -10313,6 +10318,10 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             if (entry >= 0 && !record_of(value.type)->fields[entry].interface_field) {
                 VValue result = parse_interface_method(p, value, member);
                 value = boxed_method_text(p, value, member, result);
+                continue;
+            }
+            if (method < 0 && byte_pointer(value.type) && cf_str_eq(member.text, CF_STR_LIT("free"))) {
+                value = free_raw_bytes(p, member.line, &value);
                 continue;
             }
             if (method < 0 && (byte_pointer(value.type) || underlying(value.type) == VT_C_STRING) &&
@@ -12822,7 +12831,7 @@ static bool parenthesized_index_update(VParser *p, bool lower) {
             VType target = scalar_pointer_target(pointer.type);
             expect(p, '[', "'[' after indexed expression");
             VValue address;
-            if (array_type(pointer.type) && pointer.slice_view) {
+            if (array_type(pointer.type)) {
                 if (!pointer.writable) cf_die(line(p), "V: indexed assignment requires a mutable array");
                 target = array_of(pointer.type).element;
                 VValue index = subscript_expression(p, end.token.line);
