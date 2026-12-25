@@ -1618,8 +1618,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             find_user_trait_method(l, bt9, "fmt", type(RS_TY_INFER, -1)) >= 0)
             any_fmt_arg = true;
     }
+    /* Evaluate each argument exactly once: the manual {:?} path
+     * below reuses these values instead of re-evaluating, which
+     * would run side-effecting calls (it.next(), pop(), ...)
+     * twice. */
+    Value argvals[MAX_CALL_ARGS];
     for (size_t i = 0; i < args->count; i++) {
         Value v = expression(l, args->items[i]);
+        argvals[i] = v;
         if (v.type.kind == RS_TY_PTR && v.hi == WIRE_NONE &&
             v.type.id >= 0 && (size_t)v.type.id < l->mod->ptr_count &&
             l->mod->ptrs[v.type.id].elem_type == RS_TY_STRUCT &&
@@ -1783,7 +1789,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     fmt_append_range_grow(l, &buf, capw9, &pos, literal(run, run_len), num((int64_t)run_len));
                     run_len = 0;
                 }
-                Value v = expression(l, args->items[use_argi]);
+                Value v = argvals[use_argi];
                 Type at = expr_type(args->items[use_argi]);
                 bool handled_debug = false;
                 if (spec_kind == '?' || spec_kind == 0) {

@@ -7950,6 +7950,24 @@ def test_general_cell_new_none_contextual():
     run_rs(src, expect_out="ok")
 
 
+def test_general_print_single_eval():
+    # print_expr evaluated format arguments twice (once to decide
+    # printf-vs-manual, once in the manual {:?} path), so
+    # side-effecting calls like it.next() ran twice and shifted
+    # the sequence. See print_expr argvals cache.
+    src = (
+        "fn main() {\n"
+        "    let mut it = vec![1, 2, 3].into_iter();\n"
+        "    println!(\"n1={:?}\", it.next());\n"
+        "    println!(\"n2={:?}\", it.next());\n"
+        "    assert_eq!(format!(\"{:?}\", it.next()), \"Some(3)\");\n"
+        "    assert_eq!(it.next(), None);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="n1=Some(1)\nn2=Some(2)\nok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8258,6 +8276,7 @@ def main():
     test_general_string_from()
     test_general_string_embedded_nul()
     test_general_cell_new_none_contextual()
+    test_general_print_single_eval()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
