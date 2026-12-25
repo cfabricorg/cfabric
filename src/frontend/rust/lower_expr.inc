@@ -4405,7 +4405,36 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         return fetch(l, rt, accw9, 0);
     }
     if ((named(name, len, "min") || named(name, len, "max")) && !args->count) {
-        return iter_option(l, rdef->option_enum, false, unit());
+        bool is_max = named(name, len, "max");
+        Type rt = expr_type(e);
+        Binding result = temporary(l, type(RS_TY_ENUM, rdef->option_enum));
+        set(l, result, iter_option(l, rdef->option_enum, false, unit()));
+        unsigned loop = label(), have = label(), better = label(), done = label();
+        mark(loop);
+        Value next = iter_next_option(l, recv_def_id, recv.w);
+        const RsEnumDef *ed = &l->mod->enums[next.type.id];
+        int some_v = rs_find_enum_variant(ed, "Some", 4);
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next), num(some_v)), have);
+        jump(done);
+        mark(have);
+        Value item = payload(l, next, some_v);
+        Value cur = get(l, result);
+        branch(OP_BRNZ, cmp(CC_EQ, tag(l, cur), num(some_v)), better);
+        set(l, result, iter_option(l, rdef->option_enum, true, item));
+        jump(loop);
+        mark(better);
+        Value best = payload(l, cur, some_v);
+        Wire better_w = binary(l, is_max ? RS_BIN_GT : RS_BIN_LT, item, best).w;
+        unsigned skip = label();
+        branch(OP_BRZ, better_w, skip);
+        set(l, result, iter_option(l, rdef->option_enum, true, item));
+        mark(skip);
+        jump(loop);
+        mark(done);
+        Value out = get(l, result);
+        if (rt.kind == RS_TY_ENUM && rt.id >= 0 && rt.id != rdef->option_enum)
+            out = iter_convert_option(l, out, rt.id);
+        return out;
     }
     if (named(name, len, "next") && !args->count)
         return iter_next_option(l, recv_def_id, recv.w);

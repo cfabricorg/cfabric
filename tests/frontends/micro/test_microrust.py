@@ -7968,6 +7968,21 @@ def test_general_print_single_eval():
     run_rs(src, expect_out="n1=Some(1)\nn2=Some(2)\nok")
 
 
+def test_general_iter_min_max():
+    # Iterator::min/max were stubbed to always return None in
+    # iter_method. They now fold with a real comparison loop.
+    src = (
+        "fn main() {\n"
+        "    assert_eq!(vec![3, 1, 2].into_iter().min(), Some(1));\n"
+        "    assert_eq!(vec![3, 1, 2].into_iter().max(), Some(3));\n"
+        "    assert_eq!(Vec::<i32>::new().into_iter().max(), None);\n"
+        "    assert_eq!(vec![\"b\", \"a\"].into_iter().min(), Some(\"a\"));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8277,6 +8292,7 @@ def main():
     test_general_string_embedded_nul()
     test_general_cell_new_none_contextual()
     test_general_print_single_eval()
+    test_general_iter_min_max()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
