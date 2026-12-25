@@ -8300,6 +8300,23 @@ static VValue operand(VParser *p) {
         }
         return literal(p, v_store_string_text(name, tok.line));
     }
+    if (kind(p) == '$' && cf_str_eq(tok.text, CF_STR_LIT("$res"))) {
+        if (!p->in_defer || !p->result_type || result_type(p->result_type))
+            cf_die(tok.line, "V: $res requires a value return in defer");
+        v_advance(&p->lex);
+        expect(p, '(', "'(' after $res");
+        bool tuple = tuple_type(p->result_type);
+        int64_t index = 0;
+        if (tuple) index = signed_integer_literal(expect(p, V_INTEGER, "a return index"), false, VT_INT);
+        expect(p, ')', "')' after $res");
+        if (!record_type(p->result_type) && p->return_slot == WIRE_NONE)
+            cf_die(tok.line, "V: no saved return value for $res");
+        VValue result = read_slot(p, p->result_type, record_type(p->result_type) ? 0 : p->return_slot);
+        if (!tuple) return result;
+        const VRecord *record = record_of(result.type);
+        if (index < 0 || index >= record->field_count) cf_die(tok.line, "V: $res index out of bounds");
+        return load_field(p, result, &record->fields[index]);
+    }
     if (kind(p) == V_CT_EVAL || (kind(p) == '$' && tok.text.len > 1)) {
         VStaticValue value = parse_comptime_value(p);
         if (!integer_width(value.type) && !floating(value.type) && value.type != VT_STRING && value.type != VT_BOOL)
@@ -13836,7 +13853,7 @@ static void record_defer(VParser *p) {
 static void emit_return(VParser *p, VValue value) {
     uint16_t saved = p->return_slot;
     if (value.type != VT_VOID && (p->defer_count || p->root_defer_count || saved != WIRE_NONE)) {
-        if (saved == WIRE_NONE) saved = typed_slot(p, value.type);
+        if (saved == WIRE_NONE) p->return_slot = saved = typed_slot(p, value.type);
         write_slot(p, saved, value);
     }
     if (p->function_defer_base != WIRE_NONE) {
