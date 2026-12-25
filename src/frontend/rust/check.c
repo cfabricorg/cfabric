@@ -1897,22 +1897,9 @@ static bool check_expr_is_mut_place(RsCheckCtx *ctx, const RsExpr *e) {
 static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
                                     RsExpr *pat, bool bind_mut);
 
-/* Base sym index of the match arm currently registering pattern
- * bindings, or (size_t)-1 outside arm pattern checking. Or-pattern
- * alternatives must register each binding name once per arm so
- * checker sym indices match lowering bind slots for whichever
- * alternative is taken at runtime. */
-static size_t s_arm_sym_base = (size_t)-1;
-
 static void push_pattern_binding(RsCheckCtx *ctx, const char *name, size_t len,
                                  bool is_mut, bool is_ref, RsTypeKind ty, int sid,
                                  RsSpan span) {
-    if (s_arm_sym_base != (size_t)-1) {
-        for (size_t si9 = s_arm_sym_base; si9 < ctx->sym_count; si9++)
-            if (ctx->syms[si9].len == len &&
-                memcmp(ctx->syms[si9].name, name, len) == 0)
-                return;
-    }
     if (is_ref) {
         int pid = rs_intern_ptr(ctx->mod, ty, sid, is_mut);
         push_sym_full(ctx, name, len, is_mut, RS_TY_PTR, pid, ty, sid, 0, span);
@@ -10809,7 +10796,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
             RsMatchArm *arm = &e->u.match_expr.arms[i];
             size_t saved = ctx->sym_count;
-            s_arm_sym_base = saved;
             for (size_t j = 0; j < arm->pat_count; j++) {
                 RsMatchPat *pat = &arm->pats[j];
                 if (!pat->is_wildcard) {
@@ -11106,7 +11092,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
-            s_arm_sym_base = (size_t)-1;
             if (arm->guard) check_expr(ctx, arm->guard);
             check_expr(ctx, arm->body);
             ctx->sym_count = saved;
