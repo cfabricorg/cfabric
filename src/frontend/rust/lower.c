@@ -101,6 +101,12 @@ typedef struct {
     Type pending_spawn_types[16];
     Type pending_spawn_rets[16];
     unsigned pending_spawn_count;
+    /* Per-closure-fn env blocks for env-converted move captures
+     * (fn index -> env wire), allocated lazily at first direct
+     * call in a host fn and reset between host fns. */
+    Wire *closure_envs;
+    int closure_env_created[64];
+    unsigned closure_env_created_count;
 } Lower;
 
 static Value expression(Lower *l, const RsExpr *e);
@@ -2994,6 +3000,9 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         l->temp_count = 0;
     }
     l->pending_spawn_count = 0;
+    for (unsigned cei9 = 0; cei9 < l->closure_env_created_count; cei9++)
+        l->closure_envs[l->closure_env_created[cei9]] = WIRE_NONE;
+    l->closure_env_created_count = 0;
     /* Initialize fn-pointer statics with their target's code
      * address (global initializers cannot encode relocations). */
     if (l->core - g_cf.cores == g_cf.main_core_id && l->static_offs) {
@@ -3903,6 +3912,11 @@ void rs_lower_module(RsModule *mod, const char *path) {
     l.drops = rs_alloc(&mod->arena, mod->struct_count * sizeof(int));
     l.fn_core = rs_alloc(&mod->arena, mod->fn_count * sizeof(int));
     l.fn_ext = rs_alloc(&mod->arena, mod->fn_count * sizeof(int));
+    l.closure_envs = rs_alloc(&mod->arena,
+                              (mod->fn_count ? mod->fn_count : 1) * sizeof(Wire));
+    for (size_t i = 0; i < mod->fn_count; i++)
+        l.closure_envs[i] = WIRE_NONE;
+    l.closure_env_created_count = 0;
     l.evaluating = rs_alloc(&mod->arena, mod->const_count * sizeof(bool));
     l.static_offs = rs_alloc(&mod->arena,
                              (mod->const_count ? mod->const_count : 1) *
@@ -4070,6 +4084,29 @@ void rs_lower_module(RsModule *mod, const char *path) {
                  (size_t)fn->params[0].struct_id < mod->enum_count &&
                  l.enum_drops[fn->params[0].struct_id] < 0)
             l.enum_drops[fn->params[0].struct_id] = (int)i;
+    }
+    /* Env-convert mutable by-value closure captures: turn them
+     * into by-ref params backed by an env block (direct calls:
+     * per-host env allocated at first call in invoke forwarding;
+     * dyn calls: the existing make_dyn_callable env, whose slots
+     * indirect dispatch passes by address), so FnMut move
+     * captures persist across calls. */
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        RsFn *fn = &mod->fns[i];
+        if (fn->name_len < 12 || memcmp(fn->name, "_rs_closure_", 12) != 0)
+            continue;
+        if (!fn->closure_cap_count ||
+            fn->closure_cap_count > fn->param_count)
+            continue;
+        for (size_t pi9 = fn->param_count - fn->closure_cap_count;
+             pi9 < fn->param_count; pi9++) {
+            RsParam *pp9 = &fn->params[pi9];
+            if (!pp9->is_mut || pp9->is_ref) continue;
+            if (pp9->type == RS_TY_SLICE || pp9->type == RS_TY_DYN)
+                continue;
+            pp9->env_capture = true;
+            pp9->is_ref = true;
+        }
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];

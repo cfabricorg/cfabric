@@ -12013,13 +12013,22 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                     argv[n++] = av.w;
                     if (pair(pt)) argv[n++] = av.hi;
                 }
+                /* Env base for env-converted captures is tv.w (the
+                 * dyn env pointer) in both dyn layouts. */
+                Wire envbase9 = tv.w;
                 for (size_t ci = 0; ci < cf->closure_cap_count; ci++) {
                     const RsParam *p = &cf->params[call_arity + ci];
                     Type ct = param_type(p);
-                    Value cv = iter_load_value(l, tv.w, (unsigned)(ci * 16), ct);
                     if (n + 1 + pair(ct) > MAX_CALL_ARGS)
                         cf_micro_diag_error_at(e->span.line, e->span.col,
                                                "too many dyn closure captures");
+                    if (p->env_capture) {
+                        /* Env-converted capture: param is by-ref into
+                         * the env slot (16B stride in the dyn env). */
+                        argv[n++] = offset(envbase9, (unsigned)(ci * 16));
+                        continue;
+                    }
+                    Value cv = iter_load_value(l, tv.w, (unsigned)(ci * 16), ct);
                     argv[n++] = cv.w;
                     if (pair(ct)) argv[n++] = cv.hi;
                 }

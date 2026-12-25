@@ -290,6 +290,65 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             Type t = type(p->type, p->struct_id);
             Binding *bp = &l->locals[li];
             Value v = get(l, *bp);
+            if (p->env_capture) {
+                /* Move capture persisted in a per-closure env block:
+                 * allocated on first call in this host fn and
+                 * initialized from the host locals (a move); forward
+                 * the env slot by address (param turned by-ref). */
+                int fidx9 = (int)(fn - l->mod->fns);
+                Wire env9 = l->closure_envs[fidx9];
+                if (env9 == WIRE_NONE) {
+                    unsigned total9 = 0;
+                    for (size_t pi9 = call_arity2; pi9 < fn->param_count; pi9++) {
+                        if (!fn->params[pi9].env_capture) continue;
+                        Type pt9 = type(fn->params[pi9].type,
+                                        fn->params[pi9].struct_id);
+                        total9 += (layout(l, pt9).size + 7u) & ~7u;
+                    }
+                    if (!total9) total9 = 8;
+                    env9 = stack_bytes(l, total9, 8);
+                    l->closure_envs[fidx9] = env9;
+                    if (l->closure_env_created_count < 64)
+                        l->closure_env_created[l->closure_env_created_count++] = fidx9;
+                    unsigned ioff9 = 0;
+                    for (size_t pi9 = call_arity2; pi9 < fn->param_count; pi9++) {
+                        const RsParam *pp9 = &fn->params[pi9];
+                        if (!pp9->env_capture) continue;
+                        Type pt9 = type(pp9->type, pp9->struct_id);
+                        int li9 = -1;
+                        for (unsigned lj9 = l->count; lj9 > 0; lj9--) {
+                            size_t ln9 = l->local_name_lens[lj9 - 1];
+                            const char *lname9 = l->local_names[lj9 - 1];
+                            if ((ln9 == pp9->name_len &&
+                                 memcmp(lname9, pp9->name, ln9) == 0) ||
+                                (ln9 > pp9->name_len + 1 &&
+                                 memcmp(lname9 + ln9 - pp9->name_len,
+                                        pp9->name, pp9->name_len) == 0 &&
+                                 lname9[ln9 - pp9->name_len - 1] == '_')) {
+                                li9 = (int)(lj9 - 1);
+                                break;
+                            }
+                        }
+                        if (li9 >= 0) {
+                            Binding *bp9 = &l->locals[li9];
+                            Value vv9 = convert(l, pt9, get(l, *bp9));
+                            put(l, offset(env9, ioff9), 0, vv9);
+                            if (record(l, pt9))
+                                live_clear_binding(l, *bp9);
+                        }
+                        ioff9 += (layout(l, pt9).size + 7u) & ~7u;
+                    }
+                }
+                unsigned off9 = 0;
+                for (size_t pi9 = call_arity2; pi9 < i; pi9++) {
+                    if (!fn->params[pi9].env_capture) continue;
+                    Type pt9 = type(fn->params[pi9].type,
+                                    fn->params[pi9].struct_id);
+                    off9 += (layout(l, pt9).size + 7u) & ~7u;
+                }
+                argv[n++] = offset(env9, off9);
+                continue;
+            }
             /* By-ref record capture: pass the host frame itself;
              * converting to the (possibly placeholder) sibling
              * instance would copy the frame and lose aliasing. */

@@ -614,6 +614,7 @@ typedef struct {
     bool is_mut;
     bool is_ref;
     bool is_closure_capture; /* synthetic trailing capture arg from specialization */
+    bool env_capture; /* lowering: move capture persisted in a per-host env block (param turned by-ref) */
     RsTypeKind type;
     int struct_id;
     RsTypeKind elem_type;

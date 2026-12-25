@@ -9773,6 +9773,33 @@ def test_general_recv_replays_staged_thread():
     run_rs(src, expect_out="got 42\ndone")
 
 
+def test_general_fnmut_move_capture_persists():
+    # A move closure capturing a mutable variable keeps its own
+    # captured state across calls (host variable untouched), both
+    # for direct calls and through a generic FnMut host.
+    src = (
+        "fn apply<F: FnMut() -> i32>(mut f: F) -> i32 { f() + f() }\n"
+        "fn main() {\n"
+        "    let mut counter = 0;\n"
+        "    let v = {\n"
+        "        let mut tick = move || { counter += 1; counter };\n"
+        "        tick();\n"
+        "        tick()\n"
+        "    };\n"
+        "    println!(\"{} {}\", v, counter);\n"
+        "    let mut c = 10;\n"
+        "    let mut tick2 = move || { c += 1; c };\n"
+        "    println!(\"{} {}\", apply(&mut tick2), c);\n"
+        "    let mut x = 0;\n"
+        "    let mut inc = || { x += 1; x };\n"
+        "    inc();\n"
+        "    inc();\n"
+        "    println!(\"{}\", x);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="2 0\n23 10\n2")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10160,6 +10187,7 @@ def main():
     test_general_vec_connect_join()
     test_general_rvalue_temp_receiver_drop()
     test_general_recv_replays_staged_thread()
+    test_general_fnmut_move_capture_persists()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
