@@ -9161,6 +9161,27 @@ def test_general_fn_local_const_discriminant():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_field_array_lengths():
+    # Array lengths from const field/tuple projections evaluate.
+    src = (
+        "struct MyStruct { field: usize }\n"
+        "const STRUCT: MyStruct = MyStruct { field: 42 };\n"
+        "const TUP: (usize,) = (43,);\n"
+        "struct Nested { nested: MyStruct }\n"
+        "const NESTED_S: Nested = Nested { nested: MyStruct { field: 5 } };\n"
+        "fn main() {\n"
+        "    let a = [0; STRUCT.field];\n"
+        "    assert_eq!(a.len(), 42);\n"
+        "    let b = [0; TUP.0];\n"
+        "    assert_eq!(b.len(), 43);\n"
+        "    let c = [0; NESTED_S.nested.field];\n"
+        "    assert_eq!(c.len(), 5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9522,6 +9543,7 @@ def main():
     test_general_generic_slice_arg_from_vec()
     test_general_float_parse()
     test_general_fn_local_const_discriminant()
+    test_general_const_field_array_lengths()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

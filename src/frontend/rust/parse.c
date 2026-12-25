@@ -1762,6 +1762,73 @@ static bool active_const_param_value(const char *name, size_t nlen,
 
 static RsExpr *parse_expr(RsParser *p);
 
+/* Resolve a constant expression to its initializer tree (through
+ * const references and field/tuple projections) for const-eval. */
+static const RsExpr *const_value_expr(RsModule *mod, const RsExpr *e,
+                                      int depth) {
+
+    if (!e || depth > 16) return NULL;
+
+    switch (e->kind) {
+
+    case RS_EXPR_VAR: {
+        const char *name = e->u.var.name;
+        size_t nlen = e->u.var.len;
+        for (size_t ci = 0; ci < mod->const_count; ci++) {
+            const RsConstDef *cd = &mod->consts[ci];
+            if (cd->name_len != nlen &&
+                (cd->name_len < nlen + 2 ||
+                 !(cd->name[cd->name_len - nlen - 1] == '_' &&
+                   cd->name[cd->name_len - nlen - 2] == '_')))
+                continue;
+            if (memcmp(cd->name + cd->name_len - nlen, name, nlen) != 0)
+                continue;
+            return const_value_expr(mod, cd->value, depth + 1);
+        }
+        for (size_t ci = s_parse_fn_const_count; ci > 0; ci--) {
+            if (s_parse_fn_const_lens[ci - 1] == nlen &&
+                memcmp(s_parse_fn_const_names[ci - 1], name, nlen) == 0)
+                return const_value_expr(mod,
+                                         s_parse_fn_const_vals[ci - 1],
+                                         depth + 1);
+        }
+        return NULL;
+    }
+
+    case RS_EXPR_FIELD: {
+        const RsExpr *base = const_value_expr(mod, e->u.field.base, depth + 1);
+        if (!base || base->kind != RS_EXPR_STRUCT_LIT) return NULL;
+        for (size_t i = 0; i < base->u.struct_lit.field_count; i++)
+            if (base->u.struct_lit.fields[i].index == e->u.field.index)
+                return const_value_expr(mod, base->u.struct_lit.fields[i].value,
+                                         depth + 1);
+        return NULL;
+    }
+
+    case RS_EXPR_TUPLE_INDEX: {
+        const RsExpr *base =
+            const_value_expr(mod, e->u.tuple_index.base, depth + 1);
+        if (!base || base->kind != RS_EXPR_TUPLE_LIT) return NULL;
+        if (e->u.tuple_index.index >= base->u.tuple_lit.elems.count)
+            return NULL;
+        return const_value_expr(
+            mod, base->u.tuple_lit.elems.items[e->u.tuple_index.index],
+            depth + 1);
+    }
+
+    case RS_EXPR_STRUCT_LIT:
+    case RS_EXPR_TUPLE_LIT:
+        return e;
+
+    default:
+        /* Scalar leaves (ints, casts, binops) resolve to themselves;
+         * the caller's evaluator decides whether they are usable. */
+        return e;
+
+    }
+
+}
+
 static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
                                   uint64_t *out, int depth) {
@@ -1775,6 +1842,12 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
         *out = e->u.int_lit.val;
 
         return true;
+
+    case RS_EXPR_FIELD:
+    case RS_EXPR_TUPLE_INDEX: {
+        const RsExpr *v = const_value_expr(mod, e, depth);
+        return v && eval_const_usize_expr(mod, v, out, depth + 1);
+    }
 
     case RS_EXPR_VAR:
 
