@@ -14,8 +14,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-static uint64_t align_up(uint64_t v, uint64_t a) {
-    return (a > 1) ? (v + a - 1) & ~(a - 1) : v;
+static bool place(uint64_t *cursor, uint64_t alignment, uint64_t size, uint64_t *addr) {
+    uint64_t mask = alignment ? alignment - 1 : 0;
+    if ((alignment & mask) || *cursor > UINT64_MAX - mask) return false;
+    uint64_t start = (*cursor + mask) & ~mask;
+    if (size > UINT64_MAX - start) return false;
+    if (addr) *addr = start;
+    *cursor = start + size;
+    return true;
 }
 
 static bool sec_kept(const CfLinkSection *s) {
@@ -315,46 +321,38 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
 
     /* 3. Layout: RX then RW (PROGBITS, then NOBITS, then COMMON). */
     uint64_t text_base = opts->text_base ? opts->text_base : 0x100000;
-    text_base = align_up(text_base, 0x1000);
+    if (!place(&text_base, 0x1000, 0, NULL)) goto bad_layout;
     uint64_t tcur = text_base;
     for (uint32_t mi = 0; mi < count; mi++)
         for (uint32_t s = 0; s < mods[mi].section_count; s++) {
             CfLinkSection *sc = &mods[mi].sections[s];
             if (!sec_kept(sc) || !sec_is_text(sc) || sc->type == CF_LINK_SEC_NOBITS) continue;
-            tcur = align_up(tcur, sc->align ? sc->align : 1);
-            sc->out_addr = tcur;
-            tcur += sc->size;
+            if (!place(&tcur, sc->align, sc->size, &sc->out_addr)) goto bad_layout;
         }
     uint64_t text_end = tcur;
-    uint64_t data_base = opts->data_base ? opts->data_base : align_up(text_end, 0x1000);
-    data_base = align_up(data_base, 0x1000);
+    uint64_t data_base = opts->data_base ? opts->data_base : text_end;
+    if (!place(&data_base, 0x1000, 0, NULL)) goto bad_layout;
     uint64_t dcur = data_base;
     for (uint32_t mi = 0; mi < count; mi++)
         for (uint32_t s = 0; s < mods[mi].section_count; s++) {
             CfLinkSection *sc = &mods[mi].sections[s];
             if (!sec_kept(sc) || sec_is_text(sc) || sc->type == CF_LINK_SEC_NOBITS) continue;
-            dcur = align_up(dcur, sc->align ? sc->align : 1);
-            sc->out_addr = dcur;
-            dcur += sc->size;
+            if (!place(&dcur, sc->align, sc->size, &sc->out_addr)) goto bad_layout;
         }
     /* The s390x writer advertises 16-byte alignment for the output .bss. */
-    if (machine == CF_LINK_EM_S390) dcur = align_up(dcur, 16);
+    if (machine == CF_LINK_EM_S390 && !place(&dcur, 16, 0, NULL)) goto bad_layout;
     uint64_t data_progbits_end = dcur;
     for (uint32_t mi = 0; mi < count; mi++)
         for (uint32_t s = 0; s < mods[mi].section_count; s++) {
             CfLinkSection *sc = &mods[mi].sections[s];
             if (!sec_kept(sc) || sec_is_text(sc) || sc->type != CF_LINK_SEC_NOBITS) continue;
-            dcur = align_up(dcur, sc->align ? sc->align : 1);
-            sc->out_addr = dcur;
-            dcur += sc->size;
+            if (!place(&dcur, sc->align, sc->size, &sc->out_addr)) goto bad_layout;
         }
     /* Common symbols go after the bss sections. */
     for (uint32_t i = 0; i < g_nglob; i++) {
         GlobalEnt *e = &g_glob[i];
         if (!e->common) continue;
-        dcur = align_up(dcur, e->alignv ? e->alignv : 1);
-        e->addr = dcur;
-        dcur += e->size;
+        if (!place(&dcur, e->alignv, e->size, &e->addr)) goto bad_layout;
     }
     uint64_t bss_start = data_progbits_end;
     uint64_t image_end = dcur;
@@ -439,6 +437,7 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
 
     /* 5. Materialize segment images. */
     uint64_t text_size = text_end - text_base;
+    if (text_size > SIZE_MAX || data_file_size > SIZE_MAX) goto bad_layout;
     uint8_t *text = calloc(text_size ? (size_t)text_size : 1, 1);
     uint8_t *data = calloc(data_file_size ? (size_t)data_file_size : 1, 1);
     if (!text || !data) { snprintf(err, errcap, "link: out of memory"); free(text); free(data); glob_reset(); return false; }
@@ -446,8 +445,16 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
         for (uint32_t s = 0; s < mods[mi].section_count; s++) {
             CfLinkSection *sc = &mods[mi].sections[s];
             if (!sec_kept(sc) || sc->type == CF_LINK_SEC_NOBITS || !sc->size) continue;
-            uint8_t *dst = sec_is_text(sc) ? text + (sc->out_addr - text_base)
-                                          : data + (sc->out_addr - data_base);
+            bool rx = sec_is_text(sc);
+            uint64_t base = rx ? text_base : data_base;
+            uint64_t capacity = rx ? text_size : data_file_size;
+            uint64_t offset = sc->out_addr - base;
+            if (sc->out_addr < base || offset > capacity || sc->size > capacity - offset) {
+                free(text);
+                free(data);
+                goto bad_layout;
+            }
+            uint8_t *dst = (rx ? text : data) + offset;
             memcpy(dst, sc->data, (size_t)sc->size);
         }
 
@@ -574,6 +581,12 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
     if (opts->imports && opts->imports->nrel) img.imports = opts->imports;
     ok = cf_link_write_elf_image(&img, out_path, err, errcap);
     free(outs);
+    goto done;
+
+bad_layout:
+    snprintf(err, errcap, "link: invalid section alignment or layout overflow");
+    glob_reset();
+    return false;
 
 done:
     free(text); free(data);
