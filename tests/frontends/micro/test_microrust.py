@@ -6695,6 +6695,26 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_vec_index_assign():
+    # Index assignment into a Vec stores through the buffer data
+    # pointer (not the handle word), including from nested closures.
+    src = (
+        "fn two<F>(mut it: F) where F: FnMut(isize) { it(0); it(1); }\n"
+        "fn main() {\n"
+        "    let mut a: Vec<isize> = vec!(-1, -1, -1, -1);\n"
+        "    a[0] = 5;\n"
+        "    assert_eq!(a[0], 5);\n"
+        "    let mut p: isize = 0;\n"
+        "    two(|i| {\n"
+        "        two(|j| { a[p as usize] = 10 * i + j; p += 1; })\n"
+        "    });\n"
+        "    assert_eq!(a, vec!(0, 1, 10, 11));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_generic_impl_method_ref_return():
     # Generic trait impl methods (`impl<'a, T> FnLike<&'a T, &'a T>`)
     # called directly, through a generic `for<'a>` bound, and through
@@ -7274,6 +7294,7 @@ def main():
     test_general_blanket_impl_fn_ptr_receiver()
     test_general_dst_struct_and_raw_ptrs()
     test_general_generic_impl_method_ref_return()
+    test_general_vec_index_assign()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()

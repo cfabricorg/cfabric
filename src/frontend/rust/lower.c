@@ -74,6 +74,7 @@ typedef struct {
 } Lower;
 
 static Value expression(Lower *l, const RsExpr *e);
+static Wire vec_data_of(Lower *l, Wire h);
 static Value block(Lower *l, const RsBlock *b, Type expected);
 static void statement(Lower *l, const RsStmt *s);
 static void return_value(Lower *l, Value v);
@@ -803,8 +804,9 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
             if (vec_like && csd->template_arg_count >= 1 &&
                 !rs_type_is_unresolved(csd->template_args[0])) {
                 Type el = type(csd->template_args[0], csd->template_arg_sids[0]);
-                Wire base_ptr = load(scalar(RS_TY_PTR),
+                Wire vh9 = load(scalar(RS_TY_PTR),
                                      offset(*out_addr, *out_off), 0);
+                Wire base_ptr = vec_data_of(l, vh9);
                 *out_addr = indexed(l, base_ptr, el, idx);
                 *out_off = 0;
                 *out_type = el;
@@ -1281,9 +1283,9 @@ static void assignment(Lower *l, const RsStmt *s) {
                     lower_container_name_starts(csd->name, csd->name_len, "Mutex");
                 if (container && csd->template_arg_count >= 1 &&
                     !rs_type_is_unresolved(csd->template_args[0])) {
-                    Wire base_ptr = num(0);
-                    if (csd->field_count >= 1 && csd->fields[0].type == RS_TY_PTR)
-                        base_ptr = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+                    Wire vh8 = load(scalar(RS_TY_PTR), offset(addr, off), 0);
+
+                    Wire base_ptr = vec_data_of(l, vh8);
                     t = type(csd->template_args[0], csd->template_arg_sids[0]);
                     addr = indexed(l, base_ptr, t,
                                    expression(l, s->u.assign_s.index).w);
