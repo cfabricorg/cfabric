@@ -257,8 +257,9 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
             }
             /* REL addends live in the relocated field. */
             if (!rela && target < shnum && sh[target].type == SHT_PROGBITS &&
-                need((size_t)sh[target].offset, (size_t)sh[target].size, size) &&
-                rel.offset + (is64 ? 8u : 4u) <= sh[target].size) {
+                sh[target].offset <= size && sh[target].size <= size - sh[target].offset &&
+                rel.offset <= sh[target].size &&
+                (is64 ? 8u : 4u) <= sh[target].size - rel.offset) {
                 const uint8_t *f = d + sh[target].offset + rel.offset;
                 rel.addend = is64 ? (int64_t)rd64(f, be) : (int64_t)(int32_t)rd32(f, be);
             }
