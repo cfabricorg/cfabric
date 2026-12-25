@@ -8248,6 +8248,30 @@ def test_general_dyn_fnmut_ref_arg():
     run_rs(src, expect_out="ok")
 
 
+def test_general_multidispatch_get():
+    # Same-name trait impls differing only by trait type argument
+    # (MyTrait<usize> vs MyTrait<u8> get()): resolution picked the
+    # first impl regardless of the expected return type. Method
+    # calls now record the contextual expected type, binary
+    # operands are contextualized from the other side before
+    # checking, and the tail prefers the impl whose return type
+    # matches (including __ov-suffixed overload names).
+    src = (
+        "trait MyTrait<T> { fn get(&self) -> T; }\n"
+        "struct MyType { dummy: usize }\n"
+        "impl MyTrait<usize> for MyType { fn get(&self) -> usize { self.dummy } }\n"
+        "impl MyTrait<u8> for MyType { fn get(&self) -> u8 { self.dummy as u8 } }\n"
+        "fn test_eq<T,M>(m: &M, v: T) where M: MyTrait<T> { assert_eq!(m.get(), v); }\n"
+        "fn main() {\n"
+        "    let value = MyType { dummy: 256 + 22 };\n"
+        "    test_eq::<usize, _>(&value, value.dummy);\n"
+        "    test_eq::<u8, _>(&value, value.dummy as u8);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8570,6 +8594,7 @@ def main():
     test_general_unit_trait_impl()
     test_general_dyn_trait_object_calls()
     test_general_dyn_fnmut_ref_arg()
+    test_general_multidispatch_get()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

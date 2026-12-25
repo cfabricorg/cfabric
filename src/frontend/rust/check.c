@@ -442,6 +442,16 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
 
     }
 
+    if (e->kind == RS_EXPR_METHOD_CALL &&
+        !rs_type_is_unresolved(ty) && ty != RS_TY_VOID &&
+        rs_type_is_unresolved(e->type)) {
+        /* Record the expected result type so generic resolution can
+         * disambiguate same-name trait impls by return type
+         * (e.g. MyTrait<usize> vs MyTrait<u8> get()). */
+        e->type = ty;
+        e->struct_id = sid;
+    }
+
 
     if (e->kind == RS_EXPR_CALL && ty == RS_TY_TUPLE && sid >= 0 &&
         (size_t)sid < mod->tuple_count &&
@@ -5609,11 +5619,33 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_BINARY: {
         RsExpr *bl = e->u.binary.lhs, *br = e->u.binary.rhs;
+        /* Method-call operand vs a plain variable: check the
+         * variable first and contextualize the call with its type
+         * so same-name trait impls can be picked by return type
+         * (MyTrait<usize> vs MyTrait<u8> get()). */
+        bool pre_checked9 = false;
+        if (bl->kind == RS_EXPR_METHOD_CALL &&
+            rs_type_is_unresolved(bl->type) && br->kind == RS_EXPR_VAR) {
+            check_expr(ctx, br);
+            if (!rs_type_is_unresolved(br->type) && br->type != RS_TY_VOID)
+                contextualize_expr(ctx->mod, bl, br->type, br->struct_id);
+            check_expr(ctx, bl);
+            pre_checked9 = true;
+        } else if (br->kind == RS_EXPR_METHOD_CALL &&
+                   rs_type_is_unresolved(br->type) && bl->kind == RS_EXPR_VAR) {
+            check_expr(ctx, bl);
+            if (!rs_type_is_unresolved(bl->type) && bl->type != RS_TY_VOID)
+                contextualize_expr(ctx->mod, br, bl->type, br->struct_id);
+            check_expr(ctx, br);
+            pre_checked9 = true;
+        }
         bool bl_lit = bl->kind == RS_EXPR_INT || bl->kind == RS_EXPR_FLOAT;
         bool br_lit = br->kind == RS_EXPR_INT || br->kind == RS_EXPR_FLOAT;
         /* Check the non-literal side first so a bare literal picks up its
          * type instead of defaulting before the context is known. */
-        if (bl_lit && !br_lit) {
+        if (pre_checked9) {
+            /* operands already checked above */
+        } else         if (bl_lit && !br_lit) {
             check_expr(ctx, br);
             if (!rs_type_is_unresolved(br->type) && br->type != RS_TY_VOID)
                 contextualize_expr(ctx->mod, bl, br->type, br->struct_id);
@@ -16700,7 +16732,41 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t flen = ctlen + 2 + mlen;
         const RsFn *fn = find_fn(ctx->mod, mangled, flen);
 
-
+        if (fn && !rs_type_is_unresolved(e->type)) {
+            /* Same-name impls for one receiver with different trait
+             * type arguments (MyTrait<usize> vs MyTrait<u8> get()):
+             * prefer the candidate whose return type matches the
+             * expected result type recorded by contextualize. */
+            bool cur_ok = fn->ret_type == e->type &&
+                (fn->ret_type != RS_TY_STRUCT && fn->ret_type != RS_TY_ENUM ||
+                 fn->ret_struct_id == e->struct_id);
+            if (!cur_ok) {
+                for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
+                    const RsFn *cf9 = &ctx->mod->fns[fi9];
+                    bool name_ok9 = cf9->name_len == flen &&
+                        memcmp(cf9->name, mangled, flen) == 0;
+                    if (!name_ok9 && ctlen + 4 < cf9->name_len &&
+                        memcmp(cf9->name, tname, ctlen) == 0 &&
+                        cf9->name[ctlen] == '_' && cf9->name[ctlen + 1] == '_' &&
+                        cf9->name[ctlen + 2] == 'o' && cf9->name[ctlen + 3] == 'v' &&
+                        cf9->name_len >= ctlen + 4 + 2 + mlen &&
+                        cf9->name[cf9->name_len - mlen - 1] == '_' &&
+                        cf9->name[cf9->name_len - mlen - 2] == '_' &&
+                        memcmp(cf9->name + cf9->name_len - mlen,
+                               e->u.method_call.name, mlen) == 0)
+                        name_ok9 = true;
+                    if (!name_ok9)
+                        continue;
+                    if (cf9->ret_type == e->type &&
+                        (cf9->ret_type != RS_TY_STRUCT &&
+                         cf9->ret_type != RS_TY_ENUM ||
+                         cf9->ret_struct_id == e->struct_id)) {
+                        fn = cf9;
+                        break;
+                    }
+                }
+            }
+        }
 
         if (!fn) fn = find_fn_incl_generic(ctx->mod, mangled, flen);
         if (!fn || fn->param_count != e->u.method_call.args.count + 1)
@@ -16785,8 +16851,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
 
         if (!fn || fn->param_count == 0) {
-            if (!fn && recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
-                (size_t)recv->struct_id < ctx->mod->struct_count) {
+            if ((!fn || fn->param_count == 0) && ((recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count) ||
+                (recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64))) {
                 /* Blanket/generic impl template providing this method
                  * (e.g. `impl<I> DigitCollection for I` digit_iter for
                  * a synthetic iter receiver): specialize the template
