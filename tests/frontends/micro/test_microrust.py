@@ -6695,6 +6695,21 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_macro_ty_fragment_generics():
+    # A $t:ty fragment captures a full generic type including
+    # commas inside angle brackets.
+    src = (
+        "enum Either<T, U> { Left(T), Right(U) }\n"
+        "macro_rules! check { ($t:ty, $e:expr) => {{ static S: $t = $e; let v: $t = $e; assert_eq!(S, v); }} }\n"
+        "fn main() {\n"
+        "    check!(Option<u8>, None);\n"
+        "    check!(Either<u8, i8>, Either::Left(132));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_absolute_path_and_fn_impl():
     # Leading-:: paths anchor at the crate root in impl trait
     # position, and trait impls for fn-pointer types resolve.
@@ -7660,6 +7675,7 @@ def main():
     test_general_dyn_trait_satisfies_bounds()
     test_general_range_values_equality()
     test_general_absolute_path_and_fn_impl()
+    test_general_macro_ty_fragment_generics()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

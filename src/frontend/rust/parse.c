@@ -41422,7 +41422,8 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
 
     const char *start = in->p;
 
-    int pd = 0, bd = 0, cd = 0;
+    int pd = 0, bd = 0, cd = 0, gd = 0;
+    bool is_ty9 = flen == 2 && !memcmp(frag, "ty", 2);
 
     while (in->p < in->end) {
 
@@ -41434,7 +41435,7 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
 
         if (!mb_cur_tok(&c, &s, &len)) break;
 
-        if (pd == 0 && bd == 0 && cd == 0 && stop &&
+        if (pd == 0 && bd == 0 && cd == 0 && gd == 0 && stop &&
 
             len == stop_len && !memcmp(s, stop, len))
 
@@ -41442,7 +41443,7 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
 
         if (len == 1 && s[0] == '(') pd++;
 
-        else if (len == 1 && s[0] == ')') {
+        else if (len == 1 && s[0] == ')' && gd == 0) {
 
             if (pd == 0 && bd == 0 && cd == 0) break;
 
@@ -41455,6 +41456,15 @@ static bool mb_consume_frag(MbMatch *m, const char *name, size_t nlen,
         else if (len == 1 && s[0] == '{') cd++;
 
         else if (len == 1 && s[0] == '}') { if (cd > 0) cd--; }
+
+        else if (is_ty9 && len == 1 && s[0] == '<') gd++;
+
+        else if (is_ty9 && len == 1 && s[0] == '>') { if (gd > 0) gd--; }
+
+        else if (is_ty9 && len == 2 && s[0] == '>' && s[1] == '>') {
+            gd -= 2;
+            if (gd < 0) gd = 0;
+        }
 
         *in = c;
 
