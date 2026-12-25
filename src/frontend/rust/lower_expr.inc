@@ -10010,6 +10010,14 @@ static bool array_pattern_view(Lower *l, Value subject, Wire *base,
 /* Bind `ref x` pattern variables as pointers to the place the value was
  * fetched from (field address), not as value copies. */
 static void bind_pattern_ref_addr(Lower *l, Wire addr, Type ft, const RsExpr *lo) {
+    /* Ref bindings to unsized (slice/dyn) places bind the fat pair
+     * itself, not a thin pointer to it: callers treat the binding
+     * as the slice/dyn value (comparisons, indexing, len). */
+    if (ft.kind == RS_TY_SLICE || ft.kind == RS_TY_DYN) {
+        bind(l, direct(fetch(l, ft, addr, 0)), false, true,
+             lo->u.var.name, lo->u.var.len);
+        return;
+    }
     /* Preserve array element/length information for `&[T; N]` bindings:
      * a plain pointer intern would lose it and indexing/len would
      * degenerate to an unresolved element type. */

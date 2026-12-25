@@ -9193,6 +9193,22 @@ def test_general_module_const_discriminant():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_pattern_unsized():
+    # `let ref a = *s` binds a the fat slice value, comparable
+    # and indexable as a str.
+    src = (
+        "fn main() {\n"
+        "    let ref a = *\"abcdef\";\n"
+        "    assert_eq!(a, \"abcdef\");\n"
+        "    match *\"12345\" {\n"
+        "        ref b => { assert_eq!(b, \"12345\") }\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9556,6 +9572,7 @@ def main():
     test_general_fn_local_const_discriminant()
     test_general_const_field_array_lengths()
     test_general_module_const_discriminant()
+    test_general_ref_pattern_unsized()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
