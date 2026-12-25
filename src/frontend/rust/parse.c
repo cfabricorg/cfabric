@@ -29672,6 +29672,19 @@ static void parse_impl(RsParser *p) {
                     tpl->target_arg_types[k] = ttys9[k];
                     tpl->target_arg_sids[k] = tsids9[k];
                 }
+                if (tcount9 == 0) {
+                    /* Unit target: also register a trait_impl record
+                     * so name-based bound checks (mono has_trait_impl)
+                     * can see the impl; method bodies still come from
+                     * the tuple template below. */
+                    push_trait_impl(p->mod, (RsTraitImpl){
+                        .trait_name = ttrait,
+                        .trait_len = ttrait_len,
+                        .type_name = "()",
+                        .type_len = 2,
+                        .span = itok.span
+                    });
+                }
                 tpl->body_start = *p;
                 tpl->module_id = s_parse_module_id;
                 tpl->active = false;
@@ -30050,7 +30063,7 @@ static void parse_impl(RsParser *p) {
 
                     tn2 = p->mod->enums[tsid2].name;
 
-                else if (!rs_type_is_unresolved(tty) && tty != RS_TY_VOID)
+                else if (!rs_type_is_unresolved(tty))
 
                     tn2 = rs_type_name(tty);
 
@@ -30076,6 +30089,22 @@ static void parse_impl(RsParser *p) {
 
             }
 
+            if (!target_parsed && !ref_target_synth &&
+                cur(p)->kind == RS_TOK_LPAREN) {
+                /* Unit self type `impl Trait for ()`: consume the
+                 * unit target as the synthetic name "()". */
+                RsLexer lx9 = p->lex;
+                rs_lex_next(&lx9);
+                if (lx9.cur.kind == RS_TOK_RPAREN) {
+                    advance(p);
+                    advance(p);
+                    memset(&target_path, 0, sizeof(target_path));
+                    target_path.segs[0] = "()";
+                    target_path.lens[0] = 2;
+                    target_path.count = 1;
+                    target_parsed = true;
+                }
+            }
             if (!target_parsed && !ref_target_synth) parse_qualified_name(p, &target_path);
 
         }

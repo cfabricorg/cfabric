@@ -520,6 +520,7 @@ int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
 }
 
 RsTypeKind rs_parse_type_name(const char *s, size_t len) {
+    if (len == 2 && memcmp(s, "()", 2) == 0) return RS_TY_VOID;
     if (len == 2 && memcmp(s, "i8", 2) == 0) return RS_TY_I8;
     if (len == 2 && memcmp(s, "u8", 2) == 0) return RS_TY_U8;
     if (len == 3 && memcmp(s, "i16", 3) == 0) return RS_TY_I16;

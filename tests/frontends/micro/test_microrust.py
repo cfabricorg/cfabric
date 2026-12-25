@@ -8190,6 +8190,24 @@ def test_general_never_arm_init():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unit_trait_impl():
+    # `impl Trait for ()` was stored only as a tuple template and
+    # never registered in trait_impls, so the mono bound check
+    # rejected () despite the impl existing. Unit impls now
+    # register a "()" impl record (and rs_parse_type_name knows
+    # "()").
+    src = (
+        "trait to_str { fn to_string_(&self) -> String; }\n"
+        "impl to_str for () { fn to_string_(&self) -> String { \"()\".to_string() } }\n"
+        "fn show<U: to_str>(_x: U) -> String { \"ok\".to_string() }\n"
+        "fn main() {\n"
+        "    assert_eq!(show(()), \"ok\");\n"
+        "    println!(\"done\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="done")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8509,6 +8527,7 @@ def main():
     test_general_static_mut_fold()
     test_general_ref_numeric_width_eq()
     test_general_never_arm_init()
+    test_general_unit_trait_impl()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
