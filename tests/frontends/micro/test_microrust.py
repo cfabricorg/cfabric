@@ -7829,6 +7829,26 @@ def test_general_str_parse_int():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_bytes_iter():
+    # String::bytes() must iterate the underlying bytes (checker
+    # types it as [u8]; lowering converts the String to its slice
+    # view). Previously it typed as the String itself and the
+    # for loop read iter-state slots from the String frame,
+    # yielding zero iterations.
+    src = (
+        "fn main() {\n"
+        "    let s = \"hello\".to_string();\n"
+        "    let mut n = 0;\n"
+        "    let mut sum = 0;\n"
+        "    for c in s.bytes() { n += 1; sum += c as i32; }\n"
+        "    assert_eq!(n, 5);\n"
+        "    assert_eq!(sum, 532);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8133,6 +8153,7 @@ def main():
     test_general_format_large_output()
     test_general_or_pattern_bindings()
     test_general_str_parse_int()
+    test_general_string_bytes_iter()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

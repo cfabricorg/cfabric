@@ -91,3 +91,4 @@ regions-borrow-evec-fixed.rs
 issue-20575.rs
 string-self-append.rs
 match-with-ret-arm.rs
+linear-for-loop.rs

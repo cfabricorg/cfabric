@@ -7108,6 +7108,15 @@ static Value method(Lower *l, const RsExpr *e) {
         Type rt = expr_type(e);
         return (Value){rt, a.w, num((int64_t)a.type.len)};
     }
+    if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->struct_count &&
+        lower_container_name_starts(l->mod->structs[a.type.id].name,
+                                    l->mod->structs[a.type.id].name_len, "String") &&
+        !list->count &&
+        named(e->u.method_call.name, e->u.method_call.name_len, "bytes")) {
+        /* String::bytes() iterates the underlying [u8] slice. */
+        return convert(l, expr_type(e), a);
+    }
     if (a.type.kind == RS_TY_SLICE && !list->count &&
         named(e->u.method_call.name, e->u.method_call.name_len, "chars")) {
         Type rt = expr_type(e);

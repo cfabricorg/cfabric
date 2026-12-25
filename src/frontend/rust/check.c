@@ -3541,6 +3541,7 @@ int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
 
 static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
 
+
     RsModule *mod = ctx->mod;
     RsExpr recv_view;
     if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
@@ -3717,6 +3718,19 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
         e->struct_id = recv->struct_id;
         e->elem_type = recv->elem_type;
         e->elem_struct_id = recv->elem_struct_id;
+        return true;
+    }
+    if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+        (size_t)recv->struct_id < mod->struct_count &&
+        type_name_starts_with_ident(mod->structs[recv->struct_id].name,
+                                    mod->structs[recv->struct_id].name_len, "String") &&
+        ac == 0 && ml == 5 && memcmp(mn, "bytes", 5) == 0) {
+        /* String::bytes(): iterate the underlying [u8] slice. */
+        e->type = RS_TY_SLICE;
+        e->struct_id = rs_intern_slice(mod, RS_TY_U8, -1, false);
+        e->elem_type = RS_TY_U8;
+        e->elem_struct_id = -1;
+        e->u.method_call.recv_struct_id = recv->struct_id;
         return true;
     }
     if (recv->type == RS_TY_SLICE && recv->struct_id >= 0 &&
