@@ -1862,9 +1862,39 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
         case RS_BIN_MUL: *out = a * b; return true;
 
-        case RS_BIN_DIV: if (!b) return false; *out = a / b; return true;
+        case RS_BIN_DIV: {
 
-        case RS_BIN_MOD: if (!b) return false; *out = a % b; return true;
+            RsTypeKind lt9 = e->u.binary.lhs->type;
+
+            bool signed9 = (lt9 >= RS_TY_I8 && lt9 <= RS_TY_ISIZE) ||
+
+                (rs_type_is_unresolved(lt9) && (a >> 63) != 0);
+
+
+            if (!b) return false;
+
+            *out = signed9 ? (uint64_t)((int64_t)a / (int64_t)b) : a / b;
+
+            return true;
+
+        }
+
+        case RS_BIN_MOD: {
+
+            RsTypeKind lt9 = e->u.binary.lhs->type;
+
+            bool signed9 = (lt9 >= RS_TY_I8 && lt9 <= RS_TY_ISIZE) ||
+
+                (rs_type_is_unresolved(lt9) && (a >> 63) != 0);
+
+
+            if (!b) return false;
+
+            *out = signed9 ? (uint64_t)((int64_t)a % (int64_t)b) : a % b;
+
+            return true;
+
+        }
 
         case RS_BIN_BITAND: *out = a & b; return true;
 
@@ -1874,7 +1904,20 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
         case RS_BIN_SHL: *out = a << (b & 63); return true;
 
-        case RS_BIN_SHR: *out = a >> (b & 63); return true;
+        case RS_BIN_SHR: {
+
+            RsTypeKind lt9 = e->u.binary.lhs->type;
+
+            bool signed9 = (lt9 >= RS_TY_I8 && lt9 <= RS_TY_ISIZE) ||
+
+                (rs_type_is_unresolved(lt9) && (a >> 63) != 0);
+
+
+            *out = signed9 ? (uint64_t)((int64_t)a >> (b & 63)) : (a >> (b & 63));
+
+            return true;
+
+        }
 
         case RS_BIN_EQ: *out = a == b; return true;
 

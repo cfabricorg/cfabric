@@ -6695,6 +6695,29 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_narrow_arith_and_signed_const_shift():
+    # Sub-64-bit arithmetic results wrap to the result type width,
+    # and const-eval shifts/division honor signedness (enum
+    # discriminants like -5 >> 1 == -3).
+    src = (
+        "enum E { A = -5 >> 1_usize, B = -7 / 2, C = -7 % 2 }\n"
+        "fn main() {\n"
+        "    assert_eq!(E::A as isize, -3);\n"
+        "    assert_eq!(E::B as isize, -3);\n"
+        "    assert_eq!(E::C as isize, -1);\n"
+        "    let a = 100_i8;\n"
+        "    let b = 100_i8;\n"
+        "    assert_eq!(a + b, -56_i8);\n"
+        "    assert_eq!(a * b, 16_i8);\n"
+        "    let v10 = 10_i8;\n"
+        "    let v4 = 4_isize;\n"
+        "    assert_eq!(v10 << v4 as usize, -96_i8);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_transmute_array_length():
     # Transmute between aggregates copies the full source size even
     # when the destination array length is not recorded on the cast
@@ -7373,6 +7396,7 @@ def main():
     test_general_qualified_generic_trait_call()
     test_general_vec_swap_and_ranges()
     test_general_transmute_array_length()
+    test_general_narrow_arith_and_signed_const_shift()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()

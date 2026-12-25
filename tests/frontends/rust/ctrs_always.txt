@@ -48,6 +48,8 @@ slice-2.rs
 packed-struct-layout.rs
 packed-struct-generic-layout.rs
 packed-tuple-struct-layout.rs
+shift.rs
+signed-shift-const-eval.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs

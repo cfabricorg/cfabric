@@ -1999,7 +1999,7 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         if (op == RS_BIN_SHR) gate = OP_LSR;
     }
     Wire w = op2(gate, a.w, b.w);
-    if (width(t) == 32) w = narrow(t, w);
+    if (width(t) < 64) w = narrow(t, w);
     cf_ir_set_node_bits(w, width(t), uns(t));
     return value(t, w);
 }
