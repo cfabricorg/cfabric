@@ -9147,6 +9147,20 @@ def test_general_float_parse():
     run_rs(src, expect_out="ok")
 
 
+def test_general_fn_local_const_discriminant():
+    # Enum discriminants can reference fn-local consts declared
+    # earlier in the same block.
+    src = (
+        "fn main() {\n"
+        "    const quux: isize = 5;\n"
+        "    enum Stuff { Bar = quux }\n"
+        "    assert_eq!(Stuff::Bar as isize, quux);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9507,6 +9521,7 @@ def main():
     test_general_placeholder_vec_annotation()
     test_general_generic_slice_arg_from_vec()
     test_general_float_parse()
+    test_general_fn_local_const_discriminant()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

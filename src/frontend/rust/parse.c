@@ -541,6 +541,13 @@ static bool s_active_subst = false;
 
 static bool s_in_fn_bound_sig = false;
 
+/* Fn-local consts (name + initializer) for const-eval contexts
+ * such as enum discriminants, which cannot see block LETs. */
+static const char *s_parse_fn_const_names[64];
+static size_t s_parse_fn_const_lens[64];
+static RsExpr *s_parse_fn_const_vals[64];
+static size_t s_parse_fn_const_count = 0;
+
 /* Names of traits defined inside fn bodies (skipped as items, but
  * their names must still resolve as dyn types in signatures). */
 static const char *s_parse_fn_traits[32];
@@ -1795,6 +1802,13 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
         }
 
+        for (size_t ci = s_parse_fn_const_count; ci > 0; ci--) {
+            if (s_parse_fn_const_lens[ci - 1] == e->u.var.len &&
+                memcmp(s_parse_fn_const_names[ci - 1], e->u.var.name, e->u.var.len) == 0)
+                return eval_const_usize_expr(mod, s_parse_fn_const_vals[ci - 1],
+                                              out, depth + 1);
+        }
+
         return false;
 
     case RS_EXPR_PATH: {
@@ -1827,6 +1841,13 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
             return eval_const_usize_expr(mod, cd->value, out, depth + 1);
 
+        }
+
+        for (size_t ci = s_parse_fn_const_count; ci > 0; ci--) {
+            if (s_parse_fn_const_lens[ci - 1] == nlen &&
+                memcmp(s_parse_fn_const_names[ci - 1], name, nlen) == 0)
+                return eval_const_usize_expr(mod, s_parse_fn_const_vals[ci - 1],
+                                              out, depth + 1);
         }
 
         return false;
@@ -22181,6 +22202,52 @@ static void predeclare_local_block_types(RsParser *p) {
 
         }
 
+        if (k == RS_TOK_CONST) {
+
+            /* Record fn-local const initializers for const-eval
+             * contexts (enum discriminants) evaluated during this
+             * predeclare pass, before the main pass reaches them. */
+            RsLexer peek9 = lx;
+
+            rs_lex_next(&peek9);
+
+            if (peek9.cur.kind == RS_TOK_ID &&
+                s_parse_fn_const_count < 64) {
+
+                RsParser pp9 = *p;
+
+                pp9.lex = lx;
+
+                advance(&pp9);
+
+                RsTok cn9 = expect(&pp9, RS_TOK_ID);
+
+                expect(&pp9, RS_TOK_COLON);
+
+                (void)parse_type_full(&pp9, NULL, NULL, NULL, NULL);
+
+                if (match(&pp9, RS_TOK_EQ)) {
+
+                    RsExpr *v9 = parse_expr(&pp9);
+
+                    s_parse_fn_const_names[s_parse_fn_const_count] =
+                        cn9.text;
+
+                    s_parse_fn_const_lens[s_parse_fn_const_count] =
+                        cn9.text_len;
+
+                    s_parse_fn_const_vals[s_parse_fn_const_count++] = v9;
+
+                }
+
+            }
+
+            rs_lex_next(&lx);
+
+            continue;
+
+        }
+
         bool is_enum = (k == RS_TOK_ENUM);
 
         bool is_struct = (k == RS_TOK_STRUCT);
@@ -23236,6 +23303,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             cs->u.let_s.array_len = calen;
 
             cs->u.let_s.init = cval;
+
+            if (s_parse_fn_const_count < 64) {
+                s_parse_fn_const_names[s_parse_fn_const_count] = cname.text;
+                s_parse_fn_const_lens[s_parse_fn_const_count] = cname.text_len;
+                s_parse_fn_const_vals[s_parse_fn_const_count++] = cval;
+            }
 
             rs_block_push(&p->mod->arena, blk, cs);
 
