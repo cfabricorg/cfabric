@@ -13711,6 +13711,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+
+
                     continue;
 
 
@@ -13845,6 +13847,77 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                         }
 
+
+
+                        /* Bind the bound's return type parameter (e.g. U in
+
+                         * FnMut(&T) -> U) from the closure's return type. */
+
+                        {
+
+                            size_t fk9 = (size_t)-1;
+
+
+                            for (size_t k = 0; k < tpl->type_param_count; k++) {
+
+                                if (tpl->type_params[k].len == tpl->params[i].type_param_len &&
+
+                                    !memcmp(tpl->type_params[k].name, tpl->params[i].type_param,
+
+                                              tpl->params[i].type_param_len)) { fk9 = k; break; }
+
+                            }
+
+                            if (fk9 != (size_t)-1 && tpl->type_params[fk9].has_fn_sig &&
+
+                                rs_type_is_unresolved(tpl->type_params[fk9].fn_ret_type)) {
+
+                                int crid = -1;
+
+                                RsTypeKind crty = RS_TY_UNKNOWN;
+
+                                const RsFn *cfn = &ctx->mod->fns[tidx];
+
+
+                                if (!rs_type_is_unresolved(cfn->ret_type) &&
+
+                                    cfn->ret_type != RS_TY_VOID) {
+
+                                    crty = cfn->ret_type;
+
+                                    crid = cfn->ret_struct_id;
+
+                                } else {
+
+                                    crty = infer_closure_return(ctx, arg_inner, RS_TY_INFER, -1, &crid);
+
+                                }
+
+                                if (!rs_type_is_unresolved(crty) && crty != RS_TY_VOID &&
+
+                                    crty != RS_TY_UNKNOWN) {
+
+                                    for (size_t tk = 0; tk < tpl->type_param_count; tk++) {
+
+                                        if (tk == fk9 || tpl->type_params[tk].is_const) continue;
+
+                                        if (rs_type_is_unresolved(tp_types[tk])) {
+
+                                            tp_types[tk] = crty;
+
+                                            tp_sids[tk] = crid;
+
+                                            break;
+
+                                        }
+
+                                    }
+
+                                }
+
+                            }
+
+                        }
 
 
                         continue;
@@ -15518,6 +15591,100 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                 }
 
+
+
+                /* Bind return type parameters from closure arguments
+
+                 * (e.g. U in FnMut(&T) -> U) via the closure return. */
+
+                for (size_t i = 0; i < e->u.path.args.count; i++) {
+
+                    const RsParam *pm = &ptpl->params[i];
+
+                    const RsExpr *arg = e->u.path.args.items[i];
+
+                    const RsExpr *arg_inner = arg && arg->kind == RS_EXPR_BORROW ? arg->u.borrow.expr : arg;
+
+
+                    if (!pm->type_param || !arg_inner || arg_inner->kind != RS_EXPR_VAR) continue;
+
+                    {
+
+                        int tidx = mono_resolve_fn_arg(ctx, arg_inner);
+
+
+                        if (tidx < 0) continue;
+
+                        for (size_t k = 0; k < ptpl->type_param_count; k++) {
+
+                            if (ptpl->type_params[k].len != pm->type_param_len ||
+
+                                memcmp(ptpl->type_params[k].name, pm->type_param,
+
+                                       pm->type_param_len) != 0)
+
+                                continue;
+
+                            if (!ptpl->type_params[k].has_fn_sig ||
+
+                                !rs_type_is_unresolved(ptpl->type_params[k].fn_ret_type))
+
+                                break;
+
+                            {
+
+                                int crid = -1;
+
+                                RsTypeKind crty = RS_TY_UNKNOWN;
+
+                                const RsFn *cfn = &ctx->mod->fns[tidx];
+
+
+                                if (!rs_type_is_unresolved(cfn->ret_type) &&
+
+                                    cfn->ret_type != RS_TY_VOID) {
+
+                                    crty = cfn->ret_type;
+
+                                    crid = cfn->ret_struct_id;
+
+                                } else {
+
+                                    crty = infer_closure_return(ctx, arg_inner, RS_TY_INFER, -1, &crid);
+
+                                }
+
+                                if (!rs_type_is_unresolved(crty) && crty != RS_TY_VOID &&
+
+                                    crty != RS_TY_UNKNOWN) {
+
+                                    for (size_t tk = 0; tk < ptpl->type_param_count; tk++) {
+
+                                        if (tk == k || ptpl->type_params[tk].is_const) continue;
+
+                                        if (rs_type_is_unresolved(ptp[tk])) {
+
+                                            ptp[tk] = crty;
+
+                                            psid[tk] = crid;
+
+                                            break;
+
+                                        }
+
+                                    }
+
+                                }
+
+                            }
+
+                            break;
+
+                        }
+
+                    }
+
+                }
 
 
                 mono_infer_enclosing_struct_args(ctx->mod, ptpl, ptp, psid);
