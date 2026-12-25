@@ -16347,7 +16347,7 @@ static RsExpr *parse_primary(RsParser *p) {
 
                 .is_mut = s_capture_muts[ci],
 
-            .is_ref = s_capture_muts[ci],
+            .is_ref = s_capture_muts[ci] && !is_move_closure,
 
                 .type = (cap_types[ci] == RS_TY_INFER &&
 

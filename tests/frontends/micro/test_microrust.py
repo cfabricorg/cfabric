@@ -6695,6 +6695,24 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_move_closure_captures_by_value():
+    # A `move` closure captures mutated variables by value: writes
+    # go to the copy and leave the outer binding unchanged, while a
+    # non-move closure mutating a capture writes through.
+    src = (
+        "fn call<F>(f: F) where F: FnOnce() { f(); }\n"
+        "fn main() {\n"
+        "    let mut counter = 22_u32;\n"
+        "    call(move || { counter += 1; });\n"
+        "    assert_eq!(counter, 22);\n"
+        "    call(|| { counter += 1; });\n"
+        "    assert_eq!(counter, 23);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_trait_qualified_assoc_dispatch():
     # Trait-qualified assoc calls (`NumCast::from(1)`) dispatch to
     # the impl by expected return type / enclosing instantiation,
@@ -7422,6 +7440,7 @@ def main():
     test_general_transmute_array_length()
     test_general_narrow_arith_and_signed_const_shift()
     test_general_trait_qualified_assoc_dispatch()
+    test_general_move_closure_captures_by_value()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
