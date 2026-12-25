@@ -69,6 +69,7 @@ traits-impl-object-overlap-issue-23853.rs
 issue-23336.rs
 issue-21384.rs
 trait-static-method-overwriting.rs
+namespaced-enum-glob-import.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs

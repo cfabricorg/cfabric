@@ -6699,9 +6699,9 @@ def test_general_glob_reexport_variant_path():
     # Variants of an enum glob-re-exported through an intermediate
     # module resolve by qualified path (m::A, m::B(x)).
     src = (
-        "mod m2 { pub enum Foo { A, B(isize) } }\n"
+        "mod m2 { pub enum Foo { A, B(isize), C { a: isize } } }\n"
         "mod m { pub use m2::Foo::*; }\n"
-        "fn f(x: m2::Foo) { match x { m::A => println!(\"a\"), m::B(_) => println!(\"b\") } }\n"
+        "fn f(x: m2::Foo) { match x { m::A => println!(\"a\"), m::B(_) => println!(\"b\"), m::C { .. } => println!(\"c\") } }\n"
         "fn main() { f(m::A); std::process::exit(0); }\n"
     )
     run_rs(src, expect_out="a")

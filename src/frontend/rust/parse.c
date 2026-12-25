@@ -14477,7 +14477,8 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
                 if (eid < 0) continue;
 
-                if (rs_find_enum_variant(&p->mod->enums[eid], vname, vlen) < 0)
+                int vid9 = rs_find_enum_variant(&p->mod->enums[eid], vname, vlen);
+                if (vid9 < 0)
 
                     continue;
 
@@ -14501,6 +14502,20 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
                     parse_call_args_list(p, &e->u.path.args);
 
+                }
+
+                if (cur(p)->kind == RS_TOK_LBRACE &&
+                    p->mod->enums[eid].variants[vid9].is_struct_variant) {
+                    int psid2 = p->mod->enums[eid].variants[vid9].payload_struct_id;
+
+                    RsExpr *lit = parse_struct_lit_body(p, psid2,
+                                                      p->mod->enums[eid].name,
+                                                      p->mod->enums[eid].name_len, span);
+
+                    e->u.path.is_struct_lit = true;
+                    e->u.path.fields = lit->u.struct_lit.fields;
+                    e->u.path.field_count = lit->u.struct_lit.field_count;
+                    e->struct_id = eid;
                 }
 
                 return e;
