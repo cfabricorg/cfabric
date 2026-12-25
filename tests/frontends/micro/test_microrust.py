@@ -8208,6 +8208,27 @@ def test_general_unit_trait_impl():
     run_rs(src, expect_out="done")
 
 
+def test_general_dyn_trait_object_calls():
+    # &dyn Trait method calls failed three ways: thin &dyn
+    # pointers passed hi=0 instead of fetching the fat pair,
+    # numeric literal pointees were tagged with the literal's
+    # i64 hash instead of the impl's i32, and UFCS Foo::test(a)
+    # invoked the trait template with the fat pair as self.
+    src = (
+        "trait Foo { fn test(&self) -> i32; }\n"
+        "impl Foo for i32 { fn test(&self) -> i32 { *self } }\n"
+        "fn main() {\n"
+        "    let a: &Foo = &22;\n"
+        "    assert_eq!(a.test(), 22);\n"
+        "    assert_eq!(Foo::test(a), 22);\n"
+        "    let b = 22i32;\n"
+        "    assert_eq!(Foo::test(&b), 22);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8528,6 +8549,7 @@ def main():
     test_general_ref_numeric_width_eq()
     test_general_never_arm_init()
     test_general_unit_trait_impl()
+    test_general_dyn_trait_object_calls()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

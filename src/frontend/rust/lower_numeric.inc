@@ -855,6 +855,18 @@ static Value convert(Lower *l, Type t, Value v) {
                                    "type '%.*s' does not implement trait '%.*s'",
                                    (int)tl, tn, (int)dd->trait_len, dd->trait_name);
         }
+        /* Tag with the matched impl's type name, not the source
+         * type's: numeric literals default to i64 while the only
+         * impl may be for i32 (found via the alias search above),
+         * and dyn_method matches candidates by this hash. */
+        {
+            const RsTraitImpl *iti9 = &l->mod->trait_impls[impl_id];
+            if (!iti9->is_template &&
+                rs_parse_type_name(iti9->type_name, iti9->type_len) != RS_TY_INFER)
+                return (Value){t, v.w,
+                               num(lower_type_hash(iti9->type_name,
+                                                   iti9->type_len))};
+        }
         return (Value){t, v.w, num(lower_type_hash(tn, tl))};
     }
     if (t.kind == RS_TY_DYN) {

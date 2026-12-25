@@ -948,6 +948,8 @@ static Value str_search9(Lower *l, Wire hay, Wire hlen, Wire needle,
     return get(l, res9);
 }
 
+static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
+                        const RsExprList *arg_exprs);
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->u.path.is_call && e->u.path.member_len == 4 &&
         memcmp(e->u.path.member, "from", 4) == 0 &&
@@ -980,6 +982,45 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         return unit();
     }
 
+    if (e->callee && e->u.path.args.count >= 1) {
+        /* UFCS on a trait object (`Foo::test(a)` with a: &dyn Foo):
+         * dispatch like a method call instead of invoking the
+         * trait template with the fat pair as `self`. */
+        const RsExpr *a0e = e->u.path.args.items[0];
+        Type a0t = expr_type(a0e);
+        bool dyn_arg = a0t.kind == RS_TY_DYN ||
+            (a0t.kind == RS_TY_PTR && a0t.id >= 0 &&
+             (size_t)a0t.id < l->mod->ptr_count &&
+             l->mod->ptrs[a0t.id].elem_type == RS_TY_DYN);
+        if (dyn_arg) {
+            Value av9 = expression(l, a0e);
+            Value inner9 = av9;
+            if (av9.type.kind == RS_TY_PTR && av9.hi == WIRE_NONE &&
+                av9.type.id >= 0 &&
+                (size_t)av9.type.id < l->mod->ptr_count)
+                inner9 = fetch(l, type(RS_TY_DYN,
+                                       l->mod->ptrs[av9.type.id].elem_struct_id),
+                               av9.w, 0);
+            RsExpr me9;
+            memset(&me9, 0, sizeof(me9));
+            me9.kind = RS_EXPR_METHOD_CALL;
+            me9.span = e->span;
+            me9.type = e->type;
+            me9.struct_id = e->struct_id;
+            me9.u.method_call.receiver = a0e;
+            me9.u.method_call.name = e->u.path.member;
+            me9.u.method_call.name_len = e->u.path.member_len;
+            RsExprList rest9 = e->u.path.args;
+            rest9.items += 1;
+            rest9.count -= 1;
+            if (rest9.count > MAX_CALL_ARGS)
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "too many dyn method arguments");
+            Value any_out9;
+            if (any_dyn_method(l, &me9, &any_out9)) return any_out9;
+            return dyn_method(l, &me9, inner9, &rest9);
+        }
+    }
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
     if ((e->u.path.member_len == 4 && memcmp(e->u.path.member, "null", 4) == 0) ||
@@ -7175,8 +7216,13 @@ static Value method(Lower *l, const RsExpr *e) {
         l->mod->ptrs[a.type.id].elem_type == RS_TY_DYN &&
         l->mod->ptrs[a.type.id].elem_struct_id >= 0) {
         int dyn_id = l->mod->ptrs[a.type.id].elem_struct_id;
-        Value inner = (Value){type(RS_TY_DYN, dyn_id), a.w,
-                              a.hi != WIRE_NONE ? a.hi : num(0)};
+        /* Thin &dyn pointers point at a frame holding the fat
+         * (data, hash) pair: fetch it. Fat &dyn values already
+         * carry the pair in w/hi. Passing hi=0 here made every
+         * hash branch miss and dyn_method fall through to fail(). */
+        Value inner = a.hi != WIRE_NONE
+            ? (Value){type(RS_TY_DYN, dyn_id), a.w, a.hi}
+            : fetch(l, type(RS_TY_DYN, dyn_id), a.w, 0);
         Value any_out;
         if (any_dyn_method(l, e, &any_out)) return any_out;
         if (list->count > MAX_CALL_ARGS)
