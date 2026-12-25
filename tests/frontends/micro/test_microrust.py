@@ -7912,6 +7912,30 @@ def test_general_string_embedded_nul():
     run_rs(src, expect_out="ok")
 
 
+def test_general_cell_new_none_contextual():
+    # Cell::new(None) inferred Cell<Unknown> when the expected type
+    # came from a let annotation, a Vec element type, or a struct
+    # array field: the None payload stayed unresolved and lowering
+    # defaulted it (CF_RS_UNKNOWN_TRACE). The contextual Cell<T>
+    # instance now seeds T in all three positions.
+    src = (
+        "struct B { a: [Cell<Option<i32>>; 2] }\n"
+        "fn main() {\n"
+        "    let x: Cell<Option<i32>> = Cell::new(None);\n"
+        "    assert_eq!(x.get(), None);\n"
+        "    let mut v: Vec<Cell<Option<i32>>> = Vec::new();\n"
+        "    v.push(Cell::new(None));\n"
+        "    assert_eq!(v.len(), 1);\n"
+        "    let b = B { a: [Cell::new(None), Cell::new(None)] };\n"
+        "    assert_eq!(b.a[1].get(), None);\n"
+        "    b.a[0].set(Some(7));\n"
+        "    assert_eq!(b.a[0].get(), Some(7));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8219,6 +8243,7 @@ def main():
     test_general_string_bytes_iter()
     test_general_string_from()
     test_general_string_embedded_nul()
+    test_general_cell_new_none_contextual()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

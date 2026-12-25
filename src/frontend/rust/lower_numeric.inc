@@ -313,6 +313,8 @@ static Wire dst_frame_from_sized(Lower *l, int dst_sid, int src_sid,
 
 
 static int s_rs_unknown_converts = 0;
+static int s_rs_unknown_spans[8];
+static int s_rs_unknown_span_count = 0;
 
 static Value convert(Lower *l, Type t, Value v) {
     Type from = v.type;
@@ -330,6 +332,8 @@ static Value convert(Lower *l, Type t, Value v) {
          * count them per module so corpus runs can attribute them
          * instead of failing later as wrong values. */
         s_rs_unknown_converts++;
+        if (s_rs_unknown_span_count < 8)
+            s_rs_unknown_spans[s_rs_unknown_span_count++] = (int)l->span.line;
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }

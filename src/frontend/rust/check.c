@@ -7446,6 +7446,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
                 const RsStructField *sf = &ctx->mod->structs[sid].fields[fid];
                 contextualize_expr(ctx->mod, fi->value, sf->type, sf->struct_id);
+                if (fi->value && fi->value->kind == RS_EXPR_ARRAY_LIT &&
+                    sf->type == RS_TY_ARRAY &&
+                    !rs_type_is_unresolved(sf->elem_type)) {
+                    /* Array fields carry their element type in
+                     * elem_type/elem_struct_id, which the generic
+                     * (ARRAY, struct_id=-1) contextualize cannot
+                     * propagate to the elements. */
+                    for (size_t ai9 = 0;
+                         ai9 < fi->value->u.array_lit.elems.count; ai9++)
+                        contextualize_expr(ctx->mod,
+                                           fi->value->u.array_lit.elems.items[ai9],
+                                           sf->elem_type, sf->elem_struct_id);
+                }
                 if (fi->value && fi->value->kind == RS_EXPR_VAR &&
                     sf->type == RS_TY_STRUCT && sf->struct_id >= 0 &&
                     (size_t)sf->struct_id < ctx->mod->struct_count) {
@@ -9519,6 +9532,28 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 RsExpr *arg = e->u.path.args.items[0];
                 RsTypeKind aty = RS_TY_INFER;
                 int asid = -1;
+                if (e->explicit_type_count == 0 && e->type == RS_TY_STRUCT &&
+                    e->struct_id >= 0 &&
+                    (size_t)e->struct_id <
+                        ctx->mod->struct_count) {
+                    /* Expected type already contextualized onto this
+                     * call (let annotation / push element type):
+                     * harvest T=Option<i32> etc. from the Cell<T>
+                     * instance instead of inferring an unresolved
+                     * payload from a None argument. */
+                    const RsStructDef *esd9 = &ctx->mod->structs[e->struct_id];
+                    bool cell9 = cell_path_unsafe
+                        ? (esd9->name_len >= 10 &&
+                           memcmp(esd9->name, "UnsafeCell", 10) == 0)
+                        : (esd9->name_len >= 4 &&
+                           memcmp(esd9->name, "Cell", 4) == 0);
+                    if (cell9 && esd9->template_arg_count >= 1 &&
+                        !rs_type_is_unresolved(esd9->template_args[0])) {
+                        aty = esd9->template_args[0];
+                        asid = esd9->template_arg_sids[0];
+                        contextualize_expr(ctx->mod, arg, aty, asid);
+                    }
+                }
                 if (e->explicit_type_count > 0) {
                     aty = e->explicit_types[0];
                     asid = e->explicit_sids[0];
