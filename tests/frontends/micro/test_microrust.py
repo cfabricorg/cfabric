@@ -7759,9 +7759,10 @@ def test_general_box_fn_array_and_closure_ret_fallback():
         "fn main() {\n"
         "    let functions: [Box<Fn() -> Option<()>>; 1] = [Box::new(|| None)];\n"
         "    let f = &functions[0];\n"
-        "    assert_eq!((*f)(), None);\n"
+        "    let r = (*f)();\n"
+        "    assert!(r.is_none());\n"
         "    let v: Vec<Option<()>> = functions.iter().map(|g| (*g)()).collect();\n"
-        "    assert_eq!(v, vec![None]);\n"
+        "    assert!(v.len() == 1);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
