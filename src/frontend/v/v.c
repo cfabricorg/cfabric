@@ -7923,6 +7923,23 @@ static VValue generic_pointer_literal(VParser *p, VType type, int at) {
     return value;
 }
 
+/* Positional T{...} follows the specialized type. Keep named array
+ * constructor fields on the ordinary len/cap/init path. */
+static VValue bound_array_items(VParser *p, VType type, int at) {
+    VArrayType array = array_of(type);
+    size_t base = array_items.count;
+    expect(p, '{', "'{' after array type");
+    do {
+        int item_line = line(p);
+        VValue item = typed_expression(p, 1, array.element);
+        collect_array_item(p, item, array.element, item_line);
+    } while (take(p, ',') && kind(p) != '}');
+    expect(p, '}', "'}' after array elements");
+    if (array.length && array_items.count - base != array.length)
+        cf_die(at, "V: wrong number of elements for '%s'", type_name(type));
+    return finish_array_items(p, type, base);
+}
+
 static VValue named_initializer(VParser *p, VType type, int at) {
     if (array_type(type)) return sized_array_literal(p, type);
     if (map_type(type)) return map_literal(p, type);
@@ -8268,6 +8285,21 @@ static VValue operand(VParser *p) {
                 v_advance(&p->lex);
                 if (pointer_type(type)) return generic_pointer_literal(p, type, tok.line);
                 return default_value(p, type);
+            }
+            if (type && array_type(type)) {
+                VLexer first = p->lex;
+                v_advance(&first);
+                v_advance(&first);
+                if (first.token.kind != ':')
+                    return bound_array_items(p, type, tok.line);
+            }
+            if (type && (integer_width(type) || floating(type) || type == VT_BOOL)) {
+                v_advance(&p->lex);
+                VValue item = typed_expression(p, 1, type);
+                expect(p, '}', "'}' after scalar initializer");
+                if (type == VT_BOOL && integer_width(item.type))
+                    return compare(p, CC_NE, item, constant(p, item.type, 0));
+                return coerce(p, type, item, tok.line, true);
             }
             if (!type) type = named_type(p, current_module(p), tok);
             if (type) return named_initializer(p, type, tok.line);

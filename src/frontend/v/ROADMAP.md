@@ -558,6 +558,9 @@ This exception requires the same field declaration as the loop.
 addressed field can use application storage so that a returned reference
 remains valid. References to fields of borrowed records follow the
 referenced record's lifetime.
+For a generic numeric type, `T{3}` converts the initializer to `T`.
+When `T` resolves to an array, `T{3, 5}` initializes two elements of the
+specialized element type. A fixed array requires exactly its declared length.
 When `T` resolves to a struct, `T{}` and `?T{}` check required and reference
 fields just like concrete literals. A valid `?T{}` yields `none`.
 `$zero(T)` applies field defaults without those checks. Returning it as

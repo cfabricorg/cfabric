@@ -787,6 +787,26 @@ def test_modules():
         assert failed.returncode and "function 'value' is private" in failed.stderr, failed
 
 
+def test_generic_positional_initializers():
+    source = """
+fn number[T]() T { return T{3} }
+fn pair[T]() T { return T{3, 5} }
+fn repeated[T]() T { return T{len: 2, init: 7} }
+fn main() {
+    assert number[int]() == 3
+    assert number[f64]() == 3.0
+    assert number[bool]()
+    assert pair[[]u8]() == [u8(3), 5]
+    assert pair[[2]int]() == [3, 5]!
+    assert repeated[[]int]() == [7, 7]
+}
+"""
+    run(CFABRIC, "--lang=v", "-e", source)
+    invalid = source.replace("pair[[2]int]() == [3, 5]!", "pair[[3]int]().len == 3")
+    failed = run(CFABRIC, "--lang=v", "-e", invalid, check=False)
+    assert failed.returncode and "wrong number of elements" in failed.stderr, failed
+
+
 def test_generic_member_access():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
@@ -7397,6 +7417,7 @@ def main():
     test_optimization_flags()
     test_macho_executable()
     test_modules()
+    test_generic_positional_initializers()
     test_generic_member_access()
     test_sibling_module()
     test_main_file()
