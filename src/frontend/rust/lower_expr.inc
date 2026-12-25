@@ -10507,7 +10507,33 @@ static Value expression(Lower *l, const RsExpr *e) {
             memcpy(data, s, n);
             len = n;
         } else {
-            for (size_t i = 0; i < n; i++) data[len++] = unescape(l, s, n, &i);
+            for (size_t i = 0; i < n;) {
+
+                if (s[i] == '\\' && i + 1 < n &&
+
+                    (s[i + 1] == '\n' || s[i + 1] == '\r')) {
+
+                    /* Line continuation emits nothing. */
+
+                    i += 2;
+
+                    if (s[i - 1] == '\r' && i < n && s[i] == '\n') i++;
+
+                    while (i < n && (s[i] == ' ' || s[i] == '\t' ||
+
+                                  s[i] == '\n' || s[i] == '\r'))
+
+                        i++;
+
+                    continue;
+
+                }
+
+                data[len++] = unescape(l, s, n, &i);
+
+                i++;
+
+            }
         }
         Wire ptr = literal(data, len);
         if (!bytes) return (Value){t, ptr, num(len)};
