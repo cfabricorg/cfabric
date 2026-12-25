@@ -7952,6 +7952,14 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
         if (callback && callback_type(callback->type))
             return parse_callback_args(p, constant_value(p, callback), name.line);
     }
+    if (id < 0 && local && p->core) {
+        const VFunction *caller = &functions[p->core - g_cf.cores];
+        if (caller->receiver) {
+            VValue receiver = local_value(p, indirect_result(caller->result));
+            int method = find_method(p, receiver, name, false);
+            if (method >= 0) return parse_function_args(p, method, &receiver);
+        }
+    }
     if (id < 0 && local) id = register_vlib_function(p, VT_VOID, name);
     if (id < 0 || id == g_cf.main_core_id)
         cf_die(name.line, "V: unknown function '%.*s'", CF_STR_FMT(name.text));

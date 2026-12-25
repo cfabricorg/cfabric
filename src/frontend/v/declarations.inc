@@ -2242,7 +2242,11 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
 }
 
 static VValue parse_function_literal(VParser *p, int at, VType expected) {
+    uint16_t outer = p->bindings;
+    if (!outer && alias_type(expected) && alias_of(expected)->bindings)
+        p->bindings = alias_of(expected)->bindings;
     uint16_t id = register_function_literal(p, at, expected);
+    p->bindings = outer;
     VValue code = function_reference(p, id, (VToken){functions[id].name, V_FN, at});
     return capture_closure(p, &functions[id], code, at);
 }
