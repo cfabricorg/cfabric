@@ -3932,7 +3932,7 @@ int main(int argc, char **argv) {
         if (prog_arg_start < argc && !trailing_rtl_path)
             cf_die(0, "--safe: program arguments are not accepted; safe mode never runs the program");
         for (int r = 0; r < g_safe_root_count; r++) cf_safe_add_root(g_safe_roots[r]);
-        if (input_arg) cf_safe_add_input(input_arg);
+        if (input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE)) cf_safe_add_input(input_arg);
         for (int i = 0; i < link_count; i++) cf_safe_add_input(link_inputs[i]);
         for (int i = 0; i < vala_input_count; i++) cf_safe_add_input(vala_inputs[i]);
         for (uint32_t i = 0; i < g_cf.inc_dir_count; i++) cf_safe_add_root(g_cf.inc_dirs[i]);
