@@ -362,6 +362,8 @@ static bool write_insert(FILE *out, const char *path) {
 static void standard_headers(FILE *out) {
     /* V's hosted C preamble exposes these standard declarations. */
     fputs("#include <stdint.h>\n#include <stdlib.h>\n#include <signal.h>\n"
+          "typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;\n"
+          "typedef int8_t i8; typedef int16_t i16; typedef int32_t i32; typedef int64_t i64;\n"
           "#ifndef _WIN32\n#include <pthread.h>\n#include <sys/select.h>\n"
           "#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
           "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);

@@ -303,6 +303,7 @@ typedef struct {
     uint32_t param_offset;
     int line;
     uint8_t count;
+    VParameterMask mutable_params;
     bool variadic, c_extern, constant, address, noreturn;
 } VForeign;
 
@@ -5994,6 +5995,10 @@ static VType host_c_record_type(VToken name) {
 
 static bool c_symbol(CfStr name);
 
+static CfStr c_field_name(CfStr name) {
+    return name.len && name.ptr[0] == '@' ? cf_str(name.ptr + 1, name.len - 1) : name;
+}
+
 static VType declared_c_record_type(VParser *p, VToken name) {
     VType known = host_c_record_type(name);
     if (known) return known;
@@ -6032,7 +6037,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
             continue;
         }
         VToken field = field_selector(p, "a C record field", NULL);
-        if (!c_symbol(field.text)) cf_die(field.line, "V: invalid C record field name");
+        if (!c_symbol(c_field_name(field.text))) cf_die(field.line, "V: invalid C record field name");
         VType type = parse_type(p);
         bool inline_array = array_type(type) && array_of(type).length;
         if (array_type(type) && !inline_array)
@@ -6054,7 +6059,7 @@ static VType declared_c_record_type(VParser *p, VToken name) {
             if (bytes > INT32_MAX) cf_die(name.line, "V: C record field is too large");
             size = (uint32_t)bytes;
         }
-        fields[i] = (VCLayoutField){.name = field->name, .size = size};
+        fields[i] = (VCLayoutField){.name = c_field_name(field->name), .size = size};
     }
     uint32_t alignment;
     uint16_t files[V_MAX_FILES];
@@ -7912,6 +7917,7 @@ static VValue foreign_call(VParser *p, VToken symbol) {
     for (uint8_t i = 0; i < function->count; i++) {
         if (i) expect(p, ',', "',' between C arguments");
         int at = line(p);
+        if (parameter_bit(function->mutable_params, i)) expect(p, V_MUT, "'mut' before C reference argument");
         args[i] = foreign_argument(p, foreign_params.data[function->param_offset + i], at);
     }
     uint8_t count = function->count;
@@ -16167,7 +16173,8 @@ static void save_foreign(VParser *p, VForeign signature, const VType *params) {
             matches = same_abi_type(foreign_abi_type(previous_params[i], symbol.line),
                                     foreign_abi_type(params[i], symbol.line));
         if (!matches) cf_die(symbol.line, "V: conflicting C ABI signatures for '%.*s'", CF_STR_FMT(symbol.text));
-        if (previous->result != signature.result ||
+        if (!same_parameter_mask(previous->mutable_params, signature.mutable_params) ||
+            previous->result != signature.result ||
             (signature.count && memcmp(previous_params, params, signature.count * sizeof(*params))))
             cf_die(symbol.line, "V: conflicting C declaration for '%.*s'", CF_STR_FMT(symbol.text));
         previous->noreturn |= signature.noreturn;
@@ -16224,9 +16231,15 @@ static void register_foreign(VParser *p, bool c_extern, bool noreturn) {
                 break;
             }
             if (signature.count == MAX_CALL_ARGS) cf_die(line(p), "V: too many C parameters");
+            bool mutable = take(p, V_MUT);
             if (kind(p) == V_NAME && type_starts(peek(p)))
                 v_advance(&p->lex);
-            params[signature.count++] = foreign_type(p);
+            VType param = foreign_type(p);
+            if (mutable && !p->declaring_records) {
+                set_parameter_bit(&signature.mutable_params, signature.count);
+                param = typed_pointer_tag(param, 1, symbol.line);
+            }
+            params[signature.count++] = param;
         } while (more_parameters(p));
     }
     VToken close = expect(p, ')', "')' after C parameters");
