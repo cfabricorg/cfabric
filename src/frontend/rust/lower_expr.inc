@@ -10760,6 +10760,12 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
             (sl == 5 && memcmp(seg, "FnMut", 5) == 0) ||
             (sl == 6 && memcmp(seg, "FnOnce", 6) == 0);
         if (fn_trait) {
+            /* The checker types Box<dyn Fn> calls from the Box
+             * instance when the signature is captured; prefer the
+             * signature return type so hidden-dest computation and
+             * argv layout match the closure ABI. */
+            if (dd->is_fn && !rs_type_is_unresolved(dd->fn_ret_type))
+                ret = type(dd->fn_ret_type, dd->fn_ret_sid);
             size_t argc = e->u.call.args.count;
             Value argvals[MAX_CALL_ARGS];
             if (argc > MAX_CALL_ARGS)

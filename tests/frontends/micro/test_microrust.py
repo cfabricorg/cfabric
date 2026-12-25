@@ -8240,6 +8240,8 @@ def test_general_dyn_fnmut_ref_arg():
         "    assert_eq!(foo(&mut |x| x * 100), 2200);\n"
         "    let mut c = |x: isize| x + 1;\n"
         "    assert_eq!(foo(&mut c), 23);\n"
+        "    let b: Box<dyn FnMut(isize) -> isize> = Box::new(|x| x * 100);\n"
+        "    assert_eq!(b(22), 2200);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )

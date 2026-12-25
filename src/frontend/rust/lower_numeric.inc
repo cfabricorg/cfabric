@@ -859,7 +859,7 @@ static Value convert(Lower *l, Type t, Value v) {
          * type's: numeric literals default to i64 while the only
          * impl may be for i32 (found via the alias search above),
          * and dyn_method matches candidates by this hash. */
-        {
+        if (impl_id >= 0 && (size_t)impl_id < l->mod->trait_impl_count) {
             const RsTraitImpl *iti9 = &l->mod->trait_impls[impl_id];
             if (!iti9->is_template &&
                 rs_parse_type_name(iti9->type_name, iti9->type_len) != RS_TY_INFER)
