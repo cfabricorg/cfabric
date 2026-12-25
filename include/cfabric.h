@@ -53,7 +53,7 @@ typedef struct {
 int cf_session_set_safe_policy(CfSession *session, const CfSafePolicy *policy);
 int cf_set_safe_policy(const CfSafePolicy *policy);
 /* Run the global initializer core of the most recent JIT compile.
- * Refused (via cf_die / error path) while safe mode is on. */
+ * Refused (see cf_last_error()) while safe mode is on. */
 void cf_run_global_initializers(void);
 int cf_session_compile(CfSession *session, const char *source);
 int cf_session_link_files(CfSession *session, const char *const *paths, int n,

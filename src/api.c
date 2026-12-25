@@ -217,9 +217,9 @@ static const char *local_last_error(const CfSession *s) {
 }
 
 static int local_set_safe_policy(CfSession *s, const CfSafePolicy *policy) {
-    if (!s || !policy) return -1;
+    if (!s) return -1;
     enter_session(s);
-    int rc = cf_safe_apply(policy->roots, policy->n_roots, policy->enabled);
+    int rc = cf_set_safe_policy(policy);
     leave_session();
     return rc;
 }
@@ -334,13 +334,18 @@ int cf_session_set_safe_policy(CfSession *s, const CfSafePolicy *policy) {
 }
 
 int cf_set_safe_policy(const CfSafePolicy *policy) {
-    if (!policy) return -1;
+    if (!policy) {
+        strcpy(g_cf.last_err, "cfabric: NULL safe policy");
+        return -1;
+    }
     return cf_safe_apply(policy->roots, policy->n_roots, policy->enabled);
 }
 
 void cf_run_global_initializers(void) {
-    if (g_cf.safe_mode)
-        cf_die(0, "--safe: global initializers must not run in safe mode");
+    if (g_cf.safe_mode) {
+        strcpy(g_cf.last_err, "--safe: global initializers must not run in safe mode");
+        return;
+    }
     if (g_cf.init_core_id >= 0 && g_cf.jit_buf) {
         void (*init_fn)(void) = (void (*)(void))(void *)(g_cf.jit_buf + g_cf.cores[g_cf.init_core_id].jit_offset);
         init_fn();

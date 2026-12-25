@@ -709,7 +709,10 @@ void *cf_link_get_fn(const char *name) {
 }
 
 void cf_link_run_initializers(void) {
-    if (g_cf.safe_mode) cf_die(0, "--safe: global initializers must not run in safe mode");
+    if (g_cf.safe_mode) {
+        strcpy(g_cf.last_err, "--safe: global initializers must not run in safe mode");
+        return;
+    }
     if (cf_link_result->base) cf_link_run_inits();
 }
 

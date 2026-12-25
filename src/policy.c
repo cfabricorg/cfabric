@@ -234,9 +234,28 @@ void cf_safe_release(void) {
 }
 
 int cf_safe_apply(const char *const *roots, int n_roots, int enabled) {
+    if (!enabled) {
+        cf_safe_release();
+        return 0;
+    }
+    char **next = NULL;
+    uint32_t count = 0;
+    if (n_roots < 0 || n_roots > CF_SAFE_MAX_ROOTS || (n_roots && !roots))
+        goto invalid;
+    if (n_roots && !(next = calloc(n_roots, sizeof(*next)))) goto invalid;
+    for (int i = 0; i < n_roots; i++) {
+        struct stat st;
+        if (!roots[i] || !(next[i] = realpath(roots[i], NULL))) goto invalid;
+        count++;
+        if (stat(next[i], &st) || !S_ISDIR(st.st_mode)) goto invalid;
+    }
     cf_safe_release();
-    if (!enabled) return 0;
     g_cf.safe_mode = true;
-    for (int i = 0; i < n_roots; i++) cf_safe_add_root(roots[i]);
+    g_cf.safe_roots = next;
+    g_cf.safe_root_count = count;
     return 0;
+invalid:
+    free_paths(&next, &count);
+    strcpy(g_cf.last_err, "cfabric: invalid or unavailable safe policy roots");
+    return -1;
 }
