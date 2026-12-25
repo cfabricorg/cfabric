@@ -39123,11 +39123,11 @@ static void register_prelude_struct(RsModule *mod, const char *name,
 
         sd.type_params[2] = (RsTypeParam){ "S", 1, NULL, 0, false, true, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
 
-    sd.field_count = 1;
+    sd.field_count = (len == 6 && memcmp(name, "String", 6) == 0) ? 2 : 1;
 
-    sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField));
+    sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField) * sd.field_count);
 
-    memset(sd.fields, 0, sizeof(RsStructField));
+    memset(sd.fields, 0, sizeof(RsStructField) * sd.field_count);
 
     sd.fields[0].name = "handle";
 
@@ -39136,6 +39136,13 @@ static void register_prelude_struct(RsModule *mod, const char *name,
     sd.fields[0].type = RS_TY_PTR;
 
     sd.fields[0].struct_id = rs_intern_ptr(mod, RS_TY_U8, -1, true);
+    if (sd.field_count == 2) {
+        sd.fields[1].name = "len";
+        sd.fields[1].name_len = 3;
+        sd.fields[1].type = RS_TY_USIZE;
+        sd.fields[1].struct_id = -1;
+    }
+
 
     push_struct(mod, sd);
 

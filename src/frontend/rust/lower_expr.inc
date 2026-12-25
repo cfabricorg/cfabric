@@ -800,7 +800,7 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 
         data = load(scalar(RS_TY_PTR), v.w, 0);
 
-        len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data, 1);
+len = load(scalar(RS_TY_USIZE), v.w, 8);
 
     } else if (v.type.kind == RS_TY_ARRAY) {
 
@@ -824,9 +824,7 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 
             data = load(scalar(RS_TY_PTR), v.w, 0);
 
-            len = call(l, true, runtime_strlen(),
-
-                       scalar(RS_TY_USIZE), &data, 1);
+len = load(scalar(RS_TY_USIZE), v.w, 8);
 
         } else if (pd9->elem_type == RS_TY_SLICE) {
 
@@ -1826,6 +1824,8 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         mark(done);
         Wire dest = frame(l, t);
         store(scalar(RS_TY_PTR), dest, 0, mem);
+        if (t.id >= 0 && (size_t)t.id < l->mod->struct_count && l->mod->structs[t.id].field_count >= 2)
+            store(scalar(RS_TY_USIZE), dest, 8, bytes);
         return value(t, dest);
     }
     if ((named(name, n, "to_string") || named(name, n, "into_owned")) &&
@@ -1852,6 +1852,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         put(l, term, 0, value(el, num(0)));
         Wire dest = frame(l, t);
         store(scalar(RS_TY_PTR), dest, 0, mem);
+        store(scalar(RS_TY_USIZE), dest, 8, s.hi);
         return value(t, dest);
     }
     if (named(name, n, "try_into") && !e->u.method_call.args.count &&
@@ -2555,10 +2556,7 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
             int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
             if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
                 Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
-                Wire slen = ptr != WIRE_NONE
-                                ? call(l, true, runtime_strlen(),
-                                       scalar(RS_TY_USIZE), &ptr, 1)
-                                : num(0);
+                Wire slen = load(scalar(RS_TY_USIZE), v.w, 8);
                 if (st_out) *st_out = type(RS_TY_SLICE, slid);
                 if (data) *data = ptr;
                 if (len) *len = slen;
@@ -5002,6 +5000,7 @@ static Value string_from_int(Lower *l, Type rt, Value v) {
     Wire start = op2(OP_ADD, buf, get(l, end).w);
     Wire dest = frame(l, rt);
     store(scalar(RS_TY_PTR), dest, 0, start);
+    store(scalar(RS_TY_USIZE), dest, 8, op2(OP_SUB, num(31), get(l, end).w));
     return value(rt, dest);
 }
 
@@ -5173,6 +5172,11 @@ static Value method(Lower *l, const RsExpr *e) {
             Wire sd9 = frame(l, str_ty9);
 
             store(scalar(RS_TY_PTR), sd9, 0, dup9);
+            {
+                Wire one9[1] = { dup9 };
+                store(scalar(RS_TY_USIZE), sd9, 8,
+                      call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one9, 1));
+            }
 
             vec_push_field(l, dest9, str_ty9, value(str_ty9, sd9));
 
@@ -5247,6 +5251,11 @@ static Value method(Lower *l, const RsExpr *e) {
                     Wire sd9 = frame(l, pt9);
 
                     store(scalar(RS_TY_PTR), sd9, 0, dup9);
+                    {
+                        Wire one9[1] = { dup9 };
+                        store(scalar(RS_TY_USIZE), sd9, 8,
+                              call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one9, 1));
+                    }
 
                     store(scalar(RS_TY_I32), dest9, 0, num(some9));
 
@@ -7033,7 +7042,7 @@ static Value method(Lower *l, const RsExpr *e) {
              named(e->u.method_call.name, e->u.method_call.name_len, "ends_with"))) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
             Wire hdata9 = load(scalar(RS_TY_PTR), a.w, 0);
-            Wire hlen9 = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &hdata9, 1);
+            Wire hlen9 = load(scalar(RS_TY_USIZE), a.w, 8);
             Wire ndata9, nlen9;
             Value needle9 = expression(l, list->items[0]);
 
@@ -7057,8 +7066,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 int did = l->mod->structs[rt.id].iter_def - 1;
                 Wire dest = frame(l, rt);
                 Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
-                Wire slen = call(l, true, runtime_strlen(),
-                                 scalar(RS_TY_USIZE), &ptr, 1);
+                Wire slen = load(scalar(RS_TY_USIZE), a.w, 8);
                 store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
                 store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
                       num((uint64_t)did + 1));
@@ -7076,7 +7084,7 @@ static Value method(Lower *l, const RsExpr *e) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
             Type rt = expr_type(e);
             Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
-            Wire len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &ptr, 1);
+            Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
             return (Value){rt, ptr, len};
         }
         if (container && list->count == 1 &&
@@ -7222,6 +7230,32 @@ static Value method(Lower *l, const RsExpr *e) {
             }
 
 
+            if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
+                ml == 8 && memcmp(mn, "push_str", 8) == 0 && list->count == 1) {
+                /* Real append against the stored length (realloc may
+                 * move the buffer; keep it NUL-terminated for %s). */
+                RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+                Value arg9 = expression(l, list->items[0]);
+                Wire adata9, alen9;
+                str_ptr_len(l, list->items[0], arg9, &adata9, &alen9);
+                Wire old9 = load(scalar(RS_TY_PTR), a.w, 0);
+                Wire oldlen9 = load(scalar(RS_TY_USIZE), a.w, 8);
+                Wire total9 = op2(OP_ADD, op2(OP_ADD, oldlen9, alen9), num(1));
+                /* Allocate-copy instead of realloc: the existing buffer
+                 * may alias a string literal (String::from(&str)). */
+                Wire np9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                scalar(RS_TY_PTR), &total9, 1);
+                Wire oargs9[3] = { np9, old9, oldlen9 };
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), oargs9, 3);
+                Wire margs9[3] = { op2(OP_ADD, np9, oldlen9), adata9, alen9 };
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), margs9, 3);
+                store(scalar(RS_TY_U8), op2(OP_ADD, np9, total9), -1, num(0));
+                store(scalar(RS_TY_PTR), a.w, 0, np9);
+                store(scalar(RS_TY_USIZE), a.w, 8, op2(OP_ADD, oldlen9, alen9));
+                return unit();
+            }
             if ((ml == 4 && memcmp(mn, "push", 4) == 0) ||
                 (ml == 9 && memcmp(mn, "push_back", 9) == 0) ||
                 (ml == 10 && memcmp(mn, "push_front", 10) == 0) ||
@@ -7263,8 +7297,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
                     ml == 3) {
                     Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
-                    Wire len = call(l, true, runtime_strlen(),
-                                    scalar(RS_TY_USIZE), &ptr, 1);
+                    Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
                     return value(scalar(RS_TY_USIZE), len);
                 }
                 return value(scalar(RS_TY_USIZE), num(0));
@@ -7273,8 +7306,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
                 if (lower_container_name_starts(csd->name, csd->name_len, "String")) {
                     Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
-                    Wire len = call(l, true, runtime_strlen(),
-                                    scalar(RS_TY_USIZE), &ptr, 1);
+                    Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
                     return value(scalar(RS_TY_BOOL), cmp(CC_EQ, len, num(0)));
                 }
                 return value(scalar(RS_TY_BOOL), num(1));
@@ -7338,7 +7370,7 @@ static Value method(Lower *l, const RsExpr *e) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
             Type rt = expr_type(e);
             Wire ptr = load(scalar(RS_TY_PTR), a.w, 0);
-            Wire len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &ptr, 1);
+            Wire len = load(scalar(RS_TY_USIZE), a.w, 8);
             return (Value){rt, ptr, len};
         }
         if (!list->count && named(pmn, pml, "clone")) {
@@ -8256,9 +8288,11 @@ if (!list->count &&
                 unsigned is_false = label(), done = label();
                 branch(OP_BRZ, a.w, is_false);
                 store(scalar(RS_TY_PTR), dest, 0, literal("true", 5));
+                store(scalar(RS_TY_USIZE), dest, 8, num(4));
                 jump(done);
                 mark(is_false);
                 store(scalar(RS_TY_PTR), dest, 0, literal("false", 6));
+                store(scalar(RS_TY_USIZE), dest, 8, num(5));
                 mark(done);
                 return value(rt, dest);
             }
@@ -8277,6 +8311,11 @@ if (!list->count &&
                 Wire fargs[2] = { tmp, convert(l, fparms[1], a).w };
                 (void)call(l, true, fid3, scalar(RS_TY_I64), fargs, 2);
                 store(scalar(RS_TY_PTR), dest, 0, tmp);
+        {
+            Wire one9[1] = { tmp };
+            Wire flen9 = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one9, 1);
+            store(scalar(RS_TY_USIZE), dest, 8, flen9);
+        }
                 return value(rt, dest);
             }
             if (a.type.kind >= RS_TY_I8 && a.type.kind <= RS_TY_USIZE)
@@ -8286,6 +8325,8 @@ if (!list->count &&
              * than NULL. */
             Wire dest = frame(l, rt);
             store(scalar(RS_TY_PTR), dest, 0, literal("", 1));
+        if (rt.id >= 0 && (size_t)rt.id < l->mod->struct_count && l->mod->structs[rt.id].field_count >= 2)
+            store(scalar(RS_TY_USIZE), dest, 8, num(0));
             return value(rt, dest);
         }
     }
@@ -10990,13 +11031,41 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_IF: return conditional(l, e, t);
     case RS_EXPR_STRUCT_LIT: {
         Wire dest = frame(l, t);
+        Value hv0 = value(scalar(RS_TY_PTR), num(0));
+        bool have0 = false, have1 = false;
         if (e->u.struct_lit.field_count < l->mod->structs[t.id].field_count)
             copy_bytes(dest, WIRE_NONE, layout(l, t).size);
         for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
             const RsFieldInit *f = &e->u.struct_lit.fields[i];
             Type ft = field_type(&l->mod->structs[t.id].fields[f->index]);
             unsigned off = layout(l, t).offsets[f->index];
-            put(l, dest, off, typed_expr(l, f->value, ft));
+            Value fv9 = typed_expr(l, f->value, ft);
+            put(l, dest, off, fv9);
+            if (f->index == 0) { hv0 = fv9; have0 = true; }
+            if (f->index == 1) have1 = true;
+        }
+        if (have0 && !have1 && t.kind == RS_TY_STRUCT && t.id >= 0 &&
+            (size_t)t.id < l->mod->struct_count &&
+            l->mod->structs[t.id].field_count >= 2 &&
+            lower_container_name_starts(l->mod->structs[t.id].name,
+                                        l->mod->structs[t.id].name_len, "String")) {
+            /* Checker-synthesized String::from struct lits carry only
+             * the handle field; derive the length from the handle value
+             * (stored len for String args, fat hi for slices, strlen
+             * for thin C-string pointers). */
+            Wire slen9;
+            if (hv0.type.kind == RS_TY_STRUCT && hv0.type.id >= 0 &&
+                (size_t)hv0.type.id < l->mod->struct_count &&
+                lower_container_name_starts(l->mod->structs[hv0.type.id].name,
+                                            l->mod->structs[hv0.type.id].name_len, "String"))
+                slen9 = load(scalar(RS_TY_USIZE), hv0.w, 8);
+            else if (hv0.hi != WIRE_NONE)
+                slen9 = hv0.hi;
+            else {
+                Wire one9[1] = { hv0.w };
+                slen9 = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one9, 1);
+            }
+            store(scalar(RS_TY_USIZE), dest, (int)layout(l, t).offsets[1], slen9);
         }
         return value(t, dest);
     }

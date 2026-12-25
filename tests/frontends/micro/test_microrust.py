@@ -7884,6 +7884,34 @@ def test_general_unicode_escape_literals():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_embedded_nul():
+    # String carries a stored byte length (second field), so
+    # embedded NULs survive len()/bytes()/equality instead of
+    # truncating at the first NUL via strlen. push_str appends
+    # against the stored length and must not realloc a buffer
+    # that aliases a literal (String::from(&str)).
+    src = (
+        "fn main() {\n"
+        "    let a = \"\\0\\x00ab\".to_string();\n"
+        "    assert_eq!(a.len(), 4);\n"
+        "    assert_eq!(a.as_bytes()[2], 97);\n"
+        "    assert_eq!(a, \"\\0\\x00ab\");\n"
+        "    assert!(\"Hello World\" != \"Hello \\0World\");\n"
+        "    let mut b = String::from(\"x\");\n"
+        "    b.push_str(\"\\0y\");\n"
+        "    assert_eq!(b.len(), 3);\n"
+        "    assert_eq!(b.as_bytes()[1], 0);\n"
+        "    assert_eq!(b.as_bytes()[2], 121);\n"
+        "    let mut c = String::new();\n"
+        "    c.push_str(\"hi\");\n"
+        "    assert_eq!(c.len(), 2);\n"
+        "    assert_eq!(c, \"hi\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8190,6 +8218,7 @@ def main():
     test_general_str_parse_int()
     test_general_string_bytes_iter()
     test_general_string_from()
+    test_general_string_embedded_nul()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

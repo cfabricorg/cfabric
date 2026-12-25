@@ -914,6 +914,22 @@ static Value convert(Lower *l, Type t, Value v) {
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count &&
         (from.kind == RS_TY_SLICE || from.kind == RS_TY_ARRAY) &&
+        l->mod->structs[t.id].field_count >= 2 &&
+        lower_container_name_starts(l->mod->structs[t.id].name,
+                                    l->mod->structs[t.id].name_len, "String")) {
+        /* Slice/array -> String: data pointer plus stored length, so
+         * embedded NULs survive (never derive the length by strlen). */
+        Wire dest = frame(l, t);
+        store(scalar(RS_TY_PTR), dest, 0, v.w);
+        store(scalar(RS_TY_USIZE), dest, 8,
+              from.kind == RS_TY_SLICE
+                  ? (v.hi != WIRE_NONE ? v.hi : num(0))
+                  : num((int64_t)from.len));
+        return value(t, dest);
+    }
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count &&
+        (from.kind == RS_TY_SLICE || from.kind == RS_TY_ARRAY) &&
         l->mod->structs[t.id].field_count == 1 &&
         l->mod->structs[t.id].fields[0].type == RS_TY_PTR) {
         const RsStructDef *vsd = &l->mod->structs[t.id];
@@ -1047,7 +1063,7 @@ static Value convert(Lower *l, Type t, Value v) {
                  "String", 6) == 0))) {
         RS_SHIM(RS_SHIM_LOWER_CONTAINER_SLICE, l->span);
         Wire ptr = load(scalar(RS_TY_PTR), v.w, 0);
-        Wire len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &ptr, 1);
+        Wire len = load(scalar(RS_TY_USIZE), v.w, 8);
         return (Value){t, ptr, len};
     }
     /* core::slice::from_ref(&x) is represented by the parser as its single
@@ -1099,9 +1115,7 @@ static Value convert(Lower *l, Type t, Value v) {
         const RsStructDef *fsd9 = &l->mod->structs[from.id];
         if (lower_container_name_starts(fsd9->name, fsd9->name_len, "String")) {
             Wire data9 = load(scalar(RS_TY_PTR), v.w, 0);
-            Wire len9 = data9 != WIRE_NONE
-                ? call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data9, 1)
-                : num(0);
+            Wire len9 = load(scalar(RS_TY_USIZE), v.w, 8);
             return (Value){t, data9, len9};
         }
     }
@@ -1131,10 +1145,7 @@ static Value convert(Lower *l, Type t, Value v) {
                 if (lower_container_name_starts(fsd->name, fsd->name_len,
                                                 "String")) {
                     Wire data = load(scalar(RS_TY_PTR), v.w, 0);
-                    Wire len = data != WIRE_NONE
-                                   ? call(l, true, runtime_strlen(),
-                                          scalar(RS_TY_USIZE), &data, 1)
-                                   : num(0);
+                    Wire len = load(scalar(RS_TY_USIZE), v.w, 8);
                     return (Value){t, data, len};
                 }
             }
@@ -1202,9 +1213,7 @@ static Value convert(Lower *l, Type t, Value v) {
         const RsStructDef *fsd9 = &l->mod->structs[from.id];
         if (lower_container_name_starts(fsd9->name, fsd9->name_len, "String")) {
             Wire data9 = load(scalar(RS_TY_PTR), v.w, 0);
-            Wire len9 = data9 != WIRE_NONE
-                ? call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data9, 1)
-                : num(0);
+            Wire len9 = load(scalar(RS_TY_USIZE), v.w, 8);
             return (Value){t, data9, len9};
         }
     }

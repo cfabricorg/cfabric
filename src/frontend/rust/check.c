@@ -17072,6 +17072,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->u.method_call.recv_struct_id = recv->struct_id;
                 break;
             }
+            if (e->u.method_call.args.count == 1 &&
+                recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count &&
+                ctx->mod->structs[recv->struct_id].name_len >= 6 &&
+                memcmp(ctx->mod->structs[recv->struct_id].name, "String", 6) == 0 &&
+                ml == 8 && memcmp(mn, "push_str", 8) == 0) {
+                /* String::push_str is lowered against the stored
+                 * length in method()'s container block; keep the
+                 * METHOD_CALL instead of erasing it to DEFAULT. */
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                e->type = RS_TY_VOID;
+                e->struct_id = -1;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                break;
+            }
             {
                 /* Cell<T>/UnsafeCell<T> get/set/replace/take are lowered
                  * against the heap cell in method(). */

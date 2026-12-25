@@ -579,7 +579,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         tmp.u.println.args.cap = e->u.call.args.cap;
         Value formatted = print_expr(l, &tmp);
         Wire data = load(scalar(RS_TY_PTR), formatted.w, 0);
-        Wire dlen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data, 1);
+        Wire dlen = load(scalar(RS_TY_USIZE), formatted.w, 8);
         {
             const RsStructDef *wsd = NULL;
             if (wv.type.kind == RS_TY_STRUCT && wv.type.id >= 0 &&
@@ -617,22 +617,24 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                 unsigned have_old = label(), no_old = label();
                 branch(OP_BRNZ, cmp(CC_EQ, old, num(0)), no_old);
                 set(l, olen_b, value(scalar(RS_TY_USIZE),
-                                     call(l, true, runtime_strlen(),
-                                          scalar(RS_TY_USIZE), &old, 1)));
+                                     load(scalar(RS_TY_USIZE), wv.w, 8)));
                 jump(have_old);
                 mark(no_old);
                 set(l, olen_b, value(scalar(RS_TY_USIZE), num(0)));
                 mark(have_old);
                 Wire oldlen = get(l, olen_b).w;
                 Wire total = op2(OP_ADD, op2(OP_ADD, oldlen, dlen), num(1));
-                Wire rargs[2] = { old, total };
-                Wire np = call(l, true, runtime_alloc_fn("realloc", 2, true),
-                               scalar(RS_TY_PTR), rargs, 2);
+                Wire np = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                               scalar(RS_TY_PTR), &total, 1);
+                Wire oargs[3] = { np, old, oldlen };
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), oargs, 3);
                 Wire margs[3] = { op2(OP_ADD, np, oldlen), data, dlen };
                 (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
                            scalar(RS_TY_PTR), margs, 3);
                 store(scalar(RS_TY_U8), op2(OP_ADD, np, total), -1, num(0));
                 store(scalar(RS_TY_PTR), wv.w, 0, np);
+                store(scalar(RS_TY_USIZE), wv.w, 8, op2(OP_ADD, oldlen, dlen));
             }
         if (wsd && ((wsd->name_len == 6 && memcmp(wsd->name, "Stdout", 6) == 0) ||
 
@@ -1263,8 +1265,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         if (sd->name_len >= 6 && memcmp(sd->name, "String", 6) == 0 &&
             sd->field_count >= 1) {
             Wire data = load(scalar(RS_TY_PTR), v.w, 0);
-            Wire one[1] = { data };
-            Wire dl = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+            Wire dl = load(scalar(RS_TY_USIZE), v.w, 8);
             debug_append_lit(l, buf, pos, "\"");
             fmt_append_range(l, buf, pos, data, dl);
             debug_append_lit(l, buf, pos, "\"");
@@ -1831,8 +1832,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     l->mod->structs[v.type.id].name_len >= 6 &&
                     memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) {
                     data = load(scalar(RS_TY_PTR), v.w, 0);
-                    Wire one[1] = { data };
-                    dlen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
+                    dlen = load(scalar(RS_TY_USIZE), v.w, 8);
                     is_string = true;
                 } else if (v.type.kind == RS_TY_SLICE) {
                     data = v.w;
@@ -1933,6 +1933,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));
         Wire dest = frame(l, rt);
         store(scalar(RS_TY_PTR), dest, 0, buf);
+        store(scalar(RS_TY_USIZE), dest, 8, get(l, pos).w);
         return value(rt, dest);
     }
     call(l, true, runtime("printf", true), scalar(RS_TY_I32), argv, args->count + 1);
