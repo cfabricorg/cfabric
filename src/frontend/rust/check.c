@@ -1687,6 +1687,13 @@ static void contextualize_arg(RsCheckCtx *ctx, RsExpr *e,
             ity = ctx->mod->ptrs[isid].elem_type;
             isid = ctx->mod->ptrs[isid].elem_struct_id;
         }
+        if (!rs_type_is_unresolved(ity) && ity != RS_TY_VOID &&
+            e->u.borrow.expr &&
+            (e->u.borrow.expr->kind == RS_EXPR_VAR ||
+             e->u.borrow.expr->kind == RS_EXPR_PATH ||
+             e->u.borrow.expr->kind == RS_EXPR_CALL ||
+             e->u.borrow.expr->kind == RS_EXPR_STRUCT_LIT))
+            contextualize_arg(ctx, e->u.borrow.expr, ity, isid);
         if (ity == RS_TY_SLICE && isid >= 0 &&
             (size_t)isid < ctx->mod->slice_count) {
             RsTypeKind ety = ctx->mod->slices[isid].elem_type;

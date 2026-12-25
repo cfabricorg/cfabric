@@ -8933,6 +8933,19 @@ def test_general_unit_receiver_trait_methods():
     run_rs(src, expect_out="ok")
 
 
+def test_general_borrow_mut_temporary():
+    # &mut of a temporary (variant constructor) is allowed and the
+    # operand is contextualized with the pointee type.
+    src = (
+        "fn f<T>(o: &mut Option<T>) { assert!(*o == None); }\n"
+        "fn main() {\n"
+        "    f::<isize>(&mut None);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9281,6 +9294,7 @@ def main():
     test_general_channel_unit_payload()
     test_general_thread_spawn_deferred()
     test_general_unit_receiver_trait_methods()
+    test_general_borrow_mut_temporary()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

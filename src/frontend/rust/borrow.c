@@ -611,7 +611,8 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 }
             }
         }
-        if (e->u.borrow.is_mut && base->kind == RS_EXPR_VAR && !base_is_fn) {
+        if (e->u.borrow.is_mut && base->kind == RS_EXPR_VAR && !base_is_fn &&
+            base->binding != (unsigned)-1) {
             bool slot_mut = !base->constant && base->binding < ctx->count &&
                             (ctx->slots[base->binding].is_mut ||
                              ctx->slots[base->binding].indirect_mut);
