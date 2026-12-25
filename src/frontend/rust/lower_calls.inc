@@ -828,6 +828,14 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                 Type pt = variant_type(&ed->variants[ok_v]);
                 Wire sdest = frame(l, pt);
                 store(scalar(RS_TY_PTR), sdest, 0, gv);
+                if (pt.kind == RS_TY_STRUCT && pt.id >= 0 &&
+                    (size_t)pt.id < l->mod->struct_count &&
+                    l->mod->structs[pt.id].field_count >= 2) {
+                    Wire one9[1] = { gv };
+                    store(scalar(RS_TY_USIZE), sdest, 8,
+                          call(l, true, runtime_strlen(),
+                               scalar(RS_TY_USIZE), one9, 1));
+                }
                 store(scalar(RS_TY_I32), dest, 0, num(ok_v));
                 put(l, dest, layout(l, t).offsets[0], value(pt, sdest));
             }
