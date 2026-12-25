@@ -11674,6 +11674,21 @@ static Value expression(Lower *l, const RsExpr *e) {
                     return fetch(l, t, saddr9, 0);
                 }
             }
+        if (!bound && e->binding == (unsigned)-1) {
+            /* Plain const whose constant flag was lost (pattern
+             * subexpressions, mono clones): materialize its value
+             * instead of defaulting to a null wire. */
+            int cid9 = rs_find_const(l->mod, e->u.var.name, e->u.var.len);
+            if (cid9 >= 0 && l->mod->consts[cid9].value &&
+                !l->evaluating[cid9]) {
+                l->evaluating[cid9] = true;
+                Value v9 = expression(l, l->mod->consts[cid9].value);
+                l->evaluating[cid9] = false;
+                if (!rs_type_is_unresolved(t.kind) && t.kind != RS_TY_VOID)
+                    return convert(l, t, v9);
+                return v9;
+            }
+        }
         if (e->binding == (unsigned)-1) {
             RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
             return default_value(l, t);

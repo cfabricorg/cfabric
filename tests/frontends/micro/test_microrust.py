@@ -9242,6 +9242,22 @@ def test_general_bound_solving():
     run_rs(src, expect_out="ok")
 
 
+def test_general_plain_const_pattern_value():
+    # Plain (non-static) consts used as patterns materialize their
+    # initializer value even when the constant flag was lost.
+    src = (
+        "const NONE: Option<isize> = None;\n"
+        "fn main() {\n"
+        "    let x: Option<isize> = NONE;\n"
+        "    match x {\n"
+        "        NONE => println!(\"ok\"),\n"
+        "        _ => panic!(\"no\"),\n"
+        "    }\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9607,6 +9623,7 @@ def main():
     test_general_module_const_discriminant()
     test_general_ref_pattern_unsized()
     test_general_bound_solving()
+    test_general_plain_const_pattern_value()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
