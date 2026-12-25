@@ -104,10 +104,12 @@ static void push_path(char ***list, uint32_t *count, const char *canonical, uint
 bool cf_safe_enabled(void) { return g_cf.safe_mode; }
 
 void cf_safe_add_root(const char *path) {
-    if (!g_cf.safe_mode || !path || !path[0]) return;
-    char *canonical = canonicalize(path);
+    if (!g_cf.safe_mode) return;
+    char canonical[PATH_MAX];
+    struct stat st;
+    if (!path || !realpath(path, canonical) || stat(canonical, &st) || !S_ISDIR(st.st_mode))
+        cf_die(0, "--safe: invalid root directory '%s'", path ? path : "");
     push_path(&g_cf.safe_roots, &g_cf.safe_root_count, canonical, CF_SAFE_MAX_ROOTS);
-    free(canonical);
 }
 
 void cf_safe_add_input(const char *path) {

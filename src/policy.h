@@ -30,7 +30,7 @@ static inline char *cf_safe_getenv(const char *name) { (void)name; return NULL; 
 #include <stdlib.h>
 
 bool cf_safe_enabled(void);
-/* Register a directory (or file) below which source reads may go. The
+/* Register a directory below which source reads may go. The
  * path is canonicalized at registration; a nonexistent root is an error
  * while safe mode is on and a no-op otherwise. */
 void cf_safe_add_root(const char *path);
