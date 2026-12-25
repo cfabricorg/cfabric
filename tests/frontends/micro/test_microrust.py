@@ -8946,6 +8946,32 @@ def test_general_borrow_mut_temporary():
     run_rs(src, expect_out="ok")
 
 
+def test_general_fn_local_static_mut_and_diverging_loop():
+    # Fn-local `static mut` keeps its mutability; assignments after
+    # a diverging loop are unreachable and not diagnosed.
+    src = (
+        "struct Foo(i32);\n"
+        "impl Drop for Foo {\n"
+        "    fn drop(&mut self) {\n"
+        "        static mut DROPPED: bool = false;\n"
+        "        unsafe { DROPPED = true; }\n"
+        "    }\n"
+        "}\n"
+        "fn main() { let _f = Foo(1); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+    src = (
+        "fn test(_cond: bool) {\n"
+        "    let v: isize;\n"
+        "    v = 1;\n"
+        "    loop { }\n"
+        "    v = 2;\n"
+        "}\n"
+        "fn main() { println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9295,6 +9321,7 @@ def main():
     test_general_thread_spawn_deferred()
     test_general_unit_receiver_trait_methods()
     test_general_borrow_mut_temporary()
+    test_general_fn_local_static_mut_and_diverging_loop()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

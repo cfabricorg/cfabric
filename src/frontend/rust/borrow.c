@@ -684,6 +684,46 @@ static bool borrow_expr_is_mut_place(const RsExpr *e) {
     }
 }
 
+/* Conservative scan: any break statement anywhere in the body means
+ * the loop may fall through (inner-loop breaks included). */
+static bool borrow_block_has_break(const RsBlock *blk) {
+
+    for (size_t i = 0; i < blk->count; i++) {
+
+        const RsStmt *s = blk->items[i];
+
+        if (s->kind == RS_STMT_BREAK) return true;
+
+        if (s->kind == RS_STMT_BLOCK &&
+            borrow_block_has_break(&s->u.block_s))
+            return true;
+
+        if (s->kind == RS_STMT_IF &&
+            (borrow_block_has_break(&s->u.if_s.then_blk) ||
+             (s->u.if_s.has_else &&
+              borrow_block_has_break(&s->u.if_s.else_blk))))
+            return true;
+
+        if (s->kind == RS_STMT_WHILE &&
+            borrow_block_has_break(&s->u.while_s.body))
+            return true;
+
+        if (s->kind == RS_STMT_FOR &&
+            borrow_block_has_break(&s->u.for_s.body))
+            return true;
+
+        if (s->kind == RS_STMT_LOOP &&
+            borrow_block_has_break(&s->u.loop_s.body))
+            return true;
+
+    }
+
+    return false;
+
+}
+
+
+
 static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
     if (ctx->terminated) return;
     switch (s->kind) {
@@ -752,6 +792,10 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         RsBorrowCtx body_ctx = *ctx;
         borrow_block(&body_ctx, &s->u.while_s.body, false);
         join_states(ctx, ctx, &body_ctx, base);
+        if (s->u.while_s.cond && s->u.while_s.cond->kind == RS_EXPR_BOOL &&
+            s->u.while_s.cond->u.bool_val &&
+            !borrow_block_has_break(&s->u.while_s.body))
+            ctx->terminated = true;
         break;
     }
     case RS_STMT_FOR: {
@@ -769,7 +813,9 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         RsBorrowCtx body_ctx = *ctx;
         borrow_block(&body_ctx, &s->u.loop_s.body, false);
         copy_slot_states(ctx, &body_ctx, base);
-        ctx->terminated = false;
+        /* A loop with no break never falls through: following code
+         * is unreachable (liveness-assign-imm-local-after-loop). */
+        ctx->terminated = !borrow_block_has_break(&s->u.loop_s.body);
         break;
     }
     case RS_STMT_BLOCK:

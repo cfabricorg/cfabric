@@ -22741,7 +22741,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
             advance(p);
 
-            (void)match(p, RS_TOK_MUT);
+            bool static_is_mut = match(p, RS_TOK_MUT);
 
             RsTok sname = expect(p, RS_TOK_ID);
 
@@ -22753,7 +22753,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
             ss->u.let_s.name_len = sname.text_len;
 
-            ss->u.let_s.is_mut = false;
+            ss->u.let_s.is_mut = static_is_mut;
 
             ss->u.let_s.type = parse_type_full(p, &ss->u.let_s.struct_id,
 
