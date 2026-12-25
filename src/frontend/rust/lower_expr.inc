@@ -7391,6 +7391,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 put(l, a1, 0, t2);
 
+
                 put(l, a2, 0, t1);
 
                 return unit();
@@ -7474,7 +7475,31 @@ static Value method(Lower *l, const RsExpr *e) {
             }
         }
     }
-    if (a.type.kind == RS_TY_PTR) {
+    /* Method call on a thin pointer to a primitive (`&T` receiver):
+     * autoderef to the pointee value so numeric/string intercepts
+     * below see the scalar, instead of the pointer fallback
+     * returning a default. Pointer-specific methods keep the
+     * pointer. */
+    bool ptr_scalar_deref9 = false;
+
+    if (!list->count && a.type.kind == RS_TY_PTR && a.hi == WIRE_NONE &&
+        a.type.id >= 0 && (size_t)a.type.id < l->mod->ptr_count &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "as_ref") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "as_mut") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "is_null") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "addr") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "expose_provenance") &&
+        !named(e->u.method_call.name, e->u.method_call.name_len, "is_aligned")) {
+        Type et9 = element(l, a.type);
+
+        if (et9.kind >= RS_TY_BOOL && et9.kind <= RS_TY_F64) {
+            a = fetch(l, et9, a.w, 0);
+            ptr_scalar_deref9 = true;
+        }
+    }
+
+    if (a.type.kind == RS_TY_PTR && !ptr_scalar_deref9) {
         const char *pmn = e->u.method_call.name;
         size_t pml = e->u.method_call.name_len;
         if (!list->count &&
@@ -8372,7 +8397,7 @@ static Value method(Lower *l, const RsExpr *e) {
         RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
         return default_value(l, expr_type(e));
     }
-    if (!list->count &&
+if (!list->count &&
         ((named(e->u.method_call.name, e->u.method_call.name_len, "to_string")) ||
          (named(e->u.method_call.name, e->u.method_call.name_len, "into_owned")))) {
         Type rt = expr_type(e);

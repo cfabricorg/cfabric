@@ -6695,6 +6695,54 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_bound_return_payload_binding():
+    # Type parameters appearing only inside a bound fn return type
+    # (Option<B>, Vec<B>) bind from the closure return payload, not
+    # the whole aggregate or an unresolved placeholder.
+    src = (
+        "trait option_monad<A> { fn bind<B, F>(&self, f: F) -> Option<B> where F: FnOnce(&A) -> Option<B>; }\n"
+        "impl<A> option_monad<A> for Option<A> { fn bind<B, F>(&self, f: F) -> Option<B> where F: FnOnce(&A) -> Option<B> { match *self { Some(ref a) => f(a), None => None } } }\n"
+        "trait vec_monad<A> { fn bind<B, F>(&self, f: F) -> Vec<B> where F: FnMut(&A) -> Vec<B>; }\n"
+        "impl<A> vec_monad<A> for Vec<A> { fn bind<B, F>(&self, mut f: F) -> Vec<B> where F: FnMut(&A) -> Vec<B> { let mut r = Vec::new(); for elt in self { r.extend(f(elt).into_iter()); } r } }\n"
+        "fn main() {\n"
+        "    assert_eq!(Some(10_isize).bind(|n| Some(*n + 1)).bind(|n| Some(n.to_string())), Some(\"11\".to_string()));\n"
+        "    assert_eq!(vec!(\"hi\".to_string()).bind(|x| vec!(x.clone(), format!(\"{}!\", x))), vec![\"hi\".to_string(), \"hi!\".to_string()]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_vec_lit_in_instantiated_closure():
+    # A vec! literal inside a closure that is monomorphized for a
+    # generic host keeps exactly its written elements (the clone of
+    # the literal must not re-append the source elements).
+    src = (
+        "fn apply<F>(f: F) -> Vec<String> where F: FnMut(&String) -> Vec<String> { let s = \"hi\".to_string(); f(&s) }\n"
+        "fn main() {\n"
+        "    let v = apply(|x| vec!(x.clone(), format!(\"{}!\", x)));\n"
+        "    assert_eq!(v, vec![\"hi\".to_string(), \"hi!\".to_string()]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_ref_receiver_methods_and_format():
+    # Method calls and formatting on &T receivers autoderef:
+    # (&isize).to_string() and format!("{}", &String) see the values.
+    src = (
+        "fn main() {\n"
+        "    let f = |n: &isize| n.to_string();\n"
+        "    assert_eq!(f(&11), \"11\");\n"
+        "    let s = \"hi\".to_string();\n"
+        "    assert_eq!(format!(\"{}!\", &s), \"hi!\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_deref_string_slice_compare():
     # &*String / &**&String yield the (data, len) slice pair, so
     # equality against string literals compares contents.
@@ -7482,6 +7530,9 @@ def main():
     test_general_move_closure_captures_by_value()
     test_general_string_line_continuation()
     test_general_deref_string_slice_compare()
+    test_general_bound_return_payload_binding()
+    test_general_vec_lit_in_instantiated_closure()
+    test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()

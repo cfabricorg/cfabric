@@ -790,6 +790,8 @@ RsExpr *rs_clone_expr(RsArena *arena, const RsExpr *e) {
 
 
 
+            d->u.vec_lit.elems = (RsExprList){0};
+
             for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
 
 
@@ -7032,6 +7034,115 @@ static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
 
 
 
+
+static bool mono_type_has_unresolved(const RsModule *mod, RsTypeKind ty,
+                                     int sid, int depth) {
+    if (depth > 8) return false;
+    if (rs_type_is_unresolved(ty)) return true;
+    if (ty == RS_TY_STRUCT && sid >= 0 && (size_t)sid < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[sid];
+        if (!sd->is_instance && sd->type_param_count > 0) return true;
+        for (size_t k = 0; k < sd->template_arg_count && k < 8; k++)
+            if (mono_type_has_unresolved(mod, sd->template_args[k],
+                                         sd->template_arg_sids[k], depth + 1))
+                return true;
+    } else if (ty == RS_TY_ENUM && sid >= 0 && (size_t)sid < mod->enum_count) {
+        const RsEnumDef *ed = &mod->enums[sid];
+        if (!ed->is_instance && ed->type_param_count > 0) return true;
+        for (size_t k = 0; k < ed->template_arg_count && k < 8; k++)
+            if (mono_type_has_unresolved(mod, ed->template_args[k],
+                                         ed->template_arg_sids[k], depth + 1))
+                return true;
+    } else if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < mod->ptr_count) {
+        return mono_type_has_unresolved(mod, mod->ptrs[sid].elem_type,
+                                        mod->ptrs[sid].elem_struct_id, depth + 1);
+    } else if (ty == RS_TY_SLICE && sid >= 0 && (size_t)sid < mod->slice_count) {
+        return mono_type_has_unresolved(mod, mod->slices[sid].elem_type,
+                                        mod->slices[sid].elem_struct_id, depth + 1);
+    } else if (ty == RS_TY_TUPLE && sid >= 0 && (size_t)sid < mod->tuple_count) {
+        const RsTupleDef *td = &mod->tuples[sid];
+        for (size_t k = 0; k < td->count && k < RS_MAX_TUPLE; k++)
+            if (mono_type_has_unresolved(mod, td->types[k], td->struct_ids[k],
+                                         depth + 1))
+                return true;
+    }
+    return false;
+}
+
+/* When a bound fn return type (e.g. Option<B> or Vec<B>) still has an
+ * unresolved generic argument and the closure's actual return type is the
+ * same aggregate with concrete arguments, yield the concrete argument at
+ * the first unresolved position so the pending type parameter binds to
+ * the payload element type, not the whole aggregate. */
+static bool mono_bound_payload(const RsModule *mod, RsTypeKind fr_kind,
+                               int fr_sid, RsTypeKind cr_kind, int cr_sid,
+                               RsTypeKind *out_kind, int *out_sid) {
+    if (fr_kind == RS_TY_ENUM && cr_kind == RS_TY_ENUM && fr_sid >= 0 &&
+        cr_sid >= 0 && (size_t)fr_sid < mod->enum_count &&
+        (size_t)cr_sid < mod->enum_count) {
+        const RsEnumDef *fr = &mod->enums[fr_sid];
+        const RsEnumDef *cr = &mod->enums[cr_sid];
+        for (size_t k = 0; k < fr->template_arg_count && k < cr->template_arg_count; k++) {
+            if (mono_type_has_unresolved(mod, fr->template_args[k],
+                                         fr->template_arg_sids[k], 0)) {
+                if (rs_type_is_unresolved(cr->template_args[k])) return false;
+                *out_kind = cr->template_args[k];
+                *out_sid = cr->template_arg_sids[k];
+                return true;
+            }
+        }
+        return false;
+    }
+    if (fr_kind == RS_TY_STRUCT && cr_kind == RS_TY_STRUCT && fr_sid >= 0 &&
+        cr_sid >= 0 && (size_t)fr_sid < mod->struct_count &&
+        (size_t)cr_sid < mod->struct_count) {
+        const RsStructDef *fr = &mod->structs[fr_sid];
+        const RsStructDef *cr = &mod->structs[cr_sid];
+        for (size_t k = 0; k < fr->template_arg_count && k < cr->template_arg_count; k++) {
+            if (mono_type_has_unresolved(mod, fr->template_args[k],
+                                         fr->template_arg_sids[k], 0)) {
+                if (rs_type_is_unresolved(cr->template_args[k])) return false;
+                *out_kind = cr->template_args[k];
+                *out_sid = cr->template_arg_sids[k];
+                return true;
+            }
+        }
+        return false;
+    }
+    if (fr_kind == RS_TY_PTR && cr_kind == RS_TY_PTR && fr_sid >= 0 &&
+        cr_sid >= 0 && (size_t)fr_sid < mod->ptr_count &&
+        (size_t)cr_sid < mod->ptr_count) {
+        return mono_bound_payload(mod, mod->ptrs[fr_sid].elem_type,
+                                  mod->ptrs[fr_sid].elem_struct_id,
+                                  mod->ptrs[cr_sid].elem_type,
+                                  mod->ptrs[cr_sid].elem_struct_id,
+                                  out_kind, out_sid);
+    }
+    if (fr_kind == RS_TY_SLICE && cr_kind == RS_TY_SLICE && fr_sid >= 0 &&
+        cr_sid >= 0 && (size_t)fr_sid < mod->slice_count &&
+        (size_t)cr_sid < mod->slice_count) {
+        return mono_bound_payload(mod, mod->slices[fr_sid].elem_type,
+                                  mod->slices[fr_sid].elem_struct_id,
+                                  mod->slices[cr_sid].elem_type,
+                                  mod->slices[cr_sid].elem_struct_id,
+                                  out_kind, out_sid);
+    }
+    if (fr_kind == RS_TY_TUPLE && cr_kind == RS_TY_TUPLE && fr_sid >= 0 &&
+        cr_sid >= 0 && (size_t)fr_sid < mod->tuple_count &&
+        (size_t)cr_sid < mod->tuple_count) {
+        const RsTupleDef *fr = &mod->tuples[fr_sid];
+        const RsTupleDef *cr = &mod->tuples[cr_sid];
+        for (size_t k = 0; k < fr->count && k < cr->count; k++) {
+            if (mono_type_has_unresolved(mod, fr->types[k], fr->struct_ids[k], 0)) {
+                if (rs_type_is_unresolved(cr->types[k])) return false;
+                *out_kind = cr->types[k];
+                *out_sid = cr->struct_ids[k];
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 static int mono_resolve_fn_arg(const RsMonoCtx *ctx, const RsExpr *arg) {
 
@@ -13870,7 +13981,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                             if (fk9 != (size_t)-1 && tpl->type_params[fk9].has_fn_sig &&
 
-                                rs_type_is_unresolved(tpl->type_params[fk9].fn_ret_type)) {
+                                mono_type_has_unresolved(ctx->mod, tpl->type_params[fk9].fn_ret_type, tpl->type_params[fk9].fn_ret_sid, 0)) {
 
                                 int crid = -1;
 
@@ -13889,9 +14000,30 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                                 } else {
 
-                                    crty = infer_closure_return(ctx, arg_inner, RS_TY_INFER, -1, &crid);
+                                    crty = infer_closure_return(ctx, arg_inner, (tpl->type_params[fk9].fn_arg_count > 0 ? tpl->type_params[fk9].fn_arg_types[0] : RS_TY_INFER), (tpl->type_params[fk9].fn_arg_count > 0 ? tpl->type_params[fk9].fn_arg_sids[0] : -1), &crid);
 
                                 }
+
+                                {
+
+                                    RsTypeKind pty9;
+
+                                    int psid9 = -1;
+
+
+                                    if (mono_bound_payload(ctx->mod, tpl->type_params[fk9].fn_ret_type, tpl->type_params[fk9].fn_ret_sid,
+
+                                                             crty, crid, &pty9, &psid9)) {
+
+                                        crty = pty9;
+
+                                        crid = psid9;
+
+                                    }
+
+                                }
+
+
 
                                 if (!rs_type_is_unresolved(crty) && crty != RS_TY_VOID &&
 
@@ -15795,7 +15927,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                             if (!ptpl->type_params[k].has_fn_sig ||
 
-                                !rs_type_is_unresolved(ptpl->type_params[k].fn_ret_type))
+                                !mono_type_has_unresolved(ctx->mod, ptpl->type_params[k].fn_ret_type, ptpl->type_params[k].fn_ret_sid, 0))
 
                                 break;
 
@@ -15818,9 +15950,30 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                                 } else {
 
-                                    crty = infer_closure_return(ctx, arg_inner, RS_TY_INFER, -1, &crid);
+                                    crty = infer_closure_return(ctx, arg_inner, (ptpl->type_params[k].fn_arg_count > 0 ? ptpl->type_params[k].fn_arg_types[0] : RS_TY_INFER), (ptpl->type_params[k].fn_arg_count > 0 ? ptpl->type_params[k].fn_arg_sids[0] : -1), &crid);
 
                                 }
+
+                                {
+
+                                    RsTypeKind pty9;
+
+                                    int psid9 = -1;
+
+
+                                    if (mono_bound_payload(ctx->mod, ptpl->type_params[k].fn_ret_type, ptpl->type_params[k].fn_ret_sid,
+
+                                                             crty, crid, &pty9, &psid9)) {
+
+                                        crty = pty9;
+
+                                        crid = psid9;
+
+                                    }
+
+                                }
+
+
 
                                 if (!rs_type_is_unresolved(crty) && crty != RS_TY_VOID &&
 
@@ -16577,11 +16730,11 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                        rs_type_is_unresolved(
+                                        mono_type_has_unresolved(
 
 
 
-                                            tpl->type_params[k].fn_ret_type)) {
+                                            ctx->mod, tpl->type_params[k].fn_ret_type, tpl->type_params[k].fn_ret_sid, 0)) {
 
 
 
@@ -16621,9 +16774,30 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                                ctx, arg, RS_TY_INFER, -1, &crid);
+                                                ctx, arg, (tpl->type_params[k].fn_arg_count > 0 ? tpl->type_params[k].fn_arg_types[0] : RS_TY_INFER), (tpl->type_params[k].fn_arg_count > 0 ? tpl->type_params[k].fn_arg_sids[0] : -1), &crid);
 
 
+
+                                        }
+
+
+
+                                        {
+
+                                            RsTypeKind pty9;
+
+                                            int psid9 = -1;
+
+
+                                            if (mono_bound_payload(ctx->mod, tpl->type_params[k].fn_ret_type, tpl->type_params[k].fn_ret_sid,
+
+                                                                     crty, crid, &pty9, &psid9)) {
+
+                                                crty = pty9;
+
+                                                crid = psid9;
+
+                                            }
 
                                         }
 

@@ -1548,6 +1548,13 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 (t.kind == RS_TY_PTR && t.id >= 0 &&
                  (size_t)t.id < l->mod->ptr_count &&
                  l->mod->ptrs[t.id].elem_type == RS_TY_U8) ||
+                 (t.kind == RS_TY_PTR && t.id >= 0 &&
+                  (size_t)t.id < l->mod->ptr_count &&
+                  l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT &&
+                  l->mod->ptrs[t.id].elem_struct_id >= 0 &&
+                  (size_t)l->mod->ptrs[t.id].elem_struct_id < l->mod->struct_count &&
+                  l->mod->structs[l->mod->ptrs[t.id].elem_struct_id].name_len >= 6 &&
+                  memcmp(l->mod->structs[l->mod->ptrs[t.id].elem_struct_id].name, "String", 6) == 0) ||
                 (t.kind == RS_TY_SLICE && t.id >= 0 &&
                  (size_t)t.id < l->mod->slice_count &&
                  l->mod->slices[t.id].elem_type == RS_TY_U8);
@@ -1572,6 +1579,16 @@ static Value print_expr(Lower *l, const RsExpr *e) {
     argv[0] = literal(fmt, len);
     for (size_t i = 0; i < args->count; i++) {
         Value v = expression(l, args->items[i]);
+        if (v.type.kind == RS_TY_PTR && v.hi == WIRE_NONE &&
+            v.type.id >= 0 && (size_t)v.type.id < l->mod->ptr_count &&
+            l->mod->ptrs[v.type.id].elem_type == RS_TY_STRUCT &&
+            l->mod->ptrs[v.type.id].elem_struct_id >= 0 &&
+            (size_t)l->mod->ptrs[v.type.id].elem_struct_id < l->mod->struct_count &&
+            l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name_len >= 6 &&
+            memcmp(l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name, "String", 6) == 0)
+            v = fetch(l, type(RS_TY_STRUCT,
+                              l->mod->ptrs[v.type.id].elem_struct_id), v.w, 0);
+
         Type at = expr_type(args->items[i]);
         bool str_like =
             (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
@@ -1736,6 +1753,24 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     i = spec_close;
                     continue;
                 }
+                /* Display of a reference prints the referenced value: fold
+                 * &String / &scalar arguments to their pointee values (thin
+                 * &str pointers keep the byte-string path below). */
+                if (v.type.kind == RS_TY_PTR && v.hi == WIRE_NONE &&
+                    v.type.id >= 0 && (size_t)v.type.id < l->mod->ptr_count) {
+                    const RsPtrDef *pd9 = &l->mod->ptrs[v.type.id];
+
+                    if (pd9->elem_type == RS_TY_STRUCT && pd9->elem_struct_id >= 0 &&
+                        (size_t)pd9->elem_struct_id < l->mod->struct_count &&
+                        l->mod->structs[pd9->elem_struct_id].name_len >= 6 &&
+                        memcmp(l->mod->structs[pd9->elem_struct_id].name, "String", 6) == 0)
+                        v = fetch(l, type(RS_TY_STRUCT, pd9->elem_struct_id), v.w, 0);
+                    else if (pd9->elem_type >= RS_TY_BOOL &&
+                             pd9->elem_type <= RS_TY_F64 &&
+                             pd9->elem_type != RS_TY_U8)
+                        v = fetch(l, scalar(pd9->elem_type), v.w, 0);
+                }
+
                 bool is_string = false;
                 Wire data = WIRE_NONE, dlen = WIRE_NONE;
                 if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
