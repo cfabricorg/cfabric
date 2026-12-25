@@ -723,8 +723,9 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
         e->u.method_call.args.count == 0 &&
         e->u.method_call.name_len == 7 &&
         memcmp(e->u.method_call.name, "collect", 7) == 0 &&
-        ty == RS_TY_STRUCT && sid >= 0 &&
-        (size_t)sid < mod->struct_count) {
+        (ty == RS_TY_STRUCT || ty == RS_TY_ENUM) && sid >= 0 &&
+        ((ty == RS_TY_STRUCT && (size_t)sid < mod->struct_count) ||
+         (ty == RS_TY_ENUM && (size_t)sid < mod->enum_count))) {
         e->type = ty;
         e->struct_id = sid;
         return;
@@ -3886,6 +3887,34 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
     }
     if (ac == 0 && ml == 7 && memcmp(mn, "collect", 7) == 0) {
         RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);
+        if (e->type == RS_TY_ENUM && e->struct_id >= 0 &&
+            (size_t)e->struct_id < mod->enum_count) {
+            /* collect() into Option<Vec<U>>/Result<Vec<U>,E>: the
+             * contextualized enum type stays; element type is the
+             * payload of the item's Option/Result. */
+            const RsEnumDef *ced = &mod->enums[e->struct_id];
+            int cvv = rs_find_enum_variant(ced, "Some", 4);
+            if (cvv < 0) cvv = rs_find_enum_variant(ced, "Ok", 2);
+            if (cvv >= 0 && ced->variants[cvv].has_payload &&
+                ced->variants[cvv].payload_type == RS_TY_STRUCT) {
+                RsTypeKind uty = rd->item_type;
+                int usid = rd->item_sid;
+                if (uty == RS_TY_ENUM && usid >= 0 &&
+                    (size_t)usid < mod->enum_count) {
+                    const RsEnumDef *ied = &mod->enums[usid];
+                    int sv = rs_find_enum_variant(ied, "Some", 4);
+                    if (sv < 0) sv = rs_find_enum_variant(ied, "Ok", 2);
+                    if (sv >= 0 && ied->variants[sv].has_payload) {
+                        uty = ied->variants[sv].payload_type;
+                        usid = ied->variants[sv].payload_struct_id;
+                    }
+                }
+                e->elem_type = uty;
+                e->elem_struct_id = usid;
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                return true;
+            }
+        }
         if (e->type == RS_TY_STRUCT && e->struct_id >= 0 &&
             (size_t)e->struct_id < mod->struct_count) {
             const RsStructDef *csd = &mod->structs[e->struct_id];

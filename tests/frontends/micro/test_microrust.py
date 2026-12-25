@@ -7609,6 +7609,25 @@ def test_general_vec_autoderef_slice_trait_impl():
     run_rs(src, expect_out="ok")
 
 
+def test_general_collect_into_option_vec():
+    # collect() into Option<Vec<U>>/Result<Vec<U>,E>: the
+    # contextualized enum type is preserved by the checker and
+    # lowering unwraps items, short-circuiting to None/Err on the
+    # first failure item. Element type comes from the item payload.
+    src = (
+        "fn main() {\n"
+        "    let o: Option<Vec<i64>> = (0..3).map(|x| Some(x + 1)).collect();\n"
+        "    assert_eq!(o, Some(vec![1, 2, 3]));\n"
+        "    let n: Option<Vec<i64>> = vec![Some(1), None, Some(3)].into_iter().collect();\n"
+        "    assert_eq!(n, None);\n"
+        "    let r: Result<Vec<i64>, i32> = vec![Ok(1), Ok(2)].into_iter().collect();\n"
+        "    assert_eq!(r, Ok(vec![1, 2]));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7903,6 +7922,7 @@ def main():
     test_general_channel_send_infers_element_type()
     test_general_fold_deref_pattern_let_type()
     test_general_vec_autoderef_slice_trait_impl()
+    test_general_collect_into_option_vec()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

@@ -4421,6 +4421,74 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
     }
     if (named(name, len, "collect") && !args->count) {
         RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
+        {
+            /* collect() into Option<Vec<U>>/Result<Vec<U>,E>: unwrap
+             * each item, fail short-circuit on the first None/Err. */
+            Type rt9 = expr_type(e);
+            if (rt9.kind == RS_TY_ENUM && rt9.id >= 0 &&
+                (size_t)rt9.id < l->mod->enum_count &&
+                rdef->item_type == RS_TY_ENUM) {
+                const RsEnumDef *red9 = &l->mod->enums[rt9.id];
+                int ok9 = rs_find_enum_variant(red9, "Some", 4);
+                if (ok9 < 0) ok9 = rs_find_enum_variant(red9, "Ok", 2);
+                int err9 = rs_find_enum_variant(red9, "None", 4);
+                if (err9 < 0) err9 = rs_find_enum_variant(red9, "Err", 3);
+                if (ok9 >= 0 && err9 >= 0 && red9->variants[ok9].has_payload) {
+                    Type vpt9 = variant_type(&red9->variants[ok9]);
+                    Type vet9;
+                    if (vpt9.kind == RS_TY_STRUCT && lower_vec_info(l, vpt9, &vet9)) {
+                        Type et9 = vet9;
+                        Wire dest9 = frame(l, vpt9);
+                        Wire count9 = load(scalar(RS_TY_USIZE), offset(recv.w, ITER_OFF_LEN), 0);
+                        vec_init_field(l, dest9, et9, count9);
+                        Binding result9 = temporary(l, rt9);
+                        unsigned loop9 = label(), have9 = label(), fail9 = label(), exh9 = label(), done9 = label();
+                        mark(loop9);
+                        Value next9 = iter_next_option(l, recv_def_id, recv.w);
+                        const RsEnumDef *ned9 = &l->mod->enums[next9.type.id];
+                        int nsome9 = rs_find_enum_variant(ned9, "Some", 4);
+                        branch(OP_BRNZ, cmp(CC_EQ, tag(l, next9), num(nsome9)), have9);
+                        jump(exh9);
+                        mark(have9);
+                        Value item9 = payload(l, next9, nsome9);
+                        const RsEnumDef *ied9 = &l->mod->enums[item9.type.id];
+                        int isome9 = rs_find_enum_variant(ied9, "Some", 4);
+                        if (isome9 < 0) isome9 = rs_find_enum_variant(ied9, "Ok", 2);
+                        int inone9 = rs_find_enum_variant(ied9, "None", 4);
+                        if (inone9 < 0) inone9 = rs_find_enum_variant(ied9, "Err", 3);
+                        branch(OP_BRNZ, cmp(CC_EQ, tag(l, item9), num(inone9)), fail9);
+                        {
+                            Value pv9 = payload(l, item9, isome9);
+                            unsigned esz9 = layout(l, et9).size ? layout(l, et9).size : 1;
+                            Wire tsz9 = num((int64_t)esz9);
+                            Wire tmpf9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                              scalar(RS_TY_PTR), &tsz9, 1);
+                            put(l, tmpf9, 0, convert(l, et9, pv9));
+                            Wire pargs9[3] = { dest9, num((int64_t)esz9), tmpf9 };
+                            (void)vec_cfrt_call(l, "cf_vec_push", scalar(RS_TY_VOID), pargs9, 3);
+                        }
+                        jump(loop9);
+                        mark(fail9);
+                        {
+                            Wire nf9 = frame(l, rt9);
+                            store(scalar(RS_TY_I32), nf9, 0, num(err9));
+                            set(l, result9, value(rt9, nf9));
+                        }
+                        jump(done9);
+                        mark(exh9);
+                        {
+                            Wire sf9 = frame(l, rt9);
+                            store(scalar(RS_TY_I32), sf9, 0, num(ok9));
+                            put(l, sf9, (int)layout(l, rt9).offsets[0], value(vpt9, dest9));
+                            set(l, result9, value(rt9, sf9));
+                        }
+                        jump(done9);
+                        mark(done9);
+                        return get(l, result9);
+                    }
+                }
+            }
+        }
         Type vt = type(RS_TY_STRUCT, sid);
         Type et = type(rdef->item_type, rdef->item_sid);
         Wire count = load(scalar(RS_TY_USIZE), offset(recv.w, ITER_OFF_LEN), 0);
