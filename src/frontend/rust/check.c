@@ -16769,6 +16769,54 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         e->type = RS_TY_STRUCT;
                         e->struct_id = osid;
                         e->u.method_call.recv_struct_id = recv->struct_id;
+                        if (map_m) {
+                            /* A user trait may provide `map` itself
+                             * (e.g. `impl<T> map<T> for Vec<T>`): this
+                             * container intercept must not shadow it.
+                             * Specialize the impl template with the
+                             * just-computed result type as expected
+                             * return and call it directly. */
+                            const RsFn *tpl9 = NULL;
+                            const RsFn *cand9 = NULL;
+                            {
+                                /* Mono already instantiated this
+                                 * receiver instance's method copy
+                                 * (e.g. Vec__i64__map) with a placeholder
+                                 * type argument; its template (recorded
+                                 * in template_fidx) can now be specialized
+                                 * with the result type computed above as
+                                 * the expected return. */
+                                char mm9[1024];
+                                int mn9 = snprintf(mm9, sizeof(mm9), "%.*s__%.*s",
+                                                   (int)rsd->name_len, rsd->name,
+                                                   (int)sml, smn);
+                                cand9 = mn9 > 0
+                                    ? find_fn_incl_generic(ctx->mod, mm9, (size_t)mn9)
+                                    : NULL;
+                                if (cand9 && cand9->type_param_count > 0 &&
+                                    check_type_has_unresolved(
+                                        ctx->mod, cand9->ret_type,
+                                        cand9->ret_struct_id, 0)) {
+                                    /* No separate template fn survives
+                                     * parse-time instantiation: the
+                                     * instance copy itself is the
+                                     * specialization source (its body is
+                                     * cloned and re-checked). */
+                                    tpl9 = cand9;
+                                }
+                            }
+                            if (tpl9) {
+                                const RsFn *sp9 = specialize_shared_fn(
+                                    ctx, tpl9, recv, &e->u.method_call.args, e);
+                                if (sp9 &&
+                                    sp9->param_count ==
+                                        e->u.method_call.args.count + 1 &&
+                                    !check_type_has_unresolved(
+                                        ctx->mod, sp9->ret_type,
+                                        sp9->ret_struct_id, 0))
+                                    e->callee = sp9;
+                            }
+                        }
                         break;
                     }
                 }
