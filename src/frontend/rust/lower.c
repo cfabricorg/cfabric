@@ -87,6 +87,7 @@ typedef struct {
     Wire panic_jb; /* active panic handler jmp_buf frame, or WIRE_NONE */
     Wire live_base; /* pre-zeroed live-flag cells past panic_jb, or
                        WIRE_NONE for flop-based flags (Verilog) */
+    unsigned live_cap; /* number of cells in the live_base block */
     Loop *loop;
     Wire result;
     unsigned unroll;
@@ -2716,6 +2717,156 @@ static bool block_uses_iter_method_on(const RsBlock *b, const char *name,
     return false;
 }
 
+/* Pre-count bindings a function body will create (lets, for
+ * variables, match-pattern variables) so the live-flag block can
+ * be sized to the function instead of a fixed 256 cells. The
+ * count is approximate (x2 margin at allocation, flop fallback in
+ * bind() if ever exceeded), so walkers only need to cover the
+ * common shapes. Closure bodies are lowered as separate fns and
+ * are not descended into. */
+static unsigned count_bindings_expr(const RsExpr *e, bool in_pat);
+static unsigned count_bindings_block(const RsBlock *b);
+static unsigned count_bindings_list(const RsExprList *l, bool in_pat) {
+    unsigned n = 0;
+    if (!l) return 0;
+    for (size_t i = 0; i < l->count; i++)
+        n += count_bindings_expr(l->items[i], in_pat);
+    return n;
+}
+static unsigned count_bindings_expr(const RsExpr *e, bool in_pat) {
+    if (!e) return 0;
+    switch (e->kind) {
+    case RS_EXPR_VAR:
+        return in_pat ? 1 : 0;
+    case RS_EXPR_AT_PATTERN:
+        return (e->u.at_pattern.name_len != 1 ||
+                e->u.at_pattern.name[0] != '_')
+                   ? 1 + count_bindings_expr(e->u.at_pattern.subpat, true)
+                   : count_bindings_expr(e->u.at_pattern.subpat, true);
+    case RS_EXPR_UNARY:
+        return count_bindings_expr(e->u.unary.operand, in_pat);
+    case RS_EXPR_BINARY:
+        return count_bindings_expr(e->u.binary.lhs, in_pat) +
+               count_bindings_expr(e->u.binary.rhs, in_pat);
+    case RS_EXPR_CAST:
+        return count_bindings_expr(e->u.cast.expr, in_pat);
+    case RS_EXPR_TRY:
+        return count_bindings_expr(e->u.try_expr.expr, in_pat);
+    case RS_EXPR_AWAIT:
+        return count_bindings_expr(e->u.await_expr.expr, in_pat);
+    case RS_EXPR_RANGE:
+        return count_bindings_expr(e->u.range_expr.lo, in_pat) +
+               count_bindings_expr(e->u.range_expr.hi, in_pat);
+    case RS_EXPR_CALL:
+        return count_bindings_expr(e->u.call.callee_expr, in_pat) +
+               count_bindings_list(&e->u.call.args, in_pat);
+    case RS_EXPR_PRINTLN:
+        return count_bindings_list(&e->u.println.args, in_pat);
+    case RS_EXPR_ASSERT:
+        return count_bindings_expr(e->u.assert_expr.cond, in_pat);
+    case RS_EXPR_IF: {
+        unsigned n = count_bindings_expr(e->u.if_expr.cond, in_pat);
+        n += count_bindings_block(&e->u.if_expr.then_blk);
+        if (e->u.if_expr.has_else)
+            n += count_bindings_block(&e->u.if_expr.else_blk);
+        return n;
+    }
+    case RS_EXPR_STRUCT_LIT: {
+        unsigned n = 0;
+        for (size_t i = 0; i < e->u.struct_lit.field_count; i++)
+            n += count_bindings_expr(e->u.struct_lit.fields[i].value, in_pat);
+        return n;
+    }
+    case RS_EXPR_FIELD:
+        return count_bindings_expr(e->u.field.base, in_pat);
+    case RS_EXPR_ARRAY_LIT:
+        return count_bindings_list(&e->u.array_lit.elems, in_pat);
+    case RS_EXPR_ARRAY_REPEAT:
+        return count_bindings_expr(e->u.array_repeat.val, in_pat);
+    case RS_EXPR_VEC_LIT:
+        return count_bindings_list(&e->u.vec_lit.elems, in_pat) +
+               count_bindings_expr(e->u.vec_lit.repeat_val, in_pat) +
+               count_bindings_expr(e->u.vec_lit.repeat_count, in_pat);
+    case RS_EXPR_INDEX:
+        return count_bindings_expr(e->u.index.base, in_pat) +
+               count_bindings_expr(e->u.index.index, in_pat) +
+               count_bindings_expr(e->u.index.hi, in_pat);
+    case RS_EXPR_TUPLE_LIT:
+        return count_bindings_list(&e->u.tuple_lit.elems, in_pat);
+    case RS_EXPR_TUPLE_INDEX:
+        return count_bindings_expr(e->u.tuple_index.base, in_pat);
+    case RS_EXPR_BORROW:
+        return count_bindings_expr(e->u.borrow.expr, in_pat);
+    case RS_EXPR_PATH: {
+        unsigned n = count_bindings_list(&e->u.path.args, in_pat);
+        for (size_t i = 0; i < e->u.path.field_count; i++)
+            n += count_bindings_expr(e->u.path.fields[i].value, in_pat);
+        return n;
+    }
+    case RS_EXPR_MATCH: {
+        unsigned n = count_bindings_expr(e->u.match_expr.subject, in_pat);
+        for (size_t ai = 0; ai < e->u.match_expr.arm_count; ai++) {
+            const RsMatchArm *arm = &e->u.match_expr.arms[ai];
+            for (size_t pi = 0; pi < arm->pat_count; pi++) {
+                const RsMatchPat *pat = &arm->pats[pi];
+                if (pat->bind_name && pat->bind_len != 1)
+                    n += 1;
+                else if (pat->bind_name)
+                    n += 1;
+            }
+            n += count_bindings_expr(arm->guard, in_pat);
+            n += count_bindings_expr(arm->body, in_pat);
+        }
+        return n;
+    }
+    case RS_EXPR_METHOD_CALL:
+        return count_bindings_expr(e->u.method_call.receiver, in_pat) +
+               count_bindings_list(&e->u.method_call.args, in_pat);
+    default:
+        return 0;
+    }
+}
+static unsigned count_bindings_stmt(const RsStmt *s) {
+    if (!s) return 0;
+    switch (s->kind) {
+    case RS_STMT_LET:
+        return 1 + count_bindings_expr(s->u.let_s.init, false);
+    case RS_STMT_ASSIGN:
+        return count_bindings_expr(s->u.assign_s.value, false);
+    case RS_STMT_EXPR:
+        return count_bindings_expr(s->u.expr, false);
+    case RS_STMT_RETURN:
+        return count_bindings_expr(s->u.ret_expr, false);
+    case RS_STMT_IF: {
+        unsigned n = count_bindings_expr(s->u.if_s.cond, false);
+        n += count_bindings_block(&s->u.if_s.then_blk);
+        if (s->u.if_s.has_else)
+            n += count_bindings_block(&s->u.if_s.else_blk);
+        return n;
+    }
+    case RS_STMT_WHILE:
+        return count_bindings_expr(s->u.while_s.cond, false) +
+               count_bindings_block(&s->u.while_s.body);
+    case RS_STMT_FOR:
+        return 1 + count_bindings_expr(s->u.for_s.start, false) +
+               count_bindings_block(&s->u.for_s.body);
+    case RS_STMT_LOOP:
+        return count_bindings_block(&s->u.loop_s.body);
+    case RS_STMT_BLOCK:
+        return count_bindings_block(&s->u.block_s);
+    default:
+        return 0;
+    }
+}
+static unsigned count_bindings_block(const RsBlock *b) {
+    if (!b) return 0;
+    unsigned n = 0;
+    for (size_t i = 0; i < b->count; i++)
+        n += count_bindings_stmt(b->items[i]);
+    n += count_bindings_expr(b->tail, false);
+    return n;
+}
+
 static void lower_function(Lower *l, unsigned fn_idx) {
     const RsFn *fn = &l->mod->fns[fn_idx];
     s_cur_fn = fn->name;
@@ -2737,9 +2888,18 @@ static void lower_function(Lower *l, unsigned fn_idx) {
      * allocation (whose base escapes via setjmp). Allocated before
      * parameter binding so parameter flags are set after zeroing. */
     if (!(g_cf.cli_flags & CLI_VERILOG)) {
-        panic_jb_pre = stack_bytes(l, 512 + 2048, 8);
+        /* Size the live-flag block to this function's bindings
+         * (x2 margin, min 64 cells): a fixed 256-cell block cost
+         * 2 KiB of stack in every frame (deep recursion overflow). */
+        unsigned nbind9 = (unsigned)fn->param_count +
+                          count_bindings_block(&fn->body);
+        unsigned cells9 = nbind9 * 2 + 32;
+        if (cells9 < 64) cells9 = 64;
+        if (cells9 > 256) cells9 = 256;
+        l->live_cap = cells9;
+        panic_jb_pre = stack_bytes(l, 512 + cells9 * 8, 8);
         l->live_base = offset(panic_jb_pre, 512);
-        for (unsigned li9 = 0; li9 < 256; li9++)
+        for (unsigned li9 = 0; li9 < cells9; li9++)
             store(scalar(RS_TY_U64), offset(l->live_base, li9 * 8), 0,
                   num(0));
         /* Live-flag cells for expression temporaries, allocated

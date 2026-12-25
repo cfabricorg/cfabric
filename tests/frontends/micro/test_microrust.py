@@ -8570,6 +8570,19 @@ def test_general_deferred_method_resolution():
     run_rs(src, expect_out="ok")
 
 
+def test_general_deep_recursion_frame_size():
+    # The fixed 256-cell live-flag block cost ~3 KiB of stack per
+    # frame; sizing it to the function's bindings keeps deep
+    # recursion within the default stack.
+    src = (
+        "fn f(x: isize) -> isize {\n"
+        "    if x == 1 { return 1; } else { let y: isize = 1 + f(x - 1); return y; }\n"
+        "}\n"
+        "fn main() { assert!(f(5000) == 5000); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8902,6 +8915,7 @@ def main():
     test_general_module_path_macro()
     test_general_trait_method_value_dispatch()
     test_general_deferred_method_resolution()
+    test_general_deep_recursion_frame_size()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

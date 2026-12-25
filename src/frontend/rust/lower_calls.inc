@@ -2225,7 +2225,8 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
     }
     if (owned) {
         if (b.drop < 0) b.drop = lower_type_drop_fn(l, b.value.type);
-        if (b.drop >= 0 && l->live_base != WIRE_NONE) {
+        if (b.drop >= 0 && l->live_base != WIRE_NONE &&
+            l->count < l->live_cap) {
             b.live = offset(l->live_base, l->count * 8);
             b.live_idx = (int)l->count;
             b.has_live_idx = true;
