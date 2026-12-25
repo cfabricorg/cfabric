@@ -13551,10 +13551,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                         sy9->struct_id = ns9; txidx9 = (int)si9 - 1; break;
                                     }
                                 }
-                            if (nr9 >= 0)
-                                for (size_t si9 = ctx->sym_count; si9 > 0; si9--) {
-                                    RsSym *sy9 = &ctx->syms[si9 - 1];
-                                    if (txidx9 >= 0 && (int)si9 - 1 <= txidx9) continue;
+                            if (nr9 >= 0) {
+                                /* Pair with the nearest still-placeholder
+                                 * Receiver declared after this sender
+                                 * (channel() binds tx then rx adjacently);
+                                 * scanning newest-first would retarget an
+                                 * unrelated later channel's receiver. */
+                                size_t begin9 = txidx9 >= 0
+                                    ? (size_t)txidx9 + 1 : 0;
+                                for (size_t si9 = begin9; si9 < ctx->sym_count; si9++) {
+                                    RsSym *sy9 = &ctx->syms[si9];
                                     if (sy9->type != RS_TY_STRUCT || sy9->struct_id < 0 ||
                                         (size_t)sy9->struct_id >= ctx->mod->struct_count) continue;
                                     const RsStructDef *sd9 = &ctx->mod->structs[sy9->struct_id];
@@ -13566,6 +13572,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                         sy9->struct_id = nr9; break;
                                     }
                                 }
+                            }
                             et = sarg9->type; esid = sarg9->struct_id;
                         }
                     }

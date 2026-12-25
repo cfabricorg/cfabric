@@ -9355,6 +9355,25 @@ def test_general_arc_box_closure_call():
     run_rs(src, expect_out="ok")
 
 
+def test_general_channel_pairing_order():
+    # Two live channels: unifying tx1's element type must retarget
+    # rx1 (declared right after tx1), not the newer rx2.
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "fn main() {\n"
+        "    let (tx1, rx1) = channel();\n"
+        "    let (tx2, rx2) = channel();\n"
+        "    tx1.send(tx2).unwrap();\n"
+        "    let tx2 = rx1.recv().unwrap();\n"
+        "    tx2.send(10).unwrap();\n"
+        "    let i: isize = rx2.recv().unwrap();\n"
+        "    assert_eq!(i, 10);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9724,6 +9743,7 @@ def main():
     test_general_hashmap_basics()
     test_general_nested_const_patterns()
     test_general_arc_box_closure_call()
+    test_general_channel_pairing_order()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

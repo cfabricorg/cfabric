@@ -132,3 +132,4 @@ traits-multidispatch-infer-convert-target.rs
 regions-refcell.rs
 issue-12909.rs
 issue-21306.rs
+task-comm-16.rs
