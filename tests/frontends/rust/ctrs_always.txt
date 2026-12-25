@@ -85,3 +85,4 @@ trait-default-method-bound-subst3.rs
 trait-default-method-bound-subst4.rs
 sendable-class.rs
 rcvr-borrowed-to-slice.rs
+ranges-precedence.rs

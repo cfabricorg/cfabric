@@ -1181,6 +1181,21 @@ static Value str_search9(Lower *l, Wire hay, Wire hlen, Wire needle,
 }
 
 static Value path_expr(Lower *l, const RsExpr *e) {
+
+    if (!e->callee && e->u.path.is_call && e->u.path.member_len == 4 &&
+        memcmp(e->u.path.member, "exit", 4) == 0 &&
+        e->u.path.type_name && e->u.path.type_len >= 7 &&
+        memmem(e->u.path.type_name, e->u.path.type_len, "process", 7)) {
+        /* std::process::exit(code): flush via libc exit. */
+        Wire code9 = e->u.path.args.count >= 1
+            ? convert(l, scalar(RS_TY_I32), expression(l, e->u.path.args.items[0])).w
+            : num(0);
+        Type et9[1] = { scalar(RS_TY_I32) };
+        (void)call(l, true, runtime("exit", false), scalar(RS_TY_VOID), &code9, 1);
+        (void)et9;
+        return unit();
+    }
+
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
     if ((e->u.path.member_len == 4 && memcmp(e->u.path.member, "null", 4) == 0) ||
@@ -5774,6 +5789,37 @@ static Value method(Lower *l, const RsExpr *e) {
             Wire code9 = load(scalar(RS_TY_I32), a.w, 0);
 
             return value(scalar(RS_TY_BOOL), cmp(CC_EQ, code9, num(0)));
+
+        }
+
+        if (is_exit9 && ml9 == 4 && memcmp(mn9, "code", 4) == 0) {
+
+            Type rt9 = expr_type(e);
+
+            Wire code9 = load(scalar(RS_TY_I32), a.w, 0);
+
+            if (rt9.kind == RS_TY_ENUM && rt9.id >= 0 &&
+                (size_t)rt9.id < l->mod->enum_count) {
+
+                const RsEnumDef *ed9 = &l->mod->enums[rt9.id];
+
+                int sv9 = rs_find_enum_variant(ed9, "Some", 4);
+
+                Wire dest9 = frame(l, rt9);
+
+                store(scalar(RS_TY_I32), dest9, 0, num(sv9 >= 0 ? sv9 : 0));
+
+                if (sv9 >= 0 && ed9->variants[sv9].has_payload)
+
+                    put(l, dest9, (int)layout(l, rt9).offsets[0],
+                        convert(l, variant_type(&ed9->variants[sv9]),
+                                value(scalar(RS_TY_I32), code9)));
+
+                return value(rt9, dest9);
+
+            }
+
+            return value(scalar(RS_TY_I32), code9);
 
         }
 
@@ -11209,6 +11255,29 @@ static Value expression(Lower *l, const RsExpr *e) {
         return typed_expr(l, e->u.cast.expr, t);
     }
     case RS_EXPR_CALL:
+
+        if (!e->u.call.callee_expr && !e->callee && find_fn_idx(l->mod, e) < 0 &&
+            e->u.call.name_len >= 4 &&
+            memcmp(e->u.call.name + e->u.call.name_len - 4, "exit", 4) == 0 &&
+            e->u.call.args.count == 1) {
+            Wire code9 = convert(l, scalar(RS_TY_I32),
+                                 expression(l, e->u.call.args.items[0])).w;
+            (void)call(l, true, runtime("exit", false), scalar(RS_TY_VOID), &code9, 1);
+            return unit();
+        }
+        if (e->u.call.callee_expr && e->u.call.callee_expr->kind == RS_EXPR_PATH &&
+            e->u.call.callee_expr->u.path.member_len == 4 &&
+            memcmp(e->u.call.callee_expr->u.path.member, "exit", 4) == 0 &&
+            e->u.call.callee_expr->u.path.type_name &&
+            e->u.call.callee_expr->u.path.type_len >= 7 &&
+            memmem(e->u.call.callee_expr->u.path.type_name,
+                   e->u.call.callee_expr->u.path.type_len, "process", 7)) {
+            Wire code9 = e->u.call.args.count >= 1
+                ? convert(l, scalar(RS_TY_I32), expression(l, e->u.call.args.items[0])).w
+                : num(0);
+            (void)call(l, true, runtime("exit", false), scalar(RS_TY_VOID), &code9, 1);
+            return unit();
+        }
         if (!e->u.call.callee_expr && !e->callee && find_fn_idx(l->mod, e) < 0 &&
             ((e->u.call.name_len == 7 && memcmp(e->u.call.name, "channel", 7) == 0) ||
              (e->u.call.name_len == 12 && memcmp(e->u.call.name, "sync_channel", 12) == 0)) &&

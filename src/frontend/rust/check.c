@@ -4931,6 +4931,8 @@ static void refine_callee_params_from_args(RsModule *mod, const RsFn *fn,
 }
 
 static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
+
+
     if (!e) return;
     switch (e->kind) {
     case RS_EXPR_INT:
@@ -5733,6 +5735,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     }
     case RS_EXPR_CALL: {
+
         if (!e->u.call.callee_expr && check_simd_intrinsic(ctx, e)) break;
         if (!e->u.call.callee_expr && e->u.call.name_len == 28 &&
             memcmp(e->u.call.name, "__cf_str_from_utf8_unchecked", 28) == 0 &&
@@ -5810,6 +5813,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             for (size_t i = 0; i < e->u.call.args.count; i++)
                 check_expr(ctx, e->u.call.args.items[i]);
             const RsExpr *ce = e->u.call.callee_expr;
+            if (ce->kind == RS_EXPR_PATH && ce->u.path.member_len == 4 &&
+                memcmp(ce->u.path.member, "exit", 4) == 0 &&
+                ce->u.path.type_name && ce->u.path.type_len >= 7 &&
+                memmem(ce->u.path.type_name, ce->u.path.type_len, "process", 7)) {
+                e->type = RS_TY_VOID;
+                e->struct_id = -1;
+                break;
+            }
             e->type = ce->type;
             e->struct_id = ce->struct_id;
             if (ce->type == RS_TY_DYN && ce->struct_id >= 0 &&
@@ -7022,6 +7033,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 break;
             }
+            if (cl >= 4 && memcmp(cn + cl - 4, "exit", 4) == 0 &&
+                e->u.call.args.count == 1) {
+                /* std::process::exit(code) reached the unresolved-call
+                 * fallback (mangled _rs_m...__exit name). */
+                for (size_t ai9 = 0; ai9 < e->u.call.args.count; ai9++)
+                    check_expr(ctx, e->u.call.args.items[ai9]);
+                e->type = RS_TY_VOID;
+                e->struct_id = -1;
+                break;
+            }
             if (cl > 5 && memcmp(cn, "_rs_m", 5) == 0) {
                 RS_SHIM(RS_SHIM_CHECK_ASSOCIATED_FN_FALLBACK, e->span);
                 e->type = RS_TY_UNKNOWN;
@@ -7976,6 +7997,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         break;
     case RS_EXPR_PATH: {
+
+        if (e->u.path.is_call && e->u.path.member_len == 4 &&
+            memcmp(e->u.path.member, "exit", 4) == 0 &&
+            e->u.path.type_name && e->u.path.type_len >= 7 &&
+            memmem(e->u.path.type_name, e->u.path.type_len, "process", 7)) {
+            for (size_t ai9 = 0; ai9 < e->u.path.args.count; ai9++)
+                check_expr(ctx, e->u.path.args.items[ai9]);
+            e->type = RS_TY_VOID;
+            e->struct_id = -1;
+            break;
+        }
+
         if (e->u.path.is_call &&
             ((e->u.path.member_len == 3 && memcmp(e->u.path.member, "new", 3) == 0) ||
              (e->u.path.member_len == 4 && memcmp(e->u.path.member, "from", 4) == 0))) {
@@ -11314,6 +11347,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->type = RS_TY_BOOL;
 
                     e->struct_id = -1;
+
+                } else if (is_exit9 && ml9 == 4 && memcmp(mn9, "code", 4) == 0) {
+
+                    e->struct_id = find_or_intern_option_enum(ctx->mod, RS_TY_I32, -1);
+
+                    e->type = RS_TY_ENUM;
+
+                e->struct_id = -1;
 
                 } else if (is_out9 && (ml9 == 5 && memcmp(mn9, "write", 5) == 0 ||
 

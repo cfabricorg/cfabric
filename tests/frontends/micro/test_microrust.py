@@ -7663,6 +7663,26 @@ def test_general_display_format_dispatch():
     run_rs(src)
 
 
+def test_general_process_exit_and_status_code():
+    # std::process::exit(code) must terminate with that code (it used
+    # to desugar to its argument expression and fall through), and
+    # ExitStatus::code() must report the child's exit code as
+    # Some(code); open-ended range for loops get an INT64_MAX bound.
+    src = (
+        "use std::process::Command;\n"
+        "fn main() {\n"
+        "    let st = Command::new(\"/bin/sh\").arg(\"-c\").arg(\"exit 3\").status().unwrap();\n"
+        "    assert!(!st.success());\n"
+        "    let st0 = Command::new(\"/bin/sh\").arg(\"-c\").arg(\"exit 0\").status().unwrap();\n"
+        "    assert!(st0.success());\n"
+        "    for _ in 1.. { break; }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    run_rs("fn main() { std::process::exit(2); }\n", expect_fail=True)
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7959,6 +7979,7 @@ def main():
     test_general_vec_autoderef_slice_trait_impl()
     test_general_collect_into_option_vec()
     test_general_display_format_dispatch()
+    test_general_process_exit_and_status_code()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

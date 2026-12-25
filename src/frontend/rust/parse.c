@@ -23555,13 +23555,19 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
                 }
 
-                if (!start_e->u.range_expr.hi)
+                if (!start_e->u.range_expr.hi) {
 
-                    cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                    RsExpr *maxe = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);
 
-                                           "open-ended range for loop is not supported");
+                                    maxe->type = RS_TY_I64;
 
-                s->u.for_s.end = start_e->u.range_expr.hi;
+                                    maxe->u.int_lit.val = INT64_MAX;
+
+                                    s->u.for_s.end = maxe;
+
+                                } else
+
+                                    s->u.for_s.end = start_e->u.range_expr.hi;
 
                 size_t saved_for_locals = s_parse_local_count;
 
