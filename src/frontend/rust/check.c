@@ -1342,7 +1342,14 @@ static bool type_meta_has_unresolved(const RsModule *mod, RsTypeKind ty,
     return false;
 }
 
+static void check_fn_once(RsModule *mod, RsFn *fn);
 static int intern_fn_ptr_type(RsModule *mod, const RsFn *fn) {
+
+    /* A closure used as a value must be checked once so its inferred
+     * return type is known before the fn-ptr type is interned. */
+    if (rs_type_is_unresolved(fn->ret_type) && fn->inferred_ret &&
+        !fn->checked)
+        check_fn_once(mod, (RsFn *)fn);
     RsTypeKind args[8];
     int sids[8];
     size_t ac = 0;
@@ -4474,10 +4481,50 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
  * `impl<T: Get> Grab for T { fn grab }` called on a concrete `S`.
  * The impl body is stored under the type-parameter name (`T__grab`);
  * specialize_shared_fn later binds the receiver type. */
+/* Does a fn-ptr (closure) receiver satisfy `trait`? Fn-family traits
+
+ * hold by signature; blanket impls recurse through their bound. */
+
+static bool fn_ptr_satisfies_trait(const RsModule *mod, const char *trait,
+
+                                   size_t trait_len, int depth) {
+
+    if (depth > 4 || !trait) return false;
+
+    if ((trait_len == 2 && memcmp(trait, "Fn", 2) == 0) ||
+
+        (trait_len == 5 && memcmp(trait, "FnMut", 5) == 0) ||
+
+        (trait_len == 6 && memcmp(trait, "FnOnce", 6) == 0))
+
+        return true;
+
+    for (size_t bi = 0; bi < mod->blanket_impl_count; bi++) {
+
+        const struct RsBlanketImplRec *b = &mod->blanket_impls[bi];
+
+        if (b->trait_len == trait_len &&
+
+            memcmp(b->trait_name, trait, trait_len) == 0 &&
+
+            fn_ptr_satisfies_trait(mod, b->bound_name, b->bound_len,
+
+                                   depth + 1))
+
+            return true;
+
+    }
+
+    return false;
+
+}
+
+
 static const RsFn *find_generic_impl_method(const RsModule *mod,
                                             const char *tname, size_t tlen,
                                             const char *mname, size_t mlen,
-                                            const RsExprList *args) {
+                                            const RsExprList *args,
+                                            bool fn_ptr_recv) {
     if (!tname || !mname) return NULL;
     for (size_t fi = 0; fi < mod->fn_count; fi++) {
         const RsFn *cf = &mod->fns[fi];
@@ -4498,7 +4545,10 @@ static const RsFn *find_generic_impl_method(const RsModule *mod,
             const RsTraitDef *td = &mod->traits[ti];
             if (!find_trait_method(mod, (int)ti, mname, mlen)) continue;
             if (type_has_trait_for_dispatch(mod, td->name, td->name_len,
-                                            tname, tlen, 0))
+                                                        tname, tlen, 0) ||
+                            (fn_ptr_recv &&
+                             fn_ptr_satisfies_trait(mod, td->name, td->name_len,
+                                                      0)))
                 return cf;
         }
     }
@@ -15344,7 +15394,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t pac = e->u.method_call.args.count;
         bool ptr_has_real_method =
             find_receiver_method(ctx, recv, pmn, pml) != NULL;
-        if (recv->type == RS_TY_PTR && !ptr_has_real_method) {
+            /* A fn-ptr receiver with a blanket (generic-impl) method must
+             * reach generic resolution below, not the PTR fallback. */
+            bool recv_fn_ptr_generic = recv->type == RS_TY_PTR &&
+                recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                ctx->mod->ptrs[recv->struct_id].is_fn &&
+                find_generic_impl_method(ctx->mod, "", 0, pmn, pml,
+                                         &e->u.method_call.args, true) != NULL;
+        if (recv->type == RS_TY_PTR && !ptr_has_real_method &&
+             !recv_fn_ptr_generic) {
             RsTypeKind tgt_t = recv->elem_type;
             int tgt_sid = recv->elem_struct_id;
             if (recv->struct_id >= 0 &&
@@ -15481,7 +15540,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if ((recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) ||
             recv->type == RS_TY_INFER || recv->type == RS_TY_UNKNOWN ||
             (recv->type == RS_TY_PTR && !recv_ptr_aggregate &&
-             !ptr_has_real_method) ||
+             !ptr_has_real_method && !recv_fn_ptr_generic) ||
             recv_unresolved_ptr ||
             recv->type == RS_TY_SLICE || recv->type == RS_TY_ARRAY) {
             if (e->u.method_call.name_len == 3 &&
@@ -15709,6 +15768,23 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             tname = tin9;
             tlen = tilen9;
+        } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                           (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                           ctx->mod->ptrs[recv->struct_id].is_fn) {
+                    /* Fn-ptr (closure) receiver: blanket trait methods are
+                     * resolved below by generic-impl search; the underlying
+                     * fn name, when the receiver names one, is its identity. */
+                    const RsFn *cfnfp9 = NULL;
+                    if (recv->kind == RS_EXPR_VAR)
+                        cfnfp9 = find_fn(ctx->mod, recv->u.var.name,
+                                         recv->u.var.len);
+                    if (cfnfp9) {
+                        tname = cfnfp9->name;
+                        tlen = cfnfp9->name_len;
+                    } else {
+                        tname = "";
+                        tlen = 0;
+                    }
         } else {
             RS_SHIM(RS_SHIM_CHECK_METHOD_FALLBACK, e->span);
             e->type = RS_TY_UNKNOWN;
@@ -15762,7 +15838,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (!fn)
             fn = find_generic_impl_method(ctx->mod, tname, ctlen,
                                           e->u.method_call.name, mlen,
-                                          &e->u.method_call.args);
+                                          &e->u.method_call.args,
+                                           recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                                           (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                                           ctx->mod->ptrs[recv->struct_id].is_fn);
         if (!fn || fn->param_count == 0) {
             static const char *const k_deref[2] = { "deref_mut", "deref" };
             const char *wdn = e->u.method_call.name;

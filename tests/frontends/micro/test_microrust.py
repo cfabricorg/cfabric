@@ -6695,6 +6695,29 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_blanket_impl_fn_ptr_receiver():
+    # A blanket trait impl (`impl<F> Repro for F where F: FnOnce(..)`)
+    # called on a closure receiver, both directly and through a
+    # generic `R: Repro` parameter, resolves to the impl with the
+    # closure's inferred return type.
+    src = (
+        "#[derive(Debug)]\n"
+        "struct MyStruct;\n"
+        "trait Repro { fn repro(self, s: MyStruct) -> String; }\n"
+        "impl<F> Repro for F where F: FnOnce(MyStruct) -> String {\n"
+        "    fn repro(self, s: MyStruct) -> String { self(s) }\n"
+        "}\n"
+        "fn do_stuff<R: Repro>(r: R) -> String { r.repro(MyStruct) }\n"
+        "fn main() {\n"
+        "    assert_eq!(\"MyStruct\".to_string(), do_stuff(|s: MyStruct| format!(\"{:?}\", s)));\n"
+        "    let f = |s: MyStruct| format!(\"{:?}\", s);\n"
+        "    assert_eq!(f.repro(MyStruct), \"MyStruct\".to_string());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_closure_let_shadows_prior_local():
     # A closure `let` shadows an earlier same-name local: later
     # references (including `&x as &Fn(..)`) resolve to the closure,
@@ -7169,6 +7192,7 @@ def main():
     test_general_ref_target_trait_impl()
     test_general_transmuted_enum_fn_ptr()
     test_general_closure_let_shadows_prior_local()
+    test_general_blanket_impl_fn_ptr_receiver()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
