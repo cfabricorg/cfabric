@@ -6609,7 +6609,7 @@ static bool array_reference_argument(VType target, VType source) {
 /* V voidptr parameters borrow an address. Values without stable storage
  * need a retained cell, including promoted scalars in a variadic tail. */
 static VValue void_pointer_argument(VParser *p, VValue value, bool variadic, int at) {
-    if (c_pointer(value.type) || callback_type(value.type)) return value;
+    if (c_pointer(value.type) || callback_type(value.type) || (!variadic && is_int_zero(value))) return value;
     if (array_type(value.type))
         return (VValue){.type = VT_POINTER, .wire = array_data(p, value)};
     if (record_type(value.type)) {
@@ -8293,6 +8293,7 @@ static VValue operand(VParser *p) {
         expect(p, '(', "'(' after option type");
         VValue payload = typed_expression(p, 1, item);
         expect(p, ')', "')' after option value");
+        if (payload.type == VT_BOOL && integer_width(item)) payload = coerce(p, item, payload, tok.line, true);
         if (item == VT_BOOL && integer_width(payload.type))
             payload = compare(p, CC_NE, payload, constant(p, payload.type, 0));
         if (payload.type != item && underlying(payload.type) == underlying(item))
@@ -9793,7 +9794,7 @@ static VValue check_option_value(VParser *p, VValue value, int at, bool fallback
     jump(p, done);
     mark(p, missing);
     int locals = p->local;
-    if (channel) bind_error(p, load_field(p, *channel, &channel_error));
+    bind_error(p, channel ? load_field(p, *channel, &channel_error) : none_error(p));
     block(p, empty ? NULL : &join);
     p->local = locals;
     mark(p, done);
@@ -11049,6 +11050,15 @@ static VValue prefix(VParser *p) {
             if (kind(p) == '{') return postfix(p, new_literal_reference(p, type, tok.line), start, false);
             p->lex = type_start;
             return postfix(p, cast_reference(p, 1, tok.line), start, false);
+        }
+        if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("typeof")) && peek(p) == '(') {
+            VLexer saved = p->lex;
+            VType type = parse_type(p);
+            if (kind(p) == '{') {
+                if (pointer_type(type)) type = single_pointer_target(type);
+                return postfix(p, new_literal_reference(p, type, tok.line), start, false);
+            }
+            p->lex = saved;
         }
         if (reference_type_followed_by(p, '{')) {
             bool generic = bound_type(p, token(p).text) != VT_VOID;
@@ -14399,6 +14409,7 @@ static bool block(VParser *p, VJoin *join) {
 static VValue condition(VParser *p) {
     int at = line(p);
     VValue value = expression(p, 1);
+    if (pointer_type(value.type)) return compare(p, CC_NE, value, constant(p, value.type, 0));
     require_type(at, VT_BOOL, value);
     return value;
 }
@@ -14761,6 +14772,7 @@ static bool match_control(VParser *p, VJoin *join) {
         after = p->lex;
         p->lex = cases;
     }
+    if (option_type(subject.type) && match_starts_with_type(p)) subject = narrow_option_member(p, subject);
     if (find_narrowing(p->narrowing, subject.wire, true) && !match_starts_with_type(p))
         subject = narrow_variant_value(p, subject, at);
     if (mutable && local.kind && !p->locals[find_local(p, local.text)].mutable && !pointer_type(subject.type))
@@ -15938,6 +15950,7 @@ static VType parse_pointer_target(VParser *p, unsigned depth) {
         v_advance(&p->lex);
     }
     if (kind(p) == V_FN || kind(p) == '[' || kind(p) == '?' || kind(p) == V_CT_EVAL ||
+        (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("typeof")) && peek(p) == '(') ||
         (kind(p) == V_NAME && builtin_type(token(p)) == VT_THREAD) ||
         (kind(p) == V_NAME && peek(p) == '[' && cf_str_eq(token(p).text, CF_STR_LIT("map")))) {
         int at = line(p);

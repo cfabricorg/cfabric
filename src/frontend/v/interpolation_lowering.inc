@@ -662,8 +662,15 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         if (option_type(value.type)) {
             VType payload = underlying(record_of(value.type)->fields[0].type);
             if (integer_width(payload) || floating(payload) || int128_type(payload)) {
-                guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "empty option in numeric interpolation");
-                value = load_option_payload(p, value);
+                VJoin number = {.slot = WIRE_NONE};
+                uint32_t empty = label(p), done = label(p);
+                branch(p, OP_BRZ, load_field(p, value, &sum_tag_field).wire, empty);
+                store_join_value(p, &number, load_option_payload(p, value), at);
+                jump(p, done);
+                mark(p, empty);
+                store_join_value(p, &number, default_value(p, record_of(value.type)->fields[0].type), at);
+                mark(p, done);
+                value = join_value(p, number);
             }
         }
         VType target = scalar_pointer_target(value.type);

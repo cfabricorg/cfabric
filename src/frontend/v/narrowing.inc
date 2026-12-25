@@ -154,6 +154,7 @@ static VValue narrow_variant_until(VParser *p, VValue value, int at, VType targe
         guard_or_panic(p, matches.wire, "sum value changed after a type check");
         uint32_t index = sum_type_index(value.type, type, fact->spelling, at);
         VValue payload = load_field(p, value, &record_of(value.type)->fields[index]);
+        payload.writable |= value.writable;
         if (integer_width(type)) payload.numeric_spelling = record_of(value.type)->fields[index].name;
         return sum_type(payload.type) ? narrow_variant_until(p, payload, at, target, spelling) : payload;
     }
