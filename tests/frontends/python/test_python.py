@@ -453,6 +453,26 @@ def test_cfpkg_python(tmpdir):
     return True
 
 
+def test_input(tmpdir):
+    source = os.path.join(tmpdir, "input.py")
+    with open(source, "w") as f:
+        f.write('name = input("Name? ")\nprint("Hello", name)\nprint(input())\n')
+    executable = os.path.join(tmpdir, "input")
+    built = subprocess.run([CFABRIC, "-o", executable, source], capture_output=True, text=True)
+    assert built.returncode == 0, built.stderr
+    for command in ([CFABRIC, source], [executable]):
+        data = subprocess.run(command, input="Alice\n\n", capture_output=True, text=True)
+        assert data.returncode == 0 and data.stdout == "Name? Hello Alice\n\n", data
+        eof = subprocess.run(command, input="", capture_output=True, text=True)
+        assert eof.returncode == 1 and "EOFError" in eof.stderr, eof
+    with open(source, "w") as f:
+        f.write('try:\n    name = input()\nexcept EOFError:\n    print("caught")\n')
+    caught = subprocess.run([CFABRIC, source], input="", capture_output=True, text=True)
+    assert caught.returncode == 0 and caught.stdout == "caught\n", caught
+    print("PASS input and EOF")
+    return True
+
+
 def main():
     tmpdir = tempfile.mkdtemp(prefix="cfabric_py_test_")
     try:
@@ -460,13 +480,15 @@ def main():
         for name, code in CASES:
             if not run_case(name, code, tmpdir):
                 ok = False
+        if not test_input(tmpdir):
+            ok = False
         if not test_assert_fail(tmpdir):
             ok = False
         if not test_cfpkg_python(tmpdir):
             ok = False
         if not ok:
             sys.exit(1)
-        print(f"PASS: all {len(CASES) + 2} direct-IR Python & cfpkg tests passed")
+        print(f"PASS: all {len(CASES) + 3} direct-IR Python & cfpkg tests passed")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

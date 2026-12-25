@@ -1800,7 +1800,7 @@ static void emit_file_management(ForthBody *body, ForthToken token, ForthTokenKi
 static const char format_digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 static void emit_number_print(ForthBody *body, ForthToken token, bool unsigned_value) {
-    require_hosted(token);
+    if (g_cf.target_arch != ARCH_WASM) require_hosted(token);
     ForthValue value = pop_type(&body->stack, FORTH_I64, token);
     forth_base_used = true;
     forth_print_used = true;

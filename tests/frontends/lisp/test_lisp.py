@@ -72,22 +72,22 @@ def check_native(tmp):
     for no_opt in (False, True):
         result = compiler(path, no_opt=no_opt)
         mode = "unoptimized" if no_opt else "optimized"
-        assert result.returncode == 120 and result.stdout == "120\n", \
+        assert result.returncode == 0 and result.stdout == "120\n", \
             f"{mode}: {result.returncode} {result.stdout!r} {result.stderr!r}"
 
     result = compiler(write(tmp, "twice.lisp", TWICE))
-    assert result.returncode == 81 and result.stdout == "81\n", result
+    assert result.returncode == 0 and result.stdout == "81\n", result
 
     result = compiler(write(tmp, "closures.lisp", CLOSURES))
-    assert result.returncode == 9 and result.stdout == "9\n", result
+    assert result.returncode == 0 and result.stdout == "9\n", result
 
     result = compiler(write(tmp, "nested.lisp", NESTED))
-    assert result.returncode == 6 and result.stdout == "6\n", result
+    assert result.returncode == 0 and result.stdout == "6\n", result
 
     result = compiler("--lang=lisp", "-e",
                       "(define fib (lambda (n) (if (< n 2) n "
                       "(+ (fib (- n 1)) (fib (- n 2)))))) (fib 8)")
-    assert result.returncode == 21 and result.stdout == "21\n", result
+    assert result.returncode == 0 and result.stdout == "21\n", result
     return 6
 
 
@@ -195,8 +195,8 @@ def check_ir(tmp):
         vm_env["CF_LISP_VM"] = "1"
         vm = subprocess.run([str(CFABRIC), "--lang=lisp", "-e", source], env=vm_env,
                             capture_output=True, text=True, timeout=180)
-        assert direct.stdout == f"{want}\n" and direct.returncode == (want & 0xFF), ("direct", source, direct)
-        assert vm.stdout == f"{want}\n" and vm.returncode == (want & 0xFF), ("VM", source, vm)
+        assert direct.stdout == f"{want}\n" and direct.returncode == 0, ("direct", source, direct)
+        assert vm.stdout == f"{want}\n" and vm.returncode == 0, ("VM", source, vm)
 
     if not shutil.which("verilator"):
         print("SKIP ir verilog (verilator not installed)")
@@ -227,7 +227,7 @@ def check_codegen(tmp):
               "(f 60)")
     for no_opt in (False, True):
         result = compiler("--netlist", "--lang=lisp", "-e", source, no_opt=no_opt)
-        assert result.stdout == "-1294967307\n" and result.returncode == (-1294967307 & 255), result
+        assert result.stdout == "-1294967307\n" and result.returncode == 0, result
         if not no_opt and not os.getenv("CF_NO_OPT"):
             assert "CORE_CALL" not in result.stderr and "LABEL" in result.stderr, result.stderr
 
@@ -246,7 +246,7 @@ def check_codegen(tmp):
             assert data.startswith(b"\x7fELF\x02") and len(data) < 8192, (exe, len(data))
             if sys.platform == "linux" and platform.machine() == arch:
                 run = subprocess.run([exe], capture_output=True, text=True, timeout=10)
-                assert run.stdout == f"{want}\n" and run.returncode == (want & 255), run
+                assert run.stdout == f"{want}\n" and run.returncode == 0, run
     return 5
 
 

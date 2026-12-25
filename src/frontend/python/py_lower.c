@@ -87,6 +87,8 @@ static uint32_t py_scan_expr_groups(const PyExpr *e) {
                 g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_STROPS);
             else if (!strcmp(n, "dict") || !strcmp(n, "set") || !strcmp(n, "isinstance"))
                 g |= (1u << CF_RT_GROUP_OBJ);
+            else if (!strcmp(n, "input"))
+                g |= (1u << CF_RT_GROUP_EXC);
             else if (!strcmp(n, "next"))
                 g |= (1u << CF_RT_GROUP_FIBER) | (1u << CF_RT_GROUP_OBJ);
             else if (!strcmp(n, "super"))
@@ -963,6 +965,7 @@ static int64_t exc_tag_for_name(const char *name) {
     if (!strcmp(name, "RuntimeError"))      return 9;
     if (!strcmp(name, "StopIteration"))     return 10;
     if (!strcmp(name, "ImportError"))       return 11;
+    if (!strcmp(name, "EOFError"))          return 12;
     return 1;
 }
 
@@ -1001,6 +1004,68 @@ static void emit_check_exc(Lower *l) {
 static PyVal lower_expr(Lower *l, const PyExpr *e);
 static void lower_stmt(Lower *l, const PyStmt *s);
 static void lower_stmts(Lower *l, PyStmt **stmts, size_t count);
+
+/* The bounded Python string representation used by this frontend is NUL
+ * terminated. Read exactly one line, without consuming the next line, and
+ * distinguish an empty line from EOF. No external Python runtime is needed. */
+static void input_error(Lower *l, const char *name, const char *message) {
+    if (l->exc_depth || l->cur_fn) {
+        emit_raise(l, exc_tag_for_name(name), emit_str_addr(message, strlen(message)));
+    } else {
+        char text[96];
+        snprintf(text, sizeof(text), "%s: %s\n", name, message);
+        (void)call_ext_3(l, "write", emit_i64(2), emit_str_addr(text, strlen(text)), emit_i64(strlen(text)));
+        emit_exit(l, 1);
+    }
+}
+
+static PyVal lower_input(Lower *l, const PyExpr *e) {
+    if (e->arg_count > 1)
+        cf_micro_diag_error_at(e->line, e->col, "python: input expects zero or one argument");
+    if (e->arg_count) {
+        PyVal prompt = lower_expr(l, e->args[0]);
+        if (prompt.kind != PYV_STR)
+            cf_micro_diag_error_at(e->line, e->col, "python: input prompt must be a string");
+        emit_printf_i64(l, "%s", prompt.wire);
+    }
+    (void)call_ext_1(l, "fflush", emit_i64(0));
+    const int limit = 4095;
+    unsigned buf = new_slot(l->core), pos = new_slot(l->core);
+    uint16_t ptr = call_ext_2(l, "calloc", emit_i64(limit + 1), emit_i64(1));
+    uint32_t allocated = cf_new_label(0), top = cf_new_label(0), eof = cf_new_label(0),
+             done = cf_new_label(0), room = cf_new_label(0), valid = cf_new_label(0);
+    emit_node(OP_BRNZ, 0, 0, ptr, WIRE_NONE, WIRE_NONE, (int32_t)allocated);
+    input_error(l, "RuntimeError", "input allocation failed");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)allocated);
+    emit_node(OP_FFLOP_WR, 0, 0, ptr, WIRE_NONE, WIRE_NONE, (int32_t)buf);
+    emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
+    uint16_t ch = call_ext_n(l, "getchar", 0, NULL);
+    unsigned cs = new_slot(l->core);
+    emit_node(OP_FFLOP_WR, 0, 0, ch, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+    uint16_t beyond = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, ch, emit_i64(255), WIRE_NONE, 0);
+    emit_node(OP_BRNZ, 0, 0, beyond, WIRE_NONE, WIRE_NONE, (int32_t)eof);
+    emit_node(OP_BRNZ, 0, 0, emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, emit_i64('\n'), WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, (int32_t)done);
+    emit_node(OP_BRNZ, 0, 0, ch, WIRE_NONE, WIRE_NONE, (int32_t)valid);
+    input_error(l, "ValueError", "NUL in input is not supported");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)valid);
+    uint16_t index = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    emit_node(OP_BRNZ, 0, 0, emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, index, emit_i64(limit), WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, (int32_t)room);
+    input_error(l, "ValueError", "input line exceeds 4095 bytes");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)room);
+    index = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    ptr = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)buf);
+    uint16_t byte = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cs);
+    emit_node(OP_MEM_ST, 0, MEM_U8, ptr, index, byte, 0);
+    emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, index, emit_i64(1), WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)top);
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)eof);
+    index = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
+    emit_node(OP_BRNZ, 0, 0, index, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    input_error(l, "EOFError", "EOF when reading a line");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)buf), PYV_STR};
+}
 
 static uint16_t lower_bool_expr(Lower *l, const PyExpr *e) {
     PyVal v = lower_expr(l, e);
@@ -1794,6 +1859,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         if (e->a->kind == PY_EXPR_IDENT) {
             const char *name = e->a->name;
             if (!strcmp(name, "print")) return lower_print_call(l, e);
+            if (!strcmp(name, "input")) return lower_input(l, e);
             if (!strcmp(name, "min") && e->arg_count == 2) {
                 uint16_t a = lower_expr(l, e->args[0]).wire;
                 uint16_t b = lower_expr(l, e->args[1]).wire;

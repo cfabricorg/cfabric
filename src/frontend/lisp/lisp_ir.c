@@ -829,7 +829,10 @@ static void lir_emit_region(LirProgram *p, unsigned start, unsigned end,
         }
         case LISP_OP_RET: case LISP_OP_HALT: {
             uint16_t result = stk[sp - 1];
-            if (op == LISP_OP_HALT && core_id == p->main_core) lir_print_result(core, result);
+            if (op == LISP_OP_HALT && core_id == p->main_core) {
+                lir_print_result(core, result);
+                if (!(g_cf.cli_flags & CLI_VERILOG)) result = lir_const32(0);
+            }
             lir_node(OP_RET, 0, 0, result, WIRE_NONE, WIRE_NONE, 0);
             in_block = 0;
             break;

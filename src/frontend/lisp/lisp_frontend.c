@@ -154,7 +154,8 @@ static void emit_program(const unsigned *code, unsigned count, int capture) {
         }
     }
     text_printf(&cursor, end, "int result = (int)%s(cf_lisp_code, %uu);\n"
-                "printf(\"%%d\\n\", result);\nreturn result;\n}\n", vm, count);
+                "printf(\"%%d\\n\", result);\nreturn %s;\n}\n", vm, count,
+                (g_cf.cli_flags & CLI_VERILOG) ? "result" : "0");
     cf_compile_pipeline(text);
     free(text);
 }
