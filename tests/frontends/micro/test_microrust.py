@@ -9820,6 +9820,33 @@ def test_general_transmute_ptr_int_address():
     run_rs(src, expect_out="0 0\n0 0")
 
 
+def test_general_dyn_dst_field_dispatch():
+    # Trait-object values stored in DST struct fields: scalar
+    # literals coerce to bare dyn values (frame + impl hash), and
+    # trait methods named like Cell/atomic intercepts (get) still
+    # dispatch through dyn on &dyn pattern bindings.
+    src = (
+        "trait Get { fn get(&self) -> i32; }\n"
+        "impl Get for i32 { fn get(&self) -> i32 { *self } }\n"
+        "struct Foo<T: ?Sized> { a: i32, inner: T }\n"
+        "fn check(val: &Foo<Get>) {\n"
+        "    println!(\"direct {}\", val.inner.get());\n"
+        "    match *val {\n"
+        "        Foo { a, ref inner } => {\n"
+        "            assert_eq!(a, 32);\n"
+        "            assert_eq!(inner.get(), 32);\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let foo: &Foo<Get> = &Foo { a: 32, inner: 32 };\n"
+        "    check(foo);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="direct 32\nok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10209,6 +10236,7 @@ def main():
     test_general_recv_replays_staged_thread()
     test_general_fnmut_move_capture_persists()
     test_general_transmute_ptr_int_address()
+    test_general_dyn_dst_field_dispatch()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

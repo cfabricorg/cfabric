@@ -13942,7 +13942,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                  ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_ENUM);
             bool ptr_has_real_method = ptr_agg_recv &&
                 find_receiver_method(ctx, recv, amn, aml) != NULL;
-            bool atomic_recv = (ptr_recv && !ptr_has_real_method) || scalar_recv;
+            /* Dyn trait-object receivers dispatch below, even for
+             * method names colliding with Cell/atomic intercepts. */
+            bool ptr_dyn_recv = ptr_recv && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_DYN;
+            bool atomic_recv = (ptr_recv && !ptr_has_real_method &&
+                                !ptr_dyn_recv) || scalar_recv;
             if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
                 (size_t)recv->struct_id < ctx->mod->struct_count &&
                 ((aml == 4 && memcmp(amn, "send", 4) == 0) ||
@@ -14039,7 +14045,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
-            if (ptr_recv && !ptr_agg_recv && aml == 7 &&
+            if (ptr_recv && !ptr_dyn_recv && !ptr_agg_recv && aml == 7 &&
                 memcmp(amn, "get_mut", 7) == 0 && aac == 0 &&
                 !find_receiver_method(ctx, recv, amn, aml)) {
                 RS_SHIM(RS_SHIM_CHECK_METHOD_FALLBACK, e->span);
@@ -14050,7 +14056,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->elem_struct_id = recv->struct_id;
                 break;
             }
-            if (ptr_recv && aml == 3 && memcmp(amn, "get", 3) == 0 && aac == 0 &&
+            if (ptr_recv && !ptr_dyn_recv && aml == 3 && memcmp(amn, "get", 3) == 0 && aac == 0 &&
                 !find_receiver_method(ctx, recv, amn, aml)) {
                 /* Cell::get/UnsafeCell::get return T, not the Cell. */
                 bool cell_get = false;

@@ -627,7 +627,9 @@ static Value convert(Lower *l, Type t, Value v) {
         }
     }
     if (t.kind == RS_TY_DYN &&
-        (from.kind == RS_TY_PTR || from.kind == RS_TY_STRUCT || from.kind == RS_TY_ENUM) &&
+        (from.kind == RS_TY_PTR || from.kind == RS_TY_STRUCT ||
+         from.kind == RS_TY_ENUM ||
+         (from.kind >= RS_TY_BOOL && from.kind <= RS_TY_F64)) &&
         t.id >= 0 && (size_t)t.id < l->mod->dyn_count) {
         const RsDynDef *dd = &l->mod->dyns[t.id];
         RsTypeKind ekind = from.kind;
@@ -649,6 +651,13 @@ static Value convert(Lower *l, Type t, Value v) {
                 int off = (int)layout(l, from).offsets[0];
                 return fetch(l, t, v.w, off);
             }
+        }
+        if (from.kind != RS_TY_PTR && from.kind != RS_TY_STRUCT &&
+            from.kind != RS_TY_ENUM) {
+            /* Scalar source: dyn data must point at the value. */
+            Wire tmp9 = frame(l, from);
+            put(l, tmp9, 0, v);
+            v.w = tmp9;
         }
         const char *tn = NULL;
         size_t tl = 0;
@@ -891,6 +900,12 @@ static Value convert(Lower *l, Type t, Value v) {
             }
         }
         if (impl_id < 0) {
+            if (from.kind != RS_TY_PTR && from.kind != RS_TY_STRUCT &&
+                from.kind != RS_TY_ENUM) {
+                /* No matching impl for a scalar source: keep the
+                 * old best-effort stub rather than erroring. */
+                return (Value){t, v.w, num(0)};
+            }
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "type '%.*s' does not implement trait '%.*s'",
                                    (int)tl, tn, (int)dd->trait_len, dd->trait_name);
