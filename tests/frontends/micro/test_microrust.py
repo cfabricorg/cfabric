@@ -8314,6 +8314,31 @@ def test_general_borrow_deref_string_pattern():
     run_rs(src, expect_out="ok")
 
 
+def test_general_enum_discriminant_order():
+    # Derived PartialOrd for fieldless enums compares
+    # discriminant values, not declaration indices; and
+    # discriminant const-eval treated !0 as logical not (1)
+    # instead of bitwise (~0, cast-truncated to 255 for u8).
+    src = (
+        "#[derive(PartialEq, PartialOrd)]\n"
+        "#[repr(u8)]\n"
+        "enum E2 { Pos2 = 2, PosMax = !0 as u8, Pos1 = 1 }\n"
+        "#[derive(PartialEq, PartialOrd)]\n"
+        "#[repr(i8)]\n"
+        "enum E3 { Pos2 = 2, Neg1 = -1, Pos1 = 1 }\n"
+        "fn main() {\n"
+        "    assert!(E2::Pos2 > E2::Pos1);\n"
+        "    assert!(E2::Pos1 < E2::PosMax);\n"
+        "    assert!(E2::Pos2 < E2::PosMax);\n"
+        "    assert!(E3::Pos2 > E3::Pos1);\n"
+        "    assert!(E3::Pos1 > E3::Neg1);\n"
+        "    assert!(E3::Pos2 > E3::Neg1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8639,6 +8664,7 @@ def main():
     test_general_multidispatch_get()
     test_general_dyn_generic_trait_ref_arg()
     test_general_borrow_deref_string_pattern()
+    test_general_enum_discriminant_order()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

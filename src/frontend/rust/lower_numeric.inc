@@ -1886,6 +1886,17 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs)
     return first;
 }
 
+/* Translate a payload-free enum tag index wire to its discriminant
+ * value wire (derived Ord/Eq compare discriminants, not indices). */
+static Wire enum_discr_wire(Lower *l, const RsEnumDef *ed, Wire tagw) {
+    Wire d = num(ed->variant_count ? ed->variants[ed->variant_count - 1].discr : 0);
+    for (size_t vi = ed->variant_count; vi-- > 0;)
+        d = mux(cmp(CC_EQ, tagw, num((int64_t)vi)),
+                num(ed->variants[vi].discr), d);
+    (void)l;
+    return d;
+}
+
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
 
     Type t = a.type;
@@ -2165,6 +2176,28 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         else cond = cmp(CC_NE, ord, num(0));
         return value(scalar(RS_TY_BOOL), cond);
     }
+    if (op >= RS_BIN_EQ && op <= RS_BIN_GE &&
+        t.kind == RS_TY_ENUM && b.type.kind == RS_TY_ENUM &&
+        t.id >= 0 && t.id == b.type.id &&
+        (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[t.id];
+        if (!ed->has_any_payload) {
+            Wire da = enum_discr_wire(l, ed, a.w);
+            Wire db = enum_discr_wire(l, ed, b.w);
+            bool uns9 = !rs_type_is_unresolved(ed->repr_int_type) &&
+                        uns(scalar(ed->repr_int_type));
+            Wire lt = uns9 ? cmp(CC_LO, da, db) : cmp(CC_LT, da, db);
+            Wire gt = uns9 ? cmp(CC_HI, da, db) : cmp(CC_GT, da, db);
+            Wire eq = cmp(CC_EQ, da, db);
+            Wire cond = lt;
+            if (op == RS_BIN_EQ) cond = eq;
+            else if (op == RS_BIN_NEQ) cond = op1(OP_LNOT, eq);
+            else if (op == RS_BIN_LE) cond = op2(OP_OR, lt, eq);
+            else if (op == RS_BIN_GT) cond = gt;
+            else if (op == RS_BIN_GE) cond = op2(OP_OR, gt, eq);
+            return value(scalar(RS_TY_BOOL), cond);
+        }
+    }
     if (record(l, t)) {
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
@@ -2348,8 +2381,10 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
         const RsEnumDef *ed = &l->mod->enums[t.id];
         if (!ed->has_any_payload) {
             /* Payload-free enum values are scalars: a.w/b.w are the tag
-             * values themselves, not frame addresses to load from. */
-            return cmp(CC_EQ, a.w, b.w);
+             * indices themselves; equality is by discriminant value
+             * (duplicate discriminants compare equal). */
+            return cmp(CC_EQ, enum_discr_wire(l, ed, a.w),
+                       enum_discr_wire(l, ed, b.w));
         }
         Wire ta = load(scalar(RS_TY_I32), a.w, 0);
         Wire tb = load(scalar(RS_TY_I32), b.w, 0);

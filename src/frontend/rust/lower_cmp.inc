@@ -117,7 +117,24 @@ static Wire cmp_values(Lower *l, Value a, Value b, Type t) {
         Wire tb = record(l, t) ? load(scalar(RS_TY_I32), b.w, 0) : b.w;
         Wire tag_ord = mux(cmp(CC_LT, ta, tb), num(0),
                            mux(cmp(CC_GT, ta, tb), num(2), num(1)));
-        if (!ed->has_any_payload || !record(l, t)) return tag_ord;
+        if (!ed->has_any_payload) {
+            /* Derived Ord for fieldless enums compares discriminant
+             * values, not declaration indices (issue-15523). */
+            Wire da = num(ed->variant_count ? ed->variants[ed->variant_count - 1].discr : 0);
+            Wire db = num(ed->variant_count ? ed->variants[ed->variant_count - 1].discr : 0);
+            for (size_t vi = ed->variant_count; vi-- > 0;) {
+                da = mux(cmp(CC_EQ, ta, num((int64_t)vi)),
+                         num(ed->variants[vi].discr), da);
+                db = mux(cmp(CC_EQ, tb, num((int64_t)vi)),
+                         num(ed->variants[vi].discr), db);
+            }
+            bool uns9 = uns(scalar(ed->repr_int_type)) &&
+                        !rs_type_is_unresolved(ed->repr_int_type);
+            return mux(uns9 ? cmp(CC_LO, da, db) : cmp(CC_LT, da, db), num(0),
+                       mux(uns9 ? cmp(CC_HI, da, db) : cmp(CC_GT, da, db),
+                           num(2), num(1)));
+        }
+        if (!record(l, t)) return tag_ord;
         /* Same variant: order by payload (derived Ord semantics).
          * Guarded per variant like equal_values_if_tag so payload
          * slots of other variants are never interpreted. */

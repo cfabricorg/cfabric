@@ -1835,7 +1835,7 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
         if (e->u.unary.op == RS_UN_NEG) *out = (uint64_t)(-(int64_t)v);
 
-        else if (e->u.unary.op == RS_UN_NOT) *out = !v;
+        else if (e->u.unary.op == RS_UN_NOT) *out = ~v; /* integer context: bitwise */
 
         else if (e->u.unary.op == RS_UN_BITNOT) *out = ~v;
 
@@ -1948,9 +1948,20 @@ static bool eval_const_usize_expr(RsModule *mod, const RsExpr *e,
 
         return true;
 
-    case RS_EXPR_CAST:
-
-        return eval_const_usize_expr(mod, e->u.cast.expr, out, depth + 1);
+    case RS_EXPR_CAST: {
+        if (!eval_const_usize_expr(mod, e->u.cast.expr, out, depth + 1))
+            return false;
+        /* Truncate to the cast target's width. */
+        unsigned bits9 = 0;
+        switch (e->u.cast.target) {
+        case RS_TY_BOOL: case RS_TY_I8: case RS_TY_U8: bits9 = 8; break;
+        case RS_TY_I16: case RS_TY_U16: bits9 = 16; break;
+        case RS_TY_I32: case RS_TY_U32: bits9 = 32; break;
+        default: break;
+        }
+        if (bits9 && bits9 < 64) *out &= (1ULL << bits9) - 1;
+        return true;
+    }
 
     default:
 
