@@ -142,3 +142,4 @@ regions-params.rs
 regions-early-bound-used-in-type-param.rs
 overloaded-deref-count.rs
 overloaded-autoderef-count.rs
+trait-with-bounds-default.rs

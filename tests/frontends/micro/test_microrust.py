@@ -9678,6 +9678,29 @@ def test_general_deref_value_compare():
     run_rs(src, expect_out="1\n1")
 
 
+def test_general_trait_default_tuple_return():
+    # Trait default methods returning tuples of the trait parameter
+    # ((T, T)) specialize to concrete tuples for generic impls;
+    # the unresolved check must recurse into tuple element types.
+    src = (
+        "trait Getter<T: Clone> {\n"
+        "    fn do_get(&self) -> T;\n"
+        "    fn do_get2(&self) -> (T, T) { let x = self.do_get(); (x.clone(), x.clone()) }\n"
+        "}\n"
+        "impl<T: Clone> Getter<T> for Option<T> {\n"
+        "    fn do_get(&self) -> T { self.as_ref().unwrap().clone() }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let o = Some(\"hi\".to_string());\n"
+        "    let r = o.do_get2();\n"
+        "    println!(\"[{}] [{}]\", r.0, r.1);\n"
+        "    assert_eq!(3.do_get2(), (3, 3));\n"
+        "}\n"
+        "impl Getter<isize> for isize { fn do_get(&self) -> isize { *self } }\n"
+    )
+    run_rs(src, expect_out="[hi] [hi]")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10061,6 +10084,7 @@ def main():
     test_general_autoderef_field_assign()
     test_general_container_through_deref()
     test_general_deref_value_compare()
+    test_general_trait_default_tuple_return()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

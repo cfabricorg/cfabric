@@ -4896,6 +4896,14 @@ static bool check_type_has_unresolved(const RsModule *mod, RsTypeKind ty,
         return check_type_has_unresolved(
             mod, mod->slices[sid].elem_type, mod->slices[sid].elem_struct_id,
             depth + 1);
+    if (ty == RS_TY_TUPLE && sid >= 0 &&
+        (size_t)sid < mod->tuple_count) {
+        const RsTupleDef *td = &mod->tuples[sid];
+        for (size_t k = 0; k < td->count; k++)
+            if (check_type_has_unresolved(mod, td->types[k],
+                                          td->struct_ids[k], depth + 1))
+                return true;
+    }
     return false;
 }
 
