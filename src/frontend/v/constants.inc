@@ -97,8 +97,9 @@ static void register_field_default(VParser *p, VField *field) {
         if (wrapped) expect(p, '{', "'{' before nil");
         else if (type != VT_POINTER && !callback_type(type) && !v_is_c_file(p->program->files[p->file].path))
             cf_die(value.line, "V: nil requires unsafe");
-        VToken nil = expect(p, V_NAME, "nil");
-        if (!cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected nil as a pointer default");
+        VToken nil = wrapped && kind(p) == V_INTEGER && cf_str_eq(token(p).text, CF_STR_LIT("0"))
+            ? expect(p, V_INTEGER, "zero") : expect(p, V_NAME, "nil");
+        if (nil.kind == V_NAME && !cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected nil as a pointer default");
         if (wrapped) expect(p, '}', "'}' after nil");
         field->initial.integer = 0;
     } else if (type == VT_RUNE && !negative && !positive && take(p, V_RUNE)) {
@@ -1062,8 +1063,9 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         expect(p, '(', "'(' after reference type");
         expect(p, V_UNSAFE, "unsafe before nil");
         expect(p, '{', "'{' before nil");
-        VToken nil = expect(p, V_NAME, "nil");
-        if (!cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected a nil reference");
+        VToken nil = kind(p) == V_INTEGER && cf_str_eq(token(p).text, CF_STR_LIT("0"))
+            ? expect(p, V_INTEGER, "zero") : expect(p, V_NAME, "nil");
+        if (nil.kind == V_NAME && !cf_str_eq(nil.text, CF_STR_LIT("nil"))) cf_die(nil.line, "V: expected a nil reference");
         expect(p, '}', "'}' after nil");
         expect(p, ')', "')' after nil reference");
         return (VStaticValue){.type = type};
