@@ -16,6 +16,7 @@
  * milestones land.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "object.h"
 #include "arm32_enc.h"
 
@@ -121,7 +122,7 @@ static void emit_add_imm(uint8_t rd, uint8_t rn, int32_t imm) {
 }
 
 static void load_slot(uint8_t rd, uint16_t slot) {
-    if (getenv("CF_PNR_CHECK") && slot >= s_max_slots)
+    if (cf_safe_getenv("CF_PNR_CHECK") && slot >= s_max_slots)
         cf_die(0, "ARM32: load from slot %u but only %u are reserved (node %u op %u)", (unsigned)slot, (unsigned)s_max_slots, (unsigned)s_dbg_node, (unsigned)g_cf.nodes[s_dbg_node].op);
     int32_t d = slot_disp(slot);
     if (d >= -4095 && d <= 4095) {
@@ -133,7 +134,7 @@ static void load_slot(uint8_t rd, uint16_t slot) {
 }
 
 static void store_slot(uint16_t slot, uint8_t rd) {
-    if (getenv("CF_PNR_CHECK") && slot >= s_max_slots)
+    if (cf_safe_getenv("CF_PNR_CHECK") && slot >= s_max_slots)
         cf_die(0, "ARM32: store to slot %u but only %u are reserved (node %u op %u)", (unsigned)slot, (unsigned)s_max_slots, (unsigned)s_dbg_node, (unsigned)g_cf.nodes[s_dbg_node].op);
     int32_t d = slot_disp(slot);
     if (d >= -4095 && d <= 4095) {

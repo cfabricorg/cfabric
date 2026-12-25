@@ -5,6 +5,7 @@
  * strings, fixups and symbol definitions), merges snapshots for --link, and
  * emits either a PE32 executable/DLL or an i386 COFF object. */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "arch/object.h"
 #include "frontend/frontend.h"
 #include "util.h"
@@ -117,7 +118,7 @@ static const char *xg_dll_name(const char *export_name) {
         !strcmp(export_name, "GetCommandLineA") || !strcmp(export_name, "GetStdHandle") ||
         !strcmp(export_name, "WriteFile") || !strcmp(export_name, "Sleep"))
         return "kernel32.dll";
-    if (getenv("CF_WIN_MSVCRT")) {
+    if (cf_safe_getenv("CF_WIN_MSVCRT")) {
         if (!strcmp(export_name, "printf") || !strcmp(export_name, "puts") ||
             !strcmp(export_name, "putchar") || !strcmp(export_name, "getchar") ||
             !strcmp(export_name, "snprintf") || !strcmp(export_name, "sprintf") ||

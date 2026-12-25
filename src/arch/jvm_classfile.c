@@ -17,6 +17,7 @@
  * are emitted as small static methods and inlined by the JIT.
  * ============================================================================ */
 #include "stack_ir.h"
+#include "policy.h"
 #include "util.h"
 
 #include <stdarg.h>
@@ -2006,7 +2007,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
         free(parts); free(ins_part); free(label_ins);
         return false;
     }
-    if (getenv("CF_JVM_TRACE")) {
+    if (cf_safe_getenv("CF_JVM_TRACE")) {
         fprintf(stderr, "[jvm] core %s split into %u parts (%zu bytes monolithic)\n",
                 core->name, nparts, (size_t)off[p->count]);
     }
@@ -2046,7 +2047,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
             if (p->frame_at[start - 1] == ST_NO_FRAME) { e_fail(e, "no state before split point %u", start); break; }
             entry = p->frames[p->frame_at[start - 1]].types;
         }
-        if (getenv("CF_JVM_TRACE_PARTS")) {
+        if (cf_safe_getenv("CF_JVM_TRACE_PARTS")) {
             fprintf(stderr, "[jvm] part %u entry:", k);
             for (uint32_t q = 0; q < p->max_locals; q++) fprintf(stderr, " %u", entry[q]);
             fprintf(stderr, "\n");
@@ -2072,7 +2073,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
                     else
                         out = p->frames[p->frame_at[end - 1]].types;
                 }
-                if (getenv("CF_JVM_TRACE_PARTS")) {
+                if (cf_safe_getenv("CF_JVM_TRACE_PARTS")) {
                     fprintf(stderr, "[jvm] part %u exit:", k);
                     for (uint32_t q = 0; q < p->max_locals; q++) fprintf(stderr, " %u", out[q]);
                     fprintf(stderr, "\n");
@@ -2085,7 +2086,7 @@ static bool emit_split(Emit *e, const StProgram *p, const IPCore *core,
 
         uint32_t max_stack = 2u * (uint32_t)p->max_stack + p->fuse_stack + 4u;
         if (max_stack > 65535) max_stack = 65535;
-        if (getenv("CF_JVM_TRACE_PARTS")) {
+        if (cf_safe_getenv("CF_JVM_TRACE_PARTS")) {
             fprintf(stderr, "[jvm] part %u [%u,%u) len=%zu ops:", k, start, end, e->code.len);
             for (uint32_t i = start; i < end; i++) fprintf(stderr, " %u", p->ins[i].op);
             fprintf(stderr, "\n");
@@ -2117,7 +2118,7 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
         e_fail(e, "%s", err[0] ? err : "lowering failed");
         return false;
     }
-    if (getenv("CF_JVM_TRACE")) {
+    if (cf_safe_getenv("CF_JVM_TRACE")) {
         fprintf(stderr, "[jvm] core %s params=%u slots=%u wires=%u ins=%u maxl=%u ind=%d/%u fr=%d\n",
                 core->name, core->num_params, core->num_locals,
                 core->end_node - core->start_node, p->count,
@@ -2129,7 +2130,7 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
                     p->ins[k].op == ST_CONST ? (long long)p->consts[p->ins[k].b] : 0LL);
     }
     if (!st_verify(p, core, err, sizeof(err))) {
-        if (getenv("CF_JVM_TRACE")) {
+        if (cf_safe_getenv("CF_JVM_TRACE")) {
             static const char *opname[] = {"CONST","LOAD","STORE","POP","DUP","BIN","UN","CONV",
                 "CMP","FCMP","LABEL","JMP","BRZ","BRCMP","CALL","RET","RET_VOID","MEM_LD","MEM_ST",
                 "SHL_IMM","ASR_IMM","LSR_IMM","ARR_BASE","ARR_LD","ARR_ST","FRAME_ADDR","INVOKE"};
@@ -2193,7 +2194,7 @@ static bool emit_core(Emit *e, const IPCore *core, uint16_t name_idx, uint16_t d
     /* Leave headroom for a part's prologue/epilogue and its frames: the
      * 65535-byte limit is on code_length, not on the attribute. */
     uint32_t budget = 56000;
-    const char *force = getenv("CF_JVM_FORCE_SPLIT");
+    const char *force = cf_safe_getenv("CF_JVM_FORCE_SPLIT");
     if (force && *force) {
         long v = strtol(force, NULL, 10);
         if (v >= 64 && v < 60000) budget = (uint32_t)v;
@@ -5296,7 +5297,7 @@ static void emit_main(Emit *e) {
     /* CF_JVM_PLAIN_MAIN=1 makes `main` behave like a C main: run the program
      * and exit with its return value, with no "result=" wrapper.  That is the
      * mode the differential suite uses to compare stdout with clang. */
-    bool plain = getenv("CF_JVM_PLAIN_MAIN") != NULL;
+    bool plain = cf_safe_getenv("CF_JVM_PLAIN_MAIN") != NULL;
     e_begin(e);
     if (g_cf.init_core_id >= 0) {
         uint16_t ref = e->core_method[g_cf.init_core_id];
@@ -5396,9 +5397,9 @@ bool cf_jvm_emit(char *err, size_t errlen) {
     e->err = err;
     e->errlen = errlen;
     e->ok = true;
-    s_byte_heap = getenv("CF_JVM_BYTE_HEAP") != NULL;
-    s_buf_heap = getenv("CF_JVM_BYTEBUF_HEAP") != NULL;
-    s_flat_bool = getenv("CF_JVM_FLAT_BOOL") != NULL;
+    s_byte_heap = cf_safe_getenv("CF_JVM_BYTE_HEAP") != NULL;
+    s_buf_heap = cf_safe_getenv("CF_JVM_BYTEBUF_HEAP") != NULL;
+    s_flat_bool = cf_safe_getenv("CF_JVM_FLAT_BOOL") != NULL;
     st_plan_arrays(!s_byte_heap);
 
     uint16_t this_class = cp_class(&e->pool, "CFProgram");

@@ -1,6 +1,7 @@
 /* Native objects used by the V frontend. Cache entries are disposable:
  * a missing, stale or incomplete entry always falls back to the compiler. */
 #include "ccache.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 #include "util.h"
 
@@ -58,11 +59,11 @@ static bool stamp(FILE *out, const char *path, const struct timespec *start) {
 }
 
 static bool cache_path(VCacheEntry *entry, char **args, size_t argc, const char *source) {
-    const char *dir = getenv("CF_V_CACHE");
+    const char *dir = cf_safe_getenv("CF_V_CACHE");
     if (dir && (!*dir || !strcmp(dir, "0"))) return false;
     char base[PATH_MAX];
     if (!dir) {
-        const char *tmp = getenv("TMPDIR");
+        const char *tmp = cf_safe_getenv("TMPDIR");
         if (!tmp || !*tmp) tmp = "/tmp";
         int n = snprintf(base, sizeof(base), "%s/cfabric-v-%lu", tmp, (unsigned long)geteuid());
         if (n < 0 || (size_t)n >= sizeof(base)) return false;
@@ -115,7 +116,7 @@ static bool cache_path(VCacheEntry *entry, char **args, size_t argc, const char 
         "GCC_EXEC_PREFIX", "COMPILER_PATH", "SOURCE_DATE_EPOCH", "CCC_OVERRIDE_OPTIONS"
     };
     for (size_t i = 0; i < sizeof(env) / sizeof(*env); i++) {
-        const char *value = getenv(env[i]);
+        const char *value = cf_safe_getenv(env[i]);
         if (value) fprintf(out, "%s=%s%c", env[i], value, 0);
     }
     if (ferror(out)) ok = false;
@@ -229,13 +230,14 @@ static void publish(VCacheEntry *entry) {
 }
 
 bool v_start_cc(VCCJob *job, char **args, size_t argc, const char *source, const char *object, bool generated) {
+    cf_safe_check_exec(args[0]);
     *job = (VCCJob){0};
     VCacheEntry *entry = calloc(1, sizeof(*entry));
     if (entry) {
         entry->generated = generated;
         if (!clock_gettime(CLOCK_REALTIME, &entry->start) && cache_path(entry, args, argc, source)) {
             bool hit = restore(entry, object);
-            if (getenv("CF_LINK_TRACE")) fprintf(stderr, "[v cache] %s %s\n", hit ? "hit" : "miss", source);
+            if (cf_safe_getenv("CF_LINK_TRACE")) fprintf(stderr, "[v cache] %s %s\n", hit ? "hit" : "miss", source);
             if (hit) { free(entry); return true; }
             int n = snprintf(entry->temporary, sizeof(entry->temporary), "%s.XXXXXX", entry->path);
             entry->object = strdup(object);

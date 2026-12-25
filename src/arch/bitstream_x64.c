@@ -8,6 +8,7 @@
  *   - Conflict-free SysV AMD64 call staging (guarantees 16B rsp alignment & al=#xmm)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "object.h"
 #ifdef CF_EMBED
 #include "embed/embed.h"
@@ -187,7 +188,7 @@ static uint32_t x64_allowed_features(void) {
     static bool have;
     if (have) return allowed;
     have = true;
-    const char *cpu = getenv("CF_X64_CPU");
+    const char *cpu = cf_safe_getenv("CF_X64_CPU");
     bool want = true;
     if (cpu && strcmp(cpu, "baseline") == 0) {
         want = false;
@@ -195,9 +196,9 @@ static uint32_t x64_allowed_features(void) {
         want = false;   /* portable output: baseline unless asked */
     }
     allowed = want ? x64_host_features() : 0;
-    if (getenv("CF_X64_NO_AVX"))  allowed &= ~X64F_AVX;
-    if (getenv("CF_X64_NO_BMI2")) allowed &= ~X64F_BMI2;
-    if (getenv("CF_X64_DEBUG"))
+    if (cf_safe_getenv("CF_X64_NO_AVX"))  allowed &= ~X64F_AVX;
+    if (cf_safe_getenv("CF_X64_NO_BMI2")) allowed &= ~X64F_BMI2;
+    if (cf_safe_getenv("CF_X64_DEBUG"))
         fprintf(stderr, "[x64] features=0x%x (avx=%d bmi2=%d abm=%d)\n", allowed,
                 !!(allowed & X64F_AVX), !!(allowed & X64F_BMI2), !!(allowed & X64F_ABM));
     return allowed;
@@ -1170,7 +1171,7 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
     }
 
     static int trace_env = -1;
-    if (trace_env == -1) trace_env = getenv("CF_CALL_TRACE") != NULL;
+    if (trace_env == -1) trace_env = cf_safe_getenv("CF_CALL_TRACE") != NULL;
     if (direct_ok && trace_env) {
         for (int oi = 0; oi < n_order; oi++) {
             ArgMove *m = &am[order[oi]];

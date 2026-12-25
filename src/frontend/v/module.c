@@ -1,4 +1,5 @@
 #include "frontend/frontend.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 #include "cf_vec.h"
 #include "module.h"
@@ -360,7 +361,8 @@ static bool query_vroot(char root[PATH_MAX]) {
 static void discover_vlib(VProgram *program) {
     if (program->vlib_checked) return;
     program->vlib_checked = true;
-    const char *vlib = getenv("VLIBROOT");
+    if (cf_safe_enabled()) return;   /* no env/PATH probing for a vlib root */
+    const char *vlib = cf_safe_getenv("VLIBROOT");
     if (vlib && *vlib) {
         if (strlen(vlib) >= sizeof(program->vlib)) cf_die(0, "V: VLIBROOT path is too long");
         strcpy(program->vlib, vlib);
@@ -371,7 +373,7 @@ static void discover_vlib(VProgram *program) {
         }
         return;
     }
-    const char *vroot = getenv("VROOT");
+    const char *vroot = cf_safe_getenv("VROOT");
     char detected[PATH_MAX];
     if (!vroot || !*vroot) {
         if (!installed_vroot(detected) && !query_vroot(detected)) return;

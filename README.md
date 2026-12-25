@@ -154,6 +154,11 @@ HolyC runs `#exe` blocks as native code during compilation, including when
 emitting an object or cross-compiling. Compile only trusted HolyC sources
 and includes. Try `./cfabric examples/holyc/squares.HC` and `make test-holyc`.
 
+For untrusted sources of any language, `--safe` compiles without executing
+the program or compile-time blocks, spawning host tools, reading the
+environment, or reading outside the input roots (`--safe-root` adds more).
+See [`docs/safe-compile.md`](docs/safe-compile.md).
+
 ---
 
 ## Performance Snapshot

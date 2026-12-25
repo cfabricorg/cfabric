@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "diag.h"
 #include "cfabric_ir.h"
+#include "policy.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1898,7 +1899,11 @@ static RsExpr *parse_primary(RsParser *p) {
                 memcpy(key, key_tok.text, key_tok.text_len);
                 key[key_tok.text_len] = '\0';
             }
-            const char *env_val = key[0] ? getenv(key) : NULL;
+            if (cf_safe_enabled()) {
+                cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
+                                       "env! is disabled in safe mode");
+            }
+            const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
             if (!env_val) {
                 cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
                                        "environment variable '%s' is not defined",

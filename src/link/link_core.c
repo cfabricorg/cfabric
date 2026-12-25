@@ -6,6 +6,7 @@
  * applier.  Output is a static ELF executable image.
  * ========================================================================== */
 #include "link.h"
+#include "policy.h"
 #include "link_private.h"
 #include "cfabric_ir.h"
 
@@ -493,7 +494,7 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
             }
             uint8_t *loc = (sec_is_text(sc) ? text + (sc->out_addr - text_base)
                                            : data + (sc->out_addr - data_base)) + rl->offset;
-            if (getenv("CF_LINK_DEBUG"))
+            if (cf_safe_getenv("CF_LINK_DEBUG"))
                 fprintf(stderr, "[rel] %s sec=%u off=%llu sym=%u(%s) type=%u addend=%lld P=0x%llx S=0x%llx\n",
                         m->name, rl->sect, (unsigned long long)rl->offset, rl->sym,
                         sy->name, rl->type, (long long)rl->addend,
@@ -652,7 +653,7 @@ int cf_link_objects_cli(char *const inputs[], int count, const char *out_path) {
         snprintf(err, sizeof(err), "link: expected an s390x object, got ELF machine %u", mods[0].machine);
         goto done;
     }
-    if (getenv("CF_LINK_DEBUG"))
+    if (cf_safe_getenv("CF_LINK_DEBUG"))
         for (uint32_t i = 0; i < nmods; i++)
             fprintf(stderr, "[mod] %s: sections=%u symbols=%u relocs=%u\n",
                     mods[i].name, mods[i].section_count, mods[i].symbol_count, mods[i].reloc_count);

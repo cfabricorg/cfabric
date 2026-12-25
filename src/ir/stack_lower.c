@@ -25,6 +25,7 @@
  *   first_temp ..         recycled wire temporaries
  * ============================================================================ */
 #include "stack_ir.h"
+#include "policy.h"
 
 #include <stdlib.h>
 
@@ -374,7 +375,7 @@ static void st_prov_run(const IPCore *core, bool plan) {
                 break;
             }
             if (!ok) {
-                if (getenv("CF_JVM_TRACE_PLAN"))
+                if (cf_safe_getenv("CF_JVM_TRACE_PLAN"))
                     fprintf(stderr, "[plan] core '%s' node w%u (%s) disqualifies "
                             "array '%s' (operand %d, kind %u, scale %u, imm %d)\n",
                             core->name, i, cf_op_name(n->op),
@@ -730,7 +731,7 @@ static void st_analyze(Lower *L) {
     /* Fusion, in definition order: the depth of a fused chain is final before
      * its users are visited.  CF_JVM_NO_FUSE=1 gives the pre-M2 code shape for
      * A/B measurements. */
-    bool allow_fuse = getenv("CF_JVM_NO_FUSE") == NULL;
+    bool allow_fuse = cf_safe_getenv("CF_JVM_NO_FUSE") == NULL;
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         uint32_t idx = i - start;
@@ -2361,7 +2362,7 @@ static void st_lower_node(Lower *L, uint32_t i) {
     }
 
     default:
-        if (getenv("CF_JVM_TRACE_NODES"))
+        if (cf_safe_getenv("CF_JVM_TRACE_NODES"))
             fprintf(stderr, "  default w%u op=%u %s value=%d mat=%u\n", i, n->op,
                     cf_op_name(n->op), st_is_value_op(n->op), s_mat[idx]);
         if (st_is_value_op(n->op)) {
@@ -2480,7 +2481,7 @@ bool st_lower_core(StProgram *p, const IPCore *core, char *err, size_t errlen) {
     st_prov_run(core, false);   /* which wires hold which direct-array bases */
     if (L.failed) return false;
 
-    bool trace = getenv("CF_JVM_TRACE_NODES") != NULL;
+    bool trace = cf_safe_getenv("CF_JVM_TRACE_NODES") != NULL;
     if (!st_mark_live(core)) return false;
     for (uint32_t i = core->start_node; i < core->end_node && !L.failed; i++) {
         if (!s_live[i - core->start_node]) continue;

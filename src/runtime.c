@@ -3,6 +3,7 @@
  * ============================================================================ */
 #include "cfabric_ir.h"
 #include "api_internal.h"
+#include "policy.h"
 #if CF_FRONTEND_TS
 #include "frontend/ts/ts_runtime.h"
 #endif
@@ -177,6 +178,7 @@ char *cf_grow_source_buffer(char *buf, const char *initial, size_t *capacity) {
 }
 
 static int open_source(const char *path) {
+    cf_safe_check_read(path, "source file", 0);
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
         snprintf(g_cf.last_err, sizeof(g_cf.last_err), "cfabric: cannot open '%s'", path);
@@ -371,7 +373,7 @@ int cf_fabric_init(void) {
     }
     g_cf.data_arena = (uint8_t *)data;
 
-    if (getenv("CF_JIT_TRACE")) {
+    if (cf_safe_getenv("CF_JIT_TRACE")) {
 #if CF_ABI_DARWIN
         fprintf(stderr, "[jit] slab=%p data_arena=%p (%s; own code %s)\n",
                 (void *)g_cf.jit_slab_base, (void *)g_cf.data_arena,
@@ -633,6 +635,7 @@ void cf_add_include_dir(const char *dir) {
 }
 
 static void *load_glib_library(bool gobject, int line) {
+    cf_safe_check_load(gobject ? "libgobject" : "libglib");
     const char *setting = gobject ? "CFABRIC_GOBJECT" : "CFABRIC_GLIB";
     const char *library = gobject ? "GObject" : "GLib";
     const char *path = getenv(setting);
@@ -753,7 +756,7 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (sym != NULL) {
         return sym;
     }
-    if (cf_uses_arm_quad() && name[0] == '_' && name[1] == '_' && strstr(name, "tf")) {
+    if (!g_cf.safe_mode && cf_uses_arm_quad() && name[0] == '_' && name[1] == '_' && strstr(name, "tf")) {
         static void *libgcc;
         if (!libgcc) libgcc = dlopen("libgcc_s.so.1", RTLD_LAZY | RTLD_LOCAL);
         if (libgcc && (sym = dlsym(libgcc, name))) return sym;
@@ -862,7 +865,7 @@ void cf_link_set_data_end(uint32_t end) { link_state->data_end = end; }
  * symbol; read it once per process. */
 static int link_trace_enabled(void) {
     static int cached = -1;
-    if (cached < 0) cached = getenv("CF_LINK_TRACE") != NULL;
+    if (cached < 0) cached = cf_safe_getenv("CF_LINK_TRACE") != NULL;
     return cached;
 }
 

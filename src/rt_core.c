@@ -24,6 +24,7 @@
  *           compiled last and cf_link_finalize() resolves it.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "frontend/frontend.h"
 #include "ir/rt_caps.h"
 #include "rt_core.h"
@@ -278,7 +279,7 @@ static void bind_unit_symbols(const uint8_t *base) {
         if (!core->is_defined || core->is_static || core->jit_offset == UINT32_MAX) continue;
         if (cf_add_symbol(core->name, (void *)(uintptr_t)(base + core->jit_offset)) != 0)
             cf_die(0, "too many bound symbols for CORE capability '%s'", core->name);
-        if (getenv("CF_RT_CORE_TRACE"))
+        if (cf_safe_getenv("CF_RT_CORE_TRACE"))
             fprintf(stderr, "[rt-core] %s @ slab+%u\n", core->name, (unsigned)core->jit_offset);
     }
 }
@@ -716,7 +717,7 @@ static int compile_unit(char *text, const char *unit_name) {
     /* The unit is catalog text, so a diagnostic here means a compiler bug. It
      * must still not longjmp into the caller with this frame's state live. */
     if (setjmp(g_cf.err_jmpbuf) != 0) {
-        if (getenv("CF_RT_CORE_TRACE"))
+        if (cf_safe_getenv("CF_RT_CORE_TRACE"))
             fprintf(stderr, "[rt-core] unit error: '%s'\n", g_cf.last_err);
         /* cf_die formats into last_err, so preserve the nested diagnostic first. */
         char error[sizeof(g_cf.last_err)];
@@ -746,8 +747,8 @@ static int compile_unit(char *text, const char *unit_name) {
     g_cf.par_threads   = 0;
     g_cf.par_unroll    = 0;
 
-    if (getenv("CF_RT_CORE_DUMP")) {
-        FILE *dump = fopen(getenv("CF_RT_CORE_DUMP"), "w");
+    if (cf_safe_getenv("CF_RT_CORE_DUMP")) {
+        FILE *dump = fopen(cf_safe_getenv("CF_RT_CORE_DUMP"), "w");
         if (dump) { fputs(text, dump); fclose(dump); }
     }
     int64_t unit_t0 = cf_now_ns();
@@ -758,7 +759,7 @@ static int compile_unit(char *text, const char *unit_name) {
     bind_unit_symbols(g_cf.jit_buf);
     free(text);
 
-    if (getenv("CF_RT_CORE_TRACE"))
+    if (cf_safe_getenv("CF_RT_CORE_TRACE"))
         fprintf(stderr, "[rt-core] unit %s: %u bytes, %.2f ms\n",
                 unit_name ? unit_name : "<program>", (unsigned)g_cf.jit_len,
                 (double)unit_ms / 1e6);

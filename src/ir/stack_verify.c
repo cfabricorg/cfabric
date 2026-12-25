@@ -21,6 +21,7 @@
  * into a compiler diagnostic instead of a VerifyError at run time.
  * ============================================================================ */
 #include "stack_ir.h"
+#include "policy.h"
 
 #include <stdlib.h>
 
@@ -164,7 +165,7 @@ static bool v_linear(V *v) {
             p->max_locals = (uint16_t)(p->va_tmp + 2);
     }
 
-    bool trace = getenv("CF_ST_TRACE") != NULL;
+    bool trace = cf_safe_getenv("CF_ST_TRACE") != NULL;
     for (uint32_t i = 0; i < p->count && v->ok; i++) {
         const StIns *in = &p->ins[i];
         if (trace) fprintf(stderr, "  %4u op=%u type=%u a=%u depth=%u\n", i, in->op, in->type, in->a, v->n);
@@ -683,7 +684,7 @@ static bool v_frames(V *v) {
         }
     }
 
-    if (getenv("CF_ST_TRACE")) {
+    if (cf_safe_getenv("CF_ST_TRACE")) {
         fprintf(stderr, "  [frames] nloc=%u ind=%d/%u init:", nloc, p->ind_scratch,
                 p->ind_slots);
         for (uint32_t k = 0; k < nloc; k++) fprintf(stderr, " %u", init[k]);

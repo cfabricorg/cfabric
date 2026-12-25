@@ -1136,6 +1136,14 @@ typedef struct {
     /* Zero-malloc (static text buffers) is the default. Set --grow-buffers,
      * CF_GROW_BUFFERS=1 or cf_set_buffer_growth(1) to allow heap growth. */
     bool      allow_buffer_growth;
+    /* Safe-compile host policy (src/policy.c): when on, compilation must
+     * not execute generated code, spawn host tools, dlopen libraries,
+     * consult the environment, or read outside safe_roots. */
+    bool      safe_mode;
+    char      **safe_roots;
+    uint32_t  safe_root_count;
+    char      **safe_inputs;
+    uint32_t  safe_input_count;
 #ifndef CF_EMBED
     struct CfDebug *debug;      /* allocated only for -g output */
 #endif

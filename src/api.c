@@ -8,6 +8,7 @@
 #include "frontend/frontend.h"
 #include "rt_core.h"
 #include "ir/rt_caps.h"
+#include "policy.h"
 
 #include <string.h>
 
@@ -39,6 +40,7 @@ typedef struct {
     const char *(*error)(const CfSession *);
     void (*growth)(CfSession *, int);
     void (*diagnostic)(CfSession *, CfDiagnosticHandler, void *);
+    int (*safe)(CfSession *, const CfSafePolicy *);
 } SessionOps;
 
 typedef struct {
@@ -61,6 +63,11 @@ struct CfSession {
     uint32_t slab_size, code_size, data_size;
     int64_t compile_ns;
     bool grow;
+    bool safe_mode;
+    char **safe_roots;
+    uint32_t safe_root_count;
+    char **safe_inputs;
+    uint32_t safe_input_count;
     char error[sizeof(g_cf.last_err)];
 };
 
@@ -117,6 +124,11 @@ static void select_session(CfSession *next) {
     MOVE(data_size, data_used);
     MOVE(compile_ns, compile_ns);
     MOVE(grow, allow_buffer_growth);
+    MOVE(safe_mode, safe_mode);
+    MOVE(safe_roots, safe_roots);
+    MOVE(safe_root_count, safe_root_count);
+    MOVE(safe_inputs, safe_inputs);
+    MOVE(safe_input_count, safe_input_count);
 #undef MOVE
     active = next;
     cf_link_result = &next->link;
@@ -151,6 +163,10 @@ static void local_destroy(CfSession *s) {
     leave_session();
     if (s->slab) munmap(s->slab, s->slab_size);
     if (s->arena) munmap(s->arena, DATA_ARENA_SIZE);
+    for (uint32_t i = 0; i < s->safe_root_count; i++) free(s->safe_roots[i]);
+    free(s->safe_roots);
+    for (uint32_t i = 0; i < s->safe_input_count; i++) free(s->safe_inputs[i]);
+    free(s->safe_inputs);
     free(s->link.spans);
     free(s->state);
     free(s->entries);
@@ -200,6 +216,14 @@ static const char *local_last_error(const CfSession *s) {
     return s ? s->error : "cfabric: NULL session";
 }
 
+static int local_set_safe_policy(CfSession *s, const CfSafePolicy *policy) {
+    if (!s || !policy) return -1;
+    enter_session(s);
+    int rc = cf_safe_apply(policy->roots, policy->n_roots, policy->enabled);
+    leave_session();
+    return rc;
+}
+
 void cf_set_diagnostic_handler(CfDiagnosticHandler handler, void *user) {
     cf_link_result->handler = handler;
     cf_link_result->user = user;
@@ -214,7 +238,8 @@ static void local_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handl
 static const SessionOps local_ops = {
     &g_cf, CFABRIC_VERSION, local_create, local_destroy, local_add_symbol,
     local_compile, local_link_files, local_get_fn, local_last_error,
-    local_set_buffer_growth, local_set_diagnostic_handler
+    local_set_buffer_growth, local_set_diagnostic_handler,
+    local_set_safe_policy
 };
 
 /* Version the private dispatch ABI independently of the public interface. */
@@ -304,6 +329,24 @@ void cf_session_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handler
     if (s) s->worker->ops->diagnostic(s, handler, user);
 }
 
+int cf_session_set_safe_policy(CfSession *s, const CfSafePolicy *policy) {
+    return s ? s->worker->ops->safe(s, policy) : -1;
+}
+
+int cf_set_safe_policy(const CfSafePolicy *policy) {
+    if (!policy) return -1;
+    return cf_safe_apply(policy->roots, policy->n_roots, policy->enabled);
+}
+
+void cf_run_global_initializers(void) {
+    if (g_cf.safe_mode)
+        cf_die(0, "--safe: global initializers must not run in safe mode");
+    if (g_cf.init_core_id >= 0 && g_cf.jit_buf) {
+        void (*init_fn)(void) = (void (*)(void))(void *)(g_cf.jit_buf + g_cf.cores[g_cf.init_core_id].jit_offset);
+        init_fn();
+    }
+}
+
 static int compile_jit_inner(const char *source, CfLanguage language, uint32_t flags) {
     cf_result_kind = CF_RESULT_NONE;
     if (!source) {
@@ -348,8 +391,9 @@ static int compile_jit_inner(const char *source, CfLanguage language, uint32_t f
     uint32_t adv = (g_cf.jit_len + 15u) & ~15u;
     g_cf.jit_slab_cur = g_cf.jit_buf + adv;
 
-    /* Run global initializer core if present */
-    if (g_cf.init_core_id >= 0) {
+    /* Run global initializer core if present (never in safe mode: the
+     * embedder opts in explicitly with cf_run_global_initializers()). */
+    if (!g_cf.safe_mode && g_cf.init_core_id >= 0) {
         void (*init_fn)(void) = (void (*)(void))(void *)(g_cf.jit_buf + g_cf.cores[g_cf.init_core_id].jit_offset);
         init_fn();
     }

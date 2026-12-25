@@ -5,6 +5,7 @@
 #include "frontend/frontend.h"
 #include "cfabric_ir.h"
 #include "frontend/diag.h"
+#include "policy.h"
 #include "ts_value.h"
 typedef char ts_aggregate_is_three_lines[sizeof(TsAggregate) == 192 ? 1 : -1];
 #include "ts_number.h"

@@ -16,6 +16,7 @@
  * ============================================================================ */
 #define _POSIX_C_SOURCE 200809L
 #include "cfabric_ir.h"
+#include "policy.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -729,12 +730,12 @@ int cf_lean_existing_state(const char *path, char **human_out, size_t *human_len
 /* ---------- --lean-check: oracle invocation ---------- */
 
 static const char *lean_binary(void) {
-    const char *b = getenv("CF_LEAN");
+    const char *b = cf_safe_getenv("CF_LEAN");
     return (b && b[0]) ? b : "lean";
 }
 
 static int lean_timeout_sec(void) {
-    const char *s = getenv("CF_LEAN_TIMEOUT");
+    const char *s = cf_safe_getenv("CF_LEAN_TIMEOUT");
     int v = s ? atoi(s) : 0;
     return v > 0 ? v : 120;
 }

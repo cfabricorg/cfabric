@@ -81,6 +81,7 @@ static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpa
     char name[PATH_MAX];
     int n = snprintf(name, sizeof(name), "%s/package.json", dir);
     if (n < 0 || (size_t)n >= sizeof(name)) ts_die(line, "package path is too long");
+    if (!cf_safe_read_allowed(name)) return subpath.len ? subpath : CF_STR_LIT("index");
     FILE *input = fopen(name, "rb");
     if (!input) return subpath.len ? subpath : CF_STR_LIT("index");
     /* This slice only needs to survive until the entry path has been copied.

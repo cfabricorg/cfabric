@@ -26,6 +26,7 @@
  * MMIO die with a clear message.
  * ========================================================================== */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -1710,7 +1711,7 @@ static void emit_function(const IPCore *core, int func_index) {
         if (emit_simple_loop()) path = 1;
         else if (w_try_structured()) path = 2;
         else { emit_dispatch(); path = 3; }
-        if (getenv("CF_WASM_TRACE"))
+        if (cf_safe_getenv("CF_WASM_TRACE"))
             fprintf(stderr, "wasm: %-24s bb=%u path=%s%s%s\n", core->name, s_nbb,
                     path == 1 ? "loop" : path == 2 ? "structured" : "fsm",
                     path == 3 ? ": " : "", path == 3 ? s_wfail : "");

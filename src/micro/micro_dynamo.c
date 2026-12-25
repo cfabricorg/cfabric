@@ -1,4 +1,5 @@
 #include "micro_common.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 
 #include <ctype.h>
@@ -2542,5 +2543,5 @@ void micro_dynamo_to_c(const char *src, const char *path, MicroBuf *out) {
         mb_puts(out, "    return 0;\n}\n");
     }
     dx_cleanup();
-    if (getenv("CF_DYNAMO_DUMP")) fputs(out->data, stderr);
+    if (cf_safe_getenv("CF_DYNAMO_DUMP")) fputs(out->data, stderr);
 }

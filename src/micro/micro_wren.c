@@ -9,6 +9,7 @@
  */
 
 #include "micro_common.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 #include "wren_internal.h"
 
@@ -23,6 +24,6 @@ void micro_wren_to_c(const char *src, MicroBuf *out) {
     WProgram *program = w_parse(src, &arena);
     w_analyze(program, &arena);
     w_emit_c(program, &arena, out);
-    if (getenv("CF_WREN_DUMP_C")) fputs(out->data, stderr);
+    if (cf_safe_getenv("CF_WREN_DUMP_C")) fputs(out->data, stderr);
     w_arena_free(&arena);
 }

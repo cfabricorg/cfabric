@@ -37,7 +37,10 @@ In scope:
 
 Out of scope:
 
-- running untrusted C on purpose (that is what the compiler is for),
+- running untrusted C on purpose (that is what the compiler is for;
+  `--safe` additionally refuses to execute or read outside the named
+  roots while compiling, but it is a compiler policy, not an OS
+  sandbox — see [`docs/safe-compile.md`](docs/safe-compile.md)),
 - missing sandboxing around generated code,
 - resource exhaustion from an intentionally huge input beyond the documented
   capacity limits (those are diagnosed).

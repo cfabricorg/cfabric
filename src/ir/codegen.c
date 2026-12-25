@@ -1,4 +1,5 @@
 #include "cfabric_ir.h"
+#include "policy.h"
 
 #include <stdlib.h>
 
@@ -175,7 +176,7 @@ void cf_release_jit_units(void) {
 
 int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
                               bool (*load)(void *), void *context) {
-    bool trace = getenv("CF_LINK_TRACE") != NULL;
+    bool trace = cf_safe_getenv("CF_LINK_TRACE") != NULL;
     bool time_phases = trace || (g_cf.cli_flags & CLI_DUMP_STATS);
     int64_t opt_ns = 0, pnr_ns = 0, emit_ns = 0;
     bool arm = g_cf.target_arch == ARCH_ARM64;
@@ -226,8 +227,8 @@ int cf_codegen_object_batches(int64_t start, int64_t parsed, int64_t lowered,
 int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
     cf_function_gc_prepare(false);
     if (cf_function_gc_discovering()) return 0;
-    bool trace_phase = getenv("CF_LINK_TRACE") != NULL;
-    bool trace_step = getenv("CF_JIT_TRACE") != NULL;
+    bool trace_phase = cf_safe_getenv("CF_LINK_TRACE") != NULL;
+    bool trace_step = cf_safe_getenv("CF_JIT_TRACE") != NULL;
 
     /* Keep the frontend's scalar operations and function boundaries intact.
      * LLVM does its own optimization, instruction selection and allocation. */

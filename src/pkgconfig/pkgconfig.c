@@ -1,5 +1,6 @@
 #include "pkgconfig.h"
 #include "cfabric_ir.h"
+#include "policy.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -129,8 +130,8 @@ static void add_homebrew_sdk(Strings *dirs, const char *prefix) {
 CfPkgConfig *cf_pkg_config_new(void) {
     CfPkgConfig *config = calloc(1, sizeof(*config));
     if (!config) cf_die(0, "cannot allocate pkg-config state");
-    add_directories(&config->directories, getenv("PKG_CONFIG_PATH"));
-    const char *libdir = getenv("PKG_CONFIG_LIBDIR");
+    add_directories(&config->directories, cf_safe_getenv("PKG_CONFIG_PATH"));
+    const char *libdir = cf_safe_getenv("PKG_CONFIG_LIBDIR");
     if (libdir) {
         add_directories(&config->directories, libdir);
         return config;
@@ -265,7 +266,7 @@ static void read_package(Package *pkg, FILE *file, const char *directory, const 
         entries = grow(entries, &capacity, count + 1, sizeof(*entries));
         entries[count++] = (Entry){trim(line), trim(separator + 1), variable};
     }
-    const char *sysroot = getenv("PKG_CONFIG_SYSROOT_DIR");
+    const char *sysroot = cf_safe_getenv("PKG_CONFIG_SYSROOT_DIR");
     entries = grow(entries, &capacity, count + 2, sizeof(*entries));
     entries[count++] = (Entry){"pcfiledir", directory, true};
     entries[count++] = (Entry){"pc_sysrootdir", sysroot && *sysroot ? sysroot : "/", true};
@@ -353,7 +354,7 @@ static int version_compare(CfStr a, CfStr b) {
 static bool collect(CfPkgConfig *config, const char *requires, unsigned outputs, bool probing);
 
 static void collect_flags(Strings *flags, const char *line) {
-    const char *sysroot = getenv("PKG_CONFIG_SYSROOT_DIR");
+    const char *sysroot = cf_safe_getenv("PKG_CONFIG_SYSROOT_DIR");
     const char *p = line;
     while (*p) {
         while (isspace((unsigned char)*p)) p++;
@@ -518,6 +519,8 @@ static void *load_library(const Strings *dirs, const char *filename) {
 
 void cf_pkg_config_load(const CfPkgConfig *config) {
     if (!config) return;
+    if (cf_safe_enabled() && config->libs.count)
+        cf_safe_check_load("package library");
     Strings dirs = {0};
     for (size_t i = 0; i < config->libs.count; i++) {
         const char *flag = config->libs.items[i];

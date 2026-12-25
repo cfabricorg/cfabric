@@ -61,7 +61,7 @@ ifneq ($(CHECKED_C),1)
     FRONTEND_SRCS := $(filter-out src/frontend/c/c_checked.c,$(FRONTEND_SRCS))
 endif
 
-CORE_SRCS := src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
+CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/pkgconfig.c $(FRONTEND_SRCS) \
              src/link/link_core.c src/link/link_elf.c src/link/link_image.c src/link/link_targets.c \
              src/link/link_s390x.c src/link/link_zos.c \
              src/ir/builder.c src/ir/codegen.c src/ir/debug_lines.c src/arch/dwarf.c src/ir/function_gc.c src/ir/types.c \
@@ -382,6 +382,7 @@ test: all x64
 	python3 tests/core/test_timing.py
 	python3 tests/frontends/c/test_redeclarations.py
 	python3 tests/core/test_switch_dispatch.py
+	python3 tests/core/test_safe_mode.py
 	python3 tests/integration/test_tooling.py
 	python3 tests/integration/test_dwarf.py
 	$(MAKE) test-memory-analysis
@@ -1083,6 +1084,7 @@ test-portable: all
 	python3 tests/core/test_timing.py
 	python3 tests/frontends/c/test_redeclarations.py
 	python3 tests/core/test_switch_dispatch.py
+	python3 tests/core/test_safe_mode.py
 	python3 tests/frontends/c/test_2d_arrays.py
 	python3 tests/frontends/c/test_complex.py
 	python3 tests/integration/test_ffi_surface.py

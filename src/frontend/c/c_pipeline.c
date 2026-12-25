@@ -1,4 +1,5 @@
 #include "c_synth_internal.h"
+#include "policy.h"
 #include "rt_core.h"
 
 #include <stdlib.h>
@@ -116,8 +117,8 @@ static int compile_c(const char *src, bool generated_source, bool check_overflow
 
 static int compile_c_impl(const char *src, bool generated_source, bool check_overflow, bool analyze) {
     int64_t t0 = analyze ? 0 : cf_now_ns();
-    int trace_phase = getenv("CF_LINK_TRACE") != NULL;
-    int trace_step  = getenv("CF_JIT_TRACE") != NULL;
+    int trace_phase = cf_safe_getenv("CF_LINK_TRACE") != NULL;
+    int trace_step  = cf_safe_getenv("CF_JIT_TRACE") != NULL;
     (void)trace_phase; /* only used by the aarch64 object pipeline */
 
     if (trace_step) fprintf(stderr, "[step] lex\n");

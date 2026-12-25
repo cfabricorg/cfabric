@@ -29,6 +29,7 @@
 #include "pkgconfig/pkgconfig.h"
 #include "link.h"
 #include "util.h"
+#include "policy.h"
 #include "lsp/server.h"
 #if CF_LEGACY_MICRO
 #include "micro/micro_common.h"
@@ -344,6 +345,8 @@ static void print_usage(void) {
         "  --rt=embedded|synth    How a capability is provided: the frontend's own\n"
         "                         runtime, or the C the catalog carries (see --rt-list)\n"
         "  --checked              Verify the restricted C subset before emitting code\n"
+        "  --safe                 Compile untrusted source without executing it\n"
+        "  --safe-root=<dir>      Allow source reads under <dir> in safe mode (repeatable)\n"
         "  --overflow-checks      Check C integer arithmetic and conversions\n"
         "  --tforth-unsafe        Allow raw extern declarations in Typed Forth\n"
         "  --tforth-direct        Lower the supported Typed Forth subset directly\n"
@@ -503,7 +506,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
         const char *arg = argv[i];
         if (!strcmp(arg, "--")) break;
         if (!files && !strcmp(arg, "-M")) return false;
-        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--py-pkg-graph") || !strcmp(arg, "--cfg") || cf_frontend_option_has_arg(arg)) { i++; continue; }
+        if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--py-pkg-graph") || !strcmp(arg, "--cfg") || !strcmp(arg, "--safe-root") || cf_frontend_option_has_arg(arg)) { i++; continue; }
         if (!strcmp(arg, "-c")) { *compile_only = true; return false; }
         if (!strcmp(arg, "-e")) return false;
         if (!strcmp(arg, "--link")) {
@@ -566,6 +569,9 @@ static int g_rust_test_mode = 0;
 #endif
 static int g_py_build_ext = 0;
 static const char *g_py_ext_export = NULL;
+static const char *g_safe_roots[64];
+static int g_safe_root_count = 0;
+static bool g_grow_buffers_explicit = false;
 
 #if CF_FRONTEND_PYTHON
 static const char *g_py_pkg_graph = NULL;
@@ -985,6 +991,7 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path, Cf
              "cc -O2 -shared -fPIC -o \"%s\" \"%s\" \"%s\"",
              final_out, shim_path, obj_path);
 #endif
+    cf_safe_check_exec("cc");
     int rc = system(cmd);
     unlink(shim_path);
     unlink(obj_path);
@@ -1313,6 +1320,7 @@ static int wait_for_tool(pid_t pid, const char *action) {
 }
 
 static int run_cc(char *const args[], const char *action) {
+    cf_safe_check_exec(args[0]);
     pid_t pid;
     int err = posix_spawnp(&pid, args[0], NULL, NULL, args, environ);
     if (err) {
@@ -1330,7 +1338,7 @@ typedef struct {
 } NativeLink;
 
 static bool uses_system_cc(void) {
-    const char *entry = getenv("PATH");
+    const char *entry = cf_safe_getenv("PATH");
     if (!entry) return false;
     do {
         const char *end = strchr(entry, ':');
@@ -1358,6 +1366,7 @@ static bool uses_system_cc(void) {
 #include "macos_link_plan.inc"
 
 static NativeLink start_native_link(char **args, char **object, const char *source) {
+    if (cf_safe_enabled()) return (NativeLink){0};
     if ((g_cf.cli_flags & CLI_DEBUG) || !uses_system_cc() || strpbrk(*object, "\r\n")) return (NativeLink){0};
     FILE *log = tmpfile();
     if (!log) return (NativeLink){0};
@@ -1450,6 +1459,7 @@ static void stage_output(const char *output, char temp_dir[PATH_MAX]) {
 }
 
 static int publish_output(int rc, const char *staged, const char *output) {
+    if (rc == 0) cf_safe_check_output(output);
     if (rc == 0 && rename(staged, output) != 0) {
         fprintf(stderr, "cfabric: cannot write '%s': %s\n", output, strerror(errno));
         return 1;
@@ -1700,7 +1710,7 @@ static int assemble_hosted_object(const char *path) {
             args[argc++] = "-arch";
             args[argc++] = "x86_64";
         }
-        const char *assembler = getenv("CF_ASSEMBLER");
+        const char *assembler = cf_safe_getenv("CF_ASSEMBLER");
         if (assembler && *assembler) args[0] = (char *)assembler;
         if (g_cf.target_arch == ARCH_RV64) {
             args[argc++] = g_cf.cli_flags & CLI_ZBB ? "-march=rv64gc_zbb" : "-march=rv64gc";
@@ -2641,6 +2651,7 @@ static int run_v_linked(const char *input, int argc, char **argv, int prog_arg_s
         if (!args) cf_die(0, "cannot allocate V program arguments");
         args[0] = (char *)input;
         memcpy(args + 1, argv + prog_arg_start, count * sizeof(*args));
+        cf_safe_check_exec(binary);
         pid_t pid;
         int error = posix_spawn(&pid, binary, NULL, NULL, args, environ);
         free(args);
@@ -3017,11 +3028,11 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
     }
     g_cf.lib_mode = 0;
 
-    if (getenv("CF_LINK_DUMP")) {
-        FILE *df = fopen(getenv("CF_LINK_DUMP"), "wb");
+    if (cf_safe_getenv("CF_LINK_DUMP")) {
+        FILE *df = fopen(cf_safe_getenv("CF_LINK_DUMP"), "wb");
         if (df) { fwrite(g_cf.jit_buf, 1, g_cf.jit_len, df); fclose(df); }
     }
-    if (getenv("CF_LINK_TRACE")) {
+    if (cf_safe_getenv("CF_LINK_TRACE")) {
         fprintf(stderr, "jit_buf=%p data_arena=%p len=%u data=%u\n",
                 (void *)g_cf.jit_buf, (void *)g_cf.data_arena,
                 g_cf.jit_len, cf_link_data_end());
@@ -3090,7 +3101,7 @@ int main(int argc, char **argv) {
     g_cf.target_os   = HOST_OS;
     g_cf.cli_def_count = 0;
     g_cf.base_dir[0]   = '\0';
-    const char *grow_env = getenv("CF_GROW_BUFFERS");
+    const char *grow_env = cf_safe_getenv("CF_GROW_BUFFERS");
     if (grow_env && grow_env[0] && strcmp(grow_env, "0") != 0)
         g_cf.allow_buffer_growth = true;
 
@@ -3222,7 +3233,7 @@ int main(int argc, char **argv) {
             dependency_target = argv[++i];
             continue;
         }
-        if (strcmp(a, "--grow-buffers") == 0) { g_cf.allow_buffer_growth = true; continue; }
+        if (strcmp(a, "--grow-buffers") == 0) { g_cf.allow_buffer_growth = true; g_grow_buffers_explicit = true; continue; }
         if (strncmp(a, "-x", 2) == 0) {
             if (!a[2]) {
                 if (i + 1 >= argc || argv[i + 1][0] == '-') cf_die(0, "-x requires a language");
@@ -3272,6 +3283,14 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--stats") == 0)      { g_cf.cli_flags |= CLI_DUMP_STATS;   continue; }
         if (strcmp(a, "--size-report") == 0) { g_cf.size_report = true;           continue; }
         if (strcmp(a, "--checked") == 0)    { g_cf.cli_flags |= CLI_CHECKED;      continue; }
+        if (strcmp(a, "--safe") == 0)       { g_cf.safe_mode = true;              continue; }
+        if (!strcmp(a, "--safe-root") || !strncmp(a, "--safe-root=", 12)) {
+            const char *root = a[11] == '=' ? a + 12 : ((i + 1 < argc) ? argv[++i] : NULL);
+            if (!root || !*root) cf_die(0, "--safe-root requires a directory");
+            if (g_safe_root_count >= 64) cf_die(0, "too many --safe-root directories (max 64)");
+            g_safe_roots[g_safe_root_count++] = root;
+            continue;
+        }
         if (strcmp(a, "--overflow-checks") == 0) { g_cf.cli_flags |= CLI_OVERFLOW; continue; }
         if (strcmp(a, "--tforth-unsafe") == 0) { g_cf.cli_flags |= CLI_TFORTH_UNSAFE; continue; }
         if (strcmp(a, "--tforth-direct") == 0) { g_cf.cli_flags |= CLI_TFORTH_DIRECT; continue; }
@@ -3862,6 +3881,73 @@ int main(int argc, char **argv) {
     if (stdin_source && g_language == CF_LANG_AUTO) g_language = stdin_language;
     bool gpu_mode = (g_cf.target_arch == ARCH_CUDA || g_cf.target_arch == ARCH_HIP ||
                      g_cf.target_arch == ARCH_METAL);
+    if (g_cf.safe_mode) {
+        if (g_grow_buffers_explicit)
+            cf_die(0, "--safe: --grow-buffers is not available in safe mode");
+        g_cf.allow_buffer_growth = false;   /* env opt-in is ignored too */
+        if (g_linker_force_system)
+            cf_die(0, "--safe: --linker=system is not available in safe mode");
+        if (g_py_build_ext)
+            cf_die(0, "--safe: --build-py-ext needs a host compiler and is not available in safe mode");
+        if (g_py_hybrid_mode || g_py_test_mode || g_rust_test_mode)
+            cf_die(0, "--safe: hybrid/test execution modes are not available in safe mode");
+        if (g_cf.lean_check)
+            cf_die(0, "--safe: --lean-check runs a host tool and is not available in safe mode");
+        if (g_cf.cli_flags & CLI_GPU_RUN)
+            cf_die(0, "--safe: --gpu-run executes on the host and is not available in safe mode");
+        if (g_cf.cli_flags & CLI_TFORTH_UNSAFE)
+            cf_die(0, "--safe: --tforth-unsafe is not available in safe mode");
+        if (g_cf.packages)
+            cf_die(0, "--safe: --pkg loads package libraries and is not available in safe mode");
+#if CF_FRONTEND_VALA
+        if (posix_package)
+            cf_die(0, "--safe: --pkg posix is not available in safe mode");
+        if (vala_cli.c_header_count)
+            cf_die(0, "--safe: --vala-c-header needs a host compiler and is not available in safe mode");
+#endif
+        if (native_inputs)
+            cf_die(0, "--safe: linking prebuilt objects is not supported; compile sources instead");
+        if (input_arg && input_language(input_arg) == CF_LANG_WRENVM)
+            cf_die(0, "--safe: --lang=wrenvm runs on the host VM and is not available in safe mode");
+        bool emitted = out_path || (g_cf.cli_flags & CLI_HOSTED) ||
+                       (g_cf.cli_flags & CLI_EMIT_ONLY) ||
+                       (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) ||
+                       shared || g_cf.lean_output || dependency_scan || gpu_mode ||
+                       g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_WASM ||
+                       g_cf.target_arch == ARCH_JVM;
+        if (!emitted)
+            cf_die(0, "--safe: refusing to run the compiled program; "
+                      "pass -o, -c, --emit-only, --verilog or another output mode");
+        if (link_mode && !out_path && !(g_cf.cli_flags & CLI_EMIT_ONLY))
+            cf_die(0, "--safe: --link needs -o or --emit-only so nothing is executed");
+        bool trailing_rtl_path = (g_cf.cli_flags & CLI_VERILOG) && !out_path &&
+                                 prog_arg_start == argc - 2 && prog_arg_start >= 0 &&
+                                 !strcmp(argv[prog_arg_start], "-o");
+        if (prog_arg_start < argc && !trailing_rtl_path)
+            cf_die(0, "--safe: program arguments are not accepted; safe mode never runs the program");
+        for (int r = 0; r < g_safe_root_count; r++) cf_safe_add_root(g_safe_roots[r]);
+        if (input_arg) cf_safe_add_input(input_arg);
+        for (int i = 0; i < link_count; i++) cf_safe_add_input(link_inputs[i]);
+        for (int i = 0; i < vala_input_count; i++) cf_safe_add_input(vala_inputs[i]);
+        for (uint32_t i = 0; i < g_cf.inc_dir_count; i++) cf_safe_add_root(g_cf.inc_dirs[i]);
+#if CF_FRONTEND_VALA
+        for (unsigned i = 0; i < vala_cli.vapidir_count; i++) cf_safe_add_root(vala_cli.vapidir[i]);
+        for (unsigned i = 0; i < VALA_OUTPUT_COUNT; i++)
+            if (vala_cli.api_output[i]) cf_safe_check_output(vala_cli.api_output[i]);
+#endif
+#if CF_FRONTEND_PYTHON
+        if (g_py_site_packages) cf_safe_add_root(g_py_site_packages);
+        if (g_py_pkg_graph) cf_safe_add_input(g_py_pkg_graph);
+#endif
+#if CF_FRONTEND_RUST
+        if (g_rust_crate_graph) cf_safe_add_input(g_rust_crate_graph);
+#endif
+        if (g_cf.n64_ipl3) cf_safe_add_input(g_cf.n64_ipl3);
+        if (g_cf.saturn_ipbin) cf_safe_add_input(g_cf.saturn_ipbin);
+        if (g_cf.dos_preload[0]) cf_safe_add_input(g_cf.dos_preload);
+        if (out_path) cf_safe_check_output(out_path);
+        if (debug_path) cf_safe_check_output(debug_path);
+    }
 #if CF_FRONTEND_VALA
     vala_cli_prepare_api(shared && uses_vala_source(native_inputs, native_count));
 #endif
@@ -4183,7 +4269,7 @@ int main(int argc, char **argv) {
         }
     }
     /* CF_OBJECT_JOBS also opts x86-64 into serial object-IR batching. */
-    if (getenv("CF_OBJECT_JOBS")) g_cf.object_batching = true;
+    if (cf_safe_getenv("CF_OBJECT_JOBS")) g_cf.object_batching = true;
     if (shared && cf_target_windows() &&
         (g_cf.target_arch == ARCH_X64 || g_cf.target_arch == ARCH_ARM64 ||
          g_cf.target_arch == ARCH_X86) &&
@@ -4378,7 +4464,7 @@ int main(int argc, char **argv) {
          * worker pool only when there is enough work to pay for the forks. */
         int jobs = link_jobs;
         if (jobs <= 0) {
-            const char *env = getenv("CF_LINK_JOBS");
+            const char *env = cf_safe_getenv("CF_LINK_JOBS");
             jobs = env ? atoi(env) : 0;
         }
         if (jobs <= 0) {
@@ -4400,6 +4486,7 @@ int main(int argc, char **argv) {
         }
         if (jobs > 32) jobs = 32;
         if (g_cf.target_os == CF_OS_WINDOWS) jobs = 1;
+        if (cf_safe_enabled()) jobs = 1;
         cf_link_plan_set(link_count, jobs);
         if (cf_fabric_init() != 0) {
             fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
@@ -4431,7 +4518,7 @@ int main(int argc, char **argv) {
     }
 #if CF_FRONTEND_PYTHON
     if (g_py_hybrid_mode) {
-        const char *env_jit = getenv("CFABRIC_PY_JIT");
+        const char *env_jit = cf_safe_getenv("CFABRIC_PY_JIT");
         int jit_enabled = !(env_jit && strcmp(env_jit, "0") == 0);
         if (jit_enabled && cf_fabric_init() != 0)
             cf_die(0, "failed to initialize JIT fabric for hybrid Python");

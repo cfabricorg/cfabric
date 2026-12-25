@@ -18,6 +18,7 @@
  * sequence instead of trying to colour around them.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "object.h"
 
 #include <stdio.h>
@@ -327,7 +328,7 @@ static void emit_prologue(IPCore *core) {
     s_local_base = s_spill_base + (uint32_t)core->num_spills * 8u;
     s_local_top  = s_local_base + core->local_mem_bytes;
 
-    if (getenv("CF_PNR_CHECK") != NULL &&
+    if (cf_safe_getenv("CF_PNR_CHECK") != NULL &&
         s_local_base + core->local_mem_bytes > (uint32_t)s_frame)
         cf_die(0, "IA-32 core '%s': locals end at %u but the frame is only %d bytes",
                core->name, s_local_base + core->local_mem_bytes, s_frame);
@@ -1692,7 +1693,7 @@ void cf_bitstream_emit_x86(void) {
         IPCore *core = &g_cf.cores[c];
         if (cf_core_has_body(core)) emit_one_core(core);
     }
-    if (getenv("CF_FIXUP_TRACE"))
+    if (cf_safe_getenv("CF_FIXUP_TRACE"))
         for (uint32_t f = 0; f < s_fix_cnt; f++)
             fprintf(stderr, "[fixup] off=%u kind=%u target=%u\n",
                     s_fix[f].patch_off, s_fix[f].kind, s_fix[f].target_id);

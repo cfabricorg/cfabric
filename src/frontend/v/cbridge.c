@@ -1,4 +1,5 @@
 #include "cbridge.h"
+#include "policy.h"
 #include "cf_vec.h"
 #include "cfabric_ir.h"
 #include "module.h"
@@ -201,7 +202,7 @@ void v_start_link_source_compiles(void) {
     char *const *artifacts = v_link_artifacts(&count);
     size_t flags;
     char *const *cflags = v_source_cflags(&flags);
-    const char *tmp = getenv("TMPDIR");
+    const char *tmp = cf_safe_getenv("TMPDIR");
     if (!tmp || !*tmp) tmp = "/tmp";
     uint64_t flag_hash = hash_flags(cflags, flags);
     for (size_t i = 0; i < count; i++) {

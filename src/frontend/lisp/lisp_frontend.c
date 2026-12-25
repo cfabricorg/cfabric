@@ -2,6 +2,7 @@
  * runtime. Most programs lower directly to IR. For captures and the forced
  * VM path, emit C that loads the words and calls the LOWERED evaluator. */
 #include "frontend/frontend.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 #include "frontend/diag.h"
 
@@ -113,7 +114,7 @@ static unsigned compile_source(const char *source, unsigned **code_out,
             lisp_die(line, "form %u %s", lisp_failed_form, lisp_failed_why);
         lisp_die(0, "the program is outside the bytecode subset");
     }
-    if (getenv("CF_LISP_DUMP")) {
+    if (cf_safe_getenv("CF_LISP_DUMP")) {
         for (unsigned pc = 0; pc < count; pc++)
             fprintf(stderr, "%3u: op %2u payload %u (0x%08X)\n", pc,
                     code[pc] >> LISP_OP_SHIFT, code[pc] & LISP_PAYLOAD_MASK, code[pc]);

@@ -2,6 +2,7 @@
  * lifecycle. Comment hints and the token-level preprocessor live in
  * lexhints.c and lexpp.c, respectively. */
 #include "aholyc.h"
+#include "policy.h"
 #include <sys/stat.h>
 
 struct AholyIncDir { AholyIncDir *next; char *dir; };
@@ -23,6 +24,7 @@ bool hc_lex_set_cwd(Aholyc *cc, const char *path) {
 	if (stat (dir, &st) || !S_ISDIR (st.st_mode)) {
 		return false;
 	}
+	cf_safe_check_read(dir, "Cd directory", 0);
 	cc->cwd = dir;
 	return true;
 }
@@ -347,21 +349,21 @@ char *hc_search_include(Aholyc *cc, const char *name,
 		FILE *f = fopen (path, "r");
 		if (f) {
 			fclose (f);
-			return path;
+			if (cf_safe_read_allowed(path)) return path;
 		}
 	}
 	char *local = from_cwd (cc, name);
 	FILE *f = fopen (local, "r");
 	if (f) {
 		fclose (f);
-		return local;
+		if (cf_safe_read_allowed(local)) return local;
 	}
 	for (AholyIncDir *d = cc->inc_dirs; d; d = d->next) {
 		char *path = hc_xasprintf (cc, "%s/%s", d->dir, name);
 		f = fopen (path, "r");
 		if (f) {
 			fclose (f);
-			return path;
+			if (cf_safe_read_allowed(path)) return path;
 		}
 	}
 	return NULL;

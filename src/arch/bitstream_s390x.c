@@ -22,6 +22,7 @@
  * object mode.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "s390x_enc.h"
 
 #include <stdlib.h>
@@ -691,7 +692,7 @@ static void emit_core(uint32_t core_index) {
             arg_run = 0;
         }
     }
-    if (getenv("CF_S390X_DEBUG")) {
+    if (cf_safe_getenv("CF_S390X_DEBUG")) {
         fprintf(stderr, "[s390x] %s extra=%u spills=%u slots=%u max_args=%u\n",
                 core->name, core->num_extra_flops, core->num_spills, slots, max_args);
         for (uint32_t i = core->start_node; i < core->end_node; i++) {

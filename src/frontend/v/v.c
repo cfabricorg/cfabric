@@ -1,4 +1,5 @@
 #include "frontend/frontend.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 #include "cf_vec.h"
 #include "cbridge.h"
@@ -6128,7 +6129,7 @@ static bool capture_comptime_binding(VParser *p, VToken name, bool mutable, cons
 #include "error_lowering.inc"
 
 static void v_warning(const VParser *p, int at, const char *format, ...) {
-    const char *mode = getenv("CF_V_WARNINGS");
+    const char *mode = cf_safe_getenv("CF_V_WARNINGS");
     if (mode && !strcmp(mode, "off")) return;
     va_list args;
     va_start(args, format);
@@ -14876,7 +14877,7 @@ static bool range_map_update(VParser *p, VLexer body) {
 static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t slots,
                               uint16_t counter, VValue first, VValue last) {
     if (g_cf.no_opt || g_cf.cli_no_opt || (g_cf.cli_flags & (CLI_OVERFLOW | CLI_VERILOG)) ||
-        g_cf.node_count < begin + 3 || getenv("CF_NO_OPT")) return false;
+        g_cf.node_count < begin + 3 || cf_safe_getenv("CF_NO_OPT")) return false;
     const Node *store = &g_cf.nodes[g_cf.node_count - 1];
     if (store->op != OP_FFLOP_WR || store->imm == counter) return false;
     int acc = p->local;

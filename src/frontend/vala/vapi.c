@@ -1,4 +1,5 @@
 #include "vala.h"
+#include "policy.h"
 #include "cli.h"
 #include "pkgconfig/pkgconfig.h"
 
@@ -94,6 +95,7 @@ static bool package_char(unsigned char c) {
 }
 
 static FILE *open_optional(const char *path) {
+    if (!cf_safe_read_allowed(path)) return NULL;
     FILE *file = fopen(path, "rb");
     if (!file && errno != ENOENT && errno != ENOTDIR)
         cf_die(0, "Vala: cannot open '%s': %s", path, strerror(errno));
@@ -139,11 +141,11 @@ static bool resolve_binding(const char *name, unsigned depth) {
         /* Explicitly selecting an installed Vala directory also uses projection. */
         project = strstr(path, "/vala-") != NULL || strstr(path, "/vala/vapi/") != NULL;
     } else {
-        const char *dirs = getenv("XDG_DATA_DIRS");
-        const char *data = getenv("XDG_DATA_HOME");
+        const char *dirs = cf_safe_getenv("XDG_DATA_DIRS");
+        const char *data = cf_safe_getenv("XDG_DATA_HOME");
         char local[PATH_MAX];
         if (!data || !*data) {
-            const char *home = getenv("HOME");
+            const char *home = cf_safe_getenv("HOME");
             if (home && strlen(home) < sizeof(local) - sizeof("/.local/share")) {
                 snprintf(local, sizeof(local), "%s/.local/share", home);
                 data = local;

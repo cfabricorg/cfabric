@@ -9,6 +9,7 @@
  *     jmp qword ptr [rip + iat_slot]
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "arch/object.h"
 #include "util.h"
 
@@ -74,7 +75,7 @@ static const char *win_dll_name(const char *export_name) {
      * msvcrt.dll is present on every supported Windows release and implements
      * them, so opt into it for local Wine test runs.  The normal output keeps
      * the modern UCRT import set. */
-    if (getenv("CF_WIN_MSVCRT")) {
+    if (cf_safe_getenv("CF_WIN_MSVCRT")) {
         if (!strcmp(export_name, "printf") || !strcmp(export_name, "puts") ||
             !strcmp(export_name, "putchar") || !strcmp(export_name, "getchar") ||
             !strcmp(export_name, "snprintf") || !strcmp(export_name, "sprintf") ||
@@ -100,7 +101,7 @@ static int add_import(const char *source, const char *export_name) {
     const char *dll = win_dll_name(export_name);
     int existing = find_import_export(dll, export_name);
     if (existing >= 0) {
-        if (getenv("CF_WIN_IMPORT_TRACE"))
+        if (cf_safe_getenv("CF_WIN_IMPORT_TRACE"))
             fprintf(stderr, "[win] dedup %s -> %s[%d]\n", source, export_name, existing);
         /* Another source spelling maps to the same export.  Keep the first
          * thunk; the resolver below maps both spellings to it. */
@@ -113,7 +114,7 @@ static int add_import(const char *source, const char *export_name) {
     snprintf(imp->source, sizeof(imp->source), "%s", source);
     snprintf(imp->name, sizeof(imp->name), "%s", export_name);
     imp->dll = dll;
-    if (getenv("CF_WIN_IMPORT_TRACE"))
+    if (cf_safe_getenv("CF_WIN_IMPORT_TRACE"))
         fprintf(stderr, "[win] add %s -> %s!%s [%u]\n", source, dll, export_name, s_imports.count);
     return (int)s_imports.count++;
 }
@@ -251,7 +252,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
 
     /* Every extern referenced by the emitted code. */
     uint32_t n = cf_x64_import_count();
-    if (getenv("CF_WIN_IMPORT_TRACE")) {
+    if (cf_safe_getenv("CF_WIN_IMPORT_TRACE")) {
         int ic = 0; uint32_t io = 0;
         fprintf(stderr, "[win] %u import fixups; printf linked=%d\n", n,
                 cf_link_lookup_off("printf", &ic, &io));

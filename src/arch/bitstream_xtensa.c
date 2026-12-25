@@ -12,6 +12,7 @@
  *   a8..a11 caller-saved combinational, a12..a15 callee-saved Flip-Flops.
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "xtensa_enc.h"
 
 #include <stdlib.h>
@@ -241,7 +242,7 @@ static void emit_prologue(IPCore *core) {
 
     /* Same invariant as the ARM64/RV64 backends: everything the core addresses
      * must fit inside the frame it allocates. */
-    if (getenv("CF_PNR_CHECK") != NULL &&
+    if (cf_safe_getenv("CF_PNR_CHECK") != NULL &&
         s_local_mem_base + core->local_mem_bytes > s_frame) {
         cf_die(0, "xtensa core '%s': locals end at %u but the frame is only %u bytes",
                core->name, s_local_mem_base + core->local_mem_bytes, s_frame);

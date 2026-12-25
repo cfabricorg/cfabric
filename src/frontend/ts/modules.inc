@@ -36,6 +36,7 @@ static uint32_t load_module(TsParser *p, CfStr spec, int line, enum TsImportKind
     uint32_t id = file_count++;
     files[id].path = memcpy(import_text + import_used, path, size);
     import_used += size;
+    cf_safe_check_read(path, "module", line);
     FILE *input = fopen(path, "rb");
     if (!input) ts_die(line, "cannot open module '%s'", path);
     char *text = import_text + import_used;

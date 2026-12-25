@@ -1,4 +1,5 @@
 #include "object.h"
+#include "policy.h"
 #include "dwarf.h"
 
 #include <stdio.h>
@@ -526,7 +527,7 @@ bool cf_object_load_archive(void *ctx, CfObjectFileLoader loader, const char *pa
         }
         if (mlen >= 4 && !memcmp(member, "\x7f""ELF", 4)) {
             char tmpl[128];
-            const char *tmpdir = getenv("TMPDIR");
+            const char *tmpdir = cf_safe_getenv("TMPDIR");
             if (!tmpdir || !*tmpdir) tmpdir = "/tmp";
             snprintf(tmpl, sizeof(tmpl), "%s/cf-obj-XXXXXX", tmpdir);
             int fd = mkstemp(tmpl);

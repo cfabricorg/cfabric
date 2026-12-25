@@ -2,6 +2,7 @@
 #include "arm64_dec.h"
 #include "../arch/cf_macho.h"
 #include "util.h"
+#include "policy.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -176,9 +177,11 @@ int cf_binopt_file(const char *in_path, const char *out_path,
 
 #ifdef __APPLE__
     /* Re-sign ad-hoc so macOS allows executing the modified Mach-O binary. */
-    char cmd[1024];
-    snprintf(cmd, sizeof(cmd), "codesign -f -s - \"%s\" >/dev/null 2>&1", out_path);
-    (void)system(cmd);
+    if (!cf_safe_enabled()) {
+        char cmd[1024];
+        snprintf(cmd, sizeof(cmd), "codesign -f -s - \"%s\" >/dev/null 2>&1", out_path);
+        (void)system(cmd);
+    }
 #endif
 
     if (verbose) {

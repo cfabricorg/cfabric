@@ -7,6 +7,7 @@
  * (--lang=wren or the .wren extension) remains the static native/HLS profile.
  */
 #include "frontend/frontend.h"
+#include "policy.h"
 #if CF_LEGACY_MICRO
 #include "wren.h"
 
@@ -162,6 +163,7 @@ static void wrenvm_module_complete(WrenVM *vm, const char *name,
 }
 
 static char *wrenvm_read_file(const char *path, size_t *out_len) {
+    cf_safe_check_read(path, "module", 0);
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
@@ -235,7 +237,7 @@ int cf_wrenvm_run(const char *path, const char *source) {
     config.resolveModuleFn = wrenvm_resolve_module;
     config.loadModuleFn = wrenvm_load_module;
 
-    const char *stress = getenv("CF_WREN_GC_STRESS");
+    const char *stress = cf_safe_getenv("CF_WREN_GC_STRESS");
     bool gc_stress = stress && stress[0] && strcmp(stress, "0") != 0;
 
     WrenVM *vm = wrenNewVM(&config);

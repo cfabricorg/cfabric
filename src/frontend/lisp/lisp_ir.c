@@ -18,6 +18,7 @@
  * and division by zero yields zero through a guarded branch -- the x86 divider
  * traps where arm64 does not, so the divide must not be speculated. */
 #include "frontend/frontend.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 #include "cf_str.h"
 
@@ -868,7 +869,7 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
     unsigned max_depth = 0;
     int handled = 0;
 
-    if (capture || getenv("CF_LISP_VM")) return 0;
+    if (capture || cf_safe_getenv("CF_LISP_VM")) return 0;
     if (count == 0) return 0;
 
     memset(&prog, 0, sizeof(prog));

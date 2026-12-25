@@ -3,6 +3,7 @@
  * and #if/#assert constant-expression evaluation. Split out of lex.c; it
  * shares the tokenizer (tokenize) and include-path search (search_include). */
 #include "aholyc.h"
+#include "policy.h"
 #include "cf_str.h"
 
 struct AholyMacro { AholyMacro *next; const char *name; HcToken *body; };
@@ -399,6 +400,9 @@ HcTokens hc_lex_preprocess(Aholyc *cc, HcToken *tok) {
 				continue;
 			}
 			if (!strcmp (d->str, "exe")) {
+				if (cf_safe_enabled()) {
+					hc_error_tok (cc, d, "#exe is disabled in safe mode");
+				}
 				/* compile-time execution: cut the {...} body out,
 				 * JIT it (exe.c), splice its StreamPrint output in */
 				HcToken *b = d->next;

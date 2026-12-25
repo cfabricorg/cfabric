@@ -7,6 +7,7 @@
  *   - Tokenization with line tracking
  * ============================================================================ */
 #include "c_preprocess.h"
+#include "policy.h"
 #include "c_virtual_decls.h"
 #include "s390x_ebcdic.h"
 #include "util.h"
@@ -1263,7 +1264,9 @@ static bool include_candidate(PpBuffer *path, CfStr dir, CfStr name, struct stat
     pp_append(path, name);
     pp_reserve(path, 1);
     path->data[path->len] = '\0';
-    return stat(path->data, st) == 0 && S_ISREG(st->st_mode);
+    if (!stat(path->data, st) && S_ISREG(st->st_mode))
+        return cf_safe_read_allowed(path->data);
+    return false;
 }
 
 static ssize_t read_include_bytes(int fd, char *dst, size_t size) {
@@ -1698,7 +1701,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
     size_t input_size = (size_t)(src_end - src);
     if (depth == 0 && !CF_DEBUG && !s_dependency_output && !g_cf.lib_mode &&
         cf_batches_object_ir() && input_size >= (1536u << 10)) {
-        const char *jobs = getenv("CF_OBJECT_JOBS");
+        const char *jobs = cf_safe_getenv("CF_OBJECT_JOBS");
         if (jobs ? atoi(jobs) > 1 : cf_hw_threads() > 1)
             s_lex_prefix_target = input_size * 3 / 5;
     }
@@ -2817,16 +2820,16 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         }
     }
 
-    if (getenv("CF_JIT_TRACE")) fprintf(stderr, "[step] pp start\n");
+    if (cf_safe_getenv("CF_JIT_TRACE")) fprintf(stderr, "[step] pp start\n");
     preprocess_text(src, 0, cf_str_cstr(g_cf.base_dir), true);
-    if (getenv("CF_JIT_TRACE")) {
+    if (cf_safe_getenv("CF_JIT_TRACE")) {
         fprintf(stderr, "[step] pp done, pp_len=%zu\n", s_pp_output.len);
     }
     pp_reserve(&s_pp_output, 1);
     s_pp_output.data[s_pp_output.len] = '\0';
     g_cf.pp_buf = s_pp_output.data;
 
-    if (getenv("CF_DUMP_PP")) {   /* debugging aid: text exactly as tokenized */
+    if (cf_safe_getenv("CF_DUMP_PP")) {   /* debugging aid: text exactly as tokenized */
         FILE *df = fopen("/tmp/pp.txt", "w");
         if (df) { fputs(g_cf.pp_buf, df); fclose(df); }
     }

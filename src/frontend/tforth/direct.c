@@ -1,4 +1,5 @@
 #include "direct.h"
+#include "policy.h"
 
 #include <stdlib.h>
 
@@ -429,7 +430,7 @@ void cf_tf_lower(void) {
     uint16_t wires[MAX_LOCALS];
     memset(wires, 0xff, sizeof(wires));
     TfOrigins origins;
-    bool optimize_bounds = graph.has_slice_reads && !g_cf.no_opt && !getenv("CF_NO_OPT");
+    bool optimize_bounds = graph.has_slice_reads && !g_cf.no_opt && !cf_safe_getenv("CF_NO_OPT");
     if (optimize_bounds) collect_origins(&origins);
     const uint32_t label_base = g_cf.label_count;
     if (graph.block_count > cf_label_limit() - label_base) cf_die(0, "tforth: too many scalar labels");

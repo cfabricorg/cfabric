@@ -1,5 +1,6 @@
 /* HolyC compilation unit and the allocation/diagnostic hooks for aholyc. */
 #include "holyc.h"
+#include "policy.h"
 #include "frontend.h"
 #include "diag.h"
 
@@ -45,6 +46,7 @@ char *hc_xasprintf(Aholyc *cc, const char *fmt, ...) {
 }
 
 char *hc_read_source(Aholyc *cc, const char *path) {
+    cf_safe_check_read(path, "#include", 0);
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
     long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;

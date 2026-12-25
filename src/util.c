@@ -1,4 +1,5 @@
 #include "util.h"
+#include "policy.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -82,6 +83,7 @@ void cf_write_zeros(FILE *out, uint64_t count) {
 }
 
 bool cf_write_file(const char *path, const void *data, size_t size) {
+    if (cf_safe_enabled()) cf_safe_check_output(path);
     FILE *out = fopen(path, "wb");
     if (!out) return false;
     if (size && (fwrite(data, 1, size, out) != size || ferror(out))) {
@@ -94,7 +96,7 @@ bool cf_write_file(const char *path, const void *data, size_t size) {
 }
 
 bool cf_find_executable(const char *name, char *resolved) {
-    const char *entry = getenv("PATH");
+    const char *entry = cf_safe_getenv("PATH");
     while (entry) {
         const char *end = strchr(entry, ':');
         size_t len = end ? (size_t)(end - entry) : strlen(entry);
@@ -162,7 +164,8 @@ static bool seek_probe(FILE *in) {
 
 bool cf_c_probe(void *data, bool (*write)(FILE *, void *), bool (*read)(FILE *, void *),
                 bool (*compile)(const char *, const char *)) {
-    const char *tmp = getenv("TMPDIR");
+    if (cf_safe_enabled()) return false;   /* probing needs a host compiler */
+    const char *tmp = cf_safe_getenv("TMPDIR");
     if (!tmp || !*tmp) tmp = "/tmp";
     char directory[PATH_MAX];
     int length = snprintf(directory, sizeof(directory), "%s/cfabric-layout-XXXXXX", tmp);

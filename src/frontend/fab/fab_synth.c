@@ -1,4 +1,5 @@
 #include "fab.h"
+#include "policy.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1079,6 +1080,7 @@ static void parse_use(FabParser *p) {
     }
     if (!already && p->loaded_mod_count < 32) {
         snprintf(p->loaded_mods[p->loaded_mod_count++], 128, "%s", mod_path);
+        cf_safe_check_read(mod_path, "module", (int)seg->line);
         FILE *mf = fopen(mod_path, "rb");
         if (!mf) cf_die((int)seg->line, "fab: cannot open module '%s'", mod_path);
         fseek(mf, 0, SEEK_END);

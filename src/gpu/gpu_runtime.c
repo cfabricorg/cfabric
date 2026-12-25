@@ -13,6 +13,7 @@
  * persistent submissions share the same API surface.
  * ============================================================================ */
 #include "cfabric.h"
+#include "policy.h"
 #include "cfabric_ir.h"
 
 #include <dlfcn.h>
@@ -156,7 +157,7 @@ fail:
  * a separate libhiprtc.so and versioned sonames. Try all of them, and take
  * each symbol group from the first handle that exports it. */
 static void *hip_try_open(const char *name) {
-    const char *dir = getenv("CF_ROCM_LIB_DIR");
+    const char *dir = cf_safe_getenv("CF_ROCM_LIB_DIR");
     char path[512];
     if (dir && *dir) {
         snprintf(path, sizeof(path), "%s/%s", dir, name);
@@ -271,7 +272,7 @@ static int hip_compile(const char *source, char **code, size_t *code_len) {
     const char *opts[2];
     int nopts = 1;
     opts[0] = "-O2";
-    const char *arch = getenv("CF_HIP_ARCH");
+    const char *arch = cf_safe_getenv("CF_HIP_ARCH");
     if (arch && *arch) {
         snprintf(arch_opt, sizeof(arch_opt), "--offload-arch=%s", arch);
         opts[nopts++] = arch_opt;

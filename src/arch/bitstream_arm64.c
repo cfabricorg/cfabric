@@ -9,6 +9,7 @@
  * ============================================================================ */
 
 #include "cfabric_ir.h"
+#include "policy.h"
 #ifdef CF_EMBED
 #include "embed/embed.h"
 #endif
@@ -2037,7 +2038,7 @@ static void emit_one_core_arm64(IPCore *core) {
     s_local_mem_base = s_gpr_save_base + local_base;
     s_frame_size     = s_gpr_save_base + body_frame;
 
-    if (getenv("CF_PNR_CHECK") != NULL &&
+    if (cf_safe_getenv("CF_PNR_CHECK") != NULL &&
         s_local_mem_base + core->local_mem_bytes > s_frame_size) {
         cf_die(0, "core '%s': locals end at %u but the frame is only %u bytes",
                core->name, s_local_mem_base + core->local_mem_bytes, s_frame_size);
@@ -2660,7 +2661,7 @@ static void emit_one_core_arm64(IPCore *core) {
                     /* 1-insn immediate: fmov dd/sd, #imm8 (covers 0.5, 1.0, 2.0, etc.) */
                     uint32_t ft = is_f32 ? 0u : 1u;
                     emit32(0x1E201000u | (ft << 22) | (imm8 << 13) | dd);
-                } else if (getenv("CF_NO_FP_POOL") == NULL &&
+                } else if (cf_safe_getenv("CF_NO_FP_POOL") == NULL &&
                            (!local_pool || (s_off - core->jit_offset) < 512u * 1024u) &&
                            s_fp_pool_cnt < ARM_FP_POOL_MAX) {
                     /* 1-insn PC-relative literal pool load: ldr dd/sd, [pc, #off] */

@@ -7,6 +7,7 @@
  *   3. Backwards Liveness Dead-Wire Pruning (DCE)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 
 #include <math.h>
 #include "memory_effects.h"
@@ -2295,14 +2296,14 @@ void cf_opt_netlist(void) {
     static int64_t pass_ns[P_COUNT];
     static const char *pass_names[P_COUNT];
     static int trace = -1;
-    if (trace < 0) trace = getenv("CF_OPT_TRACE") != NULL;
+    if (trace < 0) trace = cf_safe_getenv("CF_OPT_TRACE") != NULL;
     if (trace) memset(pass_ns, 0, sizeof(pass_ns));
 
     /* Debug aid: CF_SKIP_PASS=name[,name] runs the pipeline with the named
      * passes disabled, so a miscompile can be bisected to one pass. */
     static const char *skip_list = NULL;
     static bool skip_init = false;
-    if (!skip_init) { skip_list = getenv("CF_SKIP_PASS"); skip_init = true; }
+    if (!skip_init) { skip_list = cf_safe_getenv("CF_SKIP_PASS"); skip_init = true; }
 
 #define OPT_PASS(slot, call) do {                                   \
         if (!cf_opt_skip_pass(skip_list, pass_names[slot])) {          \
@@ -2333,7 +2334,7 @@ void cf_opt_netlist(void) {
     cf_layout_static_bss();
     cf_compute_global_addr_taken();
 
-    if (g_cf.no_opt || getenv("CF_NO_OPT")) {
+    if (g_cf.no_opt || cf_safe_getenv("CF_NO_OPT")) {
         cf_ir_validate("post-opt");
         return;
     }

@@ -36,6 +36,7 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 
 ### Diagnostics & safety modes
 - `--checked` verifies a restricted C subset before codegen.
+- `--safe` compiles untrusted sources with no host execution, tools, environment access, or reads outside the input roots (`--safe-root` adds more); see [`safe-compile.md`](safe-compile.md).
 - `--overflow-checks` instruments integer arithmetic and conversions.
 - `--grow-buffers` / `CF_GROW_BUFFERS=1` lifts static text-buffer limits.
 - Loud errors for unresolved externals, out-of-range branches, capacity overflows and unsupported operations.

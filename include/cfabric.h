@@ -38,6 +38,23 @@ CfSession *cf_session_create(void);
 void cf_session_destroy(CfSession *session);
 int cf_session_add_symbol(CfSession *session, const char *name, void *address);
 void cf_session_set_buffer_growth(CfSession *session, int enabled);
+
+/* Safe-compile policy for untrusted sources (see docs/safe-compile.md).
+ * When enabled for a session, compilation never runs generated code or
+ * global initializers, spawns no host tool, loads no library and reads
+ * nothing outside `roots` (directories; each input's own directory and
+ * the include directories of a link are added automatically). Returns
+ * 0 on success. */
+typedef struct {
+    int enabled;
+    const char *const *roots;
+    int n_roots;
+} CfSafePolicy;
+int cf_session_set_safe_policy(CfSession *session, const CfSafePolicy *policy);
+int cf_set_safe_policy(const CfSafePolicy *policy);
+/* Run the global initializer core of the most recent JIT compile.
+ * Refused (via cf_die / error path) while safe mode is on. */
+void cf_run_global_initializers(void);
 int cf_session_compile(CfSession *session, const char *source);
 int cf_session_link_files(CfSession *session, const char *const *paths, int n,
                           const char *const *inc_dirs, int n_inc,

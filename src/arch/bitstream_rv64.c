@@ -9,6 +9,7 @@
  *   - Bare-metal M-mode kernel support (--bare-metal --arch=rv64)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 #include "object.h"
 #include "rv64_enc.h"
 
@@ -989,7 +990,7 @@ static void emit_one_core_rv64(IPCore *core) {
      * tools/frame_check.py).  This layout is safe today only because the total is
      * re-rounded *after* local_mem_bytes is added - one more intermediate
      * rounding would break it the same way.  Assert rather than reason. */
-    if (!rv_frameless && getenv("CF_PNR_CHECK") != NULL &&
+    if (!rv_frameless && cf_safe_getenv("CF_PNR_CHECK") != NULL &&
         s_local_mem_base + core->local_mem_bytes > s_frame_size) {
         cf_die(0, "rv64 core '%s': locals end at %u but the frame is only %u bytes",
                core->name, s_local_mem_base + core->local_mem_bytes, s_frame_size);

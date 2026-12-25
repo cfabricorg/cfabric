@@ -13,6 +13,7 @@
 #include "frontend/frontend.h"
 #include "rt_core.h"
 #include "util.h"
+#include "policy.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -114,7 +115,7 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
      * responsible for starting from an empty file.  Parallel links skip this
      * (the parent falls back to the sequential path when it is requested). */
     if (dump_netlist) {
-        const char *nl = getenv("CF_LINK_NETLIST");
+        const char *nl = cf_safe_getenv("CF_LINK_NETLIST");
         if (nl && nl[0]) {
             FILE *nf = fopen(nl, "a");
             if (nf) {
@@ -232,13 +233,14 @@ typedef struct {
 } CfParTu;
 
 static int link_parallel_available(int n) {
+    if (g_cf.safe_mode) return 0;   /* no forked workers in safe mode */
     if (n < 2 || n > CF_PAR_MAX_INPUTS) return 0;
     if (g_cf.target_os == CF_OS_WINDOWS) return 0; /* serial image build */
     if (cf_link_plan_jobs() <= 1) return 0;
     if (!cf_link_slab_shared()) return 0;         /* slab already mapped privately */
     if ((uint64_t)n * CF_LINK_CODE_SLICE + (1u << 20) > cf_jit_capacity()) return 0;
     if ((uint64_t)n * CF_LINK_DATA_SLICE + (1u << 20) > DATA_ARENA_SIZE) return 0;
-    const char *nl = getenv("CF_LINK_NETLIST");
+    const char *nl = cf_safe_getenv("CF_LINK_NETLIST");
     if (nl && nl[0]) return 0;                     /* append-only dump: serial */
     /* --netlist dumps g_cf, which only the sequential path leaves populated. */
     if (g_cf.cli_flags & CLI_DUMP_NETLIST) return 0;
@@ -279,7 +281,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
                            const LinkTask *tasks, CfParTu *slots) {
     /* A failed worker is re-run sequentially by the parent, which prints the
      * real diagnostic; the first attempt's noise would only confuse. */
-    int trace = getenv("CF_LINK_TRACE") != NULL;
+    int trace = cf_safe_getenv("CF_LINK_TRACE") != NULL;
     if (!trace) {
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
@@ -510,6 +512,12 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         return -1;
     }
 
+    if (g_cf.safe_mode && !emit_only)
+        cf_die(0, "--safe: refusing to run linked initializers; pass emit_only=1");
+    if (g_cf.safe_mode) {
+        for (int i = 0; i < n; i++) cf_safe_add_input(paths[i]);
+        for (int i = 0; inc_dirs && i < n_inc && inc_dirs[i]; i++) cf_safe_add_root(inc_dirs[i]);
+    }
     if (n_defs < 0 || (n_defs && !defs)) cf_die(0, "link: invalid definition list");
     if (inc_dirs != (const char *const *)g_cf.inc_dirs) {
         while (g_cf.inc_dir_count) free(g_cf.inc_dirs[--g_cf.inc_dir_count]);
@@ -525,7 +533,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
     cf_link_result->data   = 0;
     cf_link_result->relocs = 0;
 
-    int trace_tu = getenv("CF_LINK_TRACE") != NULL;
+    int trace_tu = cf_safe_getenv("CF_LINK_TRACE") != NULL;
     uint32_t libraries = 0;
 
     bool gc = (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0;
@@ -700,7 +708,10 @@ void *cf_link_get_fn(const char *name) {
     return cf_link_result->base && name ? cf_link_lookup(name) : NULL;
 }
 
-void cf_link_run_initializers(void) { if (cf_link_result->base) cf_link_run_inits(); }
+void cf_link_run_initializers(void) {
+    if (g_cf.safe_mode) cf_die(0, "--safe: global initializers must not run in safe mode");
+    if (cf_link_result->base) cf_link_run_inits();
+}
 
 uint32_t cf_link_code_size(void)          { return cf_link_result->code; }
 uint32_t cf_link_data_size(void)          { return cf_link_result->data; }

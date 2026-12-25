@@ -12,6 +12,7 @@
  *       FP Comb:                     xmm12..xmm15 (+ unused xmm4..xmm11)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "policy.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -266,7 +267,7 @@ static bool is_branch_op(uint8_t op) {
  * instead of round-tripping through a frame slot.  The base must be a live
  * OP_STACK_ADDR in a register: its value stays valid through the one use. */
 static void pnr_mark_remat(uint32_t i) {
-    if (getenv("CF_NO_REMAT")) return;
+    if (cf_safe_getenv("CF_NO_REMAT")) return;
     const Node *n = &g_cf.nodes[i];
     /* A constant has no liveness: re-materialising it at each use is never
      * stale and always cheaper than a spill round-trip.  FP constants are left
@@ -285,7 +286,7 @@ static void pnr_mark_remat(uint32_t i) {
     if ((b->flags & FLAG_DEAD) || b->op != OP_STACK_ADDR ||
         b->reg == REG_SPILLED || b->reg == REG_NONE) return;
     g_cf_remat[i] = 1;
-    if (getenv("CF_PNR_CHECK")) {
+    if (cf_safe_getenv("CF_PNR_CHECK")) {
         fprintf(stderr, "[pnr] remat wire %u: MEM_LD aux=%u imm=%d base=%u off=%d use=%u\n",
                 i, (unsigned)n->aux, n->imm, n->in0, b->imm, s_last_use[i]);
     }
@@ -1011,7 +1012,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 bool assigned = false;
                 /* CF_NO_VEC_PIN=1 forces every vector slot to spill, which is the
                  * only way to exercise the 128-bit spill path from a test. */
-                const bool no_vec_pin = getenv("CF_NO_VEC_PIN") != NULL;
+                const bool no_vec_pin = cf_safe_getenv("CF_NO_VEC_PIN") != NULL;
                 if (!slot_cross_call[s] && !no_vec_pin) {
                     for (int k = 0; k < 4; k++) {
                         uint8_t r = ARM_VEC_ORDER[k];
@@ -1353,7 +1354,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         core->num_int_flops = (uint16_t)max_int_used;
         core->num_fp_flops  = 0;
-    } else if (target_arch == ARCH_OR1K && !getenv("CF_NO_REGALLOC")) {
+    } else if (target_arch == ARCH_OR1K && !cf_safe_getenv("CF_NO_REGALLOC")) {
         /* OpenRISC: colour integer Flip-Flops into the callee-saved file
          * r14..r31 by live interval, then hand the registers nobody pinned to
          * the combinational pass.  FP/vector slots spill (the FPU shares the
@@ -1361,22 +1362,22 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       OR1K_INT_PIN, 18, OR1K_INT_COMB, 18, OR1K_INT_PIN, 18, false, true,
                       active_int_comb, &n_active_int_comb);
-    } else if (target_arch == ARCH_MIPS32 && !getenv("CF_NO_REGALLOC")) {
+    } else if (target_arch == ARCH_MIPS32 && !cf_safe_getenv("CF_NO_REGALLOC")) {
         /* MIPS32: same scheme with the eight callee-saved $s registers. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       MIPS32_INT_PIN, 8, MIPS32_INT_COMB, 8, MIPS32_INT_PIN, 8, false, true,
                       active_int_comb, &n_active_int_comb);
-    } else if (target_arch == ARCH_RV32 && !getenv("CF_NO_REGALLOC")) {
+    } else if (target_arch == ARCH_RV32 && !cf_safe_getenv("CF_NO_REGALLOC")) {
         /* RISC-V 32: eleven callee-saved registers beside the s0 frame pointer. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       RV32_INT_PIN, 11, RV32_INT_COMB, 11, RV32_FP_PIN, 12, false, false,
                       active_int_comb, &n_active_int_comb);
-    } else if (target_arch == ARCH_PPC32 && !getenv("CF_NO_REGALLOC")) {
+    } else if (target_arch == ARCH_PPC32 && !cf_safe_getenv("CF_NO_REGALLOC")) {
         /* PowerPC 32: seventeen callee-saved registers r14..r30. */
         pnr_pin_pools(core, slot_order, slot_first, slot_last, slot_used,
                       PPC32_INT_PIN, 17, PPC32_INT_COMB, 17,
                       PPC32_FP_PIN, 18, false, false, active_int_comb, &n_active_int_comb);
-    } else if (target_arch == ARCH_ARM32 && !getenv("CF_NO_REGALLOC")) {
+    } else if (target_arch == ARCH_ARM32 && !cf_safe_getenv("CF_NO_REGALLOC")) {
         /* ARM32: six callee-saved registers above the r4 frame pointer.  The
          * Thumb (--density) emitter shares the lowering but can only save
          * r5..r7 with 16-bit PUSH/POP, and has no FP register file. */
@@ -2101,13 +2102,13 @@ ppc_spill_only:;
             if (REG_IS_FP(r)) core->used_callee_fp_mask |= (1u << REG_FP_NUM(r));
             else if (r < 32u) core->used_callee_mask |= (1u << r);
         }
-        if (getenv("CF_PNR_CHECK")) {
+        if (cf_safe_getenv("CF_PNR_CHECK")) {
             fprintf(stderr, "[pnr] %-20s callee-saved=0x%08x fp=0x%08x spills=%u\n",
                     core->name, core->used_callee_mask,
                     core->used_callee_fp_mask, (unsigned)num_spills);
         }
     }
-    if (target_arch == ARCH_ARM64 && getenv("CF_PNR_CHECK")) {
+    if (target_arch == ARCH_ARM64 && cf_safe_getenv("CF_PNR_CHECK")) {
         for (uint16_t s = 0; s < core->num_locals; s++) {
             if (!slot_used[s] || core->slots[s].phys != REG_SPILLED) continue;
             uint32_t n_rd = 0, n_wr = 0, max_heat = 0;
@@ -2128,7 +2129,7 @@ ppc_spill_only:;
      * combinational window, `comb=` shrinks and `spilled=` grows, which is
      * exactly the trade that cost the raytracer 2.10 -> 5.25 ms.
      * Off by default so it costs nothing at compile time. */
-    if (target_arch == ARCH_ARM64 && getenv("CF_PNR_CHECK")) {
+    if (target_arch == ARCH_ARM64 && cf_safe_getenv("CF_PNR_CHECK")) {
         uint32_t slot_mask = 0, comb_mask = 0, islot_mask = 0, icomb_mask = 0;
         uint16_t n_slot_fp = 0, n_fp_spilled = 0, n_int_spilled = 0;
         uint16_t n_vec_slot = 0, n_vec_hi = 0;   /* vector slots, and those above q7 */
@@ -2172,7 +2173,7 @@ ppc_spill_only:;
     /* ---- Portable loop-scoped register pressure summary (CF_PNR_CHECK=1) ---
      * Measures exact peak simultaneous live slots & combinational wires both
      * overall and inside loops, plus call-crossing live count. */
-    if (getenv("CF_PNR_CHECK")) {
+    if (cf_safe_getenv("CF_PNR_CHECK")) {
         uint32_t int_bud = (target_arch == ARCH_ARM64) ? 14u
                          : (target_arch == ARCH_RV64)  ? 15u
                          : (target_arch == ARCH_X64)   ? 8u  : 8u;

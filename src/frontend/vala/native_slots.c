@@ -2,6 +2,7 @@
 #include "cli.h"
 #include "pkgconfig/pkgconfig.h"
 #include "util.h"
+#include "policy.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -108,6 +109,7 @@ static bool write_slots(FILE *file, void *data) {
 }
 
 static bool compile_native_c(const char *source, const char *object, bool bridge) {
+    cf_safe_check_exec("cc");
     size_t count;
     char *const *flags = cf_pkg_config_cflags(g_cf.packages, &count);
     char **args = calloc(count + 2 * g_cf.inc_dir_count + g_cf.cli_def_count + 10, sizeof(*args));

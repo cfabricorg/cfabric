@@ -1,5 +1,6 @@
 /* Shared CFabric module path resolution and loading helpers. */
 #include "frontend/module_path.h"
+#include "policy.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -126,6 +127,7 @@ char *cf_module_file_path(const char *module_name) {
 char *cf_module_read_file(const char *module_name, size_t *out_len) {
     char *path = cf_module_file_path(module_name);
     if (!path) return NULL;
+    cf_safe_check_read(path, "module", 0);
     FILE *f = fopen(path, "rb");
     free(path);
     if (!f) return NULL;
