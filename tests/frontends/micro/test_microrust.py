@@ -9881,6 +9881,24 @@ def test_general_vec_lit_elem_unification():
     run_rs(src, expect_out="ok 1")
 
 
+def test_general_float_lit_bound_inference():
+    # A float literal passed to a generic fn whose bound is
+    # implemented only by f32 is inferred as f32, not the f64
+    # literal default.
+    src = (
+        "trait Stringify { fn to_string(&self) -> String; }\n"
+        "impl Stringify for u32 { fn to_string(&self) -> String { format!(\"u32: {}\", *self) } }\n"
+        "impl Stringify for f32 { fn to_string(&self) -> String { format!(\"f32: {}\", *self) } }\n"
+        "fn print<T: Stringify>(x: T) -> String { x.to_string() }\n"
+        "fn main() {\n"
+        "    assert_eq!(&print(5), \"u32: 5\");\n"
+        "    assert_eq!(&print(5.0), \"f32: 5\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10273,6 +10291,7 @@ def main():
     test_general_dyn_dst_field_dispatch()
     test_general_generic_copy_slice_elem()
     test_general_vec_lit_elem_unification()
+    test_general_float_lit_bound_inference()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

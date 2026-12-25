@@ -10572,6 +10572,22 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
                             tpl->type_param_count, ltypes, lsids);
 
+        /* Float literals default to f64; when the bound is
+         * implemented only by f32, the literal is f32 (Rust float
+         * inference against the bound). */
+        for (size_t i = 0; i < tpl->type_param_count; i++) {
+            if (ltypes[i] != RS_TY_F64 || !tpl->type_params[i].trait_bound)
+                continue;
+            const char *tb9 = tpl->type_params[i].trait_bound;
+            size_t tbl9 = tpl->type_params[i].trait_bound_len;
+            if (rs_find_trait(mod, tb9, tbl9) < 0) continue;
+            if (!has_trait_impl(mod, tb9, tbl9, "f64", 3) &&
+                has_trait_impl(mod, tb9, tbl9, "f32", 3)) {
+                ltypes[i] = RS_TY_F32;
+                lsids[i] = -1;
+            }
+        }
+
         tp_types = ltypes;
 
 

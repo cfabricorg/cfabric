@@ -152,3 +152,4 @@ issue-23261.rs
 issue-8898.rs
 mid-path-type-params.rs
 vec-macro-rvalue-scope.rs
+issue-23825.rs
