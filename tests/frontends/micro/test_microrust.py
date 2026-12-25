@@ -7776,7 +7776,7 @@ def test_general_format_large_output():
     # reaches lengths past the old fixed 8KiB cap.
     src = (
         "fn main() {\n"
-        "    let mut a = String::from(\"x\");\n"
+        "    let mut a = \"x\".to_string();\n"
         "    for _ in 0..13 { a = format!(\"{}{}\", a, a); }\n"
         "    assert_eq!(a.len(), 8192);\n"
         "    a = format!(\"{}{}\", a, a);\n"
