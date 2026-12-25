@@ -206,8 +206,12 @@ int cf_safe_check_load(const char *name) {
 int cf_safe_check_output(const char *path) {
     if (!g_cf.safe_mode || !path || !path[0]) return 1;
     char *canonical = canonicalize(path);
+    struct stat out, in;
+    bool exists = stat(path, &out) == 0;
     for (uint32_t i = 0; i < g_cf.safe_input_count; i++) {
-        if (!strcmp(canonical, g_cf.safe_inputs[i])) {
+        if (!strcmp(canonical, g_cf.safe_inputs[i]) ||
+            (exists && !stat(g_cf.safe_inputs[i], &in) &&
+             out.st_dev == in.st_dev && out.st_ino == in.st_ino)) {
             free(canonical);
             cf_die(0, "--safe: output '%s' is an input file", path);
         }

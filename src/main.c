@@ -235,6 +235,7 @@ static void write_wasm_js_glue(const char *wasm_path) {
         snprintf(js_path, sizeof(js_path), "%.*s.mjs", (int)(n - 5), wasm_path);
     else
         snprintf(js_path, sizeof(js_path), "%s.mjs", wasm_path);
+    cf_safe_check_output(js_path);
     FILE *fp = fopen(js_path, "w");
     if (!fp) {
         fprintf(stderr, "cfabric: warning: cannot write WASM JS glue '%s'\n", js_path);
@@ -3930,6 +3931,7 @@ int main(int argc, char **argv) {
         bool trailing_rtl_path = (g_cf.cli_flags & CLI_VERILOG) && !out_path &&
                                  prog_arg_start == argc - 2 && prog_arg_start >= 0 &&
                                  !strcmp(argv[prog_arg_start], "-o");
+        if (trailing_rtl_path) out_path = argv[prog_arg_start + 1];
         if (prog_arg_start < argc && !trailing_rtl_path)
             cf_die(0, "--safe: program arguments are not accepted; safe mode never runs the program");
         for (int r = 0; r < g_safe_root_count; r++) cf_safe_add_root(g_safe_roots[r]);
@@ -4379,6 +4381,7 @@ int main(int argc, char **argv) {
     if ((g_cf.target_arch == ARCH_LLVM || cf_target_dos32()) && out_path && input_arg &&
         !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
         cf_die(0, "output '%s' is the input source file", out_path);
+    cf_safe_check_output(out_path);
     CfLanguage rt_lang = (g_cf.cli_flags & CLI_INLINE_CODE) ? g_language
                        : (input_arg ? input_language(input_arg) : CF_LANG_AUTO);
     /* The TypeScript runtime has one form now: the catalog's. */
@@ -4581,6 +4584,7 @@ int main(int argc, char **argv) {
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
     }
     const char *source = input_arg;
+    cf_safe_check_output(out_path);
     if (lang == CF_LANG_V && !(g_cf.cli_flags & CLI_INLINE_CODE)) {
         source = NULL; /* The V loader owns its files and accepts directories. */
     } else if (!(g_cf.cli_flags & CLI_INLINE_CODE) && !vala_input_count) {
@@ -4907,6 +4911,7 @@ static int emit_or_run(const char *input_arg, const char *out_path,
         cf_jvm_stat_ins = cf_jvm_stat_locals = cf_jvm_stat_methods = cf_jvm_stat_fused = 0;
         if (!cf_jvm_emit(err, sizeof(err))) cf_die(0, "%s", err[0] ? err : "JVM emission failed");
         if (!out_path) out_path = "CFProgram.class";
+        cf_safe_check_output(out_path);
         if (!cf_jvm_write(out_path, err, sizeof(err))) cf_die(0, "%s", err);
         if (g_cf.cli_flags & CLI_DUMP_STATS) {
             fprintf(stderr, "[CFabric JVM] compile=%.1f us | methods=%u ir=%u locals=%u "
