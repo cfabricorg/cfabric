@@ -2160,6 +2160,49 @@ static void let_statement(Lower *l, const RsStmt *s) {
                 fid = l->locals[li].fn_id - 1;
             else
                 fid = find_fn_idx(l->mod, e);
+        } else if (e->kind == RS_EXPR_PATH && !e->u.path.is_call &&
+                   e->u.path.type_name && e->u.path.member) {
+            /* Assoc-fn item used as a value (`let g = Foo::foo;`):
+             * record the fn index so indirect calls through the
+             * binding dispatch directly (trait declarations are
+             * re-dispatched to the impl there). */
+            if (e->u.path.type_len + 2 + e->u.path.member_len < 1024) {
+                char mm9[1024];
+                size_t mnn9 = e->u.path.type_len + 2 + e->u.path.member_len;
+                memcpy(mm9, e->u.path.type_name, e->u.path.type_len);
+                mm9[e->u.path.type_len] = '_';
+                mm9[e->u.path.type_len + 1] = '_';
+                memcpy(mm9 + e->u.path.type_len + 2, e->u.path.member,
+                       e->u.path.member_len);
+                for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                    const RsFn *cf9 = &l->mod->fns[fi9];
+                    if (cf9->name_len == mnn9 &&
+                        memcmp(cf9->name, mm9, mnn9) == 0) {
+                        fid = (int)fi9;
+                        break;
+                    }
+                }
+                if (fid < 0 && rs_find_trait(l->mod, e->u.path.type_name,
+                                             e->u.path.type_len) >= 0) {
+                    /* Trait method item: no declaration fn exists.
+                     * Bind any impl of the method as a marker; calls
+                     * through the binding re-dispatch by argument
+                     * type (see lower_indirect_call). */
+                    size_t ml9 = e->u.path.member_len;
+                    for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                        const RsFn *cf9 = &l->mod->fns[fi9];
+                        if (cf9->is_trait_impl && cf9->param_count >= 1 &&
+                            cf9->name_len > ml9 + 2 &&
+                            cf9->name[cf9->name_len - ml9 - 2] == '_' &&
+                            cf9->name[cf9->name_len - ml9 - 1] == '_' &&
+                            memcmp(cf9->name + cf9->name_len - ml9,
+                                   e->u.path.member, ml9) == 0) {
+                            fid = (int)fi9;
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if (fid >= 0) b.fn_id = fid + 1;
     }

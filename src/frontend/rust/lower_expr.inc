@@ -10751,21 +10751,95 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
         /* The checker may have rewritten the callee name to a monomorphized
          * instance (generic fn bound as a value); prefer that over the
          * template recorded on the binding. */
+        const RsFn *tfn9 = NULL;
         int nfid = find_fn_idx(l->mod, e->u.call.callee_expr);
         if (nfid >= 0 && l->mod->fns[nfid].closure_cap_count == 0 &&
             l->mod->fns[nfid].type_param_count == 0) {
-            Value rv = invoke(l, &l->mod->fns[nfid], NULL, &e->u.call.args);
-            if (rv.type.kind != ret.kind || rv.type.id != ret.id)
-                return convert(l, ret, rv);
-            return rv;
+            tfn9 = &l->mod->fns[nfid];
+        } else {
+            Binding *bp = &l->locals[e->u.call.callee_expr->binding];
+            if (bp->fn_id > 0)
+                tfn9 = &l->mod->fns[bp->fn_id - 1];
         }
-        Binding *bp = &l->locals[e->u.call.callee_expr->binding];
-        if (bp->fn_id > 0) {
-            const RsFn *bfn = &l->mod->fns[bp->fn_id - 1];
+        if (tfn9) {
+            /* A trait method used as a value (`let g = Foo::foo;`)
+             * binds the trait declaration fn, whose body is empty:
+             * dispatch to the impl for the first argument's pointee
+             * type instead of invoking the declaration. */
+            const RsFn *use9 = tfn9;
+            if (tfn9->closure_cap_count == 0 &&
+                e->u.call.args.count >= 1) {
+                size_t cut9 = tfn9->name_len;
+                for (size_t ci9 = 0; ci9 + 1 < tfn9->name_len; ci9++)
+                    if (tfn9->name[ci9] == '_' && tfn9->name[ci9 + 1] == '_') {
+                        cut9 = ci9;
+                        break;
+                    }
+                bool traitish9 =
+                    (cut9 < tfn9->name_len &&
+                     rs_find_trait(l->mod, tfn9->name, cut9) >= 0) ||
+                    tfn9->is_trait_impl;
+                if (cut9 < tfn9->name_len && traitish9) {
+                    const RsExpr *a0e = e->u.call.args.items[0];
+                    Type a0t = expr_type(a0e);
+                    const char *tn9 = NULL;
+                    size_t tl9 = 0;
+                    if (a0t.kind == RS_TY_PTR && a0t.id >= 0 &&
+                        (size_t)a0t.id < l->mod->ptr_count) {
+                        int esid = l->mod->ptrs[a0t.id].elem_struct_id;
+                        RsTypeKind ek = l->mod->ptrs[a0t.id].elem_type;
+                        if (ek == RS_TY_STRUCT && esid >= 0 &&
+                            (size_t)esid < l->mod->struct_count) {
+                            tn9 = l->mod->structs[esid].name;
+                            tl9 = l->mod->structs[esid].name_len;
+                        } else if (ek == RS_TY_ENUM && esid >= 0 &&
+                                   (size_t)esid < l->mod->enum_count) {
+                            tn9 = l->mod->enums[esid].name;
+                            tl9 = l->mod->enums[esid].name_len;
+                        }
+                    } else if (a0t.kind == RS_TY_STRUCT && a0t.id >= 0 &&
+                               (size_t)a0t.id < l->mod->struct_count) {
+                        tn9 = l->mod->structs[a0t.id].name;
+                        tl9 = l->mod->structs[a0t.id].name_len;
+                    }
+                    if (tn9 && !(tl9 == cut9 &&
+                                  memcmp(tn9, tfn9->name, tl9) == 0)) {
+                        size_t mcut9 = cut9;
+                        for (size_t ci9 = cut9 + 2; ci9 + 1 < tfn9->name_len; ci9++)
+                            if (tfn9->name[ci9] == '_' &&
+                                tfn9->name[ci9 + 1] == '_')
+                                mcut9 = ci9;
+                        const char *mn9 = tfn9->name + mcut9 + 2;
+                        size_t ml9 = tfn9->name_len - mcut9 - 2;
+                        if (tl9 + 2 + ml9 < 1024) {
+                            char mm9[1024];
+                            int mnn9 = snprintf(mm9, sizeof(mm9), "%.*s__%.*s",
+                                                (int)tl9, tn9, (int)ml9, mn9);
+                            const RsFn *impl9 = NULL;
+                            if (mnn9 > 0) {
+                                for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                                    const RsFn *cf9 = &l->mod->fns[fi9];
+                                    if (cf9->name_len == (size_t)mnn9 &&
+                                        memcmp(cf9->name, mm9, (size_t)mnn9) == 0 &&
+                                        cf9->is_trait_impl &&
+                                        cf9->param_count ==
+                                            e->u.call.args.count) {
+                                        impl9 = cf9;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (impl9 && impl9->param_count ==
+                                             e->u.call.args.count)
+                                use9 = impl9;
+                        }
+                    }
+                }
+            }
             /* invoke forwards captures by reference from the current
              * locals, so captured closures called through their binding
              * can (and must) be invoked directly. */
-            Value rv = invoke(l, bfn, NULL, &e->u.call.args);
+            Value rv = invoke(l, use9, NULL, &e->u.call.args);
             if (rv.type.kind != ret.kind || rv.type.id != ret.id)
                 return convert(l, ret, rv);
             return rv;

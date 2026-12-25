@@ -8517,6 +8517,28 @@ def test_general_module_path_macro():
     run_rs(src, expect_out="ok")
 
 
+def test_general_trait_method_value_dispatch():
+    # A trait method taken as a value (`let g = Foo::foo;`) has no
+    # declaration fn; calls through the binding must dispatch to
+    # the impl for the argument's type.
+    src = (
+        "trait Foo { fn foo(&self) -> usize; }\n"
+        "struct A(usize);\n"
+        "impl A { fn bar(&self) -> usize { self.0 } }\n"
+        "impl Foo for A { fn foo(&self) -> usize { self.0 * 2 } }\n"
+        "fn main() {\n"
+        "    let a = A(21);\n"
+        "    assert!(Foo::foo(&a) == 42);\n"
+        "    let g = Foo::foo;\n"
+        "    assert!(g(&a) == 42);\n"
+        "    let h = A::bar;\n"
+        "    assert!(h(&a) == 21);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8847,6 +8869,7 @@ def main():
     test_general_tuple_pattern_drop_count()
     test_general_blanket_impl_primitive_receiver()
     test_general_module_path_macro()
+    test_general_trait_method_value_dispatch()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
