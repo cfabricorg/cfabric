@@ -14,6 +14,18 @@ static void wr64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 static void wr16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 
 /* --- IA-32 (ELF32) --------------------------------------------------------- */
+static unsigned x86_field_size(uint32_t type) {
+    return type == 22 ? 1 : type == 20 ? 2 : 4;
+}
+
+static unsigned arm64_field_size(uint32_t type) {
+    return type == 259 ? 2 : type == 257 || type == 260 ? 8 : 4;
+}
+
+static unsigned rv64_field_size(uint32_t type) {
+    return type == 2 || type == 18 || type == 19 ? 8 : 4;
+}
+
 static bool apply_x86(uint8_t *loc, uint32_t type, uint64_t S, int64_t A, uint64_t P) {
     switch (type) {
     case 0:  return true;                                     /* R_386_NONE */
@@ -216,10 +228,10 @@ static bool apply_s390x(uint8_t *loc, uint32_t type, uint64_t S, int64_t A, uint
 
 /* --- Target table ---------------------------------------------------------- */
 static const CfLinkTarget s_targets[] = {
-    { "i386",     3,               false, false, apply_x86,   NULL },
+    { "i386",     3,               false, false, apply_x86, x86_field_size },
     { "arm",      40,              false, false, apply_arm,   NULL },
-    { "aarch64",  183,             true,  false, apply_arm64, NULL },
-    { "riscv64",  243,             true,  false, apply_rv64,  NULL },
+    { "aarch64",  183,             true,  false, apply_arm64, arm64_field_size },
+    { "riscv64",  243,             true,  false, apply_rv64, rv64_field_size },
     { "s390x",    CF_LINK_EM_S390, true,  true,  apply_s390x, s390x_field_size },
 };
 

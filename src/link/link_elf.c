@@ -256,12 +256,19 @@ static bool parse_elf(const uint8_t *d, size_t size, const char *label, CfLinkMo
                 rel.addend = rela ? (int32_t)rd32(p + 8, be) : 0;
             }
             /* REL addends live in the relocated field. */
+            const CfLinkTarget *arch = cf_link_target_for_machine(machine);
+            unsigned width = arch && arch->field_size ? arch->field_size(rel.type) : (is64 ? 8 : 4);
             if (!rela && target < shnum && sh[target].type == SHT_PROGBITS &&
                 sh[target].offset <= size && sh[target].size <= size - sh[target].offset &&
                 rel.offset <= sh[target].size &&
-                (is64 ? 8u : 4u) <= sh[target].size - rel.offset) {
+                width && width <= sh[target].size - rel.offset) {
                 const uint8_t *f = d + sh[target].offset + rel.offset;
-                rel.addend = is64 ? (int64_t)rd64(f, be) : (int64_t)(int32_t)rd32(f, be);
+                switch (width) {
+                case 1: rel.addend = (int8_t)*f; break;
+                case 2: rel.addend = (int16_t)rd16(f, be); break;
+                case 4: rel.addend = (int32_t)rd32(f, be); break;
+                case 8: rel.addend = (int64_t)rd64(f, be); break;
+                }
             }
             if (relcount == relcap) {
                 relcap = relcap ? relcap * 2 : 256;
