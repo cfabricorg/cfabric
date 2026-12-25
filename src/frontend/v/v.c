@@ -4068,7 +4068,9 @@ static VValue global_value(VParser *p, const VGlobal *global) {
         VValue value = load_field(p, address, &(VField){.type = global->type});
         value.writable = record_type(single_pointer_target(value.type));
         if (record_type(value.type)) {
-            value = snapshot_record(p, value);
+            if (kind(p) == '.' && !option_type(value.type)) {
+                value.writable = value.addressable_record = value.stable_record = true;
+            } else value = snapshot_record(p, value);
             value.global_record = !option_type(value.type);
         }
         return value;
@@ -6639,6 +6641,10 @@ static VValue mutable_argument(VParser *p, VValue value) {
 
 static VValue mutable_field_address(VParser *p, VType type, int at);
 
+static bool comptime_struct_type(VType type);
+static VValue subscript_expression(VParser *p, int at);
+static void check_index_bounds(VParser *p, VValue collection, VValue index, int at);
+
 static VValue mutable_cell_argument(VParser *p, VType type, int at) {
     unsigned groups = 0;
     while (take(p, '(')) groups++;
@@ -6665,6 +6671,19 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         store_field(p, address, &(VField){.type = type}, value);
     } else if (kind(p) == V_NAME && peek(p) == '.') {
         address = mutable_field_address(p, type, at);
+    } else if (kind(p) == V_NAME && peek(p) == '[' && c_pointer(type)) {
+        VToken name = token(p);
+        int id = find_local(p, name.text);
+        if (id < 0 || !p->locals[id].mutable || !array_type(p->locals[id].type) ||
+            array_of(p->locals[id].type).element != type)
+            cf_die(at, "V: expected a mutable array of %s", type_name(type));
+        VValue array = local_value(p, id);
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        VValue index = subscript_expression(p, at);
+        expect(p, ']', "']' after mutable array element");
+        check_index_bounds(p, array, index, at);
+        address = element_address(p, array, index);
     } else if (enum_type(type) && kind(p) == V_NAME && peek(p) == '[') {
         VValue value = expression(p, 1);
         if (!value.scalar_address || type != value.type)
@@ -6674,9 +6693,13 @@ static VValue mutable_cell_argument(VParser *p, VType type, int at) {
         VToken name = expect(p, V_NAME, "a mutable argument variable");
         int index = find_local(p, name.text);
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
-        if (!local || !local->mutable || local->type != type)
+        if (local && local->mutable && pointer_type(local->type) &&
+            pointer_types.data[underlying(local->type) - VT_POINTER_BASE].pointee == type) {
+            address = local_value(p, index);
+            guard_or_panic(p, address.wire, "nil mutable argument");
+        } else if (!local || !local->mutable || local->type != type)
             cf_die(at, "V: mut argument must be a mutable variable of type %s", type_name(type));
-        if (local->element_ref) address = read_slot(p, VT_POINTER, index);
+        else if (local->element_ref) address = read_slot(p, VT_POINTER, index);
         else if (underlying(type) == VT_STRING) address = address_string_local(p, (uint16_t)index, at);
         else if (c_pointer(type) && local->scalar_address_slot) address = address_scalar_local(p, local, at);
         else if (local->scalar_offset) address = scalar_local_address(p, local);
@@ -6896,6 +6919,11 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 args[i] = snapshot_array_value(p, coerce(p, params[i], item, at, false));
             }
             continue;
+        }
+        if (mutable && comptime_struct_type(type) &&
+            (underlying(value.type) == VT_POINTER || value.type == VT_NIL)) {
+            value.type = type;
+            value.writable = value.addressable_record = true;
         }
         if (!mutable) value = embedded_argument(p, value, type, at);
         if (!mutable && type == VT_POINTER) value = void_pointer_argument(p, value, false, at);
@@ -8066,7 +8094,6 @@ static double float_literal(VToken tok) {
 
 static VValue interpolate_string(VParser *p, VToken text);
 static bool parenthesized_index_update(VParser *p, bool lower);
-static bool comptime_struct_type(VType type);
 
 /* T{} for a pointer type builds a distinct chain of pointer slots. The
  * innermost reference owns a default aggregate or is nil for a scalar. */
@@ -10288,7 +10315,8 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
             value.writable = false;
             continue;
         }
-        if (channel_type(value.type)) {
+        if (channel_type(value.type) && !(alias_type(value.type) && kind(p) == '(' &&
+            find_method(p, value, member, false) >= 0)) {
             value = channel_member(p, value, member);
             continue;
         }

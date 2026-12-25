@@ -354,7 +354,8 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
                 names[++count] = expect(p, V_NAME, "a parameter name").text;
             } while (take(p, ','));
             bool reference = kind(p) == '&' || kind(p) == V_AND;
-            VType type = parse_parameter_type(p, mutable, &function.variadic);
+            VType type = parse_parameter_type(p, mutable && !shared, &function.variadic);
+            if (shared && function.variadic) cf_die(name.line, "V: variadic parameters cannot be shared");
             if (function.variadic && count != first + 1)
                 cf_die(line(p), "V: a variadic parameter must have one name");
             for (uint8_t i = first; i < count; i++) {
