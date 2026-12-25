@@ -565,6 +565,7 @@ static bool s_parsing_bound_args = false;
 
 
 
+static void parse_impl(RsParser *p);
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
 
 static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_enum,
@@ -22162,13 +22163,23 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
         if (tok.kind == RS_TOK_TRAIT || tok.kind == RS_TOK_IMPL) {
 
-            /* Local trait/impl items (often compile-time assertions inside
+            /* Local trait items are compile-time assertions and do
 
-             * generic functions) do not affect the emitted IR subset. */
+             * not affect emitted IR; local impls are real items
 
-            advance(p);
+             * whose methods must register (fn-local inherent impls). */
 
-            skip_parser_item_tail(p);
+            if (tok.kind == RS_TOK_IMPL) {
+
+                parse_impl(p);
+
+            } else {
+
+                advance(p);
+
+                skip_parser_item_tail(p);
+
+            }
 
             continue;
 

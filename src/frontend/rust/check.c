@@ -11215,7 +11215,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_METHOD_CALL: {
 
+
         check_expr(ctx, e->u.method_call.receiver);
+
         RsExpr *mrecv = e->u.method_call.receiver;
         /* Exact-receiver trait impls on reference targets
          * (`impl Trait for &Foo`): registered under a synthetic
@@ -16553,6 +16555,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t flen = ctlen + 2 + mlen;
         const RsFn *fn = find_fn(ctx->mod, mangled, flen);
 
+
+
         if (!fn) fn = find_fn_incl_generic(ctx->mod, mangled, flen);
         if (!fn || fn->param_count != e->u.method_call.args.count + 1)
             fn = find_overloaded_method(ctx->mod, tname, ctlen,
@@ -17188,6 +17192,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->u.method_call.recv_is_ref = fn->params[0].is_ref;
 
         e->callee = fn;
+
 
 
         e->type = fn->ret_type;
