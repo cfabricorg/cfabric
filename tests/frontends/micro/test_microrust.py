@@ -6695,6 +6695,19 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_glob_reexport_variant_path():
+    # Variants of an enum glob-re-exported through an intermediate
+    # module resolve by qualified path (m::A, m::B(x)).
+    src = (
+        "mod m2 { pub enum Foo { A, B(isize) } }\n"
+        "mod m { pub use m2::Foo::*; }\n"
+        "fn f(x: m2::Foo) { match x { m::A => println!(\"a\"), m::B(_) => println!(\"b\") } }\n"
+        "fn main() { f(m::A); std::process::exit(0); }\n"
+    )
+    run_rs(src, expect_out="a")
+    run_rs(src.replace("f(m::A);", "f(m::B(3));"), expect_out="b")
+
+
 def test_general_macro_ty_fragment_generics():
     # A $t:ty fragment captures a full generic type including
     # commas inside angle brackets.
@@ -7676,6 +7689,7 @@ def main():
     test_general_range_values_equality()
     test_general_absolute_path_and_fn_impl()
     test_general_macro_ty_fragment_generics()
+    test_general_glob_reexport_variant_path()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

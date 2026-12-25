@@ -14448,9 +14448,28 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
                 RsMgItem *it = &s_mg.items[mi];
 
-                if (it->home_module != pres.target_module ||
+                bool home_ok9 = it->home_module == pres.target_module;
 
-                    it->kind != RS_MG_ITEM_ENUM)
+                if (!home_ok9 && it->kind == RS_MG_ITEM_ENUM) {
+                    /* Enum glob-re-exported through the prefix module
+                     * (`pub use m2::Foo::*` in m, then `m::A`): the enum
+                     * lives in the glob target module. */
+                    for (int ui9 = 0; ui9 < s_mg.use_count; ui9++) {
+                        const RsMgUse *u9 = &s_mg.uses[ui9];
+
+                        if (!u9->is_glob || !u9->resolved ||
+                            u9->module != pres.target_module ||
+                            u9->seg_count == 0)
+                            continue;
+                        const char *en9 = u9->segs[u9->seg_count - 1];
+                        size_t enl9 = u9->lens[u9->seg_count - 1];
+
+                        if (enl9 == it->len && memcmp(en9, it->name, enl9) == 0)
+                            home_ok9 = true;
+                    }
+                }
+
+                if (!home_ok9 || it->kind != RS_MG_ITEM_ENUM)
 
                     continue;
 
