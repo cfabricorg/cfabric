@@ -15,6 +15,7 @@ typedef struct {
     VTypeParams type_params;
     VAttributes attrs;
     uint16_t file, module;
+    uint8_t explicit_count, explicit_slots[V_MAX_TYPE_PARAMS];
     uint8_t receiver_params, receiver_slots[V_MAX_TYPE_PARAMS];
     bool public;
 } VGenericFunction;
@@ -646,6 +647,7 @@ static bool register_generic_function(VParser *p, bool public, VAttributes attrs
                 index = generic.type_params.count++;
                 generic.type_params.names[index] = param;
             }
+            generic.explicit_slots[generic.explicit_count++] = index;
             generic.type_params.constraints[index] = explicit.constraints[i];
         }
     }
@@ -1782,12 +1784,21 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
     if (!bind_receiver_types(receiver, generic, &bindings))
         cf_die(name.line, "V: generic method requires a specialized receiver");
     if (explicit_types) {
-        if (generic->receiver_params && generic->receiver_params == bindings.params.count) {
+        if (generic->explicit_count) {
+            VTypeBindings explicit = {.params.count = generic->explicit_count};
+            parse_type_arguments(p, &explicit, 0);
+            for (uint8_t i = 0; i < generic->explicit_count; i++) {
+                uint8_t slot = generic->explicit_slots[i];
+                if (bindings.types[slot] && bindings.types[slot] != explicit.types[i])
+                    cf_die(name.line, "V: explicit type arguments do not match the receiver");
+                bindings.types[slot] = explicit.types[i];
+            }
+        } else {
             VTypeBindings explicit = {.params = generic->type_params};
             parse_type_arguments(p, &explicit, 0);
             if (memcmp(explicit.types, bindings.types, bindings.params.count * sizeof(*bindings.types)))
                 cf_die(name.line, "V: explicit type arguments do not match the receiver");
-        } else parse_type_arguments(p, &bindings, generic->receiver_params);
+        }
     } else if (callback) {
         infer_callback_bindings(&bindings, module, generic->parameters, callback);
         for (unsigned i = 0; i < bindings.params.count; i++)

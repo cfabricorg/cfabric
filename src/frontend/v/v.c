@@ -8584,7 +8584,7 @@ static VValue operand(VParser *p) {
                     int id = find_method(p, (VValue){.type = bound}, method, true);
                     return function_reference(p, id, method);
                 }
-                if ((enum_type(bound) || record_type(bound)) && peek(p) == '(') {
+                if ((alias_type(bound) || enum_type(bound) || record_type(bound)) && peek(p) == '(') {
                     uint16_t module = alias_type(bound) ? alias_of(bound)->module : record_of(bound)->module;
                     VToken owner = {.kind = V_NAME, .line = tok.line, .text = cf_str_cstr(type_name(bound))};
                     return parse_type_member(p, module, owner);
