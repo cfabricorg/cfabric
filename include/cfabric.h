@@ -55,6 +55,9 @@ int cf_set_safe_policy(const CfSafePolicy *policy);
 /* Run the global initializer core of the most recent JIT compile.
  * Refused (see cf_last_error()) while safe mode is on. */
 void cf_run_global_initializers(void);
+/* Disable safe mode on this session after trusting its image. Returns -1
+ * if safety is still enabled or the last build failed. */
+int cf_session_run_global_initializers(CfSession *session);
 int cf_session_compile(CfSession *session, const char *source);
 int cf_session_link_files(CfSession *session, const char *const *paths, int n,
                           const char *const *inc_dirs, int n_inc,

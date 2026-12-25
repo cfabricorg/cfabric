@@ -41,6 +41,7 @@ typedef struct {
     void (*growth)(CfSession *, int);
     void (*diagnostic)(CfSession *, CfDiagnosticHandler, void *);
     int (*safe)(CfSession *, const CfSafePolicy *);
+    int (*initialize)(CfSession *);
 } SessionOps;
 
 typedef struct {
@@ -236,15 +237,35 @@ static void local_set_diagnostic_handler(CfSession *s, CfDiagnosticHandler handl
     s->link.user = user;
 }
 
+static int local_initialize(CfSession *s) {
+    enter_session(s);
+    int rc = 0;
+    if (g_cf.safe_mode || cf_result_kind == CF_RESULT_NONE) {
+        strcpy(g_cf.last_err, g_cf.safe_mode ? "--safe: cannot run initializers" :
+                                              "cfabric: no successful build");
+        rc = -1;
+    } else if (cf_result_kind == CF_RESULT_LINK) {
+        cf_link_run_initializers();
+    } else {
+        cf_run_global_initializers();
+    }
+    leave_session();
+    return rc;
+}
+
+int cf_session_run_global_initializers(CfSession *s) {
+    return s ? s->worker->ops->initialize(s) : -1;
+}
+
 static const SessionOps local_ops = {
     &g_cf, CFABRIC_VERSION, local_create, local_destroy, local_add_symbol,
     local_compile, local_link_files, local_get_fn, local_last_error,
     local_set_buffer_growth, local_set_diagnostic_handler,
-    local_set_safe_policy
+    local_set_safe_policy, local_initialize
 };
 
 /* Version the private dispatch ABI independently of the public interface. */
-const SessionOps *cf_session_worker_v1(void) { return &local_ops; }
+const SessionOps *cf_session_worker_v2(void) { return &local_ops; }
 
 static Worker workers[8] = {{&local_ops, 0}};
 static unsigned worker_count = 1;
@@ -255,7 +276,7 @@ int cf_session_add_worker(const char *path) {
     void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!handle) return -1;
     const SessionOps *(*get_ops)(void) =
-        (const SessionOps *(*)(void))dlsym(handle, "cf_session_worker_v1");
+        (const SessionOps *(*)(void))dlsym(handle, "cf_session_worker_v2");
     const SessionOps *ops = get_ops ? get_ops() : NULL;
     int accepted = 0;
     if (ops && !strcmp(ops->version, CFABRIC_VERSION)) {

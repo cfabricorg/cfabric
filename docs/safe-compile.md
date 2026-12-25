@@ -96,7 +96,10 @@ With a policy enabled, `cf_compile*` does not run the global
 initializer core (call `cf_run_global_initializers()` yourself when
 you are ready), and `cf_link_files(..., emit_only=0)` fails — pass
 `emit_only=1`. Input directories and link include directories are
-added as roots automatically. Policies are per-session.
+added as roots automatically. Policies are per-session. Once you trust
+the result, disable the policy on that session and call
+`cf_session_run_global_initializers(session)`. It returns -1 while safe
+mode is enabled or if the last build failed.
 
 ## Examples
 
