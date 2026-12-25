@@ -4860,6 +4860,26 @@ static void reserve_fn_slots(RsModule *mod, size_t extra) {
     mod->fn_cap = ncap;
 }
 
+/* Element whose type came from the i64/f64 literal default
+ * (possibly behind a borrow): such elements must not poison
+ * container element type unification against later concrete
+ * elements. */
+static bool expr_is_literal_default_type(RsCheckCtx *ctx, const RsExpr *el) {
+    const RsExpr *core = el;
+    while (core && core->kind == RS_EXPR_BORROW)
+        core = core->u.borrow.expr;
+    if (!core) return false;
+    RsTypeKind want = core->kind == RS_EXPR_INT ? RS_TY_I64 :
+                      core->kind == RS_EXPR_FLOAT ? RS_TY_F64 :
+                      RS_TY_INFER;
+    if (rs_type_is_unresolved(want)) return false;
+    if (el->type == want) return true;
+    if (el->type == RS_TY_PTR && el->struct_id >= 0 &&
+        (size_t)el->struct_id < ctx->mod->ptr_count)
+        return ctx->mod->ptrs[el->struct_id].elem_type == want;
+    return false;
+}
+
 /* Deep unresolved check (placeholder template arguments included),
  * mirroring mono_type_has_unresolved in mono.c. */
 static bool check_type_has_unresolved(const RsModule *mod, RsTypeKind ty,
@@ -8401,12 +8421,42 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
             check_expr(ctx, e->u.array_lit.elems.items[i]);
         }
+        /* Unify element type past literal defaults (see VEC_LIT):
+         * a concrete later element wins over an earlier literal. */
+        {
+            RsTypeKind aety = RS_TY_INFER;
+            int aesid = -1;
+            for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
+                const RsExpr *el = e->u.array_lit.elems.items[i];
+                if (rs_type_is_unresolved(el->type)) continue;
+                if (rs_type_is_unresolved(aety)) {
+                    aety = el->type;
+                    aesid = el->struct_id;
+                }
+                if (!expr_is_literal_default_type(ctx, el)) {
+                    aety = el->type;
+                    aesid = el->struct_id;
+                    break;
+                }
+            }
+            if (!rs_type_is_unresolved(aety)) {
+                for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
+                    const RsExpr *el = e->u.array_lit.elems.items[i];
+                    if (el->type != aety || el->struct_id != aesid) {
+                        contextualize_expr(ctx->mod, el, aety, aesid);
+                        check_expr(ctx, el);
+                    }
+                }
+                e->elem_type = aety;
+                e->elem_struct_id = aesid;
+            }
+        }
         e->type = RS_TY_ARRAY;
         e->array_len = e->u.array_lit.elems.count;
-        if (e->u.array_lit.elems.count > 0) {
+        if (e->u.array_lit.elems.count > 0 && rs_type_is_unresolved(e->elem_type)) {
             e->elem_type = e->u.array_lit.elems.items[0]->type;
             e->elem_struct_id = e->u.array_lit.elems.items[0]->struct_id;
-        } else {
+        } else if (e->u.array_lit.elems.count == 0) {
             e->elem_type = RS_TY_INFER;
             e->elem_struct_id = -1;
         }
@@ -8486,25 +8536,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     const RsExpr *el = e->u.vec_lit.elems.items[i];
                     check_expr(ctx, el);
                     if (rs_type_is_unresolved(el->type)) continue;
-                    const RsExpr *core = el;
-                    while (core && core->kind == RS_EXPR_BORROW)
-                        core = core->u.borrow.expr;
-                    bool lit_default = false;
-                    if (core && core->kind == RS_EXPR_INT) {
-                        lit_default = el->type == RS_TY_I64;
-                        if (!lit_default && el->type == RS_TY_PTR &&
-                            el->struct_id >= 0 &&
-                            (size_t)el->struct_id < ctx->mod->ptr_count)
-                            lit_default = ctx->mod->ptrs[el->struct_id]
-                                              .elem_type == RS_TY_I64;
-                    } else if (core && core->kind == RS_EXPR_FLOAT) {
-                        lit_default = el->type == RS_TY_F64;
-                        if (!lit_default && el->type == RS_TY_PTR &&
-                            el->struct_id >= 0 &&
-                            (size_t)el->struct_id < ctx->mod->ptr_count)
-                            lit_default = ctx->mod->ptrs[el->struct_id]
-                                              .elem_type == RS_TY_F64;
-                    }
+                    bool lit_default =
+                        expr_is_literal_default_type(ctx, el);
                     if (!lit_default) {
                         ety = el->type;
                         esid = el->struct_id;
