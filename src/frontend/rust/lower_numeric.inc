@@ -1798,9 +1798,27 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
     if (wide(t)) return wide_binary(l, op, a, b);
     /* User PartialEq/PartialOrd impls take precedence over structural
      * comparison for ==, !=, <, <=, >, >= on struct/enum operands. */
+    bool core_optres9 = false;
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed9 = &l->mod->enums[t.id];
+        const char *nm9 = ed9->name;
+        size_t nl9 = ed9->name_len;
+        if (ed9->is_instance && ed9->template_eid >= 0 &&
+            (size_t)ed9->template_eid < l->mod->enum_count) {
+            nm9 = l->mod->enums[ed9->template_eid].name;
+            nl9 = l->mod->enums[ed9->template_eid].name_len;
+        }
+        for (size_t ni9 = 1; ni9 + 1 < nl9; ni9++)
+            if (nm9[ni9] == '_' && nm9[ni9 + 1] == '_') { nl9 = ni9; break; }
+        core_optres9 = nl9 == 6 && (memcmp(nm9, "Option", 6) == 0 ||
+                                     memcmp(nm9, "Result", 6) == 0);
+    }
     if (op >= RS_BIN_EQ && op <= RS_BIN_GE &&
         (t.kind == RS_TY_STRUCT || t.kind == RS_TY_ENUM) && t.id >= 0 &&
-        b.type.kind == t.kind) {
+        b.type.kind == t.kind && !core_optres9) {
+        /* Core Option/Result compare structurally below; invoking a
+         * generic PartialEq template for them crashes. */
         const char *cmname = op == RS_BIN_EQ ? "eq" : op == RS_BIN_NEQ ? "ne"
             : op == RS_BIN_LT ? "lt" : op == RS_BIN_LE ? "le"
             : op == RS_BIN_GT ? "gt" : "ge";
