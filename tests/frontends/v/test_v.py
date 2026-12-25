@@ -6205,6 +6205,23 @@ fn main() {}
     assert "GLOB_ADDR" in marked.stderr, marked
 
 
+def test_voidptr_argument_storage():
+    run(CFABRIC, "--lang=v", "-e", """
+fn read(args ...voidptr) {
+    unsafe {
+        assert *(&int(args[0])) == -3
+        assert *(&f64(args[1])) == 1.5
+        assert *(&string(args[2])) == 'text'
+        assert *(&int(args[3])) == 8
+    }
+}
+fn main() {
+    x := 8
+    read(i8(-3), f32(1.5), 'text', &x)
+}
+""")
+
+
 def test_inline_fields_and_reference_membership():
     run(CFABRIC, "--lang=v", "-e", r"""
 /* disabled
@@ -7707,6 +7724,7 @@ def main():
     test_v_reflected_arguments()
     test_constant_initialization()
     test_program_arguments()
+    test_voidptr_argument_storage()
     test_inline_fields_and_reference_membership()
     test_instrumentation_attributes()
     test_conditional_functions()

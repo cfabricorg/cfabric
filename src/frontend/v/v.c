@@ -6550,6 +6550,28 @@ static bool array_reference_argument(VType target, VType source) {
                               array_of(target).element == array_of(source).element));
 }
 
+/* V voidptr parameters borrow an address. Values without stable storage
+ * need a retained cell, including promoted scalars in a variadic tail. */
+static VValue void_pointer_argument(VParser *p, VValue value, bool variadic, int at) {
+    if (c_pointer(value.type) || callback_type(value.type)) return value;
+    if (array_type(value.type))
+        return (VValue){.type = VT_POINTER, .wire = array_data(p, value)};
+    if (record_type(value.type)) {
+        if (!value.stable_record && !value.addressable_record)
+            value = retain_record_storage(p, value, at);
+        return (VValue){.type = VT_POINTER, .wire = value.wire};
+    }
+    VType base = underlying(value.type);
+    if (base == VT_STRING) return allocate_string_reference(p, value, VT_POINTER, at);
+    if (!integer_width(base) && !floating(base) && base != VT_BOOL && base != VT_RUNE) return value;
+    if (variadic) {
+        if (base == VT_F32) value = coerce(p, VT_F64, value, at, true);
+        else if (cf_type_size(abi_type(base)) < cf_type_size(abi_type(VT_INT)))
+            value.type = VT_INT;
+    }
+    return scalar_reference_copy(p, value, VT_POINTER, at);
+}
+
 static VValue parse_variadic_args(VParser *p, VType type) {
     int at = line(p);
     if (take(p, V_INCLUSIVE)) {
@@ -6571,6 +6593,7 @@ static VValue parse_variadic_args(VParser *p, VType type) {
         VValue item = record && word_token(token(p)) && peek(p) == ':'
             ? named_record_argument(p, element, record, element_line)
             : typed_expression(p, 1, element);
+        if (element == VT_POINTER) item = void_pointer_argument(p, item, true, element_line);
         if (array_reference_argument(array_pointer_target(element), item.type)) {
             item = transfer_array(p, item, application_allocations(p, element_line), V_RECORD_TRANSFER, true);
             item.type = element;
@@ -6861,6 +6884,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             continue;
         }
         if (!mutable) value = embedded_argument(p, value, type, at);
+        if (!mutable && type == VT_POINTER) value = void_pointer_argument(p, value, false, at);
         VType target = array_pointer_target(type), source = array_pointer_target(value.type);
         if (!mutable && argument.kind == V_RAWSTRING && underlying(value.type) == VT_STRING &&
             byte_pointer(type) && g_cf.nodes[value.wire].op == OP_STR_ADDR) {
