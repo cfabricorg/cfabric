@@ -726,7 +726,10 @@ static void interpolation_argument(VParser *p, VInterpolation *interpolation, VV
         VValue receiver = value;
         receiver.type = method_receiver_type(value.type);
         VToken name = {.text = CF_STR_LIT("str"), .kind = V_NAME, .line = at};
-        int id = find_method(p, receiver, name, false);
+        /* Implicit formatting can use a private str in the defining module. */
+        int module = method_module(receiver.type);
+        int id = module < 0 ? -1 : find_function(p, module, name.text, receiver.type);
+        if (id < 0) id = find_method(p, receiver, name, false);
         if (id >= 0) {
             const VFunction *method = &functions[id];
             VType alias = alias_type(receiver.type) && sum_type(receiver.type) &&

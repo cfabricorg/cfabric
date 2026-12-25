@@ -1188,7 +1188,7 @@ static VValue load_field(VParser *p, VValue base, const VField *field);
 static VType scalar_pointer_target(VType type);
 static VValue convert_array_elements(VParser *p, VType type, VValue source, int at);
 
-static bool compatible_callback(VType left, VType right, unsigned depth) {
+static bool compatible_callback_types(VType left, VType right, unsigned depth, bool translated) {
     if (underlying(left) == underlying(right)) return true;
     if (depth == V_MAX_DEPTH || !callback_type(left) || !callback_type(right)) return false;
     const VCallback *a = callback_of(left), *b = callback_of(right);
@@ -1206,9 +1206,15 @@ static bool compatible_callback(VType left, VType right, unsigned depth) {
         if ((x == VT_POINTER && c_pointer(y)) || (y == VT_POINTER && c_pointer(x))) continue;
         VType xt = single_pointer_target(x), yt = single_pointer_target(y);
         if (xt && yt && underlying(xt) == underlying(yt)) continue;
-        if (!compatible_callback(x, y, depth + 1)) return false;
+        if (translated && ((xt == VT_POINTER && callback_type(yt)) ||
+                           (yt == VT_POINTER && callback_type(xt)))) continue;
+        if (!compatible_callback_types(x, y, depth + 1, translated)) return false;
     }
     return true;
+}
+
+static bool compatible_callback(VType left, VType right, unsigned depth) {
+    return compatible_callback_types(left, right, depth, false);
 }
 
 static VValue none_error(VParser *p);
@@ -1405,7 +1411,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         return pack_interface(p, type, value, at, borrow);
     }
     if (callback_type(type) &&
-        (compatible_callback(type, value.type, 0) || value.type == VT_NIL ||
+        (compatible_callback_types(type, value.type, 0, translated_file(p)) || value.type == VT_NIL ||
          (explicit && underlying(value.type) == VT_POINTER))) {
         value.type = type;
         return value;
@@ -7274,6 +7280,17 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
         receiver = retain_record_storage(p, receiver, name.line);
     }
     VValue code = function_reference(p, id, name);
+    VType expected = expected_expression_type(p);
+    if (method->borrow_receiver && callback_type(expected)) {
+        const VCallback *signature = callback_of(expected);
+        if (signature->count == method->param_count && signature->params[0] == VT_POINTER) {
+            VCallback unbound = *callback_of(code.type);
+            unbound.params[0] = VT_POINTER;
+            code.type = callback_tag(unbound.result, unbound.params, unbound.count, unbound.mutable_params,
+                                     unbound.variadic, name.line);
+            return code;
+        }
+    }
     VValue callback = bind_method(p, receiver, code, name.line);
     callback.local_method = !reference && parameter_bit(method->mutable_params, 0) &&
                             (!record_type(receiver.type) || !record_of(receiver.type)->heap);
@@ -9615,6 +9632,12 @@ static VValue variable_address(VParser *p, int at) {
     bool field = false;
     bool path = scan_address_path(&after, &root, &field, 0);
     if (path && field) return field_address(p, true, at);
+    if (path && kind(p) == '(' && find_local(p, root.text) >= 0 && after.token.kind != '[') {
+        v_advance(&p->lex);
+        VValue address = variable_address(p, at);
+        expect(p, ')', "')' after addressed variable");
+        return address;
+    }
     if (path && kind(p) == '(') {
         VLexer inner = p->lex;
         v_advance(&inner);
@@ -18020,7 +18043,6 @@ static unsigned inspect_body_tokens(uint16_t module, VLexer lex, const char *exp
                     if (lex.token.kind != '(' || after.token.kind != V_AS || name.kind != V_NAME) continue;
                     field = true;
                 }
-                if (!field && lex.token.kind == '(') continue;
             } else if (!receiver) {
                 v_advance(&after);
                 if (!capture && after.token.kind != ')' && after.token.kind != ',') continue;
