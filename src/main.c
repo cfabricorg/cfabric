@@ -3300,6 +3300,7 @@ int main(int argc, char **argv) {
         if (strcmp(a, "--tforth-unsafe") == 0) { g_cf.cli_flags |= CLI_TFORTH_UNSAFE; continue; }
         if (strcmp(a, "--tforth-direct") == 0) { g_cf.cli_flags |= CLI_TFORTH_DIRECT; continue; }
         if (strcmp(a, "--opt-bin") == 0 && i + 1 < argc) {
+            if (cf_safe_enabled()) cf_die(0, "--safe: --opt-bin is unavailable");
             const char *in_bin = argv[++i];
             const char *out_bin = in_bin;
             for (int j = i + 1; j + 1 < argc; j++) {

@@ -10,6 +10,12 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef __APPLE__
+#include <spawn.h>
+#include <sys/wait.h>
+#include <crt_externs.h>
+#endif
+
 static int is_pow2_u32(uint32_t v, uint8_t *out_shift) {
     if (v < 2u || (v & (v - 1u)) != 0) return 0;
     uint8_t s = 0;
@@ -177,10 +183,11 @@ int cf_binopt_file(const char *in_path, const char *out_path,
 
 #ifdef __APPLE__
     /* Re-sign ad-hoc so macOS allows executing the modified Mach-O binary. */
-    if (!cf_safe_enabled()) {
-        char cmd[1024];
-        snprintf(cmd, sizeof(cmd), "codesign -f -s - \"%s\" >/dev/null 2>&1", out_path);
-        (void)system(cmd);
+    cf_safe_check_exec("codesign");
+    char *args[] = {"codesign", "-f", "-s", "-", "--", (char *)out_path, NULL};
+    pid_t pid;
+    if (!posix_spawnp(&pid, args[0], NULL, NULL, args, *_NSGetEnviron())) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
     }
 #endif
 
