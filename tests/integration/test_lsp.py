@@ -23,8 +23,8 @@ def raw(body):
     return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
 
 
-def run(messages, command=None):
-    p = subprocess.run(command or [CF, "lsp"], input=b"".join(messages),
+def run(messages):
+    p = subprocess.run([CF, "lsp"], input=b"".join(messages),
                        capture_output=True, timeout=60)
     assert p.returncode == 0, p.stderr.decode(errors="replace")
     data = p.stdout
@@ -86,7 +86,6 @@ def check(enabled):
                 frame("textDocument/documentSymbol", doc(uri), 6),
                 frame("shutdown", id=7), frame("exit")]
         messages = run(msgs)
-        assert run(msgs, [ROOT / "cflsp"]) == messages
         responses = {m["id"]: m for m in messages if "id" in m}
         assert responses[0]["error"]["code"] == -32002
         assert responses[None]["error"]["code"] == -32700
