@@ -3311,6 +3311,7 @@ int main(int argc, char **argv) {
         if (!strcmp(a, "--parse-only")) { parse_only = true; continue; }
         if (strcmp(a, "--emit-only") == 0)  { g_cf.cli_flags |= CLI_EMIT_ONLY;    continue; }
         if (!strcmp(a, "--pkg") || !strncmp(a, "--pkg=", 6)) {
+            if (cf_safe_enabled()) cf_die(0, "--safe: --pkg is unavailable");
             const char *name = a[5] == '=' ? a + 6 : (i + 1 < argc ? argv[++i] : "");
 #if CF_FRONTEND_VALA
             if (!strcmp(name, "posix")) {
