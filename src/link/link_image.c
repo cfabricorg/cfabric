@@ -138,7 +138,9 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
     uint64_t data_off = align_up(text_off + img->text_size, 0x1000);
     uint64_t cur = data_off + img->data_file_size;
     if (dyn.bytes) {
+        /* Even a NOBITS-only RW segment needs a distinct file page. */
         dyn_off = align_up(cur, 0x1000);
+        if (dyn_off == data_off) dyn_off += 0x1000;
         cur = dyn_off + dyn.end;
     }
     uint64_t strtab_off = cur;  cur += strtab.len;
