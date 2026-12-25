@@ -35363,6 +35363,8 @@ static void push_fn(RsModule *mod, RsFn fn) {
     if (fn.import_scope == 0)
         fn.import_scope = s_parse_import_scope;
 
+    fn.closure_moves_capture = false;
+
     fn.is_async = s_next_fn_async;
 
     s_next_fn_async = false;

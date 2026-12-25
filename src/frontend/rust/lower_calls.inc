@@ -2311,6 +2311,16 @@ static void drop_one(Lower *l, Binding b) {
     if (b.live != WIRE_NONE) live_write(l, livew, 0);
     mark(done);
 }
+static void live_clear_binding(Lower *l, Binding b) {
+    Wire livew = b.live;
+    if (b.has_live_idx && b.live_idx >= 0 && l->live_base != WIRE_NONE)
+        livew = offset(l->live_base, (unsigned)b.live_idx * 8);
+    else if (b.has_live_idx && b.live_idx < 0 &&
+             l->temp_live_base != WIRE_NONE)
+        livew = offset(l->temp_live_base,
+                       (unsigned)(-(b.live_idx + 1)) * 8);
+    if (livew != WIRE_NONE) live_write(l, livew, 0);
+}
 static void cleanup(Lower *l, unsigned base) {
     for (unsigned i = l->count; i > base; i--) drop_one(l, l->locals[i - 1]);
 }

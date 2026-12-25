@@ -2264,6 +2264,10 @@ static void statement(Lower *l, const RsStmt *s) {
     case RS_STMT_EXPR: {
         unsigned tb9 = l->temp_count;
         Value rv9 = expression(l, s->u.expr);
+        /* Capture registration before temp_drop_from pops the entry
+         * (checking after would misread it as unregistered and drop
+         * the same value twice). */
+        bool rv_registered9 = temp_is_registered(l, rv9.w);
         /* Unconsumed rvalue temporaries (bare `Foo{...};`) die at
          * statement end. Temps consumed by move (put/invoke/Box/
          * bindings) were unregistered or transferred by then. */
@@ -2271,7 +2275,7 @@ static void statement(Lower *l, const RsStmt *s) {
         /* Owned call/construction results that were discarded also
          * die here (bare `defer(x);`): their frames are not in the
          * temp registry, so drop them directly unless registered. */
-        if (rv9.w != WIRE_NONE && !temp_is_registered(l, rv9.w) &&
+        if (rv9.w != WIRE_NONE && !rv_registered9 &&
             rv9.type.kind != RS_TY_VOID &&
             lower_type_drop_fn(l, rv9.type) >= 0) {
             switch (s->u.expr->kind) {

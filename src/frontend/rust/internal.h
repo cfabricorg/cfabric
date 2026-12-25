@@ -720,6 +720,7 @@ typedef struct RsFn {
     size_t template_arg_array_lens[8];
     bool ret_never; /* declared `-> !` return type */
     int import_scope; /* fn-local import scope recorded at parse time */
+    bool closure_moves_capture; /* closure body moves a by-value capture */
 } RsFn;
 
 int rs_import_scope_parent_of(int scope);

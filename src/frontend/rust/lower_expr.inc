@@ -10522,6 +10522,33 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
             mark(bind_done);
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
+        if (e->u.match_expr.subject_ref == 0 &&
+            e->u.match_expr.subject->kind == RS_EXPR_VAR) {
+            /* By-value pattern bindings snapshot (and now own) pieces
+             * of the subject: the subject local must not drop them
+             * again at scope end. Clear its live flag once this arm
+             * is taken and owns snapshots. */
+            bool any_owned9 = false;
+            for (unsigned bi9 = saved; bi9 < l->count; bi9++)
+                if (l->locals[bi9].drop >= 0 &&
+                    l->locals[bi9].live != WIRE_NONE)
+                    any_owned9 = true;
+            if (any_owned9) {
+                const RsExpr *se9 = e->u.match_expr.subject;
+                int sidx9 = -1;
+                if (se9->binding != (unsigned)-1 &&
+                    se9->binding < l->count &&
+                    l->local_name_lens[se9->binding] == se9->u.var.len &&
+                    memcmp(l->local_names[se9->binding], se9->u.var.name,
+                           se9->u.var.len) == 0)
+                    sidx9 = (int)se9->binding;
+                else
+                    sidx9 = find_local_binding(l, se9->u.var.name,
+                                               se9->u.var.len);
+                if (sidx9 >= 0 && (unsigned)sidx9 < saved)
+                    live_clear_binding(l, l->locals[sidx9]);
+            }
+        }
         if (arm->body->type == RS_TY_VOID && t.kind != RS_TY_VOID)
             (void)expression(l, arm->body);
         else if (e->u.match_expr.arm_count == 2 && i == 1 && wildcard && !arm->guard &&
@@ -10763,6 +10790,40 @@ static Value lower_simd_intrinsic(Lower *l, const RsExpr *e) {
 }
 
 static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
+    /* Calling a capture-moving closure (FnOnce) through a variable
+     * consumes the closure value: captures moved into the body drop
+     * there, so the binding must not drop them again at scope end. */
+    if (e->u.call.callee_expr &&
+        e->u.call.callee_expr->kind == RS_EXPR_VAR) {
+        const RsExpr *cv9 = e->u.call.callee_expr;
+        int li9 = -1;
+        if (cv9->binding != (unsigned)-1 && cv9->binding < l->count &&
+            l->local_name_lens[cv9->binding] == cv9->u.var.len &&
+            memcmp(l->local_names[cv9->binding], cv9->u.var.name,
+                   cv9->u.var.len) == 0)
+            li9 = (int)cv9->binding;
+        else
+            li9 = find_local_binding(l, cv9->u.var.name, cv9->u.var.len);
+        if (li9 >= 0 && (unsigned)li9 < l->count &&
+            l->locals[li9].fn_id > 0 &&
+            (size_t)(l->locals[li9].fn_id - 1) < l->mod->fn_count &&
+            l->mod->fns[l->locals[li9].fn_id - 1].closure_moves_capture) {
+            live_clear_binding(l, l->locals[li9]);
+            /* Captures were forwarded from host locals by name: those
+             * must not drop again either. */
+            const RsFn *tfn9 = &l->mod->fns[l->locals[li9].fn_id - 1];
+            size_t cap09 = tfn9->param_count >= tfn9->closure_cap_count
+                               ? tfn9->param_count - tfn9->closure_cap_count
+                               : 0;
+            for (size_t pi9 = cap09; pi9 < tfn9->param_count; pi9++) {
+                const RsParam *cp9 = &tfn9->params[pi9];
+                if (cp9->is_ref || cp9->name_len == 0) continue;
+                int ci9 = find_local_binding(l, cp9->name, cp9->name_len);
+                if (ci9 >= 0 && (unsigned)ci9 < l->count)
+                    live_clear_binding(l, l->locals[ci9]);
+            }
+        }
+    }
     /* A local bound directly to a function item (including a closure
      * literal, possibly block-wrapped) calls it directly when it has no
      * captures to forward. */
@@ -11780,6 +11841,24 @@ static Value expression(Lower *l, const RsExpr *e) {
             return (Value){t, num(0), pair(t) ? num(0) : WIRE_NONE};
         }
         {
+            /* Calling a capture-moving closure (FnOnce) consumes the
+             * captures: they were moved into the body (and drop there
+             * via the capture params), so the host locals they were
+             * forwarded from must not drop them again. */
+            if (e->callee && e->callee->closure_moves_capture) {
+                size_t cap09 =
+                    e->callee->param_count >= e->callee->closure_cap_count
+                        ? e->callee->param_count -
+                              e->callee->closure_cap_count
+                        : 0;
+                for (size_t pi9 = cap09; pi9 < e->callee->param_count; pi9++) {
+                    const RsParam *cp9 = &e->callee->params[pi9];
+                    if (cp9->is_ref || cp9->name_len == 0) continue;
+                    int li9 = find_local_binding(l, cp9->name, cp9->name_len);
+                    if (li9 >= 0 && (unsigned)li9 < l->count)
+                        live_clear_binding(l, l->locals[li9]);
+                }
+            }
             Value cv = e->callee ? invoke(l, e->callee, NULL, &e->u.call.args)
                                  : fixed_point(l, e);
             if (e->callee && cv.type.kind == RS_TY_PTR &&

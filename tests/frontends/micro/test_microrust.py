@@ -8820,6 +8820,53 @@ def test_general_macro_body_comments_and_nested():
     run_rs(src, expect_out="ok")
 
 
+def test_general_drop_exactly_once_moves():
+    # Moved values drop exactly once across match subjects, enum
+    # call arguments, discarded constructions, and FnOnce closures
+    # that move their captures.
+    src = (
+        "use std::cell::Cell;\n"
+        "struct dtor<'a> { x: &'a Cell<isize> }\n"
+        "impl<'a> Drop for dtor<'a> { fn drop(&mut self) { self.x.set(self.x.get() - 1); } }\n"
+        "fn unwrap(o: Option<dtor>) -> dtor { match o { Some(v) => v, None => panic!() } }\n"
+        "fn main() {\n"
+        "    let x = &Cell::new(1);\n"
+        "    { let b = Some(dtor { x: x }); let _c = unwrap(b); }\n"
+        "    assert_eq!(x.get(), 0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src = (
+        "static mut N: isize = 0;\n"
+        "struct B;\n"
+        "impl Drop for B { fn drop(&mut self) { unsafe { N += 1; } } }\n"
+        "fn main() {\n"
+        "    { B; }\n"
+        "    assert_eq!(unsafe { N }, 1);\n"
+        "    { let _b = B; }\n"
+        "    assert_eq!(unsafe { N }, 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src = (
+        "use std::mem;\n"
+        "struct DropMe<'a>(&'a mut i32);\n"
+        "impl<'a> Drop for DropMe<'a> { fn drop(&mut self) { *self.0 += 1; } }\n"
+        "fn main() {\n"
+        "    let mut counter = 0;\n"
+        "    { let drop_me = DropMe(&mut counter); let tick = || mem::drop(drop_me); tick(); }\n"
+        "    assert_eq!(counter, 1);\n"
+        "    let mut counter2 = 0;\n"
+        "    { let drop_me = DropMe(&mut counter2); let tick = move || mem::drop(drop_me); tick(); }\n"
+        "    assert_eq!(counter2, 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9164,6 +9211,7 @@ def main():
     test_general_one_tuple_type()
     test_general_cfg_on_macro_rules()
     test_general_macro_body_comments_and_nested()
+    test_general_drop_exactly_once_moves()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

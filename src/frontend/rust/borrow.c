@@ -17,6 +17,7 @@ typedef struct {
 } RsBorrowSlot;
 
 static const char *s_borrow_fn = "";
+static RsFn *s_borrow_cur_fn;
 typedef struct {
     const RsModule *mod;
     RsBorrowSlot slots[256];
@@ -26,6 +27,76 @@ typedef struct {
 
 /* Use the checker's binding indices for both the live-state table and
  * alias checks. Only the small state table is copied at branch points. */
+/* Whether values of this type are Copy: structs need a Copy derive,
+ * enums/tuples need every payload/element to be Copy. (Option<T>
+ * holding a non-Copy T must move, not copy, or drop counts double.) */
+static bool borrow_type_is_copy(const RsModule *mod, RsTypeKind ty, int sid,
+                                int depth) {
+
+    if (!mod || depth > 8 || rs_type_is_unresolved(ty)) return true;
+
+    if (ty == RS_TY_STRUCT) {
+
+        if (sid < 0 || (size_t)sid >= mod->struct_count) return false;
+
+        return mod->structs[sid].derive_copy;
+
+    }
+
+    if (ty == RS_TY_ENUM) {
+
+        if (sid < 0 || (size_t)sid >= mod->enum_count) return true;
+
+        const RsEnumDef *ed = &mod->enums[sid];
+
+        for (size_t vi = 0; vi < ed->variant_count; vi++) {
+
+            const RsEnumVariant *ev = &ed->variants[vi];
+
+            if (!ev->has_payload) continue;
+
+            if (ev->payload_type_param) continue;
+
+            if (ev->is_struct_variant) {
+
+                for (size_t fi = 0; fi < ev->field_count; fi++)
+                    if (!borrow_type_is_copy(mod, ev->fields[fi].type,
+                                             ev->fields[fi].struct_id,
+                                             depth + 1))
+                        return false;
+
+            } else if (!borrow_type_is_copy(mod, ev->payload_type,
+                                            ev->payload_struct_id,
+                                            depth + 1))
+                return false;
+
+        }
+
+        return true;
+
+    }
+
+    if (ty == RS_TY_TUPLE) {
+
+        if (sid < 0 || (size_t)sid >= mod->tuple_count) return true;
+
+        const RsTupleDef *td = &mod->tuples[sid];
+
+        for (size_t ti = 0; ti < td->count; ti++)
+            if (!borrow_type_is_copy(mod, td->types[ti], td->struct_ids[ti],
+                                     depth + 1))
+                return false;
+
+        return true;
+
+    }
+
+    return true;
+
+}
+
+
+
 static void push_slot_full(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, int sid,
                            RsInitState state) {
     if (ctx->count >= sizeof(ctx->slots) / sizeof(ctx->slots[0]))
@@ -38,10 +109,9 @@ static void push_slot_full(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, int sid
              (size_t)sid < ctx->mod->slice_count)
         indirect = ctx->mod->slices[sid].is_mut;
     bool is_copy = ty != RS_TY_STRUCT;
-    if (!is_copy && ctx->mod && sid >= 0 &&
-        (size_t)sid < ctx->mod->struct_count &&
-        ctx->mod->structs[sid].derive_copy)
-        is_copy = true;
+    if ((ty == RS_TY_STRUCT || ty == RS_TY_ENUM || ty == RS_TY_TUPLE) &&
+        ctx->mod)
+        is_copy = borrow_type_is_copy(ctx->mod, ty, sid, 0);
     ctx->slots[ctx->count++] = (RsBorrowSlot){
         .is_mut = is_mut, .is_copy = is_copy,
         .indirect_mut = indirect, .state = state
@@ -278,6 +348,15 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         if (consume && !slot->is_copy) {
             e->moves = true;
             slot->state = RS_STATE_MOVED;
+            /* A by-value closure capture moved out of the body makes
+             * the closure FnOnce: calling it consumes the closure
+             * value, whose capture fields must not drop again. */
+            if (s_borrow_cur_fn && s_borrow_cur_fn->closure_cap_count > 0 &&
+                e->binding < s_borrow_cur_fn->param_count &&
+                e->binding >= s_borrow_cur_fn->param_count -
+                                  s_borrow_cur_fn->closure_cap_count &&
+                !s_borrow_cur_fn->params[e->binding].is_ref)
+                s_borrow_cur_fn->closure_moves_capture = true;
         }
         break;
     }
@@ -315,6 +394,9 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 consume_arg = false;
             borrow_expr(ctx, e->u.call.args.items[i], consume_arg);
         }
+        if (e->u.call.callee_expr)
+            borrow_expr(ctx, e->u.call.callee_expr,
+                        e->callee && e->callee->closure_moves_capture);
         if ((e->callee && e->callee->ret_never) ||
             (!e->callee && e->u.call.name &&
              memmem(e->u.call.name, e->u.call.name_len, "panic", 5)))
@@ -714,6 +796,7 @@ static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
 
 static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
     s_borrow_fn = fn->name;
+    s_borrow_cur_fn = (RsFn *)fn;
     RsBorrowCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.mod = mod;
@@ -725,21 +808,33 @@ static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
     borrow_block(&ctx, &fn->body, true);
 }
 
+static bool borrow_is_closure_fn(const RsFn *fn) {
+    return fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0;
+}
+
 void rs_borrow_check_crate(RsModule *mod, int crate) {
-    for (size_t i = 0; i < mod->fn_count; i++) {
-        const RsFn *fn = &mod->fns[i];
-        if (fn->is_test && !mod->test_mode) continue;
-        if (!rs_module_crate_active(fn->module_id)) continue;
-        if (rs_module_crate_index(fn->module_id) != crate) continue;
-        borrow_check_fn(mod, fn);
+    /* Closures first so closure_moves_capture is known at call sites. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if ((pass == 0) != borrow_is_closure_fn(fn)) continue;
+            if (fn->is_test && !mod->test_mode) continue;
+            if (!rs_module_crate_active(fn->module_id)) continue;
+            if (rs_module_crate_index(fn->module_id) != crate) continue;
+            borrow_check_fn(mod, fn);
+        }
     }
 }
 
 void rs_borrow_check_module(RsModule *mod) {
-    for (size_t i = 0; i < mod->fn_count; i++) {
-        if (mod->fns[i].is_test && !mod->test_mode) continue;
-        if (mod->fns[i].type_param_count > 0) continue;
-        if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
-        borrow_check_fn(mod, &mod->fns[i]);
+    /* Closures first so closure_moves_capture is known at call sites. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            if ((pass == 0) != borrow_is_closure_fn(&mod->fns[i])) continue;
+            if (mod->fns[i].is_test && !mod->test_mode) continue;
+            if (mod->fns[i].type_param_count > 0) continue;
+            if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+            borrow_check_fn(mod, &mod->fns[i]);
+        }
     }
 }
