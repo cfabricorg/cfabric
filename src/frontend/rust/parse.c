@@ -28540,9 +28540,13 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
 
         bool has_discr = false;
 
+        RsExpr *discr_expr = NULL;
+
         if (match(p, RS_TOK_EQ)) {
 
             RsExpr *de = parse_expr(p);
+
+            discr_expr = de;
 
             uint64_t dv = 0;
 
@@ -28603,6 +28607,8 @@ static void parse_enum(RsParser *p, RsAttr *attrs) {
             .discr = discr,
 
             .has_discr = has_discr,
+
+            .discr_expr = discr_expr,
 
             .span = vname.span
 
@@ -45887,6 +45893,34 @@ static void parse_program_common(const char *source, const char *path,
     predeclare_all_enum_bodies(mod);
 
     predeclare_all_consts(mod);
+
+    /* Discriminants referencing consts could not evaluate during
+     * the enum-bodies prepass (which runs before consts); retry
+     * now that consts are registered, then renumber sequentials. */
+    for (size_t ei9 = 0; ei9 < mod->enum_count; ei9++) {
+        RsEnumDef *ed9 = &mod->enums[ei9];
+        bool changed9 = false;
+        for (size_t vi9 = 0; vi9 < ed9->variant_count; vi9++) {
+            RsEnumVariant *ev9 = &ed9->variants[vi9];
+            if (ev9->discr_expr && !ev9->has_discr) {
+                uint64_t dv9 = 0;
+                if (eval_const_usize_expr(mod, ev9->discr_expr, &dv9, 0)) {
+                    ev9->discr = (int64_t)dv9;
+                    ev9->has_discr = true;
+                    changed9 = true;
+                }
+            }
+        }
+        if (changed9) {
+            int64_t next9 = 0;
+            for (size_t vi9 = 0; vi9 < ed9->variant_count; vi9++) {
+                if (ed9->variants[vi9].has_discr)
+                    next9 = ed9->variants[vi9].discr;
+                ed9->variants[vi9].discr = next9;
+                next9++;
+            }
+        }
+    }
 
     predeclare_all_impl_assoc_types(mod);
 

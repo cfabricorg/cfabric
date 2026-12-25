@@ -9182,6 +9182,17 @@ def test_general_const_field_array_lengths():
     run_rs(src, expect_out="ok")
 
 
+def test_general_module_const_discriminant():
+    # Module-level consts used as discriminants evaluate even
+    # though enum bodies are parsed before consts.
+    src = (
+        "const foo: isize = 4 >> 1;\n"
+        "enum bs { thing = foo }\n"
+        "fn main() { assert!((bs::thing as isize == foo)); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9544,6 +9555,7 @@ def main():
     test_general_float_parse()
     test_general_fn_local_const_discriminant()
     test_general_const_field_array_lengths()
+    test_general_module_const_discriminant()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

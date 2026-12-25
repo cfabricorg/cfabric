@@ -847,6 +847,7 @@ typedef struct {
     size_t field_count;
     int64_t discr;      /* explicit or implicit discriminant value */
     bool has_discr;     /* an explicit `= expr` was written */
+    RsExpr *discr_expr; /* explicit discriminant expr (fixup) */
     RsSpan span;
 } RsEnumVariant;
 
