@@ -541,6 +541,12 @@ static bool s_active_subst = false;
 
 static bool s_in_fn_bound_sig = false;
 
+/* Names of traits defined inside fn bodies (skipped as items, but
+ * their names must still resolve as dyn types in signatures). */
+static const char *s_parse_fn_traits[32];
+static size_t s_parse_fn_trait_lens[32];
+static size_t s_parse_fn_trait_count = 0;
+
 static RsTypeKind s_active_subst_types[8];
 
 static int s_active_subst_sids[8];
@@ -566,6 +572,7 @@ static bool s_parsing_bound_args = false;
 
 
 static void parse_impl(RsParser *p);
+static void parse_trait(RsParser *p);
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
 
 static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_enum,
@@ -9122,6 +9129,57 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
         }
 
+    }
+
+    if (!s_in_fn_bound_sig) {
+        /* Already-parsed trait (e.g. defined in the enclosing fn
+         * body) used as a bare type: dyn trait object. */
+        for (size_t ti9 = 0; ti9 < p->mod->trait_count; ti9++) {
+            const RsTraitDef *td9 = &p->mod->traits[ti9];
+            bool match9 = td9->name_len == resolved_len &&
+                          memcmp(td9->name, resolved_name, resolved_len) == 0;
+            if (!match9 && td9->name_len > resolved_len + 2 &&
+                memcmp(td9->name + td9->name_len - resolved_len,
+                       resolved_name, resolved_len) == 0 &&
+                td9->name[td9->name_len - resolved_len - 2] == '_' &&
+                td9->name[td9->name_len - resolved_len - 1] == '_')
+                match9 = true;
+            if (!match9) continue;
+            if (cur(p)->kind == RS_TOK_LT) {
+                int depth9 = 1;
+                advance(p);
+                while (depth9 > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) depth9++;
+                    else if (cur(p)->kind == RS_TOK_GT) depth9--;
+                    else if (cur(p)->kind == RS_TOK_SHR) depth9 -= 2;
+                    advance(p);
+                }
+            }
+            if (out_struct_id)
+                *out_struct_id = rs_intern_dyn(p->mod, td9->name,
+                                               td9->name_len, false);
+            return RS_TY_DYN;
+        }
+        for (size_t ti9 = 0; ti9 < s_parse_fn_trait_count; ti9++) {
+            if (s_parse_fn_trait_lens[ti9] != resolved_len ||
+                memcmp(s_parse_fn_traits[ti9], resolved_name,
+                       resolved_len) != 0)
+                continue;
+            if (cur(p)->kind == RS_TOK_LT) {
+                int depth9 = 1;
+                advance(p);
+                while (depth9 > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) depth9++;
+                    else if (cur(p)->kind == RS_TOK_GT) depth9--;
+                    else if (cur(p)->kind == RS_TOK_SHR) depth9 -= 2;
+                    advance(p);
+                }
+            }
+            if (out_struct_id)
+                *out_struct_id = rs_intern_dyn(p->mod, resolved_name,
+                                               resolved_len, false);
+            return RS_TY_DYN;
+        }
     }
 
     {
@@ -22496,9 +22554,27 @@ static void parse_block(RsParser *p, RsBlock *blk) {
 
             } else {
 
-                advance(p);
+                /* Record the name for dyn type resolution, then parse
+                 * the trait for real: method signatures are needed
+                 * when the trait is used through trait objects. */
+                {
+                    RsLexer lx9 = p->lex;
 
-                skip_parser_item_tail(p);
+                    rs_lex_next(&lx9);
+
+                    if (lx9.cur.kind == RS_TOK_ID &&
+                        s_parse_fn_trait_count < 32) {
+
+                        s_parse_fn_traits[s_parse_fn_trait_count] =
+                            lx9.cur.text;
+
+                        s_parse_fn_trait_lens[s_parse_fn_trait_count++] =
+                            lx9.cur.text_len;
+
+                    }
+                }
+
+                parse_trait(p);
 
             }
 

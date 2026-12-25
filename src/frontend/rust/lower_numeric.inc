@@ -850,6 +850,46 @@ static Value convert(Lower *l, Type t, Value v) {
             if (count9 == 1) impl_id = found9;
 
         }
+        if (impl_id < 0 && tn) {
+            /* Blanket impl `impl<X: Bound> Trait for X`: accept when
+             * the bound holds for the concrete type (direct impl, an
+             * unconditional blanket, or a closure Fn* bound). */
+            for (size_t bi9 = 0; impl_id < 0 &&
+                                  bi9 < l->mod->blanket_impl_count; bi9++) {
+                const struct RsBlanketImplRec *bi9r = &l->mod->blanket_impls[bi9];
+                if (bi9r->trait_len != dd->trait_len ||
+                    memcmp(bi9r->trait_name, dd->trait_name, dd->trait_len) != 0)
+                    continue;
+                if (bi9r->bound_len == 0) { impl_id = 0; break; }
+                const char *bn9 = bi9r->bound_name;
+                size_t bl9 = bi9r->bound_len;
+                if ((bl9 == 6 && memcmp(bn9, "?Sized", 6) == 0) ||
+                    (bl9 == 4 && memcmp(bn9, "Send", 4) == 0) ||
+                    (bl9 == 4 && memcmp(bn9, "Sync", 4) == 0) ||
+                    (bl9 == 5 && memcmp(bn9, "Sized", 5) == 0) ||
+                    (bl9 == 5 && memcmp(bn9, "Unpin", 5) == 0)) {
+                    impl_id = 0;
+                    break;
+                }
+                if (((bl9 == 2 && memcmp(bn9, "Fn", 2) == 0) ||
+                     (bl9 == 5 && memcmp(bn9, "FnMut", 5) == 0) ||
+                     (bl9 == 6 && memcmp(bn9, "FnOnce", 6) == 0)) &&
+                    from.kind == RS_TY_PTR) {
+                    impl_id = 0;
+                    break;
+                }
+                for (size_t ai9 = 0; ai9 < l->mod->trait_impl_count; ai9++) {
+                    const RsTraitImpl *ti9 = &l->mod->trait_impls[ai9];
+                    if (ti9->trait_len == bl9 &&
+                        memcmp(ti9->trait_name, bn9, bl9) == 0 &&
+                        ti9->type_len == tl &&
+                        memcmp(ti9->type_name, tn, tl) == 0) {
+                        impl_id = 0;
+                        break;
+                    }
+                }
+            }
+        }
         if (impl_id < 0) {
             cf_micro_diag_error_at(l->span.line, l->span.col,
                                    "type '%.*s' does not implement trait '%.*s'",

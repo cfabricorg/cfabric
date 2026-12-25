@@ -8989,6 +8989,32 @@ def test_general_debug_format_many_slots():
     run_rs(src, expect_out="ok")
 
 
+def test_general_fn_local_trait_and_blanket_dyn_cast():
+    # Fn-local traits resolve as dyn types; casts to dyn accept
+    # blanket impls whose bounds hold for the concrete type.
+    src = (
+        "pub fn main() {\n"
+        "    trait Text { fn to_string(&self) -> String; }\n"
+        "    fn to_string(t: Box<Text>) { println!(\"{}\", (*t).to_string()); }\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="")
+    src = (
+        "trait B { fn f(&self); }\n"
+        "trait T : B {}\n"
+        "struct A;\n"
+        "impl<U: T> B for U { fn f(&self) {} }\n"
+        "impl T for A {}\n"
+        "fn main() {\n"
+        "    let a = A;\n"
+        "    let br = &a as &B;\n"
+        "    br.f();\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9340,6 +9366,7 @@ def main():
     test_general_borrow_mut_temporary()
     test_general_fn_local_static_mut_and_diverging_loop()
     test_general_debug_format_many_slots()
+    test_general_fn_local_trait_and_blanket_dyn_cast()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
