@@ -29946,9 +29946,9 @@ static void instantiate_trait_default_methods(RsModule *mod,
         }
         for (size_t k9 = 0; k9 < tpl->tp_count && k9 < 8; k9++) {
             s_active_subst_types[k9] = (impl9 && k9 < impl9->trait_arg_count)
-                ? impl9->trait_arg_types[k9] : RS_TY_UNKNOWN;
+                ? impl9->trait_arg_types[k9] : RS_TY_INFER;
             s_active_subst_sids[k9] = (impl9 && k9 < impl9->trait_arg_count)
-                ? impl9->trait_arg_sids[k9] : -1;
+                ? impl9->trait_arg_sids[k9] : rs_type_param_sid(k9);
             s_active_subst_consts[k9] = 0;
             s_active_subst_arr_lens[k9] = 0;
             s_active_subst_elem_types[k9] = RS_TY_INFER;

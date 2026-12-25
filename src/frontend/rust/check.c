@@ -18375,6 +18375,50 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
          * parameters stayed UNKNOWN (type erased at parse time). */
 
+        /* Default-method copies keep INFER-param return types
+         * (e.g. (T, T) from the trait declaration): bind them from
+         * the receiver instance's template arguments. */
+        if (check_type_has_unresolved(ctx->mod, fn->ret_type,
+                                      fn->ret_struct_id, 0)) {
+            RsTypeKind rargs9[8];
+            int rsids9[8];
+            size_t rargc9 = 0;
+            if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->struct_count &&
+                ctx->mod->structs[recv->struct_id].is_instance) {
+                const RsStructDef *rsd9 =
+                    &ctx->mod->structs[recv->struct_id];
+                rargc9 = rsd9->template_arg_count;
+                for (size_t k9 = 0; k9 < rargc9 && k9 < 8; k9++) {
+                    rargs9[k9] = rsd9->template_args[k9];
+                    rsids9[k9] = rsd9->template_arg_sids[k9];
+                }
+            } else if (recv->type == RS_TY_ENUM && recv->struct_id >= 0 &&
+                       (size_t)recv->struct_id < ctx->mod->enum_count &&
+                       ctx->mod->enums[recv->struct_id].is_instance) {
+                const RsEnumDef *red9 =
+                    &ctx->mod->enums[recv->struct_id];
+                rargc9 = red9->template_arg_count;
+                for (size_t k9 = 0; k9 < rargc9 && k9 < 8; k9++) {
+                    rargs9[k9] = red9->template_args[k9];
+                    rsids9[k9] = red9->template_arg_sids[k9];
+                }
+            }
+            if (rargc9 > 0) {
+                RsFn *mfn9 = (RsFn *)fn;
+                RsTypeKind rty9 = mfn9->ret_type;
+                int rsid9 = mfn9->ret_struct_id;
+                if (rs_subst_generic_type(ctx->mod, &rty9, &rsid9, NULL,
+                                          NULL, NULL, rargs9, rsids9,
+                                          rargc9, e->span) &&
+                    !check_type_has_unresolved(ctx->mod, rty9, rsid9, 0)) {
+                    mfn9->ret_type = rty9;
+                    mfn9->ret_struct_id = rsid9;
+                    mfn9->checked = false;
+                }
+            }
+        }
+
         bool patch_params9 = !fn->mono_instantiated;
 
 
