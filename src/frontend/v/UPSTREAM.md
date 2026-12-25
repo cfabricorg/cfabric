@@ -1,7 +1,11 @@
 # Reference V compatibility notes
 
-**5 of 35 upstream findings remain open as of 2026-12-23.** Four have pending
-pull requests. All five reproduce on [V `aa13c8111c`](https://github.com/vlang/v/commit/aa13c8111cb35be42f6cdef61cb39023676484e2).
+**8 of 38 upstream findings remain open as of 2026-12-25.** All five
+previously open examples still reproduce on
+[V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad).
+The three new findings concern two autofree tests and octal rune escapes.
+Unless specified, the checks use macOS ARM64 with
+`v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
 
 The previous 30 fixes
 are in [V `2f982fb48c`](https://github.com/vlang/v/commit/2f982fb48c6d7a9d81771a6400477a2310908da9).
@@ -10,6 +14,60 @@ Clang and native ARM64 on macOS. The failure descriptions refer to the
 older revisions named in each section.
 
 CFabric matches the 31 examples for the merged fixes on macOS ARM64.
+
+## Language suite on V `b4ad92c93d`
+
+On macOS ARM64, `make test-v-upstream VROOT=/path/to/v V_TEST_JOBS=8 V_TEST_TIMEOUT=60`
+discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,306 of 2,703
+executed files (85.31%)**. There were 397 failures, no timeouts and 116
+skips. The two autofree failures below are included in the 397. A CFabric
+failure alone does not establish an upstream issue.
+
+## Autofree counts change with the number of compiler jobs
+
+The upstream [pop loop test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/autofree_pop_in_loop_test.v)
+compiles the same program twice. Between `BEGIN pop` and `END pop`,
+`VJOBS=1` gives 54 allocations and 54 frees. With `VJOBS=4`, the trace
+has 54 allocations and 45 frees. The inner program prints `ok` in both
+runs. The outer test fails at line 98 when it checks the counts.
+
+## Autofree counts disagree for a returned array alias
+
+The [returned columns test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/autofree_returned_columns_fresh_test.v)
+fails at line 174. In the `alias` region, `alias_columns()` reserves
+space for two columns in a `Cols` array, appends them and returns it.
+The caller reads its length. The trace shows five allocations and three
+frees with either one or four compiler jobs. The imbalance also reproduces
+with just the column types, `names`, `alias()` and `alias_columns()`
+and a main function that calls `assert alias() == 2` between the markers.
+
+Both autofree tests fail under CFabric and directly under V. Run these
+commands from the V checkout to reproduce without CFabric.
+
+```sh
+./v -gc none -cc clang vlib/v/tests/autofree_pop_in_loop_test.v
+./v -gc none -cc clang vlib/v/tests/autofree_returned_columns_fresh_test.v
+```
+
+The tests launch the V compiler via `@VEXE` with `-autofree -gc none`
+and allocation tracing. The counts above describe the marked regions
+only. They do not establish which allocations survive program exit.
+
+## Clang sign-extends high octal rune escapes
+
+CFabric and native ARM64 print `128`, `255`, `255`. V with Clang prints
+`-128`, `-1`, `255`. The generated C emits the octal literals as
+`'\200'` and `'\377'`, which Clang treats as negative on this target.
+It emits the equivalent hexadecimal escape as the integer `255`.
+The same discrepancy occurs when the octal rune is a module constant.
+
+```v
+fn main() {
+    println(int(`\200`))
+    println(int(`\377`))
+    println(int(`\xff`))
+}
+```
 
 ## Returning a converted interface pointer loses its fields
 
@@ -66,6 +124,11 @@ fn main() {
 }
 ```
 
+On V `b4ad92c93d`, changing `int(0)` to `int(256)` makes **both backends
+exit with signal 11**. CFabric prints `256`. With zero, interpolation
+(`println('value = ${a}')`) also prints `value = &nil` in V. Calling
+`println(a.str())` explicitly prints the expected `0` on both backends.
+
 ## A computed u128 range bound loses its high word
 
 **Proposed fix in [vlang/v#35837](https://github.com/vlang/v/pull/35837)**
@@ -86,6 +149,10 @@ fn main() {
     println(count)
 }
 ```
+
+On V `b4ad92c93d`, replacing `u128` with `i128` gives the same failures.
+Binding `end := start + 3` before the loop and iterating over
+`start .. end` prints `3` on both V backends for the unsigned case.
 
 ## ARM64 loses the sum type tag when printing a mutable loop binding
 
@@ -133,6 +200,12 @@ fn main() {
 	println(value == CounterValue(5))
 }
 ```
+
+V `b4ad92c93d` also mishandles postfix increment. Replace `value += 2`
+with `value++` and compare against `CounterValue(4)`. Clang rejects
+incrementing a `CounterValue` struct and ARM64 prints `false`. CFabric
+prints `true`. For the original example, spelling the update as
+`value = value + 2` prints `true` on both V backends.
 
 ## A concrete field loop loses its binding in a mutable option argument
 
