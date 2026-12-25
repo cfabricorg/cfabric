@@ -1673,6 +1673,11 @@ static bool cf_pp_inject_dos_header(CfStr hdr) {
 
 /* Real math entry points the suites commonly need beyond the core list. */
 static void emit_extra_math_decls(void) {
+    /* Long double prototypes are emitted only where the target has the
+     * native extended format: merely including <math.h> must not trip the
+     * unsupported-long-double rejection on x86-64 cross targets. */
+    bool emit_long_double = cf_uses_quad() ||
+        (cf_target_darwin() && g_cf.target_arch == ARCH_ARM64);
     cf_pp_emit_str(
         "extern float expf(float);\n"
         "extern float logf(float);\n"
@@ -1699,21 +1704,24 @@ static void emit_extra_math_decls(void) {
         "extern float truncf(float);\n"
         "extern float ceilf(float);\n"
         "extern float ldexpf(float, int);\n"
-        "extern float frexpf(float, int *);\n"
-        "extern long double fabsl(long double);\n"
-        "extern long double sqrtl(long double);\n"
-        "extern long double hypotl(long double, long double);\n"
-        "extern long double copysignl(long double, long double);\n"
-        "extern long double atan2l(long double, long double);\n"
-        "extern long double expl(long double);\n"
-        "extern long double logl(long double);\n"
-        "extern long double sinl(long double);\n"
-        "extern long double cosl(long double);\n"
-        "extern long double tanl(long double);\n"
-        "extern long double sinhl(long double);\n"
-        "extern long double coshl(long double);\n"
-        "extern long double tanhl(long double);\n"
-        "extern long double powl(long double, long double);\n");
+        "extern float frexpf(float, int *);\n");
+    if (emit_long_double) {
+        cf_pp_emit_str(
+            "extern long double fabsl(long double);\n"
+            "extern long double sqrtl(long double);\n"
+            "extern long double hypotl(long double, long double);\n"
+            "extern long double copysignl(long double, long double);\n"
+            "extern long double atan2l(long double, long double);\n"
+            "extern long double expl(long double);\n"
+            "extern long double logl(long double);\n"
+            "extern long double sinl(long double);\n"
+            "extern long double cosl(long double);\n"
+            "extern long double tanl(long double);\n"
+            "extern long double sinhl(long double);\n"
+            "extern long double coshl(long double);\n"
+            "extern long double tanhl(long double);\n"
+            "extern long double powl(long double, long double);\n");
+    }
 }
 
 /* <complex.h>.
@@ -1726,6 +1734,10 @@ static void emit_extra_math_decls(void) {
  * functions in the same image keep working through the internal aggregate
  * convention. */
 static void inject_complex_header(void) {
+    /* As in emit_extra_math_decls: no long double surface on targets whose
+     * long double format is unsupported (x86-64 cross from non-x86 hosts). */
+    bool emit_long_double = cf_uses_quad() ||
+        (cf_target_darwin() && g_cf.target_arch == ARCH_ARM64);
     if (s_vhdr_seen[VH_COMPLEX]) return;
     s_vhdr_seen[VH_COMPLEX] = 1;
     cf_pp_inject_virtual_header(CF_STR_LIT("math.h"));
@@ -1843,7 +1855,9 @@ static void inject_complex_header(void) {
         "static inline float _Complex catanf(float _Complex z) { return (float _Complex)catan(z); }\n"
         "static inline float _Complex casinhf(float _Complex z) { return (float _Complex)casinh(z); }\n"
         "static inline float _Complex cacoshf(float _Complex z) { return (float _Complex)cacosh(z); }\n"
-        "static inline float _Complex catanhf(float _Complex z) { return (float _Complex)catanh(z); }\n"
+        "static inline float _Complex catanhf(float _Complex z) { return (float _Complex)catanh(z); }\n");
+    if (emit_long_double) {
+        cf_pp_emit_str(
         "static inline long double creall(long double _Complex z) { return __real__ z; }\n"
         "static inline long double cimagl(long double _Complex z) { return __imag__ z; }\n"
         "static inline long double _Complex conjl(long double _Complex z) { __imag__ z = -__imag__ z; return z; }\n"
@@ -1928,6 +1942,7 @@ static void inject_complex_header(void) {
         "static inline long double _Complex casinhl(long double _Complex z) { return clogl(z + csqrtl(z * z + 1.0L)); }\n"
         "static inline long double _Complex cacoshl(long double _Complex z) { return clogl(z + csqrtl(z - 1.0L) * csqrtl(z + 1.0L)); }\n"
         "static inline long double _Complex catanhl(long double _Complex z) { return 0.5L * clogl((1.0L + z) / (1.0L - z)); }\n");
+    }
 }
 
 bool cf_pp_inject_virtual_header(CfStr hdr) {
