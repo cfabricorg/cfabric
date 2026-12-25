@@ -15563,17 +15563,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-            /* Instance copies (Vec__i64__map_) are specialized by the
-
-             * checker instead; mono instantiation from them loses the
-
-             * enclosing substitution. */
-
-            if (pidx >= 0 &&
-
-                ctx->mod->fns[pidx].name_len != (size_t)pkl)
-
-                pidx = -1;
 
 
             if (pidx >= 0 && ctx->mod->fns[pidx].type_param_count > 0 &&
@@ -15665,31 +15654,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     if (pm->type_param) {
-                    {
-
-                        const RsExpr *ain9 = e->u.path.args.items[i];
-
-                        const RsExpr *ainner9 = ain9 && ain9->kind == RS_EXPR_BORROW ? ain9->u.borrow.expr : ain9;
-
-
-                        if (ainner9 && ainner9->kind == RS_EXPR_VAR) {
-
-                            int tidx9 = mono_resolve_fn_arg(ctx, ainner9);
-
-
-                            if (tidx9 >= 0 &&
-
-                                ctx->mod->fns[tidx9].name_len >= 12 &&
-
-                                !memcmp(ctx->mod->fns[tidx9].name, "_rs_closure_", 12))
-
-                                infer_closure_params_from_host(ctx->mod,
-
-                                                             &ctx->mod->fns[tidx9], ptpl, i);
-
-                        }
-
-                    }
 
 
 
