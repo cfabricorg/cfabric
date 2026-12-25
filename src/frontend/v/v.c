@@ -95,6 +95,7 @@ typedef struct {
 typedef struct {
     VType type;
     uint16_t wire, string_binding, shared_address;
+    uint16_t closure_function; /* Capturing literal function index plus one. */
     uint16_t interface_box; /* Source header for str() on an extracted record, plus one. */
     uint16_t string_size; /* Byte-count wire plus one, or zero when absent. */
     uint16_t string_address; /* Address of a string binding, plus one. */
@@ -1402,12 +1403,10 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     if (callback_type(type) &&
         (compatible_callback(type, value.type, 0) || value.type == VT_NIL ||
          (explicit && underlying(value.type) == VT_POINTER))) {
-        if (value.type == VT_POINTER) value = foreign_callback_value(p, value);
         value.type = type;
         return value;
     }
     if (type == VT_POINTER && callback_type(value.type)) {
-        value = foreign_callback_value(p, value);
         value.type = type;
         return value;
     }
@@ -7989,7 +7988,7 @@ static VValue foreign_argument(VParser *p, VType type, int at) {
     VValue address = foreign_record_address(p, type, at);
     if (address.type) return address;
     VValue arg = call_argument(p, type, false);
-    if (callback_type(type) && callback_type(arg.type)) arg = foreign_callback_value(p, arg);
+    if ((callback_type(type) || type == VT_POINTER) && callback_type(arg.type)) arg = foreign_callback_value(p, arg);
     if (c_pointer(type) && is_int_zero(arg)) arg.type = VT_NIL;
     if (foreign_byte_pointer(type) && foreign_byte_pointer(arg.type)) arg.type = type;
     if (single_pointer_target(type) == VT_INT && single_pointer_target(arg.type) == VT_I32) arg.type = type;
@@ -13736,6 +13735,18 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             assign_map_index(p, name, paths[i], oper, arithmetic, value)) continue;
         int index = roots[i].type ? -1 : find_local(p, name.text);
         const VLocal *local = index < 0 ? NULL : &p->locals[index];
+        if (local && !has_path && oper.kind == '=' && value.closure_function && callback_type(value.type)) {
+            const VFunction *fn = &functions[value.closure_function - 1];
+            for (uint16_t j = 0; j < fn->capture_count; j++) {
+                const VField *capture = &closure_captures.data[fn->capture_start + j];
+                if (!cf_str_eq(capture->name, name.text) || capture->captured_cell) continue;
+                /* The self capture denotes the newly assigned closure. */
+                VValue context = constant(p, VT_I64, INT64_MAX);
+                context.wire = op(p, OP_AND, value.wire, context.wire);
+                context.type = VT_POINTER;
+                store_field(p, context, capture, coerce(p, capture->type, value, at, false));
+            }
+        }
         if (local && local->projection && !has_path && oper.kind == '=' && value.type != local->type) {
             int source = narrowing.data[local->projection - 1].mutable_local - 1;
             VType sum = p->locals[source].type;

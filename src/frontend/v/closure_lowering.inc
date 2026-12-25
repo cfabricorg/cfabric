@@ -124,7 +124,8 @@ static VValue capture_closure(VParser *p, const VFunction *function, VValue code
         store_field(p, context, capture, value);
     }
     VValue tag = constant(p, VT_I64, INT64_MIN);
-    return (VValue){.type = code.type, .wire = op(p, OP_OR, context.wire, tag.wire)};
+    return (VValue){.type = code.type, .wire = op(p, OP_OR, context.wire, tag.wire),
+                    .closure_function = function - functions + 1};
 }
 
 static void bind_closure_captures(VParser *p, const VFunction *function) {
