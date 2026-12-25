@@ -9681,6 +9681,10 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     if (lo->kind == RS_EXPR_PATH && lo->u.path.is_call)
         return num(1);
     Value lower = expression(l, lo);
+    if (subject.type.kind == RS_TY_PTR && subject.type.id >= 0 &&
+        (size_t)subject.type.id < l->mod->ptr_count &&
+        l->mod->ptrs[subject.type.id].elem_type == RS_TY_STRUCT)
+        subject = pattern_deref(l, subject);
     return binary(l, RS_BIN_EQ, subject, lower).w;
 }
 

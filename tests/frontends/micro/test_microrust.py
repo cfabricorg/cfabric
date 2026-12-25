@@ -8339,6 +8339,24 @@ def test_general_enum_discriminant_order():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_str_pattern():
+    # match &*s against a named &'static str const: const VAR
+    # patterns skip pattern_subject's deref, so the fallback
+    # comparison saw a &String pointer vs a slice and errored.
+    src = (
+        "const X: &'static str = \"12345\";\n"
+        "fn test(s: String) -> bool {\n"
+        "    match &*s { X => true, _ => false }\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert!(test(\"12345\".to_string()));\n"
+        "    assert!(!test(\"999\".to_string()));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8664,6 +8682,7 @@ def main():
     test_general_multidispatch_get()
     test_general_dyn_generic_trait_ref_arg()
     test_general_borrow_deref_string_pattern()
+    test_general_const_str_pattern()
     test_general_enum_discriminant_order()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
