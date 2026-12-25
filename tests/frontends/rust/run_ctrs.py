@@ -27,13 +27,17 @@ Usage:
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 DEFAULT_SUITE = os.path.join(ROOT, "build", "ctrs-conformance")
@@ -221,6 +225,10 @@ def main(argv=None):
                              "(repeatable)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                         help=f"per-file timeout in seconds (default: {DEFAULT_TIMEOUT})")
+    parser.add_argument("--jobs", type=int, default=1,
+                        help="run this many files in parallel (default: 1); "
+                             "parallel workers use isolated suite copies "
+                             "so cfpkg builds do not race a shared target dir")
     parser.add_argument("--min-pass", type=int, default=0,
                         help="exit nonzero if fewer than N files pass")
     parser.add_argument("--list", action="store_true",
@@ -310,28 +318,91 @@ def main(argv=None):
                           capture_output=True, text=True).stdout.strip()
     log(f"ctrs @ {head} ({len(selected)} files selected, {skipped} broken skipped)")
 
-    results = []
+    if args.jobs < 1:
+        parser.error("--jobs must be >= 1")
+
+    results = [None] * len(selected)
     passed = 0
-    for index, case in enumerate(selected, 1):
-        ok, reason = run_case(case, suite, cfpkg, cfabric, args.timeout)
-        results.append({
-            "version": case["version"],
-            "group": case["group"],
-            "name": case["name"],
-            "bin": case["bin"],
-            "mode": case["mode"],
-            "ok": ok,
-            "reason": reason,
-            "signature": signature(reason) if reason else "",
-        })
-        if ok:
-            passed += 1
+
+    # Parallel workers each get an isolated suite copy (cfpkg writes
+    # shared target/cfg state; concurrent builds in one tree race).
+    worker_local = threading.local()
+    worker_dirs = []
+
+    def worker_suite():
+        if args.jobs == 1:
+            return suite
+        existing = getattr(worker_local, "suite", None)
+        if existing is None:
+            tmp = tempfile.mkdtemp(prefix="ctrs-worker-")
+            copy = os.path.join(tmp, "suite")
+            shutil.copytree(
+                suite, copy,
+                ignore=shutil.ignore_patterns(".git", "target", "cfabric.toml"))
+            write_manifest(copy, selected)
+            worker_local.suite = copy
+            worker_dirs.append(tmp)
+            existing = copy
+        return existing
+
+    def run_indexed(index_case):
+        index, case = index_case
+        ok, reason = run_case(case, worker_suite(), cfpkg, cfabric,
+                              args.timeout)
+        return index, case, ok, reason
+
+    try:
+        if args.jobs == 1:
+            outcomes = [run_indexed(ic) for ic in enumerate(selected)]
+            for index, case, ok, reason in outcomes:
+                results[index] = {
+                    "version": case["version"],
+                    "group": case["group"],
+                    "name": case["name"],
+                    "bin": case["bin"],
+                    "mode": case["mode"],
+                    "ok": ok,
+                    "reason": reason,
+                    "signature": signature(reason) if reason else "",
+                }
+                if ok:
+                    passed += 1
+                else:
+                    log(f"  FAIL {case['version']}/{case['group']}/{case['name']}: {reason}")
+                if args.verbose:
+                    log(f"  [{index + 1}/{len(selected)}] {case['rel']}: {'ok' if ok else 'FAIL'}")
+                elif (index + 1) % 50 == 0:
+                    log(f"  ... {index + 1}/{len(selected)} ({passed} passed)")
         else:
-            log(f"  FAIL {case['version']}/{case['group']}/{case['name']}: {reason}")
-        if args.verbose:
-            log(f"  [{index}/{len(selected)}] {case['rel']}: {'ok' if ok else 'FAIL'}")
-        elif index % 50 == 0:
-            log(f"  ... {index}/{len(selected)} ({passed} passed)")
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=args.jobs) as pool:
+                futures = {pool.submit(run_indexed, ic): ic[0]
+                           for ic in enumerate(selected)}
+                done = 0
+                for fut in concurrent.futures.as_completed(futures):
+                    index, case, ok, reason = fut.result()
+                    results[index] = {
+                        "version": case["version"],
+                        "group": case["group"],
+                        "name": case["name"],
+                        "bin": case["bin"],
+                        "mode": case["mode"],
+                        "ok": ok,
+                        "reason": reason,
+                        "signature": signature(reason) if reason else "",
+                    }
+                    done += 1
+                    if ok:
+                        passed += 1
+                    else:
+                        log(f"  FAIL {case['version']}/{case['group']}/{case['name']}: {reason}")
+                    if args.verbose:
+                        log(f"  [{done}/{len(selected)}] {case['rel']}: {'ok' if ok else 'FAIL'}")
+                    elif done % 50 == 0:
+                        log(f"  ... {done}/{len(selected)} ({passed} passed)")
+    finally:
+        for tmp in worker_dirs:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     groups = {}
     for result in results:
@@ -366,6 +437,7 @@ def main(argv=None):
         "sample_requested": args.sample,
         "sample_seed": sample_seed,
         "always": always_count,
+        "jobs": args.jobs,
         "passed": passed,
         "skipped_broken": skipped,
         "results": results,
