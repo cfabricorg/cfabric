@@ -6695,6 +6695,27 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_deref_string_slice_compare():
+    # &*String / &**&String yield the (data, len) slice pair, so
+    # equality against string literals compares contents.
+    src = (
+        "enum t { tag1(String), tag2 }\n"
+        "fn main() {\n"
+        "    let s = \"test\".to_string();\n"
+        "    assert!(\"test\" == &*s);\n"
+        "    assert!(\"test\" != &*s == false);\n"
+        "    match t::tag1(\"test\".to_string()) {\n"
+        "        t::tag2 => panic!(),\n"
+        "        t::tag1(ref s) if \"test\" != &**s => panic!(),\n"
+        "        t::tag1(ref s) if \"test\" == &**s => (),\n"
+        "        _ => panic!()\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_string_line_continuation():
     # A backslash-newline at the end of a string literal is a line
     # continuation emitting no character (not a NUL byte), and the
@@ -7460,6 +7481,7 @@ def main():
     test_general_trait_qualified_assoc_dispatch()
     test_general_move_closure_captures_by_value()
     test_general_string_line_continuation()
+    test_general_deref_string_slice_compare()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()

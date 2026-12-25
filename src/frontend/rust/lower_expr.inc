@@ -1065,6 +1065,51 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 
     }
 
+    if ((v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+
+         (size_t)v.type.id < l->mod->struct_count &&
+
+         (lower_container_name_starts(l->mod->structs[v.type.id].name,
+
+                                    l->mod->structs[v.type.id].name_len, "Vec")))) {
+
+        Wire vh9 = load(scalar(RS_TY_PTR), v.w, 0);
+
+
+        data = vec_data_of(l, vh9);
+
+        len = vec_len_of(l, vh9);
+
+    } else if (v.type.kind == RS_TY_PTR && v.type.id >= 0 &&
+
+               (size_t)v.type.id < l->mod->ptr_count &&
+
+               l->mod->ptrs[v.type.id].elem_type == RS_TY_STRUCT &&
+
+               l->mod->ptrs[v.type.id].elem_struct_id >= 0 &&
+
+               (size_t)l->mod->ptrs[v.type.id].elem_struct_id <
+
+                   l->mod->struct_count &&
+
+               lower_container_name_starts(
+
+                   l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name,
+
+                   l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name_len,
+
+                   "Vec")) {
+
+        Wire vh9 = load(scalar(RS_TY_PTR), v.w, 0);
+
+
+        data = vec_data_of(l, vh9);
+
+        len = vec_len_of(l, vh9);
+
+    }
+
+
     if (len == WIRE_NONE)
 
         len = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data, 1);
@@ -10612,6 +10657,67 @@ static Value expression(Lower *l, const RsExpr *e) {
 
             if (is_fat_ptr(v.type)) return (Value){t, v.w, v.hi};
 
+            /* Deref of String/Vec to a slice value: build the pair. */
+
+            bool deref_slice9 = false;
+
+
+            if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
+
+                (size_t)v.type.id < l->mod->struct_count &&
+
+                (lower_container_name_starts(l->mod->structs[v.type.id].name,
+
+                                           l->mod->structs[v.type.id].name_len, "String") ||
+
+                 lower_container_name_starts(l->mod->structs[v.type.id].name,
+
+                                           l->mod->structs[v.type.id].name_len, "Vec")))
+
+                deref_slice9 = true;
+
+
+            else if (v.type.kind == RS_TY_PTR && v.type.id >= 0 &&
+
+                     (size_t)v.type.id < l->mod->ptr_count &&
+
+                     l->mod->ptrs[v.type.id].elem_type == RS_TY_STRUCT &&
+
+                     l->mod->ptrs[v.type.id].elem_struct_id >= 0 &&
+
+                     (size_t)l->mod->ptrs[v.type.id].elem_struct_id <
+
+                         l->mod->struct_count &&
+
+                     (lower_container_name_starts(
+
+                          l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name,
+
+                          l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name_len, "String") ||
+
+                      lower_container_name_starts(
+
+                          l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name,
+
+                          l->mod->structs[l->mod->ptrs[v.type.id].elem_struct_id].name_len, "Vec")))
+
+                deref_slice9 = true;
+
+
+            if (deref_slice9 &&
+
+                (t.kind == RS_TY_SLICE || is_fat_ptr(t) || t.kind == RS_TY_PTR)) {
+
+                Wire data9, len9;
+
+
+                str_ptr_len(l, e, v, &data9, &len9);
+
+                return (Value){t, data9, len9};
+
+            }
+
+
             if (v.type.kind != RS_TY_PTR) return v;
             return fetch(l, t, v.w, 0);
         }
@@ -11256,6 +11362,54 @@ static Value expression(Lower *l, const RsExpr *e) {
                     (bpt.kind == RS_TY_SLICE || bpt.kind == RS_TY_DYN))
                     return fetch(l, t, bv.w, 0);
             }
+            /* &*string/vec: the slice pair itself. */
+
+            if ((t.kind == RS_TY_SLICE || is_fat_ptr(t) || t.kind == RS_TY_PTR) &&
+
+                ((bv.type.kind == RS_TY_STRUCT && bv.type.id >= 0 &&
+
+                  (size_t)bv.type.id < l->mod->struct_count &&
+
+                  (lower_container_name_starts(l->mod->structs[bv.type.id].name,
+
+                                             l->mod->structs[bv.type.id].name_len, "String") ||
+
+                   lower_container_name_starts(l->mod->structs[bv.type.id].name,
+
+                                             l->mod->structs[bv.type.id].name_len, "Vec"))) ||
+
+                 (bv.type.kind == RS_TY_PTR && bv.type.id >= 0 &&
+
+                  (size_t)bv.type.id < l->mod->ptr_count &&
+
+                  l->mod->ptrs[bv.type.id].elem_type == RS_TY_STRUCT &&
+
+                  l->mod->ptrs[bv.type.id].elem_struct_id >= 0 &&
+
+                  (size_t)l->mod->ptrs[bv.type.id].elem_struct_id < l->mod->struct_count &&
+
+                  (lower_container_name_starts(
+
+                       l->mod->structs[l->mod->ptrs[bv.type.id].elem_struct_id].name,
+
+                       l->mod->structs[l->mod->ptrs[bv.type.id].elem_struct_id].name_len, "String") ||
+
+                   lower_container_name_starts(
+
+                       l->mod->structs[l->mod->ptrs[bv.type.id].elem_struct_id].name,
+
+                       l->mod->structs[l->mod->ptrs[bv.type.id].elem_struct_id].name_len, "Vec"))))) {
+
+                Wire data9, len9;
+
+
+                str_ptr_len(l, inner->u.unary.operand, bv, &data9, &len9);
+
+                return (Value){t, data9, len9};
+
+            }
+
+
             /* `&*place` is the address of the place, whether the operand is a
              * pointer or a borrowed value. */
             Wire addr = WIRE_NONE;
