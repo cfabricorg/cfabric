@@ -1,6 +1,7 @@
 #ifndef CF_SAFE_POLICY_H
 #define CF_SAFE_POLICY_H
 
+#include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -13,6 +14,8 @@
  * owns those resources already, so the policy is a no-op there. */
 #if defined(CF_EMBED) && CF_EMBED
 
+#define cf_safe_open(path) open(path, O_RDONLY)
+#define cf_safe_fopen(path) fopen(path, "rb")
 static inline bool cf_safe_enabled(void) { return false; }
 static inline void cf_safe_add_root(const char *path) { (void)path; }
 static inline void cf_safe_add_input(const char *path) { (void)path; }
@@ -29,6 +32,8 @@ static inline char *cf_safe_getenv(const char *name) { (void)name; return NULL; 
 
 #include <stdlib.h>
 
+int cf_safe_open(const char *path);
+FILE *cf_safe_fopen(const char *path);
 bool cf_safe_enabled(void);
 /* Register a directory below which source reads may go. The
  * path is canonicalized at registration; a nonexistent root is an error

@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include <fcntl.h>
 #include <errno.h>
 
 #define CF_SAFE_MAX_ROOTS 256
@@ -127,10 +128,7 @@ void cf_safe_add_input(const char *path) {
     free(canonical);
 }
 
-bool cf_safe_read_allowed(const char *path) {
-    if (!g_cf.safe_mode) return true;
-    if (!path || !path[0]) return false;
-    char *canonical = canonicalize(path);
+static bool within_roots(const char *canonical) {
     bool allowed = false;
     for (uint32_t i = 0; i < g_cf.safe_root_count && !allowed; i++) {
         const char *root = g_cf.safe_roots[i];
@@ -139,6 +137,14 @@ bool cf_safe_read_allowed(const char *path) {
         else if (!strcmp(root, "/")) allowed = true;
         else if (!strncmp(canonical, root, rlen) && canonical[rlen] == '/') allowed = true;
     }
+    return allowed;
+}
+
+bool cf_safe_read_allowed(const char *path) {
+    if (!g_cf.safe_mode) return true;
+    if (!path || !path[0]) return false;
+    char *canonical = canonicalize(path);
+    bool allowed = within_roots(canonical);
     free(canonical);
     return allowed;
 }
@@ -150,6 +156,39 @@ int cf_safe_check_read(const char *path, const char *what, int line) {
                  "(input directories, -I paths and --safe-root)", path ? path : "?",
            what ? what : "source");
     return 0;
+}
+
+/* Pin every component of the checked spelling without following new links. */
+int cf_safe_open(const char *path) {
+    if (!cf_safe_enabled()) return open(path, O_RDONLY);
+    char resolved[PATH_MAX];
+    if (!realpath(path, resolved)) return -1;
+    if (!within_roots(resolved))
+        cf_die(0, "--safe: cannot read '%s': outside the allowed roots", path);
+    int fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    char *part = resolved + 1;
+    while (fd >= 0 && *part) {
+        char *slash = strchr(part, '/');
+        if (slash) *slash = 0;
+        int next = openat(fd, part, O_RDONLY | O_NOFOLLOW | O_CLOEXEC |
+                         (slash ? O_DIRECTORY : 0));
+        int error = errno;
+        close(fd);
+        errno = error;
+        fd = next;
+        if (!slash) break;
+        part = slash + 1;
+    }
+    return fd;
+}
+
+FILE *cf_safe_fopen(const char *path) {
+    if (!cf_safe_enabled()) return fopen(path, "rb");
+    int fd = cf_safe_open(path);
+    if (fd < 0) return NULL;
+    FILE *stream = fdopen(fd, "rb");
+    if (!stream) close(fd);
+    return stream;
 }
 
 int cf_safe_check_exec(const char *tool) {

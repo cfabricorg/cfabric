@@ -23,7 +23,7 @@ static char *dup_str(const char *s, size_t n) {
 
 static char *read_text_file(const char *path) {
     cf_safe_check_read(path, "module", 0);
-    FILE *f = fopen(path, "rb");
+    FILE *f = cf_safe_fopen(path);
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
     long sz = ftell(f);

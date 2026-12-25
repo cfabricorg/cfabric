@@ -164,7 +164,7 @@ static void wrenvm_module_complete(WrenVM *vm, const char *name,
 
 static char *wrenvm_read_file(const char *path, size_t *out_len) {
     cf_safe_check_read(path, "module", 0);
-    FILE *f = fopen(path, "rb");
+    FILE *f = cf_safe_fopen(path);
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) {
         fclose(f);

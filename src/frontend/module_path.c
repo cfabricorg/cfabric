@@ -128,7 +128,7 @@ char *cf_module_read_file(const char *module_name, size_t *out_len) {
     char *path = cf_module_file_path(module_name);
     if (!path) return NULL;
     cf_safe_check_read(path, "module", 0);
-    FILE *f = fopen(path, "rb");
+    FILE *f = cf_safe_fopen(path);
     free(path);
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }

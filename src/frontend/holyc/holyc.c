@@ -47,7 +47,7 @@ char *hc_xasprintf(Aholyc *cc, const char *fmt, ...) {
 
 char *hc_read_source(Aholyc *cc, const char *path) {
     cf_safe_check_read(path, "#include", 0);
-    FILE *f = fopen(path, "rb");
+    FILE *f = cf_safe_fopen(path);
     if (!f) return NULL;
     long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
     if (n < 0 || (size_t)n + 8 > sizeof(arena) - cc->used || fseek(f, 0, SEEK_SET)) {

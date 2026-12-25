@@ -1481,7 +1481,7 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
     /* A cached file is only trusted at the (mtime, size) it was read at. */
     int64_t mt   = inc_mtime_ns(&st);
     int64_t size = (int64_t)st.st_size;
-    for (uint32_t i = 0; i < s_inc_cache_count; i++) {
+    for (uint32_t i = 0; !cf_safe_enabled() && i < s_inc_cache_count; i++) {
         IncCacheFile *e = &s_inc_cache[i];
         if (e->mtime_ns != mt || e->size != size || !cf_str_eq(e->path, path_text)) continue;
         if (e->guard_kind == 1 &&
@@ -1493,13 +1493,13 @@ static bool include_file(CfStr name, CfStr dir, bool quoted, int depth, int line
         return true;
     }
 
-    int fd = open(path, O_RDONLY);
+    int fd = cf_safe_open(path);
     if (fd < 0) {
         cf_die(line, "cannot open included file \"%.*s\"", CF_STR_FMT(name));
     }
     size_t cache_room = INC_CACHE_ARENA - s_inc_cache_used;
     CfStr prefix = CF_STR_LIT("");
-    if (size >= 0 && (uint64_t)size < INC_CACHE_MAX_FILE && s_inc_cache_count < INC_CACHE_FILES &&
+    if (!cf_safe_enabled() && size >= 0 && (uint64_t)size < INC_CACHE_MAX_FILE && s_inc_cache_count < INC_CACHE_FILES &&
         path_text.len < cache_room && (uint64_t)size < cache_room - path_text.len) {
         char *dst = s_inc_cache_arena + s_inc_cache_used;
         ssize_t n = read_include_bytes(fd, dst, (size_t)size + 1);

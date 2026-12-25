@@ -96,7 +96,7 @@ static bool package_char(unsigned char c) {
 
 static FILE *open_optional(const char *path) {
     if (!cf_safe_read_allowed(path)) return NULL;
-    FILE *file = fopen(path, "rb");
+    FILE *file = cf_safe_fopen(path);
     if (!file && errno != ENOENT && errno != ENOTDIR)
         cf_die(0, "Vala: cannot open '%s': %s", path, strerror(errno));
     return file;

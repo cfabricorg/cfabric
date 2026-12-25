@@ -179,7 +179,7 @@ char *cf_grow_source_buffer(char *buf, const char *initial, size_t *capacity) {
 
 static int open_source(const char *path) {
     cf_safe_check_read(path, "source file", 0);
-    int fd = open(path, O_RDONLY);
+    int fd = cf_safe_open(path);
     if (fd < 0) {
         snprintf(g_cf.last_err, sizeof(g_cf.last_err), "cfabric: cannot open '%s'", path);
     }
