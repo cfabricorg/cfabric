@@ -8564,6 +8564,8 @@ def test_general_deferred_method_resolution():
         "fn main() {\n"
         "    assert!(call_uint() == 1);\n"
         "    assert!(call_int() == 2);\n"
+        "    assert!(H(42) == 42);\n"
+        "    assert!(I(42) == 42);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
@@ -8593,6 +8595,30 @@ def test_general_lifetime_field_deref():
         "fn main() {\n"
         "    let b1 = Box { t: &3 };\n"
         "    assert!(*b1.t == 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_static_fn_pointer_assign():
+    # static mut fn-pointer variables have real storage:
+    # assignment persists and calls dispatch to the new target.
+    src = (
+        "fn f(x: isize) -> isize { x }\n"
+        "fn g(x: isize) -> isize { 2 * x }\n"
+        "static F: fn(isize) -> isize = f;\n"
+        "static mut G: fn(isize) -> isize = f;\n"
+        "fn id<T>(x: T) -> T { x }\n"
+        "static H: fn(isize) -> isize = { id };\n"
+        "static I: fn(isize) -> isize = { id::<isize> };\n"
+        "fn main() {\n"
+        "    assert!(F(42) == 42);\n"
+        "    unsafe {\n"
+        "        assert!(G(42) == 42);\n"
+        "        G = g;\n"
+        "        assert!(G(42) == 84);\n"
+        "    }\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
@@ -8933,6 +8959,7 @@ def main():
     test_general_deferred_method_resolution()
     test_general_deep_recursion_frame_size()
     test_general_lifetime_field_deref()
+    test_general_static_fn_pointer_assign()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
