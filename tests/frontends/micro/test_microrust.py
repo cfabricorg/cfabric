@@ -9414,6 +9414,36 @@ def test_general_where_constructed_subject():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_closure_ref_param():
+    # A closure with a &U parameter invoked from a generic FnMut
+    # host: the by-ref argument must pass through as the reference,
+    # not be re-wrapped (scalar pointee ids 0 vs -1 broke the
+    # passthrough comparisons, yielding pointer-as-value garbage).
+    src = (
+        "trait to_str { fn to_string_(&self) -> String; }\n"
+        "impl to_str for isize { fn to_string_(&self) -> String "
+        "{ self.to_string() } }\n"
+        "impl to_str for String { fn to_string_(&self) -> String "
+        "{ self.clone() } }\n"
+        "fn apply<U: to_str, F: FnMut(&U) -> String>(x: &U, "
+        "mut f: F) -> String { f(x) }\n"
+        "fn apply_vec<T: to_str, F: FnMut(&T) -> String>"
+        "(v: &Vec<T>, mut f: F) -> Vec<String> {\n"
+        "    let mut out = Vec::new();\n"
+        "    for e in v { out.push(f(e)); }\n"
+        "    out\n"
+        "}\n"
+        "fn main() {\n"
+        "    println!(\"i={}\", apply(&4isize, |e| e.to_string_()));\n"
+        "    println!(\"s={}\", apply(&\"hi\".to_string(), "
+        "|e| e.to_string_()));\n"
+        "    println!(\"{:?}\", apply_vec(&vec!(4isize, 5isize), "
+        "|e| e.to_string_()));\n"
+        "}\n"
+    )
+    run_rs(src, expect_out='i=4\ns=hi\n["4", "5"]')
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9786,6 +9816,7 @@ def main():
     test_general_channel_pairing_order()
     test_general_string_to_string()
     test_general_where_constructed_subject()
+    test_general_generic_closure_ref_param()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

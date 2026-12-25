@@ -185,6 +185,32 @@ static bool s_invoke_stage;
 static const RsFn *s_invoke_stage_fn;
 static Wire s_invoke_stage_buf;
 
+/* Does `src` (a pointer type) already point at the pointee type of
+ * the by-ref parameter type `t`? Pointee identity for scalars must
+ * ignore the struct-id slot: substituted generic copies carry 0
+ * where the parameter carries -1 (and vice versa), which broke every
+ * elem_struct_id comparison for scalar pointees. */
+static bool ref_pointee_matches(Lower *l, Type t, Type src) {
+    if (src.kind != RS_TY_PTR || src.id < 0 ||
+        (size_t)src.id >= l->mod->ptr_count)
+        return false;
+    const RsPtrDef *pd = &l->mod->ptrs[src.id];
+    if (pd->is_fn) return false;
+    RsTypeKind pk = t.kind;
+    int psid = t.id;
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count &&
+        !l->mod->ptrs[t.id].is_fn) {
+        pk = l->mod->ptrs[t.id].elem_type;
+        psid = l->mod->ptrs[t.id].elem_struct_id;
+    }
+    bool pscalar = pk >= RS_TY_BOOL && pk <= RS_TY_F64;
+    bool sscalar = pd->elem_type >= RS_TY_BOOL && pd->elem_type <= RS_TY_F64;
+    if (pscalar && sscalar)
+        return pk == pd->elem_type || rs_int_type_alias(pk, pd->elem_type);
+    return pd->elem_type == pk && pd->elem_struct_id == psid;
+}
+
 static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprList *args) {
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     Wire argv[MAX_CALL_ARGS], dest = WIRE_NONE;
@@ -243,6 +269,14 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
              * instance would copy the frame and lose aliasing. */
             if (!(p->is_ref && record(l, t) && record(l, v.type)))
                 v = convert(l, t, v);
+            if (p->is_ref && !record(l, t) &&
+                ref_pointee_matches(l, t, bp->value.type)) {
+                /* Capture source already holds the reference: pass it
+                 * through instead of wrapping it a second time. */
+                argv[n++] = bp->value.w;
+                if (pair(t)) argv[n++] = bp->value.hi;
+                continue;
+            }
             if (p->is_ref && !record(l, t) && !pair(t)) {
                 if (!bp->memory) {
                     Wire mem = frame(l, t);
@@ -294,10 +328,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                 }
             if (bli < 0) goto not_plain_ref;
             Binding *bp = &l->locals[bli];
-            if (bp->value.type.kind == RS_TY_PTR && bp->value.type.id >= 0 &&
-                (size_t)bp->value.type.id < l->mod->ptr_count &&
-                l->mod->ptrs[bp->value.type.id].elem_type == t.kind &&
-                l->mod->ptrs[bp->value.type.id].elem_struct_id == t.id) {
+            if (ref_pointee_matches(l, t, bp->value.type)) {
                 /* Binding already holds a reference to the pointee
                  * (e.g. a `ref` pattern binding): pass it through
                  * instead of converting the pointer to the pointee type. */
@@ -369,8 +400,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         bool direct_ref = false;
         if (p->is_ref && !record(l, t) && e->type == RS_TY_PTR &&
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count) {
-            const RsPtrDef *pd = &l->mod->ptrs[e->struct_id];
-            direct_ref = pd->elem_type == t.kind && pd->elem_struct_id == t.id;
+            direct_ref = ref_pointee_matches(l, t, type(e->type, e->struct_id));
         }
         if (!direct_ref && p->is_ref && !record(l, t) &&
             e && e->kind == RS_EXPR_VAR) {
@@ -392,11 +422,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                         break;
                     }
                 }
-            if (bp9 && bp9->value.type.kind == RS_TY_PTR && bp9->value.type.id >= 0 &&
-                (size_t)bp9->value.type.id < l->mod->ptr_count &&
-                ((l->mod->ptrs[bp9->value.type.id].elem_type == t.kind &&
-                  l->mod->ptrs[bp9->value.type.id].elem_struct_id == t.id) ||
-                 (t.id < 0 && rs_int_type_alias(t.kind, l->mod->ptrs[bp9->value.type.id].elem_type))))
+            if (bp9 && ref_pointee_matches(l, t, bp9->value.type))
                 direct_ref = true;
         }
         bool rec_ref_direct = p->is_ref && record(l, t) && e->type == RS_TY_PTR;
@@ -410,9 +436,7 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
         if (recv && !i && !p->is_ref && e && e->type == RS_TY_PTR &&
             e->struct_id >= 0 && (size_t)e->struct_id < l->mod->ptr_count &&
             !rs_type_is_unresolved(t.kind)) {
-            const RsPtrDef *rpd = &l->mod->ptrs[e->struct_id];
-            recv_autoderef = rpd->elem_type == t.kind &&
-                             rpd->elem_struct_id == t.id;
+            recv_autoderef = ref_pointee_matches(l, t, type(e->type, e->struct_id));
         }
         Value v = recv_autoderef
                       ? fetch(l, t, expression(l, e).w, 0)

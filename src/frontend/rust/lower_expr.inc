@@ -2354,9 +2354,8 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
                     if (!(named(mname, mlen, "update") && j == 0) &&
                         ae && ae->type == RS_TY_PTR && ae->struct_id >= 0 &&
                         (size_t)ae->struct_id < l->mod->ptr_count) {
-                        const RsPtrDef *pd = &l->mod->ptrs[ae->struct_id];
-                        direct_ref = pd->elem_type == pt.kind &&
-                                     pd->elem_struct_id == pt.id;
+                        direct_ref = ref_pointee_matches(
+                            l, pt, type(ae->type, ae->struct_id));
                     }
                     if (direct_ref) {
                         argv[n++] = v.w;
@@ -2498,7 +2497,8 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
         for (size_t j = 0; j < argc; j++) {
             Type pt = param_type(&fn->params[j + 1]);
             Value v = typed_expr(l, arg_exprs->items[j], pt);
-            if (fn->params[j + 1].is_ref && !record(l, pt)) {
+            if (fn->params[j + 1].is_ref && !record(l, pt) &&
+                !ref_pointee_matches(l, pt, v.type)) {
                 /* By-ref params (e.g. &'static str stored as SLICE)
                  * expect a pointer to the value frame, like invoke:
                  * passing the pair by value makes the callee fetch
@@ -3402,7 +3402,8 @@ static void iter_append_item_args(Lower *l, Value item, const RsFn *fn,
             Value cv = fetch(l, ct, item.w, (int)r.offsets[i]);
             Type pt = param_type(&fn->params[pstart + i]);
             cv = convert(l, pt, cv);
-            if (fn->params[pstart + i].is_ref && !record(l, pt)) {
+            if (fn->params[pstart + i].is_ref && !record(l, pt) &&
+                !ref_pointee_matches(l, pt, cv.type)) {
                 Wire tmp9 = frame(l, pt);
 
                 put(l, tmp9, 0, cv);
@@ -9321,9 +9322,8 @@ if (!list->count &&
                         bool direct_ref = false;
                         if (ae && ae->type == RS_TY_PTR && ae->struct_id >= 0 &&
                             (size_t)ae->struct_id < l->mod->ptr_count) {
-                            const RsPtrDef *pd = &l->mod->ptrs[ae->struct_id];
-                            direct_ref = pd->elem_type == pt.kind &&
-                                         pd->elem_struct_id == pt.id;
+                            direct_ref = ref_pointee_matches(
+                                l, pt, type(ae->type, ae->struct_id));
                         }
                         if (direct_ref) {
                             argv[n++] = v.w;
@@ -11821,7 +11821,8 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                 for (size_t i = 0; i < argc; i++) {
                     Type pt = param_type(&cf->params[i]);
                     Value av = rs_type_is_unresolved(pt.kind) ? argvals[i] : convert(l, pt, argvals[i]);
-                    if (cf->params[i].is_ref && !record(l, pt)) {
+                    if (cf->params[i].is_ref && !record(l, pt) &&
+                        !ref_pointee_matches(l, pt, av.type)) {
                         Wire tmp = frame(l, pt);
                         put(l, tmp, 0, av);
                         av.w = tmp;
@@ -11900,8 +11901,21 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
         n++;
     }
     for (size_t i = 0; i < e->u.call.args.count && i < fpd->fn_arg_count; i++) {
-        Type pt = type(fpd->fn_arg_types[i], fpd->fn_arg_sids[i]);
         const RsExpr *ae = e->u.call.args.items[i];
+        Type pt = type(fpd->fn_arg_types[i], fpd->fn_arg_sids[i]);
+        /* Fn-ptr defs synthesized from bound signatures can carry
+         * UNKNOWN arg types; typed_expr would zero (or deref) the
+         * argument. Pass the evaluated argument through unchanged. */
+        if (rs_type_is_unresolved(pt.kind)) {
+            Value vraw9 = expression(l, ae);
+            argv[n] = vraw9.w;
+            atypes[n++] = scalar(RS_TY_PTR);
+            if (pair(vraw9.type)) {
+                argv[n] = vraw9.hi;
+                atypes[n++] = scalar(RS_TY_PTR);
+            }
+            continue;
+        }
         Value v;
         if (pt.kind == RS_TY_SLICE) {
             v = typed_expr(l, ae, pt);
