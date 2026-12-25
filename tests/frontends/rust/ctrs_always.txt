@@ -62,6 +62,11 @@ monad.rs
 let-var-hygiene.rs
 unboxed-closures-infer-argument-types-from-expected-bound.rs
 unboxed-closures-infer-argument-types-from-expected-object-type.rs
+object-safety-sized-self-by-value-self.rs
+object-safety-sized-self-generic-method.rs
+object-safety-sized-self-return-Self.rs
+traits-impl-object-overlap-issue-23853.rs
+issue-23336.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs

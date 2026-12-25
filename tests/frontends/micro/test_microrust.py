@@ -6695,6 +6695,37 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dyn_trait_satisfies_bounds():
+    # dyn Trait satisfies bounds for the trait itself and its
+    # supertraits; unconditional blanket impls (plain or ?Sized)
+    # satisfy bounds for every type.
+    src = (
+        "trait Foo { fn dummy(&self) {} }\n"
+        "trait Bar: Foo {}\n"
+        "impl<T: ?Sized> Foo for T {}\n"
+        "fn want_foo<B: ?Sized + Foo>() {}\n"
+        "trait Counter { fn tick(&mut self) -> u32; fn get(self) -> u32 where Self: Sized; }\n"
+        "struct CCounter { c: u32 }\n"
+        "impl Counter for CCounter { fn tick(&mut self) -> u32 { self.c += 1; self.c } fn get(self) -> u32 where Self: Sized { self.c } }\n"
+        "fn tick3<C: ?Sized + Counter>(c: &mut C) { c.tick(); c.tick(); }\n"
+        "fn tick2(c: &mut Counter) { tick3(c); }\n"
+        "pub trait Data { fn doit(&self) {} }\n"
+        "impl<T> Data for T {}\n"
+        "pub trait UnaryLogic { type D: Data; }\n"
+        "impl UnaryLogic for () { type D = i32; }\n"
+        "pub fn crashes<T: UnaryLogic>(t: T::D) { t.doit(); }\n"
+        "fn main() {\n"
+        "    want_foo::<Bar>();\n"
+        "    let mut c = CCounter { c: 0 };\n"
+        "    tick2(&mut c);\n"
+        "    assert_eq!(c.c, 2);\n"
+        "    crashes::<()>(0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_dyn_fn_dispatch_and_bound_inference():
     # Calling through a dyn Fn value dispatches to the closure
     # (tag comparison), and a closure passed to a generic
@@ -7584,6 +7615,7 @@ def main():
     test_general_macro_let_hygiene()
     test_general_placeholder_vec_push()
     test_general_dyn_fn_dispatch_and_bound_inference()
+    test_general_dyn_trait_satisfies_bounds()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

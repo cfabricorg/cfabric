@@ -7468,6 +7468,8 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
 
 
 
+        if (bi->bound_len == 0) return true;
+
         const char *bn = bi->bound_name;
 
 
@@ -7475,6 +7477,9 @@ static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t t
         size_t bl = bi->bound_len;
 
 
+
+        if ((bl == 6 && memcmp(bn, "?Sized", 6) == 0))
+            return true;
 
         if ((bl == 4 && memcmp(bn, "Send", 4) == 0) ||
 
@@ -10401,6 +10406,56 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
+        /* A dyn Trait value satisfies a Trait bound (and Sized
+         * bounds are vacuous here): the object was built from an
+         * impl of exactly this trait. */
+        bool dyn_satisfies9 = false;
+
+        if (tp_types[i] == RS_TY_DYN || tp_types[i] == RS_TY_PTR) {
+            int did9 = -1;
+
+            if (tp_types[i] == RS_TY_DYN && tp_sids[i] >= 0 &&
+                (size_t)tp_sids[i] < mod->dyn_count)
+                did9 = tp_sids[i];
+            else if (tp_types[i] == RS_TY_PTR && tp_sids[i] >= 0 &&
+                     (size_t)tp_sids[i] < mod->ptr_count &&
+                     mod->ptrs[tp_sids[i]].elem_type == RS_TY_DYN &&
+                     mod->ptrs[tp_sids[i]].elem_struct_id >= 0 &&
+                     (size_t)mod->ptrs[tp_sids[i]].elem_struct_id < mod->dyn_count)
+                did9 = mod->ptrs[tp_sids[i]].elem_struct_id;
+
+            if (did9 >= 0) {
+                const RsDynDef *dd9 = &mod->dyns[did9];
+                const char *seg9 = dd9->trait_name;
+                size_t sl9 = dd9->trait_len;
+
+                for (size_t k9 = 0; k9 + 1 < dd9->trait_len; k9++)
+                    if (dd9->trait_name[k9] == '_' && dd9->trait_name[k9 + 1] == '_') {
+                        seg9 = dd9->trait_name + k9 + 2;
+                        sl9 = dd9->trait_len - k9 - 2;
+                    }
+
+                if (sl9 == tbl && memcmp(seg9, tb, tbl) == 0)
+                            dyn_satisfies9 = true;
+                        /* dyn Sub satisfies bounds of Sub's supertraits. */
+                        if (!dyn_satisfies9) {
+                            int tid9 = rs_find_trait(mod, seg9, sl9);
+
+                            if (tid9 >= 0) {
+                                const RsTraitDef *td9 = &mod->traits[tid9];
+
+                                for (size_t si9 = 0; si9 < td9->supertrait_count; si9++)
+                                    if (td9->supertrait_lens[si9] == tbl &&
+                                        memcmp(td9->supertraits[si9], tb, tbl) == 0)
+                                        dyn_satisfies9 = true;
+                            }
+                        }
+                if ((sl9 == tbl && memcmp(seg9, tb, tbl) == 0) ||
+                    (tbl == 5 && memcmp(tb, "Sized", 5) == 0))
+                    dyn_satisfies9 = true;
+            }
+        }
+
         bool trait_declared = rs_find_trait(mod, tb, tbl) >= 0;
 
 
@@ -10421,7 +10476,21 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-        if (!(is_builtin_scalar && is_copy_clone) &&
+        /* No impl information recorded for this trait at all (impls
+         * for non-struct targets are not registered): cannot prove
+         * the bound unsatisfied. */
+        bool any_impl_info9 = false;
+
+        for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++)
+            if (mod->trait_impls[ii9].trait_len == tbl &&
+                memcmp(mod->trait_impls[ii9].trait_name, tb, tbl) == 0)
+                any_impl_info9 = true;
+        for (size_t ii9 = 0; ii9 < mod->blanket_impl_count; ii9++)
+            if (mod->blanket_impls[ii9].trait_len == tbl &&
+                memcmp(mod->blanket_impls[ii9].trait_name, tb, tbl) == 0)
+                any_impl_info9 = true;
+
+        if (any_impl_info9 && !dyn_satisfies9 && !(is_builtin_scalar && is_copy_clone) &&
 
 
 
