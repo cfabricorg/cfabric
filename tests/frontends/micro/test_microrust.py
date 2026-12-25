@@ -7683,6 +7683,31 @@ def test_general_process_exit_and_status_code():
     run_rs("fn main() { std::process::exit(2); }\n", expect_fail=True)
 
 
+def test_general_result_eq_unresolved_payload_and_slice_alias():
+    # Comparing Result<T, E> values whose enum instances differ only
+    # in an unresolved payload type must fetch both payloads with
+    # the resolved type (Err(&str) vs Ok-constructed INFER), and
+    # slice element i64/isize aliases are layout-compatible.
+    src = (
+        "struct Test;\n"
+        "impl Test {\n"
+        "    fn method1(&mut self, _arg: &str) -> Result<usize, &str> { Ok(1) }\n"
+        "}\n"
+        "fn thing(x: &[isize]) -> &[isize] { x }\n"
+        "fn main() {\n"
+        "    let mut t = Test;\n"
+        "    assert_eq!(t.method1(\"one\"), Ok(1));\n"
+        "    let r = t.method1(\"one\");\n"
+        "    assert!(r == Ok(1));\n"
+        "    let x = &[1, 2, 3];\n"
+        "    let z = thing(x);\n"
+        "    assert_eq!(z[2], x[2]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7980,6 +8005,7 @@ def main():
     test_general_collect_into_option_vec()
     test_general_display_format_dispatch()
     test_general_process_exit_and_status_code()
+    test_general_result_eq_unresolved_payload_and_slice_alias()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

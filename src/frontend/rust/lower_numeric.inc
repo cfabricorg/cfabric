@@ -83,7 +83,17 @@ static bool lower_types_compatible(const RsModule *mod, RsTypeKind a, int asid,
         a != RS_TY_SLICE && a != RS_TY_TUPLE && a != RS_TY_ARRAY)
         return true;
     if (rs_type_is_unresolved(a) || rs_type_is_unresolved(b)) return true;
-    if (a != b) return false;
+    if (a != b) {
+        /* Same-width integer aliases (i64/isize, u64/usize on all
+         * targets) are layout-compatible; literal inference defaults
+         * to i64 while annotations often say isize. */
+        if ((a == RS_TY_I64 && b == RS_TY_ISIZE) ||
+            (a == RS_TY_ISIZE && b == RS_TY_I64) ||
+            (a == RS_TY_U64 && b == RS_TY_USIZE) ||
+            (a == RS_TY_USIZE && b == RS_TY_U64))
+            return true;
+        return false;
+    }
     if (a == RS_TY_TUPLE && asid >= 0 && bsid >= 0 &&
         (size_t)asid < mod->tuple_count && (size_t)bsid < mod->tuple_count) {
         /* Tuple ids can differ only through interned element metadata; the
@@ -1755,6 +1765,7 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs)
 }
 
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
+
     Type t = a.type;
     if (wide(t)) return wide_binary(l, op, a, b);
     /* User PartialEq/PartialOrd impls take precedence over structural
@@ -2203,6 +2214,13 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
                     if (!eva->has_payload || !evb->has_payload) continue;
                     Type pta = variant_type(eva);
                     Type ptb = variant_type(evb);
+                    /* One side's payload type may be unresolved (e.g.
+                     * Ok(1) against Result<usize, &str>): fetch both
+                     * sides with the resolved payload type. */
+                    if (rs_type_is_unresolved(pta.kind) &&
+                        !rs_type_is_unresolved(ptb.kind)) pta = ptb;
+                    if (rs_type_is_unresolved(ptb.kind) &&
+                        !rs_type_is_unresolved(pta.kind)) ptb = pta;
                     Value pa = fetch(l, pta, a.w, (int)ra2.offsets[0]);
                     Value pb = fetch(l, ptb, b.w, (int)rb2.offsets[0]);
                     Wire cond;

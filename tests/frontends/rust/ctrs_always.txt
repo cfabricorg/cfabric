@@ -86,3 +86,5 @@ trait-default-method-bound-subst4.rs
 sendable-class.rs
 rcvr-borrowed-to-slice.rs
 ranges-precedence.rs
+issue-2748-b.rs
+regions-borrow-evec-fixed.rs
