@@ -1,10 +1,10 @@
 # Reference V compatibility notes
 
-**9 of 39 upstream findings remain open as of 2026-12-25.** All five
+**10 of 40 upstream findings remain open as of 2026-12-25.** All five
 previously open examples still reproduce on
 [V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad).
-The four new findings concern generic initializers, two autofree tests
-and octal rune escapes.
+The five new findings concern static methods on aliases, generic
+initializers, two autofree tests and octal rune escapes.
 Unless specified, the checks use macOS ARM64 with
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
 
@@ -19,10 +19,39 @@ CFabric matches the 31 examples for the merged fixes on macOS ARM64.
 ## Language suite on V `b4ad92c93d`
 
 On macOS ARM64, `make test-v-upstream VROOT=/path/to/v V_TEST_JOBS=8 V_TEST_TIMEOUT=60`
-discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,312 of 2,703
-executed files (85.53%)**. There were 391 failures, no timeouts and 116
-skips. The two autofree failures below are included in the 391. A CFabric
+discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,321 of 2,703
+executed files (85.87%)**. There were 382 failures, no timeouts and 116
+skips. The two autofree failures below are included in the 382. A CFabric
 failure alone does not establish an upstream issue.
+
+## A second record alias loses static methods
+
+The upstream [static method test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/fns/static_method_as_map_arg_test.v)
+checks one alias. On V `b4ad92c93d`, changing `Second.from` below to
+`Alias.from` prints `[1, 2]` with both backends. Using `Second.from`
+makes both reject the final selector, reporting that `it` does not
+return a value.
+CFabric prints `[1, 2]` in both cases.
+
+```v
+struct Item {
+    n int
+}
+type Alias = Item
+type Second = Alias
+
+fn Item.from(n int) Item {
+    return Item{n}
+}
+
+fn main() {
+    println([1, 2].map(Second.from).map(it.n))
+}
+```
+
+The same lookup fails outside `map`. Replacing the whole print statement
+with `println(Second.from(7).n)` makes both V backends report that
+`Second` must be initialized. CFabric prints `7`.
 
 ## ARM64 drops positional values in generic initializers
 
