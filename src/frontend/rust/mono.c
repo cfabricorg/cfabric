@@ -11820,6 +11820,18 @@ static void infer_closure_expr(const RsModule *mod, const RsExpr *e,
 
 
                 }
+                else if (!rs_type_is_unresolved(
+                               e->u.call.args.items[ai]->type)) {
+
+                    /* Loop-variable and other non-parameter arguments:
+                     * infer from the argument expression's own type
+                     * (already substituted in this host copy). */
+                    cf->params[ai].type = e->u.call.args.items[ai]->type;
+
+                    cf->params[ai].struct_id =
+                        e->u.call.args.items[ai]->struct_id;
+
+                }
 
 
 
@@ -17110,11 +17122,18 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    if (i + 1 < 16 && arg->kind == RS_EXPR_VAR) {
+                    if (i + 1 < 16 &&
+                        (arg->kind == RS_EXPR_VAR ||
+                         (arg->kind == RS_EXPR_CALL &&
+                          arg->u.call.name_len >= 12 &&
+                          memcmp(arg->u.call.name, "_rs_closure_", 12) == 0))) {
 
 
 
-                        int tidx = mono_resolve_fn_arg(ctx, arg);
+                        int tidx = arg->kind == RS_EXPR_VAR
+                            ? mono_resolve_fn_arg(ctx, arg)
+                            : find_fn_idx(ctx->mod, arg->u.call.name,
+                                          arg->u.call.name_len);
 
 
 

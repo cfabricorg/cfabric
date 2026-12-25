@@ -12945,11 +12945,39 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 cm[ctl + 1] = '_';
                 memcpy(cm + ctl + 2, e->u.method_call.name, ml);
                 const RsFn *cfn = find_fn(ctx->mod, cm, ctl + 2 + ml);
+                if (!cfn)
+                    cfn = find_fn_incl_generic(ctx->mod, cm, ctl + 2 + ml);
                 if (cfn && e->u.method_call.args.count + 1 <= cfn->param_count) {
                     for (size_t ai = 0; ai < e->u.method_call.args.count; ai++) {
                         const RsParam *p = &cfn->params[ai + 1];
                         contextualize_arg(ctx, e->u.method_call.args.items[ai],
                                           p->type, p->struct_id);
+                        /* Closure arguments to generic Fn-trait
+                         * parameters: seed params from the bound
+                         * signature (the fn-ptr type synthesized from
+                         * it can carry UNKNOWN arg types, which left
+                         * params to be poisoned by body inference). */
+                        const RsFn *cl9 = iter_closure(
+                            ctx->mod, e->u.method_call.args.items[ai]);
+                        if (cl9 && p->type_param) {
+                            for (size_t tpi9 = 0;
+                                 tpi9 < cfn->type_param_count; tpi9++) {
+                                const RsTypeParam *tp9 =
+                                    &cfn->type_params[tpi9];
+                                if (!tp9->has_fn_sig ||
+                                    tp9->len != p->type_param_len ||
+                                    memcmp(tp9->name, p->type_param,
+                                           p->type_param_len) != 0)
+                                    continue;
+                                for (size_t pi9 = 0;
+                                     pi9 < tp9->fn_arg_count; pi9++)
+                                    patch_closure_item_type(
+                                        ctx->mod, (RsFn *)cl9, pi9,
+                                        tp9->fn_arg_types[pi9],
+                                        tp9->fn_arg_sids[pi9]);
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -17184,6 +17212,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
         } else if (recv->type == RS_TY_VOID) {
             /* Unit receiver: tuple-template impls (zero target args). */
+            size_t tilen9 = 0;
+            const char *tin9 = rs_tuple_impl_inst_name(ctx->mod, RS_TY_VOID,
+                                                       -1, &tilen9);
+            if (!tin9) {
+                RS_SHIM(RS_SHIM_CHECK_METHOD_FALLBACK, e->span);
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+                break;
+            }
+            tname = tin9;
+            tlen = tilen9;
+        } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                   (size_t)recv->struct_id < ctx->mod->ptr_count &&
+                   !ctx->mod->ptrs[recv->struct_id].is_fn &&
+                   ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_VOID) {
+            /* `&()` receiver: same unit tuple-template impls. */
             size_t tilen9 = 0;
             const char *tin9 = rs_tuple_impl_inst_name(ctx->mod, RS_TY_VOID,
                                                        -1, &tilen9);

@@ -134,3 +134,4 @@ issue-12909.rs
 issue-21306.rs
 task-comm-16.rs
 struct-order-of-eval-1.rs
+trait-generic.rs

@@ -9444,6 +9444,45 @@ def test_general_generic_closure_ref_param():
     run_rs(src, expect_out='i=4\ns=hi\n["4", "5"]')
 
 
+def test_general_trait_map_method():
+    # User trait map<U, F> on Vec<T>: closure params must be seeded
+    # from the bound signature even though mono skips map-family
+    # Vec receivers, and &() receivers resolve unit impls.
+    src = (
+        "trait to_str { fn to_string_(&self) -> String; }\n"
+        "impl to_str for isize { fn to_string_(&self) -> String "
+        "{ self.to_string() } }\n"
+        "impl to_str for String { fn to_string_(&self) -> String "
+        "{ self.clone() } }\n"
+        "impl to_str for () { fn to_string_(&self) -> String "
+        "{ \"()\".to_string() } }\n"
+        "trait map<T> { fn map<U, F>(&self, f: F) -> Vec<U> "
+        "where F: FnMut(&T) -> U; }\n"
+        "impl<T> map<T> for Vec<T> {\n"
+        "    fn map<U, F>(&self, mut f: F) -> Vec<U> "
+        "where F: FnMut(&T) -> U {\n"
+        "        let mut r = Vec::new();\n"
+        "        for i in self { r.push(f(i)); }\n"
+        "        r\n"
+        "    }\n"
+        "}\n"
+        "fn bar<U: to_str, T: map<U>>(x: T) -> Vec<String> {\n"
+        "    x.map(|e| e.to_string_())\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(bar::<isize, Vec<isize>>(vec!(4, 5)), "
+        "[\"4\".to_string(), \"5\".to_string()]);\n"
+        "    assert_eq!(bar::<String, Vec<String>>"
+        "(vec!(\"x\".to_string(), \"y\".to_string())), "
+        "[\"x\".to_string(), \"y\".to_string()]);\n"
+        "    assert_eq!(bar::<(), Vec<()>>(vec!(())), "
+        "[\"()\".to_string()]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9817,6 +9856,7 @@ def main():
     test_general_string_to_string()
     test_general_where_constructed_subject()
     test_general_generic_closure_ref_param()
+    test_general_trait_map_method()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
