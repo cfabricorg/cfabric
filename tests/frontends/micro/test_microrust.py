@@ -8625,6 +8625,24 @@ def test_general_static_fn_pointer_assign():
     run_rs(src, expect_out="ok")
 
 
+def test_general_tuple_eq_mixed_widths():
+    # Tuple equality across integer widths compares elementwise
+    # with per-side fetched types (not LHS layout on RHS bytes),
+    # and &tuple == &tuple compares pointees.
+    src = (
+        "fn main() {\n"
+        "    assert!((23i32, 22i32) == (23, 22));\n"
+        "    assert!((23, 22) == (23i32, 22i32));\n"
+        "    assert!((23u32, 22u32) == (23, 22));\n"
+        "    assert!((23i32, 22i32) == (23i32, 22i32));\n"
+        "    let a = (23i32, 22i32);\n"
+        "    assert!(&a == &(23, 22));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8960,6 +8978,7 @@ def main():
     test_general_deep_recursion_frame_size()
     test_general_lifetime_field_deref()
     test_general_static_fn_pointer_assign()
+    test_general_tuple_eq_mixed_widths()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

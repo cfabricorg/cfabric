@@ -1897,6 +1897,28 @@ static Wire enum_discr_wire(Lower *l, const RsEnumDef *ed, Wire tagw) {
     return d;
 }
 
+/* Convert an operand to a trait method's parameter pointee type
+ * so cross-width tuple/scalar compares read the right bytes
+ * (e.g. (i64, i64) literal against (i32, i32) PartialEq). */
+static Value convert_to_param_pointee(Lower *l, const RsFn *fn,
+                                      unsigned pi, Value v) {
+    if (pi >= fn->param_count) return v;
+    Type pt = param_type(&fn->params[pi]);
+    Type want = pt;
+    if (pt.kind == RS_TY_PTR) {
+        want = (Type){pt.elem, pt.elem_id, RS_TY_INFER, -1, 0};
+        if (want.kind == RS_TY_INFER && pt.id >= 0 &&
+            (size_t)pt.id < l->mod->ptr_count)
+            want = type(l->mod->ptrs[pt.id].elem_type,
+                        l->mod->ptrs[pt.id].elem_struct_id);
+    }
+    if (rs_type_is_unresolved(want.kind) || rs_type_is_unresolved(v.type.kind))
+        return v;
+    if (want.kind == v.type.kind && want.id == v.type.id)
+        return v;
+    return convert(l, want, v);
+}
+
 static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
 
     Type t = a.type;
@@ -1934,6 +1956,8 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
             negated = fid >= 0;
         }
         if (fid >= 0) {
+            a = convert_to_param_pointee(l, &l->mod->fns[fid], 0, a);
+            b = convert_to_param_pointee(l, &l->mod->fns[fid], 1, b);
             /* Scalar-represented aggregates (payload-free enums) travel
              * as tag values, but trait methods take &self: spill to a
              * frame slot so the argument is a real address. */
@@ -1956,6 +1980,8 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
             int pcf = find_user_trait_method(l, t, "partial_cmp", b.type);
             int oeid = rs_find_enum(l->mod, "Ordering", 8);
             if (pcf >= 0 && oeid >= 0) {
+                a = convert_to_param_pointee(l, &l->mod->fns[pcf], 0, a);
+                b = convert_to_param_pointee(l, &l->mod->fns[pcf], 1, b);
                 const RsEnumDef *oed = &l->mod->enums[oeid];
                 int less_v = rs_find_enum_variant(oed, "Less", 4);
                 int equal_v = rs_find_enum_variant(oed, "Equal", 5);
@@ -2109,11 +2135,7 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         /* Same pointee type, or both numeric (widths may differ:
          * &i32 vs &i64 literals -- fetch each side at its own
          * width and compare converted). */
-        ((l->mod->ptrs[t.id].elem_type == l->mod->ptrs[b.type.id].elem_type &&
-          (l->mod->ptrs[t.id].elem_struct_id ==
-               l->mod->ptrs[b.type.id].elem_struct_id ||
-           (l->mod->ptrs[t.id].elem_type >= RS_TY_BOOL &&
-            l->mod->ptrs[t.id].elem_type <= RS_TY_F64))) ||
+        ((l->mod->ptrs[t.id].elem_type == l->mod->ptrs[b.type.id].elem_type) ||
          ((l->mod->ptrs[t.id].elem_type >= RS_TY_BOOL &&
            l->mod->ptrs[t.id].elem_type <= RS_TY_F64) &&
           (l->mod->ptrs[b.type.id].elem_type >= RS_TY_BOOL &&
@@ -2330,7 +2352,19 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
             branch(OP_BRZ, get(l, slot).w, skip);
             Type ft = field_type(&sd->fields[i]);
             Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
-            Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+            Value fb;
+            if (b.type.kind == RS_TY_STRUCT && b.type.id >= 0 &&
+                (size_t)b.type.id < l->mod->struct_count &&
+                b.type.id != t.id) {
+                /* Same-template instance with different field types:
+                 * fetch RHS with its own field types/offsets. */
+                const RsStructDef *bsd = &l->mod->structs[b.type.id];
+                Layout br2 = layout(l, b.type);
+                fb = fetch(l, field_type(&bsd->fields[i]), b.w,
+                           (int)br2.offsets[i]);
+            } else {
+                fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+            }
             Wire cond = equal_values(l, fa, fb, ft);
             set(l, slot, value(scalar(RS_TY_BOOL),
                                op2(OP_AND, get(l, slot).w, cond)));
@@ -2349,7 +2383,21 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
             branch(OP_BRZ, get(l, slot).w, skip);
             Type ft = tuple_elem_type(td, i);
             Value fa = fetch(l, ft, a.w, (int)r.offsets[i]);
-            Value fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+            Value fb;
+            if (b.type.kind == RS_TY_TUPLE && b.type.id >= 0 &&
+                (size_t)b.type.id < l->mod->tuple_count &&
+                b.type.id != t.id) {
+                const RsTupleDef *bd2 = &l->mod->tuples[b.type.id];
+                if (bd2->count == td->count) {
+                    Layout br2 = layout(l, b.type);
+                    fb = fetch(l, tuple_elem_type(bd2, i), b.w,
+                               (int)br2.offsets[i]);
+                } else {
+                    fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+                }
+            } else {
+                fb = fetch(l, ft, b.w, (int)r.offsets[i]);
+            }
             Wire cond = equal_values(l, fa, fb, ft);
             set(l, slot, value(scalar(RS_TY_BOOL),
                                op2(OP_AND, get(l, slot).w, cond)));
@@ -2367,7 +2415,15 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
             unsigned skip = label();
             branch(OP_BRZ, get(l, slot).w, skip);
             Value fa = fetch(l, el, a.w, (int)(i * esz));
-            Value fb = fetch(l, el, b.w, (int)(i * esz));
+            Value fb;
+            if (b.type.kind == RS_TY_ARRAY &&
+                (b.type.elem != t.elem || b.type.elem_id != t.elem_id)) {
+                Type bel = element(l, b.type);
+                unsigned belsz = layout(l, bel).size;
+                fb = fetch(l, bel, b.w, (int)(i * belsz));
+            } else {
+                fb = fetch(l, el, b.w, (int)(i * esz));
+            }
             Wire cond = equal_values(l, fa, fb, el);
             set(l, slot, value(scalar(RS_TY_BOOL),
                                op2(OP_AND, get(l, slot).w, cond)));
