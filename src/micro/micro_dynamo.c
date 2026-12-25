@@ -2400,14 +2400,14 @@ void dx_include_file(const char *name, int line) {
     }
     if (t[0] == '/') snprintf(path, sizeof path, "%s", t);
     else snprintf(path, sizeof path, "%s/%s", g_source_dir[0] ? g_source_dir : ".", t);
-    f = fopen(path, "rb");
+    f = cf_safe_fopen(path);
     if (!f) {
         /* the deck is uppercased while parsing; retry the name in lower case */
         char alt[2048];
         char *q;
         snprintf(alt, sizeof alt, "%s", path);
         for (q = alt; *q; q++) *q = (char)tolower((unsigned char)*q);
-        f = fopen(alt, "rb");
+        f = cf_safe_fopen(alt);
         if (f) snprintf(path, sizeof path, "%s", alt);
     }
     free(nm);
