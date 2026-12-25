@@ -1233,9 +1233,14 @@ static bool range_counter_fits(VParser *p, const Node *node, VType type) {
     return false;
 }
 
+static VValue convert_tuple(VParser *p, VType type, VValue value, int at);
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
+    if (tuple_type(type) && tuple_type(value.type) &&
+        record_of(type)->field_count == record_of(value.type)->field_count)
+        return convert_tuple(p, type, value, at);
     if (int128_type(value.type) && floating(type)) return int128_to_float(p, type, value, at);
     if (explicit && int128_type(type) && floating(value.type)) return float_to_int128(p, type, value, at);
     if (int128_type(type) && integer_width(numeric_base(value.type))) return widen_integer(p, type, value);
@@ -13921,6 +13926,18 @@ static void return_result(VParser *p, VValue value, int at) {
     emit_return(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE});
 }
 
+static VValue convert_tuple(VParser *p, VType type, VValue value, int at) {
+    const VRecord *tuple = record_of(type);
+    const VRecord *source = record_of(value.type);
+    VValue converted = new_record(p, type);
+    for (uint32_t i = 0; i < tuple->field_count; i++) {
+        const VField *dst = &tuple->fields[i];
+        VValue item = load_field(p, value, &source->fields[i]);
+        store_field(p, converted, dst, coerce(p, dst->type, item, at, false));
+    }
+    return converted;
+}
+
 static VValue tuple_expression(VParser *p, VType type, int at) {
     VType payload = option_type(type) ? record_of(type)->fields[0].type : type;
     if (!tuple_type(payload)) return typed_expression(p, 1, type);
@@ -13930,15 +13947,7 @@ static VValue tuple_expression(VParser *p, VType type, int at) {
     VValue first = typed_expression(p, 1, control ? payload : tuple->fields[0].type);
     if (kind(p) != ',') {
         if (!tuple_type(first.type) || first.type == payload) return first;
-        const VRecord *source = record_of(first.type);
-        if (source->field_count != tuple->field_count) return first;
-        VValue converted = new_record(p, payload);
-        for (uint32_t i = 0; i < tuple->field_count; i++) {
-            const VField *dst = &tuple->fields[i];
-            VValue item = load_field(p, first, &source->fields[i]);
-            store_field(p, converted, dst, coerce(p, dst->type, item, at, false));
-        }
-        return converted;
+        return coerce(p, payload, first, at, false);
     }
     VValue value = new_record(p, payload);
     store_field(p, value, &tuple->fields[0], coerce(p, tuple->fields[0].type, first, at, false));

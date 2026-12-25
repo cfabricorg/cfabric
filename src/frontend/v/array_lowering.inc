@@ -188,6 +188,9 @@ static VValue array_growth_argument(VParser *p, VType element, int at) {
         sum_variant_index(record_of(element), source.type, (CfStr){0}) >= 0)
         return pack_sum(p, element, source, at);
     VArrayType input = array_of(source.type);
+    if (array_type(element) && !array_of(element).length && array_type(input.element) &&
+        array_of(input.element).length && array_of(input.element).element == array_of(element).element)
+        return convert_array_elements(p, array_tag(element, 0, at), source, at);
     if (!input.length && underlying(input.element) == underlying(element)) return source;
     if (!spread) {
         if (interface_type(element)) {
