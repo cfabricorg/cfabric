@@ -1,10 +1,10 @@
 # Reference V compatibility notes
 
-**10 of 40 upstream findings remain open as of 2026-12-25.** All five
+**11 of 41 upstream findings remain open as of 2026-12-25.** All five
 previously open examples still reproduce on
 [V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad).
-The five new findings concern static methods on aliases, generic
-initializers, two autofree tests and octal rune escapes.
+The six new findings concern embedded struct arguments, static methods
+on aliases, generic initializers, two autofree tests and octal rune escapes.
 Unless specified, the checks use macOS ARM64 with
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
 
@@ -19,10 +19,39 @@ CFabric matches the 31 examples for the merged fixes on macOS ARM64.
 ## Language suite on V `b4ad92c93d`
 
 On macOS ARM64, `make test-v-upstream VROOT=/path/to/v V_TEST_JOBS=8 V_TEST_TIMEOUT=60`
-discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,321 of 2,703
-executed files (85.87%)**. There were 382 failures, no timeouts and 116
-skips. The two autofree failures below are included in the 382. A CFabric
+discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,328 of 2,703
+executed files (86.13%)**. There were 375 failures, no timeouts and 116
+skips. The two autofree failures below are included in the 375. A CFabric
 failure alone does not establish an upstream issue.
+
+## ARM64 reads the first embedded struct when a call needs the second
+
+On V `b4ad92c93d`, native ARM64 prints `11` twice, taking the value from
+`Padding`. Clang and CFabric print `42` twice. Explicitly selecting the
+embedded field with `read(&x.Base)` and `by_value(x.Base)` gives `42` on
+both V backends. The same issue occurs through another level of embedding.
+
+```v
+struct Padding { pad int }
+struct Base { n int }
+struct Pair {
+    Padding
+    Base
+}
+
+fn read(b &Base) int { return b.n }
+fn by_value(b Base) int { return b.n }
+
+fn main() {
+    x := &Pair{Padding{11}, Base{42}}
+    println(read(x))
+    println(by_value(*x))
+}
+```
+
+The upstream [embedded argument test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/structs/embedded_struct_call_arg_upcast_test.v#L75)
+fails at line 75 with `./v -gc none -b arm64 vlib/v/tests/structs/embedded_struct_call_arg_upcast_test.v`.
+It passes with `-cc clang` and under CFabric.
 
 ## A second record alias loses static methods
 
