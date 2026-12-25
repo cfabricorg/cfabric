@@ -9753,6 +9753,26 @@ def test_general_rvalue_temp_receiver_drop():
     run_rs(src, expect_out="34\n3434\n343434\n343434\n34343434")
 
 
+def test_general_recv_replays_staged_thread():
+    # With deferred thread execution, recv() on an empty channel
+    # replays staged spawns from the same function before failing,
+    # so producer/consumer patterns without an intervening join work.
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "fn main() {\n"
+        "    let (tx, rx) = channel();\n"
+        "    let t = std::thread::spawn(move || { tx.send(42).unwrap(); });\n"
+        "    match rx.recv() {\n"
+        "        Ok(v) => println!(\"got {}\", v),\n"
+        "        Err(_) => println!(\"recv err\"),\n"
+        "    }\n"
+        "    let _ = t.join();\n"
+        "    println!(\"done\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="got 42\ndone")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10139,6 +10159,7 @@ def main():
     test_general_trait_default_tuple_return()
     test_general_vec_connect_join()
     test_general_rvalue_temp_receiver_drop()
+    test_general_recv_replays_staged_thread()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

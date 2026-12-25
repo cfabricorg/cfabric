@@ -847,6 +847,13 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         {
             Wire outer = stack_bytes(l, 8, 8);
             store(scalar(RS_TY_PTR), outer, 0, handle);
+            /* Remember for recv()-driven replay in this function. */
+            if (l->pending_spawn_count < 16) {
+                unsigned psi9 = l->pending_spawn_count++;
+                l->pending_spawn_wires[psi9] = outer;
+                l->pending_spawn_types[psi9] = ht;
+                l->pending_spawn_rets[psi9] = ret;
+            }
             return value(ht, outer);
         }
     }

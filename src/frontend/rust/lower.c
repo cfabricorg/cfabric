@@ -93,6 +93,14 @@ typedef struct {
     Wire result;
     unsigned unroll;
     RsSpan span;
+    /* Deferred thread spawns staged in the current function:
+     * (JoinHandle outer wire, result type) per spawn site, so a
+     * recv() on an empty channel can replay them before failing.
+     * Reset at each function lowering. */
+    Wire pending_spawn_wires[16];
+    Type pending_spawn_types[16];
+    Type pending_spawn_rets[16];
+    unsigned pending_spawn_count;
 } Lower;
 
 static Value expression(Lower *l, const RsExpr *e);
@@ -2985,6 +2993,7 @@ static void lower_function(Lower *l, unsigned fn_idx) {
                   offset(l->temp_live_base, li9 * 8), 0, num(0));
         l->temp_count = 0;
     }
+    l->pending_spawn_count = 0;
     /* Initialize fn-pointer statics with their target's code
      * address (global initializers cannot encode relocations). */
     if (l->core - g_cf.cores == g_cf.main_core_id && l->static_offs) {
