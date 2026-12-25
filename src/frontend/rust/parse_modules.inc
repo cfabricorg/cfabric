@@ -146,7 +146,7 @@ static void mg_reset(void) {
 static char *mg_read_file(RsArena *arena, const char *path, int line, int col,
                           const char *what, int *ok) {
     if (ok) *ok = 0;
-    FILE *file = fopen(path, "rb");
+    FILE *file = cf_safe_fopen(path);
     if (!file) return NULL;
     if (fseek(file, 0, SEEK_END) != 0) {
         fclose(file);
@@ -1186,7 +1186,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                            const char *path_hint) {
     mg_reset();
     (void)path_hint;
-    FILE *file = fopen(graph_path, "rb");
+    FILE *file = cf_safe_fopen(graph_path);
     if (!file)
         cf_micro_diag_error_at(1, 1, "cannot open crate graph '%s'", graph_path);
     char line[4096 + 128]; /* Full package path plus directive and crate name. */
