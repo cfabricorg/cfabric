@@ -44078,7 +44078,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
             }
 
-            if (*p == '!' && p[1] == '(') {
+            if (*p == '!' && (p[1] == '(' || p[1] == '{' || p[1] == '[')) {
+
+                char inv_close = p[1] == '(' ? ')' : p[1] == '{' ? '}' : ']';
 
                 bool name_known = false;
 
@@ -44106,7 +44108,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                     size_t ac = 0;
 
-                    while (*p && *p != ')') {
+                    while (*p && *p != inv_close) {
 
                         while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
 
@@ -44138,7 +44140,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                         }
 
-                        if (*p == ')') break;
+                        if (*p == inv_close) break;
 
                         const char *as = p;
 
@@ -44152,11 +44154,15 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                             if (*p == '(') pd++;
 
-                            else if (*p == ')') {
+                            else if (*p == inv_close) {
 
                                 if (pd == 0 && bd == 0 && cd == 0) break;
 
-                                if (pd > 0) pd--;
+                                if (inv_close == ')' && pd > 0) pd--;
+
+                                else if (inv_close == '}' && cd > 0) cd--;
+
+                                else if (inv_close == ']' && bd > 0) bd--;
 
                             } else if (*p == '[') bd++;
 
@@ -44184,7 +44190,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                     const char *inv_end = p;
 
-                    if (*p == ')') p++;
+                    if (*p == inv_close) p++;
 
                     /* futures-util's trivial_fn_impls! generates small
 

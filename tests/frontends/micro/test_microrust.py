@@ -9015,6 +9015,21 @@ def test_general_fn_local_trait_and_blanket_dyn_cast():
     run_rs(src, expect_out="ok")
 
 
+def test_general_macro_brace_invocation():
+    # Macro invocations with {} (and []) delimiters expand like ().
+    src = (
+        "macro_rules! impl_drop {\n"
+        "    ($Bound:ident, $Id:ident) => {\n"
+        "        struct $Id<T:$Bound>(T);\n"
+        "        impl <T:$Bound> Drop for $Id<T> { fn drop(&mut self) { } }\n"
+        "    }\n"
+        "}\n"
+        "impl_drop!{Send, D_Send}\n"
+        "fn main() { let d = D_Send(1); println!(\"{}\", d.0); }\n"
+    )
+    run_rs(src, expect_out="1")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9367,6 +9382,7 @@ def main():
     test_general_fn_local_static_mut_and_diverging_loop()
     test_general_debug_format_many_slots()
     test_general_fn_local_trait_and_blanket_dyn_cast()
+    test_general_macro_brace_invocation()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
