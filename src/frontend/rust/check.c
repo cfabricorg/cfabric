@@ -4827,6 +4827,9 @@ static void refine_callee_params_from_args(RsModule *mod, const RsFn *fn,
         if (!arg || rs_type_is_unresolved(arg->type) ||
             arg->type == RS_TY_VOID || arg->type == RS_TY_UNKNOWN)
             continue;
+        pm->type = arg->type;
+
+        pm->struct_id = arg->struct_id;
         pm->elem_type = arg->elem_type;
         pm->elem_struct_id = arg->elem_struct_id;
         pm->array_len = arg->array_len;
