@@ -602,6 +602,7 @@ static Value zero_value(Lower *l, Type t);
 #include "lower_calls.inc"
 #include "lower_iter.inc"
 #include "lower_vec.inc"
+#include "lower_cmp.inc"
 #include "lower_expr.inc"
 
 /* Stage all RHS reads before replacing any fields, including swaps such as
