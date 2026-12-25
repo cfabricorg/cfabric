@@ -8272,6 +8272,27 @@ def test_general_multidispatch_get():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dyn_generic_trait_ref_arg():
+    # dyn Trait<T> methods with by-ref slice arguments
+    # (&'static str stored as SLICE+is_ref) segfaulted: dyn_method
+    # passed the fat pair by value while the callee fetched the
+    # pair from the first argv word (the string bytes).
+    src = (
+        "trait Trait<T> { fn f(&self, x: T); }\n"
+        "struct Struct { x: isize, y: isize }\n"
+        "impl Trait<&'static str> for Struct { fn f(&self, x: &'static str) { println!(\"Hi, {}!\", x); } }\n"
+        "fn main() {\n"
+        "    let a = Struct { x: 1, y: 2 };\n"
+        "    let c: &Trait<&'static str> = &a;\n"
+        "    c.f(\"Joe\");\n"
+        "    let b: Box<Trait<&'static str>> = Box::new(a);\n"
+        "    b.f(\"Mary\");\n"
+        "    println!(\"done\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="Hi, Joe!\nHi, Mary!\ndone")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8595,6 +8616,7 @@ def main():
     test_general_dyn_trait_object_calls()
     test_general_dyn_fnmut_ref_arg()
     test_general_multidispatch_get()
+    test_general_dyn_generic_trait_ref_arg()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

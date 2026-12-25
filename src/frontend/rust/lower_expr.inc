@@ -2403,8 +2403,18 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
         for (size_t j = 0; j < argc; j++) {
             Type pt = param_type(&fn->params[j + 1]);
             Value v = typed_expr(l, arg_exprs->items[j], pt);
-            argv[n++] = v.w;
-            if (pair(pt)) argv[n++] = v.hi;
+            if (fn->params[j + 1].is_ref && !record(l, pt)) {
+                /* By-ref params (e.g. &'static str stored as SLICE)
+                 * expect a pointer to the value frame, like invoke:
+                 * passing the pair by value makes the callee fetch
+                 * the pair from the string bytes. */
+                Wire tmp = frame(l, pt);
+                put(l, tmp, 0, v);
+                argv[n++] = tmp;
+            } else {
+                argv[n++] = v.w;
+                if (pair(pt)) argv[n++] = v.hi;
+            }
         }
         Wire w = call_resolved(l, (int)(fn - l->mod->fns),
                       hidden ? scalar(RS_TY_VOID) : ret, argv, n);
