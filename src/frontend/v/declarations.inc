@@ -1887,7 +1887,7 @@ static void register_global(VParser *p, bool cinit) {
         return;
     }
     VGlobal global = {.name = name.text, .line = name.line, .file = p->file, .module = current_module(p)};
-    if (cinit) {
+    if (cinit && kind(p) != '=') {
         global.c_type = cinit_name(p, "type name");
         expect(p, '=', "'=' in a C-initialized global");
         global.c_initializer = cinit_name(p, "initializer name");
@@ -2054,7 +2054,7 @@ static void register_declarations(VParser *p, bool allow_script) {
         if (attrs.trusted && kind(p) != V_FN)
             cf_die(line(p), "V: trusted attribute requires a function");
         if ((foreign || kind(p) != V_FN) &&
-            (attrs.export_name.len || attrs.inline_hint || attrs.no_inline || attrs.direct_array_access ||
+            ((attrs.export_name.len && !global) || attrs.inline_hint || attrs.no_inline || attrs.direct_array_access ||
              attrs.unsafe_call || attrs.manualfree || attrs.no_profile || attrs.no_trace ||
              attrs.conditional || attrs.ignore_overflow || attrs.comptime || (kind(p) != V_INTERFACE && kind(p) != V_ENUM &&
              kind(p) != V_STRUCT &&
