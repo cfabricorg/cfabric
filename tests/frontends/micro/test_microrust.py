@@ -9101,6 +9101,22 @@ def test_general_default_ufcs_fn_local_import():
     run_rs(src, expect_out="ok")
 
 
+def test_general_placeholder_vec_annotation():
+    # `Vec<_>` annotations adopt the initializer's concrete
+    # instance instead of poisoning it with unresolved args.
+    src = (
+        "fn main() {\n"
+        "    let a: Vec<_> = vec![1usize, 2, 3];\n"
+        "    assert_eq!(a.len(), 3);\n"
+        "    let b: Vec<_> = (0..5).collect();\n"
+        "    assert_eq!(b.len(), 5);\n"
+        "    assert_eq!(b[4], 4);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9458,6 +9474,7 @@ def main():
     test_general_bare_transmute_import()
     test_general_inherent_dyn_impl_parse()
     test_general_default_ufcs_fn_local_import()
+    test_general_placeholder_vec_annotation()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

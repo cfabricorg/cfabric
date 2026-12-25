@@ -2105,6 +2105,41 @@ static void let_statement(Lower *l, const RsStmt *s) {
     if (rs_type_is_unresolved(t.kind) && e &&
         !rs_type_is_unresolved(e->type))
         t = expr_type(e);
+    /* Annotation with placeholder template args (`Vec<_>`): adopt
+     * the initializer's concrete instance of the same template. */
+    if (e && !rs_type_is_unresolved(e->type) && e->type == t.kind &&
+        (t.kind == RS_TY_STRUCT || t.kind == RS_TY_ENUM)) {
+        bool unresolved9 = false;
+        int tsid9 = -1;
+        if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+            (size_t)t.id < l->mod->struct_count &&
+            l->mod->structs[t.id].is_instance) {
+            const RsStructDef *tsd = &l->mod->structs[t.id];
+            tsid9 = tsd->template_sid;
+            for (size_t k9 = 0; k9 < tsd->template_arg_count; k9++)
+                if (rs_type_is_unresolved(tsd->template_args[k9]))
+                    unresolved9 = true;
+        } else if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+                   (size_t)t.id < l->mod->enum_count &&
+                   l->mod->enums[t.id].is_instance) {
+            const RsEnumDef *ted = &l->mod->enums[t.id];
+            tsid9 = ted->template_eid;
+            for (size_t k9 = 0; k9 < ted->template_arg_count; k9++)
+                if (rs_type_is_unresolved(ted->template_args[k9]))
+                    unresolved9 = true;
+        }
+        if (unresolved9 && tsid9 >= 0) {
+            Type it9 = expr_type(e);
+            int isid9 = -1;
+            if (it9.kind == RS_TY_STRUCT && it9.id >= 0 &&
+                (size_t)it9.id < l->mod->struct_count)
+                isid9 = l->mod->structs[it9.id].template_sid;
+            else if (it9.kind == RS_TY_ENUM && it9.id >= 0 &&
+                     (size_t)it9.id < l->mod->enum_count)
+                isid9 = l->mod->enums[it9.id].template_eid;
+            if (isid9 == tsid9) t = it9;
+        }
+    }
     Binding b;
     if (!e) {
         b = temporary(l, t);

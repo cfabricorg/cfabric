@@ -4436,7 +4436,9 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         Type vet;
         if (lower_vec_info(l, vt, &vet)) {
             Wire dest = frame(l, vt);
-            et = vet;
+            /* Placeholder Vec<_> instance: template arg unresolved,
+             * keep the iterator item type instead. */
+            if (!rs_type_is_unresolved(vet.kind)) et = vet;
             vec_init_field(l, dest, et, count);
             if (rdef->kind == RS_ITER_RANGE) {
                 /* Collect in C: the equivalent IR loop lags one

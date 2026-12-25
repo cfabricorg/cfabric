@@ -18165,8 +18165,31 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
             if (ty == RS_TY_ARRAY && s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
                 !rs_type_is_unresolved(ety))
                 s->u.let_s.init->elem_struct_id = esid;
-            if (ty != RS_TY_INFER)
-                contextualize_expr(ctx->mod, s->u.let_s.init, ty, sid);
+            {
+                /* Placeholder annotation (`Vec<_>`): contextualizing
+                 * with it poisons the initializer with the unresolved
+                 * instance; let it type naturally and adopt below. */
+                bool placeholder_ann9 = false;
+                if ((ty == RS_TY_STRUCT || ty == RS_TY_ENUM) && sid >= 0) {
+                    if (ty == RS_TY_STRUCT &&
+                        (size_t)sid < ctx->mod->struct_count &&
+                        ctx->mod->structs[sid].is_instance) {
+                        const RsStructDef *asd9 = &ctx->mod->structs[sid];
+                        for (size_t k9 = 0; k9 < asd9->template_arg_count; k9++)
+                            if (rs_type_is_unresolved(asd9->template_args[k9]))
+                                placeholder_ann9 = true;
+                    } else if (ty == RS_TY_ENUM &&
+                               (size_t)sid < ctx->mod->enum_count &&
+                               ctx->mod->enums[sid].is_instance) {
+                        const RsEnumDef *aed9 = &ctx->mod->enums[sid];
+                        for (size_t k9 = 0; k9 < aed9->template_arg_count; k9++)
+                            if (rs_type_is_unresolved(aed9->template_args[k9]))
+                                placeholder_ann9 = true;
+                    }
+                }
+                if (ty != RS_TY_INFER && !placeholder_ann9)
+                    contextualize_expr(ctx->mod, s->u.let_s.init, ty, sid);
+            }
             if (ty == RS_TY_STRUCT && sid >= 0 &&
                 (size_t)sid < ctx->mod->struct_count &&
                 s->u.let_s.init->kind == RS_EXPR_PATH &&
@@ -18181,6 +18204,55 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 }
             }
             check_expr(ctx, s->u.let_s.init);
+            if ((ty == RS_TY_STRUCT || ty == RS_TY_ENUM) && sid >= 0 &&
+                s->u.let_s.init->type == ty && s->u.let_s.init->struct_id >= 0 &&
+                s->u.let_s.init->struct_id != sid) {
+                /* `Vec<_>`-style annotation: placeholder instance with
+                 * unresolved template args — adopt the initializer's
+                 * concrete instance of the same template. */
+                bool unres9 = false;
+                int tsid9 = -1;
+                if (ty == RS_TY_STRUCT &&
+                    (size_t)sid < ctx->mod->struct_count &&
+                    ctx->mod->structs[sid].is_instance) {
+                    const RsStructDef *asd9 = &ctx->mod->structs[sid];
+                    tsid9 = asd9->template_sid;
+                    for (size_t k9 = 0; k9 < asd9->template_arg_count; k9++)
+                        if (rs_type_is_unresolved(asd9->template_args[k9]))
+                            unres9 = true;
+                } else if (ty == RS_TY_ENUM &&
+                           (size_t)sid < ctx->mod->enum_count &&
+                           ctx->mod->enums[sid].is_instance) {
+                    const RsEnumDef *aed9 = &ctx->mod->enums[sid];
+                    tsid9 = aed9->template_eid;
+                    for (size_t k9 = 0; k9 < aed9->template_arg_count; k9++)
+                        if (rs_type_is_unresolved(aed9->template_args[k9]))
+                            unres9 = true;
+                }
+                if (unres9 && tsid9 >= 0) {
+                    int isid9 = -1;
+                    if (ty == RS_TY_STRUCT &&
+                        (size_t)s->u.let_s.init->struct_id <
+                            ctx->mod->struct_count)
+                        isid9 = ctx->mod->structs[s->u.let_s.init->struct_id]
+                                    .template_sid;
+                    else if (ty == RS_TY_ENUM &&
+                             (size_t)s->u.let_s.init->struct_id <
+                                 ctx->mod->enum_count)
+                        isid9 = ctx->mod->enums[s->u.let_s.init->struct_id]
+                                    .template_eid;
+                    if (isid9 == tsid9) {
+                        sid = s->u.let_s.init->struct_id;
+                        ety = s->u.let_s.init->elem_type;
+                        esid = s->u.let_s.init->elem_struct_id;
+                        alen = s->u.let_s.init->array_len;
+                        s->u.let_s.struct_id = sid;
+                        s->u.let_s.elem_type = ety;
+                        s->u.let_s.elem_struct_id = esid;
+                        s->u.let_s.array_len = alen;
+                    }
+                }
+            }
             if (ty == RS_TY_PTR && sid >= 0 &&
 
                 (size_t)sid < ctx->mod->ptr_count &&
