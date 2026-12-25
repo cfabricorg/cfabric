@@ -1182,6 +1182,15 @@ static Value str_search9(Lower *l, Wire hay, Wire hlen, Wire needle,
 }
 
 static Value path_expr(Lower *l, const RsExpr *e) {
+    if (e->u.path.is_call && e->u.path.member_len == 4 &&
+        memcmp(e->u.path.member, "from", 4) == 0 &&
+        e->u.path.type_name && e->u.path.args.count == 1 &&
+        e->u.path.type_len >= 6 &&
+        memcmp(e->u.path.type_name + e->u.path.type_len - 6, "String", 6) == 0) {
+        /* String::from(&str/String): the From template has no body;
+         * convert the argument to String directly. */
+        return convert(l, expr_type(e), expression(l, e->u.path.args.items[0]));
+    }
 
 
     if (!e->callee && e->u.path.is_call && e->u.path.member_len == 4 &&
@@ -10784,6 +10793,7 @@ static bool expr_is_box_new(const RsExpr *e) {
 }
 
 static Value expression(Lower *l, const RsExpr *e) {
+
     if (!e) return unit();
     l->span = e->span;
     s_cur_line = e->span.line;
@@ -11242,6 +11252,7 @@ static Value expression(Lower *l, const RsExpr *e) {
         return typed_expr(l, e->u.cast.expr, t);
     }
     case RS_EXPR_CALL:
+
 
 
 

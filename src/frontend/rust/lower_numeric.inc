@@ -1208,6 +1208,11 @@ static Value convert(Lower *l, Type t, Value v) {
             return (Value){t, data9, len9};
         }
     }
+    if (t.kind == RS_TY_PTR && from.kind == RS_TY_STRUCT && from.id >= 0 &&
+        (size_t)from.id < l->mod->struct_count &&
+        lower_container_name_starts(l->mod->structs[from.id].name,
+                                    l->mod->structs[from.id].name_len, "String"))
+        return value(t, load(scalar(RS_TY_PTR), v.w, 0));
     if (t.kind == RS_TY_PTR && record(l, from)) {
         return value(t, v.w);
     }

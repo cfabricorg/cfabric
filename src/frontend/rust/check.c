@@ -9808,6 +9808,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             break;
                         }
                         RsSpan sp = e->span;
+                        RsExpr *from_arg9 = (ctl == 6 && memcmp(ctn, "String", 6) == 0 &&
+                                             pcml == 4 && e->u.path.args.count == 1)
+                            ? e->u.path.args.items[0] : NULL;
                         const char *nm = ctx->mod->structs[csid].name;
                         size_t nml = ctx->mod->structs[csid].name_len;
                         e->kind = RS_EXPR_STRUCT_LIT;
@@ -9816,6 +9819,22 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         e->u.struct_lit.name_len = nml;
                         e->u.struct_lit.struct_id = csid;
                         e->u.struct_lit.field_count = 0;
+                        if (from_arg9) {
+                            /* String::from(arg): keep the argument as
+                             * the handle field instead of discarding
+                             * it into an empty String. */
+                            RsExpr *arg9 = from_arg9;
+                            RsFieldInit *fi9 = (RsFieldInit *)rs_alloc(
+                                &ctx->mod->arena, sizeof(RsFieldInit));
+                            memset(fi9, 0, sizeof(*fi9));
+                            fi9->name = "handle";
+                            fi9->name_len = 6;
+                            fi9->value = arg9;
+                            fi9->span = sp;
+                            fi9->index = 0;
+                            e->u.struct_lit.fields = fi9;
+                            e->u.struct_lit.field_count = 1;
+                        }
                         e->type = RS_TY_STRUCT;
                         e->struct_id = csid;
                         e->span = sp;

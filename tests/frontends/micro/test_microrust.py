@@ -7849,6 +7849,24 @@ def test_general_string_bytes_iter():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_from():
+    # String::from(arg) was rewritten by the checker to an empty
+    # struct literal, discarding the argument (len()/print then
+    # read garbage). It now keeps the argument as the handle
+    # field; converting String->*const u8 loads the data pointer.
+    src = (
+        "fn main() {\n"
+        "    let a = String::from(\"hello\");\n"
+        "    assert_eq!(a.len(), 5);\n"
+        "    assert_eq!(a, \"hello\");\n"
+        "    let b = String::from(a.clone());\n"
+        "    assert_eq!(b, \"hello\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8154,6 +8172,7 @@ def main():
     test_general_or_pattern_bindings()
     test_general_str_parse_int()
     test_general_string_bytes_iter()
+    test_general_string_from()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
