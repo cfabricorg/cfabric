@@ -8106,6 +8106,29 @@ def test_general_slice_temp_drops():
     run_rs(src, expect_out="ok")
 
 
+def test_general_struct_field_drops():
+    # Struct field drops never ran after a user Drop body (and
+    # not at all for plain structs): drop_value_at now drops
+    # fields in declaration order after the user drop, guarded
+    # so a panic in the body still drops fields before
+    # re-panicking. Live-flag addresses are recomputed from the
+    # binding index at drop time, since wires created after
+    # setjmp may not survive longjmp.
+    src = (
+        "static mut ORDER: i32 = 0;\n"
+        "struct B;\n"
+        "impl Drop for B { fn drop(&mut self) { unsafe { ORDER = ORDER * 10 + 2; } } }\n"
+        "struct A { b: B }\n"
+        "impl Drop for A { fn drop(&mut self) { unsafe { ORDER = ORDER * 10 + 1; } } }\n"
+        "fn main() {\n"
+        "    { let _a = A { b: B }; }\n"
+        "    unsafe { assert_eq!(ORDER, 12); }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8421,6 +8444,7 @@ def main():
     test_general_generic_fn_string_arg()
     test_general_digit_sum_blanket()
     test_general_slice_temp_drops()
+    test_general_struct_field_drops()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

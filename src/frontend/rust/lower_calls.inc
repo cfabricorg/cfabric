@@ -2017,15 +2017,72 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
     }
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
+        const RsStructDef *sd9 = &l->mod->structs[t.id];
         if (l->drops[t.id] >= 0) {
-            Wire a = addr;
-            call_resolved(l, l->drops[t.id], scalar(RS_TY_VOID), &a, 1);
+            /* User drop body first, then fields in declaration
+             * order. A panic in the body still drops the fields
+             * (nested setjmp guard), then re-panics. Live flags
+             * are cleared by callers before entering here, so the
+             * re-panic cleanup pass will not re-drop this value. */
+            bool guard9 = !(g_cf.cli_flags & CLI_VERILOG) && !l->in_cleanup;
+            unsigned done9 = label();
+            Wire jb9 = WIRE_NONE;
+            if (guard9) {
+                unsigned clean9 = label();
+                jb9 = stack_bytes(l, 512, 8);
+                Type parms9[1] = { scalar(RS_TY_PTR) };
+                int sjid9 = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32),
+                                            parms9, 1);
+                Wire sargs9[1] = { jb9 };
+                Wire sr9 = call(l, true, sjid9, scalar(RS_TY_I32), sargs9, 1);
+                branch(OP_BRNZ, sr9, clean9);
+                int rgid9 = runtime_cfrt_fn(l, "cf_panic_register",
+                                            scalar(RS_TY_VOID), parms9, 1);
+                call(l, true, rgid9, scalar(RS_TY_VOID), sargs9, 1);
+                Wire a = addr;
+                call_resolved(l, l->drops[t.id], scalar(RS_TY_VOID), &a, 1);
+                int ugid9 = runtime_cfrt_fn(l, "cf_panic_unregister",
+                                            scalar(RS_TY_VOID), parms9, 1);
+                call(l, true, ugid9, scalar(RS_TY_VOID), sargs9, 1);
+                jump(done9);
+                mark(clean9);
+                {
+                    Layout lay9 = layout(l, t);
+                    for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)
+                        drop_value_at(l, field_type(&sd9->fields[fi9]),
+                                      offset(addr, (unsigned)lay9.offsets[fi9]));
+                }
+                {
+                    Wire zero9 = num(0);
+                    Type iparms9[1] = { scalar(RS_TY_I32) };
+                    int pid9 = runtime_cfrt_fn(l, "cf_rust_panic",
+                                               scalar(RS_TY_VOID), iparms9, 1);
+                    call(l, true, pid9, scalar(RS_TY_VOID), &zero9, 1);
+                }
+                mark(done9);
+            } else {
+                Wire a = addr;
+                call_resolved(l, l->drops[t.id], scalar(RS_TY_VOID), &a, 1);
+            }
+            {
+                Layout lay9 = layout(l, t);
+                for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)
+                    drop_value_at(l, field_type(&sd9->fields[fi9]),
+                                  offset(addr, (unsigned)lay9.offsets[fi9]));
+            }
             return;
         }
         Type pt;
         if (lower_box_pointee(l, t, &pt)) {
             Wire mem = load(scalar(RS_TY_PTR), addr, 0);
             drop_value_at(l, pt, mem);
+            return;
+        }
+        {
+            Layout lay9 = layout(l, t);
+            for (size_t fi9 = 0; fi9 < sd9->field_count; fi9++)
+                drop_value_at(l, field_type(&sd9->fields[fi9]),
+                              offset(addr, (unsigned)lay9.offsets[fi9]));
         }
         return;
     }
@@ -2051,9 +2108,9 @@ static unsigned s_bind_reuse_count = 0;
  * binding by bind(), dropped at statement end, or dropped during
  * panic unwinding. */
 static void temp_register(Lower *l, Wire addr, Type t) {
-    if (addr == WIRE_NONE || l->temp_live_base == WIRE_NONE ||
-        l->temp_count >= 256)
+    if (addr == WIRE_NONE || l->temp_count >= 64)
         return;
+    if (l->temp_live_base == WIRE_NONE) return;
     int df = lower_type_drop_fn(l, t);
     if (df < 0) return;
     unsigned idx = l->temp_count++;
@@ -2064,14 +2121,30 @@ static void temp_register(Lower *l, Wire addr, Type t) {
     store(scalar(RS_TY_USIZE), l->temps[idx].live, 0, num(1));
 }
 
+static void temp_unregister(Lower *l, Wire addr) {
+    if (addr == WIRE_NONE) return;
+    for (unsigned i = 0; i < l->temp_count; i++) {
+        if (l->temps[i].addr == addr) {
+            for (unsigned j = i + 1; j < l->temp_count; j++)
+                l->temps[j - 1] = l->temps[j];
+            l->temp_count--;
+            return;
+        }
+    }
+}
+
 static void temp_drop_from(Lower *l, unsigned base) {
     while (l->temp_count > base) {
         unsigned done = label();
         struct TempReg *tr = &l->temps[l->temp_count - 1];
-        branch(OP_BRZ, cmp(CC_EQ, load(scalar(RS_TY_USIZE), tr->live, 0),
+        /* Recompute the cell address from the base wire: wires
+         * created at registration time may not survive longjmp. */
+        Wire cell9 = offset(l->temp_live_base,
+                            (unsigned)(l->temp_count - 1) * 8);
+        branch(OP_BRZ, cmp(CC_EQ, load(scalar(RS_TY_USIZE), cell9, 0),
                            num(0)), done);
+        store(scalar(RS_TY_USIZE), cell9, 0, num(0));
         drop_value_at(l, tr->type, tr->addr);
-        store(scalar(RS_TY_USIZE), tr->live, 0, num(0));
         mark(done);
         l->temp_count--;
     }
@@ -2097,6 +2170,8 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
                 if (b.drop < 0) {
                     b.drop = l->temps[ti9].drop;
                     b.live = l->temps[ti9].live;
+                    b.live_idx = -(int)ti9 - 1;
+                    b.has_live_idx = true;
                     if (l->temps[ti9].type.kind != b.value.type.kind ||
                         l->temps[ti9].type.id != b.value.type.id ||
                         l->temps[ti9].type.len != b.value.type.len) {
@@ -2115,6 +2190,8 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
         if (b.drop < 0) b.drop = lower_type_drop_fn(l, b.value.type);
         if (b.drop >= 0 && l->live_base != WIRE_NONE) {
             b.live = offset(l->live_base, l->count * 8);
+            b.live_idx = (int)l->count;
+            b.has_live_idx = true;
             live_write(l, b.live, initialized);
         } else if (b.drop >= 0) {
             b.live = new_slot(l, scalar(RS_TY_BOOL));
@@ -2128,15 +2205,25 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
 static void drop_one(Lower *l, Binding b) {
     if (b.drop < 0) return;
     unsigned done = label();
-    branch(OP_BRZ, live_read(l, b.live), done);
+    Wire livew = b.live;
+    if (b.has_live_idx && b.live_idx >= 0 && l->live_base != WIRE_NONE)
+        livew = offset(l->live_base, (unsigned)b.live_idx * 8);
+    else if (b.has_live_idx && b.live_idx < 0 &&
+             l->temp_live_base != WIRE_NONE)
+        livew = offset(l->temp_live_base,
+                       (unsigned)(-(b.live_idx + 1)) * 8);
+    branch(OP_BRZ, live_read(l, livew), done);
     drop_value_at(l, b.has_drop_ty ? b.drop_ty : b.value.type, b.value.w);
-    if (b.live != WIRE_NONE) live_write(l, b.live, 0);
+    if (b.live != WIRE_NONE) live_write(l, livew, 0);
     mark(done);
 }
 static void cleanup(Lower *l, unsigned base) {
     for (unsigned i = l->count; i > base; i--) drop_one(l, l->locals[i - 1]);
 }
 static void return_value(Lower *l, Value v) {
+    /* Returned array temps are copied into the result dest by the
+     * convert/put below; their elements now belong to the caller. */
+    temp_unregister(l, v.w);
     Type ret = type(l->fn->ret_type, l->fn->ret_struct_id);
     if (l->core - g_cf.cores == g_cf.main_core_id) {
         ret = scalar(RS_TY_I32);

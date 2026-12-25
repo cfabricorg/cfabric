@@ -34,6 +34,12 @@ typedef struct {
                           of value.type (transferred array temp bound
                           as a slice) */
     bool has_drop_ty;
+    int live_idx;      /* >=0: live_base cell index; <0: temp cell
+                          -(idx+1); valid when has_live_idx. The cell
+                          address is recomputed at drop time because
+                          wires created after setjmp may not survive
+                          longjmp in registers/spill slots. */
+    bool has_live_idx;
     int fn_id; /* 1-based function index when bound to a function item */
 } Binding;
 
@@ -73,9 +79,11 @@ typedef struct {
      * unless transferred to a binding by bind(), and dropped
      * during panic unwinding. Live flags live in a heap cell
      * stack (temp_live_base) allocated per function. */
-    struct TempReg { Wire addr; Type type; int drop; Wire live; } temps[256];
+    struct TempReg { Wire addr; Type type; int drop; Wire live; } temps[64];
     unsigned temp_count;
     Wire temp_live_base;
+    bool in_cleanup; /* emitting unwind-cleanup drops: no nested
+                        setjmp guards in drop glue */
     Wire panic_jb; /* active panic handler jmp_buf frame, or WIRE_NONE */
     Wire live_base; /* pre-zeroed live-flag cells past panic_jb, or
                        WIRE_NONE for flop-based flags (Verilog) */
@@ -2174,7 +2182,6 @@ static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
 }
 
 static void statement(Lower *l, const RsStmt *s) {
-    unsigned temp_base9 = l->temp_count;
     l->span = s->span;
     if (CF_DEBUG) CF_DEBUG->current.line = s->span.line;
     Type void_type = scalar(RS_TY_VOID);
@@ -2248,7 +2255,6 @@ static void statement(Lower *l, const RsStmt *s) {
         break;
     }
     }
-    temp_drop_from(l, temp_base9);
 }
 
 static Value zero_value(Lower *l, Type t) {
@@ -2662,16 +2668,13 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         for (unsigned li9 = 0; li9 < 256; li9++)
             store(scalar(RS_TY_U64), offset(l->live_base, li9 * 8), 0,
                   num(0));
-        /* Heap live-flag stack for expression temporaries. */
-        {
-            Wire tsz9 = num(256 * 8);
-            l->temp_live_base = call(l, true,
-                                     runtime_alloc_fn("malloc", 1, true),
-                                     scalar(RS_TY_PTR), &tsz9, 1);
-            for (unsigned li9 = 0; li9 < 256; li9++)
-                store(scalar(RS_TY_USIZE),
-                      offset(l->temp_live_base, li9 * 8), 0, num(0));
-        }
+        /* Live-flag cells for expression temporaries, allocated
+         * before setjmp like live_base so the address wire is
+         * already valid at setjmp time and survives longjmp. */
+        l->temp_live_base = stack_bytes(l, 64 * 8, 8);
+        for (unsigned li9 = 0; li9 < 64; li9++)
+            store(scalar(RS_TY_USIZE),
+                  offset(l->temp_live_base, li9 * 8), 0, num(0));
         l->temp_count = 0;
     }
     Type ret = type(fn->ret_type, fn->ret_struct_id);
@@ -2766,8 +2769,10 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         unsigned panic_end = label();
         jump(panic_end);
         mark(panic_cleanup);
+        l->in_cleanup = true;
         cleanup(l, 0);
         temp_drop_from(l, 0);
+        l->in_cleanup = false;
         Wire zero = num(0);
         Type iparms[1] = { scalar(RS_TY_I32) };
         int pid = runtime_cfrt_fn(l, "cf_rust_panic", scalar(RS_TY_VOID),
