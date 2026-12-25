@@ -7800,7 +7800,6 @@ def test_general_or_pattern_bindings():
         "        (1, a, b) | (2, b, a) => { assert_eq!(a, 2); assert_eq!(b, 3); },\n"
         "        _ => panic!(),\n"
         "    }\n"
-        // alt1-taken or-pattern binding order is a known follow-up.
         "    let mut x = Box::new(1);\n"
         "    match x { y => { x = Box::new(2); assert_eq!(*y, 1); } }\n"
         "    println!(\"ok\");\n"
