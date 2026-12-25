@@ -774,9 +774,20 @@ static VType inference_call_path(VParser *p, VType type, VLexer *argument, unsig
         v_advance(&args);
         VToken member = args.token;
         v_advance(&args);
-        if (args.token.kind != '(') break;
         VType receiver = method_receiver_type(type);
         int module = method_module(receiver);
+        if (module >= 0 && type_application_followed_by(args, '(')) {
+            VLexer saved = p->lex;
+            p->lex = args;
+            int id = specialize_function(p, module, member, receiver, true);
+            args = p->lex;
+            p->lex = saved;
+            if (id < 0 || !v_skip_group(&args, '(')) return VT_VOID;
+            *argument = args;
+            type = functions[id].result;
+            continue;
+        }
+        if (args.token.kind != '(') break;
         VType next = module < 0 ? VT_VOID :
             inference_call_result(p, (uint16_t)module, member, receiver, args, depth + 1);
         if (!next) next = inference_scalar_method(p, type, member);
@@ -824,6 +835,8 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             v_advance(&after);
             VField field;
             bool selected = member.kind == V_NAME && select_field(record_of(receiver), member, &field);
+            if (!selected && type_application_followed_by(after, '('))
+                return inference_call_path(p, type, argument, depth);
             if (selected && p->narrowing && sum_type(field.type)) {
                 int local = find_local(p, name.text);
                 const VNarrowing *fact = local < 0 ? NULL :

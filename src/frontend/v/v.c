@@ -2047,7 +2047,7 @@ static VValue pack_interface(VParser *p, VType type, VValue payload, int at, boo
     bool reference = record_type(single_pointer_target(payload.type));
     if (record_type(payload.type)) {
         const VRecord *record = record_of(payload.type);
-        if (!record->is_map && !record->is_option && !record->is_sum && !record->is_tuple &&
+        if (!record->is_option && !record->is_sum && !record->is_tuple &&
             record->type != VT_ARRAY_VIEW && record->module != V_C_NAMESPACE) {
             VType pointer = typed_pointer_tag(payload.type, 1, at);
             if (!borrow) payload = retain_record_storage(p, payload, at);
@@ -7779,6 +7779,7 @@ static VType comptime_type_property(VType type, VToken member);
 /* V exposes builtin type indices as integers. Keep the frontend's private
  * representation for composite types, whose indices are program-specific. */
 static int32_t reflected_index(VType type) {
+    if (option_type(type)) return reflected_index(record_of(type)->fields[0].type);
     switch (type) {
     case VT_VOID: return 1;
     case VT_POINTER: return 2;
@@ -8294,6 +8295,25 @@ static VValue operand(VParser *p) {
          cf_str_eq(tok.text, CF_STR_LIT("isreftype"))))) {
         v_advance(&p->lex);
         if (take(p, '(')) return parse_typeof_name(p, tok.line);
+        if (cf_str_eq(tok.text, CF_STR_LIT("typeof")) && kind(p) == '[') {
+            VLexer probe = p->lex;
+            v_advance(&probe);
+            VToken name = probe.token;
+            if (name.kind == V_NAME && find_generic_record(current_module(p), name.text) >= 0) {
+                v_advance(&probe);
+                if (probe.token.kind == ']') {
+                    v_advance(&probe);
+                    if (v_skip_group(&probe, '(') && probe.token.kind == '.') {
+                        v_advance(&probe);
+                        if (cf_str_eq(probe.token.text, CF_STR_LIT("name"))) {
+                            p->lex = probe;
+                            v_advance(&p->lex);
+                            return literal(p, v_store_string_text(name.text, name.line));
+                        }
+                    }
+                }
+            }
+        }
         VType type = reflected_type_argument(p);
         if (cf_str_eq(tok.text, CF_STR_LIT("sizeof"))) return constant(p, VT_U32, v_type_size(p, type, tok.line));
         if (cf_str_eq(tok.text, CF_STR_LIT("isreftype"))) return is_reference_type(p, type);
@@ -12294,7 +12314,7 @@ static VType path_value_type(VParser *p, VType type, VLexer *path, bool read) {
             if (member.kind == '$') member = reflected_selector(p, &after, NULL);
             else v_advance(&after);
             if (!member.kind) break;
-            if (after.token.kind == '(') break;
+            if (after.token.kind == '(' || (read && type_application_followed_by(after, '('))) break;
             VField field;
             if (option_type(type)) type = record_of(type)->fields[0].type;
             type = method_receiver_type(type);
@@ -15050,6 +15070,7 @@ static VValue type_name_value(VParser *p, VType type, int at) {
 }
 
 static VValue parse_typeof_name(VParser *p, int at) {
+    VLexer start = p->lex;
     VType type = VT_VOID;
     VToken first = token(p);
     VLexer first_path = p->lex;
@@ -15069,6 +15090,10 @@ static VValue parse_typeof_name(VParser *p, int at) {
                                      cf_str_eq(property.text, CF_STR_LIT("value_type"))))
             type = array_of(record_of(source)->fields[property.text.ptr[0] == 'v'].type).element;
         else type = reflected_property(p, source, property).type;
+    } else if (peek(p) == '(' && cf_str_eq(first.text, CF_STR_LIT("typeof"))) {
+        v_advance(&p->lex);
+        v_advance(&p->lex);
+        type = parse_typeof_name(p, at).type;
     } else if (simple && bound_type(p, first.text)) {
         type = bound_type(p, first.text);
         v_advance(&p->lex);
@@ -15119,6 +15144,23 @@ static VValue parse_typeof_name(VParser *p, int at) {
         }
     }
     if (!take(p, '.')) {
+        VType target = single_pointer_target(type);
+        if (sum_type(target) && !option_type(target)) {
+            p->lex = start;
+            VValue pointer = expression(p, 1);
+            expect(p, ')', "')' after typeof operand");
+            uint32_t missing = label(p), done = label(p);
+            VJoin join = {.slot = WIRE_NONE};
+            branch(p, OP_BRZ, pointer.wire, missing);
+            pointer.type = target;
+            store_join_value(p, &join, dynamic_type_name(p, pointer, at), at);
+            jump(p, done);
+            mark(p, missing);
+            VValue name = type_name_value(p, target, at);
+            store_join_value(p, &join, format_string(p, "unknown %s", (VValue[4]){[3] = name}, 4, at), at);
+            mark(p, done);
+            return join_value(p, join);
+        }
         if (id >= 0 && (sum_type(type) || interface_type(type))) return dynamic_type_name(p, local_value(p, id), at);
         return type_name_value(p, type, at);
     }
@@ -16681,6 +16723,9 @@ static void skip_alias_target(VParser *p) {
 static uint32_t v_type_size(VParser *p, VType type, int at) {
     VType base = underlying(type);
     if (base == VT_STRING) return string_descriptor_size();
+    /* The public V interface descriptor is a data and dispatch pointer.
+     * CFabric keeps additional dispatch slots in its internal storage. */
+    if (interface_type(base)) return 2 * cf_type_size(abi_type(VT_POINTER));
     if (base == VT_ARRAY_VIEW || (array_type(base) && !array_of(base).length))
         return V_ARRAY_DESCRIPTOR_SIZE;
     if (record_type(base)) {
