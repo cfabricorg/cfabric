@@ -1405,6 +1405,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         Value val = expression(l, e->u.path.args.items[0]);
         const RsStructField *hf = &l->mod->structs[t.id].fields[0];
 
+
         if (hf->elem_type == RS_TY_DYN && hf->elem_struct_id >= 0) {
             uint32_t bytes = layout(l, val.type).size;
             if (!bytes) bytes = 1;
@@ -1414,6 +1415,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
             put(l, mem, 0, val);
             Value dynv = convert(l, type(RS_TY_DYN, hf->elem_struct_id),
                                  value(val.type, mem));
+
             /* The closure value's hi word carries fid+1 for dyn Fn
              * dispatch; convert() cannot recover it from the heap
              * cell pointer, so restore it here. */
@@ -1430,6 +1432,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                             break;
                         }
             }
+
 
             Wire dest = frame(l, t);
             put(l, dest, 0, dynv);
@@ -10414,6 +10417,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                 /* Return types must agree, treating unresolved and
                  * same-family numeric returns as wildcards (inferred
                  * closure returns are often recorded loosely). */
+
                 bool ret_ok9 = cf->ret_type == dd->fn_ret_type &&
                     (cf->ret_struct_id == dd->fn_ret_sid ||
                      !(cf->ret_type == RS_TY_STRUCT || cf->ret_type == RS_TY_ENUM ||
@@ -10460,6 +10464,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                         }
                     }
                 }
+
                 if (bad_sig) continue;
                 unsigned next = label();
                 branch(OP_BRNZ, cmp(CC_NE, tv.hi, num((uint64_t)fi + 1)), next);

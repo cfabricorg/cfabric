@@ -8577,6 +8577,47 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                 size_t dtarg_alens[4] = {0};
 
                 size_t dtarg_count = 0;
+                /* Bare Fn/FnMut/FnOnce sugar with signature
+                 * (`Box<Fn(A) -> B>`): capture the fn sig so the dyn
+                 * def carries is_fn + arg/return types. */
+                bool is_fn_trait9 =
+                    (res.mlen == 2 && memcmp(res.mangled, "Fn", 2) == 0) ||
+                    (res.mlen == 5 && memcmp(res.mangled, "FnMut", 5) == 0) ||
+                    (res.mlen == 6 && memcmp(res.mangled, "FnOnce", 6) == 0) ||
+                    (res.mlen > 4 && memcmp(res.mangled + res.mlen - 4, "__Fn", 4) == 0) ||
+                    (res.mlen > 7 && memcmp(res.mangled + res.mlen - 7, "__FnMut", 7) == 0) ||
+                    (res.mlen > 8 && memcmp(res.mangled + res.mlen - 8, "__FnOnce", 8) == 0);
+                RsTypeKind dfn_args9[8];
+                int dfn_sids9[8];
+                size_t dfn_argc9 = 0;
+                RsTypeKind dfn_ret9 = RS_TY_VOID;
+                int dfn_ret_sid9 = -1;
+                bool has_dfn9 = false;
+                if (is_fn_trait9 && cur(p)->kind == RS_TOK_LPAREN) {
+                    has_dfn9 = true;
+                    advance(p);
+                    s_in_fn_bound_sig = true;
+                    while (cur(p)->kind != RS_TOK_RPAREN &&
+                           cur(p)->kind != RS_TOK_EOF) {
+                        if (cur(p)->kind == RS_TOK_LABEL) {
+                            advance(p);
+                            if (!match(p, RS_TOK_COMMA)) break;
+                            continue;
+                        }
+                        int dsid9 = -1;
+                        RsTypeKind dty9 = parse_type_full(p, &dsid9, NULL, NULL, NULL);
+                        if (dfn_argc9 < 8) {
+                            dfn_args9[dfn_argc9] = dty9;
+                            dfn_sids9[dfn_argc9] = dsid9;
+                            dfn_argc9++;
+                        }
+                        if (!match(p, RS_TOK_COMMA)) break;
+                    }
+                    s_in_fn_bound_sig = false;
+                    expect(p, RS_TOK_RPAREN);
+                    if (match(p, RS_TOK_ARROW))
+                        dfn_ret9 = parse_type_full(p, &dfn_ret_sid9, NULL, NULL, NULL);
+                }
 
                 if (cur(p)->kind == RS_TOK_LT) {
 
@@ -8753,7 +8794,7 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
                         p->mod, res.mangled, res.mlen, false,
 
-                        false, NULL, NULL, 0, RS_TY_VOID, -1,
+                        has_dfn9, has_dfn9 ? dfn_args9 : NULL, has_dfn9 ? dfn_sids9 : NULL, dfn_argc9, dfn_ret9, dfn_ret_sid9,
 
                         dassoc_names, dassoc_lens, dassoc_types, dassoc_sids,
 
