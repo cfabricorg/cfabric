@@ -1,9 +1,10 @@
 # Reference V compatibility notes
 
-**8 of 38 upstream findings remain open as of 2026-12-25.** All five
+**9 of 39 upstream findings remain open as of 2026-12-25.** All five
 previously open examples still reproduce on
 [V `b4ad92c93d`](https://github.com/vlang/v/commit/b4ad92c93de2c670acf414feaa7d338189a7c3ad).
-The three new findings concern two autofree tests and octal rune escapes.
+The four new findings concern generic initializers, two autofree tests
+and octal rune escapes.
 Unless specified, the checks use macOS ARM64 with
 `v -gc none -cc clang run main.v` and `v -gc none -b arm64 run main.v`.
 
@@ -18,10 +19,38 @@ CFabric matches the 31 examples for the merged fixes on macOS ARM64.
 ## Language suite on V `b4ad92c93d`
 
 On macOS ARM64, `make test-v-upstream VROOT=/path/to/v V_TEST_JOBS=8 V_TEST_TIMEOUT=60`
-discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,306 of 2,703
-executed files (85.31%)**. There were 397 failures, no timeouts and 116
-skips. The two autofree failures below are included in the 397. A CFabric
+discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,312 of 2,703
+executed files (85.53%)**. There were 391 failures, no timeouts and 116
+skips. The two autofree failures below are included in the 391. A CFabric
 failure alone does not establish an upstream issue.
+
+## ARM64 drops positional values in generic initializers
+
+On V `b4ad92c93d`, Clang and CFabric print `3`, `3.0` and `[3, 5]`.
+Native ARM64 prints `0`, `0.0` and `[0, 0]`. The nonzero initializers
+distinguish this case from `T{}`, which requests the default value.
+
+```v
+fn scalar[T]() T {
+    return T{3}
+}
+
+fn pair[T]() T {
+    return T{3, 5}
+}
+
+fn main() {
+    println(scalar[int]())
+    println(scalar[f64]())
+    println(pair[[2]int]())
+}
+```
+
+With `pair[[]int]()` both V backends print `[]`. CFabric keeps the two
+elements and prints `[3, 5]`. The upstream
+[generic array initializer test](https://github.com/vlang/v/blob/b4ad92c93d/vlib/v/tests/generics/generics_array_init_test.v)
+compares `T{123}` with `T{u8(123)}` for `T = []u8`. That comparison also
+passes when both arrays are empty.
 
 ## Autofree counts change with the number of compiler jobs
 
