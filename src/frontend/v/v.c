@@ -124,6 +124,7 @@ typedef struct {
     uint32_t string_offset, scalar_offset, literal_path, constant_index, projection;
     CfStr numeric_spelling;
     uint16_t buffer_slot, string_size, scalar_address_slot, element_owner, aggregate_slot;
+    uint16_t range_start, range_end; /* Constant bound wires plus one for immutable range counters. */
     bool implicit, initializer_index, shared, mutable, element_ref, iteration_ref, borrowed_array, array_binding, addressable_record;
     bool mutable_parameter, array_parameter, stable_record, element_borrow, borrowed_record, sort_reference, reference_parameter, local_method;
 } VLocal;
@@ -1216,6 +1217,22 @@ static bool interface_has_mutable_field(const VRecord *record) {
     return false;
 }
 
+/* Only the counter itself inherits the half-open interval. A calculation
+ * involving the counter can exceed the bounds even in the first iteration. */
+static bool range_counter_fits(VParser *p, const Node *node, VType type) {
+    if (node->op != OP_FFLOP_RD) return false;
+    for (int i = p->local; i >= 0; i = p->locals[i].previous) {
+        if (i != node->imm) continue;
+        const VLocal *local = &p->locals[i];
+        if (!local->range_start) return false;
+        int64_t low = g_cf.consts[g_cf.nodes[local->range_start - 1].imm];
+        int64_t high = g_cf.consts[g_cf.nodes[local->range_end - 1].imm];
+        return low < high && fits_narrow_integer(type, low, false) &&
+               fits_narrow_integer(type, high - 1, false);
+    }
+    return false;
+}
+
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
     if (option_type(value.type) && !option_type(type)) value = narrow_option_member(p, value);
     if (value.type == type) return value;
@@ -1449,6 +1466,10 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
             if (!fits_narrow_integer(type, n, explicit))
                 cf_die(at, "V: integer literal overflows %s", type_name(type));
             return constant(p, type, narrow_integer_value(type, n));
+        }
+        if (value.type == VT_INT && range_counter_fits(p, node, type)) {
+            value.type = type;
+            return value;
         }
         if (explicit)
             return normalize_register(p, (VValue){.type = type, .wire = value.wire});
@@ -4787,10 +4808,10 @@ static VValue join_value(VParser *p, VJoin join) {
 }
 
 static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
-    /* Leading integer literals in a match default to int unless a later
-     * arm supplies i32. Both use an integer slot, narrowed at the join. */
+    /* Leading integer literals share the integer slot with a later
+     * explicitly sized signed arm. Only i32 needs narrowing at the join. */
     if (join->infer_match_integer && !value.untyped_integer) {
-        if (join->type == VT_INT && value.type == VT_I32) join->type = VT_I32;
+        if (join->type == VT_INT && (value.type == VT_I32 || value.type == VT_I64)) join->type = value.type;
         join->infer_match_integer = false;
     }
     /* A leading unsafe { nil } reserves a pointer-sized slot. A later
@@ -14417,6 +14438,8 @@ static VValue compare_match_pattern(VParser *p, uint8_t cc, VValue subject, VVal
         if (array_type(subject.type) || record_type(subject.type))
             return field_equality(p, subject, pattern, at);
     }
+    subject.type = numeric_base(subject.type);
+    pattern.type = numeric_base(pattern.type);
     if (!integer_width(subject.type) || !integer_width(pattern.type)) {
         require_type(at, subject.type, pattern);
         return compare(p, cc, subject, pattern);
@@ -14530,7 +14553,7 @@ static bool match_control(VParser *p, VJoin *join) {
             VValue item = reflected_types ? constant(p, VT_INT, reflected_index(parse_type(p)))
                                          : typed_expression(p, 1, subject.type);
             if (take(p, V_INCLUSIVE)) {
-                if (!integer_width(subject.type)) cf_die(start.line, "V: match ranges require an integer subject");
+                if (!integer_width(numeric_base(subject.type))) cf_die(start.line, "V: match ranges require an integer subject");
                 VValue low = compare_match_pattern(p, CC_GE, subject, item, start.line);
                 int upper_line = line(p);
                 VValue upper = typed_expression(p, 1, subject.type);
@@ -15144,6 +15167,11 @@ static void emit_iteration(VParser *p, VLoop *loop) {
     VToken counter_name = range ? item : keys.type ? (VToken){0} : index;
     uint16_t counter = counter_name.kind && !cf_str_eq(counter_name.text, CF_STR_LIT("_")) ?
                        bind_local(p, counter_name, counter_type, false, true) : typed_slot(p, counter_type);
+    if (range && counter_type == VT_INT && last.type == VT_I64 && p->local == counter &&
+        g_cf.nodes[first.wire].op == OP_CONST && g_cf.nodes[last.wire].op == OP_CONST) {
+        p->locals[counter].range_start = first.wire + 1;
+        p->locals[counter].range_end = last.wire + 1;
+    }
     write_slot(p, counter, first);
     uint32_t head = label(p);
     mark(p, head);

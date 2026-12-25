@@ -284,6 +284,30 @@ def run(*args, check=True, env=None):
     return result
 
 
+def test_range_counter_conversions():
+    source = """
+fn byte_value(n u8) int { return int(n) }
+fn signed_value(n i8) int { return int(n) }
+fn main() {
+    mut total := 0
+    for i in 0 .. 256 {
+        total += byte_value(i)
+    }
+    assert total == 32640
+    for i in -128 .. 128 {
+        assert signed_value(i) == i
+    }
+}
+"""
+    for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
+        run(CFABRIC, "--lang=v", "-e", source, env=env)
+    for invalid in (source.replace("0 .. 256", "0 .. 257"),
+                    source.replace("0 .. 256", "-1 .. 256"),
+                    source.replace("byte_value(i)", "byte_value(i + 1)")):
+        failed = run(CFABRIC, "--lang=v", "-e", invalid, check=False)
+        assert failed.returncode and "expected u8, got int" in failed.stderr, failed
+
+
 def test_range_updates():
     source = """
 struct Point {
@@ -1470,6 +1494,25 @@ fn main() {
         path.write_text(source)
         run(CFABRIC, "-o", exe, path)
         run(exe)
+
+
+def test_numeric_match_patterns():
+    run(CFABRIC, "--lang=v", "-e", """
+type Code = u32
+fn pick(v Code) i64 {
+    x := match v {
+        Code(1), 2 { 3 }
+        4 ... 6 { 5 }
+        else { i64(1) << 40 }
+    }
+    return x
+}
+fn main() {
+    assert pick(Code(2)) == 3
+    assert pick(Code(5)) == 5
+    assert pick(Code(3)) == i64(1) << 40
+}
+""")
 
 
 def test_numeric_alias_operators():
@@ -7498,6 +7541,7 @@ def main():
     args = parser.parse_args()
     test_examples()
     test_script_entry()
+    test_range_counter_conversions()
     test_range_updates()
     test_dos32()
     test_optimization_flags()
@@ -7518,6 +7562,7 @@ def main():
     test_manifest_literal()
     test_results()
     test_error_payloads()
+    test_numeric_match_patterns()
     test_numeric_alias_operators()
     test_nested_array_bindings()
     test_option_field_casts()

@@ -50,11 +50,16 @@ message expression runs only when the assertion fails.
   with scalar subjects, multiple patterns, inclusive integer ranges, and
   boolean or enum exhaustiveness. Branches can produce values or exit early.
   Integer patterns compare at their original width, so a rune outside the
-  byte range cannot match a string byte by truncation.
+  byte range cannot match a string byte by truncation. Integer aliases
+  accept literal and range patterns. A leading untyped integer arm can
+  take its type from a later `i32` or `i64` arm.
 - Bare, condition, and C-style `for` loops, including parallel assignment
   in an initializer or post clause. `for … in` supports half-open integer
   ranges, read-only arrays, and string bytes. Array and string loops
   can bind the index and value. `break` and `continue` can name an outer loop.
+  An immutable `int` counter in a constant range converts to a smaller
+  integer type when every iteration fits. For example, `0 .. 256` fits
+  `u8`. Expressions such as `i + 1` still require an explicit cast.
 - A nonempty integer range whose only work is adding or subtracting an
   unchanged integer can do one update. For example, `total += row[key]`
   can search the map once and multiply by the range length. Empty ranges
