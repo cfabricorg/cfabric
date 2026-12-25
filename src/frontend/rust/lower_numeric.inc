@@ -697,6 +697,11 @@ static Value convert(Lower *l, Type t, Value v) {
                  l->mod->ptrs[from.id].elem_type == RS_TY_VOID)) {
                 RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
                 impl_id = 0;
+                /* Dyn Fn dispatch matches on the fn index carried in
+                 * the closure value's hi word (fid+1); preserve it
+                 * instead of substituting the trait-object hash. */
+                if (v.hi != WIRE_NONE)
+                    return (Value){t, v.w, v.hi};
             }
         }
         if (impl_id < 0 && tn) {

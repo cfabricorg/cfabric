@@ -261,6 +261,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
             }
         }
         bool fn_trait =
+
             (sl == 2 && memcmp(seg, "Fn", 2) == 0) ||
             (sl == 5 && memcmp(seg, "FnMut", 5) == 0) ||
             (sl == 6 && memcmp(seg, "FnOnce", 6) == 0);
@@ -1411,6 +1412,22 @@ static Value path_expr(Lower *l, const RsExpr *e) {
             put(l, mem, 0, val);
             Value dynv = convert(l, type(RS_TY_DYN, hf->elem_struct_id),
                                  value(val.type, mem));
+            /* The closure value's hi word carries fid+1 for dyn Fn
+             * dispatch; convert() cannot recover it from the heap
+             * cell pointer, so restore it here. */
+
+            if (val.hi != WIRE_NONE) dynv.hi = val.hi;
+            else {
+                const RsExpr *arg9 = e->u.path.args.items[0];
+                if (arg9 && arg9->kind == RS_EXPR_VAR)
+                    for (size_t k9 = 0; k9 < l->mod->fn_count; k9++)
+                        if (l->mod->fns[k9].name_len == arg9->u.var.len &&
+                            memcmp(l->mod->fns[k9].name, arg9->u.var.name,
+                                   arg9->u.var.len) == 0) {
+                            dynv.hi = num((uint64_t)k9 + 1);
+                            break;
+                        }
+            }
             Wire dest = frame(l, t);
             put(l, dest, 0, dynv);
             return value(t, dest);
@@ -10582,6 +10599,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
             }
         }
         bool fn_trait =
+
             (sl == 2 && memcmp(seg, "Fn", 2) == 0) ||
             (sl == 5 && memcmp(seg, "FnMut", 5) == 0) ||
             (sl == 6 && memcmp(seg, "FnOnce", 6) == 0);
@@ -10616,7 +10634,8 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                     dd->fn_ret_type >= RS_TY_BOOL && dd->fn_ret_type <= RS_TY_F64;
                 if (!ret_ok9 && !ret_num9 &&
                     !rs_type_is_unresolved(cf->ret_type) &&
-                    !rs_type_is_unresolved(dd->fn_ret_type))
+                    !rs_type_is_unresolved(dd->fn_ret_type) &&
+                    (dd->is_fn || dd->fn_ret_type != RS_TY_VOID))
                     continue;
                 /* An unresolved parameter type is a wildcard: the
                  * closure param type is inferred from the expected
@@ -11099,6 +11118,7 @@ static Value expression(Lower *l, const RsExpr *e) {
     case RS_EXPR_BINARY: {
         RsBinaryOp op = e->u.binary.op;
         Value a = expression(l, e->u.binary.lhs);
+
         if (op == RS_BIN_AND || op == RS_BIN_OR) {
             Binding result = temporary(l, t);
             unsigned done = label();

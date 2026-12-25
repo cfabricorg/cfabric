@@ -7708,6 +7708,28 @@ def test_general_result_eq_unresolved_payload_and_slice_alias():
     run_rs(src, expect_out="ok")
 
 
+def test_general_box_dyn_fn_call():
+    # Calling through Box<dyn Fn()> / Box<Fn()> must dispatch to the
+    # boxed closure: convert() preserves the closure value's
+    # fid+1 hi word for Fn traits, Box::new restores it into the
+    # dyn frame, and sig-less dyn defs (bare Fn sugar) act as
+    # return-type wildcards in dispatch while keeping the
+    # contextualized call type in the checker.
+    src = (
+        "fn main() {\n"
+        "    let f: Box<dyn Fn() -> i64> = Box::new(|| 42);\n"
+        "    assert_eq!((*f)(), 42);\n"
+        "    let g: &dyn Fn() -> i64 = &|| 43;\n"
+        "    assert_eq!(g(), 43);\n"
+        "    let h: Box<Fn() -> Option<i64>> = Box::new(|| Some(42));\n"
+        "    let r: Option<i64> = (*h)();\n"
+        "    assert_eq!(r, Some(42));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8006,6 +8028,7 @@ def main():
     test_general_display_format_dispatch()
     test_general_process_exit_and_status_code()
     test_general_result_eq_unresolved_payload_and_slice_alias()
+    test_general_box_dyn_fn_call()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

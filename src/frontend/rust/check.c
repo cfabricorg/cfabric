@@ -5821,11 +5821,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
+            RsTypeKind prior_ty9 = e->type;
+            int prior_sid9 = e->struct_id;
             e->type = ce->type;
             e->struct_id = ce->struct_id;
             if (ce->type == RS_TY_DYN && ce->struct_id >= 0 &&
                 (size_t)ce->struct_id < ctx->mod->dyn_count &&
-                ctx->mod->dyns[ce->struct_id].is_fn) {
+
+                (ctx->mod->dyns[ce->struct_id].is_fn ||
+                 (!rs_type_is_unresolved(
+                     ctx->mod->dyns[ce->struct_id].fn_ret_type) &&
+                  ctx->mod->dyns[ce->struct_id].fn_ret_type != RS_TY_VOID))) {
                 const RsDynDef *dd = &ctx->mod->dyns[ce->struct_id];
                 for (size_t ai = 0; ai < e->u.call.args.count &&
                                    ai < dd->fn_arg_count; ai++) {
@@ -5836,6 +5842,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->type = dd->fn_ret_type;
                 e->struct_id = dd->fn_ret_sid;
                 break;
+            }
+            else if (ce->type == RS_TY_DYN &&
+                     !rs_type_is_unresolved(prior_ty9) &&
+                     prior_ty9 != RS_TY_VOID) {
+                /* Sig-less dyn Fn (bare Box<Fn()>): keep the
+                 * contextualized return type from the assignment. */
+                e->type = prior_ty9;
+                e->struct_id = prior_sid9;
             }
             if (e->type == RS_TY_STRUCT && ce->struct_id >= 0 &&
                 (size_t)ce->struct_id < ctx->mod->struct_count) {
@@ -17057,6 +17071,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->u.method_call.recv_is_ref = fn->params[0].is_ref;
 
         e->callee = fn;
+
         e->type = fn->ret_type;
         e->struct_id = fn->ret_struct_id;
     method_done:
