@@ -7,6 +7,9 @@
  *   - Tokenization with line tracking
  * ============================================================================ */
 #include "c_preprocess.h"
+#ifndef CF_EMBED
+#include "frontend/analysis.h"
+#endif
 #include "policy.h"
 #include "c_virtual_decls.h"
 #include "s390x_ebcdic.h"
@@ -1770,6 +1773,10 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
 
         PpBuffer *scratch = &s_logical_lines[depth];
         s_source_line = line + line_bias;
+#ifndef CF_EMBED
+        const char *physical = p;
+        unsigned physical_line = (unsigned)line;
+#endif
         CfStr text = collect_line(&p, src_end, &line, &in_block_comment, scratch);
         const char *q = text.ptr;
         const char *end = q + text.len;
@@ -1995,7 +2002,17 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
         }
 
         if (active && !s_dependency_output) {
+#ifndef CF_EMBED
+            size_t start = s_pp_output.len;
+#endif
             expand_line_with_macros(text);
+#ifndef CF_EMBED
+            /* Only borrowed, unchanged source has byte-exact provenance. */
+            if (CF_DEBUG && CF_DEBUG->analysis && text.ptr == physical &&
+                s_pp_output.len - start == text.len &&
+                !memcmp(s_pp_output.data + start, text.ptr, text.len))
+                cf_analysis_span(start, text.len, file_id, physical_line);
+#endif
         }
         pp_emit_char('\n');
 #ifdef CF_LEX_PREFIX

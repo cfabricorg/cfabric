@@ -2979,6 +2979,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
         for (;;) {
             CType ty = base;
             cf_parse_pointer_stars(&ty);
+#ifndef CF_EMBED
+            uint32_t first_name_token = cf_token_pos;
+#endif
             CfStr name;
             CfStr pnames[MAX_CALL_ARGS];
             bool is_fn_ptr_var = false, nested_function = false;
@@ -3111,6 +3114,17 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 c->inline_hint = inline_hint;
                 c->weak = attrs.weak || (eid >= 0 && g_cf.externs[eid].weak);
                 c->nullability = nullability;
+#ifndef CF_EMBED
+                if (CF_DEBUG && CF_DEBUG->analysis) {
+                    /* The declarator returns the actual token's spelling slice. */
+                    for (uint32_t t = first_name_token; t < cf_token_pos; t++) {
+                        if (g_cf.tokens[t].kind == TOK_IDENT && tok_text(&g_cf.tokens[t]).ptr == name.ptr) {
+                            cf_analysis_occurrence((unsigned)cid, t, true);
+                            break;
+                        }
+                    }
+                }
+#endif
 
                 if (cf_str_eq(name, CF_STR_LIT("main")) || cf_str_eq(name, CF_STR_LIT("kmain"))) {
                     g_cf.main_core_id = cid;
@@ -3433,7 +3447,7 @@ void cf_analyze_c_functions(CfFunctionVisitor function, void *user) {
         cf_debug_at(body->body_tok, g_cf.tokens[body->body_tok].line);
         CfLocation loc = CF_DEBUG->current;
         if (loc.file && loc.line)
-            function(g_cf.cores[body->core_id].name, CF_DEBUG->files[loc.file - 1], loc.line, user);
+            function((unsigned)body->core_id, g_cf.cores[body->core_id].name, CF_DEBUG->files[loc.file - 1], loc.line, user);
     }
 }
 #endif

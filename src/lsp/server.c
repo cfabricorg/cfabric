@@ -15,10 +15,19 @@
 #include <sys/wait.h>
 
 #define MAX_MESSAGE (8u * 1024u * 1024u)
+#define MAX_OCCURRENCES 4096u
+
+typedef struct {
+    unsigned core, line, start, end;
+    bool definition;
+    char *uri;
+} Occurrence;
 
 typedef struct Document {
     char *uri, *path, *symbols;
     CfLanguage language;
+    Occurrence *occurrences;
+    size_t occurrence_count;
     struct Document *next;
 } Document;
 
@@ -130,6 +139,23 @@ bad:
     return NULL;
 }
 
+static char *file_uri(const char *path) {
+    if (*path != '/') return NULL;
+    size_t length = strlen(path);
+    char *uri = malloc(8 + length * 3);
+    if (!uri) return NULL;
+    char *out = strcpy(uri, "file://") + 7;
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || strchr("/-._~", c)) *out++ = (char)c;
+        else { *out++ = '%'; *out++ = hex[c >> 4]; *out++ = hex[c & 15]; }
+    }
+    *out = 0;
+    return uri;
+}
+
 static void find_cfpkg(Server *s, const char *argv0) {
     char path[PATH_MAX];
     if ((strchr(argv0, '/') && realpath(argv0, path)) ||
@@ -208,13 +234,15 @@ static CfLanguage language_for(Server *s, const char *path, const char *language
     return language ? cf_frontend_parse(language) : CF_LANG_AUTO;
 }
 
+enum RecordKind { DIAGNOSTIC, SYMBOL, OCCURRENCE, OVERFLOW };
 typedef struct {
-    unsigned line;
-    bool symbol;
-    char text[1024];
+    unsigned line, core, start, end;
+    enum RecordKind kind;
+    bool definition;
+    char path[PATH_MAX], text[1024];
 } Record;
 
-typedef struct { FILE *file; const char *path; } Analysis;
+typedef struct { FILE *file; const char *path; unsigned count; } Analysis;
 
 static void diagnostic(const CfDiagnostic *d, void *user) {
     Analysis *a = user;
@@ -223,17 +251,86 @@ static void diagnostic(const CfDiagnostic *d, void *user) {
     fwrite(&r, sizeof(r), 1, a->file);
 }
 
-static void function(const char *name, const char *path, unsigned line, void *user) {
+static void function(unsigned core, const char *name, const char *path, unsigned line, void *user) {
     Analysis *a = user;
     if (strcmp(path, a->path)) return;
-    Record r = {.line = line, .symbol = true};
+    Record r = {.line = line, .core = core, .kind = SYMBOL};
     snprintf(r.text, sizeof(r.text), "%s", name);
     fwrite(&r, sizeof(r), 1, a->file);
 }
 
-static void range(FILE *out, unsigned line) {
-    fprintf(out, "{\"start\":{\"line\":%u,\"character\":0},"
-                 "\"end\":{\"line\":%u,\"character\":0}}", line, line);
+static void occurrence(unsigned core, const char *name, const char *path, unsigned line,
+                       unsigned start, unsigned end, bool definition, void *user) {
+    Analysis *a = user;
+    (void)name;
+    if (a->count > MAX_OCCURRENCES || !line) return;
+    Record r = {.kind = OCCURRENCE, .line = line, .core = core, .start = start,
+                .end = end, .definition = definition};
+    if (a->count++ == MAX_OCCURRENCES) r.kind = OVERFLOW;
+    if (strlen(path) >= sizeof(r.path)) return;
+    strcpy(r.path, path);
+    fwrite(&r, sizeof(r), 1, a->file);
+}
+
+static void range(FILE *out, unsigned line, unsigned start, unsigned end) {
+    fprintf(out, "{\"start\":{\"line\":%u,\"character\":%u},"
+                 "\"end\":{\"line\":%u,\"character\":%u}}", line, start, line, end);
+}
+
+static void clear_occurrences(Document *doc) {
+    for (size_t i = 0; i < doc->occurrence_count; i++) free(doc->occurrences[i].uri);
+    free(doc->occurrences);
+    doc->occurrences = NULL;
+    doc->occurrence_count = 0;
+}
+
+static int compare_occurrences(const void *ap, const void *bp) {
+    const Occurrence *a = ap, *b = bp;
+    int cmp = strcmp(a->uri, b->uri);
+    if (cmp) return cmp;
+#define COMPARE(member) if (a->member != b->member) return a->member < b->member ? -1 : 1
+    COMPARE(line); COMPARE(start); COMPARE(end); COMPARE(core); COMPARE(definition);
+#undef COMPARE
+    return 0;
+}
+
+static void load_occurrences(Document *doc, FILE *file) {
+    Record r;
+    size_t capacity = 0;
+    while (fread(&r, sizeof(r), 1, file) == 1) {
+        if (r.kind == OVERFLOW) goto fail;
+        if (r.kind != OCCURRENCE) continue;
+        if (doc->occurrence_count == capacity) {
+            capacity = capacity ? capacity * 2 : 32;
+            Occurrence *p = realloc(doc->occurrences, capacity * sizeof(*p));
+            if (!p) goto fail;
+            doc->occurrences = p;
+        }
+        char *uri = !strcmp(r.path, doc->path) ? strdup(doc->uri) : file_uri(r.path);
+        if (!uri) goto fail;
+        doc->occurrences[doc->occurrence_count++] = (Occurrence){r.core, r.line - 1,
+            r.start, r.end, r.definition, uri};
+    }
+    if (!doc->occurrence_count) return;
+    qsort(doc->occurrences, doc->occurrence_count, sizeof(*doc->occurrences), compare_occurrences);
+    size_t count = 1;
+    for (size_t i = 1; i < doc->occurrence_count; i++) {
+        if (!compare_occurrences(&doc->occurrences[count - 1], &doc->occurrences[i]))
+            free(doc->occurrences[i].uri);
+        else doc->occurrences[count++] = doc->occurrences[i];
+    }
+    doc->occurrence_count = count;
+    return;
+fail:
+    clear_occurrences(doc);
+}
+
+static const Occurrence *definition_of(const Document *doc, unsigned core) {
+    for (size_t i = 0; i < doc->occurrence_count; i++) {
+        const Occurrence *o = &doc->occurrences[i];
+        if (o->core == core && o->definition) return o;
+    }
+    return NULL;
 }
 
 static void publish(const char *uri, const char *diagnostics) {
@@ -247,13 +344,14 @@ static void publish(const char *uri, const char *diagnostics) {
     send(out, &text, &length);
 }
 
-static void analyze(Document *doc, const char *source) {
+static void analyze(Server *server, Document *doc, const char *source) {
+    clear_occurrences(doc);
     free(doc->symbols);
     doc->symbols = NULL;
     if (!cf_analysis_supported(doc->language)) return;
     FILE *file = tmpfile();
     if (!file) return;
-    Analysis a = {file, doc->path};
+    Analysis a = {.file = file, .path = doc->path};
     fflush(NULL);
     pid_t pid = fork();
     if (!pid) {
@@ -261,11 +359,12 @@ static void analyze(Document *doc, const char *source) {
         /* Never let compiler chatter corrupt the LSP transport. */
         if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0 ||
             !freopen("/dev/null", "r", stdin)) _exit(1);
-        int rc = cf_analyze_source(doc->language, source, doc->path, diagnostic, function, &a);
+        int rc = cf_analyze_source(doc->language, source, doc->path, server->root, diagnostic, function, occurrence, &a);
         fflush(file);
         _exit(rc ? 1 : 0);
     }
     bool ok = pid > 0 && cf_wait_child(pid);
+    if (ok) { rewind(file); load_occurrences(doc, file); }
     unsigned last_line = 0;
     for (const char *p = source; *p; p++) if (*p == '\n') last_line++;
     char *diagnostics = NULL;
@@ -281,21 +380,24 @@ static void analyze(Document *doc, const char *source) {
         while (fread(&r, sizeof(r), 1, file) == 1) {
             unsigned line = r.line ? r.line - 1 : 0;
             if (line > last_line) line = last_line;
-            if (r.symbol && ok) {
+            if (r.kind == SYMBOL && ok) {
                 if (!first_s) fputc(',', s);
                 first_s = false;
                 fputs("{\"kind\":12,\"name\":", s);
                 json_quote(s, r.text);
                 fputs(",\"range\":", s);
-                range(s, line);
+                const Occurrence *o = definition_of(doc, r.core);
+                if (o && !strcmp(o->uri, doc->uri)) line = o->line;
+                else o = NULL;
+                range(s, line, o ? o->start : 0, o ? o->end : 0);
                 fputs(",\"selectionRange\":", s);
-                range(s, line);
+                range(s, line, o ? o->start : 0, o ? o->end : 0);
                 fputc('}', s);
-            } else if (!r.symbol) {
+            } else if (r.kind == DIAGNOSTIC) {
                 if (!first_d) fputc(',', d);
                 first_d = false;
                 fputs("{\"severity\":1,\"source\":\"cfabric\",\"range\":", d);
-                range(d, line);
+                range(d, line, 0, 0);
                 fputs(",\"message\":", d);
                 json_quote(d, r.text);
                 fputc('}', d);
@@ -327,6 +429,7 @@ static void close_doc(Document **at) {
     free(d->uri);
     free(d->path);
     free(d->symbols);
+    clear_occurrences(d);
     free(d);
 }
 
@@ -346,7 +449,7 @@ static void open_doc(Server *s, const Json *j, size_t params) {
             d->language = language_for(s, d->path, lang);
             d->next = *at;
             *at = d;
-            analyze(d, text);
+            analyze(s, d, text);
         }
     }
     free(uri);
@@ -360,6 +463,61 @@ static Document **document(Server *s, const Json *j, size_t params) {
     Document **at = uri ? find_doc(s, uri) : NULL;
     free(uri);
     return at;
+}
+
+static bool uint_value(const Json *j, size_t token, unsigned *out) {
+    if (!token) return false;
+    const char *p = j->text + j->tokens[token].start;
+    const char *end = j->text + j->tokens[token].end;
+    unsigned value = 0;
+    for (; p < end; p++) {
+        if (*p < '0' || *p > '9' || value > (UINT_MAX - (*p - '0')) / 10u) return false;
+        value = value * 10u + (unsigned)(*p - '0');
+    }
+    *out = value;
+    return true;
+}
+
+static void locations(Server *s, const Json *j, size_t id, size_t params, bool references) {
+    Document **at = document(s, j, params);
+    unsigned line, column;
+    size_t pos = json_get(j, params, "position");
+    if (!uint_value(j, json_get(j, pos, "line"), &line) ||
+        !uint_value(j, json_get(j, pos, "character"), &column)) {
+        error(j, id, -32602, "Invalid position");
+        return;
+    }
+    Document *doc = at ? *at : NULL;
+    const Occurrence *hit = NULL;
+    for (size_t i = 0; doc && i < doc->occurrence_count; i++) {
+        const Occurrence *o = &doc->occurrences[i];
+        if (o->line == line && column >= o->start && column < o->end && !strcmp(o->uri, doc->uri)) {
+            if (hit && hit->core != o->core) { result(j, id, "[]"); return; }
+            hit = o;
+        }
+    }
+    if (!hit) { result(j, id, "[]"); return; }
+    size_t context = json_get(j, params, "context");
+    bool include_definition = json_is(j, json_get(j, context, "includeDeclaration"), 't');
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = reply(&text, &length, j, id);
+    if (!out) return;
+    fputs(",\"result\":[", out);
+    bool first = true;
+    for (size_t i = 0; i < doc->occurrence_count; i++) {
+        const Occurrence *o = &doc->occurrences[i];
+        if (o->core != hit->core || (references ? o->definition && !include_definition : !o->definition)) continue;
+        if (!first) fputc(',', out);
+        first = false;
+        fputs("{\"uri\":", out);
+        json_quote(out, o->uri);
+        fputs(",\"range\":", out);
+        range(out, o->line, o->start, o->end);
+        fputc('}', out);
+    }
+    fputs("]}", out);
+    send(out, &text, &length);
 }
 
 static bool dispatch(Server *s, const Json *j) {
@@ -388,7 +546,7 @@ static bool dispatch(Server *s, const Json *j) {
         if (!s->root) s->root = getcwd(NULL, 0);
         s->initialized = true;
         result(j, id, "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},"
-                      "\"documentSymbolProvider\":true},\"serverInfo\":{\"name\":\"CFabric\"}}");
+                      "\"documentSymbolProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true},\"serverInfo\":{\"name\":\"CFabric\"}}");
     } else if (!strcmp(method, "initialize") && id) {
         error(j, id, -32600, "Server already initialized");
     } else if (!s->initialized || s->shutdown) {
@@ -404,7 +562,7 @@ static bool dispatch(Server *s, const Json *j) {
         size_t first = json_first(j, changes);
         if (at && *at && first && !json_next(j, changes, first) && !json_get(j, first, "range")) {
             char *text = json_string(j, json_get(j, first, "text"));
-            if (text) analyze(*at, text);
+            if (text) analyze(s, *at, text);
             free(text);
         }
     } else if (!strcmp(method, "textDocument/didClose") && !id) {
@@ -419,6 +577,10 @@ static bool dispatch(Server *s, const Json *j) {
     } else if (!strcmp(method, "textDocument/documentSymbol") && id) {
         Document **at = document(s, j, params);
         result(j, id, at && *at && (*at)->symbols ? (*at)->symbols : "[]");
+    } else if (!strcmp(method, "textDocument/definition") && id) {
+        locations(s, j, id, params, false);
+    } else if (!strcmp(method, "textDocument/references") && id) {
+        locations(s, j, id, params, true);
     } else if (!strcmp(method, "cfabric/project") && id) {
         refresh_project(s);
         result(j, id, s->metadata ? s->metadata : "null");

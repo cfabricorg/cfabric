@@ -298,7 +298,7 @@ static ExprVal lval_to_rval(LVal lv) {
 
 static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_t bucket);
 static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32_t bucket, const ExprVal *args,
-                                               uint8_t nargs);
+                                               uint8_t nargs, uint32_t token);
 static CF_NOINLINE ExprVal emit_extern_call(CfStr name, uint32_t line, int eid, const ExprVal *args,
                                             uint8_t nargs);
 
@@ -1552,6 +1552,10 @@ static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
                 } else {
                     int cid = find_symbol_in_bucket(SYM_CORE, name, bucket);
                     if (cid >= 0) {
+#ifndef CF_EMBED
+                        if (CF_DEBUG && CF_DEBUG->analysis)
+                            cf_analysis_occurrence((unsigned)cid, (unsigned)(t - g_cf.tokens), false);
+#endif
                         ev.wire = emit_node(OP_CORE_ADDR, FLAG_PURE, 0,
                                             WIRE_NONE, WIRE_NONE, WIRE_NONE, cid);
                         ev.type = fn_ptr_type_for_core(cid);
@@ -2399,7 +2403,7 @@ static ExprVal expand_formatted_call(uint32_t line, const ExprVal *args, uint8_t
     for (int k = nwords; k < slots; k++)
         words[fixed + k] = (ExprVal){emit_const_int(0), make_type(TY_U32)};
     return finish_call_by_name(entry, line, cf_str_hash(entry) & (SYM_HASH_BUCKETS - 1),
-                               words, (uint8_t)(fixed + slots));
+                               words, (uint8_t)(fixed + slots), UINT32_MAX);
 }
 
 static ExprVal expand_printf(uint32_t line, const ExprVal *args, uint8_t nargs) {
@@ -2724,6 +2728,7 @@ static ExprVal synth_overflow_builtin(enum OverflowOp op, uint32_t line) {
 }
 
 static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_t bucket) {
+    uint32_t token = cf_token_pos - 1;
     expect_tok(TOK_LPAREN, "'('");
 
     if (s_generated_source && cf_str_eq(name, CF_STR_LIT("__cf_i64_from_bits"))) {
@@ -3009,13 +3014,13 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
     /* Evaluate argument expressions first (so all OP_ARG nodes are contiguous!) */
     uint8_t nargs;
     uint32_t base = parse_call_args(line, &nargs);
-    ExprVal result = finish_call_by_name(name, line, bucket, nargs ? s_call_args + base : NULL, nargs);
+    ExprVal result = finish_call_by_name(name, line, bucket, nargs ? s_call_args + base : NULL, nargs, token);
     s_call_arg_count = base;
     return result;
 }
 
 static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32_t bucket, const ExprVal *args,
-                                               uint8_t nargs) {
+                                               uint8_t nargs, uint32_t token) {
     {
         ExprVal folded;
         if (fold_string_builtin(name, args, nargs, bucket, &folded) ||
@@ -3033,6 +3038,12 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
 
     /* Check internal IP Core first, then Extern C FFI */
     int cid = find_symbol_in_bucket(SYM_CORE, name, bucket);
+#ifndef CF_EMBED
+    if (cid >= 0 && CF_DEBUG && CF_DEBUG->analysis)
+        cf_analysis_occurrence((unsigned)cid, token, false);
+#else
+    (void)token;
+#endif
     if (cid >= 0) {
         IPCore *cal = &g_cf.cores[cid];
         check_call_arity((int)line, name, (unsigned)nargs,

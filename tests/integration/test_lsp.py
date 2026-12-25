@@ -108,7 +108,9 @@ def check(enabled):
             assert "undeclared_name" in c[1][0]["message"], c
             symbols = responses[2]["result"]
             assert [s["name"] for s in symbols] == ["main"], symbols
-            assert symbols[0]["range"]["start"]["line"] == 2, symbols
+            assert symbols[0]["selectionRange"] == {
+                "start": {"line": 1, "character": 4},
+                "end": {"line": 1, "character": 8}}, symbols
             assert responses[4]["result"] == symbols
         else:
             assert c == [[]], c  # close clears diagnostics on unsupported languages
@@ -125,5 +127,49 @@ def check(enabled):
         print("LSP protocol, package metadata, overlay diagnostics and C outline OK")
 
 
+def check_occurrences():
+    with tempfile.TemporaryDirectory(prefix="cf lsp xref ") as tmp:
+        root = Path(tmp).resolve()
+        uri, header = (root / "main.c").as_uri(), root / "inc.h"
+        header.write_text("static int inc(int x) { return x + 1; }\n")
+        other = (root / "other.c").as_uri()
+        source = ("#include \"inc.h\"\n"
+                  "#define ALIAS inc\n"
+                  "static int same(int x) { return x; }\n"
+                  "int call(void) { return same(1) + inc(2); }\n"
+                  "int shadow(void) { int (*same)(int) = inc; return same(2); }\n"
+                  "int macro(void) { return ALIAS(3); }\n"
+                  "int unicode(void) { char *s = \"🍨\"; return same(3); }\n")
+        lines = source.splitlines()
+        def at(method, line, name, id, declaration=False, last=False):
+            column = lines[line].rindex(name) if last else lines[line].index(name)
+            column = len(lines[line][:column].encode("utf-16-le")) // 2
+            return frame("textDocument/" + method, {**doc(uri),
+                         "position": {"line": line, "character": column},
+                         "context": {"includeDeclaration": declaration}}, id)
+        msgs = [frame("initialize", {"rootUri": root.as_uri()}, 1), frame("initialized"),
+                open_doc(uri, "c", source),
+                open_doc(other, "c", "static int same(int x) { return x + 9; }\n"),
+                at("definition", 3, "inc", 2), at("definition", 3, "same", 3),
+                at("references", 3, "same", 4, True),
+                at("definition", 4, "same", 5, last=True),
+                at("definition", 5, "ALIAS", 6),
+                at("definition", 6, "same", 7),
+                change(uri, "int main(void) { return missing; }"),
+                at("definition", 3, "same", 8), frame("shutdown", id=9), frame("exit")]
+        responses = {m["id"]: m["result"] for m in run(msgs) if "id" in m}
+        assert responses[2] == [{"uri": header.as_uri(), "range": {
+            "start": {"line": 0, "character": 11}, "end": {"line": 0, "character": 14}}}], responses[2]
+        assert responses[3] == responses[7] == [{"uri": uri, "range": {
+            "start": {"line": 2, "character": 11}, "end": {"line": 2, "character": 15}}}], responses
+        assert [r["range"]["start"]["line"] for r in responses[4]] == [2, 3, 6], responses[4]
+        assert all(r["uri"] == uri for r in responses[4]), responses[4]
+        assert responses[5] == responses[6] == responses[8] == [], responses
+        print("C resolved function cross-references, headers, shadowing, macro omission and UTF-16 OK")
+
+
 if __name__ == "__main__":
-    check(set(sys.argv[1].split()) if len(sys.argv) > 1 else {"c", "ts"})
+    enabled = set(sys.argv[1].split()) if len(sys.argv) > 1 else {"c", "ts"}
+    check(enabled)
+    if "c" in enabled:
+        check_occurrences()

@@ -55,7 +55,9 @@ Saving an open `cfabric.toml` also refreshes this metadata. For loose files
 without a manifest, the editor's language ID selects the frontend.
 
 The server never calls `cfpkg build`, `run` or `check`, a build script,
-or a package's configured external toolchain.
+or a package's configured external toolchain. Analysis enables the compiler's
+`--safe` read/tool/loading policy in its child process, allowing includes
+under the workspace and document directory. It does not emit or execute code.
 
 ## Vim
 
@@ -156,18 +158,25 @@ inherit your shell's PATH.
   is synchronous, in a fresh bounded-duration worker, so compiler errors
   cannot terminate the server. No symbol tables or analysis state are
   allocated by normal compilation.
-- C function outline uses the frontend's actual defined functions and
-  debug source map. The location is the function body's opening line,
-  not a fabricated precise name column. Diagnostics currently report
+- C function outline uses the frontend's actual defined functions. Where
+  the preprocessor preserves the source bytes, the identifier range is exact
+  (UTF-16); otherwise the fallback is the opening brace line. Diagnostics currently report
   the first compiler error at line granularity; C header error locations
   have the same limitations as the CLI.
 - The package graph is discovered, not indexed. Compiler profile/target
   flags, include paths beyond the source directory, build-script output,
   unsaved included files and cross-TU analysis are not yet integrated.
-- Definitions, references, rename, hover, completion, other frontends,
-  incremental analysis, multi-root workspaces and precise source columns
-  are intentionally not advertised. Adding these requires real symbol
-  identity and source ranges, including macro/include provenance.
+- Go to definition and find references work for resolved C function bodies,
+  direct calls and function addresses in the analyzed translation unit,
+  including definitions in included headers. Use `:LspDefinition` /
+  `:LspReferences` or the standard Neovim/VS Code LSP actions. The index
+  records compiler core IDs, not matching names in unrelated files. It
+  omits changed macro expansions and joined source lines rather than
+  guessing positions; diagnostics or an index limit invalidate the index.
+- References are not workspace-wide: prototypes, locals, cross-TU and
+  cross-language linkage are not indexed. Semantic rename, hover,
+  signature help, completion, other frontends, incremental analysis,
+  multi-root workspaces and precise diagnostic columns are not advertised.
 - POSIX hosts (Linux and macOS); no new runtime dependency.
 
 Run `make test-lsp` for the protocol and compiler integration test.

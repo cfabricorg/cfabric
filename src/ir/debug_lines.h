@@ -7,6 +7,7 @@
 typedef struct { uint32_t file, line; } CfLocation;
 typedef struct { uint32_t offset; CfLocation loc; } CfDebugRow;
 typedef struct CfDebug {
+    struct CfAnalysis *analysis; /* only set by the language-server worker */
     CfLocation current, nodes[MAX_NODES];
     CfLocation *saved;
     CfLocation rewritten[CF_REWRITE_CAP];
