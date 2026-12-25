@@ -7628,6 +7628,41 @@ def test_general_collect_into_option_vec():
     run_rs(src, expect_out="ok")
 
 
+def test_general_display_format_dispatch():
+    # Plain {} formatting (println!/format!) of aggregate args with a
+    # user Display impl must dispatch to fmt(), including through
+    # modules and lifetime-parameterized types; previously the
+    # printf path converted the aggregate to a scalar (or printed
+    # its first field / address).
+    src = (
+        "use std::fmt;\n"
+        "pub mod d {\n"
+        "    use std::fmt;\n"
+        "    pub struct D<'a> { name: &'static str, x: u32, log: &'a i64 }\n"
+        "    impl<'a> fmt::Display for D<'a> {\n"
+        "        fn fmt(&self, w: &mut fmt::Formatter) -> fmt::Result {\n"
+        "            write!(w, \"D({} {})\", self.name, self.x)\n"
+        "        }\n"
+        "    }\n"
+        "    impl<'a> D<'a> {\n"
+        "        pub fn new(name: &'static str, x: u32, log: &'a i64) -> D<'a> {\n"
+        "            let ret = D { name: name, x: x, log: log };\n"
+        "            println!(\"made {}\", ret);\n"
+        "            ret\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let log = 7;\n"
+        "    let d = d::D::new(\"test\", 3, &log);\n"
+        "    println!(\"got {}\", d);\n"
+        "    println!(\"ref {}\", &d);\n"
+        "    assert_eq!(format!(\"v={}\", d), \"v=D(test 3)\");\n"
+        "}\n"
+    )
+    run_rs(src)
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7923,6 +7958,7 @@ def main():
     test_general_fold_deref_pattern_let_type()
     test_general_vec_autoderef_slice_trait_impl()
     test_general_collect_into_option_vec()
+    test_general_display_format_dispatch()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

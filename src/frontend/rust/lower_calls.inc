@@ -1582,6 +1582,20 @@ static Value print_expr(Lower *l, const RsExpr *e) {
     if (!e->u.println.no_newline) fmt[len++] = '\n';
     Wire argv[MAX_CALL_ARGS];
     argv[0] = literal(fmt, len);
+    /* Plain {} placeholders with aggregate args that have a user
+     * Display/Debug fmt method need the manual path too; the printf
+     * path would convert the aggregate to a scalar. */
+    bool any_fmt_arg = false;
+    for (size_t ai9 = 0; ai9 < args->count && !any_fmt_arg; ai9++) {
+        Type bt9 = expr_type(args->items[ai9]);
+        if (bt9.kind == RS_TY_PTR && bt9.id >= 0 &&
+            (size_t)bt9.id < l->mod->ptr_count)
+            bt9 = type(l->mod->ptrs[bt9.id].elem_type,
+                       l->mod->ptrs[bt9.id].elem_struct_id);
+        if ((record(l, bt9) || bt9.kind == RS_TY_SLICE) &&
+            find_user_trait_method(l, bt9, "fmt", type(RS_TY_INFER, -1)) >= 0)
+            any_fmt_arg = true;
+    }
     for (size_t i = 0; i < args->count; i++) {
         Value v = expression(l, args->items[i]);
         if (v.type.kind == RS_TY_PTR && v.hi == WIRE_NONE &&
@@ -1635,7 +1649,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             if (et >= RS_TY_BOOL && et <= RS_TY_USIZE)
                 v = fetch(l, scalar(et), v.w, 0);
         }
-        if ((e->u.println.is_format || has_spec) &&
+        if ((e->u.println.is_format || has_spec || any_fmt_arg) &&
             (record(l, v.type) || v.type.kind == RS_TY_SLICE)) {
             /* Manual formatting handles aggregates (Debug dispatch);
              * the printf argv slot is unused on that path. */
@@ -1645,7 +1659,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
         Type t = scalar(fp(v.type) ? RS_TY_F64 : uns(v.type) ? RS_TY_U64 : RS_TY_I64);
         argv[i + 1] = convert(l, t, v).w;
     }
-    if (e->u.println.is_format || has_spec) {
+    if (e->u.println.is_format || has_spec || any_fmt_arg) {
         /* Build the string manually into a heap buffer: literal segments
          * copied verbatim, arguments appended by type.  The buffer is
          * fixed-size (8 KiB), which covers the format! uses in tests. */
@@ -1744,14 +1758,29 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 Value v = expression(l, args->items[use_argi]);
                 Type at = expr_type(args->items[use_argi]);
                 bool handled_debug = false;
-                if (spec_kind == '?') {
-                    Wire fmtframe = stack_bytes(l, 16, 8);
-                    store(scalar(RS_TY_PTR), fmtframe, 0, buf);
-                    store(scalar(RS_TY_USIZE), fmtframe, 8, get(l, pos).w);
-                    if (fmt_debug_call(l, v, fmtframe)) {
-                        set(l, pos, value(scalar(RS_TY_USIZE),
-                                          load(scalar(RS_TY_USIZE), fmtframe, 8)));
-                        handled_debug = true;
+                if (spec_kind == '?' || spec_kind == 0) {
+                    /* Plain {} goes through Display when the arg type
+                     * has a user fmt method; {:?} keeps the derived
+                     * Debug fallback inside fmt_debug_call. */
+                    bool use_fmt9 = spec_kind == '?';
+                    if (!use_fmt9) {
+                        Type bt9 = v.type;
+                        if (bt9.kind == RS_TY_PTR && bt9.id >= 0 &&
+                            (size_t)bt9.id < l->mod->ptr_count)
+                            bt9 = type(l->mod->ptrs[bt9.id].elem_type,
+                                       l->mod->ptrs[bt9.id].elem_struct_id);
+                        use_fmt9 = find_user_trait_method(
+                            l, bt9, "fmt", type(RS_TY_INFER, -1)) >= 0;
+                    }
+                    if (use_fmt9) {
+                        Wire fmtframe = stack_bytes(l, 16, 8);
+                        store(scalar(RS_TY_PTR), fmtframe, 0, buf);
+                        store(scalar(RS_TY_USIZE), fmtframe, 8, get(l, pos).w);
+                        if (fmt_debug_call(l, v, fmtframe)) {
+                            set(l, pos, value(scalar(RS_TY_USIZE),
+                                              load(scalar(RS_TY_USIZE), fmtframe, 8)));
+                            handled_debug = true;
+                        }
                     }
                 }
                 if (handled_debug) {
