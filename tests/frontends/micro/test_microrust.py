@@ -8643,6 +8643,50 @@ def test_general_tuple_eq_mixed_widths():
     run_rs(src, expect_out="ok")
 
 
+def test_general_drop_statement_and_match_order():
+    # Drop timing: `let _ =` and bare call results drop at
+    # statement end; match-arm bindings drop at arm end; enum
+    # payloads drop after the enum's own Drop.
+    src = (
+        "use std::cell::Cell;\n"
+        "static mut ORDER: [usize; 3] = [0, 0, 0];\n"
+        "static mut INDEX: usize = 0;\n"
+        "struct A;\n"
+        "impl Drop for A { fn drop(&mut self) { unsafe { ORDER[INDEX] = 1; INDEX += 1; } } }\n"
+        "struct B;\n"
+        "impl Drop for B { fn drop(&mut self) { unsafe { ORDER[INDEX] = 2; INDEX += 1; } } }\n"
+        "struct C;\n"
+        "impl Drop for C { fn drop(&mut self) { unsafe { ORDER[INDEX] = 3; INDEX += 1; } } }\n"
+        "struct defer<'a> { b: &'a Cell<bool> }\n"
+        "impl<'a> Drop for defer<'a> { fn drop(&mut self) { self.b.set(true); } }\n"
+        "fn defer(b: &Cell<bool>) -> defer { defer { b: b } }\n"
+        "enum E { V(A) }\n"
+        "impl Drop for E { fn drop(&mut self) { unsafe { INDEX += 1; } } }\n"
+        "fn main() {\n"
+        "    let dtor = &Cell::new(false);\n"
+        "    let _ = defer(dtor);\n"
+        "    assert!(dtor.get());\n"
+        "    let dtor2 = &Cell::new(false);\n"
+        "    defer(dtor2);\n"
+        "    assert!(dtor2.get());\n"
+        "    {\n"
+        "        let matched = A;\n"
+        "        let _outer = C;\n"
+        "        {\n"
+        "            match matched { _s => {} }\n"
+        "            let _inner = B;\n"
+        "        }\n"
+        "    }\n"
+        "    unsafe { assert!(ORDER == [1, 2, 3]); }\n"
+        "    let before = unsafe { INDEX };\n"
+        "    { let _e = E::V(A); }\n"
+        "    unsafe { assert!(INDEX == before + 2); }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8979,6 +9023,7 @@ def main():
     test_general_lifetime_field_deref()
     test_general_static_fn_pointer_assign()
     test_general_tuple_eq_mixed_widths()
+    test_general_drop_statement_and_match_order()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

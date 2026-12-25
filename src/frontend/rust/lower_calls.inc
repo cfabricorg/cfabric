@@ -2009,6 +2009,18 @@ static bool type_has_drops(Lower *l, Type t, int depth) {
                 return true;
         return false;
     }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        if (l->enum_drops && l->enum_drops[t.id] >= 0) return true;
+        const RsEnumDef *ed9 = &l->mod->enums[t.id];
+        for (size_t i = 0; i < ed9->variant_count; i++) {
+            const RsEnumVariant *ev9 = &ed9->variants[i];
+            if (ev9->has_payload &&
+                type_has_drops(l, variant_type(ev9), depth + 1))
+                return true;
+        }
+        return false;
+    }
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         if (l->drops[t.id] >= 0) return true;
@@ -2034,6 +2046,12 @@ static int lower_type_drop_fn(Lower *l, Type t) {
      * (no single user fn); callers only gate on >= 0. Tuples are
      * excluded: pattern-desugar snapshot bindings of tuple type
      * must not drop fields that extracted bindings already own. */
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        if (l->enum_drops && l->enum_drops[t.id] >= 0)
+            return l->enum_drops[t.id];
+        return type_has_drops(l, t, 0) ? 0 : -1;
+    }
     if (t.kind == RS_TY_STRUCT) return type_has_drops(l, t, 0) ? 0 : -1;
     return -1;
 }
@@ -2122,6 +2140,37 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
         }
         return;
     }
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count) {
+        const RsEnumDef *ed9 = &l->mod->enums[t.id];
+        int ud9 = l->enum_drops ? l->enum_drops[t.id] : -1;
+        Wire eaddr9 = addr;
+        if (!record(l, t)) {
+            /* Scalar-represented enum: spill the tag value so the
+             * drop fn receives a real address. */
+            Wire fr9 = frame(l, t);
+            store(scalar(RS_TY_I32), fr9, 0, addr);
+            eaddr9 = fr9;
+        }
+        if (ud9 >= 0) {
+            Wire a9 = eaddr9;
+            call_resolved(l, ud9, scalar(RS_TY_VOID), &a9, 1);
+        }
+        if (ed9->has_any_payload && record(l, t)) {
+            Wire tag9 = load(scalar(RS_TY_I32), eaddr9, 0);
+            Layout lay9 = layout(l, t);
+            for (size_t vi9 = 0; vi9 < ed9->variant_count; vi9++) {
+                const RsEnumVariant *ev9 = &ed9->variants[vi9];
+                if (!ev9->has_payload) continue;
+                unsigned done9 = label();
+                branch(OP_BRNZ, cmp(CC_NE, tag9, num((int64_t)vi9)), done9);
+                drop_value_at(l, variant_type(ev9),
+                              offset(eaddr9, (unsigned)lay9.offsets[0]));
+                mark(done9);
+            }
+        }
+        return;
+    }
     if (t.kind == RS_TY_TUPLE && t.id >= 0 &&
         (size_t)t.id < l->mod->tuple_count) {
         const RsTupleDef *td = &l->mod->tuples[t.id];
@@ -2167,6 +2216,13 @@ static void temp_unregister(Lower *l, Wire addr) {
             return;
         }
     }
+}
+
+static bool temp_is_registered(Lower *l, Wire addr) {
+    if (addr == WIRE_NONE) return false;
+    for (unsigned i = 0; i < l->temp_count; i++)
+        if (l->temps[i].addr == addr) return true;
+    return false;
 }
 
 static void temp_drop_from(Lower *l, unsigned base) {

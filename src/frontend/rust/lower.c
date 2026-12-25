@@ -85,6 +85,7 @@ typedef struct {
     bool in_cleanup; /* emitting unwind-cleanup drops: no nested
                         setjmp guards in drop glue */
     Wire panic_jb; /* active panic handler jmp_buf frame, or WIRE_NONE */
+    int *enum_drops; /* enum id -> __drop fn index or -1 */
     Wire live_base; /* pre-zeroed live-flag cells past panic_jb, or
                        WIRE_NONE for flop-based flags (Verilog) */
     unsigned live_cap; /* number of cells in the live_base block */
@@ -2218,6 +2219,11 @@ static void let_statement(Lower *l, const RsStmt *s) {
                          (memcmp(s->u.let_s.name, "_rs_lp_", 7) == 0 ||
                           memcmp(s->u.let_s.name, "_rs_tup_", 8) == 0);
     bind(l, b, !borrowed_subj, e != NULL, s->u.let_s.name, s->u.let_s.name_len);
+    /* `let _ = expr;` drops the value at statement end, not at
+     * scope end. */
+    if (s->u.let_s.name_len == 1 && s->u.let_s.name[0] == '_' &&
+        l->count > 0)
+        drop_one(l, l->locals[l->count - 1]);
     /* Temporaries created while evaluating the initializer that were
      * not transferred to this binding (nested rvalues) die here. */
     temp_drop_from(l, let_tb9);
@@ -2257,11 +2263,40 @@ static void statement(Lower *l, const RsStmt *s) {
     case RS_STMT_ASSIGN: assignment(l, s); break;
     case RS_STMT_EXPR: {
         unsigned tb9 = l->temp_count;
-        expression(l, s->u.expr);
+        Value rv9 = expression(l, s->u.expr);
         /* Unconsumed rvalue temporaries (bare `Foo{...};`) die at
          * statement end. Temps consumed by move (put/invoke/Box/
          * bindings) were unregistered or transferred by then. */
         temp_drop_from(l, tb9);
+        /* Owned call/construction results that were discarded also
+         * die here (bare `defer(x);`): their frames are not in the
+         * temp registry, so drop them directly unless registered. */
+        if (rv9.w != WIRE_NONE && !temp_is_registered(l, rv9.w) &&
+            rv9.type.kind != RS_TY_VOID &&
+            lower_type_drop_fn(l, rv9.type) >= 0) {
+            switch (s->u.expr->kind) {
+            case RS_EXPR_CALL:
+            case RS_EXPR_METHOD_CALL:
+            case RS_EXPR_STRUCT_LIT:
+            case RS_EXPR_ARRAY_LIT:
+            case RS_EXPR_ARRAY_REPEAT:
+            case RS_EXPR_TUPLE_LIT:
+            case RS_EXPR_VEC_LIT:
+            case RS_EXPR_IF:
+            case RS_EXPR_MATCH:
+            case RS_EXPR_CAST:
+            case RS_EXPR_BINARY:
+            case RS_EXPR_TRY:
+                drop_value_at(l, rv9.type, rv9.w);
+                break;
+            case RS_EXPR_PATH:
+                if (s->u.expr->u.path.is_call)
+                    drop_value_at(l, rv9.type, rv9.w);
+                break;
+            default:
+                break;
+            }
+        }
         break;
     }
     case RS_STMT_RETURN: {
@@ -3958,6 +3993,10 @@ void rs_lower_module(RsModule *mod, const char *path) {
         l.static_offs[i] = off + 1;
     }
     for (size_t i = 0; i < mod->struct_count; i++) l.drops[i] = -1;
+    l.enum_drops = rs_alloc(&mod->arena,
+                            (mod->enum_count ? mod->enum_count : 1) *
+                                sizeof(int));
+    for (size_t i = 0; i < mod->enum_count; i++) l.enum_drops[i] = -1;
     for (size_t i = 0; i < mod->fn_count; i++) {
         l.fn_core[i] = -1;
         l.fn_ext[i] = -1;
@@ -3975,6 +4014,14 @@ void rs_lower_module(RsModule *mod, const char *path) {
             (size_t)fn->params[0].struct_id < mod->struct_count &&
             l.drops[fn->params[0].struct_id] < 0)
             l.drops[fn->params[0].struct_id] = (int)i;
+        else if (fn->name_len > 6 &&
+                 !memcmp(fn->name + fn->name_len - 6, "__drop", 6) &&
+                 fn->param_count == 1 && fn->params[0].is_ref &&
+                 fn->params[0].type == RS_TY_ENUM &&
+                 fn->params[0].struct_id >= 0 &&
+                 (size_t)fn->params[0].struct_id < mod->enum_count &&
+                 l.enum_drops[fn->params[0].struct_id] < 0)
+            l.enum_drops[fn->params[0].struct_id] = (int)i;
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];

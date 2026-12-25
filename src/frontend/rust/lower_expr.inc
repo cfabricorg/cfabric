@@ -9731,6 +9731,8 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     return binary(l, RS_BIN_EQ, subject, lower).w;
 }
 
+static int s_pattern_ref_depth;
+
 static void bind_pattern_value(Lower *l, Value subject, bool is_mut,
                                const char *name, size_t name_len) {
     if (named(name, name_len, "_")) return;
@@ -9740,7 +9742,10 @@ static void bind_pattern_value(Lower *l, Value subject, bool is_mut,
          * local (match-reassign) leak into the binding. */
         Binding b = temporary(l, subject.type);
         set(l, b, subject);
-        bind(l, b, false, true, name, name_len);
+        /* By-value pattern bindings own the snapshot (subject is
+         * moved by the match); ref-mode bindings borrow. Owned
+         * bindings drop at arm end via match cleanup. */
+        bind(l, b, s_pattern_ref_depth == 0, true, name, name_len);
     } else {
         bind(l, direct(subject), false, true, name, name_len);
     }
@@ -10529,6 +10534,7 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
             (void)0; /* unreachable fallback arm from if-let / while-let extraction */
         else
             set(l, result, typed_expr(l, arm->body, t));
+        cleanup(l, saved);
         l->count = saved;
         jump(end);
         mark(next);
