@@ -8498,6 +8498,25 @@ def test_general_blanket_impl_primitive_receiver():
     run_rs(src, expect_out="ok")
 
 
+def test_general_module_path_macro():
+    # module_path!() expands to crate + enclosing module chain;
+    # file!() expands to the source path.
+    src = (
+        "mod foo {\n"
+        "    pub mod bar {\n"
+        "        pub fn name() -> &'static str { module_path!() }\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert!(module_path!() == \"main\");\n"
+        "    assert!(foo::bar::name() == \"main::foo::bar\");\n"
+        "    assert!(file!().len() > 0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8827,6 +8846,7 @@ def main():
     test_general_struct_update_drops()
     test_general_tuple_pattern_drop_count()
     test_general_blanket_impl_primitive_receiver()
+    test_general_module_path_macro()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

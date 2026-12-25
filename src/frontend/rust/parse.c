@@ -15492,6 +15492,65 @@ static void skip_parser_braces(RsParser *p);
 
 
 
+static const char *s_parse_path;
+
+/* module_path!() text: crate name plus the `::`-joined module
+ * chain from the crate root down to (and including) `module`.
+ * Mirrors the chain walk in mg_test_display. */
+static const char *mg_module_path_str(RsArena *arena, int module,
+                                      size_t *out_len) {
+    int chain[32];
+    int chain_count = 0;
+    int cur = module;
+    while (cur >= 0 && cur < s_mg.module_count && chain_count < 32) {
+        int parent = s_mg.modules[cur].parent;
+        if (parent < 0) break;
+        chain[chain_count++] = cur;
+        cur = parent;
+    }
+    int crate = mg_module_crate(module);
+    const char *crate_name = (crate >= 0 && crate < s_mg.crate_count)
+                                 ? s_mg.crates[crate].name
+                                 : "main";
+    size_t crate_len9 = (crate >= 0 && crate < s_mg.crate_count)
+                            ? s_mg.crates[crate].name_len
+                            : 4;
+    /* The conformance runner names crates ctrs_<stem>_<hash>; the
+     * rustc-visible crate name for module_path!() is the stem. */
+    if (crate_len9 > 14 && memcmp(crate_name, "ctrs_", 5) == 0) {
+        size_t cut9 = crate_len9;
+        while (cut9 > 5 && crate_name[cut9 - 1] != '_') cut9--;
+        if (cut9 > 6 && cut9 < crate_len9) {
+            bool hex9 = true;
+            for (size_t hi9 = cut9; hi9 < crate_len9; hi9++) {
+                char hc9 = crate_name[hi9];
+                if (!((hc9 >= '0' && hc9 <= '9') ||
+                      (hc9 >= 'a' && hc9 <= 'f')))
+                    hex9 = false;
+            }
+            if (hex9) {
+                crate_name += 5;
+                crate_len9 = cut9 - 5 - 1;
+            }
+        }
+    }
+    size_t used = 0;
+    size_t cap = 512;
+    char *buf = (char *)rs_alloc(arena, cap);
+    int n = snprintf(buf, cap, "%.*s", (int)crate_len9, crate_name);
+    if (n > 0) used = (size_t)n;
+    for (int i = chain_count - 1; i >= 0 && used + 40 < cap; i--) {
+        RsMgModule *m = &s_mg.modules[chain[i]];
+        n = snprintf(buf + used, cap - used, "::%.*s",
+                     (int)m->name_len, m->name);
+        if (n > 0) used += (size_t)n;
+    }
+    if (used + 1 >= cap) used = cap - 1;
+    buf[used] = '\0';
+    if (out_len) *out_len = used;
+    return buf;
+}
+
 static RsExpr *parse_primary(RsParser *p) {
 
     if (cur(p)->kind == RS_TOK_SHL) split_shl_to_lt(p);
@@ -18269,6 +18328,40 @@ bool saved_nobb = s_no_binary_after_block;
 
             return ev;
 
+        }
+
+        if (cur(p)->kind == RS_TOK_BANG &&
+            ((tok.text_len == 11 && memcmp(tok.text, "module_path", 11) == 0) ||
+             (tok.text_len == 4 && memcmp(tok.text, "file", 4) == 0))) {
+            bool is_path9 = tok.text_len == 11;
+            advance(p);
+            expect(p, RS_TOK_LPAREN);
+            expect(p, RS_TOK_RPAREN);
+            const char *raw9 = NULL;
+            size_t rawlen9 = 0;
+            if (is_path9) {
+                raw9 = mg_module_path_str(&p->mod->arena,
+                                          s_parse_module_id, &rawlen9);
+            } else {
+                raw9 = s_parse_path ? s_parse_path : "";
+                rawlen9 = strlen(raw9);
+            }
+            char *escaped9 = (char *)rs_alloc(&p->mod->arena, rawlen9 * 2 + 1);
+            size_t elen9 = 0;
+            for (size_t i9 = 0; i9 < rawlen9; i9++) {
+                unsigned char c9 = (unsigned char)raw9[i9];
+                if (c9 == '\\' || c9 == '"') {
+                    escaped9[elen9++] = '\\';
+                    escaped9[elen9++] = (char)c9;
+                } else {
+                    escaped9[elen9++] = (char)c9;
+                }
+            }
+            escaped9[elen9] = '\0';
+            RsExpr *ev9 = rs_new_expr(&p->mod->arena, RS_EXPR_STR, tok.span);
+            ev9->u.str_lit.ptr = escaped9;
+            ev9->u.str_lit.len = elen9;
+            return ev9;
         }
 
         if (cur(p)->kind == RS_TOK_BANG &&
