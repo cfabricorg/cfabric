@@ -4264,6 +4264,8 @@ static VValue element_address(VParser *p, VValue array, VValue index) {
                       .wire = offset_elements(p, data, index, element)};
     if (array_type(element) && !array_of(element).length) {
         address.element_owner = array.element_owner;
+        if (!address.element_owner && array.writable && array_of(array.type).length)
+            address.element_owner = application_allocations(p, line(p)).wire + 1;
         if (array.array_binding) {
             VValue binding = {.type = array.type, .wire = array.array_binding - 1};
             address.element_owner = load_field(p, binding, &array_field_owner).wire + 1;
@@ -15324,6 +15326,12 @@ static bool c_for_header(VLexer lex) {
         case '[': brackets++; break;
         case ']': if (brackets) brackets--; break;
         case ';': if (!parens && !brackets) return true; break;
+        case V_FN:
+            v_advance(&lex);
+            while (lex.token.kind && lex.token.kind != '{' && lex.token.kind != ';')
+                v_advance(&lex);
+            if (lex.token.kind == '{' && !v_skip_group(&lex, '{')) return false;
+            continue;
         case V_UNSAFE:
             v_advance(&lex);
             if (lex.token.kind == '{' && !v_skip_group(&lex, '{')) return false;
