@@ -2030,9 +2030,12 @@ static int lower_type_drop_fn(Lower *l, Type t) {
         Type pt;
         if (lower_box_pointee(l, t, &pt)) return lower_type_drop_fn(l, pt);
     }
-    /* Sentinel 0: this type's drop glue is drop_value_at field
-     * traversal (no single user fn); callers only gate on >= 0. */
-    return type_has_drops(l, t, 0) ? 0 : -1;
+    /* Sentinel 0: struct drop glue is drop_value_at field traversal
+     * (no single user fn); callers only gate on >= 0. Tuples are
+     * excluded: pattern-desugar snapshot bindings of tuple type
+     * must not drop fields that extracted bindings already own. */
+    if (t.kind == RS_TY_STRUCT) return type_has_drops(l, t, 0) ? 0 : -1;
+    return -1;
 }
 /* Drop the value at addr according to its type: structs with a __drop
  * call it; arrays/tuples drop elements in reverse; Box drops through

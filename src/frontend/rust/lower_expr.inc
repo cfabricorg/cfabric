@@ -982,10 +982,14 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         return unit();
     }
 
-    if (e->callee && e->u.path.args.count >= 1) {
+    if (e->callee && e->u.path.args.count >= 1 &&
+        e->u.path.type_name &&
+        rs_find_trait(l->mod, e->u.path.type_name, e->u.path.type_len) >= 0) {
         /* UFCS on a trait object (`Foo::test(a)` with a: &dyn Foo):
          * dispatch like a method call instead of invoking the
-         * trait template with the fat pair as `self`. */
+         * trait template with the fat pair as `self`. The trait-path
+         * requirement keeps inherent assoc calls (`Outer::new(&x)`)
+         * on the normal invoke path even when an argument is &dyn. */
         const RsExpr *a0e = e->u.path.args.items[0];
         Type a0t = expr_type(a0e);
         bool dyn_arg = a0t.kind == RS_TY_DYN ||
@@ -2765,6 +2769,31 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
     if (base.kind == RS_TY_STRUCT && base.id >= 0 &&
         (size_t)base.id < l->mod->struct_count) {
         const RsStructDef *sd = &l->mod->structs[base.id];
+        /* Thin &String/&Vec: the pointee frame holds the same fields
+         * as the owned value, so the slice view loads through v.w. */
+        if (t.kind == RS_TY_PTR) {
+            Type vet2;
+            if (lower_vec_info(l, base, &vet2)) {
+                int slid = rs_intern_slice(l->mod, vet2.kind, vet2.id, false);
+                if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                    if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                    if (data) *data = vec_data_field(l, v.w);
+                    if (len) *len = vec_len_field(l, v.w);
+                    if (et_out) *et_out = vet2;
+                    return true;
+                }
+            }
+            if (lower_container_name_starts(sd->name, sd->name_len, "String")) {
+                int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
+                if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                    if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                    if (data) *data = load(scalar(RS_TY_PTR), v.w, 0);
+                    if (len) *len = load(scalar(RS_TY_USIZE), v.w, 8);
+                    if (et_out) *et_out = type(RS_TY_U8, -1);
+                    return true;
+                }
+            }
+        }
         bool wrapper =
             lower_container_name_starts(sd->name, sd->name_len, "Box") ||
             lower_container_name_starts(sd->name, sd->name_len, "Arc") ||
@@ -11695,7 +11724,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 if (ub9[u9].expr == be) seen9 = true;
             if (!seen9 && nub9 < 4) {
                 ub9[nub9].expr = be;
-                ub9[nub9].v = expression(l, be);
+                ub9[nub9].v.w = WIRE_NONE;
                 nub9++;
             }
         }
@@ -11709,8 +11738,14 @@ static Value expression(Lower *l, const RsExpr *e) {
                 for (unsigned u9 = 0; u9 < nub9; u9++)
                     if (ub9[u9].expr == f->value->u.field.base) ubi9 = (int)u9;
             }
-            if (ubi9 >= 0)
+            if (ubi9 >= 0) {
+                /* Evaluate the base lazily, at the first field taken
+                 * from it: explicit fields (and their side effects)
+                 * run first, matching source evaluation order. */
+                if (ub9[ubi9].v.w == WIRE_NONE)
+                    ub9[ubi9].v = expression(l, ub9[ubi9].expr);
                 fv9 = fetch(l, ft, ub9[ubi9].v.w, (int)off);
+            }
             else
                 fv9 = typed_expr(l, f->value, ft);
             put(l, dest, off, fv9);
@@ -11718,6 +11753,9 @@ static Value expression(Lower *l, const RsExpr *e) {
             if (f->index == 1) have1 = true;
         }
         for (unsigned u9 = 0; u9 < nub9; u9++) {
+            /* A fully-overridden base still evaluates for side effects. */
+            if (ub9[u9].v.w == WIRE_NONE)
+                ub9[u9].v = expression(l, ub9[u9].expr);
             const RsStructDef *bsd9 = &l->mod->structs[t.id];
             for (size_t fi9 = 0; fi9 < bsd9->field_count; fi9++) {
                 bool from_base9 = false;

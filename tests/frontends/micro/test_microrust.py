@@ -8386,6 +8386,90 @@ def test_general_struct_update_drops():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dyn_field_assoc_call():
+    # Inherent assoc call whose argument is &dyn Trait must invoke
+    # normally (UFCS dyn routing is for trait paths only); the
+    # trait-object stored in a struct field dispatches by hash.
+    src = (
+        "trait Inner { fn print(&self) -> isize; }\n"
+        "impl Inner for isize { fn print(&self) -> isize { *self } }\n"
+        "struct Outer<'a> { inner: &'a (Inner+'a) }\n"
+        "impl<'a> Outer<'a> {\n"
+        "    fn new(inner: &Inner) -> Outer { Outer { inner: inner } }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let inner: isize = 5;\n"
+        "    let outer = Outer::new(&inner as &Inner);\n"
+        "    assert!(outer.inner.print() == 5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_ref_string_slice_eq():
+    # &String / &*String compare against &str literals by content:
+    # thin &String needs a slice view through the pointee frame.
+    src = (
+        "fn main() {\n"
+        "    let s = \"test\".to_string();\n"
+        "    assert!(\"test\" == &*s);\n"
+        "    assert!(&s == \"test\");\n"
+        "    assert!(&*s != \"other\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_struct_update_eval_order():
+    # Struct-update base evaluates after explicit fields that
+    # precede the taken-from-base fields (source order).
+    src = (
+        "static mut LOG: isize = 0;\n"
+        "fn event(tag: isize) { unsafe { LOG = LOG * 256 + tag; } }\n"
+        "struct W { wrapped: isize }\n"
+        "struct S { f0: W, _f1: isize }\n"
+        "fn main() {\n"
+        "    let w = W { wrapped: 41 };\n"
+        "    let s = S {\n"
+        "        f0: { event(1); W { wrapped: w.wrapped + 1 } },\n"
+        "        ..S { f0: { event(2); w }, _f1: 23 }\n"
+        "    };\n"
+        "    assert!(s.f0.wrapped == 42);\n"
+        "    assert!(unsafe { LOG } == 0x0102);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_tuple_pattern_drop_count():
+    # Destructuring a tuple holding a Drop value drops it exactly
+    # once (snapshot subject bindings must not drop fields that
+    # extracted bindings own).
+    src = (
+        "use std::cell::Cell;\n"
+        "struct R<'a> { i: &'a Cell<isize> }\n"
+        "impl<'a> Drop for R<'a> {\n"
+        "    fn drop(&mut self) { self.i.set(self.i.get() + 1); }\n"
+        "}\n"
+        "fn make(i: &Cell<isize>) -> R { R { i: i } }\n"
+        "fn main() {\n"
+        "    let i = &Cell::new(0);\n"
+        "    {\n"
+        "        let a = make(i);\n"
+        "        let b = (a, 10);\n"
+        "        let (c, _d) = b;\n"
+        "        assert!(c.i.get() == 0);\n"
+        "    }\n"
+        "    assert!(i.get() == 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8713,6 +8797,10 @@ def main():
     test_general_borrow_deref_string_pattern()
     test_general_const_str_pattern()
     test_general_struct_update_drops()
+    test_general_tuple_pattern_drop_count()
+    test_general_struct_update_eval_order()
+    test_general_ref_string_slice_eq()
+    test_general_dyn_field_assoc_call()
     test_general_enum_discriminant_order()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
