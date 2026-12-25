@@ -421,6 +421,17 @@ matching reference while keeping the original receiver.
 Type-qualified static methods such as `Time.new(t)` take no receiver
 argument. Calls can use the declaring module qualifier or a selective type
 import. Generic static methods accept explicit type arguments.
+A record alias can call the original static method or use it as a callback.
+The alias's own method takes precedence. A bound record type parameter
+can call a static method through `T.method(...)`.
+
+Parameters and arguments on separate lines can omit commas. The lexer
+distinguishes a function named `match()` from a match expression with a
+parenthesized subject. Callback aliases can return a payloadless option.
+A single spread can supply both fixed and variadic parameters. For
+`f(head int, rest ...int)`, `f(...xs)` takes the first element as `head`
+and passes the remaining slice as `rest`. For `f(head []int, rest ...int)`
+and a spread of `[][]int`, the first two rows supply `head` and `rest`.
 Functions, methods, and callbacks support up to 127 native argument slots,
 including receiver and implicit return storage when present.
 Comparison methods can define `==` and `<` with two values or two struct

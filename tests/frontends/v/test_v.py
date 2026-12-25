@@ -4001,6 +4001,41 @@ fn main() {
     run(CFABRIC, "--lang=v", "-e", source)
 
 
+def test_function_syntax_and_dispatch():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Item { n int }
+type Alias = Item
+type Second = Alias
+fn Item.from(n int) Item { return Item{n} }
+fn build[T](n int) Item { return T.from(n) }
+fn match() int { return 7 }
+type Action = fn (n int) ?
+fn invoke(action Action) ? { action(3)? }
+fn add(a int
+    b int) int { return a + b }
+fn main() {
+    assert build[Alias](7).n == 7
+    assert Second.from(7).n == 7
+    assert [1, 2].map(Second.from).map(it.n) == [1, 2]
+    items := [1, 2].map(Alias.from)
+    assert items.map(it.n) == [1, 2]
+    assert match() + 1 == 8
+    assert match (2) { 2 { true } else { false } }
+    assert add(2
+        3) == 5
+    sub := fn (a int
+        b int) int { return a - b }
+    assert sub(10
+        4) == 6
+    invoke(fn (n int) ? { assert n == 3 }) or { panic('missing') }
+}
+""")
+    invalid = run(CFABRIC, "--lang=v", "-e",
+                  "fn add(a int, b int) int { return a + b }\nfn main() { assert add(2 3) == 5 }",
+                  check=False)
+    assert invalid.returncode and "between arguments" in invalid.stderr, invalid
+
+
 def test_variadic_functions():
     source = EXAMPLES / "variadic_test.v"
     for env in (None, {**os.environ, "CF_NO_OPT": "1"}):
@@ -4010,7 +4045,33 @@ def test_variadic_functions():
         run(CFABRIC, "-o", exe, source)
         run(exe)
 
+    run(CFABRIC, "--lang=v", "-e", """
+fn parts(head int, rest ...int) []int {
+    assert head == 3
+    return rest.clone()
+}
+fn rows(head []int, rest ...int) {
+    assert head == [1, 2]
+    assert rest == [3, 5]
+}
+fn supplied(mut calls []int) []int {
+    calls << 1
+    return [3, 5, 7]
+}
+fn main() {
+    mut calls := []int{}
+    assert parts(...supplied(mut calls)) == [5, 7]
+    assert calls.len == 1
+    assert parts(...[3]).len == 0
+    assert parts(...[3, 5, 7]!) == [5, 7]
+    rows(...[[1, 2], [3, 5]])
+    assert parts(3
+        5
+        7) == [5, 7]
+}
+""")
     cases = (
+        ("fn first(x int, xs ...int) {}\nfn main() { first(...[]int{}) }", "too few elements in argument spread"),
         ("fn f(values ...int, last int) {}\nfn main() {}", "variadic parameter must be last"),
         ("fn f(values ...int) {}\nfn main() { f(1, ...[2]) }", "spread must supply all variadic arguments"),
     )
@@ -7487,6 +7548,7 @@ def main():
     test_array_sort()
     test_string_search()
     test_array_fields()
+    test_function_syntax_and_dispatch()
     test_variadic_functions()
     test_option_pointers()
     test_wide_calls()

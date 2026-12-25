@@ -324,7 +324,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
                 if (shared) set_parameter_bit(&function.shared_params, i);
                 if (mutable) set_parameter_bit(&function.mutable_params, i);
             }
-        } while (take(p, ',') && kind(p) != ')');
+        } while (more_parameters(p));
     }
     expect(p, ')', "')' in function signature");
     VType result = parse_return_type(p);

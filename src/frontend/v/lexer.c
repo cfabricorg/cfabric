@@ -244,6 +244,15 @@ static void scan_token(VLexer *lex, unsigned depth) {
 
 void v_advance(VLexer *lex) {
     scan_token(lex, 0);
+    /* Empty parentheses denote a call or declaration, never a match subject. */
+    if (lex->token.kind == V_MATCH) {
+        VLexer next = *lex;
+        scan_token(&next, 0);
+        if (next.token.kind == '(') {
+            scan_token(&next, 0);
+            if (next.token.kind == ')') lex->token.kind = V_NAME;
+        }
+    }
 }
 
 bool v_skip_group(VLexer *lex, int open) {

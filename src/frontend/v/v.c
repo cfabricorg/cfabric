@@ -779,6 +779,10 @@ static VToken expect_member_name(VParser *p, const char *what) {
     return name;
 }
 
+static bool more_parameters(VParser *p) {
+    return (take(p, ',') || p->lex.newline_before) && kind(p) != ')';
+}
+
 static int peek(const VParser *p) {
     VLexer next = p->lex;
     v_advance(&next);
@@ -6513,7 +6517,7 @@ static VValue parse_variadic_args(VParser *p, VType type) {
             item.type = element;
         }
         collect_array_item(p, item, element, element_line);
-        if (!take(p, ',')) break;
+        if (!take(p, ',') && !p->lex.newline_before) break;
     }
     return finish_array_items(p, type, base);
 }
@@ -6604,18 +6608,22 @@ static VValue call_argument(VParser *p, VType type, bool short_record) {
 static bool slice_path(VLexer path);
 #include "borrowing.inc"
 
+static VValue slice_value(VParser *p, VValue array, VValue start, VValue end, VValue length,
+                          bool to_end, bool copy_fixed, int at);
+
 /* Evaluate a spread once, then fill the remaining fixed parameters
  * in order. A reflected method may have no remaining slots. */
 static void spread_fixed_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
-                                   VParameterMask mutable, const VFunction *fn, VValue *args, int at, bool reflected) {
+                                   VParameterMask mutable, const VFunction *fn, VValue *args, int at,
+                                   bool reflected, bool variadic) {
     VValue list = expression(p, 1);
     if (!array_type(list.type)) cf_die(at, "V: a spread requires an array");
     take(p, ',');
     expect(p, ')', "')' after spread");
     if (first == count) return;
     VValue needed = constant(p, VT_INT, count - first);
-    guard_or_panic(p, compare(p, CC_GE, array_length(p, list), needed).wire,
-                   "too few elements in argument spread");
+    VValue length = array_length(p, list);
+    guard_or_panic(p, compare(p, CC_GE, length, needed).wire, "too few elements in argument spread");
     for (uint8_t i = first; i < count; i++) {
         if (parameter_bit(mutable, i) || (fn && parameter_bit(fn->shared_params, i)))
             cf_die(at, "V: a spread cannot supply a mutable or shared argument");
@@ -6640,6 +6648,18 @@ static void spread_fixed_arguments(VParser *p, const VType *params, uint8_t firs
         if (convert && type == VT_STRING && (integer_width(item.type) || floating(item.type) || item.type == VT_BOOL))
             item = interpolated_value(p, item, at);
         args[i] = snapshot_array_value(p, coerce(p, params[i], item, at, convert && floating(item.type) && integer_width(type)));
+    }
+    if (variadic) {
+        /* A spread of []T rows supplies an entire ...T argument in the
+         * next row. A flat spread supplies the remaining elements. */
+        VValue tail;
+        if (underlying(array_of(list.type).element) == underlying(params[count])) {
+            guard_or_panic(p, compare(p, CC_GT, length, needed).wire, "too few elements in argument spread");
+            tail = load_element(p, list, needed);
+        } else {
+            tail = slice_value(p, list, needed, length, length, true, true, at);
+        }
+        args[count] = coerce(p, params[count], tail, at, false);
     }
 }
 
@@ -6672,6 +6692,11 @@ static VValue reference_argument(VParser *p, VType type, VValue value, int id, i
     return scalar_reference_copy(p, value, type, at);
 }
 
+static void argument_separator(VParser *p) {
+    if (kind(p) != ')' && !take(p, ',') && !p->lex.newline_before)
+        cf_die(line(p), "V: expected ',' between arguments");
+}
+
 static void parse_call_arguments(VParser *p, const VType *params, uint8_t first, uint8_t count,
                                  VParameterMask mutable_params, bool variadic, VValue args[MAX_CALL_ARGS],
                                  const VFunction *function, VCallMode mode) {
@@ -6686,10 +6711,10 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         bool shared = function && parameter_bit(function->shared_params, i);
         bool optional = !mutable && !shared && option_type(type);
         VRecord *options = !mutable && !shared ? argument_record(type) : NULL;
-        if (i > first && !pending_fields && kind(p) != ')') expect(p, ',', "',' between arguments");
+        if (i > first && !pending_fields) argument_separator(p);
         int at = line(p);
-        if (!variadic && take(p, V_INCLUSIVE)) {
-            spread_fixed_arguments(p, params, i, fixed, mutable_params, function, args, at, reflected);
+        if (take(p, V_INCLUSIVE)) {
+            spread_fixed_arguments(p, params, i, fixed, mutable_params, function, args, at, reflected, variadic);
             return;
         }
         bool named = word_token(token(p)) && peek(p) == ':';
@@ -6861,12 +6886,12 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
     if (reflected && !variadic && (first == fixed || (kind(p) == ',' && peek(p) == V_INCLUSIVE))) {
         if (first != fixed) v_advance(&p->lex);
         if (take(p, V_INCLUSIVE)) {
-            spread_fixed_arguments(p, params, fixed, fixed, mutable_params, function, args, line(p), true);
+            spread_fixed_arguments(p, params, fixed, fixed, mutable_params, function, args, line(p), true, false);
             return;
         }
     }
     if (variadic) {
-        if (fixed > first && kind(p) != ')') expect(p, ',', "',' before variadic arguments");
+        if (fixed > first) argument_separator(p);
         args[fixed] = parse_variadic_args(p, params[fixed]);
     }
     expect(p, ')', "')' after function arguments");
@@ -7020,10 +7045,24 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
     return callback;
 }
 
-static int find_static_method(VParser *p, uint16_t module, VToken owner, VToken name, bool generic) {
-    int id = generic ? -1 : find_qualified_function(p, module, name.text, VT_VOID, owner.text);
+static int lookup_static_method(VParser *p, uint16_t module, CfStr owner, VToken name, bool generic) {
+    int id = generic ? -1 : find_qualified_function(p, module, name.text, VT_VOID, owner);
     if (id < 0 && (generic || kind(p) == '('))
-        id = specialize_qualified_function(p, module, name, VT_VOID, owner.text, generic);
+        id = specialize_qualified_function(p, module, name, VT_VOID, owner, generic);
+    return id;
+}
+
+static int find_static_method(VParser *p, uint16_t module, VToken owner, VToken name, bool generic) {
+    int id = lookup_static_method(p, module, owner.text, name, generic);
+    if (id < 0) {
+        /* Prefer methods declared on the alias, then try the original record. */
+        VType alias = accessible_alias(p, module, owner);
+        if (record_type(alias)) {
+            const VRecord *record = record_of(alias);
+            module = record->module;
+            id = lookup_static_method(p, module, cf_str_cstr(record->name), name, generic);
+        }
+    }
     if (id >= 0 && module != current_module(p) && !functions[id].public)
         cf_die(name.line, "V: method '%.*s' is private", CF_STR_FMT(name.text));
     return id;
@@ -8263,10 +8302,10 @@ static VValue operand(VParser *p) {
                     int id = find_method(p, (VValue){.type = bound}, method, true);
                     return function_reference(p, id, method);
                 }
-                if (enum_type(bound) && peek(p) == '(') {
-                    const VNamedType *enumeration = alias_of(bound);
-                    VToken owner = {.kind = V_NAME, .line = tok.line, .text = cf_str_cstr(enumeration->name)};
-                    return parse_type_member(p, enumeration->module, owner);
+                if ((enum_type(bound) || record_type(bound)) && peek(p) == '(') {
+                    uint16_t module = alias_type(bound) ? alias_of(bound)->module : record_of(bound)->module;
+                    VToken owner = {.kind = V_NAME, .line = tok.line, .text = cf_str_cstr(type_name(bound))};
+                    return parse_type_member(p, module, owner);
                 }
                 VToken property = expect(p, V_NAME, "a compile-time type property");
                 return reflected_property(p, bound, property);
@@ -15606,7 +15645,7 @@ static VCallback parse_callback_signature(VParser *p, CfStr *names, bool interfa
                 type = parse_parameter_type(p, mutable, &signature.variadic);
             if (mutable) set_parameter_bit(&signature.mutable_params, signature.count);
             signature.params[signature.count++] = type;
-        } while (take(p, ',') && kind(p) != ')');
+        } while (more_parameters(p));
     }
     VToken close = expect(p, ')', "')' after callback parameters");
     if (line(p) == close.line && (type_starts(kind(p)) || kind(p) == '!')) {
@@ -16023,7 +16062,7 @@ static void register_foreign(VParser *p, bool c_extern, bool noreturn) {
             if (kind(p) == V_NAME && type_starts(peek(p)))
                 v_advance(&p->lex);
             params[signature.count++] = foreign_type(p);
-        } while (take(p, ',') && kind(p) != ')');
+        } while (more_parameters(p));
     }
     VToken close = expect(p, ')', "')' after C parameters");
     if (line(p) == close.line && type_starts(kind(p)))
@@ -16252,7 +16291,7 @@ static void skip_alias_target(VParser *p) {
             if (k == ')') {
                 depth--;
                 if (!depth && at == line(p)) {
-                    take(p, '!');
+                    if (kind(p) == '!' || kind(p) == '?') v_advance(&p->lex);
                     if (at == line(p) && type_starts(kind(p))) skip_alias_target(p);
                 }
             }
