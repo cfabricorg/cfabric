@@ -452,6 +452,13 @@ static bool is_vala_path(CfLanguage language, const char *path) {
  * preprocessor defines ("NAME" or "NAME=VALUE").  Returns 0 on success, -1 on
  * error (cf_last_error() has the diagnostic).  `emit_only` stops after linking
  * -- useful to validate a program without running its initializer cores. */
+static bool valid_strings(const char *const *items, int count) {
+    if (count < 0 || (count && !items)) return false;
+    for (int i = 0; i < count; i++)
+        if (!items[i] || !items[i][0]) return false;
+    return true;
+}
+
 int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                     const char *const *inc_dirs, int n_inc,
                     const char *const *defs, int n_defs, int emit_only) {
@@ -461,6 +468,11 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
     cf_link_result->main_off = -1;
     cf_link_result->code = cf_link_result->data = cf_link_result->relocs = 0;
     g_cf.last_err[0] = '\0';
+    if (!n || !valid_strings(paths, n) || !valid_strings(inc_dirs, n_inc) ||
+        !valid_strings(defs, n_defs)) {
+        strcpy(g_cf.last_err, "cfabric: invalid link input list");
+        return -1;
+    }
     g_cf.lib_mode  = 1;
     /* The pipeline must not inherit CLI modes (--bare-metal/--verilog); the
      * caller's flags are restored on the way out so `--stats` etc. still work. */
@@ -520,7 +532,6 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         for (int i = 0; i < n; i++) cf_safe_add_input(paths[i]);
         for (int i = 0; inc_dirs && i < n_inc && inc_dirs[i]; i++) cf_safe_add_root(inc_dirs[i]);
     }
-    if (n_defs < 0 || (n_defs && !defs)) cf_die(0, "link: invalid definition list");
     if (inc_dirs != (const char *const *)g_cf.inc_dirs) {
         while (g_cf.inc_dir_count) free(g_cf.inc_dirs[--g_cf.inc_dir_count]);
         for (int i = 0; inc_dirs && i < n_inc && inc_dirs[i]; i++) cf_add_include_dir(inc_dirs[i]);
@@ -689,6 +700,7 @@ int cf_link_files(const char *const *paths, int n,
     }
     return cf_diagnostic_finish(rc);
 }
+
 
 /* Address of the linked program's main(), or NULL if no TU defined one. */
 void *cf_link_entry(void) {
