@@ -29072,6 +29072,32 @@ static void instantiate_trait_default_methods(RsModule *mod,
 
 
 
+/* Instantiate trait default methods named `method` for an arbitrary
+ * concrete type name (e.g. iterator structs whose trait impls are
+ * blanket/synthetic and have no concrete impl record). */
+int rs_instantiate_any_trait_default(RsModule *mod,
+                                     const char *type_name,
+                                     size_t type_len,
+                                     const char *method_name,
+                                     size_t method_len) {
+    if (!mod || !type_name || !method_name || type_len == 0 ||
+        method_len == 0)
+        return 0;
+    int instantiated = 0;
+    for (size_t ti = 0; ti < s_trait_default_count; ti++) {
+        RsTraitDefaultTpl *tpl = &s_trait_defaults[ti];
+        if (tpl->method_len != method_len ||
+            memcmp(tpl->method_name, method_name, method_len) != 0)
+            continue;
+        size_t before = mod->fn_count;
+        instantiate_trait_default_methods(mod, tpl->trait_name,
+                                          tpl->trait_len, type_name,
+                                          type_len, 0);
+        if (mod->fn_count > before) instantiated = 1;
+    }
+    return instantiated;
+}
+
 int rs_instantiate_blanket_trait_default(RsModule *mod,
 
                                          const char *type_name,

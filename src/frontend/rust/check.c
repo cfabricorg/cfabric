@@ -3517,6 +3517,7 @@ int rs_intern_slice_iter(RsModule *mod, RsTypeKind elem_ty, int elem_sid,
 }
 
 static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
+
     RsModule *mod = ctx->mod;
     RsExpr recv_view;
     if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
@@ -16195,6 +16196,52 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = feid;
                 break;
             }
+            if (recv->type == RS_TY_SLICE && recv->struct_id >= 0 &&
+                (size_t)recv->struct_id < ctx->mod->slice_count) {
+                /* Blanket trait defaults on iterator receivers
+                 * (e.g. `impl<I: Iterator> DigitCollection for I`):
+                 * instantiate under the slice-iter struct name and
+                 * resolve directly instead of typing as the slice. */
+                const RsSliceDef *sl9 = &ctx->mod->slices[recv->struct_id];
+                int iid9 = rs_intern_slice_iter(ctx->mod, sl9->elem_type,
+                                                sl9->elem_struct_id, sl9->is_mut);
+                if (iid9 >= 0 && (size_t)iid9 < ctx->mod->iter_count &&
+                    ctx->mod->iters[iid9].struct_id >= 0 &&
+                    (size_t)ctx->mod->iters[iid9].struct_id < ctx->mod->struct_count) {
+                    const RsStructDef *isd9 = &ctx->mod->structs[ctx->mod->iters[iid9].struct_id];
+                    if (rs_instantiate_any_trait_default(
+                            ctx->mod, isd9->name, isd9->name_len,
+                            e->u.method_call.name, e->u.method_call.name_len)) {
+                        char mn9[1024];
+                        size_t mnl9 = isd9->name_len < 800 ? isd9->name_len : 800;
+                        memcpy(mn9, isd9->name, mnl9);
+                        mn9[mnl9] = '_';
+                        mn9[mnl9 + 1] = '_';
+                        memcpy(mn9 + mnl9 + 2, e->u.method_call.name,
+                               e->u.method_call.name_len);
+                        const RsFn *bfn9 = find_fn(ctx->mod, mn9,
+                                                   mnl9 + 2 + e->u.method_call.name_len);
+                        if (!bfn9)
+                            bfn9 = find_fn_incl_generic(ctx->mod, mn9,
+                                                        mnl9 + 2 + e->u.method_call.name_len);
+                        if (bfn9 && bfn9->param_count > 0) {
+                            for (size_t ai9 = 0; ai9 < e->u.method_call.args.count &&
+                                                ai9 + 1 < bfn9->param_count; ai9++) {
+                                contextualize_arg(ctx, e->u.method_call.args.items[ai9],
+                                                  bfn9->params[ai9 + 1].type,
+                                                  bfn9->params[ai9 + 1].struct_id);
+                                check_expr(ctx, e->u.method_call.args.items[ai9]);
+                            }
+                            e->callee = bfn9;
+                            e->type = bfn9->ret_type;
+                            e->struct_id = bfn9->ret_struct_id;
+                            e->u.method_call.recv_struct_id = recv->struct_id;
+                            e->u.method_call.recv_is_ref = bfn9->params[0].is_ref;
+                            break;
+                        }
+                    }
+                }
+            }
             if (recv->type == RS_TY_INFER || recv->type == RS_TY_UNKNOWN ||
                 recv_unresolved_ptr) {
                 if (recv->type == RS_TY_INFER)
@@ -17113,6 +17160,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->u.method_call.recv_is_ref = fn->params[0].is_ref;
 
         e->callee = fn;
+
 
         e->type = fn->ret_type;
         e->struct_id = fn->ret_struct_id;

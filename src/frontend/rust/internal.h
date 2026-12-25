@@ -1293,6 +1293,11 @@ int rs_instantiate_blanket_trait_default(RsModule *mod,
                                          size_t type_len,
                                          const char *method_name,
                                          size_t method_len);
+int rs_instantiate_any_trait_default(RsModule *mod,
+                                         const char *type_name,
+                                         size_t type_len,
+                                         const char *method_name,
+                                         size_t method_len);
 
 /* Semantic check: scopes, mutability, types, arity, struct fields (check.c) */
 void rs_check_module(RsModule *mod);
