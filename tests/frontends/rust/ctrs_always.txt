@@ -140,3 +140,5 @@ where-clauses.rs
 regions-early-bound-used-in-bound.rs
 regions-params.rs
 regions-early-bound-used-in-type-param.rs
+overloaded-deref-count.rs
+overloaded-autoderef-count.rs

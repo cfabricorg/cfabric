@@ -2201,6 +2201,52 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         if (op == RS_BIN_NEQ) eq9 = op1(OP_LNOT, eq9);
         return value(scalar(RS_TY_BOOL), eq9);
     }
+    if (op >= RS_BIN_EQ && op <= RS_BIN_GE) {
+        /* Reference-vs-value comparison: `*place == value` where the
+         * deref desugared to a Deref/DerefMut call returning &T (so
+         * the operand types as &T, not T). Fetch the pointee and
+         * recurse on values. */
+        Value pv9, ov9;
+        Type pt9;
+        bool flipped9 = false, have9 = false;
+        if (t.kind == RS_TY_PTR && t.id >= 0 &&
+            (size_t)t.id < l->mod->ptr_count &&
+            !l->mod->ptrs[t.id].is_raw && !l->mod->ptrs[t.id].is_fn &&
+            l->mod->ptrs[t.id].elem_type != RS_TY_SLICE &&
+            l->mod->ptrs[t.id].elem_type != RS_TY_DYN &&
+            l->mod->ptrs[t.id].elem_type != RS_TY_VOID &&
+            !rs_type_is_unresolved(l->mod->ptrs[t.id].elem_type) &&
+            b.type.kind != RS_TY_PTR) {
+            pt9 = type(l->mod->ptrs[t.id].elem_type,
+                       l->mod->ptrs[t.id].elem_struct_id);
+            pv9 = a;
+            ov9 = b;
+            have9 = true;
+        } else if (b.type.kind == RS_TY_PTR && b.type.id >= 0 &&
+                   (size_t)b.type.id < l->mod->ptr_count &&
+                   !l->mod->ptrs[b.type.id].is_raw &&
+                   !l->mod->ptrs[b.type.id].is_fn &&
+                   l->mod->ptrs[b.type.id].elem_type != RS_TY_SLICE &&
+                   l->mod->ptrs[b.type.id].elem_type != RS_TY_DYN &&
+                   l->mod->ptrs[b.type.id].elem_type != RS_TY_VOID &&
+                   !rs_type_is_unresolved(l->mod->ptrs[b.type.id].elem_type) &&
+                   t.kind != RS_TY_PTR) {
+            pt9 = type(l->mod->ptrs[b.type.id].elem_type,
+                       l->mod->ptrs[b.type.id].elem_struct_id);
+            pv9 = b;
+            ov9 = a;
+            flipped9 = true;
+            have9 = true;
+        }
+        if (have9 &&
+            ((pt9.kind == ov9.type.kind && pt9.id == ov9.type.id) ||
+             (pt9.kind >= RS_TY_BOOL && pt9.kind <= RS_TY_F64 &&
+              ov9.type.kind >= RS_TY_BOOL && ov9.type.kind <= RS_TY_F64))) {
+            Value fetched9 = fetch(l, pt9, pv9.w, 0);
+            return flipped9 ? binary(l, op, ov9, fetched9)
+                            : binary(l, op, fetched9, ov9);
+        }
+    }
     if ((op == RS_BIN_EQ || op == RS_BIN_NEQ) &&
         (record(l, t) || record(l, b.type))) {
         Type et = record(l, t) ? t : b.type;

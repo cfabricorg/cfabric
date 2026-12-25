@@ -9591,6 +9591,93 @@ def test_general_unit_debug_format():
     )
 
 
+_DEREF_COUNTER_PRELUDE = (
+    "use std::cell::Cell;\n"
+    "use std::ops::{Deref, DerefMut};\n"
+    "struct DerefCounter<T> { imm: Cell<usize>, mutc: usize, value: T }\n"
+    "impl<T> DerefCounter<T> {\n"
+    "    fn new(value: T) -> DerefCounter<T> { DerefCounter { imm: Cell::new(0), mutc: 0, value: value } }\n"
+    "    fn counts(&self) -> (usize, usize) { (self.imm.get(), self.mutc) }\n"
+    "}\n"
+    "impl<T> Deref for DerefCounter<T> {\n"
+    "    type Target = T;\n"
+    "    fn deref(&self) -> &T { self.imm.set(self.imm.get() + 1); &self.value }\n"
+    "}\n"
+    "impl<T> DerefMut for DerefCounter<T> {\n"
+    "    fn deref_mut(&mut self) -> &mut T { self.mutc += 1; &mut self.value }\n"
+    "}\n"
+)
+
+
+def test_general_deref_mut_contexts():
+    # Explicit *place derefs choose DerefMut only in mutable place
+    # contexts (assignment target, &mut operand, mutating-method
+    # receiver through explicit deref); reads/borrows use Deref.
+    src = _DEREF_COUNTER_PRELUDE + (
+        "fn main() {\n"
+        "    let mut n = DerefCounter::new(0);\n"
+        "    let _ = *n;\n"
+        "    let _ = &*n;\n"
+        "    let _ = &mut *n;\n"
+        "    *n = 5;\n"
+        "    *n -= 3;\n"
+        "    println!(\"{:?} {}\", n.counts(), *n);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="(2, 3) 2")
+
+
+def test_general_autoderef_field_assign():
+    # Field reads, borrows, compound assignment and method calls
+    # autoderef through user Deref/DerefMut with correct counts.
+    src = _DEREF_COUNTER_PRELUDE + (
+        "#[derive(PartialEq, Debug)]\n"
+        "struct Point { x: isize, y: isize }\n"
+        "impl Point { fn get(&self) -> (isize, isize) { (self.x, self.y) } }\n"
+        "fn main() {\n"
+        "    let mut p = DerefCounter::new(Point { x: 0, y: 0 });\n"
+        "    let _ = p.x;\n"
+        "    let _ = &p.x;\n"
+        "    let _ = &mut p.y;\n"
+        "    p.x += 3;\n"
+        "    p.get();\n"
+        "    println!(\"{:?}\", p.counts());\n"
+        "    assert_eq!(*p, Point { x: 3, y: 0 });\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="(3, 2)")
+
+
+def test_general_container_through_deref():
+    # Prelude container methods (push/len) resolve through user
+    # Deref/DerefMut targets, implicit and explicit deref, even
+    # when the element type is a placeholder (Vec::new()).
+    src = _DEREF_COUNTER_PRELUDE + (
+        "fn main() {\n"
+        "    let mut v = DerefCounter::new(Vec::new());\n"
+        "    v.push(1);\n"
+        "    (*v).push(2);\n"
+        "    let expected: &[_] = &[1, 2];\n"
+        "    println!(\"{:?} {} {}\", v.counts(), (*v).len(), (*v) == expected);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="(0, 2) 2 true")
+
+
+def test_general_deref_value_compare():
+    # `*place == value` through a custom Deref compares values,
+    # not the intermediate &T the desugared call returns.
+    src = _DEREF_COUNTER_PRELUDE + (
+        "fn main() {\n"
+        "    let mut n = DerefCounter::new(2);\n"
+        "    assert_eq!(*n, 2);\n"
+        "    println!(\"{}\", *n == 2);\n"
+        "    println!(\"{}\", *n != 3);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="1\n1")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9970,6 +10057,10 @@ def main():
     test_general_user_box_shadow()
     test_general_generic_ref_arg_binding()
     test_general_unit_debug_format()
+    test_general_deref_mut_contexts()
+    test_general_autoderef_field_assign()
+    test_general_container_through_deref()
+    test_general_deref_value_compare()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

@@ -44,7 +44,32 @@ typedef struct {
         int sid;
     } deferred[32];
     unsigned deferred_count;
+    /* >0 while checking a place that requires DerefMut (assignment
+     * target, &mut borrow operand): explicit *place derefs then
+     * desugar to deref_mut instead of deref. */
+    int want_mut_deref;
 } RsCheckCtx;
+
+/* Method names that conventionally take &mut self (mutating
+ * container operations). Used only to prefer DerefMut over Deref
+ * when autodereferencing a receiver, mirroring the existing
+ * _mut-suffix heuristic: the opposite is always tried next when
+ * the preferred impl does not exist. */
+static bool method_name_is_mutating(const char *name, size_t len) {
+    static const char *const k_mut_names[] = {
+        "push", "push_back", "push_front", "pop", "pop_back",
+        "pop_front", "clear", "truncate", "insert", "remove",
+        "swap_remove", "sort", "sort_unstable", "reverse", "resize",
+        "retain", "retain_mut", "append", "extend",
+        "extend_from_slice", "dedup",
+    };
+    if (len >= 4 && memcmp(name + len - 4, "_mut", 4) == 0) return true;
+    for (size_t i = 0; i < sizeof(k_mut_names) / sizeof(k_mut_names[0]); i++)
+        if (strlen(k_mut_names[i]) == len &&
+            memcmp(name, k_mut_names[i], len) == 0)
+            return true;
+    return false;
+}
 
 static void push_sym_full(RsCheckCtx *ctx, const char *name, size_t len,
                           bool is_mut, RsTypeKind type, int struct_id,
@@ -5713,8 +5738,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const char *m = (e->u.unary.op == RS_UN_NEG) ? "neg" :
                             (e->u.unary.op == RS_UN_DEREF) ? "deref" : "not";
             const RsFn *fn = NULL;
-            if (e->u.unary.op == RS_UN_DEREF &&
-                check_expr_is_mut_place(ctx, e->u.unary.operand))
+            if (e->u.unary.op == RS_UN_DEREF && ctx->want_mut_deref > 0)
                 fn = find_op_fn(ctx, e->u.unary.operand->struct_id,
                                 "deref_mut", 1, RS_TY_UNKNOWN, -1);
             if (!fn)
@@ -8236,13 +8260,34 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (fid < 0 && sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
             const char *dn = ctx->mod->structs[sid].name;
             size_t dl = ctx->mod->structs[sid].name_len;
-            char dm[192];
-            memcpy(dm, dn, dl < 180 ? dl : 180);
-            dm[dl < 180 ? dl : 180] = '_';
-            dm[(dl < 180 ? dl : 180) + 1] = '_';
-            memcpy(dm + (dl < 180 ? dl : 180) + 2, "deref", 5);
-            size_t dml = (dl < 180 ? dl : 180) + 2 + 5;
-            const RsFn *dfn = find_fn(ctx->mod, dm, dml);
+            /* In a mutable place context (assignment target, &mut
+             * operand) prefer deref_mut so the count and the place
+             * are correct; fall back to deref when no DerefMut. */
+            static const char *const k_deref9[2] = { "deref_mut", "deref" };
+            static const char *const k_deref_name9[2] = { "deref_mut", "deref" };
+            int dorder9[2] = { ctx->want_mut_deref > 0 ? 0 : 1,
+                               ctx->want_mut_deref > 0 ? 1 : 0 };
+            const RsFn *dfn = NULL;
+            const char *dname9 = NULL;
+            size_t dnl9 = 0;
+            for (int doi9 = 0; doi9 < 2 && !dfn; doi9++) {
+                int di9 = dorder9[doi9];
+                const char *sfx9 = k_deref9[di9];
+                size_t sfl9 = strlen(sfx9);
+                char dm[192];
+                size_t cpl9 = dl < 180 ? dl : 180;
+                if (cpl9 + 2 + sfl9 >= sizeof(dm)) continue;
+                memcpy(dm, dn, cpl9);
+                dm[cpl9] = '_';
+                dm[cpl9 + 1] = '_';
+                memcpy(dm + cpl9 + 2, sfx9, sfl9);
+                const RsFn *cand9 = find_fn(ctx->mod, dm, cpl9 + 2 + sfl9);
+                if (cand9 && cand9->param_count >= 1) {
+                    dfn = cand9;
+                    dname9 = k_deref_name9[di9];
+                    dnl9 = strlen(dname9);
+                }
+            }
             if (dfn && dfn->param_count >= 1) {
                 RsTypeKind dt = dfn->ret_type;
                 int dsid = dfn->ret_struct_id;
@@ -8260,8 +8305,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         RsExpr *dcall = rs_new_expr(&ctx->mod->arena,
                                                     RS_EXPR_METHOD_CALL, e->span);
                         dcall->u.method_call.receiver = e->u.field.base;
-                        dcall->u.method_call.name = "deref";
-                        dcall->u.method_call.name_len = 5;
+                        dcall->u.method_call.name = dname9;
+                        dcall->u.method_call.name_len = dnl9;
                         dcall->u.method_call.recv_struct_id = sid;
                         dcall->u.method_call.recv_is_ref = dfn->params[0].is_ref;
                         dcall->callee = dfn;
@@ -11974,7 +12019,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_METHOD_CALL: {
 
 
-        check_expr(ctx, e->u.method_call.receiver);
+        {
+            int saved_wmd9 = ctx->want_mut_deref;
+            if (method_name_is_mutating(e->u.method_call.name,
+                                        e->u.method_call.name_len))
+                ctx->want_mut_deref++;
+            check_expr(ctx, e->u.method_call.receiver);
+            ctx->want_mut_deref = saved_wmd9;
+        }
 
         RsExpr *mrecv = e->u.method_call.receiver;
         if (mrecv && !e->callee && mrecv->kind == RS_EXPR_VAR &&
@@ -17852,7 +17904,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 (wdl == 15 && memcmp(wdn, "swap_with_slice", 15) == 0) ||
                 (wdl == 11 && memcmp(wdn, "rotate_left", 11) == 0) ||
                 (wdl == 12 && memcmp(wdn, "rotate_right", 12) == 0) ||
-                (wdl == 4 && memcmp(wdn, "swap", 4) == 0);
+                (wdl == 4 && memcmp(wdn, "swap", 4) == 0) ||
+                method_name_is_mutating(wdn, wdl);
             int deref_order[2] = { want_mut_recv ? 0 : 1, want_mut_recv ? 1 : 0 };
             for (int doi = 0; doi < 2 && (!fn || fn->param_count == 0); doi++) {
                 int di = deref_order[doi];
@@ -18038,9 +18091,111 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     fn = tfn;
                     break;
                 }
+                if (!tfn && dt == RS_TY_STRUCT && dsid >= 0 &&
+                    (size_t)dsid < ctx->mod->struct_count &&
+                    (type_name_starts_with_ident(
+                         ctx->mod->structs[dsid].name,
+                         ctx->mod->structs[dsid].name_len, "Vec") ||
+                     type_name_starts_with_ident(
+                         ctx->mod->structs[dsid].name,
+                         ctx->mod->structs[dsid].name_len, "VecDeque"))) {
+                    /* Container target: prelude container methods have
+                     * no fn objects, so wrap the receiver anyway and
+                     * let the fallback below type the call against
+                     * the normalized (dereferenced) receiver. */
+                    RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);
+                    dcall->u.method_call.receiver = recv;
+                    dcall->u.method_call.name = k_deref[di];
+                    dcall->u.method_call.name_len = dnl;
+                    dcall->u.method_call.recv_struct_id = recv->struct_id;
+                    dcall->u.method_call.recv_is_ref = dfn->params[0].is_ref;
+                    dcall->callee = dfn;
+                    dcall->type = dfn->ret_type;
+                    dcall->struct_id = dfn->ret_struct_id;
+                    e->u.method_call.receiver = dcall;
+                    recv = dcall;
+                    tname = dtname;
+                    tlen = dtlen;
+                    break;
+                }
             }
         }
         if (!fn || fn->param_count == 0) {
+            /* (trace removed) */
+            /* Normalized container receiver: after autoderef (or an
+             * explicit *place deref used as a method receiver) the
+             * receiver type is a reference to a Vec/VecDeque. Prelude
+             * container methods have no fn objects; type them here
+             * the way the direct-receiver container block does.
+             * Lowering implements them by name (vec_method). */
+            {
+                RsTypeKind nty9 = recv->type;
+                int nsid9 = recv->struct_id;
+                while (nty9 == RS_TY_PTR && nsid9 >= 0 &&
+                       (size_t)nsid9 < ctx->mod->ptr_count) {
+                    nty9 = ctx->mod->ptrs[nsid9].elem_type;
+                    nsid9 = ctx->mod->ptrs[nsid9].elem_struct_id;
+                }
+                if (nty9 == RS_TY_STRUCT && nsid9 >= 0 &&
+                    (size_t)nsid9 < ctx->mod->struct_count) {
+                    const RsStructDef *nsd9 = &ctx->mod->structs[nsid9];
+                    if (type_name_starts_with_ident(
+                            nsd9->name, nsd9->name_len, "Vec") ||
+                        type_name_starts_with_ident(
+                            nsd9->name, nsd9->name_len, "VecDeque")) {
+                        /* Element type may be unresolved (Vec::new()
+                         * or template-form Vec from generic copies):
+                         * elem-independent methods still type here. */
+                        RsTypeKind cety9 = nsd9->template_arg_count >= 1
+                            ? nsd9->template_args[0] : RS_TY_INFER;
+                        int cesid9 = nsd9->template_arg_count >= 1
+                            ? nsd9->template_arg_sids[0] : -1;
+                        bool elem_known9 = !rs_type_is_unresolved(cety9);
+                        const char *cmn9 = e->u.method_call.name;
+                        size_t cml9 = e->u.method_call.name_len;
+                        size_t ac9 = e->u.method_call.args.count;
+                        bool matched9 = true;
+                        if (ac9 == 0 &&
+                            ((cml9 == 3 && memcmp(cmn9, "len", 3) == 0) ||
+                             (cml9 == 5 && memcmp(cmn9, "count", 5) == 0) ||
+                             (cml9 == 8 && memcmp(cmn9, "capacity", 8) == 0))) {
+                            e->type = RS_TY_USIZE;
+                            e->struct_id = -1;
+                        } else if (ac9 == 0 && cml9 == 8 &&
+                                   memcmp(cmn9, "is_empty", 8) == 0) {
+                            e->type = RS_TY_BOOL;
+                            e->struct_id = -1;
+                        } else if ((ac9 == 1 &&
+                                    ((cml9 == 4 && memcmp(cmn9, "push", 4) == 0) ||
+                                     (cml9 == 9 && memcmp(cmn9, "push_back", 9) == 0))) ||
+                                   (ac9 == 0 &&
+                                    ((cml9 == 5 && memcmp(cmn9, "clear", 5) == 0) ||
+                                     (cml9 == 7 && memcmp(cmn9, "reverse", 7) == 0) ||
+                                     (cml9 == 4 && memcmp(cmn9, "sort", 4) == 0) ||
+                                     (cml9 == 13 && memcmp(cmn9, "sort_unstable", 13) == 0)))) {
+                            e->type = RS_TY_VOID;
+                            e->struct_id = -1;
+                        } else if (elem_known9 && ac9 == 0 &&
+                                   ((cml9 == 3 && memcmp(cmn9, "pop", 3) == 0) ||
+                                    (cml9 == 9 && memcmp(cmn9, "pop_back", 9) == 0))) {
+                            e->type = RS_TY_ENUM;
+                            e->struct_id = find_or_intern_option_enum(
+                                ctx->mod, cety9, cesid9);
+                        } else {
+                            matched9 = false;
+                        }
+                        if (matched9) {
+                            for (size_t ai9 = 0;
+                                 ai9 < e->u.method_call.args.count; ai9++)
+                                check_expr(ctx, e->u.method_call.args.items[ai9]);
+                            e->u.method_call.recv_struct_id = nsid9;
+                            e->u.method_call.recv_is_ref = true;
+                            e->callee = NULL;
+                            goto method_done;
+                        }
+                    }
+                }
+            }
             if (recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
                 (size_t)recv->struct_id < ctx->mod->struct_count &&
                 type_name_starts_with_ident(
@@ -18588,7 +18743,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     }
     case RS_EXPR_BORROW: {
+        int saved_wmd = ctx->want_mut_deref;
+        if (e->u.borrow.is_mut) ctx->want_mut_deref++;
         check_expr(ctx, e->u.borrow.expr);
+        ctx->want_mut_deref = saved_wmd;
         mark_addr_taken(ctx, e->u.borrow.expr);
         RsExpr *v = e->u.borrow.expr;
         /* A closure name is a function item with no storage. Give the
@@ -19159,7 +19317,10 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
     case RS_STMT_ASSIGN: {
         if (s->u.assign_s.generic_target) {
             RsExpr *tgt = s->u.assign_s.target;
+            int saved_wmd = ctx->want_mut_deref;
+            ctx->want_mut_deref++;
             check_expr(ctx, tgt);
+            ctx->want_mut_deref = saved_wmd;
             bool has_deref = false;
             const RsExpr *root = tgt;
             for (;;) {
@@ -19411,6 +19572,69 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                             ctx->mod->struct_count) {
                         assign_struct_id = gsd->fields[0].elem_struct_id;
                         continue;
+                    }
+                    /* User DerefMut: `p.field` through autoderef.
+                     * Route to a generic target FIELD(deref_mut(p).f)
+                     * so the place, counts and field type are right. */
+                    {
+                        const char *adn9 = gsd->name;
+                        size_t adl9 = gsd->name_len;
+                        size_t acpl9 = adl9 < 180 ? adl9 : 180;
+                        if (acpl9 + 2 + 9 < 192) {
+                            char adm9[192];
+                            memcpy(adm9, adn9, acpl9);
+                            adm9[acpl9] = '_';
+                            adm9[acpl9 + 1] = '_';
+                            memcpy(adm9 + acpl9 + 2, "deref_mut", 9);
+                            const RsFn *dfn9 = find_fn(ctx->mod, adm9, acpl9 + 2 + 9);
+                            if (dfn9 && dfn9->param_count >= 1) {
+                                RsTypeKind dt9 = dfn9->ret_type;
+                                int dsid9 = dfn9->ret_struct_id;
+                                if (dt9 == RS_TY_PTR && dsid9 >= 0 &&
+                                    (size_t)dsid9 < ctx->mod->ptr_count) {
+                                    dt9 = ctx->mod->ptrs[dsid9].elem_type;
+                                    dsid9 = ctx->mod->ptrs[dsid9].elem_struct_id;
+                                }
+                                if (dt9 == RS_TY_STRUCT && dsid9 >= 0 &&
+                                    (size_t)dsid9 < ctx->mod->struct_count) {
+                                    int dfid9 = find_field(ctx->mod, dsid9,
+                                                           s->u.assign_s.field,
+                                                           s->u.assign_s.field_len);
+                                    if (dfid9 >= 0) {
+                                        RsExpr *var9 = rs_new_expr(&ctx->mod->arena, RS_EXPR_VAR, s->span);
+                                        var9->u.var.name = s->u.assign_s.name;
+                                        var9->u.var.len = s->u.assign_s.name_len;
+                                        var9->binding = (int)(sym - ctx->syms);
+                                        var9->type = sym->type;
+                                        var9->struct_id = sym->struct_id;
+                                        RsExpr *dcall9 = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, s->span);
+                                        dcall9->u.method_call.receiver = var9;
+                                        dcall9->u.method_call.name = "deref_mut";
+                                        dcall9->u.method_call.name_len = 9;
+                                        dcall9->u.method_call.recv_struct_id = sym->struct_id;
+                                        dcall9->u.method_call.recv_is_ref = dfn9->params[0].is_ref;
+                                        dcall9->callee = dfn9;
+                                        dcall9->type = dfn9->ret_type;
+                                        dcall9->struct_id = dfn9->ret_struct_id;
+                                        RsExpr *fld9 = rs_new_expr(&ctx->mod->arena, RS_EXPR_FIELD, s->span);
+                                        fld9->u.field.base = dcall9;
+                                        fld9->u.field.name = s->u.assign_s.field;
+                                        fld9->u.field.name_len = s->u.assign_s.field_len;
+                                        fld9->u.field.index = dfid9;
+                                        const RsStructField *sf9 = &ctx->mod->structs[dsid9].fields[dfid9];
+                                        fld9->type = sf9->type;
+                                        fld9->struct_id = sf9->struct_id;
+                                        fld9->elem_type = sf9->elem_type;
+                                        fld9->elem_struct_id = sf9->elem_struct_id;
+                                        fld9->array_len = sf9->array_len;
+                                        s->u.assign_s.target = fld9;
+                                        s->u.assign_s.generic_target = true;
+                                        fid = dfid9;
+                                        assign_struct_id = dsid9;
+                                    }
+                                }
+                            }
+                        }
                     }
                     break;
                 }

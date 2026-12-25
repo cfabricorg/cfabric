@@ -2837,6 +2837,20 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
             }
         }
         const RsStructDef *ssd = &l->mod->structs[t.id];
+        if (lower_container_name_starts(ssd->name, ssd->name_len, "Vec") ||
+            lower_container_name_starts(ssd->name, ssd->name_len, "VecDeque")) {
+            /* Template Vec (element type lost in copies): still a
+             * slice view; callers substitute the element type from
+             * the other operand. */
+            int slid = rs_intern_slice(l->mod, RS_TY_INFER, -1, false);
+            if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                if (data) *data = vec_data_field(l, v.w);
+                if (len) *len = vec_len_field(l, v.w);
+                if (et_out) *et_out = type(RS_TY_INFER, -1);
+                return true;
+            }
+        }
         if (lower_container_name_starts(ssd->name, ssd->name_len, "String")) {
             int slid = rs_intern_slice(l->mod, RS_TY_U8, -1, false);
             if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
@@ -2871,6 +2885,17 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
                     if (data) *data = vec_data_field(l, v.w);
                     if (len) *len = vec_len_field(l, v.w);
                     if (et_out) *et_out = vet2;
+                    return true;
+                }
+            }
+            if (lower_container_name_starts(sd->name, sd->name_len, "Vec") ||
+                lower_container_name_starts(sd->name, sd->name_len, "VecDeque")) {
+                int slid = rs_intern_slice(l->mod, RS_TY_INFER, -1, false);
+                if (slid >= 0 && (size_t)slid < l->mod->slice_count) {
+                    if (st_out) *st_out = type(RS_TY_SLICE, slid);
+                    if (data) *data = vec_data_field(l, v.w);
+                    if (len) *len = vec_len_field(l, v.w);
+                    if (et_out) *et_out = type(RS_TY_INFER, -1);
                     return true;
                 }
             }
@@ -2933,11 +2958,22 @@ static bool vec_placeholder_elem(Lower *l, const RsExpr *e,
     if (!(lower_container_name_starts(sd->name, sd->name_len, "Vec") ||
           lower_container_name_starts(sd->name, sd->name_len, "VecDeque")))
         return false;
-    if (sd->template_arg_count < 1 ||
+    /* Placeholder element: template-form Vec (no args at all, from
+     * generic copies) or an instance with an unresolved argument. */
+    if (sd->template_arg_count >= 1 &&
         !rs_type_is_unresolved(sd->template_args[0]))
         return false;
     const char *mn = e->u.method_call.name;
     size_t ml = e->u.method_call.name_len;
+    if (list->count == 0 &&
+        (named(mn, ml, "len") || named(mn, ml, "count") ||
+         named(mn, ml, "capacity") || named(mn, ml, "is_empty") ||
+         named(mn, ml, "clear") || named(mn, ml, "pop") ||
+         named(mn, ml, "pop_back"))) {
+        /* Element-independent (or default-element) zero-arg methods. */
+        *et_out = scalar(RS_TY_I64);
+        return true;
+    }
     if (list->count == 1 &&
         (named(mn, ml, "push") || named(mn, ml, "push_back"))) {
         Type at = expr_type(list->items[0]);
