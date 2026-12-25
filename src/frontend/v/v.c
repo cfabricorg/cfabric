@@ -4898,8 +4898,9 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
 }
 
 /* A zero-capacity channel has a slot for a handoff to a waiting receiver. */
-enum { V_CHANNEL_HEADER = 32 };
+enum { V_CHANNEL_HEADER = 40 };
 enum { V_CHANNEL_SUCCESS, V_CHANNEL_NOT_READY, V_CHANNEL_CLOSED };
+static const VField channel_error = {.type = VT_ERROR, .offset = 32};
 static const VField channel_closed = {.type = VT_BOOL, .offset = 4};
 static const VField channel_cap = {.type = VT_INT, .packed_int = true, .offset = 8};
 static const VField channel_len = {.type = VT_INT, .packed_int = true, .offset = 12};
@@ -9690,7 +9691,7 @@ static void return_option_status(VParser *p, bool present, int at) {
     emit_return(p, (VValue){.type = VT_VOID, .wire = WIRE_NONE});
 }
 
-static VValue check_option_value(VParser *p, VValue value, int at, bool fallback, bool discard, const char *failure) {
+static VValue check_option_value(VParser *p, VValue value, int at, bool fallback, bool discard, const VValue *channel) {
     const VField *payload = &record_of(value.type)->fields[0];
     VValue tag = load_field(p, value, &sum_tag_field);
     if (!fallback) {
@@ -9720,10 +9721,7 @@ static VValue check_option_value(VParser *p, VValue value, int at, bool fallback
     jump(p, done);
     mark(p, missing);
     int locals = p->local;
-    if (failure) {
-        VValue message = string_constant(p, failure);
-        bind_error(p, message_error(p, message, constant(p, VT_INT, 0), at));
-    }
+    if (channel) bind_error(p, load_field(p, *channel, &channel_error));
     block(p, empty ? NULL : &join);
     p->local = locals;
     mark(p, done);
@@ -9795,18 +9793,38 @@ static VValue checked_result(VParser *p, VValue result, int at, bool fallback, b
 
 static VValue channel_try_pop(VParser *p, VValue channel, VType element, int at) {
     expect(p, V_MUT, "'mut' before the try_pop destination");
+    unsigned groups = 0;
+    while (take(p, '(')) groups++;
+    bool addressed = take(p, '&');
+    VLexer start = p->lex;
     VToken name = expect(p, V_NAME, "a mutable try_pop destination");
     int index = find_local(p, name.text);
     const VLocal *local = index < 0 ? NULL : &p->locals[index];
-    if (!local || !local->mutable || local->type != element)
+    VValue address = {0};
+    if (local && kind(p) == '.') {
+        p->lex = start;
+        address = mutable_field_address(p, element, at);
+    } else if (local && local->mutable && array_type(local->type) && array_of(local->type).element == element && take(p, '[')) {
+        VValue array = local_value(p, index);
+        VValue subscript = subscript_expression(p, at);
+        expect(p, ']', "']' after try_pop index");
+        check_index_bounds(p, array, subscript, at);
+        address = element_address(p, array, subscript);
+    } else if (!addressed && local && local->mutable && single_pointer_target(local->type) == element) {
+        address = local_value(p, index);
+        guard_or_panic(p, address.wire, "nil try_pop destination");
+    } else if (!local || !local->mutable || local->type != element)
         cf_die(at, "V: try_pop requires a mutable variable of type '%s'", type_name(element));
+    for (unsigned i = 0; i < groups; i++) expect(p, ')', "')' around try_pop destination");
     expect(p, ')', "')' after try_pop destination");
     VJoin received = {.slot = WIRE_NONE};
     VValue status = try_channel_operation(p, channel, (VValue){0}, &received, false, false, at);
     uint32_t done = label(p);
     branch(p, OP_BRNZ, status.wire, done);
     VValue value = join_value(p, received);
-    if (local->array_binding || (local->borrowed_array && array_type(element) && !array_of(element).length)) {
+    if (address.type) {
+        store_field(p, address, &(VField){.type = element}, value);
+    } else if (local->array_binding || (local->borrowed_array && array_type(element) && !array_of(element).length)) {
         VValue binding = read_slot(p, element, index);
         if (local->borrowed_array) replace_array_binding(p, binding, value);
         else store_array_binding(p, binding, value, p->array_scope);
@@ -9842,8 +9860,11 @@ static VValue channel_member(VParser *p, VValue channel, VToken member) {
     }
     if (cf_str_eq(member.text, CF_STR_LIT("close"))) {
         expect(p, '(', "'(' after channel close");
+        VValue error = kind(p) == ')' ? message_error(p, string_constant(p, "channel closed"), constant(p, VT_INT, 0), member.line)
+                                     : coerce(p, VT_ERROR, expression(p, 1), member.line, false);
         expect(p, ')', "')' after channel close");
         lock_word(p, channel);
+        store_field(p, channel, &channel_error, error);
         store_field(p, channel, &channel_closed, constant(p, VT_BOOL, 1));
         unlock_word(p, channel);
         return (VValue){.type = VT_VOID, .wire = WIRE_NONE};
@@ -11067,7 +11088,7 @@ static VValue prefix(VParser *p) {
         bool optional = kind(p) == V_OR_BLOCK || kind(p) == '?' || (kind(p) == '{' && p->depth == p->guard_depth);
         VValue item = receive_channel(p, channel, optional, tok.line, (VValue){0}, 0);
         if (take(p, V_OR_BLOCK))
-            item = check_option_value(p, item, tok.line, true, discard_fallback_value(p), "channel closed");
+            item = check_option_value(p, item, tok.line, true, discard_fallback_value(p), &channel);
         return postfix(p, item, start, false);
     }
     return postfix(p, operand(p), start, false);
@@ -17799,7 +17820,7 @@ static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value
 }
 
 static bool global_initializer_type(VType type) {
-    return indirect_result(type) || array_type(type) || callback_type(type) || underlying(type) == VT_STRING ||
+    return indirect_result(type) || array_type(type) || channel_type(type) || callback_type(type) || underlying(type) == VT_STRING ||
            (type != VT_VOID && c_abi_type(type));
 }
 
@@ -17808,6 +17829,7 @@ static bool global_initializer_body(const VGlobal *global) {
 }
 
 static bool global_needs_default(VType type, bool runtime) {
+    if (channel_type(type)) return runtime;
     if (result_type(type)) return true;
     if (underlying(type) == VT_STRING) return true;
     if (array_type(type)) {
