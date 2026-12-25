@@ -2083,19 +2083,35 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
         t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
         b.type.id >= 0 && (size_t)b.type.id < l->mod->ptr_count &&
         !l->mod->ptrs[t.id].is_raw && !l->mod->ptrs[b.type.id].is_raw &&
-        l->mod->ptrs[t.id].elem_type == l->mod->ptrs[b.type.id].elem_type &&
-        (l->mod->ptrs[t.id].elem_struct_id ==
-             l->mod->ptrs[b.type.id].elem_struct_id ||
-         (l->mod->ptrs[t.id].elem_type >= RS_TY_BOOL &&
-          l->mod->ptrs[t.id].elem_type <= RS_TY_F64)) &&
+        /* Same pointee type, or both numeric (widths may differ:
+         * &i32 vs &i64 literals -- fetch each side at its own
+         * width and compare converted). */
+        ((l->mod->ptrs[t.id].elem_type == l->mod->ptrs[b.type.id].elem_type &&
+          (l->mod->ptrs[t.id].elem_struct_id ==
+               l->mod->ptrs[b.type.id].elem_struct_id ||
+           (l->mod->ptrs[t.id].elem_type >= RS_TY_BOOL &&
+            l->mod->ptrs[t.id].elem_type <= RS_TY_F64))) ||
+         ((l->mod->ptrs[t.id].elem_type >= RS_TY_BOOL &&
+           l->mod->ptrs[t.id].elem_type <= RS_TY_F64) &&
+          (l->mod->ptrs[b.type.id].elem_type >= RS_TY_BOOL &&
+           l->mod->ptrs[b.type.id].elem_type <= RS_TY_F64))) &&
         l->mod->ptrs[t.id].elem_type != RS_TY_SLICE &&
         l->mod->ptrs[t.id].elem_type != RS_TY_DYN &&
         !rs_type_is_unresolved(l->mod->ptrs[t.id].elem_type)) {
         /* &T == &T compares pointees (raw pointers compare addresses). */
         Type et9 = type(l->mod->ptrs[t.id].elem_type,
                         l->mod->ptrs[t.id].elem_struct_id);
+        Type etb9 = type(l->mod->ptrs[b.type.id].elem_type,
+                         l->mod->ptrs[b.type.id].elem_struct_id);
         Value pa9 = fetch(l, et9, a.w, 0);
-        Value pb9 = fetch(l, et9, b.w, 0);
+        Value pb9 = fetch(l, etb9, b.w, 0);
+        if (et9.kind != etb9.kind) {
+            Type common9 = (fp(et9) || fp(etb9)) ? scalar(RS_TY_F64)
+                           : (uns(et9) && uns(etb9)) ? scalar(RS_TY_U64)
+                                                    : scalar(RS_TY_I64);
+            pa9 = convert(l, common9, pa9);
+            pb9 = convert(l, common9, pb9);
+        }
         Wire eq9 = binary(l, RS_BIN_EQ, pa9, pb9).w;
         if (op == RS_BIN_NEQ) eq9 = op1(OP_LNOT, eq9);
         return value(scalar(RS_TY_BOOL), eq9);

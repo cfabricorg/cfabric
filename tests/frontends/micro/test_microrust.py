@@ -8152,6 +8152,22 @@ def test_general_static_mut_fold():
     run_rs(src, expect_out="ok")
 
 
+def test_general_ref_numeric_width_eq():
+    # &T == &T compares pointees, but only when pointee types
+    # matched exactly: &one() (&i32) vs &1 (i64 literal default)
+    # fell back to address comparison. Numeric pointees of
+    # differing widths now compare converted values.
+    src = (
+        "fn one() -> i32 { 1 }\n"
+        "fn main() {\n"
+        "    assert_eq!(vec![&one(), &one(), &2], vec![&1, &1, &(one() + one())]);\n"
+        "    assert_eq!(vec![&one(); 2], vec![&1, &one()]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8469,6 +8485,7 @@ def main():
     test_general_slice_temp_drops()
     test_general_struct_field_drops()
     test_general_static_mut_fold()
+    test_general_ref_numeric_width_eq()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
