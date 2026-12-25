@@ -40167,6 +40167,15 @@ static void mb_grow_copy_collapsed(char **buf, size_t *len, size_t *cap,
                                    const char *s, size_t n) {
     size_t i = 0;
     while (i < n) {
+        if (s[i] == '/' && i + 1 < n && s[i + 1] == '/') {
+            /* Line comment: copy verbatim through its terminating
+             * newline (collapsing it would comment out the rest). */
+            size_t st9 = i;
+            while (i < n && s[i] != '\n') i++;
+            if (i < n) i++;
+            mb_grow_copy(buf, len, cap, s + st9, i - st9);
+            continue;
+        }
         if (s[i] == '"') {
             size_t st9 = i++;
             while (i < n && s[i] != '"') {
@@ -42523,6 +42532,11 @@ static bool mb_try_nested(const char *is, size_t il, const char *after,
         const char *cs9 = NULL, *ce9 = NULL;
         const char *aft9 = mb_pin_project_end(q + 1, &cs9, &ce9);
         if (!aft9 || !cs9 || !ce9) return false;
+        /* Arguments still containing metavariables belong to the
+         * enclosing macro: emit the invocation textually and let a
+         * later pass expand it after substitution (issue-15221). */
+        for (const char *aq9 = cs9; aq9 < ce9; aq9++)
+            if (*aq9 == '$') return false;
         s_mb_depth++;
         bool ok9 = mb_try_general(&s_mb_rules[ri], cs9, ce9, out, olen, ocap);
         s_mb_depth--;
@@ -42668,6 +42682,17 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygStat
 
         if (mb_hyg_copy(out, olen, ocap, &bp, be, m->hygiene_id))
             continue;
+
+        if (bp + 1 < be && bp[0] == '/' && bp[1] == '/') {
+            /* Line comment: copy verbatim through its terminating
+             * newline (collapsing it would comment out the rest). */
+            const char *cs9 = bp;
+            while (bp < be && *bp != '\n') bp++;
+            if (bp < be) bp++;
+            mb_grow_copy(out, olen, ocap, cs9, (size_t)(bp - cs9));
+            if (hyg) mb_hyg_char(hyg, '\n');
+            continue;
+        }
 
         {
             char cc9 = *bp == '\n' ? ' ' : *bp;
@@ -44395,6 +44420,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                                             continue;
 
+                                        } else if (ip + 1 < inner_end && ip[0] == '/' && ip[1] == '/') {
+
+                                            const char *cs9 = ip;
+                                            while (ip < inner_end && *ip != '\n') ip++;
+                                            if (ip < inner_end) ip++;
+                                            mb_grow_copy(&out, &olen, &ocap, cs9, (size_t)(ip - cs9));
+                                            mb_hyg_char(&hyg, '\n');
+
                                         } else {
 
                                             { char cc9 = *ip == '\n' ? ' ' : *ip; mb_grow_copy(&out, &olen, &ocap, &cc9, 1); }
@@ -44499,6 +44532,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         } else if (mb_hyg_copy(&out, &olen, &ocap, &bp, be, hyg_id)) {
 
                             continue;
+
+                        } else if (bp + 1 < be && bp[0] == '/' && bp[1] == '/') {
+
+                            const char *cs9 = bp;
+                            while (bp < be && *bp != '\n') bp++;
+                            if (bp < be) bp++;
+                            mb_grow_copy(&out, &olen, &ocap, cs9, (size_t)(bp - cs9));
+                            mb_hyg_char(&hyg, '\n');
 
                         } else {
 

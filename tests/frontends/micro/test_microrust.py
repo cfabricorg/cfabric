@@ -8797,6 +8797,29 @@ def test_general_cfg_on_macro_rules():
     run_rs(src, expect_out="ok")
 
 
+def test_general_macro_body_comments_and_nested():
+    # Line comments inside macro bodies survive newline collapsing
+    # during expansion; nested invocations whose arguments still
+    # contain metavariables expand in a later pass.
+    src = (
+        "macro_rules! inner { ($e:pat) => ($e) }\n"
+        "macro_rules! outer { ($e:pat) => (inner!($e)) }\n"
+        "macro_rules! with_comment {\n"
+        "    () => ({\n"
+        "        // trailing comment\n"
+        "        3\n"
+        "    })\n"
+        "}\n"
+        "fn main() {\n"
+        "    let outer!(g1) = 13;\n"
+        "    assert_eq!(g1, 13);\n"
+        "    assert_eq!(with_comment!(), 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9140,6 +9163,7 @@ def main():
     test_general_const_patterns_struct_enum()
     test_general_one_tuple_type()
     test_general_cfg_on_macro_rules()
+    test_general_macro_body_comments_and_nested()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
