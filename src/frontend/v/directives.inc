@@ -167,6 +167,7 @@ static void register_c_flag(VParser *p, CfStr flag, CfStr *rest, int at) {
 }
 
 static void register_pkgconfig(VParser *p, CfStr input, int at) {
+        if (cf_safe_enabled()) cf_die(0, "--safe: V pkgconfig is unavailable");
     unsigned outputs = 0;
     bool static_link = false;
     char *packages = malloc(input.len + 1);

@@ -15251,6 +15251,7 @@ static bool guarded_comptime_condition(VParser *p, int min_prec, VSchemaGuard *g
                (kind(p) == V_NAME && static_comparison(peek(p)))) {
         value = comptime_scalar_condition(p, comptime_scalar(p));
     } else if (take(p, V_CT_PKGCONFIG)) {
+        if (cf_safe_enabled()) cf_die(0, "--safe: V pkgconfig is unavailable");
         expect(p, '(', "'(' after $pkgconfig");
         VToken query = expect(p, V_STRING, "a pkg-config query string");
         expect(p, ')', "')' after the pkg-config query");
