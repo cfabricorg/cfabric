@@ -83,3 +83,4 @@ trait-default-method-bound-subst.rs
 trait-default-method-bound-subst2.rs
 trait-default-method-bound-subst3.rs
 trait-default-method-bound-subst4.rs
+sendable-class.rs

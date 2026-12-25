@@ -6276,8 +6276,13 @@ static Value method(Lower *l, const RsExpr *e) {
         Type rt = expr_type(e);
         bool is_send = named(e->u.method_call.name, e->u.method_call.name_len, "send");
         if (is_send) {
-            if (rs_type_is_unresolved(et.kind) && list->count >= 1)
-                et = expr_type(list->items[0]);
+            if ((rs_type_is_unresolved(et.kind) ||
+                 (et.kind == RS_TY_I64 && et.id < 0)) && list->count >= 1) {
+                Type at9 = expr_type(list->items[0]);
+                if (!rs_type_is_unresolved(at9.kind) && at9.kind != RS_TY_VOID &&
+                    !(at9.kind == et.kind && at9.id == et.id))
+                    et = at9;
+            }
             Value v = typed_expr(l, list->items[0], et);
             {
                 Wire used = load(scalar(RS_TY_I64), handle, 8);
@@ -6316,6 +6321,10 @@ static Value method(Lower *l, const RsExpr *e) {
             store(scalar(RS_TY_I32), dest, 0, num(ok_v));
             {
                 Type pt = variant_type(&ed->variants[ok_v]);
+                if ((rs_type_is_unresolved(et.kind) ||
+                     (et.kind == RS_TY_I64 && et.id < 0)) &&
+                    !rs_type_is_unresolved(pt.kind) && pt.kind != RS_TY_VOID)
+                    et = pt;
                 Wire out = frame(l, et);
                 unsigned esz0 = layout(l, et).size ? layout(l, et).size : 1;
                 Wire used = load(scalar(RS_TY_I64), handle, 8);

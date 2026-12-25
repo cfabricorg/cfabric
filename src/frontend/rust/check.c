@@ -12902,10 +12902,56 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         et = rsd2->template_args[0];
                         esid = rsd2->template_arg_sids[0];
                     }
+                    bool et_placeholder9 = rs_type_is_unresolved(et) ||
+                        (et == RS_TY_I64 && esid < 0);
                     for (size_t ai = 0; ai < aac; ai++) {
-                        if (ai == 0 && is_sender && et != RS_TY_INFER)
+                        if (ai == 0 && is_sender && et != RS_TY_INFER && !et_placeholder9)
                             contextualize_expr(ctx->mod, e->u.method_call.args.items[ai], et, esid);
                         check_expr(ctx, e->u.method_call.args.items[ai]);
+                    }
+                    if (is_sender && aac >= 1 && et_placeholder9) {
+                        const RsExpr *sarg9 = e->u.method_call.args.items[0];
+                        if (sarg9 && !rs_type_is_unresolved(sarg9->type) &&
+                            sarg9->type != RS_TY_VOID && sarg9->type != RS_TY_UNKNOWN &&
+                            !(sarg9->type == et && sarg9->struct_id == esid)) {
+                            /* Unify the channel element type from the sent
+                             * value: re-intern Sender/Receiver instances
+                             * and retarget the matching bindings. */
+                            int tmpl9 = rsd2->is_instance ? rsd2->template_sid
+                                                         : recv->struct_id;
+                            int ns9 = rs_instantiate_generic_struct(
+                                ctx->mod, tmpl9, sarg9->type, sarg9->struct_id, e->span);
+                            recv->struct_id = ns9;
+                            e->u.method_call.recv_struct_id = ns9;
+                            int rtmpl9 = rs_find_struct(ctx->mod, "Receiver", 8);
+                            int nr9 = rtmpl9 >= 0 ? rs_instantiate_generic_struct(
+                                ctx->mod, rtmpl9, sarg9->type, sarg9->struct_id, e->span) : -1;
+                            int txidx9 = -1;
+                            if (recv->kind == RS_EXPR_VAR)
+                                for (size_t si9 = ctx->sym_count; si9 > 0; si9--) {
+                                    RsSym *sy9 = &ctx->syms[si9 - 1];
+                                    if (sy9->len == recv->u.var.len &&
+                                        memcmp(sy9->name, recv->u.var.name, sy9->len) == 0) {
+                                        sy9->struct_id = ns9; txidx9 = (int)si9 - 1; break;
+                                    }
+                                }
+                            if (nr9 >= 0)
+                                for (size_t si9 = ctx->sym_count; si9 > 0; si9--) {
+                                    RsSym *sy9 = &ctx->syms[si9 - 1];
+                                    if (txidx9 >= 0 && (int)si9 - 1 <= txidx9) continue;
+                                    if (sy9->type != RS_TY_STRUCT || sy9->struct_id < 0 ||
+                                        (size_t)sy9->struct_id >= ctx->mod->struct_count) continue;
+                                    const RsStructDef *sd9 = &ctx->mod->structs[sy9->struct_id];
+                                    if (sd9->name_len >= 8 && memcmp(sd9->name, "Receiver", 8) == 0 &&
+                                        sd9->is_instance && sd9->template_arg_count >= 1 &&
+                                        (rs_type_is_unresolved(sd9->template_args[0]) ||
+                                         (sd9->template_args[0] == RS_TY_I64 &&
+                                          sd9->template_arg_sids[0] < 0))) {
+                                        sy9->struct_id = nr9; break;
+                                    }
+                                }
+                            et = sarg9->type; esid = sarg9->struct_id;
+                        }
                     }
                     if (aml == 4 && memcmp(amn, "send", 4) == 0) {
                         e->type = RS_TY_ENUM;

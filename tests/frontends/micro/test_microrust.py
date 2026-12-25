@@ -7545,6 +7545,29 @@ def test_general_trait_default_generic_method_bound_subst():
     run_rs(src, expect_out="ok")
 
 
+def test_general_channel_send_infers_element_type():
+    # channel() with no explicit element type: the placeholder element
+    # type unifies from the first send() argument (checker re-interns
+    # Sender/Receiver and retargets bindings; lowering derives the
+    # element type from the sent value / recv payload when the
+    # instance argument is still the i64 placeholder).
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "struct Foo { a: i64, b: i64 }\n"
+        "fn main() {\n"
+        "    let (tx, rx) = channel();\n"
+        "    tx.send(Foo { a: 40, b: 2 }).unwrap();\n"
+        "    let v = rx.recv().unwrap();\n"
+        "    assert_eq!(v.a + v.b, 42);\n"
+        "    let (tx2, rx2) = channel();\n"
+        "    tx2.send(7u8).unwrap();\n"
+        "    assert_eq!(rx2.recv().unwrap(), 7u8);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7836,6 +7859,7 @@ def main():
     test_general_nested_generic_closure_calls()
     test_general_ref_pattern_binding_address_semantics()
     test_general_trait_default_generic_method_bound_subst()
+    test_general_channel_send_infers_element_type()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
