@@ -7425,6 +7425,40 @@ static Value method(Lower *l, const RsExpr *e) {
         }
         return iter_method(l, e, sv, list);
     }
+    /* Unwrap Arc/Rc/Box layers so dyn dispatch below sees the
+     * trait-object value (direct calls on Arc<Box<dyn Fn>>). */
+    for (int uw9 = 0; uw9 < 3; uw9++) {
+        if (a.type.kind != RS_TY_STRUCT || a.type.id < 0 ||
+            (size_t)a.type.id >= l->mod->struct_count)
+            break;
+        const RsStructDef *wsd9 = &l->mod->structs[a.type.id];
+        if (wsd9->field_count != 1 || wsd9->template_arg_count < 1) break;
+        Type it9 = type(wsd9->template_args[0], wsd9->template_arg_sids[0]);
+        it9.elem = wsd9->template_arg_elem_types[0];
+        it9.elem_id = wsd9->template_arg_elem_sids[0];
+        it9.len = wsd9->template_arg_array_lens[0];
+        if (lower_container_name_starts(wsd9->name, wsd9->name_len, "Arc") ||
+            lower_container_name_starts(wsd9->name, wsd9->name_len, "Rc")) {
+            Wire ptr9 = load(scalar(RS_TY_PTR), a.w, 0);
+            a = fetch(l, it9, ptr9, 0);
+            continue;
+        }
+        if (lower_container_name_starts(wsd9->name, wsd9->name_len, "Box")) {
+            Type ft9 = it9;
+            Type fld9 = field_type(&wsd9->fields[0]);
+            if (fld9.kind == RS_TY_PTR && fld9.id >= 0 &&
+                (size_t)fld9.id < l->mod->ptr_count &&
+                l->mod->ptrs[fld9.id].elem_type == RS_TY_DYN)
+                ft9 = type(RS_TY_DYN, l->mod->ptrs[fld9.id].elem_struct_id);
+            else if (fld9.kind == RS_TY_DYN)
+                ft9 = fld9;
+            if (record(l, it9) || ft9.kind == RS_TY_DYN) {
+                a = fetch(l, ft9, a.w, (int)layout(l, a.type).offsets[0]);
+                continue;
+            }
+        }
+        break;
+    }
     if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
         (size_t)a.type.id < l->mod->struct_count) {
         const RsStructDef *bsd = &l->mod->structs[a.type.id];
@@ -11111,15 +11145,79 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
         }
     }
     Value tv = expression(l, e->u.call.callee_expr);
-    if (tv.type.kind == RS_TY_STRUCT && tv.type.id >= 0 &&
-        (size_t)tv.type.id < l->mod->struct_count) {
+    /* Unwrap Box/Arc/Rc layers to reach the dyn value (direct calls
+     * on Arc<Box<dyn Fn>> arrive still wrapped). */
+    for (int unwrap9 = 0; unwrap9 < 4; unwrap9++) {
+        if (tv.type.kind != RS_TY_STRUCT || tv.type.id < 0 ||
+            (size_t)tv.type.id >= l->mod->struct_count)
+            break;
         const RsStructDef *csd = &l->mod->structs[tv.type.id];
-        if (csd->field_count == 1 &&
-            csd->fields[0].type == RS_TY_DYN &&
+        if (csd->field_count != 1) break;
+        if (csd->fields[0].type == RS_TY_DYN &&
             csd->fields[0].struct_id >= 0) {
             Type dt = field_type(&csd->fields[0]);
             tv = fetch(l, dt, tv.w, (int)layout(l, tv.type).offsets[0]);
+            break;
         }
+        if ((lower_container_name_starts(csd->name, csd->name_len, "Arc") ||
+             lower_container_name_starts(csd->name, csd->name_len, "Rc")) &&
+            csd->template_arg_count >= 1) {
+            Type it9 = type(csd->template_args[0], csd->template_arg_sids[0]);
+            it9.elem = csd->template_arg_elem_types[0];
+            it9.elem_id = csd->template_arg_elem_sids[0];
+            it9.len = csd->template_arg_array_lens[0];
+            Wire ptr9 = load(scalar(RS_TY_PTR), tv.w, 0);
+            tv = fetch(l, it9, ptr9, 0);
+            continue;
+        }
+        if (lower_container_name_starts(csd->name, csd->name_len, "Box") &&
+            csd->template_arg_count >= 1) {
+            Type it9 = type(csd->template_args[0], csd->template_arg_sids[0]);
+            it9.elem = csd->template_arg_elem_types[0];
+            it9.elem_id = csd->template_arg_elem_sids[0];
+            it9.len = csd->template_arg_array_lens[0];
+            Type ft9 = it9;
+            {
+                Type fld9 = field_type(&csd->fields[0]);
+                if (fld9.kind == RS_TY_PTR && fld9.id >= 0 &&
+                    (size_t)fld9.id < l->mod->ptr_count &&
+                    l->mod->ptrs[fld9.id].elem_type == RS_TY_DYN)
+                    ft9 = type(RS_TY_DYN, l->mod->ptrs[fld9.id].elem_struct_id);
+                else if (fld9.kind == RS_TY_DYN)
+                    ft9 = fld9;
+            }
+            if (ft9.kind == RS_TY_PTR && ft9.id >= 0 &&
+                (size_t)ft9.id < l->mod->ptr_count &&
+                l->mod->ptrs[ft9.id].elem_type == RS_TY_DYN)
+                ft9 = type(RS_TY_DYN, l->mod->ptrs[ft9.id].elem_struct_id);
+            if (record(l, it9) || ft9.kind == RS_TY_DYN) {
+                tv = fetch(l, ft9, tv.w, (int)layout(l, tv.type).offsets[0]);
+                continue;
+            }
+            {
+                /* Placeholder Box__ptr instance (dyn pointee type lost
+                 * during Arc inference): recover the dyn def by
+                 * matching the call signature. */
+                int found9 = -1, nfound9 = 0;
+                Type eret9 = expr_type(e);
+                for (size_t di9 = 0; di9 < l->mod->dyn_count; di9++) {
+                    const RsDynDef *dd9 = &l->mod->dyns[di9];
+                    if (!dd9->is_fn) continue;
+                    if (dd9->fn_arg_count != e->u.call.args.count) continue;
+                    if (!rs_type_is_unresolved(dd9->fn_ret_type) &&
+                        !rs_type_is_unresolved(eret9.kind) &&
+                        dd9->fn_ret_type != eret9.kind) continue;
+                    found9 = (int)di9;
+                    nfound9++;
+                }
+                if (nfound9 == 1) {
+                    tv = fetch(l, type(RS_TY_DYN, found9), tv.w,
+                               (int)layout(l, tv.type).offsets[0]);
+                    continue;
+                }
+            }
+        }
+        break;
     }
     if (tv.type.kind == RS_TY_DYN && tv.type.id >= 0 &&
         (size_t)tv.type.id < l->mod->dyn_count) {
