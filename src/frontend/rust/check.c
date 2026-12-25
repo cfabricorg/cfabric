@@ -13691,9 +13691,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
+        bool dyn_has_write9 = false;
+        if ((recv->type == RS_TY_DYN && recv->struct_id >= 0 &&
+             (size_t)recv->struct_id < ctx->mod->dyn_count) ||
+            (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+             (size_t)recv->struct_id < ctx->mod->ptr_count &&
+             ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_DYN &&
+             ctx->mod->ptrs[recv->struct_id].elem_struct_id >= 0 &&
+             (size_t)ctx->mod->ptrs[recv->struct_id].elem_struct_id <
+                 ctx->mod->dyn_count)) {
+            const RsDynDef *dd9 =
+                &ctx->mod->dyns[recv->type == RS_TY_DYN
+                                    ? recv->struct_id
+                                    : ctx->mod->ptrs[recv->struct_id]
+                                          .elem_struct_id];
+            int tid9 = rs_find_trait(ctx->mod, dd9->trait_name, dd9->trait_len);
+            if (tid9 >= 0 &&
+                find_trait_method(ctx->mod, tid9, "write", 5))
+                dyn_has_write9 = true;
+        }
         if (e->u.method_call.args.count == 1 &&
             e->u.method_call.name_len == 5 &&
             memcmp(e->u.method_call.name, "write", 5) == 0 &&
+            !dyn_has_write9 &&
             !find_receiver_method(ctx, recv, e->u.method_call.name,
                                   e->u.method_call.name_len)) {
             RsExpr *arg = e->u.method_call.args.items[0];

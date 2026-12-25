@@ -9030,6 +9030,23 @@ def test_general_macro_brace_invocation():
     run_rs(src, expect_out="1")
 
 
+def test_general_dyn_write_not_fd_intercept():
+    # A `write` method on a dyn trait receiver dispatches to the
+    # trait method (and its Result return), not the fd-write
+    # intercept that fires for plain receivers.
+    src = (
+        "trait Writer { fn write(&mut self, b: &[u8]) -> Result<usize, ()>; }\n"
+        "struct S;\n"
+        "impl Writer for S { fn write(&mut self, b: &[u8]) -> Result<usize, ()> { Ok(b.len()) } }\n"
+        "fn foo(a: &mut Writer) {\n"
+        "    let r: Result<usize, ()> = a.write(&[1, 2, 3]);\n"
+        "    assert_eq!(r.unwrap(), 3);\n"
+        "}\n"
+        "fn main() { let mut s = S; foo(&mut s); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9383,6 +9400,7 @@ def main():
     test_general_debug_format_many_slots()
     test_general_fn_local_trait_and_blanket_dyn_cast()
     test_general_macro_brace_invocation()
+    test_general_dyn_write_not_fd_intercept()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
