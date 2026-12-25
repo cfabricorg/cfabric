@@ -8416,6 +8416,8 @@ def test_general_ref_string_slice_eq():
         "    assert!(\"test\" == &*s);\n"
         "    assert!(&s == \"test\");\n"
         "    assert!(&*s != \"other\");\n"
+        "    assert!(s.clone() == \"test\");\n"
+        "    assert!((&s).clone() == \"test\");\n"
         "    println!(\"ok\");\n"
         "}\n"
     )

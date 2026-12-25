@@ -6441,7 +6441,21 @@ static Value method(Lower *l, const RsExpr *e) {
             }
         }
     }
-    if (a.type.kind == RS_TY_PTR ||
+    /* &String has a slice view (for comparisons), but its methods
+     * are String methods, not slice methods: keep them on the
+     * String handling below (clone/to_string/len/...). */
+    bool str_pointee9 = false;
+    if (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+        (size_t)a.type.id < l->mod->ptr_count &&
+        l->mod->ptrs[a.type.id].elem_type == RS_TY_STRUCT &&
+        l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
+        (size_t)l->mod->ptrs[a.type.id].elem_struct_id < l->mod->struct_count) {
+        const RsStructDef *psd9 =
+            &l->mod->structs[l->mod->ptrs[a.type.id].elem_struct_id];
+        str_pointee9 = lower_container_name_starts(psd9->name, psd9->name_len,
+                                                   "String");
+    }
+    if (!str_pointee9 && (a.type.kind == RS_TY_PTR ||
         (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
          (size_t)a.type.id < l->mod->struct_count &&
          (lower_container_name_starts(l->mod->structs[a.type.id].name,
@@ -6449,7 +6463,7 @@ static Value method(Lower *l, const RsExpr *e) {
           lower_container_name_starts(l->mod->structs[a.type.id].name,
                                       l->mod->structs[a.type.id].name_len, "Arc") ||
           lower_container_name_starts(l->mod->structs[a.type.id].name,
-                                      l->mod->structs[a.type.id].name_len, "Rc")))) {
+                                      l->mod->structs[a.type.id].name_len, "Rc"))))) {
         Type vst, vet;
         Wire vd, vl;
         if (lower_slice_view(l, a, &vst, &vd, &vl, &vet) &&
