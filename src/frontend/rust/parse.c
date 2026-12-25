@@ -44293,7 +44293,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
             }
 
-            if (*p == '!' && (p[1] == '(' || p[1] == '{' || p[1] == '[')) {
+            if (*p == '!' && (p[1] == '(' || p[1] == '{' || p[1] == '[') &&
+                !(p[1] == '[' && il == 3 && memcmp(is, "vec", 3) == 0)) {
 
                 char inv_close = p[1] == '(' ? ')' : p[1] == '{' ? '}' : ']';
 
