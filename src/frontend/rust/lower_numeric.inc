@@ -50,10 +50,24 @@ static uint64_t lower_type_hash(const char *name, size_t len) {
     return h ? h : 1;
 }
 
+/* Trait names may be plain (annotation parse) or module-mangled
+ * (prelude impl parse); compare final segments. */
+static bool lower_trait_name_eq(const char *a, size_t alen,
+                                const char *b, size_t blen) {
+    if (alen == blen && memcmp(a, b, alen) == 0) return true;
+    const char *as = a, *bs = b;
+    size_t asl = alen, bsl = blen;
+    for (size_t i = 1; i + 1 < alen; i++)
+        if (a[i] == '_' && a[i + 1] == '_') { as = a + i + 2; asl = alen - i - 2; }
+    for (size_t i = 1; i + 1 < blen; i++)
+        if (b[i] == '_' && b[i + 1] == '_') { bs = b + i + 2; bsl = blen - i - 2; }
+    return asl == bsl && memcmp(as, bs, asl) == 0;
+}
+
 static bool lower_dyn_impl_matches(const Lower *l, const RsDynDef *dd,
                                    const RsTraitImpl *ti, int depth) {
-    if (ti->trait_len == dd->trait_len &&
-        memcmp(ti->trait_name, dd->trait_name, dd->trait_len) == 0)
+    if (lower_trait_name_eq(ti->trait_name, ti->trait_len,
+                            dd->trait_name, dd->trait_len))
         return true;
     if (depth > 6) return false;
     int tid = rs_find_trait(l->mod, dd->trait_name, dd->trait_len);

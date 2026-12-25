@@ -2345,10 +2345,13 @@ static const RsFn *lower_find_method_for_args(Lower *l, const char *tname,
 static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
                         const RsExprList *arg_exprs) {
     size_t argc = arg_exprs->count;
+
     const RsDynDef *dd = &l->mod->dyns[recv.type.id];
     const char *mname = e->u.method_call.name;
     size_t mlen = e->u.method_call.name_len;
     Type ret = expr_type(e);
+
+
     bool hidden = indirect_result(l, ret);
     Wire dest = hidden ? frame(l, ret) : WIRE_NONE;
     Binding result = (ret.kind == RS_TY_VOID || hidden) ? (Binding){0} : temporary(l, ret);
@@ -2430,11 +2433,11 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
         const RsTraitImpl *ti = &l->mod->trait_impls[i];
         if (!lower_dyn_impl_matches(l, dd, ti, 0))
             continue;
-        bool same_trait = ti->trait_len == dd->trait_len &&
-            memcmp(ti->trait_name, dd->trait_name, dd->trait_len) == 0;
-        if (!same_trait) {
+        bool same_trait = lower_trait_name_eq(ti->trait_name, ti->trait_len,
+                                              dd->trait_name, dd->trait_len);
+        bool declares = same_trait;
+        if (!declares) {
             int ttid = rs_find_trait(l->mod, ti->trait_name, ti->trait_len);
-            bool declares = false;
             if (ttid >= 0 && (size_t)ttid < l->mod->trait_count) {
                 const RsTraitDef *ttd = &l->mod->traits[ttid];
                 for (size_t mi = 0; mi < ttd->method_count; mi++) {
@@ -2445,7 +2448,9 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
                     }
                 }
             }
-            if (!declares) continue;
+            /* Default trait methods may not be listed in the trait
+             * def's method table; existence of the concrete
+             * Type__method fn (checked below) also qualifies. */
         }
         char mangled[1024];
         size_t tlen = ti->type_len < 800 ? ti->type_len : 800;
@@ -2513,7 +2518,15 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
         }
 
 
+
         if (!fn) continue;
+        if (!declares && !same_trait) {
+            /* Accept only when the found fn is an exact
+             * Type__method match (not a __s-copy fallback). */
+            if (!(fn->name_len == tlen + 2 + nlen &&
+                  memcmp(fn->name, mangled, tlen + 2 + nlen) == 0))
+                continue;
+        }
         matched++;
         unsigned next = label();
         branch(OP_BRNZ,
@@ -5455,7 +5468,24 @@ static Value method(Lower *l, const RsExpr *e) {
                          recv0->struct_id >= 0 &&
                          (size_t)recv0->struct_id < l->mod->struct_count &&
                          l->mod->structs[recv0->struct_id].iter_def > 0;
-        if (!iter_recv)
+        /* Dyn receivers (Box<dyn T>, &dyn T, dyn T values) must go
+         * through dyn_method dispatch below: the checker-resolved
+         * callee is a trait template whose self type is not the
+         * boxed concrete value. */
+        bool dyn_recv = false;
+        if (recv0) {
+            if (recv0->type == RS_TY_DYN) dyn_recv = true;
+            else if (recv0->type == RS_TY_PTR && recv0->struct_id >= 0 &&
+                     (size_t)recv0->struct_id < l->mod->ptr_count &&
+                     l->mod->ptrs[recv0->struct_id].elem_type == RS_TY_DYN)
+                dyn_recv = true;
+            else if (recv0->type == RS_TY_STRUCT && recv0->struct_id >= 0 &&
+                     (size_t)recv0->struct_id < l->mod->struct_count &&
+                     l->mod->structs[recv0->struct_id].field_count >= 1 &&
+                     l->mod->structs[recv0->struct_id].fields[0].type == RS_TY_DYN)
+                dyn_recv = true;
+        }
+        if (!iter_recv && !dyn_recv)
             return invoke(l, e->callee, e->u.method_call.receiver, list);
         /* Iterator state is mutated in place; the by-value callee path
          * would copy the iterator struct per call and lose progress.
