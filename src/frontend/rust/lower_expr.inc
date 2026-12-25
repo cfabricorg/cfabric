@@ -233,6 +233,7 @@ static Value default_value(Lower *l, Type t) {
 }
 
 static Value make_dyn_callable(Lower *l, const RsExpr *e, Type t);
+static int find_local_binding(Lower *l, const char *name, size_t len);
 static int lower_find_matching_from_fn(Lower *l, Type target, Type src);
 static bool lower_is_builtin_cursor(const RsModule *mod, Type t) {
     if (t.kind != RS_TY_STRUCT || t.id < 0 ||
@@ -1335,9 +1336,54 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         }
         uint32_t bytes = layout(l, elem).size;
         if (!bytes) bytes = 1;
+        /* A closure/fn value boxed through a placeholder pointee
+         * (PTR-to-void) still needs its fat pair stored whole. */
+        if (pair(val.type) && bytes < 16) bytes = 16;
+        int cfid9 = -1;
+        if (val.hi == WIRE_NONE) {
+            const RsExpr *a9 = e->u.path.args.items[0];
+            if (a9 && a9->kind == RS_EXPR_VAR)
+                for (size_t k9 = 0; k9 < l->mod->fn_count; k9++)
+                    if (l->mod->fns[k9].name_len == a9->u.var.len &&
+                        memcmp(l->mod->fns[k9].name, a9->u.var.name,
+                               a9->u.var.len) == 0) {
+                        cfid9 = (int)k9;
+                        break;
+                    }
+            if (cfid9 >= 0 && bytes < 16) bytes = 16;
+        }
         Wire sz = num(bytes);
         Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true), scalar(RS_TY_PTR), &sz, 1);
-        put(l, mem, 0, val);
+        /* Placeholder-pointee closure: the plain closure value carries
+         * no env (captures are forwarded by name at direct calls), so
+         * materialize the capture env like make_dyn_callable does. */
+        bool ph9 = hf->elem_type == RS_TY_PTR && hf->elem_struct_id >= 0 &&
+                   (size_t)hf->elem_struct_id < l->mod->ptr_count &&
+                   (l->mod->ptrs[hf->elem_struct_id].elem_type == RS_TY_VOID ||
+                    rs_type_is_unresolved(
+                        l->mod->ptrs[hf->elem_struct_id].elem_type));
+        if (ph9 && cfid9 >= 0 &&
+            l->mod->fns[cfid9].closure_cap_count > 0) {
+            const RsFn *cfn9 = &l->mod->fns[cfid9];
+            size_t ca9 = cfn9->param_count >= cfn9->closure_cap_count
+                             ? (cfn9->param_count - cfn9->closure_cap_count)
+                             : 0;
+            Wire env9 = stack_bytes(
+                l, (uint32_t)(cfn9->closure_cap_count * 16), 8);
+            for (size_t ci9 = 0; ci9 < cfn9->closure_cap_count; ci9++) {
+                const RsParam *pr9 = &cfn9->params[ca9 + ci9];
+                int li9 = find_local_binding(l, pr9->name, pr9->name_len);
+                if (li9 < 0) continue;
+                Type ct9 = param_type(pr9);
+                Value cv9 = convert(l, ct9, get(l, l->locals[li9]));
+                iter_store_value(l, env9, (unsigned)(ci9 * 16), ct9, cv9);
+            }
+            store(scalar(RS_TY_PTR), mem, 0, env9);
+        } else {
+            put(l, mem, 0, val);
+        }
+        if (cfid9 >= 0)
+            store(scalar(RS_TY_U64), mem, 8, num((uint64_t)cfid9 + 1));
             temp_unregister(l, val.w);
         Wire dest = frame(l, t);
         store(scalar(RS_TY_PTR), dest, 0, mem);
@@ -11505,6 +11551,8 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
         }
     }
     Value tv = expression(l, e->u.call.callee_expr);
+    bool dyn_recovered9 = false;
+    Type dyn_recovered_ret9 = type(RS_TY_VOID, -1);
     /* Unwrap Box/Arc/Rc layers to reach the dyn value (direct calls
      * on Arc<Box<dyn Fn>> arrive still wrapped). */
     for (int unwrap9 = 0; unwrap9 < 4; unwrap9++) {
@@ -11571,9 +11619,62 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                     nfound9++;
                 }
                 if (nfound9 == 1) {
-                    tv = fetch(l, type(RS_TY_DYN, found9), tv.w,
-                               (int)layout(l, tv.type).offsets[0]);
+                    Wire cell9 = load(scalar(RS_TY_PTR), tv.w,
+                                      (int)layout(l, tv.type).offsets[0]);
+                    tv = fetch(l, type(RS_TY_DYN, found9), cell9, 0);
                     continue;
+                }
+                if (nfound9 == 0) {
+                    /* No dyn def was ever interned (the Box pointee
+                     * type was lost as a placeholder): recover by
+                     * interning an Fn dyn def from a candidate callee
+                     * signature; the hi-word dispatch below still pins
+                     * the exact function. */
+                    /* The call-site expected type is unreliable here
+                     * (it carries the wrapper instance type), so select
+                     * by arity only, preferring closure fns; the
+                     * hi-word dispatch pins the exact callee. */
+                    int cand9 = -1, cand_any9 = -1;
+                    for (size_t fi9 = 0; fi9 < l->mod->fn_count; fi9++) {
+                        const RsFn *cf9 = &l->mod->fns[fi9];
+                        if (l->fn_core[fi9] < 0) continue;
+                        if (cf9->is_test) continue;
+                        size_t ca9 = (cf9->param_count >= cf9->closure_cap_count)
+                                         ? (cf9->param_count - cf9->closure_cap_count)
+                                         : 0;
+                        if (ca9 != e->u.call.args.count) continue;
+                        if (cand_any9 < 0) cand_any9 = (int)fi9;
+                        if (cf9->closure_cap_count > 0) {
+                            cand9 = (int)fi9;
+                            break;
+                        }
+                    }
+                    if (cand9 < 0) cand9 = cand_any9;
+                    if (cand9 >= 0) {
+                        const RsFn *cf9 = &l->mod->fns[cand9];
+                        size_t ca9 = (cf9->param_count >= cf9->closure_cap_count)
+                                         ? (cf9->param_count - cf9->closure_cap_count)
+                                         : 0;
+                        RsTypeKind atys9[MAX_CALL_ARGS];
+                        int asids9[MAX_CALL_ARGS];
+                        for (size_t pi9 = 0; pi9 < ca9 && pi9 < MAX_CALL_ARGS; pi9++) {
+                            Type pt9 = param_type(&cf9->params[pi9]);
+                            atys9[pi9] = pt9.kind;
+                            asids9[pi9] = pt9.id;
+                        }
+                        int did9 = rs_intern_dyn_ex(
+                            l->mod, "Fn", 2, false, true, atys9, asids9, ca9,
+                            cf9->ret_type, cf9->ret_struct_id);
+                        if (did9 >= 0) {
+                            dyn_recovered9 = true;
+                            dyn_recovered_ret9 =
+                                type(cf9->ret_type, cf9->ret_struct_id);
+                            Wire cell9 = load(scalar(RS_TY_PTR), tv.w,
+                                              (int)layout(l, tv.type).offsets[0]);
+                            tv = fetch(l, type(RS_TY_DYN, did9), cell9, 0);
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -11604,7 +11705,9 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
              * instance when the signature is captured; prefer the
              * signature return type so hidden-dest computation and
              * argv layout match the closure ABI. */
-            if (dd->is_fn && !rs_type_is_unresolved(dd->fn_ret_type))
+            if (dyn_recovered9)
+                ret = dyn_recovered_ret9;
+            else if (dd->is_fn && !rs_type_is_unresolved(dd->fn_ret_type))
                 ret = type(dd->fn_ret_type, dd->fn_ret_sid);
             size_t argc = e->u.call.args.count;
             Value argvals[MAX_CALL_ARGS];
@@ -11635,7 +11738,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                        cf->ret_type == RS_TY_ARRAY || cf->ret_type == RS_TY_TUPLE));
                 bool ret_num9 = cf->ret_type >= RS_TY_BOOL && cf->ret_type <= RS_TY_F64 &&
                     dd->fn_ret_type >= RS_TY_BOOL && dd->fn_ret_type <= RS_TY_F64;
-                if (!ret_ok9 && !ret_num9 &&
+                if (!dyn_recovered9 && !ret_ok9 && !ret_num9 &&
                     !rs_type_is_unresolved(cf->ret_type) &&
                     !rs_type_is_unresolved(dd->fn_ret_type) &&
                     (dd->is_fn || dd->fn_ret_type != RS_TY_VOID))
@@ -11676,6 +11779,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                     }
                 }
 
+                if (dyn_recovered9) bad_sig = false;
                 if (bad_sig) continue;
                 unsigned next = label();
                 branch(OP_BRNZ, cmp(CC_NE, tv.hi, num((uint64_t)fi + 1)), next);

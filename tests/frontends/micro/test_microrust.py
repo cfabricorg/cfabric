@@ -9338,6 +9338,23 @@ def test_general_nested_const_patterns():
     run_rs(src, expect_out="r=2\ns=1\nt=3")
 
 
+def test_general_arc_box_closure_call():
+    # Calling a closure through Arc<Box<closure>>: the Box pointee
+    # type is a placeholder (PTR-to-void), so Box::new stores the
+    # fat pair (env, fid+1) in the cell and the call recovers the dyn
+    # Fn dispatch by signature.
+    src = (
+        "use std::sync::Arc;\n"
+        "fn main() {\n"
+        "    let x = 5;\n"
+        "    let command = Arc::new(Box::new(|| { x * 2 }));\n"
+        "    assert_eq!(command(), 10);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9706,6 +9723,7 @@ def main():
     test_general_plain_const_pattern_value()
     test_general_hashmap_basics()
     test_general_nested_const_patterns()
+    test_general_arc_box_closure_call()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
