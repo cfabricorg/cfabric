@@ -35,6 +35,7 @@ unreachable-code.rs
 unreachable-code-1.rs
 match-arm-statics.rs
 mid-path-type-params.rs
+trivial_casts.rs
 # Known remaining failures (deep clusters)
 dst-raw.rs
 dst-struct-sole.rs

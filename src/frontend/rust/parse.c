@@ -9211,6 +9211,8 @@ typedef struct {
 
     bool is_mut;
 
+    bool is_closure;
+
 } RsParseLocal;
 
 
@@ -10764,6 +10766,26 @@ for (;;) {
 
     }
 
+    /* Marker parse-local: makes this let the latest binding for the
+
+     * name so later references resolve to the closure alias even if
+
+     * an earlier let used the same name. Entry is truncated with the
+
+     * enclosing block like other parse locals. */
+
+    if (s_parse_local_count < 128) {
+
+        s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+
+            .name = var_name, .len = var_len, .type = RS_TY_INFER,
+
+            .struct_id = -1, .elem_type = RS_TY_INFER, .elem_sid = -1,
+
+            .is_mut = false, .is_closure = true};
+
+    }
+
     (void)blk;
 
 }
@@ -11152,6 +11174,9 @@ static RsExpr *parse_tuple_struct_lit_body(RsParser *p, int sid,
 
 
 static bool parse_local_shadowed(const char *name, size_t len) {
+    /* Latest binding wins: a closure let pushes a marker entry that
+
+     * un-shadows an earlier same-name local. */
 
     for (size_t i = s_parse_local_count; i > 0; i--) {
 
@@ -11159,12 +11184,11 @@ static bool parse_local_shadowed(const char *name, size_t len) {
 
             memcmp(s_parse_locals[i - 1].name, name, len) == 0)
 
-            return true;
+            return !s_parse_locals[i - 1].is_closure;
 
     }
 
     return false;
-
 }
 
 

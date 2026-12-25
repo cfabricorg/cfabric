@@ -6695,6 +6695,29 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_closure_let_shadows_prior_local():
+    # A closure `let` shadows an earlier same-name local: later
+    # references (including `&x as &Fn(..)`) resolve to the closure,
+    # not the previous binding. A later ordinary let re-shadows it.
+    src = (
+        "fn baz(_x: i32) {}\n"
+        "fn main() {\n"
+        "    let x = 40_i32;\n"
+        "    assert_eq!(x, 40);\n"
+        "    let x = |_v: i32| {};\n"
+        "    let _ = &x as &Fn(i32);\n"
+        "    let _ = &baz as &Fn(i32);\n"
+        "    let y = 1_i32;\n"
+        "    let y = |v: i32| v + 1;\n"
+        "    assert_eq!(y(41), 42);\n"
+        "    let y = 7_i32;\n"
+        "    assert_eq!(y, 7);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_deref_target_inference():
     # `T: Deref<Target = U>` with T = &U / &mut U infers U as the
     # pointee type, so *t in the generic body reads through.
@@ -7145,6 +7168,7 @@ def main():
     test_general_default_type_param_tuple()
     test_general_ref_target_trait_impl()
     test_general_transmuted_enum_fn_ptr()
+    test_general_closure_let_shadows_prior_local()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
