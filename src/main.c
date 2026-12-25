@@ -1618,7 +1618,7 @@ static char *rust_core_runtime_text(const char *source) {
         "static int cf_panic_sp;\n"
         "void cf_panic_register(void *jb) { if (cf_panic_sp < 256) cf_panic_jbs[cf_panic_sp++] = jb; }\n"
         "void cf_panic_unregister(void *jb) { while (cf_panic_sp > 0 && cf_panic_jbs[cf_panic_sp - 1] != jb) cf_panic_sp--; if (cf_panic_sp > 0) cf_panic_sp--; }\n"
-        "void cf_rust_panic(int line) { if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp((jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n"
+        "void cf_rust_panic(int line) { fprintf(stderr, \"panicked at 'explicit panic'\\n\"); fflush(stderr); if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp((jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n"
         "void cf_rust_barrier(void *p) { (void)p; }\n"
         "extern char **environ;\n"
         "void cf_vec_push(void *field, size_t elem_size, const void *elem);\n"

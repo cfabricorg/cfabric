@@ -6695,6 +6695,26 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_str_contains_and_tuple_debug():
+    # str/String contains/starts_with/ends_with do substring
+    # search, and tuples format with Debug.
+    src = (
+        "fn main() {\n"
+        "    let s = \"hello world\";\n"
+        "    assert!(s.contains(\"world\"));\n"
+        "    assert!(!s.contains(\"mars\"));\n"
+        "    assert!(s.starts_with(\"hello\"));\n"
+        "    assert!(s.ends_with(\"rld\"));\n"
+        "    let t = s.to_string();\n"
+        "    assert!(t.contains(\"lo wo\"));\n"
+        "    assert!(!t.starts_with(\"x\"));\n"
+        "    assert_eq!(format!(\"{:?}\", (1, \"you\")), \"(1, \\\"you\\\")\");\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_glob_reexport_variant_path():
     # Variants of an enum glob-re-exported through an intermediate
     # module resolve by qualified path (m::A, m::B(x)).
@@ -7691,6 +7711,7 @@ def main():
     test_general_absolute_path_and_fn_impl()
     test_general_macro_ty_fragment_generics()
     test_general_glob_reexport_variant_path()
+    test_general_str_contains_and_tuple_debug()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

@@ -1131,6 +1131,55 @@ static void str_ptr_len(Lower *l, const RsExpr *e, Value v,
 
 }
 
+/* Byte substring search for str/String contains (mode 0),
+ * starts_with (1) and ends_with (2). */
+static Value str_search9(Lower *l, Wire hay, Wire hlen, Wire needle,
+                         Wire nlen, int mode) {
+    Binding res9 = temporary(l, scalar(RS_TY_BOOL));
+    Binding i9 = temporary(l, scalar(RS_TY_USIZE));
+    Binding j9 = temporary(l, scalar(RS_TY_USIZE));
+    Binding ok9 = temporary(l, scalar(RS_TY_BOOL));
+    unsigned loop9 = label(), done9 = label(), nexti9 = label();
+    unsigned inner9 = label(), mismatch9 = label(), inner_done9 = label();
+
+    set(l, res9, value(scalar(RS_TY_BOOL), num(0)));
+    set(l, i9, value(scalar(RS_TY_USIZE), num(0)));
+    branch(OP_BRNZ, cmp(CC_GT, nlen, hlen), done9);
+    mark(loop9);
+    if (mode == 2)
+        branch(OP_BRNZ, cmp(CC_GT, get(l, i9).w, op2(OP_SUB, hlen, nlen)), done9);
+    else if (mode == 1)
+        branch(OP_BRNZ, cmp(CC_NE, get(l, i9).w, num(0)), done9);
+    else
+        branch(OP_BRNZ, cmp(CC_GT, get(l, i9).w, op2(OP_SUB, hlen, nlen)), done9);
+    set(l, j9, value(scalar(RS_TY_USIZE), num(0)));
+    set(l, ok9, value(scalar(RS_TY_BOOL), num(1)));
+    mark(inner9);
+    branch(OP_BRNZ, cmp(CC_EQ, get(l, j9).w, nlen), inner_done9);
+    {
+        Wire hb9 = indexed(l, hay, scalar(RS_TY_U8),
+                           op2(OP_ADD, get(l, i9).w, get(l, j9).w));
+        Wire nb9 = indexed(l, needle, scalar(RS_TY_U8), get(l, j9).w);
+        Wire hv9 = fetch(l, scalar(RS_TY_U8), hb9, 0).w;
+        Wire nv9 = fetch(l, scalar(RS_TY_U8), nb9, 0).w;
+
+        branch(OP_BRNZ, cmp(CC_NE, hv9, nv9), mismatch9);
+    }
+    set(l, j9, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, j9).w, num(1))));
+    jump(inner9);
+    mark(mismatch9);
+    set(l, ok9, value(scalar(RS_TY_BOOL), num(0)));
+    mark(inner_done9);
+    branch(OP_BRZ, get(l, ok9).w, nexti9);
+    set(l, res9, value(scalar(RS_TY_BOOL), num(1)));
+    jump(done9);
+    mark(nexti9);
+    set(l, i9, value(scalar(RS_TY_USIZE), op2(OP_ADD, get(l, i9).w, num(1))));
+    jump(loop9);
+    mark(done9);
+    return get(l, res9);
+}
+
 static Value path_expr(Lower *l, const RsExpr *e) {
     if (e->callee) return invoke(l, e->callee, NULL, &e->u.path.args);
     Type t = expr_type(e);
@@ -7291,9 +7340,18 @@ static Value method(Lower *l, const RsExpr *e) {
              named(e->u.method_call.name, e->u.method_call.name_len, "starts_with") ||
              named(e->u.method_call.name, e->u.method_call.name_len, "ends_with"))) {
             RS_SHIM(RS_SHIM_LOWER_CONTAINER_METHODS, e->span);
-            for (size_t ai = 0; ai < list->count; ai++)
-                (void)expression(l, list->items[ai]);
-            return value(scalar(RS_TY_BOOL), num(0));
+            Wire hdata9 = load(scalar(RS_TY_PTR), a.w, 0);
+            Wire hlen9 = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &hdata9, 1);
+            Wire ndata9, nlen9;
+            Value needle9 = expression(l, list->items[0]);
+
+            str_ptr_len(l, list->items[0], needle9, &ndata9, &nlen9);
+            int mode9 = named(e->u.method_call.name, e->u.method_call.name_len,
+                              "starts_with") ? 1
+                : named(e->u.method_call.name, e->u.method_call.name_len,
+                        "ends_with") ? 2 : 0;
+
+            return str_search9(l, hdata9, hlen9, ndata9, nlen9, mode9);
         }
         if (lower_container_name_starts(csd->name, csd->name_len, "String") &&
             list->count == 0 &&
@@ -7706,6 +7764,27 @@ static Value method(Lower *l, const RsExpr *e) {
             return (Value){expr_type(e), ptr, num(0)};
         }
     }
+    if (a.type.kind == RS_TY_SLICE && element(l, a.type).kind == RS_TY_U8 &&
+        list->count == 1) {
+        Value needle9 = args[0];
+        Type nt9 = needle9.type;
+
+        bool slice_needle9 =
+            (nt9.kind == RS_TY_SLICE && element(l, nt9).kind == RS_TY_U8) ||
+            (nt9.kind == RS_TY_PTR && nt9.id >= 0 &&
+             (size_t)nt9.id < l->mod->ptr_count &&
+             l->mod->ptrs[nt9.id].elem_type == RS_TY_U8) ||
+            (nt9.kind == RS_TY_ARRAY && nt9.len > 0 &&
+             element(l, nt9).kind == RS_TY_U8);
+
+        if (slice_needle9) {
+            Wire nd9, nl9;
+
+            str_ptr_len(l, list->items[0], needle9, &nd9, &nl9);
+            return str_search9(l, a.w, a.hi != WIRE_NONE ? a.hi : num(0), nd9, nl9, 0);
+        }
+    }
+
     if ((a.type.kind == RS_TY_SLICE || a.type.kind == RS_TY_ARRAY) &&
         list->count == 1 &&
         e->u.method_call.name_len == 13 &&

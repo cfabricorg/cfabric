@@ -71,6 +71,8 @@ issue-21384.rs
 trait-static-method-overwriting.rs
 namespaced-enum-glob-import.rs
 range.rs
+issue-24313.rs
+issue-3109.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs

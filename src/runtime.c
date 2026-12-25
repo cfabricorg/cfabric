@@ -935,6 +935,8 @@ long cf_rust_fmt_f32(char *buf, float v) {
 }
 
 void cf_rust_panic(int line) {
+    fprintf(stderr, "panicked at 'explicit panic'\n");
+    fflush(stderr);
     if (cf_panic_sp > 0) {
         void *jb = cf_panic_jbs[--cf_panic_sp];
         longjmp((jmp_buf *)jb, 1);

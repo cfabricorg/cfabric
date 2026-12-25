@@ -1444,7 +1444,7 @@ static bool fmt_debug_call(Lower *l, Value v, Wire fmtframe) {
     }
     int fid = find_user_trait_method(l, bt, "fmt", type(RS_TY_INFER, -1));
     if (fid < 0) {
-        bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY ||
+        bool derived = bt.kind == RS_TY_SLICE || bt.kind == RS_TY_ARRAY || bt.kind == RS_TY_TUPLE ||
                        (bt.kind == RS_TY_STRUCT && bt.id >= 0 &&
                         (size_t)bt.id < l->mod->struct_count &&
                         l->mod->structs[bt.id].name_len >= 3 &&
