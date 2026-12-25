@@ -9527,6 +9527,30 @@ def test_general_blanket_impl_str():
     run_rs(src, expect_out="ok")
 
 
+def test_general_user_box_shadow():
+    # A user `struct Box` shadows the prelude Box: instances interned
+    # from the prelude definition must rebuild against the user
+    # definition, and wrapper unwrapping must not steal receivers
+    # that have real methods (GetRef::get on the user Box).
+    src = (
+        "trait GetRef<T> { fn get(&self) -> &T; }\n"
+        "#[derive(Copy, Clone)]\n"
+        "struct Box<T> { t: T }\n"
+        "impl<T: Clone> GetRef<T> for Box<T> {\n"
+        "    fn get(&self) -> &T { &self.t }\n"
+        "}\n"
+        "fn add<G: GetRef<isize>>(g1: G, g2: G) -> isize {\n"
+        "    *g1.get() + *g2.get()\n"
+        "}\n"
+        "fn main() {\n"
+        "    let b1 = Box { t: 3isize };\n"
+        "    assert_eq!(add(b1, b1), 6);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9903,6 +9927,7 @@ def main():
     test_general_trait_map_method()
     test_general_trait_method_mut_capture()
     test_general_blanket_impl_str()
+    test_general_user_box_shadow()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

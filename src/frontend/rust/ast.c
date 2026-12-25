@@ -489,13 +489,16 @@ int rs_find_const(const RsModule *mod, const char *name, size_t len) {
 }
 
 int rs_find_enum(const RsModule *mod, const char *name, size_t len) {
+    int found = -1;
     for (size_t i = 0; i < mod->enum_count; i++) {
         const RsEnumDef *ed = &mod->enums[i];
         if (ed->name_len == len && memcmp(ed->name, name, len) == 0) {
-            return (int)i;
+            /* User definitions shadow prelude ones of the same name. */
+            if (!ed->is_prelude) return (int)i;
+            if (found < 0) found = (int)i;
         }
     }
-    return -1;
+    return found;
 }
 
 int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
@@ -510,13 +513,17 @@ int rs_find_enum_variant(const RsEnumDef *ed, const char *name, size_t len) {
 }
 
 int rs_find_struct(const RsModule *mod, const char *name, size_t len) {
+    int found = -1;
     for (size_t i = 0; i < mod->struct_count; i++) {
         const RsStructDef *sd = &mod->structs[i];
         if (sd->name_len == len && memcmp(sd->name, name, len) == 0) {
-            return (int)i;
+            /* User definitions shadow prelude ones of the same name
+             * (e.g. a user `struct Box<T>` vs the prelude Box). */
+            if (!sd->is_prelude) return (int)i;
+            if (found < 0) found = (int)i;
         }
     }
-    return -1;
+    return found;
 }
 
 RsTypeKind rs_parse_type_name(const char *s, size_t len) {

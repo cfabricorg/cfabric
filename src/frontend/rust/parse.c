@@ -26770,9 +26770,20 @@ static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
 
                           mod->structs[existing].is_prelude)) {
 
+        bool was_prelude_s = mod->structs[existing].is_prelude;
+
         mod->structs[existing] = sd;
 
         mod->structs[existing].placeholder = false;
+
+        /* Instances interned from the prelude definition carry its
+         * field layout; mark them placeholder so they rebuild
+         * against the user definition below. */
+        if (was_prelude_s)
+            for (size_t i = 0; i < mod->struct_count; i++)
+                if (mod->structs[i].is_instance &&
+                    mod->structs[i].template_sid == existing)
+                    mod->structs[i].from_placeholder = true;
 
         for (size_t i = 0; i < mod->struct_count; i++) {
 
@@ -26828,9 +26839,17 @@ static int store_or_replace_enum(RsModule *mod, RsEnumDef ed) {
 
                           mod->enums[existing].is_prelude)) {
 
+        bool was_prelude_e = mod->enums[existing].is_prelude;
+
         mod->enums[existing] = ed;
 
         mod->enums[existing].placeholder = false;
+
+        if (was_prelude_e)
+            for (size_t i = 0; i < mod->enum_count; i++)
+                if (mod->enums[i].is_instance &&
+                    mod->enums[i].template_eid == existing)
+                    mod->enums[i].from_placeholder = true;
 
         for (size_t i = 0; i < mod->enum_count; i++) {
 

@@ -137,3 +137,4 @@ struct-order-of-eval-1.rs
 trait-generic.rs
 static-impl.rs
 where-clauses.rs
+regions-early-bound-used-in-bound.rs

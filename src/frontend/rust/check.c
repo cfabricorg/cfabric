@@ -15137,7 +15137,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 (wml == 4 && memcmp(wmn, "take", 4) == 0) ||
                 (wml == 3 && memcmp(wmn, "get", 3) == 0) ||
                 (wml == 3 && memcmp(wmn, "set", 3) == 0);
-            if (wrapper_containerish) {
+            if (wrapper_containerish &&
+                !find_receiver_method(ctx, recv, wmn, wml)) {
                 for (int wi = 0; wi < 4; wi++) {
                     if (wt != RS_TY_STRUCT || wsid < 0 ||
                         (size_t)wsid >= ctx->mod->struct_count)
