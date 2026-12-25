@@ -1277,6 +1277,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                             scalar(RS_TY_PTR), &sz, 1);
             if (val.type.kind == RS_TY_ARRAY) {
                 copy_bytes(mem, val.w, esz * val.type.len);
+                temp_unregister(l, val.w);
             } else {
                 Wire margs[3] = { mem, val.w, sz };
                 (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
@@ -1292,6 +1293,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         Wire sz = num(bytes);
         Wire mem = call(l, true, runtime_alloc_fn("malloc", 1, true), scalar(RS_TY_PTR), &sz, 1);
         put(l, mem, 0, val);
+            temp_unregister(l, val.w);
         Wire dest = frame(l, t);
         store(scalar(RS_TY_PTR), dest, 0, mem);
         return value(t, dest);
@@ -7246,7 +7248,7 @@ static Value method(Lower *l, const RsExpr *e) {
         if (!list->count && (named(mn, ml, "not") || named(mn, ml, "neg"))) {
             bool neg = named(mn, ml, "neg");
             if (a.type.kind == RS_TY_BOOL && !neg)
-                return value(a.type, op1(OP_LNOT, a.w));
+                return value(a.type, op1(OP_LNOT, cmp(CC_NE, a.w, num(0))));
             if (fp(a.type) && neg)
                 return value(a.type, node(OP_FNEG, FLAG_PURE | flags(a.type), 0,
                                            a.w, WIRE_NONE, WIRE_NONE, 0));
@@ -11119,6 +11121,26 @@ static Value expression(Lower *l, const RsExpr *e) {
                      l->local_name_lens[e->binding] == e->u.var.len &&
                      memcmp(l->local_names[e->binding], e->u.var.name,
                             e->u.var.len) == 0;
+            /* Statics whose checker binding does not resolve to a
+             * lowering local (constant flag lost through mono /
+             * macro cloning): read the static storage directly
+             * instead of defaulting. Locals shadowing the name are
+             * bound above and never reach here. */
+            {
+                int cid9 = rs_find_const(l->mod, e->u.var.name, e->u.var.len);
+                if (cid9 >= 0 && const_is_storage_static(l, (unsigned)cid9)) {
+                    Wire saddr9 = static_global_addr(l, (unsigned)cid9);
+                    bool want_len9 = t.kind == RS_TY_SLICE;
+                    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+                        (size_t)t.id < l->mod->ptr_count &&
+                        l->mod->ptrs[t.id].elem_type == RS_TY_SLICE)
+                        want_len9 = true;
+                    if (want_len9)
+                        return (Value){t, saddr9,
+                                       num((int64_t)static_array_len(l, (unsigned)cid9))};
+                    return fetch(l, t, saddr9, 0);
+                }
+            }
         if (e->binding == (unsigned)-1) {
             RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, e->span);
             return default_value(l, t);
@@ -11275,7 +11297,10 @@ static Value expression(Lower *l, const RsExpr *e) {
         if (fp(t) && neg) return value(t, node(OP_FNEG, FLAG_PURE | flags(t), 0, v.w, WIRE_NONE, WIRE_NONE, 0));
         if (v.w == WIRE_NONE || record(l, t) || pair(t) || fp(t))
             cf_micro_diag_error_at(e->span.line, e->span.col, "invalid unary operand");
-        if (t.kind == RS_TY_BOOL) return value(t, op1(OP_LNOT, v.w));
+        if (t.kind == RS_TY_BOOL)
+            /* Normalize first: an 8-bit bool load LNOTs to ...FE,
+             * which a branch would read as true. */
+            return value(t, op1(OP_LNOT, cmp(CC_NE, v.w, num(0))));
         return value(t, narrow(t, op1(neg ? OP_NEG : OP_BITNOT, v.w)));
     }
     case RS_EXPR_BINARY: {

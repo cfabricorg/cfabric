@@ -8129,6 +8129,29 @@ def test_general_struct_field_drops():
     run_rs(src, expect_out="ok")
 
 
+def test_general_static_mut_fold():
+    # fold_expr substituted a static mut's initializer literal
+    # for every read, so !RAN folded to true (its initial value)
+    # even after RAN was set -- assert!(RAN) always failed.
+    # Mutable statics must read storage, not fold. Also pin the
+    # bool NOT normalization for 8-bit static loads.
+    src = (
+        "static mut RAN: bool = false;\n"
+        "static mut N: i32 = 0;\n"
+        "fn main() {\n"
+        "    unsafe { RAN = true; N = 3; }\n"
+        "    assert!(RAN);\n"
+        "    assert!(!RAN == false);\n"
+        "    assert_eq!(RAN, true);\n"
+        "    assert_eq!(N, 3);\n"
+        "    unsafe { RAN = false; }\n"
+        "    assert!(!RAN);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8445,6 +8468,7 @@ def main():
     test_general_digit_sum_blanket()
     test_general_slice_temp_drops()
     test_general_struct_field_drops()
+    test_general_static_mut_fold()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

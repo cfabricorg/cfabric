@@ -12,7 +12,11 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
         if (e->constant) {
             const RsConstDef *cd = &ctx->consts[e->constant - 1];
             const RsExpr *v = cd->value;
-            if (v && (v->kind == RS_EXPR_INT || v->kind == RS_EXPR_FLOAT || v->kind == RS_EXPR_BOOL)) {
+            /* Mutable statics have storage that writes update at
+             * runtime; substituting the initializer would read the
+             * initial value forever (e.g. !RAN folded to true after
+             * RAN was set). Only true constants fold. */
+            if (!cd->is_static && v && (v->kind == RS_EXPR_INT || v->kind == RS_EXPR_FLOAT || v->kind == RS_EXPR_BOOL)) {
                 RsExpr *c = rs_alloc(&ctx->arena, sizeof(*c));
                 *c = *v;
                 c->span = e->span;
