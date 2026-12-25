@@ -8873,6 +8873,7 @@ static void specialize_host_closures(RsModule *mod, RsFn *inst,
 
 
         cf.mono_instantiated = true;
+        cf.template_fidx = fidx;
 
 
 
