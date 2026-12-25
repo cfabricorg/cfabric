@@ -3,11 +3,11 @@
 Build with `make` and start the stdio server with:
 
 ```sh
-cfabric lsp
+cflsp
 ```
 
-Use `./cfabric lsp` from the build directory, or install with `make install`.
-The installed executable is named `cfabric` (not `cf`). The server reads
+Use `./cflsp` from the build directory, or install with `make install`.
+`cfabric lsp` remains an equivalent compatibility entry point. The server reads
 LSP JSON-RPC messages from stdin and writes framed responses to stdout.
 It does not accept a network connection.
 
@@ -60,15 +60,15 @@ or a package's configured external toolchain.
 ## Vim
 
 Install [vim-lsp](https://github.com/prabirshrestha/vim-lsp) and put this
-in your `vimrc`. Make sure `cfabric` and `cfpkg` are on PATH.
+in your `vimrc`. Make sure `cflsp` and `cfpkg` are on PATH.
 
 ```vim
-if executable('cfabric')
+if executable('cflsp')
   augroup cfabric_lsp
     autocmd!
     autocmd User lsp_setup call lsp#register_server({
           \ 'name': 'cfabric',
-          \ 'cmd': {server_info->['cfabric', 'lsp']},
+          \ 'cmd': {server_info->['cflsp']},
           \ 'allowlist': ['c', 'typescript'],
           \ 'root_uri': {server_info->lsp#utils#path_to_uri(getcwd())},
           \ })
@@ -85,7 +85,7 @@ No language-server plugin is needed. Add to `init.lua`:
 
 ```lua
 vim.lsp.config('cfabric', {
-  cmd = { 'cfabric', 'lsp' },
+  cmd = { 'cflsp' },
   filetypes = { 'c', 'typescript' },
   root_markers = { 'cfabric.toml', '.git' },
 })
@@ -124,8 +124,7 @@ let client;
 
 exports.activate = function () {
   client = new LanguageClient('cfabric', 'CFabric', {
-    command: 'cfabric',
-    args: ['lsp'],
+    command: 'cflsp',
     transport: TransportKind.stdio
   }, {
     documentSelector: [

@@ -41,7 +41,7 @@ jobs:
           set -eu
           pkg="cfabric-${TAG}-${{ matrix.name }}"
           mkdir -p "dist/$pkg"
-          cp cfabric VERSION LICENSE README.md "dist/$pkg/"
+          cp cfabric cflsp cfpkg VERSION LICENSE README.md "dist/$pkg/"
           cp include/cfabric.h "dist/$pkg/"
           if [ -f libcfabric.dylib ]; then
             cp libcfabric.dylib "dist/$pkg/"

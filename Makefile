@@ -164,6 +164,8 @@ CLI_OBJS := $(call wren_obj_path,$(CLI_SRCS))
 LIB_OBJS := $(call wren_obj_path,$(LIB_SRCS))
 
 TARGET   := cfabric
+LSP_TARGET := cflsp
+LSP_OBJS := $(filter-out build/main.o,$(CLI_OBJS)) build/lsp/main.o
 
 # cfpkg is a standalone zero-dependency package/build tool. It does not link
 # against the compiler or depend on which FRONTENDS were selected.
@@ -229,7 +231,7 @@ endif
         demo-gameboy-web demo-gameboy-web-serve fpga-mosaic netlist-graph \
         doom-progress doom-link doom-graph doom-run doom-play doom-wad
 
-all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET)
+all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) $(LSP_TARGET)
 
 lib: $(LIB_TARGET)
 
@@ -295,7 +297,10 @@ endif
 # -MMD -MP (see CFLAGS) keeps a .d beside every .o, so a header edit rebuilds
 # whatever includes it -- including headers added later, which the previous
 # hand-written two-header prerequisite list would have silently missed.
--include $(CLI_OBJS:.o=.d) $(LIB_OBJS:.o=.d) $(X64_CLI_OBJS:.o=.d) $(X64_LIB_OBJS:.o=.d)
+-include build/lsp/main.d $(CLI_OBJS:.o=.d) $(LIB_OBJS:.o=.d) $(X64_CLI_OBJS:.o=.d) $(X64_LIB_OBJS:.o=.d)
+
+$(LSP_TARGET): $(LSP_OBJS)
+	$(CC) $(CFLAGS) -o $@ $(LSP_OBJS) $(LDFLAGS)
 
 $(TARGET): $(CLI_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(CLI_OBJS) $(LDFLAGS)
@@ -956,7 +961,7 @@ test-rust: all
 	python3 tests/frontends/micro/test_microrust.py
 # Protocol tests use the ordinary CLI, and exercise C and TypeScript when enabled.
 .PHONY: test-lsp
-test-lsp: $(TARGET) $(CFPKG_TARGET)
+test-lsp: $(TARGET) $(CFPKG_TARGET) $(LSP_TARGET)
 	python3 tests/integration/test_lsp.py "$(filter c ts,$(FRONTENDS))"
 
 test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
@@ -1348,7 +1353,7 @@ demo-juggler-ham: tigr_cocoa
 	./tigr_cocoa --define JUGGLER_HAM=1 $(JUGGLER_PARTS) --cart examples/c/juggler/juggler_cart.c
 
 clean:
-	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfabric-x64 libcfabric-x64.dylib \
+	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) $(LSP_TARGET) cfabric-x64 libcfabric-x64.dylib \
 	       tigr_sdl tigr_cocoa doom_mac \
 	       tigr_demo.ppm juggler.ppm prog.wasm doom_frame.ppm cf_hosted_surface.tmp
 
@@ -1418,6 +1423,7 @@ install: all
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/include
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/lib/pkgconfig
 	$(INSTALL) -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
+	$(INSTALL) -m 755 $(LSP_TARGET) $(DESTDIR)$(PREFIX)/bin/$(LSP_TARGET)
 	$(INSTALL) -m 755 $(CFPKG_TARGET) $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET)
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
 	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h
@@ -1430,6 +1436,7 @@ endif
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(TARGET) \
+	      $(DESTDIR)$(PREFIX)/bin/$(LSP_TARGET) \
 	      $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET) \
 	      $(DESTDIR)$(PREFIX)/include/cfabric.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-ts.h \
