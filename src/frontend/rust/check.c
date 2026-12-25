@@ -422,6 +422,25 @@ static bool trait_inherits_builtin_any(const RsModule *mod, const RsTraitDef *td
 static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
                                 int sid) {
     if (!e) return;
+    /* Record the expected type on calls so generic resolution
+
+     * can bind return type parameters from context. */
+
+    if ((e->kind == RS_EXPR_CALL ||
+
+         (e->kind == RS_EXPR_PATH && e->u.path.is_call)) &&
+
+        !rs_type_is_unresolved(ty) && ty != RS_TY_VOID &&
+
+        rs_type_is_unresolved(e->type)) {
+
+        e->type = ty;
+
+        e->struct_id = sid;
+
+    }
+
+
     if (e->kind == RS_EXPR_CALL && ty == RS_TY_TUPLE && sid >= 0 &&
         (size_t)sid < mod->tuple_count &&
         ((e->u.call.name_len == 7 && memcmp(e->u.call.name, "channel", 7) == 0) ||
@@ -6079,8 +6098,35 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
-            if (fn->type_param_count > 0 && fn->template_fidx < 0 &&
-                e->explicit_type_count > 0 && !fn->generic_impl_body) {
+            bool want_inst7 = fn->type_param_count > 0 && fn->template_fidx < 0 &&
+
+                !fn->generic_impl_body &&
+
+                (e->explicit_type_count > 0 ||
+
+                 (fn->ret_type == RS_TY_INFER &&
+
+                  rs_type_param_sid_index(fn->ret_struct_id) >= 0 &&
+
+                  !rs_type_is_unresolved(e->type)));
+
+
+            /* Mono copy whose return type stayed a template sentinel
+
+             * (bound only by the expected result type): instantiate
+
+             * the template with that binding. */
+
+            if (!want_inst7 && fn->mono_instantiated && fn->template_fidx >= 0 &&
+
+                rs_type_is_unresolved(fn->ret_type) &&
+
+                !rs_type_is_unresolved(e->type))
+
+                want_inst7 = true;
+
+
+            if (want_inst7) {
                 /* Direct call to a generic template (e.g. turbofish assoc
                  * fn `MyBar::gm::<f64>()` resolved by name at parse time):
                  * instantiate it with the explicit arguments. */
@@ -6098,7 +6144,38 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     ges7[ti7] = -1;
                     ga7[ti7] = 0;
                 }
-                int tpl_idx7 = (int)(fn - ctx->mod->fns);
+                if (e->explicit_type_count == 0) {
+
+                    int rpi7 = -1;
+
+
+                    if (fn->mono_instantiated && fn->template_fidx >= 0) {
+
+                        for (size_t k7 = 0; k7 < fn->template_arg_count && k7 < 8; k7++) {
+
+                            if (rs_type_is_unresolved(fn->template_args[k7])) { rpi7 = (int)k7; break; }
+
+                        }
+
+                    } else if (fn->ret_type == RS_TY_INFER) {
+
+                        rpi7 = rs_type_param_sid_index(fn->ret_struct_id);
+
+                    }
+
+                    if (rpi7 >= 0 && rpi7 < 8) {
+
+                        gt7[rpi7] = e->type;
+
+                        gs7[rpi7] = e->struct_id;
+
+                    }
+
+                }
+
+
+                int tpl_idx7 = fn->template_fidx >= 0 ? fn->template_fidx
+                               : (int)(fn - ctx->mod->fns);
                 int owner7 = fn->module_id;
                 size_t mlen7 = 0;
                 const char *mname7 = rs_mono_instantiate_fn(
@@ -8305,6 +8382,189 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+            /* Assoc fn without a receiver (`NumCast::from(1)`): dispatch
+
+             * by expected return type, else the sole impl candidate. */
+
+            if (!e->callee) {
+
+                /* Expected Self type from the enclosing instantiation:
+
+                 * the copy's return slot bound to a concrete type. */
+
+                RsTypeKind expks9[12];
+
+                int expss9[12];
+
+                size_t nexp9 = 0;
+
+
+                expks9[nexp9] = e->type;
+
+                expss9[nexp9++] = e->struct_id;
+
+                if (ctx->fn && ctx->fn->template_fidx >= 0) {
+
+                    if (rs_type_is_unresolved(ctx->fn->ret_type)) {
+
+                        int slot9 = rs_type_param_sid_index(ctx->fn->ret_struct_id);
+
+
+                        if (slot9 >= 0 && slot9 < (int)ctx->fn->template_arg_count &&
+
+                            nexp9 < 12) {
+
+                            expks9[nexp9] = ctx->fn->template_args[slot9];
+
+                            expss9[nexp9++] = ctx->fn->template_arg_sids[slot9];
+
+                        }
+
+                    } else if (nexp9 < 12) {
+
+                        expks9[nexp9] = ctx->fn->ret_type;
+
+                        expss9[nexp9++] = ctx->fn->ret_struct_id;
+
+                    }
+
+                    for (size_t ai9 = 0; ai9 < ctx->fn->template_arg_count && nexp9 < 12; ai9++) {
+
+                        expks9[nexp9] = ctx->fn->template_args[ai9];
+
+                        expss9[nexp9++] = ctx->fn->template_arg_sids[ai9];
+
+                    }
+
+                }
+
+
+                const RsFn *cand9 = NULL;
+
+                int ncand9 = 0;
+
+                for (size_t ti9 = 0; ti9 < ctx->mod->trait_impl_count; ti9++) {
+
+                    const RsTraitImpl *impl9 = &ctx->mod->trait_impls[ti9];
+
+
+                    if (impl9->is_template ||
+
+                        impl9->trait_len != td->name_len ||
+
+                        memcmp(impl9->trait_name, td->name, td->name_len) != 0)
+
+                        continue;
+
+                    {
+
+                        char im9[512];
+
+                        size_t tl9 = impl9->type_len < 400 ? impl9->type_len : 400;
+
+                        size_t ml9 = e->u.path.member_len < 100 ? e->u.path.member_len : 100;
+
+
+                        memcpy(im9, impl9->type_name, tl9);
+
+                        im9[tl9] = '_';
+
+                        im9[tl9 + 1] = '_';
+
+                        memcpy(im9 + tl9 + 2, e->u.path.member, ml9);
+
+                        const RsFn *cf9 = find_fn_incl_generic(ctx->mod, im9,
+
+                                                              tl9 + 2 + ml9);
+
+
+                        if (!cf9 || cf9->param_count != e->u.path.args.count) continue;
+
+                        for (size_t ei9 = 0; ei9 < nexp9; ei9++) {
+
+                            RsTypeKind expk9 = expks9[ei9];
+
+                            int exps9 = expss9[ei9];
+
+                            const char *en9 = NULL;
+
+                            size_t enl9 = 0;
+
+
+                            if (rs_type_is_unresolved(expk9)) continue;
+
+                            if (expk9 == RS_TY_STRUCT && exps9 >= 0 &&
+
+                                (size_t)exps9 < ctx->mod->struct_count) {
+
+                                en9 = ctx->mod->structs[exps9].name;
+
+                                enl9 = ctx->mod->structs[exps9].name_len;
+
+                            } else if (expk9 >= RS_TY_BOOL && expk9 <= RS_TY_F64) {
+
+                                en9 = rs_type_name(expk9);
+
+                                enl9 = strlen(en9);
+
+                            }
+
+                            if (en9 && impl9->type_len == enl9 &&
+
+                                !memcmp(impl9->type_name, en9, enl9)) {
+
+                                cand9 = cf9;
+
+                                ncand9 = 1;
+
+                                break;
+
+                            }
+
+                        }
+
+                        if (ncand9 == 1) break;
+
+
+
+
+                        ncand9++;
+
+                        if (!cand9) cand9 = cf9;
+
+                        if (e->type == cf9->ret_type &&
+
+                            e->struct_id == cf9->ret_struct_id) {
+
+                            cand9 = cf9;
+
+                            ncand9 = 1;
+
+                            break;
+
+                        }
+
+                    }
+
+                }
+
+                if (cand9 && ncand9 == 1) {
+
+                    refine_callee_params_from_args(ctx->mod, cand9,
+
+                                                   &e->u.path.args);
+
+                    e->callee = cand9;
+
+                    e->type = cand9->ret_type;
+
+                    e->struct_id = cand9->ret_struct_id;
+
+                }
+
+            }
+
+
             if (!e->callee && e->qual_trait_name &&
                 !rs_type_is_unresolved(e->qual_self_type)) {
                 /* `<Self as Trait>::method()` with no receiver argument:
@@ -9551,6 +9811,81 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 const RsFn *ifn5 = mname5 ? find_fn(ctx->mod, mname5, mlen5) : NULL;
                 if (ifn5) fn = ifn5;
             }
+            /* Trait-qualified assoc call (`NumCast::from(1)`): search
+
+             * the trait's impls for a matching method fn. */
+
+            if (rs_find_trait(ctx->mod, e->u.path.type_name,
+
+                                       e->u.path.type_len) >= 0) {
+
+                const RsFn *cand9 = NULL;
+
+
+                for (size_t ti9 = 0; ti9 < ctx->mod->trait_impl_count; ti9++) {
+
+                    const RsTraitImpl *impl9 = &ctx->mod->trait_impls[ti9];
+
+
+                    if (impl9->is_template ||
+
+                        impl9->trait_len != e->u.path.type_len ||
+
+                        memcmp(impl9->trait_name, e->u.path.type_name,
+
+                               e->u.path.type_len) != 0)
+
+                        continue;
+
+                    {
+
+                        char mb9[1024];
+
+                        size_t tl9 = impl9->type_len < 800 ? impl9->type_len : 800;
+
+                        size_t ml9 = e->u.path.member_len < 160 ? e->u.path.member_len : 160;
+
+
+                        memcpy(mb9, impl9->type_name, tl9);
+
+                        mb9[tl9] = '_';
+
+                        mb9[tl9 + 1] = '_';
+
+                        memcpy(mb9 + tl9 + 2, e->u.path.member, ml9);
+
+                        const RsFn *cf9 = find_fn_incl_generic(ctx->mod, mb9, tl9 + 2 + ml9);
+
+
+                        if (!cf9 || cf9->param_count != e->u.path.args.count) continue;
+
+                        if (cand9 && e->u.path.args.count > 0 &&
+
+                            !assoc_candidate_arg0_matches(ctx->mod, cf9,
+
+                                                        e->u.path.args.items[0]))
+
+                            continue;
+
+                        cand9 = cf9;
+
+                        if (e->u.path.args.count == 0 ||
+
+                            assoc_candidate_arg0_matches(ctx->mod, cf9,
+
+                                                       e->u.path.args.items[0]))
+
+                            break;
+
+                    }
+
+                }
+
+                if (cand9) fn = cand9;
+
+            }
+
+
             if (!fn) {
                 RsTypeKind aat[8];
                 int aas[8];

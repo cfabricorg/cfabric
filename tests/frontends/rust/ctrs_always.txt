@@ -50,6 +50,11 @@ packed-struct-generic-layout.rs
 packed-tuple-struct-layout.rs
 shift.rs
 signed-shift-const-eval.rs
+trait-inheritance-num3.rs
+trait-inheritance-num5.rs
+trait-inheritance-self-in-supertype.rs
+trait-inheritance-static.rs
+trait-inheritance-static2.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs

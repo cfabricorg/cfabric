@@ -6695,6 +6695,30 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_trait_qualified_assoc_dispatch():
+    # Trait-qualified assoc calls (`NumCast::from(1)`) dispatch to
+    # the impl by expected return type / enclosing instantiation,
+    # and generic fns whose type parameter comes only from the
+    # expected result type are instantiated from the template.
+    src = (
+        "trait NumCast { fn from(i: i32) -> Option<Self>; }\n"
+        "trait NumExt: NumCast {}\n"
+        "impl NumExt for f32 {}\n"
+        "impl NumExt for isize {}\n"
+        "impl NumCast for f32 { fn from(i: i32) -> Option<f32> { Some(i as f32) } }\n"
+        "impl NumCast for isize { fn from(i: i32) -> Option<isize> { Some(i as isize) } }\n"
+        "fn num_eq_one<T: NumExt>() -> T { NumCast::from(1).unwrap() }\n"
+        "fn main() {\n"
+        "    let v: Option<f32> = NumCast::from(1);\n"
+        "    assert_eq!(v, Some(1.0));\n"
+        "    let w: isize = num_eq_one();\n"
+        "    assert_eq!(w, 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_narrow_arith_and_signed_const_shift():
     # Sub-64-bit arithmetic results wrap to the result type width,
     # and const-eval shifts/division honor signedness (enum
@@ -7397,6 +7421,7 @@ def main():
     test_general_vec_swap_and_ranges()
     test_general_transmute_array_length()
     test_general_narrow_arith_and_signed_const_shift()
+    test_general_trait_qualified_assoc_dispatch()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
