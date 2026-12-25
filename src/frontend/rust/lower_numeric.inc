@@ -1056,6 +1056,22 @@ static Value convert(Lower *l, Type t, Value v) {
         Wire len = load(scalar(RS_TY_USIZE), v.w, 8);
         return (Value){t, ptr, len};
     }
+    if (t.kind == RS_TY_SLICE && from.kind == RS_TY_STRUCT &&
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count) {
+        /* Vec<T>/String autoderef to a slice value: build the
+         * (data, len) pair from the container handle. */
+        Type vt9;
+        if (lower_vec_info(l, from, &vt9))
+            return (Value){t, vec_data_field(l, v.w), vec_len_field(l, v.w)};
+        const RsStructDef *fsd9 = &l->mod->structs[from.id];
+        if (lower_container_name_starts(fsd9->name, fsd9->name_len, "String")) {
+            Wire data9 = load(scalar(RS_TY_PTR), v.w, 0);
+            Wire len9 = data9 != WIRE_NONE
+                ? call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data9, 1)
+                : num(0);
+            return (Value){t, data9, len9};
+        }
+    }
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count &&
         from.kind == RS_TY_ARRAY &&
@@ -1137,6 +1153,27 @@ static Value convert(Lower *l, Type t, Value v) {
     }
     if (t.kind == RS_TY_PTR && from.kind == RS_TY_SLICE) {
         return value(t, v.w);
+    }
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < l->mod->ptr_count &&
+        l->mod->ptrs[t.id].elem_type == RS_TY_SLICE &&
+        from.kind == RS_TY_STRUCT && from.id >= 0 &&
+        (size_t)from.id < l->mod->struct_count) {
+        /* &Vec<T>/&String autoderef to a fat &[T]/&str pointer: build
+         * the (data, len) pair instead of passing the struct frame
+         * address, which a by-value &[T] receiver would misread as
+         * an empty slice. */
+        Type vt9;
+        if (lower_vec_info(l, from, &vt9))
+            return (Value){t, vec_data_field(l, v.w), vec_len_field(l, v.w)};
+        const RsStructDef *fsd9 = &l->mod->structs[from.id];
+        if (lower_container_name_starts(fsd9->name, fsd9->name_len, "String")) {
+            Wire data9 = load(scalar(RS_TY_PTR), v.w, 0);
+            Wire len9 = data9 != WIRE_NONE
+                ? call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), &data9, 1)
+                : num(0);
+            return (Value){t, data9, len9};
+        }
     }
     if (t.kind == RS_TY_PTR && record(l, from)) {
         return value(t, v.w);

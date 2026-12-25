@@ -2423,7 +2423,9 @@ static int find_local_binding(Lower *l, const char *name, size_t len) {
  * their captured variables as trailing parameters, so forward the current
  * lexical bindings for those parameters at the call site. */
 static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) {
+
     const RsFn *fn = &l->mod->fns[fid];
+
     Wire full[MAX_CALL_ARGS];
     unsigned fnargs = 0;
     bool hidden = indirect_result(l, ret);
@@ -3384,10 +3386,27 @@ static void iter_append_item_args(Lower *l, Value item, const RsFn *fn,
     }
     Type pt = param_type(&fn->params[pstart]);
     Value cv = convert(l, pt, item);
+    /* A synthetic deref-pattern parameter patched to pointer-to-item
+     * type: convert() above already framed the item and returned its
+     * address, so spilling again would make the callee load the
+     * intermediate pointer instead of the item. */
+    bool dp_ptr9 = fn->params[pstart].name_len >= 7 &&
+
+        memcmp(fn->params[pstart].name, "_rs_dp_", 7) == 0 &&
+        pt.kind == RS_TY_PTR && pt.id >= 0 &&
+        (size_t)pt.id < l->mod->ptr_count &&
+        !l->mod->ptrs[pt.id].is_fn &&
+        l->mod->ptrs[pt.id].elem_type == item.type.kind &&
+        l->mod->ptrs[pt.id].elem_struct_id == item.type.id &&
+        !record(l, item.type);
+
+
+
     if ((fn->params[pstart].is_ref ||
          (fn->params[pstart].name_len >= 7 &&
-          memcmp(fn->params[pstart].name, "_rs_dp_", 7) == 0)) &&
-        !record(l, pt)) {
+          memcmp(fn->params[pstart].name, "_rs_dp_", 7) == 0 &&
+          pt.kind == RS_TY_PTR)) &&
+        !record(l, pt) && !dp_ptr9) {
         Wire tmp9 = frame(l, pt);
 
         put(l, tmp9, 0, cv);
@@ -4587,6 +4606,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
             if (call_arity > item_pstart)
                 iter_append_item_args(l, item, cf, item_pstart,
                                       call_arity - item_pstart, argv, &n);
+
             Value nv = call_fn_value(l, fid, rt, argv, n);
             put(l, accw9, 0, nv);
         }
@@ -4643,6 +4663,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
             unsigned n = 0;
             if (call_arity > 0)
                 iter_append_item_args(l, item, cf, 0, call_arity, argv, &n);
+
             (void)call_fn_value(l, fid, scalar(RS_TY_VOID), argv, n);
             jump(loop);
             mark(done);
@@ -10845,6 +10866,8 @@ static Value expression(Lower *l, const RsExpr *e) {
                 return value(scalar(RS_TY_PTR), num(0));
         }
         Binding b = l->locals[e->binding];
+
+
         if (e->moves && b.live != WIRE_NONE) live_write(l, b.live, 0);
         return get(l, b);
     }
@@ -10942,6 +10965,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                 return (Value){t, data9, len9};
 
             }
+
 
 
             if (v.type.kind != RS_TY_PTR) return v;

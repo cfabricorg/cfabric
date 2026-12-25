@@ -11061,6 +11061,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     }
     case RS_EXPR_METHOD_CALL: {
+
         check_expr(ctx, e->u.method_call.receiver);
         RsExpr *mrecv = e->u.method_call.receiver;
         /* Exact-receiver trait impls on reference targets
@@ -16345,6 +16346,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         memcpy(mangled + ctlen + 2, e->u.method_call.name, mlen);
         size_t flen = ctlen + 2 + mlen;
         const RsFn *fn = find_fn(ctx->mod, mangled, flen);
+
         if (!fn) fn = find_fn_incl_generic(ctx->mod, mangled, flen);
         if (!fn || fn->param_count != e->u.method_call.args.count + 1)
             fn = find_overloaded_method(ctx->mod, tname, ctlen,
@@ -16389,6 +16391,49 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                            recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
                                            (size_t)recv->struct_id < ctx->mod->ptr_count &&
                                            ctx->mod->ptrs[recv->struct_id].is_fn);
+        if (!fn && recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+            (size_t)recv->struct_id < ctx->mod->struct_count &&
+            ctx->mod->structs[recv->struct_id].is_instance) {
+            /* Instantiate the receiver instance's generic impls (e.g.
+             * Vec<T>'s Deref) so autoderef resolution below can find
+             * them by their instance-mangled names. */
+            rs_activate_struct_instance_force(ctx->mod, recv->struct_id);
+            fn = find_fn(ctx->mod, mangled, flen);
+            if (!fn) fn = find_fn_incl_generic(ctx->mod, mangled, flen);
+        }
+        if (!fn && recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+            (size_t)recv->struct_id < ctx->mod->struct_count) {
+            /* Vec/String autoderef to a slice has no real deref fn
+             * (lowering builds the slice pair); when the method lives
+             * on the &[Elem] ref-target impl, resolve it directly and
+             * let invoke()'s receiver conversion build the pair. */
+            const RsStructDef *rsd9 = &ctx->mod->structs[recv->struct_id];
+            bool is_vec9 = type_name_starts_with_ident(rsd9->name, rsd9->name_len, "Vec") ||
+
+                type_name_starts_with_ident(rsd9->name, rsd9->name_len, "String");
+
+            if (is_vec9 && rsd9->is_instance && rsd9->template_arg_count >= 1) {
+                const char *en9 = rs_type_name(rsd9->template_args[0]);
+                static const char *const k_el9[5] = { NULL, "isize", "i64", "usize", "u64" };
+                for (size_t ai9 = 0; ai9 < 5 && !fn; ai9++) {
+                    const char *enm9 = ai9 == 0 ? en9 : k_el9[ai9];
+                    if (ai9 > 0 && strcmp(enm9, en9) == 0) continue;
+                    if (ai9 > 0 && !((ai9 == 1 && strcmp(en9, "i64") == 0) ||
+                                     (ai9 == 2 && strcmp(en9, "isize") == 0) ||
+                                     (ai9 == 3 && strcmp(en9, "u64") == 0) ||
+                                     (ai9 == 4 && strcmp(en9, "usize") == 0))) continue;
+                    char sm9[1024];
+                    int sn9 = snprintf(sm9, sizeof(sm9), "__cf_ref1_[%s]__%.*s",
+                                       enm9, (int)e->u.method_call.name_len,
+                                       e->u.method_call.name);
+                    if (sn9 > 0)
+                        fn = find_fn(ctx->mod, sm9, (size_t)sn9);
+                    if (!fn && sn9 > 0)
+                        fn = find_fn_incl_generic(ctx->mod, sm9, (size_t)sn9);
+                }
+            }
+        }
+
         if (!fn || fn->param_count == 0) {
             static const char *const k_deref[2] = { "deref_mut", "deref" };
             const char *wdn = e->u.method_call.name;
@@ -16411,6 +16456,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 dm[ctlen + 1] = '_';
                 memcpy(dm + ctlen + 2, k_deref[di], dnl);
                 const RsFn *dfn = find_fn(ctx->mod, dm, ctlen + 2 + dnl);
+
+
                 if (!dfn || dfn->param_count != 1) continue;
                 RsTypeKind dt = dfn->ret_type;
                 int dsid = dfn->ret_struct_id;
@@ -16516,7 +16563,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 } else if (dt == RS_TY_ENUM && dsid >= 0 && (size_t)dsid < ctx->mod->enum_count) {
                     dtname = ctx->mod->enums[dsid].name;
                     dtlen = ctx->mod->enums[dsid].name_len;
+                } else if (dt == RS_TY_SLICE && dsid >= 0 &&
+                           (size_t)dsid < ctx->mod->slice_count) {
+                    /* Deref target is a slice (`&[T]` from Vec/slice
+                     * autoderef): impls on &[T] register under the
+                     * synthetic __cf_ref1_[Elem] name. */
+                    const RsSliceDef *sld9 = &ctx->mod->slices[dsid];
+                    const char *en9 = rs_type_name(sld9->elem_type);
+                    char *sn9 = (char *)rs_alloc(&ctx->mod->arena, strlen(en9) + 24);
+                    int snl9 = snprintf(sn9, strlen(en9) + 24, "__cf_ref1_[%s]", en9);
+                    dtname = sn9;
+                    dtlen = snl9 > 0 ? (size_t)snl9 : 0;
                 }
+
+
+
                 if (!dtname) continue;
                 size_t cdt = dtlen < 80 ? dtlen : 80;
                 char tm[192];
@@ -16525,6 +16586,34 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 tm[cdt + 1] = '_';
                 memcpy(tm + cdt + 2, e->u.method_call.name, mlen);
                 const RsFn *tfn = find_fn(ctx->mod, tm, cdt + 2 + mlen);
+                if (!tfn && dtlen > 11 && memcmp(dtname, "__cf_ref", 8) == 0) {
+                    /* Integer-type aliases for the slice element name
+                     * (i64<->isize, u64<->usize), mirroring receiver
+                     * alias resolution: vec![1,2,3] defaults to i64
+                     * elements while the impl may be on &[isize]. */
+                    static const char *const k_alias9[4] = { "i64", "isize", "u64", "usize" };
+                    static const char *const k_alias_rep9[4] = { "isize", "i64", "usize", "u64" };
+                    const char *br9 = memchr(dtname, '[', dtlen);
+                    if (br9) {
+                        size_t pre9 = (size_t)(br9 - dtname) + 1;
+                        size_t eln9 = dtlen - pre9 - 1;
+                        for (size_t ai9 = 0; ai9 < 4 && !tfn; ai9++) {
+                            if (strlen(k_alias9[ai9]) != eln9 ||
+                                memcmp(dtname + pre9, k_alias9[ai9], eln9) != 0) continue;
+                            char alt9[192];
+                            size_t al9 = pre9 + strlen(k_alias_rep9[ai9]);
+                            if (al9 + 2 + mlen >= sizeof(alt9)) continue;
+                            memcpy(alt9, dtname, pre9);
+                            memcpy(alt9 + pre9, k_alias_rep9[ai9], strlen(k_alias_rep9[ai9]));
+                            alt9[al9] = ']';
+                            alt9[al9 + 1] = '_';
+                            alt9[al9 + 2] = '_';
+                            memcpy(alt9 + al9 + 3, e->u.method_call.name, mlen);
+                            tfn = find_fn(ctx->mod, alt9, al9 + 3 + mlen);
+                            if (!tfn) tfn = find_fn_incl_generic(ctx->mod, alt9, al9 + 3 + mlen);
+                        }
+                    }
+                }
                 if (tfn && tfn->param_count > 0) {
                     RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);
                     dcall->u.method_call.receiver = recv;
@@ -16896,6 +16985,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         e->u.method_call.recv_struct_id = recv->struct_id;
         e->u.method_call.recv_is_ref = fn->params[0].is_ref;
+
         e->callee = fn;
         e->type = fn->ret_type;
         e->struct_id = fn->ret_struct_id;
@@ -17447,7 +17537,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
             }
 
 
-            if (ty == RS_TY_INFER) {
+            if (ty == RS_TY_INFER || rs_type_is_unresolved(ty)) {
                 ty = s->u.let_s.init->type;
                 sid = s->u.let_s.init->struct_id;
                 ety = s->u.let_s.init->elem_type;

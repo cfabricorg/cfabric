@@ -7568,6 +7568,47 @@ def test_general_channel_send_infers_element_type():
     run_rs(src, expect_out="ok")
 
 
+def test_general_fold_deref_pattern_let_type():
+    # `let` bindings whose type was stamped UNKNOWN during a first
+    # closure check (parameters still unresolved) must adopt the
+    # resolved initializer type on re-check; otherwise lowering
+    # materializes them as zero. Covers deref-pattern fold closures
+    # and body lets initialized by dereference.
+    src = (
+        "fn main() {\n"
+        "    let x = vec![1, 2, 3];\n"
+        "    assert_eq!(x.iter().fold(0, |a, &b| a + b), 6);\n"
+        "    assert_eq!(x.iter().fold(0, |a, b| { let c = *b; a + c }), 6);\n"
+        "    assert_eq!(x.iter().fold(100, |a, &b| a + b), 106);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_vec_autoderef_slice_trait_impl():
+    # A trait impl on &[T] must resolve on a Vec<T> receiver through
+    # autoderef (no real Vec::deref fn exists; lowering builds the
+    # slice pair), including integer-alias element names, and the
+    # by-value &[T] receiver conversion must build the fat pair.
+    src = (
+        "trait sum { fn sum_(self) -> isize; }\n"
+        "impl<'a> sum for &'a [isize] {\n"
+        "    fn sum_(self) -> isize { self.iter().fold(0, |a, &b| a + b) }\n"
+        "}\n"
+        "fn call_sum(x: &[isize]) -> isize { x.sum_() }\n"
+        "fn main() {\n"
+        "    let x = vec![1, 2, 3];\n"
+        "    assert_eq!(call_sum(&x), 6);\n"
+        "    let s: &[isize] = &x;\n"
+        "    assert_eq!(s.sum_(), 6);\n"
+        "    assert_eq!(x.sum_(), 6);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -7860,6 +7901,8 @@ def main():
     test_general_ref_pattern_binding_address_semantics()
     test_general_trait_default_generic_method_bound_subst()
     test_general_channel_send_infers_element_type()
+    test_general_fold_deref_pattern_let_type()
+    test_general_vec_autoderef_slice_trait_impl()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

@@ -2063,8 +2063,13 @@ static Wire constant_array(Lower *l, Type t, const RsExpr *e) {
 
 static void let_statement(Lower *l, const RsStmt *s) {
     Type t = {s->u.let_s.type, s->u.let_s.struct_id, s->u.let_s.elem_type,
+
               s->u.let_s.elem_struct_id, s->u.let_s.array_len};
+
     const RsExpr *e = s->u.let_s.init;
+    if (rs_type_is_unresolved(t.kind) && e &&
+        !rs_type_is_unresolved(e->type))
+        t = expr_type(e);
     Binding b;
     if (!e) {
         b = temporary(l, t);
@@ -2671,6 +2676,9 @@ static void lower_function(Lower *l, unsigned fn_idx) {
             if (!p->is_mut) b = direct(get(l, b));
         }
         bind(l, b, !p->is_ref, true, p->name, p->name_len);
+
+
+
         /* Slice-typed parameters consumed as iterators in the body get
          * persistent iterator state materialized once at entry. */
         if (t.kind == RS_TY_SLICE &&
