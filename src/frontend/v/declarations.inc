@@ -839,6 +839,15 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
             bool selected = member.kind == V_NAME && select_field(record_of(receiver), member, &field);
             if (!selected && type_application_followed_by(after, '('))
                 return inference_call_path(p, type, argument, depth);
+            if (selected && p->narrowing && option_type(field.type)) {
+                int local = find_local(p, name.text);
+                const VNarrowing *fact = local < 0 ? NULL :
+                    find_local_narrowing(p->narrowing, local, field.offset, false);
+                if (fact && !fact->member_only) {
+                    *argument = after;
+                    return path_value_type(p, record_of(field.type)->fields[0].type, argument, true);
+                }
+            }
             if (selected && p->narrowing && sum_type(field.type)) {
                 int local = find_local(p, name.text);
                 const VNarrowing *fact = local < 0 ? NULL :

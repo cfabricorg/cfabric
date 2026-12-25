@@ -11766,7 +11766,7 @@ static VValue expression(VParser *p, int min_prec) {
                                            and ? rhs.narrow_if_true : rhs.narrow_if_false, tok.line);
             lhs = read_slot(p, VT_BOOL, result);
             if (and) lhs.narrow_if_true = fact;
-            else lhs.narrow_if_false = fact;
+            else lhs.narrow_if_false = member_only_facts(fact, tok.line);
             continue;
         }
         bool reference_comparison = prec == 3 && record_type(single_pointer_target(lhs.type));
@@ -13696,7 +13696,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
     else if (!element_borrow)
         first = oper.kind == V_INC || oper.kind == V_DEC ? constant(p, VT_INT, 1) :
                 typed_expression(p, 1, expected[0]);
-    if (oper.kind == V_DECLARE) first = narrow_option_member(p, first);
+    if (oper.kind == V_DECLARE) first = narrow_option_declaration(p, first);
     const VRecord *tuple = tuple_type(first.type) && kind(p) != ',' ? record_of(first.type) : NULL;
     if (tuple && count != tuple->field_count) cf_die(oper.line, "V: assignment needs %u targets", tuple->field_count);
     for (unsigned i = 0; i < count; i++) {
@@ -13705,7 +13705,7 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         else {
             expect(p, ',', "',' between assignment values");
             values[i] = typed_expression(p, 1, expected[i]);
-            if (oper.kind == V_DECLARE) values[i] = narrow_option_member(p, values[i]);
+            if (oper.kind == V_DECLARE) values[i] = narrow_option_declaration(p, values[i]);
         }
         if (count > 1 && record_type(values[i].type)) values[i] = snapshot_record(p, values[i]);
         if (count > 1 && oper.kind == '=') values[i] = snapshot_fixed_array(p, values[i]);
@@ -13863,6 +13863,11 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
             base.element_owner = local->element_owner;
         }
         VType target = field ? field->type : local->type;
+        if (oper.kind == '=' && option_type(target) && value.type == record_of(target)->fields[0].type) {
+            VValue dest = field ? record_at(p, base, target, field->offset) : local_value(p, index);
+            uint32_t fact = save_narrowing((VNarrowing){.address = option_address(dest), .member_only = true}, at);
+            p->narrowing = join_narrowing(p->narrowing, fact, at);
+        }
         if (oper.kind == '=' && record_type(target) && p->narrowing) {
             VValue dest = field ? record_at(p, base, target, field->offset) : local_value(p, index);
             p->narrowing = after_record_store(p->narrowing, dest.wire, value.type, at);

@@ -3,7 +3,7 @@ typedef struct {
     VType target;
     CfStr spelling;
     uint32_t left, right;
-    bool interface_check, mutable_test;
+    bool interface_check, mutable_test, member_only;
 } VNarrowing;
 
 static CF_VEC(VNarrowing) narrowing;
@@ -115,6 +115,16 @@ static VType narrowed_local_type(uint32_t id, int local) {
     return fact ? fact->target : VT_VOID;
 }
 
+static uint32_t member_only_facts(uint32_t id, int at) {
+    if (!id) return 0;
+    VNarrowing fact = narrowing.data[id - 1];
+    if (fact.left)
+        return join_narrowing(member_only_facts(fact.left, at), member_only_facts(fact.right, at), at);
+    if (fact.target || fact.member_only) return id;
+    fact.member_only = true;
+    return save_narrowing(fact, at);
+}
+
 static bool narrowed_option(const VParser *p, VValue value) {
     return option_type(value.type) && find_narrowing(p->narrowing, option_address(value), false);
 }
@@ -124,6 +134,12 @@ static VValue narrow_option_member(VParser *p, VValue value) {
     /* A call in the guarded path may have modified an aliased field. */
     guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "option member accessed after its value was cleared");
     return load_option_payload(p, value);
+}
+
+static VValue narrow_option_declaration(VParser *p, VValue value) {
+    const VNarrowing *fact = option_type(value.type) ?
+        find_narrowing(p->narrowing, option_address(value), false) : NULL;
+    return fact && !fact->member_only ? narrow_option_member(p, value) : value;
 }
 
 static VValue narrow_variant_until(VParser *p, VValue value, int at, VType target, CfStr spelling) {
