@@ -59,6 +59,20 @@ or a package's configured external toolchain. Analysis enables the compiler's
 `--safe` read/tool/loading policy in its child process, allowing includes
 under the workspace and document directory. It does not emit or execute code.
 
+## C header search paths
+
+For headers outside the source directory, add include paths to `cfabric.toml`:
+
+```toml
+[profile.dev]
+flags = ["-Iinclude", "-Isrc/ir"]
+```
+
+The server uses the nearest enclosing package in the project metadata.
+Paths are relative to that package's directory. Both `-Idir` and separate
+`"-I", "dir"` arguments work. For Make projects, list the same directories
+here as in the Makefile. The server does not read Makefile variables.
+
 ## Vim
 
 Install [vim-lsp](https://github.com/prabirshrestha/vim-lsp) and put this

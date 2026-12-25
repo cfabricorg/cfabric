@@ -48,6 +48,10 @@
 #define ARM64_RELOC_TLVP_LOAD_PAGEOFF12 9
 #define ARM64_RELOC_ADDEND 10
 
+struct load_command {
+    uint32_t cmd, cmdsize;
+};
+
 struct mach_header_64 {
     uint32_t magic;
     int32_t  cputype;

@@ -1,4 +1,5 @@
 #include "server.h"
+#include "cfabric_ir.h"
 #include "json.h"
 #include "frontend/analysis.h"
 #include "util.h"
@@ -344,6 +345,28 @@ static void publish(const char *uri, const char *diagnostics) {
     send(out, &text, &length);
 }
 
+/* Use the closest enclosing package for headers and non-entry sources too. */
+static void add_project_includes(const Json *j, const char *path) {
+    size_t packages = json_get(j, 1, "packages");
+    size_t owner = 0, longest = 0;
+    for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
+        char *manifest = json_string(j, json_get(j, p, "manifest_path"));
+        char *slash = manifest ? strrchr(manifest, '/') : NULL;
+        size_t len = slash ? (size_t)(slash - manifest + 1) : 0;
+        if (len > longest && !strncmp(path, manifest, len)) {
+            owner = p;
+            longest = len;
+        }
+        free(manifest);
+    }
+    size_t dirs = json_get(j, owner, "include_dirs");
+    for (size_t i = json_first(j, dirs); i; i = json_next(j, dirs, i)) {
+        char *dir = json_string(j, i);
+        if (dir) cf_add_include_dir(dir);
+        free(dir);
+    }
+}
+
 static void analyze(Server *server, Document *doc, const char *source) {
     clear_occurrences(doc);
     free(doc->symbols);
@@ -359,6 +382,7 @@ static void analyze(Server *server, Document *doc, const char *source) {
         /* Never let compiler chatter corrupt the LSP transport. */
         if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0 ||
             !freopen("/dev/null", "r", stdin)) _exit(1);
+        if (doc->language == CF_LANG_C) add_project_includes(&server->project, doc->path);
         int rc = cf_analyze_source(doc->language, source, doc->path, server->root, diagnostic, function, occurrence, &a);
         fflush(file);
         _exit(rc ? 1 : 0);

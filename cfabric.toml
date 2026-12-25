@@ -12,3 +12,7 @@ path = "src/main.c"
 [lib]
 name = "cfabric"
 path = "src/api.c"
+
+[profile.dev]
+flags = ["-Isrc", "-Isrc/ir", "-Isrc/frontend", "-Isrc/arch", "-Isrc/gpu",
+         "-Isrc/fpga", "-Isrc/micro", "-Isrc/link", "-Iinclude", "-Ibuild"]

@@ -1,7 +1,11 @@
 /* Invoked only for a final system link, while all temporary objects (and
  * hence the Darwin debug map) are still available. */
 #ifdef __APPLE__
+#ifdef __CFABRIC__
+#include "cf_macho.h"
+#else
 #include <mach-o/loader.h>
+#endif
 
 enum { DEBUG_HEADER_PAD = 2048, DEBUG_MAX_SECTIONS = 20 };
 typedef struct {

@@ -57,16 +57,23 @@ def check(enabled):
         src = root / "main.c"
         uri = src.as_uri()
         ts = (root / "second.ts").as_uri()
-        (root / "local.h").write_text("static int header_fn(void) { return 7; }\n")
+        headers = root / "include dir"
+        headers.mkdir()
+        (headers / "local.h").write_text("static int header_fn(void) { return 7; }\n")
         # Intentionally different on disk: the language server must use the overlay.
         src.write_text("invalid disk source\n")
         (root / "cfabric.toml").write_text(
             '[package]\nname="demo"\nversion="0.1.0"\nlanguage="c"\n'
-            'kind="bin"\ntoolchain="make"\n[[bin]]\nname="demo"\npath="main.c"\n')
+            'kind="bin"\ntoolchain="make"\n[[bin]]\nname="demo"\npath="main.c"\n'
+            '[profile.dev]\nflags=["-Isrc", "-I", "include dir"]\n')
         (root / "Makefile").write_text("all:\n\ttouch ran-build\n")
         before = frame("textDocument/documentSymbol", doc(uri), 0)
         init = frame("initialize", {"rootUri": root.as_uri()}, "init-🍨")
         valid = '#include "local.h"\nint main(void)\n{ return header_fn(); }\n'
+        # Exercise a non-target file with more scalar declarations than IR slots.
+        helper = (root / "helper.c").as_uri()
+        large = ('#include "local.h"\nint helper(void) {\n' +
+                 '{ int n = 1; }\n' * 550 + 'return header_fn(); }\n')
         msgs = [before, raw(b'{"broken":'), init, frame("initialized"),
                 frame("cfabric/project", {}, 1),
                 frame("initialize", {}, 8),
@@ -75,6 +82,7 @@ def check(enabled):
                 # Target language comes from cfpkg, not the editor's unknown ID.
                 open_doc(uri, "plaintext", valid),
                 frame("textDocument/documentSymbol", doc(uri), 2),
+                open_doc(helper, "c", large),
                 open_doc(ts, "typescript", 'const name = "🍨";\n'),
                 change(ts, "const broken = ;\n"),
                 change(uri, "int main(void) { return undeclared_name; }\n"),
@@ -92,6 +100,7 @@ def check(enabled):
         assert responses["init-🍨"]["result"]["capabilities"]["textDocumentSync"]["change"] == 1
         project = responses[1]["result"]
         assert project["packages"][0]["targets"][0]["src_path"] == str(src)
+        assert project["packages"][0]["include_dirs"] == [str(root / "src"), str(headers)]
         assert not (root / "ran-build").exists()
         assert src.read_text() == "invalid disk source\n"
         assert responses[5]["error"]["code"] == -32601
@@ -103,6 +112,7 @@ def check(enabled):
         diagnostics = [m["params"] for m in messages if m.get("method") == "textDocument/publishDiagnostics"]
         c = [d["diagnostics"] for d in diagnostics if d["uri"] == uri]
         if "c" in enabled:
+            assert [d["diagnostics"] for d in diagnostics if d["uri"] == helper] == [[]]
             assert len(c) == 4 and c[0] == c[2] == c[3] == [], c
             assert "undeclared_name" in c[1][0]["message"], c
             symbols = responses[2]["result"]

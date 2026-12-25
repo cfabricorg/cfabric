@@ -517,7 +517,10 @@ static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment
     v->type        = ty;
     v->global_idx  = -1;
 
-    bool stack_needed = alignment || ty.is_array || ty_is_struct(ty) ||
+    /* In analysis, leave room for expression temporaries in large functions.
+     * Stack locals need no scalar slots and no machine code will be emitted. */
+    bool spill = g_cf.analysis_only && s_cur_core->num_locals >= MAX_LOCALS / 2;
+    bool stack_needed = spill || alignment || ty.is_array || ty_is_struct(ty) ||
                         atomic_object(ty) || cf_volatile_qualified(ty) || ty_is_quad(ty) ||
                         ty_is_wide_int(ty) || is_escaped_name(name);
     if (stack_needed) {

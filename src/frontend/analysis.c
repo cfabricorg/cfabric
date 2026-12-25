@@ -90,6 +90,7 @@ int cf_analyze_source(CfLanguage language, const char *source, const char *path,
     (void)occurrence;
 #if CF_FRONTEND_C
     if (language == CF_LANG_C) {
+        g_cf.analysis_only = true;
         const char *slash = strrchr(path, '/');
         size_t length = slash ? (size_t)(slash - path) : 0;
         if (slash == path) length = 1;

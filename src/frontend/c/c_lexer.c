@@ -2821,7 +2821,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         DEFINE_MACRO("__x86_64__", "1");
     }
 
-    if ((g_cf.cli_flags & CLI_HOSTED) && g_cf.target_arch == HOST_ARCH &&
+    if ((g_cf.analysis_only || (g_cf.cli_flags & CLI_HOSTED)) && g_cf.target_arch == HOST_ARCH &&
         g_cf.target_os == HOST_OS) {
 #if defined(__linux__)
         DEFINE_MACRO("__linux__", "1");
