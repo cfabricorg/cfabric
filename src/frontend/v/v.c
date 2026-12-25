@@ -213,7 +213,7 @@ typedef struct {
     uint16_t slot, buffer_slot, string_size_slot;
     VType type, expected, fallback_payload;
     uint32_t offset, pending_enum, none_label;
-    bool writable_array, has_string_size, discard, returns_result, infer_match_integer;
+    bool writable_array, has_string_size, discard, returns_result, infer_branch_integer;
 } VJoin;
 
 typedef struct {
@@ -1420,7 +1420,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (type == VT_RUNE || value.type == VT_RUNE) {
         if (value.type == VT_RUNE) value.type = VT_U32;
-        bool int_to_rune = type == VT_RUNE && value.type == VT_INT;
+        bool int_to_rune = type == VT_RUNE && (value.type == VT_INT || value.type == VT_USIZE);
         value = coerce(p, type == VT_RUNE ? VT_U32 : type, value, at, explicit || int_to_rune);
         value.type = type;
         return value;
@@ -3531,7 +3531,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_enum = enum_type(payload) ? payload : VT_VOID;
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
-    p->expected_branch = p->bindings || floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+    p->expected_branch = p->bindings || expected == VT_USIZE || floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
         interface_type(single_pointer_target(expected)) || callback_type(single_pointer_target(expected)) ||
         sum_type(single_pointer_target(expected)) || expected == VT_POINTER ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
@@ -4841,9 +4841,9 @@ static VValue join_value(VParser *p, VJoin join) {
 static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
     /* Leading integer literals share the integer slot with a later
      * explicitly sized signed arm. Only i32 needs narrowing at the join. */
-    if (join->infer_match_integer && !value.untyped_integer) {
-        if (join->type == VT_INT && (value.type == VT_I32 || value.type == VT_I64)) join->type = value.type;
-        join->infer_match_integer = false;
+    if (join->infer_branch_integer && !value.untyped_integer) {
+        if (join->type == VT_INT && (value.type == VT_I32 || value.type == VT_I64 || value.type == VT_USIZE)) join->type = value.type;
+        join->infer_branch_integer = false;
     }
     /* A leading unsafe { nil } reserves a pointer-sized slot. A later
      * branch supplies the concrete pointer or function type. */
@@ -4861,7 +4861,8 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
             node->flags = FLAG_PURE | (number >= 0 ? FLAG_NONNEG : 0);
             join->pending_enum = entry.previous;
         }
-        if (floating(join->expected) || variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
+        if ((join->expected == VT_USIZE && integer_width(value.type)) || floating(join->expected) ||
+            variant_destination(join->expected) || interface_type(single_pointer_target(join->expected)) ||
             (record_type(join->expected) && underlying(single_pointer_target(value.type)) == underlying(join->expected)) ||
             (value.addressable_record && record_type(value.type) &&
              underlying(single_pointer_target(join->expected)) == underlying(value.type)) ||
@@ -4880,7 +4881,8 @@ static void store_join_value(VParser *p, VJoin *join, VValue value, int at) {
         }
     }
     join->writable_array &= value.writable;
-    value = snapshot_array_value(p, coerce(p, join->type, value, at, false));
+    bool unsigned_arm = join->expected == VT_USIZE && join->type == VT_USIZE && value.type == VT_INT;
+    value = snapshot_array_value(p, coerce(p, join->type, value, at, unsigned_arm));
     if (array_type(value.type) && array_of(value.type).length) {
         value = transfer_array_value(p, value, p->array_scope);
         p->array_scope_used = true;
@@ -8360,7 +8362,10 @@ static VValue operand(VParser *p) {
         VJoin join = {.slot = WIRE_NONE, .expected = expected,
                       .returns_result = p->result_return_depth == p->depth && result_type(p->result_type)};
         bool terminates;
-        if (tok.kind == V_IF) terminates = if_control(p, &join);
+        if (tok.kind == V_IF) {
+            join.infer_branch_integer = true;
+            terminates = if_control(p, &join);
+        }
         else if (tok.kind == V_MATCH) terminates = match_control(p, &join);
         else if (tok.kind == V_CT_IF) terminates = comptime_control(p, &join, false);
         else if (tok.kind == V_CT_MATCH) terminates = comptime_match(p, &join, false);
@@ -14609,7 +14614,7 @@ static bool match_starts_with_type(const VParser *p) {
 }
 
 static bool match_control(VParser *p, VJoin *join) {
-    if (join) join->infer_match_integer = true;
+    if (join) join->infer_branch_integer = true;
     int at = line(p);
     VToken local = {0};
     bool mutable = take(p, V_MUT);
