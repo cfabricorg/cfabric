@@ -800,9 +800,14 @@ CTRS_ARGS  ?=
 fetch-ctrs:
 	python3 tests/frontends/rust/run_ctrs.py --fetch-only
 
-# Full corpus (thousands of files, hours).  Prefer a filtered run.
+# Full corpus (thousands of files, hours) when run unfiltered.
+# Sampled by default like test-ctrs-run-pass (CTRS_SAMPLE random
+# files + always-run list); pass --sample 0 via CTRS_ARGS for a
+# complete run, e.g. CTRS_ARGS="--sample 0".
 test-ctrs: $(TARGET) $(CFPKG_TARGET)
-	python3 tests/frontends/rust/run_ctrs.py $(CTRS_ARGS)
+	python3 tests/frontends/rust/run_ctrs.py --sample $(CTRS_SAMPLE) \
+		--always-file tests/frontends/rust/ctrs_always.txt \
+		$(if $(CTRS_SEED),--seed $(CTRS_SEED),) $(CTRS_ARGS)
 
 # The triage default: always-run regression files plus a random
 # sample (CTRS_SAMPLE) of the capped 1.1.0 run-pass pool. For a
