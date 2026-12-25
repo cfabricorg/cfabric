@@ -8910,6 +8910,29 @@ def test_general_thread_spawn_deferred():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unit_receiver_trait_methods():
+    # Trait methods on `()` resolve through the tuple-template
+    # instantiation machinery (zero target args).
+    src = (
+        "trait connection { fn read(&self) -> isize; }\n"
+        "trait connection_factory<C:connection> { fn create(&self) -> C; }\n"
+        "type my_connection = ();\n"
+        "type my_connection_factory = ();\n"
+        "impl connection for () { fn read(&self) -> isize { 43 } }\n"
+        "impl connection_factory<my_connection> for my_connection_factory {\n"
+        "    fn create(&self) -> my_connection { () }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let factory = ();\n"
+        "    let connection = factory.create();\n"
+        "    assert_eq!(connection.read(), 43);\n"
+        "    assert_eq!(().read(), 43);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9257,6 +9280,7 @@ def main():
     test_general_drop_exactly_once_moves()
     test_general_channel_unit_payload()
     test_general_thread_spawn_deferred()
+    test_general_unit_receiver_trait_methods()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

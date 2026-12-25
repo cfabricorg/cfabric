@@ -4529,6 +4529,11 @@ static const RsFn *find_receiver_method(RsCheckCtx *ctx, const RsExpr *recv,
                (size_t)sid < ctx->mod->enum_count) {
         tn = ctx->mod->enums[sid].name;
         tl = ctx->mod->enums[sid].name_len;
+    } else if (rt == RS_TY_VOID) {
+        /* Unit receiver: impls live in the tuple-template machinery
+         * (zero target args), instantiated under a synthetic name. */
+        tn = rs_tuple_impl_inst_name(ctx->mod, RS_TY_VOID, -1, &tl);
+        if (!tn) return NULL;
     } else if (rt >= RS_TY_BOOL && rt <= RS_TY_F64) {
         tn = rs_type_name(rt);
         tl = strlen(tn);
@@ -16978,6 +16983,19 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             /* `&T` receiver where T is primitive: resolve by pointee name. */
             tname = rs_type_name(ctx->mod->ptrs[recv->struct_id].elem_type);
             tlen = strlen(tname);
+        } else if (recv->type == RS_TY_VOID) {
+            /* Unit receiver: tuple-template impls (zero target args). */
+            size_t tilen9 = 0;
+            const char *tin9 = rs_tuple_impl_inst_name(ctx->mod, RS_TY_VOID,
+                                                       -1, &tilen9);
+            if (!tin9) {
+                RS_SHIM(RS_SHIM_CHECK_METHOD_FALLBACK, e->span);
+                e->type = RS_TY_UNKNOWN;
+                e->struct_id = -1;
+                break;
+            }
+            tname = tin9;
+            tlen = tilen9;
         } else if (recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) {
             /* Primitive receivers can still resolve trait methods (for
              * example blanket impls) by their primitive type name. */
