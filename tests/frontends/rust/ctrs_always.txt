@@ -42,8 +42,8 @@ dst-struct-sole.rs
 hrtb-fn-like-trait.rs
 hrtb-fn-like-trait-object.rs
 foreach-nested.rs
-# Known remaining failures (deep clusters)
 generic-static-methods.rs
+# Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs
 issue-15444.rs

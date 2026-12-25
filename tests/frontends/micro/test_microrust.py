@@ -6695,6 +6695,33 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_qualified_generic_trait_call():
+    # Qualified generic trait calls (`vec_utils::map_(...)`,
+    # `Vec::map_(...)`): mono PATH instantiation finds the impl
+    # method (including instance copies), binds return type
+    # parameters from closure arguments, patches closure
+    # parameters from the host bound, and specializes the closure
+    # into the instantiated copy.
+    src = (
+        "trait vec_utils<T> {\n"
+        "    fn map_<U, F>(x: &Self, f: F) -> Vec<U> where F: FnMut(&T) -> U;\n"
+        "}\n"
+        "impl<T> vec_utils<T> for Vec<T> {\n"
+        "    fn map_<U, F>(x: &Vec<T>, mut f: F) -> Vec<U> where F: FnMut(&T) -> U {\n"
+        "        let mut r = Vec::new();\n"
+        "        for elt in x { r.push(f(elt)); }\n"
+        "        r\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(vec_utils::map_(&vec!(1, 2, 3), |&x| x + 1), [2, 3, 4]);\n"
+        "    assert_eq!(Vec::map_(&vec!(1, 2, 3), |&x| x + 1), [2, 3, 4]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_vec_index_assign():
     # Index assignment into a Vec stores through the buffer data
     # pointer (not the handle word), including from nested closures.
@@ -7295,6 +7322,7 @@ def main():
     test_general_dst_struct_and_raw_ptrs()
     test_general_generic_impl_method_ref_return()
     test_general_vec_index_assign()
+    test_general_qualified_generic_trait_call()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()

@@ -15613,6 +15613,13 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                const char *fn_targets9[16] = {0};
+
+                size_t fn_lens9[16] = {0};
+
+                bool has_fn_target9 = false;
+
+
                 for (size_t i = 0; i < e->u.path.args.count; i++) {
 
 
@@ -15654,6 +15661,45 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     if (pm->type_param) {
+                    {
+
+                        const RsExpr *ain9 = e->u.path.args.items[i];
+
+                        const RsExpr *ainner9 = ain9 && ain9->kind == RS_EXPR_BORROW ? ain9->u.borrow.expr : ain9;
+
+
+                        if (ainner9 && ainner9->kind == RS_EXPR_VAR) {
+
+                            int tidx9 = mono_resolve_fn_arg(ctx, ainner9);
+
+
+                            if (tidx9 >= 0 &&
+
+                                ctx->mod->fns[tidx9].name_len >= 12 &&
+
+                                !memcmp(ctx->mod->fns[tidx9].name, "_rs_closure_", 12)) {
+
+                                infer_closure_params_from_host(ctx->mod,
+
+                                                             &ctx->mod->fns[tidx9], ptpl, i);
+
+                                if (i < 16) {
+
+                                    fn_targets9[i] = ctx->mod->fns[tidx9].name;
+
+                                    fn_lens9[i] = ctx->mod->fns[tidx9].name_len;
+
+                                    has_fn_target9 = true;
+
+                                }
+
+                            }
+
+                        }
+
+                    }
+
+
 
 
 
@@ -15854,6 +15900,104 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                 }
+
+                    if (has_fn_target9 && pmname) {
+
+                        int cidx9 = find_fn_idx(ctx->mod, pmname, pmlen);
+
+
+                        if (cidx9 >= 0) {
+
+                            RsFn *copy9 = &ctx->mod->fns[cidx9];
+
+                            RsTypeKind ext9[8];
+
+                            int exts9[8];
+
+                            size_t extc9 = 0;
+
+
+                            /* Enclosing impl parameter (T) first: closure params
+
+                             * patched from the bound carry impl sentinels. */
+
+                            ext9[extc9] = ptp[0];
+
+                            exts9[extc9] = psid[0];
+
+                            if (e->u.path.args.count > 0) {
+
+                                int asid9 = -1;
+
+                                RsTypeKind aty9 = infer_arg_type(ctx, e->u.path.args.items[0], &asid9);
+
+
+                                if (aty9 == RS_TY_PTR && asid9 >= 0 &&
+
+                                    (size_t)asid9 < ctx->mod->ptr_count) {
+
+                                    const RsPtrDef *rpd9 = &ctx->mod->ptrs[asid9];
+
+
+                                    aty9 = rpd9->elem_type;
+
+                                    asid9 = rpd9->elem_struct_id;
+
+                                }
+
+                                if (aty9 == RS_TY_STRUCT && asid9 >= 0 &&
+
+                                    (size_t)asid9 < ctx->mod->struct_count &&
+
+                                    ctx->mod->structs[asid9].is_instance &&
+
+                                    ctx->mod->structs[asid9].template_arg_count >= 1) {
+
+                                    ext9[0] = ctx->mod->structs[asid9].template_args[0];
+
+                                    exts9[0] = ctx->mod->structs[asid9].template_arg_sids[0];
+
+                                }
+
+                            }
+
+                            extc9 = 1;
+
+                            for (size_t k9 = 0; k9 < ptpl->type_param_count && extc9 < 8; k9++)
+
+                                ext9[extc9] = ptp[k9], exts9[extc9] = psid[k9], extc9++;
+
+                            s_rw_mod = ctx->mod;
+
+                            s_rw_caps = NULL;
+
+                            s_rw_cap_count = 0;
+
+                            for (size_t i2 = 0; i2 < ptpl->param_count && i2 < 16; i2++) {
+
+                                if (fn_targets9[i2])
+
+                                    rw_fn_block(&copy9->body, ptpl->params[i2].name,
+
+                                                ptpl->params[i2].name_len,
+
+                                                fn_targets9[i2], fn_lens9[i2]);
+
+                            }
+
+                            s_rw_mod = NULL;
+
+                            s_rw_caps = NULL;
+
+                            s_rw_cap_count = 0;
+
+                            specialize_host_closures(ctx->mod, copy9, ext9, exts9, extc9,
+
+                                                     e->span);
+
+                        }
+
+                    }
 
 
 
