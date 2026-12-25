@@ -573,6 +573,7 @@ static bool s_parsing_bound_args = false;
 
 static void parse_impl(RsParser *p);
 static void parse_trait(RsParser *p);
+static void skip_impl_plus_bounds(RsParser *p);
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len);
 
 static void instantiate_generic_impls(RsModule *mod, int tpl_sid, bool tpl_is_enum,
@@ -30058,6 +30059,27 @@ static void parse_impl(RsParser *p) {
 
     MgPath target_path;
 
+    /* Inherent impl on a trait object type: `impl Trait<'a>+'a { }`
+     * (no `for`): skip the +bounds and parse the body as inherent
+     * methods on the trait name. */
+    if (cur(p)->kind == RS_TOK_PLUS) {
+        RsMgResolved tr9;
+        char terr9[192];
+        terr9[0] = '\0';
+        int trc9 = mg_lookup_path(s_parse_module_id, first_path.segs,
+                                  first_path.lens, first_path.count, &tr9,
+                                  terr9, sizeof(terr9));
+        if (trc9 > 0 && tr9.kind == RS_MG_ITEM_TRAIT) {
+            skip_impl_plus_bounds(p);
+            if (cur(p)->kind == RS_TOK_LBRACE) {
+                /* Inherent methods on dyn Trait: not registered
+                 * (dyn dispatch only resolves trait methods). */
+                skip_parser_item_tail(p);
+                return;
+            }
+        }
+    }
+
     bool is_trait_impl = false;
 
     bool external_trait_impl = false;
@@ -35813,7 +35835,8 @@ static void skip_impl_plus_bounds(RsParser *p) {
 
             if (ad == 0 && pd == 0 && bd == 0 &&
 
-                (k == RS_TOK_COMMA || k == RS_TOK_RPAREN || k == RS_TOK_PLUS))
+                (k == RS_TOK_COMMA || k == RS_TOK_RPAREN || k == RS_TOK_PLUS ||
+                 k == RS_TOK_LBRACE))
 
                 break;
 

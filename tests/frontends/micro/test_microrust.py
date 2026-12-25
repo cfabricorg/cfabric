@@ -9070,6 +9070,23 @@ def test_general_bare_transmute_import():
     run_rs(src, expect_out="ok")
 
 
+def test_general_inherent_dyn_impl_parse():
+    # `impl ::Foo::Trait+'a { ... }` (inherent impl on a trait
+    # object type, no `for`) parses instead of choking on '+'.
+    src = (
+        "pub mod Foo {\n"
+        "    pub trait Trait { fn foo(&self); }\n"
+        "}\n"
+        "mod Bar {\n"
+        "    impl<'a> ::Foo::Trait+'a {\n"
+        "        fn bar(&self) { self.foo() }\n"
+        "    }\n"
+        "}\n"
+        "fn main() { println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9425,6 +9442,7 @@ def main():
     test_general_macro_brace_invocation()
     test_general_dyn_write_not_fd_intercept()
     test_general_bare_transmute_import()
+    test_general_inherent_dyn_impl_parse()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
