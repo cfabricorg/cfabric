@@ -181,7 +181,7 @@ void cf_pgo_load(const char *path) {
     s_pgo_core_cnt = 0;
     s_pgo_lbl_cnt  = 0;
     s_pgo_br_cnt   = 0;
-    FILE *f = fopen(path, "r");
+    FILE *f = cf_safe_fopen(path);
     if (!f) {
         fprintf(stderr, "cfabric: warning: cannot read profile '%s'\n", path);
         return;

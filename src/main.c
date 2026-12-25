@@ -3951,6 +3951,7 @@ int main(int argc, char **argv) {
 #if CF_FRONTEND_RUST
         if (g_rust_crate_graph) cf_safe_add_input(g_rust_crate_graph);
 #endif
+        if (g_cf_pgo_use_path[0]) cf_safe_add_input(g_cf_pgo_use_path);
         if (g_cf.n64_ipl3) cf_safe_add_input(g_cf.n64_ipl3);
         if (g_cf.saturn_ipbin) cf_safe_add_input(g_cf.saturn_ipbin);
         if (g_cf.dos_preload[0]) cf_safe_add_input(g_cf.dos_preload);
