@@ -232,7 +232,7 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
         SH64(n_shstr, 3, 0, 0, shstr_off, shstr.len, 0, 0, 1, 0);
         if (dyn.bytes) {
             SH64(n_dynsym, 11, 2, dyn.addr, dyn_off, dyn.hash, 11, 1, 8, 24);
-            SH64(n_hash, 5, 2, dyn.addr + dyn.hash, dyn_off + dyn.hash, dyn.rela - dyn.hash, 7, 0, 4, 4);
+            SH64(n_hash, 5, 2, dyn.addr + dyn.hash, dyn_off + dyn.hash, dyn.rela - dyn.hash, 7, 0, 8, 8);
             SH64(n_rela, 4, 2, dyn.addr + dyn.rela, dyn_off + dyn.rela, dyn.dynamic - dyn.rela, 7, 0, 8, 24);
             SH64(n_dynamic, 6, 2, dyn.addr + dyn.dynamic, dyn_off + dyn.dynamic, dyn.str - dyn.dynamic, 11, 0, 8, 16);
             SH64(n_dynstr, 3, 2, dyn.addr + dyn.str, dyn_off + dyn.str, dyn.end - dyn.str, 0, 0, 1, 0);

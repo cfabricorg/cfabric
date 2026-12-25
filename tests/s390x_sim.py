@@ -108,8 +108,13 @@ class CPU:
                 exports.setdefault(symbol, address)
         if tags[9] != 24 or tags[11] != 24 or tags[8] % 24:
             raise ValueError("invalid ELF64 dynamic table")
+        buckets, chains = struct.unpack_from(">QQ", self.mem, tags[4])
+        if not buckets or chains * 24 != tags[4] - tags[6]:
+            raise ValueError("invalid s390x DT_HASH symbol count")
         for p in range(tags[7], tags[7] + tags[8], 24):
             addr, symbol, kind, addend = struct.unpack_from(">QIIq", self.mem, p)
+            if symbol >= chains:
+                raise ValueError("dynamic symbol outside hash table")
             offset = self.load32(tags[6] + 24 * symbol)
             value = exports[name(offset)] + addend
             if kind == 22:  # R_390_64

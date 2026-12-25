@@ -212,15 +212,15 @@ bool cf_link_build_dynamic(const CfLinkImports *in, CfLinkDynamic *out) {
     out->hash = count * 24;
     /* The SysV hash table has no defined symbols to look up. */
     uint32_t buckets = count % 2 ? 1 : 2;
-    out->rela = out->hash + (2 + buckets + count) * 4;
+    out->rela = out->hash + (2 + buckets + count) * 8;
     out->dynamic = out->rela + in->nrel * 24ull;
     out->str = out->dynamic + (9 + needed + in->textrel) * 16;
     out->end = out->str + strings;
     if (out->end > SIZE_MAX) return false;
     uint8_t *b = out->bytes = calloc(1, (size_t)out->end);
     if (!b) return false;
-    link_store(b + out->hash, buckets, 4, true);
-    link_store(b + out->hash + 4, count, 4, true);
+    link_store(b + out->hash, buckets, 8, true);
+    link_store(b + out->hash + 8, count, 8, true);
     uint8_t *dyn = b + out->dynamic;
     char *str = (char *)b + out->str;
     uint32_t off = 1;
