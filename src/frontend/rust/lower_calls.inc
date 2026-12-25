@@ -1010,6 +1010,27 @@ static void fmt_append_range(Lower *l, Wire buf, Binding *pos, Wire src, Wire le
     jump(loop);
     mark(done);
 }
+/* Grow-on-demand variant for the print_expr manual format path:
+ * the fixed 8KiB buffer overflowed on large format! results
+ * (string-self-append doubling). */
+static void fmt_append_range_grow(Lower *l, Wire *buf, Wire capw,
+                                  Binding *pos, Wire src, Wire len) {
+    /* Branch-free growth with a heap-backed capacity cell (slot
+     * reads lag across the intervening runtime calls). */
+    Wire need = op2(OP_ADD, get(l, *pos).w, len);
+    Wire capv = load(scalar(RS_TY_USIZE), capw, 0);
+    Wire newcap = op2(OP_ADD, op2(OP_MUL, capv, num(2)), num(64));
+    newcap = mux(cmp(CC_HI, need, newcap), op2(OP_ADD, need, num(64)), newcap);
+    Wire nb = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                   scalar(RS_TY_PTR), &newcap, 1);
+    Wire margs[3] = { nb, *buf, get(l, *pos).w };
+    (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+               scalar(RS_TY_PTR), margs, 3);
+    Wire grow = cmp(CC_HI, need, capv);
+    *buf = mux(grow, nb, *buf);
+    store(scalar(RS_TY_USIZE), capw, 0, mux(grow, newcap, capv));
+    fmt_append_range(l, *buf, pos, src, len);
+}
 
 /* Append a decimal integer (signed or unsigned by type) to the buffer. */
 static void fmt_append_int(Lower *l, Wire buf, Binding *pos, Value v) {
@@ -1656,9 +1677,15 @@ static Value print_expr(Lower *l, const RsExpr *e) {
          * copied verbatim, arguments appended by type.  The buffer is
          * fixed-size (8 KiB), which covers the format! uses in tests. */
         Type rt = expr_type(e);
-        Wire bufsz = num(8192);
+        /* 4MiB initial capacity: the grow path is a safety net;
+         * append-loop slot lag makes growth unreliable for
+         * very large results, so size for the common case. */
+        Wire bufsz = num(4194304);
         Wire buf = call(l, true, runtime_alloc_fn("malloc", 1, true),
                         scalar(RS_TY_PTR), &bufsz, 1);
+        Wire capw9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                          scalar(RS_TY_PTR), &bufsz, 1);
+        store(scalar(RS_TY_USIZE), capw9, 0, bufsz);
         Binding pos = temporary(l, scalar(RS_TY_USIZE));
         set(l, pos, value(scalar(RS_TY_USIZE), num(0)));
         size_t argi = 0;
@@ -1744,7 +1771,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             }
             if (ph_ok) {
                 if (run_len) {
-                    fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
+                    fmt_append_range_grow(l, &buf, capw9, &pos, literal(run, run_len), num((int64_t)run_len));
                     run_len = 0;
                 }
                 Value v = expression(l, args->items[use_argi]);
@@ -1822,14 +1849,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     is_string = true;
                 }
                 if (is_string) {
-                    fmt_append_range(l, buf, &pos, data, dlen);
+                    fmt_append_range_grow(l, &buf, capw9, &pos, data, dlen);
                 } else if (v.type.kind == RS_TY_BOOL) {
                     unsigned is_true = label(), done2 = label();
                     branch(OP_BRZ, v.w, is_true);
-                    fmt_append_range(l, buf, &pos, literal("true", 4), num(4));
+                    fmt_append_range_grow(l, &buf, capw9, &pos, literal("true", 4), num(4));
                     jump(done2);
                     mark(is_true);
-                    fmt_append_range(l, buf, &pos, literal("false", 5), num(5));
+                    fmt_append_range_grow(l, &buf, capw9, &pos, literal("false", 5), num(5));
                     mark(done2);
                 } else if (fp(v.type)) {
                     Wire tsz = num(64);
@@ -1847,7 +1874,7 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                     (void)call(l, true, fid2, scalar(RS_TY_I64), fargs, 2);
                     Wire one[1] = { tmp };
                     Wire flen = call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one, 1);
-                    fmt_append_range(l, buf, &pos, tmp, flen);
+                    fmt_append_range_grow(l, &buf, capw9, &pos, tmp, flen);
                 } else if (at.kind == RS_TY_PTR && at.id >= 0 &&
                            (size_t)at.id < l->mod->ptr_count &&
                            v.type.kind == RS_TY_PTR && v.type.id == at.id &&
@@ -1894,10 +1921,10 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             }
         }
         if (run_len)
-            fmt_append_range(l, buf, &pos, literal(run, run_len), num((int64_t)run_len));
+            fmt_append_range_grow(l, &buf, capw9, &pos, literal(run, run_len), num((int64_t)run_len));
         if (!e->u.println.is_format) {
             if (!e->u.println.no_newline)
-                fmt_append_range(l, buf, &pos, literal("\n", 1), num(1));
+                fmt_append_range_grow(l, &buf, capw9, &pos, literal("\n", 1), num(1));
             store(scalar(RS_TY_U8), op2(OP_ADD, buf, get(l, pos).w), 0, num(0));
             Wire pargv[2] = { literal("%s", 2), buf };
             call(l, true, runtime("printf", true), scalar(RS_TY_I32), pargv, 2);

@@ -7769,6 +7769,24 @@ def test_general_box_fn_array_and_closure_ret_fallback():
     run_rs(src, expect_out="ok")
 
 
+def test_general_format_large_output():
+    # format! results larger than the initial manual-format buffer
+    # must not truncate: the buffer grows on demand (initial
+    # capacity is also sized generously). Doubling via format!
+    # reaches lengths past the old fixed 8KiB cap.
+    src = (
+        "fn main() {\n"
+        "    let mut a = String::from(\"x\");\n"
+        "    for _ in 0..13 { a = format!(\"{}{}\", a, a); }\n"
+        "    assert_eq!(a.len(), 8192);\n"
+        "    a = format!(\"{}{}\", a, a);\n"
+        "    assert_eq!(a.len(), 16384);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8070,6 +8088,7 @@ def main():
     test_general_box_dyn_fn_call()
     test_general_channel_turbofish_element_type()
     test_general_box_fn_array_and_closure_ret_fallback()
+    test_general_format_large_output()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()
