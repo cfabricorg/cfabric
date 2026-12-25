@@ -12436,6 +12436,17 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
                 continue;
 
+            /* `use std::default::Default;` + `Default::default()`:
+             * the rewritten [std, default, Default, default] path
+             * has no mg item; keep the bare path so prelude UFCS
+             * handling resolves it. */
+            if (path->count >= 2 && imp->path_count >= 3 &&
+                imp->path_lens[imp->path_count - 1] == 7 &&
+                memcmp(imp->path_segs[imp->path_count - 1], "Default", 7) == 0 &&
+                imp->path_lens[imp->path_count - 2] == 7 &&
+                memcmp(imp->path_segs[imp->path_count - 2], "default", 7) == 0)
+                continue;
+
             memset(&local_resolved, 0, sizeof(local_resolved));
 
             for (size_t si = 0; si < imp->path_count && local_resolved.count < RS_MG_MAX_PATH; si++) {

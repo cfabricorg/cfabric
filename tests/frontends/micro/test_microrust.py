@@ -9087,6 +9087,20 @@ def test_general_inherent_dyn_impl_parse():
     run_rs(src, expect_out="ok")
 
 
+def test_general_default_ufcs_fn_local_import():
+    # `use std::default::Default;` inside a fn + Default::default()
+    # resolves through the bare prelude path.
+    src = (
+        "fn main() {\n"
+        "    use std::default::Default;\n"
+        "    let x: i32 = Default::default();\n"
+        "    assert_eq!(x, 0);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9443,6 +9457,7 @@ def main():
     test_general_dyn_write_not_fd_intercept()
     test_general_bare_transmute_import()
     test_general_inherent_dyn_impl_parse()
+    test_general_default_ufcs_fn_local_import()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
