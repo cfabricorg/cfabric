@@ -3415,6 +3415,7 @@ static bool skip_closure_template(const RsModule *mod, size_t i) {
 }
 
 void rs_lower_module(RsModule *mod, const char *path) {
+    s_rs_unknown_converts = 0;
     s_pair_mod = mod;
     size_t lowered_count = 0;
     for (size_t i = 0; i < mod->fn_count; i++) {
@@ -3708,4 +3709,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
         c->end_node = g_cf.node_count;
         compact_core(c);
     }
+    if (s_rs_unknown_converts > 0 && getenv("CF_RS_UNKNOWN_TRACE"))
+        fprintf(stderr, "cf-rs-unknown: %d unresolved converts in %s\n",
+                s_rs_unknown_converts, path ? path : "?");
 }

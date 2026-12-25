@@ -298,6 +298,8 @@ static Wire dst_frame_from_sized(Lower *l, int dst_sid, int src_sid,
 }
 
 
+static int s_rs_unknown_converts = 0;
+
 static Value convert(Lower *l, Type t, Value v) {
     Type from = v.type;
     if (t.kind == RS_TY_VOID) return unit();
@@ -309,6 +311,11 @@ static Value convert(Lower *l, Type t, Value v) {
     }
     if (rs_type_is_unresolved(t.kind) ||
         rs_type_is_unresolved(from.kind)) {
+        /* Placeholder-hygiene diagnostic (CF_RS_UNKNOWN_TRACE=1):
+         * unresolved types reaching lowering are stale-patch bugs;
+         * count them per module so corpus runs can attribute them
+         * instead of failing later as wrong values. */
+        s_rs_unknown_converts++;
         RS_SHIM(RS_SHIM_LOWER_UNKNOWN_PLACEHOLDER, l->span);
         return default_value(l, t);
     }
