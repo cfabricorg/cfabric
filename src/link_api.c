@@ -83,7 +83,7 @@ static void link_add_define(const char *def) {
  * netlist, publish externally visible symbols into the current link table, copy
  * the TU's string literals into the data arena, and report where everything
  * ended.  On failure g_cf.last_err (or the printed diagnostic) explains why. */
-static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_base,
+static int link_compile_tu(CfLanguage language, const char *path, const char *memory, uint32_t code_base,
                            uint32_t data_base, TuLanded *out, int dump_netlist,
                            const char *const *vala_paths, int vala_count) {
     cf_diagnostic_begin(CF_DIAG_COMPILE, path);
@@ -103,7 +103,7 @@ static int link_compile_tu(CfLanguage language, const char *path, uint32_t code_
 #endif
     {
         CfLanguage selected = language == CF_LANG_AUTO ? cf_frontend_detect(path) : language;
-        const char *source = selected == CF_LANG_V ? NULL : cf_load_source(path);
+        const char *source = memory ? memory : selected == CF_LANG_V ? NULL : cf_load_source(path);
         if (!source && selected != CF_LANG_V) return -1;
         cf_frontend_compile(selected, source, path);
     }
@@ -311,7 +311,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
          * rather than killing the worker mid-instruction; the attempt is
          * discarded if it crossed its slice.  g_cf.jit_slab_size is the mapped
          * size inherited from the parent. */
-        if (link_compile_tu(language, paths[i], code_base, data_base, &landed, 0, NULL, 0) != 0) _exit(1);
+        if (link_compile_tu(language, paths[i], NULL, code_base, data_base, &landed, 0, NULL, 0) != 0) _exit(1);
 
         uint32_t syms  = cf_link_sym_count();
         uint32_t rels  = cf_link_reloc_count();
@@ -501,7 +501,9 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
         for (int i = first_vala; i < n; i++)
             if (is_vala_path(language, paths[i])) vala_paths[j++] = paths[i];
     }
+    char *volatile core_src = NULL;
     if (setjmp(g_cf.err_jmpbuf) != 0) {
+        free(core_src);
 #if CF_FRONTEND_VALA
         if (vala_paths) vala_clear_inputs();
 #endif
@@ -543,7 +545,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
             if (vala_count > 1 && i != first_vala && is_vala_path(language, paths[i])) continue;
             cf_function_gc_unit(i);
             TuLanded unused;
-            if (link_compile_tu(language, paths[i], 0, 0, &unused, 0,
+            if (link_compile_tu(language, paths[i], NULL, 0, 0, &unused, 0,
                                 vala_paths, i == first_vala ? vala_count : 0) != 0) {
                 cf_function_gc_end();
                 free(vala_paths);
@@ -578,7 +580,7 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
             uint32_t code_base = g_cf.jit_len;
             uint32_t data_base = cf_link_data_end();
 
-            if (link_compile_tu(language, paths[i], code_base, data_base, &landed, 1,
+            if (link_compile_tu(language, paths[i], NULL, code_base, data_base, &landed, 1,
                                 vala_paths, i == first_vala ? vala_count : 0) != 0) {
                 cf_function_gc_end();
                 free(vala_paths);
@@ -607,22 +609,16 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
      * unit is self-contained (it is catalog text, not a user file), so it needs
      * no include paths or defines. */
     {
-        char *core_src = cf_rt_core_link_text();
+        core_src = cf_rt_core_link_text();
         if (core_src) {
-            char core_path[] = "/tmp/cfabric-core-XXXXXX.c";
-            int fd = mkstemps(core_path, 2);
-            size_t core_len = strlen(core_src);
-            bool written = fd >= 0 &&
-                write(fd, core_src, core_len) == (ssize_t)core_len;
-            if (fd >= 0) close(fd);
-            free(core_src);
             TuLanded core_landed;
             uint32_t core_base = g_cf.jit_len;
             uint32_t core_data_base = cf_link_data_end();
-            if (!written ||
-                link_compile_tu(CF_LANG_C, core_path, core_base, core_data_base,
-                                &core_landed, 0, NULL, 0) != 0) {
-                unlink(core_path);
+            int status = link_compile_tu(CF_LANG_C, "<CORE>", core_src, core_base,
+                                         core_data_base, &core_landed, 0, NULL, 0);
+            free(core_src);
+            core_src = NULL;
+            if (status != 0) {
                 snprintf(g_cf.last_err, sizeof(g_cf.last_err),
                          "cfabric: link: cannot compile the CORE runtime unit");
                 cf_function_gc_end();
@@ -631,7 +627,6 @@ int cf_link_sources(CfLanguage language, const char *const *paths, int n,
                 g_cf.cli_flags = saved_cli_flags;
                 return -1;
             }
-            unlink(core_path);
             libraries |= g_cf.required_libraries;
             cf_link_set_data_end(core_landed.data_end);
             /* A parallel link reports per-TU bytes, so fold the unit in rather
