@@ -602,7 +602,7 @@ static void par_print_reports(void) {
 static const char *s_par_reject = "ok";
 #define PAR_REJECT(r) do { \
     s_par_reject = (r); \
-    if (getenv("CF_PAR_DIAG")) \
+    if (cf_safe_getenv("CF_PAR_DIAG")) \
         fprintf(stderr, "[par] %-20s line=%u iv=%.*s REJECT: %s\n", \
                 s_cur_core->name, g_cf.tokens[body_pos].line, \
                 (int)iv_name.len, iv_name.ptr, (r)); \
@@ -815,7 +815,7 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
         write_flop(lv->slot, coerce_wire(acc, make_type(TY_I64), lv->type));
     }
 
-    if (getenv("CF_PAR_DIAG")) {
+    if (cf_safe_getenv("CF_PAR_DIAG")) {
         fprintf(stderr, "[par] %-20s line=%u iv=%.*s READY: %s (caps=%u%s)\n",
                 s_cur_core->name, g_cf.tokens[body_pos].line,
                 (int)iv_name.len, iv_name.ptr, pc->name, ps->ncaps,
@@ -2051,12 +2051,10 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
 static bool try_synth_simd_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    static int dbg = -1;
-    if (dbg < 0) dbg = (getenv("CF_SIMD_DEBUG") || getenv("CF_VEC_DIAG")) ? 1 : 0;
+    const int dbg = (cf_safe_getenv("CF_SIMD_DEBUG") || cf_safe_getenv("CF_VEC_DIAG")) ? 1 : 0;
     /* CF_NO_SIMD=1 disables vectorisation entirely, so the value of the SIMD
      * templates can be measured instead of assumed. */
-    static int no_simd = -1;
-    if (no_simd < 0) no_simd = getenv("CF_NO_SIMD") ? 1 : 0;
+    const int no_simd = cf_safe_getenv("CF_NO_SIMD") ? 1 : 0;
     if (no_simd) return false;
     bool ok = try_synth_simd_for_impl(in_s, in_e, body_pos, iv_name, iv_loc,
                                       bound_is_const, bound_c, bound_loc);
@@ -2081,7 +2079,7 @@ static bool try_synth_simd_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
 static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                       CfStr iv_name, LocalVar *iv_loc,
                                       bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (getenv("CF_NO_SIMD")) return false;   /* CF_NO_SIMD must cover EVERY vector path,
+    if (cf_safe_getenv("CF_NO_SIMD")) return false;   /* CF_NO_SIMD must cover EVERY vector path,
                                                * not just try_synth_simd_for, or the tool
                                                * reports "identical code" for benchmarks
                                                * whose vector ops come from here. */
@@ -2234,7 +2232,7 @@ static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t bod
     write_flop(iv_loc->slot, fiv);
     flush_and_invalidate_flops();
     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
-    if (getenv("CF_SIMD_DEBUG") || getenv("CF_VEC_DIAG")) {
+    if (cf_safe_getenv("CF_SIMD_DEBUG") || cf_safe_getenv("CF_VEC_DIAG")) {
         uint32_t line = (in_s < g_cf.tok_count) ? g_cf.tokens[in_s].line : 0u;
         fprintf(stderr, "[simd] MATCH    core=%-20s L%-4u in_len=%-3u reason=minmax\n",
                 s_cur_core->name, line, in_len);
@@ -2351,7 +2349,7 @@ static bool tok_match_minmax_reduce(TokRange r, CfStr iv_name, CfStr *acc, CfStr
 static bool try_synth_simd_minmax_reduce_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                              CfStr iv_name, LocalVar *iv_loc,
                                              bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (getenv("CF_NO_SIMD") || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) || cf_target_gpu()) return false;
+    if (cf_safe_getenv("CF_NO_SIMD") || (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL)) || cf_target_gpu()) return false;
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
 
@@ -2424,7 +2422,7 @@ static bool try_synth_simd_minmax_reduce_for(uint32_t in_s, uint32_t in_e, uint3
 static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                          CfStr iv_name, LocalVar *iv_loc,
                                          bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (getenv("CF_NO_SIMD")) return false;
+    if (cf_safe_getenv("CF_NO_SIMD")) return false;
     if (g_cf.cli_flags & CLI_VERILOG) return false;
     if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||
@@ -2580,7 +2578,7 @@ static bool try_synth_simd_shift_max_for(uint32_t in_s, uint32_t in_e, uint32_t 
     emit_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE, (int32_t)lbl_vec);
     flush_and_invalidate_flops();
     emit_simd_tail_loop(body_pos, iv_loc, bound_is_const, bound_c, bound_loc, lbl_rem_check, lbl_end);
-    if (getenv("CF_SIMD_DEBUG")) {
+    if (cf_safe_getenv("CF_SIMD_DEBUG")) {
         fprintf(stderr, "[simd] V6b MATCH L%u: %.*s[%.*s - k] max\n",
                 g_cf.tokens[in_s].line, CF_STR_FMT(dst_name), CF_STR_FMT(src_name));
     }

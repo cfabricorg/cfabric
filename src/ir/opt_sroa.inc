@@ -1171,7 +1171,7 @@ static bool sroa_wire_only_mem_base(const Node *nodes, uint32_t start, uint32_t 
 }
 
 static bool pass_sroa(IPCore *core) {
-    const bool sroa_dbg = getenv("CF_SROA_DEBUG") != NULL;
+    const bool sroa_dbg = cf_safe_getenv("CF_SROA_DEBUG") != NULL;
 #define SROA_LOG(...) do { if (sroa_dbg) { fprintf(stderr, "[sroa %s] ", core->name); \
                            fprintf(stderr, __VA_ARGS__); } } while (0)
     /* A quad parameter is initialized by the prologue, not by IR, so its

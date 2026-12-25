@@ -980,7 +980,7 @@ static void wir_emit_stmt(WIrCtx *ctx, WStmt *st) {
 
 static bool wrn_try_emit_direct_ir(WProgram *program, WrnInfo *info,
                                    const char *path, int64_t start_ns) {
-    const char *en = getenv("CF_WREN_NATIVE_DIRECT_IR");
+    const char *en = cf_safe_getenv("CF_WREN_NATIVE_DIRECT_IR");
     if (en && strcmp(en, "0") == 0) return false;
     if (!wir_program_eligible(program)) return false;
 

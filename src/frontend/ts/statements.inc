@@ -748,8 +748,7 @@ static void emit_loop_core(TsParser *p, bool counted) {
 }
 
 static bool ts_simd_enabled(void) {
-    static int no_simd = -1;
-    if (no_simd < 0) no_simd = getenv("CF_NO_SIMD") ? 1 : 0;
+    const int no_simd = cf_safe_getenv("CF_NO_SIMD") ? 1 : 0;
     if (no_simd || (g_cf.cli_flags & CLI_VERILOG)) return false;
     return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64;
 }

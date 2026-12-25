@@ -319,8 +319,7 @@ static bool s_peel_dangling;
 
 /* CF_PEEL_TRACE=1: say why each hot counted loop was (or was not) rewritten. */
 static bool peel_trace_on(void) {
-    static int on = -1;
-    if (on < 0) on = getenv("CF_PEEL_TRACE") != NULL;
+    const int on = cf_safe_getenv("CF_PEEL_TRACE") != NULL;
     return on;
 }
 #define PEEL_BAIL(why) do { if (peel_trace_on()) fprintf(stderr, "[peel] %s:%u no: %s\n", \

@@ -990,7 +990,7 @@ static bool try_synth_integer_sum(uint32_t start, uint32_t end, LocalVar *iv,
         return false;
     const Token *t = &g_cf.tokens[start];
     if (t[0].kind != TOK_IDENT || (t[1].kind != TOK_PLUSEQ && t[1].kind != TOK_MINUSEQ) ||
-        g_cf.tokens[end - 1].kind != TOK_SEMI || getenv("CF_NO_OPT")) return false;
+        g_cf.tokens[end - 1].kind != TOK_SEMI || cf_safe_getenv("CF_NO_OPT")) return false;
     if (limit->kind == TOK_INT) {
         /* Avoid changing signed comparisons or wrapping a narrower counter. */
         if (limit->val < 0 || limit->val > INT32_MAX ||

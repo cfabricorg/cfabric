@@ -28,8 +28,8 @@ static bool plan_sdk_aliases(char *const args[], const char *source) {
         else if (strncmp(a, "-Wl,-stack_size,", sizeof("-Wl,-stack_size,") - 1) &&
                  (a[0] == '-' || a[0] == '@' || !is_link_artifact(a))) return false;
     }
-    if (aliases < 2 || getenv("LIBRARY_PATH") || getenv("LD_LIBRARY_PATH") ||
-        getenv("DYLD_LIBRARY_PATH") || getenv("CCC_OVERRIDE_OPTIONS")) return false;
+    if (aliases < 2 || cf_safe_getenv("LIBRARY_PATH") || cf_safe_getenv("LD_LIBRARY_PATH") ||
+        cf_safe_getenv("DYLD_LIBRARY_PATH") || cf_safe_getenv("CCC_OVERRIDE_OPTIONS")) return false;
     struct stat input;
     return stat(source, &input) == 0 && S_ISREG(input.st_mode) && input.st_size >= (1 << 20);
 }
@@ -194,7 +194,7 @@ static void run_planned_link(char **args, const char *filelist) {
     size_t count = 0;
     while (args[count]) count++;
     if (get_link_plan(args, &plan) && compact_sdk_aliases(&plan, filelist, args[count - 1])) {
-        if (getenv("CF_LINK_TRACE")) fputs("[link] coalesced aliases for SDK libSystem\n", stderr);
+        if (cf_safe_getenv("CF_LINK_TRACE")) fputs("[link] coalesced aliases for SDK libSystem\n", stderr);
         execv(plan.args[0], plan.args);
         _exit(1);  /* The driver retries and reports diagnostics. */
     }

@@ -303,7 +303,7 @@ static const CfObjectGlobals macho_global_writer = {
 
 static uint32_t macho_min_version(void) {
     unsigned major = 0, minor = 0, patch = 0;
-    const char *target = getenv("MACOSX_DEPLOYMENT_TARGET");
+    const char *target = cf_safe_getenv("MACOSX_DEPLOYMENT_TARGET");
     if (target && sscanf(target, "%u.%u.%u", &major, &minor, &patch) > 0 &&
         major <= 65535 && minor <= 255 && patch <= 255)
         return major < 11 ? 11u << 16 : (major << 16) | (minor << 8) | patch;

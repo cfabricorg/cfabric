@@ -66,7 +66,7 @@ static const char *arm_pe_dll_name(const char *export_name) {
         !strcmp(export_name, "WriteFile") ||
         !strcmp(export_name, "Sleep"))
         return "kernel32.dll";
-    if (getenv("CF_WIN_MSVCRT")) {
+    if (cf_safe_getenv("CF_WIN_MSVCRT")) {
         if (!strcmp(export_name, "printf") || !strcmp(export_name, "puts") ||
             !strcmp(export_name, "putchar") || !strcmp(export_name, "getchar") ||
             !strcmp(export_name, "snprintf") || !strcmp(export_name, "sprintf") ||

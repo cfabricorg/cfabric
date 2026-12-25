@@ -827,7 +827,7 @@ static void synth_stmt_value(ExprVal *value) {
             }
 
             /* Case B: 4x/2x unroll constant-trip inner loops (e.g. Mandelbrot i < 64, peer scans) */
-            if (getenv("CF_UNROLL_DEBUG") && bound_is_const && bound_c >= 1000)
+            if (cf_safe_getenv("CF_UNROLL_DEBUG") && bound_is_const && bound_c >= 1000)
                 fprintf(stderr, "[unroll] L%u iv_ok=%d init_match=%d step_const=%d body_len=%u has_call=%d has_cont=%d\n",
                         cur_line(), (int)iv_ok, (int)const_init_match, (int)step_is_const,
                         body_len, (int)has_call, (int)has_cont);
@@ -836,7 +836,7 @@ static void synth_stmt_value(ExprVal *value) {
              * both, and the call is inlined later, so the front end cannot know
              * it will disappear).  Capped at 2 so code growth stays bounded. */
             bool unroll_b2 = false;
-            if (!(iv_ok && body_len <= 90) && !getenv("CF_NO_UNROLL2") &&
+            if (!(iv_ok && body_len <= 90) && !cf_safe_getenv("CF_NO_UNROLL2") &&
                 iv_ok_nested && const_init_match && bound_is_const && step_is_const &&
                 step_c > 0 && bound_c > init_c0 && body_len <= 260 &&
                 /* Two gates learned by measurement, both needed:

@@ -10,6 +10,7 @@
  *   - Tail-call optimization (OP_CORE_TAIL), libc FFI (OP_EXTERN_CALL),
  *     hardware math (sqrt/fabs/floor/abs) & bare-metal MMIO intrinsics
  * ============================================================================ */
+#include "policy.h"
 #include "c_synth_internal.h"
 #ifndef CF_EMBED
 #include "frontend/analysis.h"

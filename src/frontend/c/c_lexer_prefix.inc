@@ -112,7 +112,7 @@ static size_t join_lex_prefix(LexerCursor *cursor) {
         s_mapped_tokens = s_lex_prefix.bytes;
         s_token_capacity = s_mapped_tokens / sizeof(Token);
     }
-    if (getenv("CF_LINK_TRACE"))
+    if (cf_safe_getenv("CF_LINK_TRACE"))
         fprintf(stderr, "[lex] %s at byte %zu\n", ok ? "overlapped prefix" : "serial fallback", s_lex_prefix.split);
     release_lex_prefix();
     return start;
