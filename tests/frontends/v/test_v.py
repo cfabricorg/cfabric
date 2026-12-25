@@ -4499,6 +4499,64 @@ fn main() {
 """)
 
 
+def test_generic_receivers_and_closure_storage():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Cell[T] {
+    item T
+}
+fn (c Cell[T]) pair[T, U](other U) string {
+    return '${c.item}:${other}'
+}
+fn main() {
+    cell := Cell[int]{item: 42}
+    assert cell.pair[int, string]('v') == '42:v'
+    assert typeof(cell.pair[int, bool](true)).name == 'string'
+    mut rows := [2][2][]int{}
+    base := 2
+    mut i := 0
+    for next := fn [base] (x int) int { return x + base }; i < 2; i++ {
+        rows[i][0] << next(i)
+    }
+    assert rows[0][0] == [2]
+    assert rows[1][0] == [3]
+    assert rows[1][1].len == 0
+    mut sum := fn (n int) int { return 0 }
+    sum = fn [base, sum] (n int) int {
+        if n == 0 { return base }
+        return n + sum(n - 1)
+    }
+    assert sum(4) == 12
+}
+""")
+
+
+def test_option_result_handler_scopes():
+    run(CFABRIC, "--lang=v", "-e", """
+fn pair(missing bool) ?(?int, ?int) {
+    if missing { return none, none }
+    return 3, none
+}
+fn maybe(ok bool) !int {
+    if !ok { return error('unavailable') }
+    return 1
+}
+fn failed(ok bool) bool {
+    if ok { maybe(true) } else { maybe(false) }
+        or { return err.msg() == 'unavailable' }
+    return false
+}
+fn main() {
+    err := 'outer'
+    a, b := pair(true) or {
+        assert err == 'outer'
+        7, 8
+    }
+    assert a? == 7 && b? == 8
+    assert failed(false) && !failed(true)
+}
+""")
+
+
 def test_generic_struct_literals():
     run(CFABRIC, "--lang=v", "-e", """
 struct Pair[A, B] {
@@ -7694,6 +7752,8 @@ def main():
     test_mutable_parameter_captures()
     test_callback_parameter_compatibility()
     test_optional_interface_method()
+    test_generic_receivers_and_closure_storage()
+    test_option_result_handler_scopes()
     test_generic_struct_literals()
     test_generic_constraints()
     test_comparison_methods()
