@@ -68,7 +68,12 @@ pass count into a gate.
 
 Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
 **500/500**; the full 1269 selected files of
-`1.1.0/run-pass` score **1114/1269**. This corpus is not a target to pass
+`1.1.0/run-pass` score **1136/1269** (133 failures: mostly runtime
+assertion failures plus a few crashes and missing-std-surface errors;
+known deep clusters are move-closure state persistence across calls,
+capture coherence under flop promotion, temporary drops on unwind
+(`slice-panic-*`), and the era-specific enum layout in `type-sizes`).
+This corpus is not a target to pass
 completely - many tests exercise std APIs or pre-1.0 syntax the frontend
 does not implement on purpose. The value is in the repeating causes; the
 top signatures are runtime assertion failures, crashes
