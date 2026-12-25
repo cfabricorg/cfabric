@@ -43,6 +43,8 @@ hrtb-fn-like-trait.rs
 hrtb-fn-like-trait-object.rs
 foreach-nested.rs
 generic-static-methods.rs
+swap-2.rs
+slice-2.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs

@@ -5214,7 +5214,28 @@ static Value string_from_int(Lower *l, Type rt, Value v) {
 
 static Value method(Lower *l, const RsExpr *e) {
     const RsExprList *list = &e->u.method_call.args;
-    if (e->callee) {
+    /* Vec::swap has no lowered impl fn; fall through to the
+
+     * container intercept below. */
+
+    bool vec_swap9 = named(e->u.method_call.name, e->u.method_call.name_len, "swap") &&
+
+        list->count == 2 && e->u.method_call.receiver &&
+
+        e->u.method_call.receiver->type == RS_TY_STRUCT &&
+
+        e->u.method_call.receiver->struct_id >= 0 &&
+
+        (size_t)e->u.method_call.receiver->struct_id < l->mod->struct_count &&
+
+        lower_container_name_starts(
+
+            l->mod->structs[e->u.method_call.receiver->struct_id].name,
+
+            l->mod->structs[e->u.method_call.receiver->struct_id].name_len, "Vec");
+
+
+    if (e->callee && !vec_swap9) {
         const RsExpr *recv0 = e->u.method_call.receiver;
         bool iter_recv = recv0 && recv0->type == RS_TY_STRUCT &&
                          recv0->struct_id >= 0 &&
@@ -7294,6 +7315,44 @@ static Value method(Lower *l, const RsExpr *e) {
                 }
                 return default_value(l, rt);
             }
+            if (ml == 4 && memcmp(mn, "swap", 4) == 0 && list->count == 2 &&
+
+                (lower_container_name_starts(csd->name, csd->name_len, "Vec") ||
+
+                 lower_container_name_starts(csd->name, csd->name_len, "VecDeque")) &&
+
+                csd->template_arg_count >= 1 &&
+
+                !rs_type_is_unresolved(csd->template_args[0])) {
+
+                Type et = type(csd->template_args[0], csd->template_arg_sids[0]);
+
+                Wire vh = load(scalar(RS_TY_PTR), a.w, 0);
+
+                Wire ptr = vec_data_of(l, vh);
+
+                Wire i1 = typed_expr(l, list->items[0], scalar(RS_TY_USIZE)).w;
+
+                Wire i2 = typed_expr(l, list->items[1], scalar(RS_TY_USIZE)).w;
+
+                Wire a1 = indexed(l, ptr, et, i1);
+
+                Wire a2 = indexed(l, ptr, et, i2);
+
+                Value t1 = fetch(l, et, a1, 0);
+
+                Value t2 = fetch(l, et, a2, 0);
+
+
+                put(l, a1, 0, t2);
+
+                put(l, a2, 0, t1);
+
+                return unit();
+
+            }
+
+
             if ((ml == 4 && memcmp(mn, "push", 4) == 0) ||
                 (ml == 9 && memcmp(mn, "push_back", 9) == 0) ||
                 (ml == 10 && memcmp(mn, "push_front", 10) == 0) ||
@@ -10964,7 +11023,7 @@ static Value expression(Lower *l, const RsExpr *e) {
                         return (t.kind == RS_TY_SLICE || t.kind == RS_TY_DYN) ? fetch(l, t, addr, 0) : value(t, addr);
                     return fetch(l, et, addr, 0);
                 }
-                Wire hi = e->u.index.hi ? expression(l, e->u.index.hi).w : num(0);
+                Wire hi = e->u.index.hi ? expression(l, e->u.index.hi).w : vec_len_of(l, vh);
                 Wire addr = indexed(l, ptr, et, i);
                 return (Value){t, addr, op2(OP_SUB, hi, i)};
             }

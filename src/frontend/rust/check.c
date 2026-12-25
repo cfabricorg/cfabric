@@ -16328,6 +16328,38 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+            if (ml == 4 && memcmp(mn, "swap", 4) == 0 &&
+
+                e->u.method_call.args.count == 2 && recv &&
+
+                recv->type == RS_TY_STRUCT && recv->struct_id >= 0 &&
+
+                (size_t)recv->struct_id < ctx->mod->struct_count) {
+
+                /* Vec::swap is lowered in method(); keep the call. */
+
+                const RsStructDef *csd9 = &ctx->mod->structs[recv->struct_id];
+
+
+                if (type_name_starts_with_ident(csd9->name, csd9->name_len, "Vec") ||
+
+                    type_name_starts_with_ident(csd9->name, csd9->name_len, "VecDeque")) {
+
+                    e->type = RS_TY_VOID;
+
+                    e->struct_id = -1;
+
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+
+                    e->u.method_call.recv_is_ref = true;
+
+                    break;
+
+                }
+
+            }
+
+
             RsTypeKind rk = RS_TY_VOID;
             if ((ml >= 3 && memcmp(mn, "is_", 3) == 0) ||
                 (ml >= 4 && memcmp(mn, "has_", 4) == 0))

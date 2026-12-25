@@ -6695,6 +6695,30 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_vec_swap_and_ranges():
+    # Vec::swap exchanges elements through the data pointer, and
+    # full/open-ended range slicing on a Vec yields the remainder
+    # length instead of zero (the checker keeps swap calls as
+    # method calls for the lowering intercept).
+    src = (
+        "fn main() {\n"
+        "    let mut a: Vec<isize> = vec!(0, 1, 2, 3, 4, 5, 6);\n"
+        "    a.swap(2, 4);\n"
+        "    assert_eq!(a[2], 4);\n"
+        "    assert_eq!(a[4], 2);\n"
+        "    let x: Vec<isize> = vec![1, 2, 3, 4, 5];\n"
+        "    let cmp: &[isize] = &[1, 2, 3, 4, 5];\n"
+        "    assert!(&x[..] == cmp);\n"
+        "    let cmp2: &[isize] = &[3, 4, 5];\n"
+        "    assert!(&x[2..] == cmp2);\n"
+        "    let cmp3: &[isize] = &[1, 2, 3];\n"
+        "    assert!(&x[..3] == cmp3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_qualified_generic_trait_call():
     # Qualified generic trait calls (`vec_utils::map_(...)`,
     # `Vec::map_(...)`): mono PATH instantiation finds the impl
@@ -7323,6 +7347,7 @@ def main():
     test_general_generic_impl_method_ref_return()
     test_general_vec_index_assign()
     test_general_qualified_generic_trait_call()
+    test_general_vec_swap_and_ranges()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
