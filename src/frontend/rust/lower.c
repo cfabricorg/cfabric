@@ -926,18 +926,33 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                         memcmp(cf9->name + cf9->name_len - ml9, mn9, ml9) == 0)
                         nm9 = true;
                     if (!nm9) continue;
-                    Wire larg9 = offset(*out_addr, *out_off);
-                    Wire rw9 = call_resolved(l, (int)fi9,
-                                           type(cf9->ret_type, cf9->ret_struct_id),
-                                           &larg9, 1);
                     Type rt9 = type(cf9->ret_type, cf9->ret_struct_id);
 
-                    if (rt9.kind == RS_TY_PTR) {
-                        *out_addr = rw9;
+                    /* lvalue_addr cannot carry fat-pointer halves; only
+                     * thin-pointer deref returns are resolved here. */
+                    if (rt9.kind != RS_TY_PTR) continue;
+
+                    Wire larg9 = offset(*out_addr, *out_off);
+
+                    if (rt9.kind == RS_TY_SLICE || rt9.kind == RS_TY_DYN) {
+                        Wire dst9 = frame(l, rt9);
+                        Wire args9[2] = { dst9, larg9 };
+                        call_resolved(l, (int)fi9, scalar(RS_TY_VOID), args9, 2);
+                        Value sl9 = fetch(l, rt9, dst9, 0);
+
+                        *out_addr = sl9.w;
+                        *out_off = 0;
+                        *out_type = rt9;
+                    } else if (rt9.kind == RS_TY_PTR) {
+                        Wire rw92 = call_resolved(l, (int)fi9, rt9, &larg9, 1);
+
+                        *out_addr = rw92;
                         *out_off = 0;
                         *out_type = element(l, rt9);
                     } else {
-                        *out_addr = rw9;
+                        Wire rw92 = call_resolved(l, (int)fi9, rt9, &larg9, 1);
+
+                        *out_addr = rw92;
                         *out_off = 0;
                         *out_type = rt9;
                     }
@@ -1190,6 +1205,10 @@ static void assignment(Lower *l, const RsStmt *s) {
                 }
             }
         }
+        if (user_deref9 && dcid9 >= 0 &&
+            l->mod->fns[dcid9].ret_type != RS_TY_PTR)
+            user_deref9 = false;
+
         if (user_deref9) {
             unsigned doff9 = 0;
             Type lt9 = t;
@@ -1198,11 +1217,22 @@ static void assignment(Lower *l, const RsStmt *s) {
             Wire larg9 = offset(addr, doff9);
             const RsFn *dfn9 = &l->mod->fns[dcid9];
             Type rt9 = type(dfn9->ret_type, dfn9->ret_struct_id);
-            Wire rw9 = call_resolved(l, dcid9, rt9, &larg9, 1);
+            if (rt9.kind == RS_TY_SLICE || rt9.kind == RS_TY_DYN) {
+                Wire dst9 = frame(l, rt9);
+                Wire args9[2] = { dst9, larg9 };
+                call_resolved(l, dcid9, scalar(RS_TY_VOID), args9, 2);
+                Value sl9 = fetch(l, rt9, dst9, 0);
 
-            addr = rw9;
-            off = 0;
-            t = rt9.kind == RS_TY_PTR ? element(l, rt9) : rt9;
+                addr = sl9.w;
+                off = 0;
+                t = rt9;
+            } else {
+                Wire rw92 = call_resolved(l, dcid9, rt9, &larg9, 1);
+
+                addr = rw92;
+                off = 0;
+                t = rt9.kind == RS_TY_PTR ? element(l, rt9) : rt9;
+            }
             atomic_place_deref = true;
         }
 
