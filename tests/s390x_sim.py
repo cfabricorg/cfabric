@@ -69,8 +69,13 @@ class CPU:
         self.dynamic = None
         for i in range(e_phnum):
             off = e_phoff + i * 56
-            p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, _ = \
+            p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, alignment = \
                 struct.unpack_from(">IIQQQQQQ", data, off)
+            if p_type == 1:
+                if alignment > 1 and (p_offset - p_vaddr) % alignment:
+                    raise ValueError("incongruent PT_LOAD file and virtual addresses")
+                if p_filesz > p_memsz or p_offset + p_filesz > len(data):
+                    raise ValueError("invalid PT_LOAD size")
             if p_type == 1 and p_filesz:
                 self.mem[p_vaddr:p_vaddr + p_filesz] = data[p_offset:p_offset + p_filesz]
             if p_type == 1 and p_memsz > p_filesz:
