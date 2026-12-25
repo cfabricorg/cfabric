@@ -35,6 +35,15 @@ typedef struct {
     size_t const_name_len;
     RsSym syms[256];
     size_t sym_count;
+    /* Method calls on generic-instance receivers recorded for
+     * deferred re-resolution: a later statement may refine the
+     * receiver's instance (e.g. Vec<_> element type from push()),
+     * changing which impl the call should dispatch to. */
+    struct {
+        RsExpr *e;
+        int sid;
+    } deferred[32];
+    unsigned deferred_count;
 } RsCheckCtx;
 
 static void push_sym_full(RsCheckCtx *ctx, const char *name, size_t len,
@@ -11536,6 +11545,21 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         check_expr(ctx, e->u.method_call.receiver);
 
         RsExpr *mrecv = e->u.method_call.receiver;
+        if (mrecv && !e->callee && mrecv->kind == RS_EXPR_VAR &&
+            mrecv->type == RS_TY_STRUCT && mrecv->struct_id >= 0 &&
+            (size_t)mrecv->struct_id < ctx->mod->struct_count &&
+            (!ctx->mod->structs[mrecv->struct_id].is_instance &&
+             ctx->mod->structs[mrecv->struct_id].type_param_count > 0) &&
+            ctx->deferred_count < 32) {
+            bool seen9 = false;
+            for (unsigned di9 = 0; di9 < ctx->deferred_count; di9++)
+                if (ctx->deferred[di9].e == e) seen9 = true;
+            if (!seen9) {
+                ctx->deferred[ctx->deferred_count].e = e;
+                ctx->deferred[ctx->deferred_count].sid = mrecv->struct_id;
+                ctx->deferred_count++;
+            }
+        }
         /* Exact-receiver trait impls on reference targets
          * (`impl Trait for &Foo`): registered under a synthetic
          * __cf_ref<depth>_<base> name; they win over autoderef
@@ -17582,6 +17606,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
             }
+            {
+                /* Deferred calls (receiver instance may still be
+                 * refined by later statements) keep their expr for
+                 * block-end re-resolution instead of erasing to a
+                 * default here. */
+                bool deferred9 = false;
+                for (unsigned di9 = 0; di9 < ctx->deferred_count; di9++)
+                    if (ctx->deferred[di9].e == e) deferred9 = true;
+                if (deferred9) break;
+            }
             RsExpr *d = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT, e->span);
             d->type = rk;
             d->struct_id = -1;
@@ -18902,6 +18936,106 @@ static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
                                      ctx->fn->ret_struct_id);
         }
         check_expr(ctx, blk->tail);
+    }
+    /* Deferred re-resolution for generic-instance receivers whose
+     * instance was refined by a later statement in this block. */
+    for (unsigned di9 = 0; di9 < ctx->deferred_count; di9++) {
+        RsExpr *de9 = ctx->deferred[di9].e;
+        if (!de9) continue;
+        RsExpr *recv9 = de9->u.method_call.receiver;
+        /* Checker rewrites may wrap the receiver (autoderef calls,
+         * derefs, borrows): unwrap to the underlying variable. */
+        while (recv9 && recv9->kind != RS_EXPR_VAR) {
+            if (recv9->kind == RS_EXPR_METHOD_CALL)
+                recv9 = recv9->u.method_call.receiver;
+            else if (recv9->kind == RS_EXPR_UNARY)
+                recv9 = recv9->u.unary.operand;
+            else if (recv9->kind == RS_EXPR_BORROW)
+                recv9 = recv9->u.borrow.expr;
+            else
+                break;
+        }
+        if (!recv9 || recv9->kind != RS_EXPR_VAR) {
+            ctx->deferred[di9].e = NULL;
+            continue;
+        }
+        unsigned b9 = recv9->binding;
+        if (b9 >= ctx->sym_count) continue;
+        RsSym *sym9 = &ctx->syms[b9];
+        if (!sym9->name || sym9->len != recv9->u.var.len ||
+            memcmp(sym9->name, recv9->u.var.name, sym9->len) != 0) {
+            ctx->deferred[di9].e = NULL;
+            continue;
+        }
+        if (sym9->type != RS_TY_STRUCT ||
+            sym9->struct_id == ctx->deferred[di9].sid)
+            continue;
+        ctx->deferred[di9].e = NULL;
+        recv9->type = sym9->type;
+        recv9->struct_id = sym9->struct_id;
+        recv9->elem_type = sym9->elem_type;
+        recv9->elem_struct_id = sym9->elem_struct_id;
+        recv9->array_len = sym9->array_len;
+        const RsFn *fn9 = find_receiver_method(
+            ctx, recv9, de9->u.method_call.name,
+            de9->u.method_call.name_len);
+        if (!fn9) {
+            rs_activate_struct_instance_force(ctx->mod, sym9->struct_id);
+            fn9 = find_receiver_method(ctx, recv9, de9->u.method_call.name,
+                                       de9->u.method_call.name_len);
+        }
+        if (fn9 && fn9->param_count ==
+                       de9->u.method_call.args.count + 1) {
+            if (fn9->generic_impl_body || fn9->type_param_count > 0)
+                fn9 = specialize_shared_fn(ctx, fn9, recv9,
+                                           &de9->u.method_call.args, de9);
+            if (fn9 && fn9 != de9->callee) {
+                de9->callee = fn9;
+                de9->type = fn9->ret_type;
+                de9->struct_id = fn9->ret_struct_id;
+                de9->u.method_call.recv_struct_id = recv9->struct_id;
+                if (fn9->param_count > 0)
+                    de9->u.method_call.recv_is_ref = fn9->params[0].is_ref;
+            }
+        }
+    }
+    if (ctx->fn && blk == &ctx->fn->body) {
+        /* Deferred calls whose receiver instance never changed are
+         * genuine resolution failures: keep the old behavior of
+         * erasing them to a default value instead of reaching
+         * lowering with no callee. (Calls whose receiver did change
+         * but still have no callee are container intercepts that
+         * lowering handles without one.) */
+        for (unsigned di9 = 0; di9 < ctx->deferred_count; di9++) {
+            RsExpr *de9 = ctx->deferred[di9].e;
+            if (!de9 || de9->callee) continue;
+            RsExpr *recv9 = de9->u.method_call.receiver;
+            while (recv9 && recv9->kind != RS_EXPR_VAR) {
+                if (recv9->kind == RS_EXPR_METHOD_CALL)
+                    recv9 = recv9->u.method_call.receiver;
+                else if (recv9->kind == RS_EXPR_UNARY)
+                    recv9 = recv9->u.unary.operand;
+                else if (recv9->kind == RS_EXPR_BORROW)
+                    recv9 = recv9->u.borrow.expr;
+                else
+                    break;
+            }
+            if (!recv9 || recv9->kind != RS_EXPR_VAR) continue;
+            unsigned b9 = recv9->binding;
+            if (b9 >= ctx->sym_count) continue;
+            RsSym *sym9 = &ctx->syms[b9];
+            if (!sym9->name || sym9->len != recv9->u.var.len ||
+                memcmp(sym9->name, recv9->u.var.name, sym9->len) != 0)
+                continue;
+            if (sym9->struct_id != ctx->deferred[di9].sid) continue;
+            RsExpr *d9 = rs_new_expr(&ctx->mod->arena, RS_EXPR_DEFAULT,
+                                     de9->span);
+            d9->type = !rs_type_is_unresolved(de9->type) ? de9->type
+                                                        : RS_TY_VOID;
+            d9->struct_id = d9->type == RS_TY_VOID ? -1 : de9->struct_id;
+            *de9 = *d9;
+            ctx->deferred[di9].e = NULL;
+        }
     }
     ctx->sym_count = saved;
 }

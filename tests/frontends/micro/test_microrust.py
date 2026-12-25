@@ -8539,6 +8539,35 @@ def test_general_trait_method_value_dispatch():
     run_rs(src, expect_out="ok")
 
 
+def test_general_deferred_method_resolution():
+    # Method call on a Vec<_> receiver before push() fixes the
+    # element type: resolution is deferred to block end and
+    # re-resolved against the refined instance.
+    src = (
+        "trait foo { fn foo(&self) -> i32; }\n"
+        "impl foo for Vec<u32> { fn foo(&self) -> i32 { 1 } }\n"
+        "impl foo for Vec<i32> { fn foo(&self) -> i32 { 2 } }\n"
+        "fn call_uint() -> i32 {\n"
+        "    let mut x = Vec::new();\n"
+        "    let y = x.foo();\n"
+        "    x.push(0u32);\n"
+        "    y\n"
+        "}\n"
+        "fn call_int() -> i32 {\n"
+        "    let mut x = Vec::new();\n"
+        "    let y = x.foo();\n"
+        "    x.push(0i32);\n"
+        "    y\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert!(call_uint() == 1);\n"
+        "    assert!(call_int() == 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8870,6 +8899,7 @@ def main():
     test_general_blanket_impl_primitive_receiver()
     test_general_module_path_macro()
     test_general_trait_method_value_dispatch()
+    test_general_deferred_method_resolution()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
