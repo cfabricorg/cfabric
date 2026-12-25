@@ -894,6 +894,59 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
                         out_type);
             return;
         }
+        /* Assignment through a user Deref/DerefMut impl: call
+         * deref_mut (or deref) on the place and write through the
+         * returned pointer. */
+        if (op && op->type == RS_TY_STRUCT && op->struct_id >= 0 &&
+            (size_t)op->struct_id < l->mod->struct_count &&
+            !lower_container_name_starts(
+                l->mod->structs[op->struct_id].name,
+                l->mod->structs[op->struct_id].name_len, "Box")) {
+            lvalue_addr(l, op, out_addr, out_off, out_type);
+            const RsStructDef *sd9 = &l->mod->structs[op->struct_id];
+            bool done9 = false;
+
+            for (int pass9 = 0; pass9 < 2 && !done9; pass9++) {
+                const char *mn9 = pass9 == 0 ? "deref_mut" : "deref";
+                size_t ml9 = strlen(mn9);
+
+                for (size_t fi9 = 0; fi9 < l->mod->fn_count && !done9; fi9++) {
+                    const RsFn *cf9 = &l->mod->fns[fi9];
+
+                    if (cf9->param_count != 1 || cf9->type_param_count > 0)
+                        continue;
+                    bool nm9 = cf9->name_len == sd9->name_len + 2 + ml9 &&
+                               memcmp(cf9->name, sd9->name, sd9->name_len) == 0 &&
+                               memcmp(cf9->name + sd9->name_len + 2, mn9, ml9) == 0;
+
+                    if (!nm9 && cf9->name_len > sd9->name_len + 4 &&
+                        memcmp(cf9->name, sd9->name, sd9->name_len) == 0 &&
+                        memcmp(cf9->name + sd9->name_len, "__ov", 4) == 0 &&
+                        cf9->name_len >= ml9 + 2 &&
+                        memcmp(cf9->name + cf9->name_len - ml9, mn9, ml9) == 0)
+                        nm9 = true;
+                    if (!nm9) continue;
+                    Wire larg9 = offset(*out_addr, *out_off);
+                    Wire rw9 = call_resolved(l, (int)fi9,
+                                           type(cf9->ret_type, cf9->ret_struct_id),
+                                           &larg9, 1);
+                    Type rt9 = type(cf9->ret_type, cf9->ret_struct_id);
+
+                    if (rt9.kind == RS_TY_PTR) {
+                        *out_addr = rw9;
+                        *out_off = 0;
+                        *out_type = element(l, rt9);
+                    } else {
+                        *out_addr = rw9;
+                        *out_off = 0;
+                        *out_type = rt9;
+                    }
+                    done9 = true;
+                }
+            }
+            if (done9) return;
+        }
+
         if (op && op->type != RS_TY_PTR && op->type != RS_TY_TUPLE &&
             !(op->type == RS_TY_STRUCT && op->struct_id >= 0 &&
               (size_t)op->struct_id < l->mod->struct_count &&
@@ -1103,6 +1156,56 @@ static void assignment(Lower *l, const RsStmt *s) {
     if (s->u.assign_s.is_deref) {
         const RsExpr *dt = s->u.assign_s.deref_target;
         bool atomic_place_deref = false;
+        /* User Deref/DerefMut impl on a struct place: resolve
+         * through lvalue_addr (which calls deref_mut). */
+        bool user_deref9 = false;
+        int dcid9 = -1;
+
+        if (dt && dt->type == RS_TY_STRUCT && dt->struct_id >= 0 &&
+            (size_t)dt->struct_id < l->mod->struct_count &&
+            !lower_container_name_starts(
+                l->mod->structs[dt->struct_id].name,
+                l->mod->structs[dt->struct_id].name_len, "Box")) {
+            const RsStructDef *sd9 = &l->mod->structs[dt->struct_id];
+
+            for (int pass9 = 0; pass9 < 2 && !user_deref9; pass9++) {
+                const char *mn9 = pass9 == 0 ? "deref_mut" : "deref";
+                size_t ml9 = strlen(mn9);
+
+                for (size_t fi9 = 0; fi9 < l->mod->fn_count && !user_deref9; fi9++) {
+                    const RsFn *cf9 = &l->mod->fns[fi9];
+
+                    if (cf9->param_count != 1 || cf9->type_param_count > 0)
+                        continue;
+                    user_deref9 =
+                        (cf9->name_len == sd9->name_len + 2 + ml9 &&
+                         memcmp(cf9->name, sd9->name, sd9->name_len) == 0 &&
+                         memcmp(cf9->name + sd9->name_len + 2, mn9, ml9) == 0) ||
+                        (cf9->name_len > sd9->name_len + 4 &&
+                         memcmp(cf9->name, sd9->name, sd9->name_len) == 0 &&
+                         memcmp(cf9->name + sd9->name_len, "__ov", 4) == 0 &&
+                         cf9->name_len >= ml9 + 2 &&
+                         memcmp(cf9->name + cf9->name_len - ml9, mn9, ml9) == 0);
+                                     if (user_deref9) dcid9 = (int)fi9;
+                }
+            }
+        }
+        if (user_deref9) {
+            unsigned doff9 = 0;
+            Type lt9 = t;
+
+            lvalue_addr(l, dt, &addr, &doff9, &lt9);
+            Wire larg9 = offset(addr, doff9);
+            const RsFn *dfn9 = &l->mod->fns[dcid9];
+            Type rt9 = type(dfn9->ret_type, dfn9->ret_struct_id);
+            Wire rw9 = call_resolved(l, dcid9, rt9, &larg9, 1);
+
+            addr = rw9;
+            off = 0;
+            t = rt9.kind == RS_TY_PTR ? element(l, rt9) : rt9;
+            atomic_place_deref = true;
+        }
+
         if (dt && dt->kind == RS_EXPR_METHOD_CALL &&
             dt->u.method_call.args.count == 0 &&
             ((dt->u.method_call.name_len == 3 &&

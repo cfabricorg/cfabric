@@ -6695,6 +6695,30 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_derefmut_assignment():
+    # Assignment through *x invokes DerefMut and writes through
+    # the returned pointer (counting each deref_mut call).
+    src = (
+        "use std::cell::Cell;\n"
+        "use std::ops::{Deref, DerefMut};\n"
+        "struct Counter<T> { count: Cell<usize>, count_mut: usize, value: T }\n"
+        "impl<T> Counter<T> { fn new(v: T) -> Self { Counter { count: Cell::new(0), count_mut: 0, value: v } } fn counts(&self) -> (usize, usize) { (self.count.get(), self.count_mut) } }\n"
+        "impl<T> Deref for Counter<T> { type Target = T; fn deref(&self) -> &T { self.count.set(self.count.get() + 1); &self.value } }\n"
+        "impl<T> DerefMut for Counter<T> { fn deref_mut(&mut self) -> &mut T { self.count_mut += 1; &mut self.value } }\n"
+        "fn main() {\n"
+        "    let mut n = Counter::new(0);\n"
+        "    *n = 5;\n"
+        "    assert_eq!(n.value, 5);\n"
+        "    assert_eq!(n.counts().1, 1);\n"
+        "    *n -= 3;\n"
+        "    assert_eq!(n.value, 2);\n"
+        "    assert_eq!(n.counts().1, 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_generic_struct_manual_debug():
     # A manual Debug impl for a generic struct resolves for
     # concrete instances created in checked expressions.
@@ -7749,6 +7773,7 @@ def main():
     test_general_str_contains_and_tuple_debug()
     test_general_operator_overload_by_rhs_type()
     test_general_generic_struct_manual_debug()
+    test_general_derefmut_assignment()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()
