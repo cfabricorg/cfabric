@@ -315,6 +315,10 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 consume_arg = false;
             borrow_expr(ctx, e->u.call.args.items[i], consume_arg);
         }
+        if ((e->callee && e->callee->ret_never) ||
+            (!e->callee && e->u.call.name &&
+             memmem(e->u.call.name, e->u.call.name_len, "panic", 5)))
+            ctx->terminated = true;
         break;
     }
     case RS_EXPR_PRINTLN:
@@ -388,6 +392,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 borrow_expr(ctx, e->u.path.fields[i].value, true);
             }
         }
+        if (e->callee && e->callee->ret_never) ctx->terminated = true;
         break;
     case RS_EXPR_MATCH: {
         const RsExpr *subject = e->u.match_expr.subject;
@@ -498,6 +503,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                 consume_arg = false;
             borrow_expr(ctx, e->u.method_call.args.items[i], consume_arg);
         }
+        if (e->callee && e->callee->ret_never) ctx->terminated = true;
         break;
     }
     case RS_EXPR_TUPLE_LIT:

@@ -8168,6 +8168,28 @@ def test_general_ref_numeric_width_eq():
     run_rs(src, expect_out="ok")
 
 
+def test_general_never_arm_init():
+    # Definite-assignment analysis did not treat calls to
+    # never-returning functions (baz() -> !, panic!()) as
+    # terminating their match arm, so a variable assigned in the
+    # other arm looked possibly uninitialized.
+    src = (
+        "fn baz() -> ! { panic!(); }\n"
+        "fn main() {\n"
+        "    match Some::<i32>(5) {\n"
+        "        Some::<i32>(_x) => {\n"
+        "            let mut bar;\n"
+        "            match None::<i32> { None::<i32> => { bar = 5; } _ => { baz(); } }\n"
+        "            assert_eq!(bar, 5);\n"
+        "        }\n"
+        "        None::<i32> => { println!(\"hello\"); }\n"
+        "    }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8486,6 +8508,7 @@ def main():
     test_general_struct_field_drops()
     test_general_static_mut_fold()
     test_general_ref_numeric_width_eq()
+    test_general_never_arm_init()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
