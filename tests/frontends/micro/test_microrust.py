@@ -7867,6 +7867,23 @@ def test_general_string_from():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unicode_escape_literals():
+    # \u{...} escapes in string literals must decode to UTF-8
+    # (previously only the lexer decoded char literals; string
+    # lowering left the raw escape text in place).
+    src = (
+        "fn main() {\n"
+        "    let b: String = \"\\u{f60}\\u{f56}\".to_string();\n"
+        "    assert_eq!(b.len(), 6);\n"
+        "    assert_eq!(b.as_bytes()[0], 224);\n"
+        "    assert_eq!(\"\\u{41}\".as_bytes()[0], 65);\n"
+        "    assert_eq!(\"\\u{0e0}\".len(), 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8173,6 +8190,7 @@ def main():
     test_general_str_parse_int()
     test_general_string_bytes_iter()
     test_general_string_from()
+    test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

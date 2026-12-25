@@ -10931,6 +10931,45 @@ static Value expression(Lower *l, const RsExpr *e) {
 
                 }
 
+                if (!bytes && s[i] == '\\' && i + 1 < n && s[i + 1] == 'u') {
+                    /* \u{...} / \uXXXX: decode codepoint as UTF-8. */
+                    size_t j = i + 2;
+                    uint32_t cp = 0;
+                    if (j < n && s[j] == '{') {
+                        j++;
+                        while (j < n && s[j] != '}') {
+                            int hv = rs_hex_val(s[j]);
+                            if (hv < 0) break;
+                            cp = cp * 16 + (uint32_t)hv;
+                            j++;
+                        }
+                        if (j < n) j++;
+                    } else {
+                        for (int k2 = 0; k2 < 4 && j < n; k2++, j++) {
+                            int hv = rs_hex_val(s[j]);
+                            if (hv < 0) break;
+                            cp = cp * 16 + (uint32_t)hv;
+                        }
+                        j--;
+                    }
+                    if (cp < 0x80) {
+                        data[len++] = (char)cp;
+                    } else if (cp < 0x800) {
+                        data[len++] = (char)(0xC0 | (cp >> 6));
+                        data[len++] = (char)(0x80 | (cp & 63));
+                    } else if (cp < 0x10000) {
+                        data[len++] = (char)(0xE0 | (cp >> 12));
+                        data[len++] = (char)(0x80 | ((cp >> 6) & 63));
+                        data[len++] = (char)(0x80 | (cp & 63));
+                    } else {
+                        data[len++] = (char)(0xF0 | (cp >> 18));
+                        data[len++] = (char)(0x80 | ((cp >> 12) & 63));
+                        data[len++] = (char)(0x80 | ((cp >> 6) & 63));
+                        data[len++] = (char)(0x80 | (cp & 63));
+                    }
+                    i = j;
+                    continue;
+                }
                 data[len++] = unescape(l, s, n, &i);
 
                 i++;
