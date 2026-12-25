@@ -5653,7 +5653,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                  e->u.range_expr.lo->type != RS_TY_INFER)
             it = e->u.range_expr.lo->type;
         e->type = RS_TY_STRUCT;
-        e->struct_id = rs_intern_range_iter(ctx->mod, it, -1);
+        e->struct_id = rs_intern_range_iter(ctx->mod, it,
+            (e->u.range_expr.hi && e->u.range_expr.hi->struct_id >= 0
+                 ? e->u.range_expr.hi->struct_id
+                 : (e->u.range_expr.lo ? e->u.range_expr.lo->struct_id : -1)));
         break;
     }
     case RS_EXPR_CALL: {

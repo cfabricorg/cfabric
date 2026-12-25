@@ -4794,6 +4794,9 @@ static Value iter_range(Lower *l, const RsExpr *e) {
     const RsIterDef *def = &l->mod->iters[l->mod->structs[e->struct_id].iter_def - 1];
     Type it = type(def->item_type, def->item_sid);
     Wire dest = frame(l, rt);
+    /* Zero the whole frame: unused slots (e.g. PTR for ranges)
+     * must not leak garbage into equality/clone copies. */
+    copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
     int did = l->mod->structs[e->struct_id].iter_def - 1;
     Wire flags = e->u.range_expr.inclusive ? num(ITER_FLAG_INCL) : num(0);
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, flags);
@@ -4811,7 +4814,7 @@ static Value iter_range(Lower *l, const RsExpr *e) {
     iter_store_value(l, dest, ITER_OFF_STATE, it, lo);
     iter_store_value(l, dest, ITER_OFF_SECOND, it, hi);
     iter_store_value(l, dest, ITER_OFF_POS, it, lo);
-    {
+        if (it.kind >= RS_TY_BOOL && it.kind <= RS_TY_F64) {
         Binding n = temporary(l, scalar(RS_TY_USIZE));
         unsigned empty = label(), done = label();
         branch(OP_BRNZ, cmp(CC_LT, hi.w, lo.w), empty);
@@ -4824,6 +4827,8 @@ static Value iter_range(Lower *l, const RsExpr *e) {
         set(l, n, value(scalar(RS_TY_USIZE), num(0)));
         mark(done);
         store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, get(l, n).w);
+    } else {
+        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, num(0));
     }
     return value(rt, dest);
 }

@@ -2036,6 +2036,33 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
                 return binary(l, RS_BIN_EQ, sa, sb).w;
             }
         }
+        /* Range equality compares bounds, not iterator state:
+         * STATE/SECOND slots hold bounds (record bounds as frame
+         * pointers), so compare the loaded bound values. */
+        if (sd->iter_def > 0 && (size_t)(sd->iter_def - 1) < l->mod->iter_count) {
+            const RsIterDef *def9 = &l->mod->iters[sd->iter_def - 1];
+
+            if (def9->kind == RS_ITER_RANGE) {
+                Type it9 = type(def9->item_type, def9->item_sid);
+                Value sa9, sb9, sa29, sb29;
+
+                if (record(l, it9)) {
+                    sa9 = value(it9, load(scalar(RS_TY_PTR), a.w, ITER_OFF_STATE));
+                    sb9 = value(it9, load(scalar(RS_TY_PTR), b.w, ITER_OFF_STATE));
+                    sa29 = value(it9, load(scalar(RS_TY_PTR), a.w, ITER_OFF_SECOND));
+                    sb29 = value(it9, load(scalar(RS_TY_PTR), b.w, ITER_OFF_SECOND));
+                } else {
+                    sa9 = fetch(l, it9, a.w, ITER_OFF_STATE);
+                    sb9 = fetch(l, it9, b.w, ITER_OFF_STATE);
+                    sa29 = fetch(l, it9, a.w, ITER_OFF_SECOND);
+                    sb29 = fetch(l, it9, b.w, ITER_OFF_SECOND);
+                }
+                Wire eq1 = equal_values(l, sa9, sb9, it9);
+                Wire eq2 = equal_values(l, sa29, sb29, it9);
+                return op2(OP_AND, eq1, eq2);
+            }
+        }
+
         Layout r = layout(l, t);
         /* Short-circuit: later fields may panic on compare (and must
          * not be evaluated once an earlier field already differs). */

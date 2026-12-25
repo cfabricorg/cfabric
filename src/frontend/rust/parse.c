@@ -38999,6 +38999,18 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         register_prelude_struct(mod, "Vec", 1);
 
         register_prelude_struct(mod, "String", 0);
+        if (rs_find_struct(mod, "RangeFull", 9) < 0) {
+            RsStructDef sd;
+
+            memset(&sd, 0, sizeof(sd));
+            sd.name = "RangeFull";
+            sd.name_len = 9;
+            sd.field_count = 0;
+            sd.derive_default = true;
+            sd.derive_clone = true;
+            sd.derive_copy = true;
+            push_struct(mod, sd);
+        }
         register_prelude_struct(mod, "Command", 0);
 
         register_prelude_struct(mod, "Args", 0);

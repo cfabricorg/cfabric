@@ -6695,6 +6695,25 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_range_values_equality():
+    # Range values (including RangeFull and struct-bounded ranges)
+    # compare by bounds, and clone round-trips.
+    src = (
+        "#[derive(PartialEq)] struct Test(isize);\n"
+        "fn test<T: Clone>(arg: T) -> T { arg.clone() }\n"
+        "fn main() {\n"
+        "    assert!(test(1..5) == (1..5));\n"
+        "    assert!(test(..5) == (..5));\n"
+        "    assert!(test(1..) == (1..));\n"
+        "    assert!(test(RangeFull) == (RangeFull));\n"
+        "    assert!((Test(1)..Test(5)) == (Test(1)..Test(5)));\n"
+        "    assert!((1..5) != (1..6));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_dyn_trait_satisfies_bounds():
     # dyn Trait satisfies bounds for the trait itself and its
     # supertraits; unconditional blanket impls (plain or ?Sized)
@@ -7616,6 +7635,7 @@ def main():
     test_general_placeholder_vec_push()
     test_general_dyn_fn_dispatch_and_bound_inference()
     test_general_dyn_trait_satisfies_bounds()
+    test_general_range_values_equality()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

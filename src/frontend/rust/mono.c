@@ -4776,6 +4776,7 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
         int isid = -1;
+        int lsid = -1;
 
 
 
@@ -4799,7 +4800,7 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
-            int lsid = -1;
+            lsid = -1;
 
 
 
@@ -4815,7 +4816,7 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
-        int rsid = rs_intern_range_iter(ctx->mod, it, -1);
+        int rsid = rs_intern_range_iter(ctx->mod, it, isid >= 0 ? isid : (it == RS_TY_I64 ? lsid : -1));
 
 
 
