@@ -12509,6 +12509,30 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
     }
 
+    /* Bare `transmute(x)` via fn-local `use std::mem::transmute;`
+     * (path already rewritten to [std, mem, transmute] above). */
+    if (path->count == 3 && !s_parsing_pattern &&
+        cur(p)->kind == RS_TOK_LPAREN &&
+        path->lens[1] == 3 && memcmp(path->segs[1], "mem", 3) == 0 &&
+        ((path->lens[0] == 3 && memcmp(path->segs[0], "std", 3) == 0) ||
+         (path->lens[0] == 4 && memcmp(path->segs[0], "core", 4) == 0)) &&
+        ((path->lens[2] == 9 && memcmp(path->segs[2], "transmute", 9) == 0) ||
+         (path->lens[2] == 14 &&
+          memcmp(path->segs[2], "transmute_copy", 14) == 0))) {
+        advance(p);
+        RsExpr *a9 = parse_expr(p);
+        while (match(p, RS_TOK_COMMA)) (void)parse_expr(p);
+        expect(p, RS_TOK_RPAREN);
+        RsExpr *cast9 = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
+        cast9->u.cast.expr = a9;
+        cast9->u.cast.target = RS_TY_INFER;
+        cast9->u.cast.target_struct_id = -1;
+        cast9->u.cast.transmute = true;
+        cast9->type = RS_TY_INFER;
+        cast9->struct_id = -1;
+        return cast9;
+    }
+
     if (path->count == 2) {
 
         RsTypeKind pty0 = rs_parse_type_name(path->segs[0], path->lens[0]);
@@ -13482,6 +13506,29 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
                             path->count, &full, err, sizeof(err));
 
+    }
+
+    /* Bare `transmute(x)` imported from std::mem: desugar to a
+     * transmute cast (the mg alias resolves to the builtin). */
+    if (rc > 0 && path->count == 1 && !s_parsing_pattern &&
+        cur(p)->kind == RS_TOK_LPAREN &&
+        ((path->lens[0] == 9 && memcmp(path->segs[0], "transmute", 9) == 0) ||
+         (path->lens[0] == 14 &&
+          memcmp(path->segs[0], "transmute_copy", 14) == 0)) &&
+        full.kind == RS_MG_ITEM_BUILTIN && full.mangled &&
+        memmem(full.mangled, full.mlen, "transmute", 9)) {
+        advance(p);
+        RsExpr *a9 = parse_expr(p);
+        while (match(p, RS_TOK_COMMA)) (void)parse_expr(p);
+        expect(p, RS_TOK_RPAREN);
+        RsExpr *cast9 = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
+        cast9->u.cast.expr = a9;
+        cast9->u.cast.target = RS_TY_INFER;
+        cast9->u.cast.target_struct_id = -1;
+        cast9->u.cast.transmute = true;
+        cast9->type = RS_TY_INFER;
+        cast9->struct_id = -1;
+        return cast9;
     }
 
     if (rc < 0)
@@ -14922,6 +14969,59 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
 finish_path_tail:
     if (cur(p)->kind == RS_TOK_LPAREN) {
+
+        /* Bare `transmute(x)` / `transmute_copy(x)` brought in by
+         * `use std::mem::transmute;`: desugar to a transmute cast
+         * like the `mem::transmute` path form in core_prelude. */
+        if (path->count == 1 &&
+            ((path->lens[0] == 9 && memcmp(path->segs[0], "transmute", 9) == 0) ||
+             (path->lens[0] == 14 &&
+              memcmp(path->segs[0], "transmute_copy", 14) == 0))) {
+            bool is_mem_import9 = false;
+            for (size_t li9 = 0; li9 < p->mod->local_import_count && !is_mem_import9; li9++) {
+                const RsLocalImport *imp = &p->mod->local_imports[li9];
+                if (imp->module != s_parse_module_id) continue;
+                bool alias9 = imp->alias_len == path->lens[0] &&
+                              memcmp(imp->alias, path->segs[0], path->lens[0]) == 0;
+                bool glob9 = imp->alias_len == 1 && imp->alias[0] == '*';
+                if (!alias9 && !glob9) continue;
+                if (imp->path_count >= 2 &&
+                    imp->path_lens[imp->path_count - 2] == 3 &&
+                    memcmp(imp->path_segs[imp->path_count - 2], "mem", 3) == 0)
+                    is_mem_import9 = true;
+                else if (glob9 && imp->path_count >= 1 &&
+                         imp->path_lens[imp->path_count - 1] == 3 &&
+                         memcmp(imp->path_segs[imp->path_count - 1], "mem", 3) == 0)
+                    is_mem_import9 = true;
+            }
+            if (!is_mem_import9) {
+                const char *segs9[1] = { path->segs[0] };
+                size_t lens9[1] = { path->lens[0] };
+                RsMgResolved res9;
+                char err9[192];
+                err9[0] = '\0';
+                if (mg_lookup_path_ns(s_parse_module_id, segs9, lens9, 1, 1,
+                                      &res9, err9, sizeof(err9)) > 0 &&
+                    res9.kind == RS_MG_ITEM_BUILTIN && res9.mangled &&
+                    res9.mlen >= 9 &&
+                    memmem(res9.mangled, res9.mlen, "transmute", 9))
+                    is_mem_import9 = true;
+            }
+            if (is_mem_import9) {
+                advance(p);
+                RsExpr *a9 = parse_expr(p);
+                while (match(p, RS_TOK_COMMA)) (void)parse_expr(p);
+                expect(p, RS_TOK_RPAREN);
+                RsExpr *cast9 = rs_new_expr(&p->mod->arena, RS_EXPR_CAST, span);
+                cast9->u.cast.expr = a9;
+                cast9->u.cast.target = RS_TY_INFER;
+                cast9->u.cast.target_struct_id = -1;
+                cast9->u.cast.transmute = true;
+                cast9->type = RS_TY_INFER;
+                cast9->struct_id = -1;
+                return cast9;
+            }
+        }
 
         advance(p);
 

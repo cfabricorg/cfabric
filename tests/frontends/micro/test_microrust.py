@@ -9047,6 +9047,29 @@ def test_general_dyn_write_not_fd_intercept():
     run_rs(src, expect_out="ok")
 
 
+def test_general_bare_transmute_import():
+    # Bare transmute() brought in by use std::mem::transmute
+    # (module-level and fn-local) desugars to a transmute cast.
+    src = (
+        "use std::mem::transmute;\n"
+        "fn main() {\n"
+        "    let x: usize = transmute(42i32);\n"
+        "    assert_eq!(x, 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+    src = (
+        "fn main() {\n"
+        "    use std::mem::transmute;\n"
+        "    let x: usize = transmute(42i32);\n"
+        "    assert_eq!(x, 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9401,6 +9424,7 @@ def main():
     test_general_fn_local_trait_and_blanket_dyn_cast()
     test_general_macro_brace_invocation()
     test_general_dyn_write_not_fd_intercept()
+    test_general_bare_transmute_import()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
