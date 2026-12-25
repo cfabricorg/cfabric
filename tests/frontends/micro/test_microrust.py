@@ -8886,6 +8886,30 @@ def test_general_channel_unit_payload():
     run_rs(src, expect_out="ok")
 
 
+def test_general_thread_spawn_deferred():
+    # Spawned closures run at join: sends before join are visible to
+    # the thread's recv, captures/returns round-trip, panics -> Err.
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "use std::thread;\n"
+        "fn main() {\n"
+        "    let (tx, rx) = channel::<&'static str>();\n"
+        "    let t = thread::spawn(move|| {\n"
+        "        assert_eq!(rx.recv().unwrap(), \"hello\");\n"
+        "    });\n"
+        "    tx.send(\"hello\").unwrap();\n"
+        "    t.join().ok().unwrap();\n"
+        "    let x = 41;\n"
+        "    let t = thread::spawn(move|| x + 1);\n"
+        "    assert_eq!(t.join().unwrap(), 42);\n"
+        "    let t = thread::spawn(|| panic!(\"boom\"));\n"
+        "    match t.join() { Ok(_) => panic!(\"should err\"), Err(_) => {} }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9232,6 +9256,7 @@ def main():
     test_general_macro_body_comments_and_nested()
     test_general_drop_exactly_once_moves()
     test_general_channel_unit_payload()
+    test_general_thread_spawn_deferred()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

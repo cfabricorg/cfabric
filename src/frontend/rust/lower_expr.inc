@@ -5446,18 +5446,131 @@ static Value method(Lower *l, const RsExpr *e) {
             int ok_v = rs_find_enum_variant(red, "Ok", 2);
             int err_v = rs_find_enum_variant(red, "Err", 3);
             if (ok_v >= 0 && err_v >= 0) {
+                /* Deferred execution: if spawn only staged the call
+                 * (state 0), replay it now under a panic guard and
+                 * record Ok/Err in the inner frame. */
                 Wire inner = load(scalar(RS_TY_PTR), a.w, 0);
-                Wire st = load(scalar(RS_TY_I32), inner, 0);
+                Wire st0 = load(scalar(RS_TY_I32), inner, 0);
                 Wire dest = frame(l, rt);
                 unsigned errlab = label(), donelab = label();
-                branch(OP_BRNZ, st, errlab);
-                store(scalar(RS_TY_I32), dest, 0, num(ok_v));
-                if (red->variants[ok_v].has_payload) {
-                    Type pt = variant_type(&red->variants[ok_v]);
-                    put(l, dest, layout(l, rt).offsets[0],
-                        fetch(l, pt, inner, 8));
+                unsigned have_res = label();
+                branch(OP_BRNZ, cmp(CC_NE, st0, num(0)), have_res);
+                {
+                    Type pt = red->variants[ok_v].has_payload
+                                  ? variant_type(&red->variants[ok_v])
+                                  : scalar(RS_TY_VOID);
+                    unsigned panicked = label(), gdone = label();
+                    bool guard = !(g_cf.cli_flags & CLI_VERILOG);
+                    Wire jb = WIRE_NONE;
+                    if (guard) {
+                        jb = stack_bytes(l, 512, 8);
+                        Type parms[1] = { scalar(RS_TY_PTR) };
+                        int sjid = runtime_cfrt_fn(l, "setjmp",
+                                                   scalar(RS_TY_I32), parms, 1);
+                        Wire sargs[1] = { jb };
+                        Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
+                        branch(OP_BRNZ, sr, panicked);
+                        int rgid = runtime_cfrt_fn(l, "cf_panic_register",
+                                                   scalar(RS_TY_VOID), parms, 1);
+                        call(l, true, rgid, scalar(RS_TY_VOID), sargs, 1);
+                    }
+                    /* Load staging state only after the guard calls:
+                     * wires loaded before setjmp may not survive it. */
+                    Wire inner = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire stage = load(scalar(RS_TY_PTR), inner, 8);
+                    g_cf.nodes[stage].aux |= MEM_AUX_VOLATILE;
+                    Wire fidw = load(scalar(RS_TY_I64), stage, 0);
+                    g_cf.nodes[fidw].aux |= MEM_AUX_VOLATILE;
+                    Wire dest2 = WIRE_NONE;
+                    if (indirect_result(l, pt)) dest2 = frame(l, pt);
+                    /* Dispatch over candidate callees (closures and
+                     * nullary fns) matching the staged fn index. */
+                    for (size_t ci9 = 0; ci9 < l->mod->fn_count; ci9++) {
+                        const RsFn *cf9 = &l->mod->fns[ci9];
+                        bool cand9 =
+                            (cf9->name_len >= 12 &&
+                             memcmp(cf9->name, "_rs_closure_", 12) == 0) ||
+                            cf9->param_count == 0;
+                        if (!cand9) continue;
+                        if (cf9->type_param_count > 0 &&
+                            !cf9->mono_instantiated)
+                            continue;
+                        unsigned nextl = label();
+                        branch(OP_BRNZ, cmp(CC_NE, fidw, num((int64_t)ci9)),
+                               nextl);
+                        {
+                            Wire argv9[MAX_CALL_ARGS];
+                            unsigned n9 = 0;
+                            if (dest2 != WIRE_NONE) argv9[n9++] = dest2;
+                            /* Branch-free replay: word count per param
+                             * is compile-time from the candidate's
+                             * signature; slot0 holds the scalar word,
+                             * record pointer, or pair word0. */
+                            for (size_t pi9 = 0; pi9 < cf9->param_count; pi9++) {
+                                unsigned eoff9 = 64 + (unsigned)pi9 * 24;
+                                Type pt9 = type(cf9->params[pi9].type,
+                                                cf9->params[pi9].struct_id);
+                                Wire a9 = load(scalar(RS_TY_PTR), stage,
+                                               (int)eoff9);
+                                g_cf.nodes[a9].aux |= MEM_AUX_VOLATILE;
+                                argv9[n9++] = a9;
+                                if (pair(pt9) &&
+                                    (!cf9->params[pi9].is_ref ||
+                                     pi9 >= cf9->param_count -
+                                                cf9->closure_cap_count)) {
+                                    Wire b9 = load(scalar(RS_TY_PTR), stage,
+                                                   (int)eoff9 + 8);
+                                    g_cf.nodes[b9].aux |= MEM_AUX_VOLATILE;
+                                    argv9[n9++] = b9;
+                                }
+                            }
+                            Wire w9 = call_resolved(
+                                l, (int)ci9,
+                                dest2 != WIRE_NONE ? scalar(RS_TY_VOID) : pt,
+                                argv9, n9);
+                            Value rv9;
+                            if (dest2 != WIRE_NONE)
+                                rv9 = fetch(l, pt, dest2, 0);
+                            else if (pt.kind == RS_TY_VOID)
+                                rv9 = unit();
+                            else
+                                rv9 = value(pt, fp(pt) ? w9 : narrow(pt, w9));
+                            put(l, offset(inner, 16), 0, rv9);
+                            store(scalar(RS_TY_I32), inner, 0, num(1));
+                            jump(gdone);
+                        }
+                        mark(nextl);
+                    }
+                    jump(gdone);
+                    if (guard) {
+                        mark(panicked);
+                        Wire inner2 = load(scalar(RS_TY_PTR), a.w, 0);
+                        store(scalar(RS_TY_I32), inner2, 0, num(2));
+                        jump(have_res);
+                    }
+                    mark(gdone);
+                    if (guard) {
+                        Type parms[1] = { scalar(RS_TY_PTR) };
+                        Wire uargs[1] = { jb };
+                        int uid = runtime_cfrt_fn(l, "cf_panic_unregister",
+                                                  scalar(RS_TY_VOID), parms, 1);
+                        call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
+                    }
+                    jump(have_res);
                 }
-                jump(donelab);
+                mark(have_res);
+                {
+                    Wire inner3 = load(scalar(RS_TY_PTR), a.w, 0);
+                    Wire st = load(scalar(RS_TY_I32), inner3, 0);
+                    branch(OP_BRNZ, cmp(CC_EQ, st, num(2)), errlab);
+                    store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+                    if (red->variants[ok_v].has_payload) {
+                        Type pt = variant_type(&red->variants[ok_v]);
+                        put(l, dest, layout(l, rt).offsets[0],
+                            fetch(l, pt, inner3, 16));
+                    }
+                    jump(donelab);
+                }
                 mark(errlab);
                 store(scalar(RS_TY_I32), dest, 0, num(err_v));
                 mark(donelab);

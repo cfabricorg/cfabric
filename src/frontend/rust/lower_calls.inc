@@ -178,6 +178,13 @@ static Wire call_resolved(Lower *l, int fid, Type ret, Wire *args, unsigned n) {
     return call(l, true, eid, ret, args, n);
 }
 
+/* Deferred thread execution: when s_stage_mode is set for s_stage_fn,
+ * invoke() stages argv (values/record bytes + per-param flags) into
+ * s_stage_buf instead of calling; the join site replays it. */
+static bool s_invoke_stage;
+static const RsFn *s_invoke_stage_fn;
+static Wire s_invoke_stage_buf;
+
 static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprList *args) {
     Type ret = type(fn->ret_type, fn->ret_struct_id);
     Wire argv[MAX_CALL_ARGS], dest = WIRE_NONE;
@@ -479,6 +486,61 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             if (pair(t)) argv[n++] = v.hi;
         }
     }
+    if (s_invoke_stage && fn == s_invoke_stage_fn) {
+        /* Stage argv words for replay at join: header holds fid + ret
+         * type + indirect flag; entries (24B each at +64) hold
+         * slot0/slot1/flags (0=scalar word, 1=record bytes ptr,
+         * 2=pair words); record bytes follow the entry table. */
+        s_invoke_stage = false;
+        Wire buf = s_invoke_stage_buf;
+        store(scalar(RS_TY_I64), buf, 0, num((int64_t)(fn - l->mod->fns)));
+        store(scalar(RS_TY_I64), buf, 8, num((int64_t)ret.kind));
+        store(scalar(RS_TY_I64), buf, 16, num((int64_t)ret.id));
+        store(scalar(RS_TY_I64), buf, 24, num((int64_t)ret.elem));
+        store(scalar(RS_TY_I64), buf, 32, num((int64_t)ret.elem_id));
+        store(scalar(RS_TY_I64), buf, 40, num((int64_t)ret.len));
+        store(scalar(RS_TY_I64), buf, 48, num(dest != WIRE_NONE ? 1 : 0));
+        store(scalar(RS_TY_I64), buf, 56, num((int64_t)fn->param_count));
+        unsigned hw9 = dest != WIRE_NONE ? 1 : 0;
+        unsigned doff9 = 832;
+        for (unsigned pi9 = 0; pi9 < fn->param_count; pi9++) {
+            const RsParam *pp9 = &fn->params[pi9];
+            Type pt9 = type(pp9->type, pp9->struct_id);
+            unsigned eoff9 = 64 + pi9 * 24;
+            bool capture9 = fn->closure_cap_count > 0 &&
+                            pi9 >= call_arity2;
+            if (pp9->is_ref) {
+                if (capture9 && pair(pt9)) {
+                    store(scalar(RS_TY_PTR), buf, (int)eoff9, argv[hw9]);
+                    store(scalar(RS_TY_PTR), buf, (int)eoff9 + 8, argv[hw9 + 1]);
+                    store(scalar(RS_TY_I64), buf, (int)eoff9 + 16, num(2));
+                    hw9 += 2;
+                } else {
+                    store(scalar(RS_TY_PTR), buf, (int)eoff9, argv[hw9]);
+                    store(scalar(RS_TY_I64), buf, (int)eoff9 + 16, num(0));
+                    hw9 += 1;
+                }
+            } else if (record(l, pt9)) {
+                unsigned sz9 = layout(l, pt9).size;
+                Wire dst9 = offset(buf, doff9);
+                copy_bytes(dst9, argv[hw9], sz9);
+                store(scalar(RS_TY_PTR), buf, (int)eoff9, dst9);
+                store(scalar(RS_TY_I64), buf, (int)eoff9 + 16, num(1));
+                doff9 += (sz9 + 7) & ~7u;
+                hw9 += 1;
+            } else if (pair(pt9)) {
+                store(scalar(RS_TY_PTR), buf, (int)eoff9, argv[hw9]);
+                store(scalar(RS_TY_PTR), buf, (int)eoff9 + 8, argv[hw9 + 1]);
+                store(scalar(RS_TY_I64), buf, (int)eoff9 + 16, num(2));
+                hw9 += 2;
+            } else {
+                store(scalar(RS_TY_PTR), buf, (int)eoff9, argv[hw9]);
+                store(scalar(RS_TY_I64), buf, (int)eoff9 + 16, num(0));
+                hw9 += 1;
+            }
+        }
+        return default_value(l, ret);
+    }
     Wire w = call_resolved(l, (int)(fn - l->mod->fns),
                            dest == WIRE_NONE ? ret : scalar(RS_TY_VOID), argv, n);
     /* By-value record arguments are owned (and dropped) by the callee:
@@ -678,8 +740,10 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
     }
     if (named(e->u.call.name, e->u.call.name_len, "__cf_thread_spawn") &&
         e->u.call.args.count == 1) {
-        /* Eager thread semantics: run the closure now under a panic
-         * handler; the JoinHandle frame records Ok(value) or Err. */
+        /* Deferred thread semantics: stage the closure's arguments
+         * now; join() replays the call. The inner state frame is
+         * [0]=state (0 pending, 1 ok, 2 panicked), [8]=staging buf,
+         * [16]=result value. */
         const RsExpr *carg = e->u.call.args.items[0];
         int fid = -1;
         if (carg->kind == RS_EXPR_VAR) {
@@ -698,40 +762,17 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
         Type ret = type(cf->ret_type, cf->ret_struct_id);
         unsigned rsize = rs_type_is_unresolved(ret.kind) ? 8 : layout(l, ret).size;
         if (rsize < 8) rsize = 8;
-        /* Inner state: [0]=panicked flag, [8]=result value. The
-         * JoinHandle struct's single pointer field points at it, so
-         * moving the handle copies only the pointer word. */
         Wire handle = stack_bytes(l, 16 + rsize, 8);
         store(scalar(RS_TY_I32), handle, 0, num(0));
-        bool guard = !(g_cf.cli_flags & CLI_VERILOG);
-        unsigned panicked = label(), sdone = label();
-        Wire jb = WIRE_NONE;
-        if (guard) {
-            jb = stack_bytes(l, 512, 8);
-            Type parms[1] = { scalar(RS_TY_PTR) };
-            int sjid = runtime_cfrt_fn(l, "setjmp", scalar(RS_TY_I32), parms, 1);
-            Wire sargs[1] = { jb };
-            Wire sr = call(l, true, sjid, scalar(RS_TY_I32), sargs, 1);
-            branch(OP_BRNZ, sr, panicked);
-            int rgid = runtime_cfrt_fn(l, "cf_panic_register", scalar(RS_TY_VOID),
-                                       parms, 1);
-            call(l, true, rgid, scalar(RS_TY_VOID), sargs, 1);
-        }
+        Wire stage = stack_bytes(l, 16384, 8);
+        store(scalar(RS_TY_PTR), handle, 8, stage);
         {
             RsExprList empty = {0};
-            Value rv = invoke(l, cf, NULL, &empty);
-            put(l, handle, 8, rv);
-        }
-        if (guard) {
-            Type parms[1] = { scalar(RS_TY_PTR) };
-            Wire uargs[1] = { jb };
-            int uid = runtime_cfrt_fn(l, "cf_panic_unregister", scalar(RS_TY_VOID),
-                                      parms, 1);
-            call(l, true, uid, scalar(RS_TY_VOID), uargs, 1);
-            jump(sdone);
-            mark(panicked);
-            store(scalar(RS_TY_I32), handle, 0, num(1));
-            mark(sdone);
+            s_invoke_stage = true;
+            s_invoke_stage_fn = cf;
+            s_invoke_stage_buf = stage;
+            (void)invoke(l, cf, NULL, &empty);
+            s_invoke_stage = false;
         }
         {
             Wire outer = stack_bytes(l, 8, 8);
