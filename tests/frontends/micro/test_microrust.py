@@ -9800,6 +9800,26 @@ def test_general_fnmut_move_capture_persists():
     run_rs(src, expect_out="2 0\n23 10\n2")
 
 
+def test_general_transmute_ptr_int_address():
+    # transmute between a reference and an integer reinterprets
+    # the pointer word (address), for concrete and generic by-ref
+    # parameters, scalar and record pointees alike.
+    src = (
+        "use std::mem;\n"
+        "fn al_concrete(u: &u64) -> usize { unsafe { mem::transmute(u) } }\n"
+        "fn al_generic<A>(u: &A) -> usize { unsafe { mem::transmute(u) } }\n"
+        "enum Tag<A, B> { VarA(A), VarB(B) }\n"
+        "struct Rec<A, B> { chA: u8, tA: Tag<A, B>, chB: u8, tB: Tag<A, B> }\n"
+        "fn main() {\n"
+        "    let x = 22u64;\n"
+        "    println!(\"{} {}\", al_concrete(&x) % 8, al_generic(&x) % 8);\n"
+        "    let r = Rec { chA: 0, tA: Tag::VarA(22u64), chB: 1, tB: Tag::VarB(23u32) };\n"
+        "    println!(\"{} {}\", al_generic(&r.tA) % 8, al_generic(&r.tB) % 8);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="0 0\n0 0")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10188,6 +10208,7 @@ def main():
     test_general_rvalue_temp_receiver_drop()
     test_general_recv_replays_staged_thread()
     test_general_fnmut_move_capture_persists()
+    test_general_transmute_ptr_int_address()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

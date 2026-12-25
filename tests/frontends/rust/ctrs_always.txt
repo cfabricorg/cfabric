@@ -147,3 +147,4 @@ unboxed-closures-infer-upvar.rs
 trait-to-str.rs
 issue-21486.rs
 unboxed-closures-infer-fnmut-move.rs
+tag-align-dyn-variants.rs

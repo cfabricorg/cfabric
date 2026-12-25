@@ -12651,7 +12651,37 @@ static Value expression(Lower *l, const RsExpr *e) {
             }
         }
         if (e->u.cast.transmute) {
-            Value v = expression(l, e->u.cast.expr);
+            /* A by-ref parameter variable transmute-to-int
+             * reinterprets the stored pointer word (its address),
+             * not the pointee value VAR lowering would fetch. */
+            if (e->u.cast.expr->kind == RS_EXPR_VAR &&
+                t.kind >= RS_TY_BOOL && t.kind <= RS_TY_U128 &&
+                !record(l, t)) {
+                int li9 = find_local_binding(l, e->u.cast.expr->u.var.name,
+                                             e->u.cast.expr->u.var.len);
+                if (li9 >= 0 && (unsigned)li9 < l->count) {
+                    Binding *bp9 = &l->locals[li9];
+                    /* By-ref params (scalar or record) store the
+                     * pointee frame address in value.w. */
+                    bool refparam9 = false;
+                    if (l->fn)
+                        for (size_t pi9 = 0; pi9 < l->fn->param_count; pi9++)
+                            if (l->fn->params[pi9].is_ref &&
+                                l->fn->params[pi9].name_len ==
+                                    e->u.cast.expr->u.var.len &&
+                                memcmp(l->fn->params[pi9].name,
+                                       e->u.cast.expr->u.var.name,
+                                       e->u.cast.expr->u.var.len) == 0)
+                                refparam9 = true;
+                    if (bp9->memory ||
+                        bp9->value.type.kind == RS_TY_PTR || refparam9)
+                        return value(t, bp9->value.w);
+                }
+            }
+            /* Evaluate at the checker's source type so reference
+             * sources keep their pointer representation. */
+            Value v = typed_expr(l, e->u.cast.expr,
+                                 expr_type(e->u.cast.expr));
             /* Destination array length lost (context-typed transmute):
 
              * copy the source size; the caller's binding type carries
@@ -12703,6 +12733,14 @@ static Value expression(Lower *l, const RsExpr *e) {
                 store(pw, dest, 0, v.w);
                 return value(t, dest);
             }
+            if (v.type.kind == RS_TY_PTR && !record(l, t) && !pair(t) &&
+                t.kind >= RS_TY_BOOL && t.kind <= RS_TY_U128)
+                /* Pointer-to-int transmute reinterprets the address
+                 * word (convert() would dereference the pointee). */
+                return value(t, v.w);
+            if (t.kind == RS_TY_PTR && !record(l, v.type) && !pair(v.type) &&
+                v.type.kind >= RS_TY_BOOL && v.type.kind <= RS_TY_U128)
+                return value(t, v.w);
             if (!record(l, t) && !record(l, v.type) && !pair(t) && !pair(v.type))
                 return convert(l, t, v);
         }
