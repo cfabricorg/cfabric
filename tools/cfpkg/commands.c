@@ -1386,8 +1386,12 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             free(dep_packages);
             return 1;
         }
-        if (strcmp(dep_manifest->language, manifest->language) != 0 &&
-            (strcmp(manifest->language, "ts") || strcmp(dep_manifest->language, "c"))) {
+        int native_edge = (!strcmp(manifest->language,"ts") ||
+                           !strcmp(manifest->language,"c") ||
+                           !strcmp(manifest->language,"python")) &&
+                          (!strcmp(dep_manifest->language,"c") ||
+                           !strcmp(dep_manifest->language,"python"));
+        if (strcmp(dep_manifest->language, manifest->language) != 0 && !native_edge) {
             errorf("dependency '%s' uses language '%s' (expected '%s' to match '%s')",
                    dep->name, dep_manifest->language, manifest->language, manifest->name);
             cfpkg_manifest_free(dep_manifest);

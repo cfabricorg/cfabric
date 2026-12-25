@@ -23,8 +23,10 @@ support every native architecture or output kind. In particular, `wrenvm` is a
 hosted direct runner (`cfpkg run`), not an artifact generator. Assembly, DYNAMO,
 MicroPython and the static Wren variants may require explicit target flags.
 Rust and Python retain their own package-graph and test protocols; the generic
-providers accept single-source packages and genuine native C dependency trees
-for C and TypeScript executables. Other mixed-language graphs are rejected
+providers accept single-source packages and genuine native C/Python dependency trees
+for C and TypeScript executables. Python dependencies must be explicit native
+ABI libraries (see [the three-language example](../examples/cfpkg_polyglot_demo/README.md));
+Python-root packages still use the Python module graph and cannot link C dependencies. Other mixed-language graphs are rejected
 rather than silently dropping a dependency. A library scaffold is available
 only where a matching template is defined.
 
@@ -33,7 +35,7 @@ The `-r` flag selects the release profile. For example, `cfpkg b -r` runs
 
 ## Checked-in examples
 
-Two real workspaces live under `examples/`:
+Real workspaces live under `examples/`. The [polyglot example](../examples/cfpkg_polyglot_demo/README.md) compiles and links TypeScript → Python → C in one hosted native process:
 
 - `examples/cfpkg-demo/` — a multi-crate checksum/codec workspace (CRC32,
   Adler32, FNV-1a, Base64, LZ77) using fixed byte buffers because the cfabric

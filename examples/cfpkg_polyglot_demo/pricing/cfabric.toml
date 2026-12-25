@@ -1,0 +1,8 @@
+[package]
+name = "pricing"
+version = "0.1.0"
+language = "python"
+kind = "lib"
+
+[dependencies]
+charge = { path = "../charge" }

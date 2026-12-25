@@ -296,3 +296,18 @@ python3 tests/test_wasm_multi.py
 python3 tests/frontends/micro/test_micro_samples.py
 make CC=clang CF_RT_HTTP=0 cfabric   # optional HTTP disable build check
 ```
+
+
+### Explicit scalar native library ABI
+
+For native CFabric multi-TU projects, `@cfabric_extern` declares a symbol
+implemented by another translation unit with a `pass` body, and
+`@cfabric_export` exports a top-level Python function as its exact native symbol
+name. Both require explicit `i32` parameter and result annotations, at most
+four positional parameters, no defaults, no asynchronous or generator exports.
+These are CFabric-specific declarations, not CPython decorators. Export units
+contain only function definitions (no implicit module initialization), and are
+compiled to a native object with `cfabric -c`. Ordinary Python programs retain
+their normal entry point. The ABI is signed `int32_t`, matching TypeScript's
+`Int32` and C's `int32_t`; integer arguments must fit that range.
+See [the cfpkg polyglot example](../examples/cfpkg_polyglot_demo/README.md).

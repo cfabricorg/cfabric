@@ -3353,6 +3353,35 @@ def test_all_frontend_providers():
             assert run(["check", "--cfabric", str(CFABRIC)], cwd=app).returncode == 0
 
 
+def test_polyglot_native_package():
+    import platform
+    if sys.platform != "linux" or platform.machine() != "x86_64":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        demo = Path(tmp) / "demo"
+        shutil.copytree(ROOT / "examples/cfpkg_polyglot_demo", demo,
+                        ignore=shutil.ignore_patterns("target", "cfpkg.lock"))
+        app = demo / "app"
+        checked = run(["check", "--cfabric", str(CFABRIC)], cwd=app)
+        assert checked.returncode == 0, checked.stderr
+        result = run(["run", "--cfabric", str(CFABRIC)], cwd=app)
+        assert result.returncode == 0 and result.stdout == "Quote: 37\nSigned: -33\n", result
+        # A real linked object contains both native symbols, including an
+        # unresolved C call in the independently compiled Python object.
+        obj = next((app / "target").rglob("polyglot-*.o"))
+        if shutil.which("nm"):
+            symbols = subprocess.check_output(["nm", str(obj)], text=True)
+            assert " T py_quote" in symbols and " U c_adjust" in symbols, symbols
+        charge = demo / "charge/src/lib.c"
+        charge.write_text(charge.read_text().replace("* 5", "* 6"))
+        result = run(["run", "--cfabric", str(CFABRIC)], cwd=app)
+        assert result.returncode == 0 and result.stdout == "Quote: 44\nSigned: -40\n", result
+        # Unsupported ABI annotations are rejected, not silently coerced.
+        py = demo / "pricing/src/lib.py"
+        py.write_text(py.read_text().replace("units: i32", "units: float"))
+        assert run(["check", "--cfabric", str(CFABRIC)], cwd=app).returncode != 0
+
+
 def test_cfabric_override_and_run_args():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3665,6 +3694,7 @@ def main():
         test_examples_cargo_import_demo,
         test_profile_options,
         test_all_frontend_providers,
+        test_polyglot_native_package,
         test_cfabric_override_and_run_args,
     ]
     for test in tests:

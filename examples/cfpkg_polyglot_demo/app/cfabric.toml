@@ -1,0 +1,8 @@
+[package]
+name = "polyglot"
+version = "0.1.0"
+language = "typescript"
+kind = "bin"
+
+[dependencies]
+pricing = { path = "../pricing" }

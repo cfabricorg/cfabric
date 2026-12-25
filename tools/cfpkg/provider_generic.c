@@ -25,12 +25,12 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     }
     if (multi) {
         if (library || strcmp(backend, "native") || (strcmp(lang, "c") && strcmp(lang, "ts"))) {
-            snprintf(error, size, "native executable C or TypeScript + C package linking is supported; %s/%s is not", lang, backend);
+            snprintf(error, size, "native executable C/TypeScript + C/Python package linking is supported; %s/%s is not", lang, backend);
             return 1;
         }
         for (size_t i = 0; i < nodes; i++) {
             if (i == graph->root_index) continue;
-            if (strcmp(graph->nodes[i].language, "c")) {
+            if (strcmp(graph->nodes[i].language, "c") && strcmp(graph->nodes[i].language, "python")) {
                 snprintf(error, size, "cannot link dependency '%s' (%s) with %s yet", graph->nodes[i].package_name, graph->nodes[i].language, lang);
                 return 1;
             }
@@ -57,11 +57,38 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         argv[n++] = (char *)r->output_path;
     }
     argv[n++] = (char *)r->build_path;
+    char **objects = calloc(nodes ? nodes : 1, sizeof(*objects));
+    if (!objects) { free(argv); snprintf(error,size,"out of memory"); return 1; }
+    int rc = 0;
     if (multi) for (size_t i = 0; i < nodes; i++) {
-        if (i != graph->root_index) argv[n++] = (char *)graph->nodes[i].source_path;
+        if (i == graph->root_index) continue;
+        const CfPkgPackageNode *dep = &graph->nodes[i];
+        if (!r->check_only && !strcmp(dep->language, "python")) {
+            /* The hosted linker accepts ELF/Mach-O objects, not Python text.
+             * Compile explicit Python native-library exports in their own TU. */
+            char dir[CFPKG_PATH_MAX];
+            if (snprintf(dir,sizeof(dir),"%s/cfg",r->target_dir) >= (int)sizeof(dir) ||
+                cfpkg_mkdir_p(dir,error,size) != 0) { rc=1; break; }
+            objects[i]=malloc(CFPKG_PATH_MAX);
+            char **compile=calloc(8+pf+tf,sizeof(*compile));
+            if (!objects[i] || !compile ||
+                snprintf(objects[i],CFPKG_PATH_MAX,"%s/polyglot-%zu.o",dir,i)>=CFPKG_PATH_MAX) {
+                free(compile);snprintf(error,size,"native object path allocation failed");rc=1;break;
+            }
+            size_t k=0;
+            compile[k++]=(char *)r->cfabric_path;compile[k++]="--lang=python";
+            for(size_t j=0;j<pf;j++)compile[k++]=r->profile->flags[j];
+            for(size_t j=0;j<tf;j++)compile[k++]=r->target->flags[j];
+            compile[k++]="-c";compile[k++]="-o";compile[k++]=objects[i];compile[k++]=(char *)dep->source_path;
+            remove(objects[i]);
+            rc=cfpkg_run_process(compile);free(compile);
+            if(rc||!cfpkg_is_regular_file(objects[i])) {if(!rc)rc=1;break;}
+            argv[n++]=objects[i];
+        } else argv[n++]=(char *)dep->source_path;
     }
-    int rc = cfpkg_run_process(argv);
-    free(argv);
+    if(!rc)rc=cfpkg_run_process(argv);
+    for(size_t i=0;i<nodes;i++)free(objects[i]);
+    free(objects);free(argv);
     if (rc < 0) { snprintf(error, size, "failed to start cfabric"); return 1; }
     if (rc) return rc;
     if (!r->check_only && !cfpkg_is_regular_file(r->output_path)) {

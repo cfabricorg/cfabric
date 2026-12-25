@@ -100,6 +100,12 @@ static int python_build(const CfPkgBuildRequest *request, char *error,
     const CfPkgTarget *target = request->target;
     const char *backend = target && target->backend ? target->backend : "native";
     int test_mode = request->test_mode;
+    if (graph) for (size_t i=0;i<graph->node_count;i++) {
+        if (strcmp(graph->nodes[i].language,"python")) {
+            snprintf(error,error_size,"Python-root packages cannot yet link native dependencies; use a C or TypeScript executable root");
+            return 1;
+        }
+    }
     if (!test_mode && !request->check_only && manifest->bin_count == 0) {
         if (error && error_size)
             snprintf(error, error_size,

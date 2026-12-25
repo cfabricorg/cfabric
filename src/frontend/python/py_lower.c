@@ -555,7 +555,7 @@ static int ensure_ext(Lower *l, const char *name, uint8_t nparams, bool variadic
 }
 
 static uint16_t call_ext_n(Lower *l, const char *name, uint8_t nargs, const uint16_t *args) {
-    CType params[4];
+    CType params[4] = {0};
     for (uint8_t i = 0; i < nargs && i < 4; i++) params[i] = (CType){.base = TY_U64};
     int id = ensure_ext(l, name, nargs, false, (CType){.base = TY_U64}, params);
     for (uint8_t i = 0; i < nargs; i++) {
@@ -1065,6 +1065,57 @@ static PyVal lower_input(Lower *l, const PyExpr *e) {
     input_error(l, "EOFError", "EOF when reading a line");
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
     return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)buf), PYV_STR};
+}
+
+/* Explicit CFabric scalar native declarations. Unlike ordinary Python
+ * functions, these are linked symbols, with a checked signed int32_t ABI.
+ * Do not infer native names or silently treat arbitrary annotations as ABI. */
+static void require_native_signature(const PyStmt *s) {
+    if ((s->dec_flags & (PY_DEC_CF_EXTERN | PY_DEC_CF_EXPORT)) == (PY_DEC_CF_EXTERN | PY_DEC_CF_EXPORT) ||
+        s->op || s->param_count > 4 || s->ret_width != 32 || s->ret_is_float ||
+        s->param_float_mask)
+        cf_micro_diag_error_at(s->line, s->col, "python: native ABI requires up to four i32 parameters and i32 return");
+    for (size_t i = 0; i < s->param_count; i++)
+        if (s->param_widths[i] != 32 || s->defaults[i])
+            cf_micro_diag_error_at(s->line, s->col, "python: native ABI requires explicit i32 parameters without defaults");
+    if (s->dec_flags & PY_DEC_CF_EXTERN) {
+        if (s->else_count != 1 || s->else_body[0]->kind != PY_STMT_PASS)
+            cf_micro_diag_error_at(s->line, s->col, "python: cfabric_extern declaration requires a pass body");
+    }
+}
+static const PyStmt *find_native_decl(const PyModule *m, const char *name) {
+    if (m) for (size_t i=0; i<m->stmt_count; i++) {
+        const PyStmt *s = m->stmts[i];
+        if (s->kind == PY_STMT_DEF && (s->dec_flags & PY_DEC_CF_EXTERN) && !strcmp(s->name, name))
+            return s;
+    }
+    return NULL;
+}
+static PyVal lower_native_decl(Lower *l, const PyStmt *decl, const PyExpr *e) {
+    if (e->arg_count != decl->param_count)
+        cf_micro_diag_error_at(e->line, e->col, "python: incorrect argument count for native function '%s'", decl->name);
+    CType params[4] = {0};
+    uint16_t args[4];
+    for (size_t i=0; i<decl->param_count; i++) {
+        if (e->arg_names && e->arg_names[i])
+            cf_micro_diag_error_at(e->line,e->col,"python: native ABI calls require positional arguments");
+        PyVal v=lower_expr(l,e->args[i]);
+        if (v.kind != PYV_INT)
+            cf_micro_diag_error_at(e->line,e->col,"python: native ABI requires integer arguments");
+        params[i]=(CType){.base=TY_I32};args[i]=v.wire;
+    }
+    int id=ensure_ext(l,decl->name,(uint8_t)decl->param_count,false,(CType){.base=TY_I32},params);
+    for (size_t i=0; i<decl->param_count; i++) {
+        uint16_t a=emit_node(OP_ARG,0,(uint8_t)i,args[i],WIRE_NONE,WIRE_NONE,4);
+        g_cf.nodes[a].next=UINT16_MAX;
+    }
+    uint16_t res=emit_node(OP_EXTERN_CALL,0,(uint8_t)decl->param_count,WIRE_NONE,WIRE_NONE,WIRE_NONE,id);
+    cf_ir_set_node_bits(res,32,false);
+    l->core->has_calls=true;
+    // Explicit sign extension: Python arithmetic uses signed i64 slots.
+    uint16_t shifted=emit_node(OP_SHL,FLAG_PURE,0,res,emit_i64(32),WIRE_NONE,0);
+    uint16_t rv=emit_node(OP_ASR,FLAG_PURE,0,shifted,emit_i64(32),WIRE_NONE,0);
+    return (PyVal){rv,PYV_INT};
 }
 
 static uint16_t lower_bool_expr(Lower *l, const PyExpr *e) {
@@ -1858,6 +1909,8 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         /* Builtins */
         if (e->a->kind == PY_EXPR_IDENT) {
             const char *name = e->a->name;
+            const PyStmt *native_decl = find_native_decl(l->mod, name);
+            if (native_decl) return lower_native_decl(l, native_decl, e);
             if (!strcmp(name, "print")) return lower_print_call(l, e);
             if (!strcmp(name, "input")) return lower_input(l, e);
             if (!strcmp(name, "min") && e->arg_count == 2) {
@@ -2629,6 +2682,8 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
     case PY_STMT_DEF: {
         /* Nested def inside a function becomes a closure local */
         if (l->cur_fn) {
+            if (s->dec_flags & (PY_DEC_CF_EXTERN | PY_DEC_CF_EXPORT))
+                cf_micro_diag_error_at(s->line,s->col,"python: native declarations must be top-level");
             PyVal cl = create_closure_for_fn(l, (PyStmt *)s, s->name, NULL);
             PyLocal *loc = get_or_add_local(l, s->name, PYV_CLOSURE);
             write_local_val(l, loc, cl.wire);
@@ -2731,8 +2786,13 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
     case PY_STMT_RETURN: {
         uint16_t w;
         uint8_t rfl = 0;
+        bool native_export=l->cur_fn && l->cur_fn->def && (l->cur_fn->def->dec_flags & PY_DEC_CF_EXPORT);
+        if(native_export&&!s->expr)
+            cf_micro_diag_error_at(s->line,s->col,"python: native export must return an integer");
         if (s->expr) {
             PyVal rv = lower_expr(l, s->expr);
+            if(native_export&&rv.kind!=PYV_INT)
+                cf_micro_diag_error_at(s->line,s->col,"python: native export must return an integer");
             w = rv.wire;
             if (rv.kind == PYV_FLOAT) {
                 rfl = FLAG_FLOAT;
@@ -2993,17 +3053,50 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
         l.exc_msg_off = reserve_global_ptr("__cf_py_exc_msg");
     }
 
+    bool native_library=false;
+    for (size_t mi=0; mi<prog->mod_count; mi++) {
+        PyModule *m=prog->mods[mi];
+        for (size_t si=0; si<m->stmt_count; si++) {
+            PyStmt *s=m->stmts[si];
+            if (s->kind==PY_STMT_DEF && (s->dec_flags & (PY_DEC_CF_EXPORT|PY_DEC_CF_EXTERN))) {
+                require_native_signature(s);
+                for (size_t sj=0; sj<m->stmt_count; sj++)
+                    if (sj!=si && m->stmts[sj]->kind==PY_STMT_DEF &&
+                        !strcmp(s->name,m->stmts[sj]->name))
+                        cf_micro_diag_error_at(s->line,s->col,"python: duplicate native symbol '%s'",s->name);
+                if (s->dec_flags & PY_DEC_CF_EXPORT) {
+                    if (!m->is_root || !strcmp(s->name,"main") || stmts_have_yield(s->else_body,s->else_count))
+                        cf_micro_diag_error_at(s->line,s->col,"python: native export must be a root, non-generator function other than main");
+                    native_library=true;
+                }
+            }
+        }
+    }
+    if (native_library) {
+        /* No module initializer can be silently skipped by the native linker. */
+        for (size_t mi=0; mi<prog->mod_count; mi++) {
+            PyModule *m=prog->mods[mi];
+            for (size_t si=0; si<m->stmt_count; si++) {
+                PyStmt *s=m->stmts[si];
+                if (s->kind!=PY_STMT_DEF && s->kind!=PY_STMT_PASS)
+                    cf_micro_diag_error_at(s->line,s->col,"python: native library may contain only function definitions");
+            }
+        }
+    }
     /* Pass 1: register top-level defs and classes across all loaded modules */
     for (size_t mi = 0; mi < prog->mod_count; mi++) {
         PyModule *m = prog->mods[mi];
         for (size_t si = 0; si < m->stmt_count; si++) {
             PyStmt *s = m->stmts[si];
             if (s->kind == PY_STMT_DEF) {
+                if (s->dec_flags & PY_DEC_CF_EXTERN) continue;
                 char sym[128];
-                if (m->is_root) snprintf(sym, sizeof(sym), "__cf_py_%s", s->name);
+                if (s->dec_flags & PY_DEC_CF_EXPORT) snprintf(sym,sizeof(sym),"%s",s->name);
+                else if (m->is_root) snprintf(sym, sizeof(sym), "__cf_py_%s", s->name);
                 else snprintf(sym, sizeof(sym), "__cf_py_%s__%s", m->mod_name, s->name);
                 bool is_gen = stmts_have_yield(s->else_body, s->else_count);
-                alloc_fn(&l, sym, s->name, m, s, is_gen ? 1 : s->param_count, false, -1);
+                PyFnEntry *f=alloc_fn(&l, sym, s->name, m, s, is_gen ? 1 : s->param_count, false, -1);
+                if (s->dec_flags & PY_DEC_CF_EXPORT) g_cf.cores[f->core_id].is_static=false;
             } else if (s->kind == PY_STMT_ASSIGN && s->name) {
                 PyValKind gk = PYV_INT;
                 if (s->expr) {
@@ -3040,6 +3133,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 for (size_t bi = 0; bi < s->else_count; bi++) {
                     PyStmt *ms = s->else_body[bi];
                     if (ms->kind != PY_STMT_DEF) continue;
+                    if (ms->dec_flags & (PY_DEC_CF_EXTERN|PY_DEC_CF_EXPORT))
+                        cf_micro_diag_error_at(ms->line,ms->col,"python: native declarations must be top-level");
                     char sym[128];
                     snprintf(sym, sizeof(sym), "__cf_py_m_%d_%s", cidx, ms->name);
                     alloc_fn(&l, sym, ms->name, m, ms, ms->param_count, true, cidx);
@@ -3049,7 +3144,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
     }
 
     unsigned main_cid = g_cf.core_count++;
-    setup_core(main_cid, "main", 0, true);
+    setup_core(main_cid, native_library ? "__cf_py_library_init" : "main", 0, !native_library);
+    if (native_library) g_cf.cores[main_cid].is_static=true;
 
     /* Pass 2: emit all registered functions (and append any discovered closures/lambdas) */
     size_t emitted = 0;
@@ -3162,6 +3258,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
             }
             if (f->is_method && f->arity > 0) l.cur_self_slot = 0;
             lower_stmts(&l, f->def->else_body, f->def->else_count);
+            if (!l.has_ret && (f->def->dec_flags & PY_DEC_CF_EXPORT))
+                cf_micro_diag_error_at(f->def->line,f->def->col,"python: native export must return an integer");
             if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
         }
         l.core->end_node = g_cf.node_count;
@@ -3314,7 +3412,7 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 has_exec = true;
         }
         lower_stmts(&l, root->stmts, root->stmt_count);
-        if (!has_exec) {
+        if (!has_exec && !native_library) {
             PyFnEntry *main_fn = find_fn(&l, root, "main");
             if (main_fn && main_fn->arity == 0) {
                 emit_node(OP_CORE_CALL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)main_fn->core_id);

@@ -667,6 +667,8 @@ static PyStmt *parse_stmt(Parser *p) {
             else if (dt->len == 11 && !memcmp(dt->text, "classmethod", 11)) dec_flags |= PY_DEC_CLASSMETHOD;
             else if (dt->len == 8 && !memcmp(dt->text, "property", 8)) dec_flags |= PY_DEC_PROPERTY;
             else if (dt->len == 2 && !memcmp(dt->text, "hw", 2)) dec_flags |= PY_DEC_HW;
+            else if (dt->len == 14 && !memcmp(dt->text, "cfabric_extern", 14)) dec_flags |= PY_DEC_CF_EXTERN;
+            else if (dt->len == 14 && !memcmp(dt->text, "cfabric_export", 14)) dec_flags |= PY_DEC_CF_EXPORT;
             else {
                 advance(p);
                 if (peek(p)->kind == PY_TOK_DOT) {

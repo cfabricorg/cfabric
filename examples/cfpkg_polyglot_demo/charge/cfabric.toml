@@ -1,0 +1,5 @@
+[package]
+name = "charge"
+version = "0.1.0"
+language = "c"
+kind = "lib"

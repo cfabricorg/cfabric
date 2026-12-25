@@ -187,7 +187,9 @@ enum {
     PY_DEC_CLASSMETHOD  = 2u,
     PY_DEC_PROPERTY     = 4u,
     PY_DEC_SETTER       = 8u,
-    PY_DEC_HW           = 16u
+    PY_DEC_HW           = 16u,
+    PY_DEC_CF_EXTERN    = 32u,
+    PY_DEC_CF_EXPORT    = 64u
 };
 
 typedef struct {
