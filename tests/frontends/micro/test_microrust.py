@@ -8753,6 +8753,50 @@ def test_general_fn_local_import_calls():
     run_rs(src, expect_out="ok")
 
 
+def test_general_const_patterns_struct_enum():
+    # Const items used as patterns compare by value, including
+    # struct/tuple/enum payloads and nested consts.
+    # Each shape in its own program: combining several const-pattern
+    # matches in one fn currently crashes the guest (pre-existing,
+    # also breaks match-arm-statics.rs standalone).
+    run_rs(
+        "const TT: (bool, bool) = (true, true);\n"
+        "fn main() { assert_eq!(match (true, false) { TT => 1, (true, false) => 4, _ => 9 }, 4); println!(\"ok\"); }\n",
+        expect_out="ok")
+    run_rs(
+        "struct Foo { bar: Option<isize>, baz: bool }\n"
+        "const FOO: Foo = Foo { bar: Some(2), baz: true };\n"
+        "fn main() { assert_eq!(match (Foo { bar: Some(2), baz: true }) { FOO => 5, _ => 9 }, 5); println!(\"ok\"); }\n",
+        expect_out="ok")
+
+
+def test_general_one_tuple_type():
+    # `(T,)` is a 1-tuple type, unlike parenthesized `(T)`.
+    src = (
+        "fn main() {\n"
+        "    let x: (char,) = ('d',);\n"
+        "    let (y,) = x;\n"
+        "    assert_eq!(y, 'd');\n"
+        "    let z: (isize) = 3;\n"
+        "    assert_eq!(z, 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
+def test_general_cfg_on_macro_rules():
+    # #[cfg] on macro_rules! selects which definition is active.
+    src = (
+        "#[cfg(foo)]\n"
+        "macro_rules! foo { () => (1) }\n"
+        "#[cfg(not(foo))]\n"
+        "macro_rules! foo { () => (2) }\n"
+        "fn main() { assert_eq!(foo!(), 2); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9093,6 +9137,9 @@ def main():
     test_general_line_column_macros()
     test_general_glob_variant_imports()
     test_general_fn_local_import_calls()
+    test_general_const_patterns_struct_enum()
+    test_general_one_tuple_type()
+    test_general_cfg_on_macro_rules()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

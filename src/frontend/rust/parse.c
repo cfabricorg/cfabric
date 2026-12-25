@@ -6243,6 +6243,8 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
         size_t count = 0;
 
+        bool saw_comma = false;
+
         for (;;) {
 
             if (count >= RS_MAX_TUPLE) {
@@ -6285,13 +6287,16 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
             if (!match(p, RS_TOK_COMMA)) break;
 
+            saw_comma = true;
+
             if (cur(p)->kind == RS_TOK_RPAREN) break;
 
         }
 
         expect(p, RS_TOK_RPAREN);
 
-        if (count == 1) {
+        /* `(T)` is a parenthesized type; `(T,)` is a 1-tuple type. */
+        if (count == 1 && !saw_comma) {
 
             if (out_struct_id) *out_struct_id = sids[0];
 
@@ -42719,6 +42724,104 @@ static bool mb_try_general(const RsMacroRule *r, const char *in,
 
 
 
+/* If a #[cfg(...)] attribute immediately precedes `before` in the
+ * source, evaluate it; otherwise (or for non-cfg attributes) the
+ * item counts as enabled. */
+static int mb_preceding_cfg_enabled(const char *src, const char *before) {
+
+    const char *q = before;
+
+    while (q > src && (q[-1] == ' ' || q[-1] == '\t' || q[-1] == '\n' ||
+                       q[-1] == '\r'))
+        q--;
+
+    if (q <= src || q[-1] != ']') return 1;
+
+    const char *end = q;
+
+    int depth = 0;
+
+    const char *r = q;
+
+    while (r > src) {
+
+        r--;
+
+        if (*r == ']') depth++;
+
+        else if (*r == '[') {
+
+            depth--;
+
+            if (depth == 0) break;
+
+        }
+
+    }
+
+    if (depth != 0 || r <= src || r[-1] != '#') return 1;
+
+    size_t alen = (size_t)(end - (r - 1));
+
+    char *tmp = (char *)malloc(alen + 1);
+
+    if (!tmp) return 1;
+
+    memcpy(tmp, r - 1, alen);
+
+    tmp[alen] = '\0';
+
+    RsLexer lex;
+
+    rs_lex_init(&lex, tmp);
+
+    RsTok toks[64];
+
+    size_t ntoks = 0;
+
+    while (ntoks < 64) {
+
+        rs_lex_next(&lex);
+
+        toks[ntoks++] = lex.cur;
+
+        if (lex.cur.kind == RS_TOK_EOF) break;
+
+    }
+
+    int enabled = 1;
+
+    for (size_t i = 0; i < ntoks; i++) {
+
+        if (toks[i].kind == RS_TOK_ID && toks[i].text_len == 3 &&
+            memcmp(toks[i].text, "cfg", 3) == 0) {
+
+            /* Pass only up to the cfg parens' matching ')': trailing
+             * tokens (']', EOF) would trip the evaluator's hard error. */
+            size_t cn = 0;
+            int cdepth = 0;
+            for (size_t j = i + 1; j < ntoks; j++) {
+                if (toks[j].kind == RS_TOK_LPAREN) cdepth++;
+                else if (toks[j].kind == RS_TOK_RPAREN) cdepth--;
+                cn = j - i;
+                if (cdepth == 0) break;
+            }
+            enabled = rs_cfg_eval_tokens(toks + i + 1, cn);
+
+            break;
+
+        }
+
+    }
+
+    free(tmp);
+
+    return enabled;
+
+}
+
+
+
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
     if (!strstr(src, "macro_rules!") && !strstr(src, "concat!") &&
@@ -42842,6 +42945,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             while (*p && *p != '{') p++;
 
             if (*p == '{') p++;
+
+            bool macro_enabled =
+                mb_preceding_cfg_enabled(cur_src, def_start) != 0;
 
             /* Parse one or more arms: ( $p1:expr, ... ) => { body } ; */
 
@@ -43079,7 +43185,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                 }
 
-                if (rule_count < 32) rules[rule_count++] = r;
+                if (macro_enabled && rule_count < 32) rules[rule_count++] = r;
 
             }
 

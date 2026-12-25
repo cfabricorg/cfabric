@@ -2940,7 +2940,15 @@ static int infer_enum_variant_instance(const RsMonoCtx *ctx, int teid,
 
 
 
-    for (size_t k = 0; k < ted->type_param_count && k < 8; k++) {
+    size_t ntps = ted->type_param_count;
+
+    for (size_t k = 0; k < ntps && k < 8; k++) {
+
+        /* infer_arg_type below may intern new enum instances, which
+         * reallocs the enums array: re-derive ted/ev by index. */
+        ted = &ctx->mod->enums[teid];
+
+        ev = &ted->variants[vid];
 
 
 
@@ -3030,6 +3038,8 @@ static int infer_enum_variant_instance(const RsMonoCtx *ctx, int teid,
     }
 
 
+
+    ted = &ctx->mod->enums[teid];
 
     return rs_intern_generic_enum_n(ctx->mod, teid, targs, tsids,
 
