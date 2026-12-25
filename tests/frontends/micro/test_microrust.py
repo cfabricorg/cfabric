@@ -8229,6 +8229,23 @@ def test_general_dyn_trait_object_calls():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dyn_fnmut_ref_arg():
+    # &mut FnMut(isize) parameters: the closure literal's fid+1
+    # hi word was dropped by borrow-of-rvalue materialization,
+    # and dyn-Fn candidate matching rejected isize vs i64
+    # literal-default param kinds. Both fixed.
+    src = (
+        "fn foo(f: &mut FnMut(isize) -> isize) -> isize { f(22) }\n"
+        "fn main() {\n"
+        "    assert_eq!(foo(&mut |x| x * 100), 2200);\n"
+        "    let mut c = |x: isize| x + 1;\n"
+        "    assert_eq!(foo(&mut c), 23);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8550,6 +8567,7 @@ def main():
     test_general_never_arm_init()
     test_general_unit_trait_impl()
     test_general_dyn_trait_object_calls()
+    test_general_dyn_fnmut_ref_arg()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

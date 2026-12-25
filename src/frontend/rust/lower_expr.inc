@@ -10814,7 +10814,8 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                         Type ct = param_type(&cf->params[pi]);
                         Type dt = type(dd->fn_arg_types[pi],
                                        dd->fn_arg_sids[pi]);
-                        if (ct.kind != dt.kind) {
+                        if (ct.kind != dt.kind &&
+                            !rs_int_type_alias(ct.kind, dt.kind)) {
                             bad_sig = true;
                             break;
                         }
@@ -12290,7 +12291,10 @@ static Value expression(Lower *l, const RsExpr *e) {
             !pair(v.type)) {
             Wire slot = frame(l, v.type);
             store(v.type, slot, 0, v.w);
-            return (Value){t, slot, WIRE_NONE};
+            /* Keep the rvalue's hi word (closure fid+1 for dyn Fn
+             * dispatch, fat-pair lengths): dropping it here made
+             * &mut closure-literal arguments lose their identity. */
+            return (Value){t, slot, v.hi};
         }
         return (Value){t, v.w, v.type.kind == RS_TY_ARRAY ? num(v.type.len) : v.hi};
     }
