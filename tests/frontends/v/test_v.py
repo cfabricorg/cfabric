@@ -831,6 +831,52 @@ fn main() {
     assert failed.returncode and "wrong number of elements" in failed.stderr, failed
 
 
+def test_embedded_arguments_and_reference_guards():
+    run(CFABRIC, "--lang=v", "-e", """
+struct Padding {
+    pad int
+}
+struct Base {
+    n int
+}
+struct Mid {
+    Padding
+    Base
+}
+struct Outer {
+    Mid
+}
+fn read(b &Base) int {
+    return b.n
+}
+fn by_value(b Base) int {
+    return b.n
+}
+fn main() {
+    x := &Outer{Mid{Padding{11}, Base{42}}}
+    assert read(x) == 42
+    assert by_value(*x) == 42
+}
+""")
+    run(CFABRIC, "--lang=v", "-e", """
+struct Entry { n int }
+type Value = Entry | int
+type Both = Entry | &Entry
+fn main() {
+    a := &Value(Entry{7})
+    if a is &Entry {
+        assert a.n == 7
+    } else {
+        assert false
+    }
+    b := &Both(Entry{9})
+    assert b !is &Entry
+    c := &Both(&Entry{11})
+    assert c is &Entry
+}
+""")
+
+
 def test_generic_member_access():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
@@ -7548,6 +7594,7 @@ def main():
     test_macho_executable()
     test_modules()
     test_generic_positional_initializers()
+    test_embedded_arguments_and_reference_guards()
     test_generic_member_access()
     test_sibling_module()
     test_main_file()

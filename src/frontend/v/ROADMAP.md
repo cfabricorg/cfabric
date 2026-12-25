@@ -408,6 +408,9 @@ and replace the whole map. Replacement data belongs to the destination's
 function scope. Returning a map makes a copy in the caller's scope.
 Anonymous embedded structs promote their fields. Explicit promoted fields
 override only their part of an embedded default, including nested defaults.
+A read-only call can take an embedded struct by value or by reference.
+The argument can be the enclosing value or a pointer to it. The compiler
+follows nested fields and accounts for earlier fields in the layout.
 A sum field can use a concrete variant literal as its default. Field defaults
 can also call a static method on an imported type.
 The built-in empty `Error`
@@ -518,6 +521,9 @@ variant types that the frontend can distinguish, such as `string | Separator`.
 `is` and `!is` narrow a checked sum value in guarded branches. If a sum
 lists both a type and its alias, `is` and `match` distinguish the two tags.
 A checked `as` cast can read the payload through either name.
+For a reference to a sum containing an inline struct, `ref is &Item`
+can select the inline `Item`. If the sum declares an explicit `&Item`
+variant, the test selects that tag instead.
 Fields with the same name and type in every variant can be read through the
 sum, including through nested sums and promoted struct fields. A mutable
 sum can update a common field when every variant uses the same storage

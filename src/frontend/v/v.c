@@ -6713,6 +6713,27 @@ static VValue reference_argument(VParser *p, VType type, VValue value, int id, i
     return scalar_reference_copy(p, value, type, at);
 }
 
+/* Use the embedded field's actual offset, including non-leading and
+ * nested bases. A reference into a borrowed record must keep its identity. */
+static VValue embedded_argument(VParser *p, VValue value, VType type, int at) {
+    VType source = method_receiver_type(value.type);
+    VType target = method_receiver_type(type);
+    if (!record_type(source) || !record_type(target) || underlying(source) == underlying(target))
+        return value;
+    const VRecord *record = record_of(target);
+    CfStr name = record->generic && !alias_type(target) ? generic_records.data[record->generic - 1].name :
+                                                        cf_str_cstr(type_name(target));
+    VField field;
+    if (!select_field(record_of(source), (VToken){name, V_NAME, at}, &field) ||
+        !field.embedded || field.type != target) return value;
+    bool reference = source != value.type;
+    if (reference) guard_or_panic(p, value.wire, "cannot access a nil embedded struct");
+    VValue base = load_field(p, value, &field);
+    base.addressable_record = reference || value.addressable_record;
+    base.stable_record = reference || value.stable_record;
+    return base;
+}
+
 static void argument_separator(VParser *p) {
     if (kind(p) != ')' && !take(p, ',') && !p->lex.newline_before)
         cf_die(line(p), "V: expected ',' between arguments");
@@ -6801,6 +6822,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
             }
             continue;
         }
+        if (!mutable) value = embedded_argument(p, value, type, at);
         VType target = array_pointer_target(type), source = array_pointer_target(value.type);
         if (!mutable && argument.kind == V_RAWSTRING && underlying(value.type) == VT_STRING &&
             byte_pointer(type) && g_cf.nodes[value.wire].op == OP_STR_ADDR) {
@@ -6853,15 +6875,7 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 guard_or_panic(p, value.wire, "cannot pass a nil mutable reference");
                 value.type = type;
             } else if (record_type(value.type) && value.writable) {
-                /* A custom context can embed the method's context. Pass
-                 * its actual address, even when it follows another base. */
-                const VRecord *record = record_of(type);
-                CfStr name = record->generic ? generic_records.data[record->generic - 1].name :
-                                              cf_str_cstr(record->name);
-                VField field;
-                if (select_field(record_of(value.type), (VToken){name, V_NAME, at}, &field) &&
-                    field.embedded && field.type == type)
-                    value = load_field(p, value, &field);
+                value = embedded_argument(p, value, type, at);
             }
         }
         /* A temporary option must refer to the caller's mutable header.
@@ -11419,7 +11433,17 @@ static VValue expression(VParser *p, int min_prec) {
         if (tok.kind == V_IS || tok.kind == V_NOT_IS) {
             CfStr spelling = variant_spelling(p, token(p));
             VType target = parse_type(p);
+            VType sum_ref = single_pointer_target(lhs.type);
             lhs = variant_receiver(p, lhs);
+            /* A test on &Sum can spell its inline record variant as &Record.
+             * An explicitly declared pointer variant still takes precedence. */
+            VType pointee = single_pointer_target(target);
+            if (sum_type(sum_ref) && record_type(pointee) &&
+                sum_variant_index(record_of(sum_ref), target, spelling) < 0 &&
+                sum_variant_index(record_of(sum_ref), pointee, (CfStr){0}) >= 0) {
+                target = pointee;
+                spelling = (CfStr){0};
+            }
             if (sum_type(lhs.type)) lhs = narrow_variant_until(p, lhs, tok.line, target, spelling);
             uint32_t fact = save_narrowing((VNarrowing){.address = lhs.wire, .target = target, .spelling = spelling,
                 .mutable_local = mutable_local + 1, .mutable_test = mutable_test,
