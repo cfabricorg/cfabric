@@ -28965,6 +28965,34 @@ static void instantiate_trait_default_methods(RsModule *mod,
 
         s_parse_local_count = 0;
 
+        /* Reparse with a clean substitution state: stale subst
+         * arrays from the enclosing parse context would bake
+         * unrelated concrete types into the copy. Parameters
+         * stay unresolved and are patched from call args. */
+        RsTypeKind saved_stypes[8];
+        int saved_ssids[8];
+        size_t saved_sconsts[8];
+        size_t saved_salens[8];
+        RsTypeKind saved_setypes[8];
+        int saved_sesids[8];
+        bool saved_subst9 = s_active_subst;
+
+        memcpy(saved_stypes, s_active_subst_types, sizeof(saved_stypes));
+        memcpy(saved_ssids, s_active_subst_sids, sizeof(saved_ssids));
+        memcpy(saved_sconsts, s_active_subst_consts, sizeof(saved_sconsts));
+        memcpy(saved_salens, s_active_subst_arr_lens, sizeof(saved_salens));
+        memcpy(saved_setypes, s_active_subst_elem_types, sizeof(saved_setypes));
+        memcpy(saved_sesids, s_active_subst_elem_sids, sizeof(saved_sesids));
+        s_active_subst = true;
+        for (size_t k9 = 0; k9 < tpl->tp_count && k9 < 8; k9++) {
+            s_active_subst_types[k9] = RS_TY_UNKNOWN;
+            s_active_subst_sids[k9] = -1;
+            s_active_subst_consts[k9] = 0;
+            s_active_subst_arr_lens[k9] = 0;
+            s_active_subst_elem_types[k9] = RS_TY_INFER;
+            s_active_subst_elem_sids[k9] = -1;
+        }
+
         RsParser ip = tpl->start;
 
         ip.mod = mod;
@@ -28982,6 +29010,14 @@ static void instantiate_trait_default_methods(RsModule *mod,
         s_fn_name_prefix = saved_np;
 
         s_fn_name_prefix_len = saved_npl;
+
+        memcpy(s_active_subst_types, saved_stypes, sizeof(saved_stypes));
+        memcpy(s_active_subst_sids, saved_ssids, sizeof(saved_ssids));
+        memcpy(s_active_subst_consts, saved_sconsts, sizeof(saved_sconsts));
+        memcpy(s_active_subst_arr_lens, saved_salens, sizeof(saved_salens));
+        memcpy(s_active_subst_elem_types, saved_setypes, sizeof(saved_setypes));
+        memcpy(s_active_subst_elem_sids, saved_sesids, sizeof(saved_sesids));
+        s_active_subst = saved_subst9;
 
         record_trait_default_fn(inst_name, inst_len, trait_name, trait_len,
 
