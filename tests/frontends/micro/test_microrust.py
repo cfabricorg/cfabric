@@ -9572,6 +9572,25 @@ def test_general_generic_ref_arg_binding():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unit_debug_format():
+    # Debug/Display of unit values prints () everywhere: direct,
+    # in arrays/slices/vecs, in tuples, and nested in Option.
+    src = (
+        "fn main() {\n"
+        "    println!(\"{:?}\", ());\n"
+        "    println!(\"{:?}\", [(), ()]);\n"
+        "    println!(\"{:?}\", &[(), ()][..]);\n"
+        "    println!(\"{:?}\", vec![(), ()]);\n"
+        "    println!(\"{:?}\", (1, ()));\n"
+        "    println!(\"{:?}\", Some(()));\n"
+        "}\n"
+    )
+    run_rs(
+        src,
+        expect_out="()\n[(), ()]\n[(), ()]\n[(), ()]\n(1, ())\nSome(())",
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9950,6 +9969,7 @@ def main():
     test_general_blanket_impl_str()
     test_general_user_box_shadow()
     test_general_generic_ref_arg_binding()
+    test_general_unit_debug_format()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

@@ -1229,6 +1229,10 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
                                unsigned depth) {
     if (depth > 32) return;
     Type t = v.type;
+    if (t.kind == RS_TY_VOID) {
+        debug_append_lit(l, buf, pos, "()");
+        return;
+    }
     /* User Debug impls delegate at any nesting level. */
     {
         Type bt = t;
@@ -1941,6 +1945,8 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 }
                 if (is_string) {
                     fmt_append_range_grow(l, &buf, capw9, &pos, data, dlen);
+                } else if (v.type.kind == RS_TY_VOID) {
+                    fmt_append_range_grow(l, &buf, capw9, &pos, literal("()", 2), num(2));
                 } else if (v.type.kind == RS_TY_BOOL) {
                     unsigned is_true = label(), done2 = label();
                     branch(OP_BRZ, v.w, is_true);
