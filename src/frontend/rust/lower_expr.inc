@@ -10702,6 +10702,28 @@ static Value expression(Lower *l, const RsExpr *e) {
         }
         if (e->u.cast.transmute) {
             Value v = expression(l, e->u.cast.expr);
+            /* Destination array length lost (context-typed transmute):
+
+             * copy the source size; the caller's binding type carries
+
+             * the real length. */
+
+            if (record(l, t) && layout(l, t).size == 0 && record(l, v.type) &&
+
+                layout(l, v.type).size > 0) {
+
+                unsigned sz = layout(l, v.type).size;
+
+                Wire dest = stack_bytes(l, sz, 8);
+
+
+                copy_bytes(dest, v.w, sz);
+
+                return value(t, dest);
+
+            }
+
+
             if (record(l, t) && layout(l, t).size == 0)
                 return default_value(l, t);
             if (t.kind == RS_TY_SLICE && v.type.kind == RS_TY_SLICE)

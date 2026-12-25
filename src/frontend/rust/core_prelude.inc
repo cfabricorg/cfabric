@@ -549,6 +549,11 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
     /* Optional turbofish on core intrinsics (e.g. mem::transmute::<A, B>). */
     bool tf_have = false;
     RsTypeKind tf_type = RS_TY_INFER;
+    RsTypeKind tf_elem = RS_TY_INFER;
+
+    int tf_esid = -1;
+
+    size_t tf_alen = 0;
     int tf_sid = -1;
     if (cur(p)->kind == RS_TOK_COLONCOLON) {
         advance(p);
@@ -557,7 +562,7 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
                 for (;;) {
                     split_shl_to_lt(p);
                     int tsid = -1;
-                    RsTypeKind tty = parse_type_full(p, &tsid, NULL, NULL, NULL);
+                    RsTypeKind tty = parse_type_full_ex(p, &tsid, &tf_elem, &tf_esid, &tf_alen, NULL);
                     tf_type = tty;
                     tf_sid = tsid;
                     tf_have = true;
@@ -638,6 +643,11 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         cast->u.cast.transmute = true;
         cast->type = tf_type;
         cast->struct_id = tf_sid;
+        cast->elem_type = tf_elem;
+
+        cast->elem_struct_id = tf_esid;
+
+        cast->array_len = tf_alen;
         return cast;
     }
     if (is_mem && fn_tok.text_len == 14 && !memcmp(fn_tok.text, "transmute_copy", 14) && a) {
@@ -648,6 +658,11 @@ static RsExpr *try_parse_core_prelude(RsParser *p, RsTok core_tok) {
         cast->u.cast.transmute = true;
         cast->type = tf_type;
         cast->struct_id = tf_sid;
+        cast->elem_type = tf_elem;
+
+        cast->elem_struct_id = tf_esid;
+
+        cast->array_len = tf_alen;
         return cast;
     }
     if (is_mem && fn_tok.text_len == 6 && !memcmp(fn_tok.text, "forget", 6) && a) {

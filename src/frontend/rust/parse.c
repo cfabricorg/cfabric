@@ -19348,7 +19348,11 @@ static RsExpr *parse_unary(RsParser *p) {
 
         int tsid = -1;
 
-        cast->u.cast.target = parse_type(p, &tsid);
+        cast->u.cast.target = parse_type_full_ex(p, &tsid, &cast->elem_type,
+
+                                                 &cast->elem_struct_id, &cast->array_len,
+
+                                                 NULL);
 
         cast->u.cast.target_struct_id = tsid;
 

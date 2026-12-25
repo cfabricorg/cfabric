@@ -6695,6 +6695,30 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_transmute_array_length():
+    # Transmute between aggregates copies the full source size even
+    # when the destination array length is not recorded on the cast
+    # (context-typed transmute, turbofish target, and packed layout).
+    src = (
+        "struct S4 { a: u8, b: [u8; 3] }\n"
+        "#[repr(packed)]\n"
+        "struct S5 { a: u8, b: u32 }\n"
+        "fn main() {\n"
+        "    let s4 = S4 { a: 1, b: [2, 3, 4] };\n"
+        "    let t: [u8; 4] = unsafe { std::mem::transmute(s4) };\n"
+        "    assert_eq!(t, [1, 2, 3, 4]);\n"
+        "    let s5 = S5 { a: 1, b: 0xff_00_00_ff };\n"
+        "    let t5: [u8; 5] = unsafe { std::mem::transmute(s5) };\n"
+        "    assert_eq!(t5, [1, 0xff, 0, 0, 0xff]);\n"
+        "    let a: [u8; 4] = [1, 2, 3, 4];\n"
+        "    let t2: [u8; 4] = unsafe { std::mem::transmute(a) };\n"
+        "    assert_eq!(t2, [1, 2, 3, 4]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_vec_swap_and_ranges():
     # Vec::swap exchanges elements through the data pointer, and
     # full/open-ended range slicing on a Vec yields the remainder
@@ -7348,6 +7372,7 @@ def main():
     test_general_vec_index_assign()
     test_general_qualified_generic_trait_call()
     test_general_vec_swap_and_ranges()
+    test_general_transmute_array_length()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
