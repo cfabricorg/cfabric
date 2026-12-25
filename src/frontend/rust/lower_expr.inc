@@ -1428,6 +1428,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                             break;
                         }
             }
+
             Wire dest = frame(l, t);
             put(l, dest, 0, dynv);
             return value(t, dest);
@@ -10599,6 +10600,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
             }
         }
         bool fn_trait =
+
 
             (sl == 2 && memcmp(seg, "Fn", 2) == 0) ||
             (sl == 5 && memcmp(seg, "FnMut", 5) == 0) ||

@@ -3909,6 +3909,34 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
                         usid = ied->variants[sv].payload_struct_id;
                     }
                 }
+                if (uty == RS_TY_DYN || rs_type_is_unresolved(uty)) {
+                    /* Item type stayed sig-less DYN (bare Fn sugar in
+                     * the map closure): take the element type from
+                     * the expected Vec<U> payload and retarget the
+                     * map closure return + iter def to Option<U>. */
+                    int vpsid = ced->variants[cvv].payload_struct_id;
+                    if (vpsid >= 0 && (size_t)vpsid < mod->struct_count &&
+                        mod->structs[vpsid].template_arg_count >= 1) {
+                        uty = mod->structs[vpsid].template_args[0];
+                        usid = mod->structs[vpsid].template_arg_sids[0];
+                        if (recv->struct_id >= 0 &&
+                            (size_t)recv->struct_id < mod->struct_count &&
+                            mod->structs[recv->struct_id].iter_def > 0) {
+                            RsIterDef *mrdef = &mod->iters[mod->structs[recv->struct_id].iter_def - 1];
+                            int oesid = find_or_intern_option_enum(mod, uty, usid);
+                            mrdef->item_type = RS_TY_ENUM;
+                            mrdef->item_sid = oesid;
+                            mrdef->option_enum = iter_option_enum(mod, RS_TY_ENUM, oesid);
+                            if (mrdef->fn_idx >= 0 &&
+                                (size_t)mrdef->fn_idx < mod->fn_count) {
+                                mod->fns[mrdef->fn_idx].ret_type = RS_TY_ENUM;
+                                mod->fns[mrdef->fn_idx].ret_struct_id = oesid;
+                                mod->fns[mrdef->fn_idx].checked = false;
+                            }
+                            rd = mrdef;
+                        }
+                    }
+                }
                 e->elem_type = uty;
                 e->elem_struct_id = usid;
                 e->u.method_call.recv_struct_id = recv->struct_id;
@@ -3921,6 +3949,30 @@ static bool check_iter_method(RsCheckCtx *ctx, RsExpr *e, const RsExpr *recv) {
             if (csd->is_instance || csd->template_arg_count >= 1 ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "String") ||
                 type_name_starts_with_ident(csd->name, csd->name_len, "Vec")) {
+                if ((rd->item_type == RS_TY_DYN || rs_type_is_unresolved(rd->item_type)) &&
+                    csd->template_arg_count >= 1 &&
+                    !rs_type_is_unresolved(csd->template_args[0])) {
+                    /* Sig-less DYN item (bare Fn sugar closure):
+                     * retarget map closure return + iter def to the
+                     * expected Vec element type. */
+                    RsTypeKind ety9 = csd->template_args[0];
+                    int esid9 = csd->template_arg_sids[0];
+                    if (recv->struct_id >= 0 &&
+                        (size_t)recv->struct_id < mod->struct_count &&
+                        mod->structs[recv->struct_id].iter_def > 0) {
+                        RsIterDef *mrdef = &mod->iters[mod->structs[recv->struct_id].iter_def - 1];
+                        mrdef->item_type = ety9;
+                        mrdef->item_sid = esid9;
+                        mrdef->option_enum = iter_option_enum(mod, ety9, esid9);
+                        if (mrdef->fn_idx >= 0 &&
+                            (size_t)mrdef->fn_idx < mod->fn_count) {
+                            mod->fns[mrdef->fn_idx].ret_type = ety9;
+                            mod->fns[mrdef->fn_idx].ret_struct_id = esid9;
+                            mod->fns[mrdef->fn_idx].checked = false;
+                        }
+                        rd = mrdef;
+                    }
+                }
                 e->elem_type = rd->item_type;
                 e->elem_struct_id = rd->item_sid;
                 e->u.method_call.recv_struct_id = recv->struct_id;
