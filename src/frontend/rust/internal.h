@@ -719,7 +719,10 @@ typedef struct RsFn {
     int template_arg_elem_sids[8];
     size_t template_arg_array_lens[8];
     bool ret_never; /* declared `-> !` return type */
+    int import_scope; /* fn-local import scope recorded at parse time */
 } RsFn;
+
+int rs_import_scope_parent_of(int scope);
 
 typedef struct {
     const char *name;
@@ -986,6 +989,7 @@ typedef struct {
     size_t path_count;
     int module;
     int scope;
+    int target_module;
 } RsLocalImport;
 
 typedef struct RsGenericMethod {

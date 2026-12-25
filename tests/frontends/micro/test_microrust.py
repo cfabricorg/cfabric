@@ -8731,6 +8731,28 @@ def test_general_glob_variant_imports():
     run_rs(src, expect_out="ok")
 
 
+def test_general_fn_local_import_calls():
+    # Fns and traits brought in by fn-local imports (single, glob)
+    # are callable / usable as bare types in that scope.
+    src = (
+        "mod m {\n"
+        "    pub trait T { fn dummy(&self) {} }\n"
+        "    pub fn hello() -> isize { 7 }\n"
+        "}\n"
+        "fn f1() {\n"
+        "    use m::hello;\n"
+        "    assert!(hello() == 7);\n"
+        "}\n"
+        "fn f2() {\n"
+        "    use m::*;\n"
+        "    assert!(hello() == 7);\n"
+        "    let _x: Box<T>;\n"
+        "}\n"
+        "fn main() { f1(); f2(); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9070,6 +9092,7 @@ def main():
     test_general_drop_statement_and_match_order()
     test_general_line_column_macros()
     test_general_glob_variant_imports()
+    test_general_fn_local_import_calls()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

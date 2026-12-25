@@ -8819,6 +8819,25 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
                 return RS_TY_DYN;
 
             } else if (res.kind == RS_MG_ITEM_TRAIT &&
+                       !mg_builtin_trait_name(res.mangled, res.mlen) &&
+                       !s_in_fn_bound_sig) {
+                /* Bare trait name as a type (`Box<Bar>`): a dyn trait
+                 * object in 2015 style. Consume generic args. */
+                if (cur(p)->kind == RS_TOK_LT) {
+                    int depth = 1;
+                    advance(p);
+                    while (depth > 0 && cur(p)->kind != RS_TOK_EOF) {
+                        if (cur(p)->kind == RS_TOK_LT) depth++;
+                        else if (cur(p)->kind == RS_TOK_GT) depth--;
+                        else if (cur(p)->kind == RS_TOK_SHR) depth -= 2;
+                        advance(p);
+                    }
+                }
+                if (out_struct_id)
+                    *out_struct_id = rs_intern_dyn(p->mod, res.mangled,
+                                                   res.mlen, false);
+                return RS_TY_DYN;
+            } else if (res.kind == RS_MG_ITEM_TRAIT &&
 
                        mg_builtin_trait_name(res.mangled, res.mlen)) {
 
@@ -9098,6 +9117,61 @@ static RsTypeKind parse_type_full_ex(RsParser *p, int *out_struct_id,
 
         }
 
+    }
+
+    {
+        /* Trait brought in by a fn-local import (use foo::Bar; or a
+         * glob) used as a bare type: dyn trait object. Resolve via
+         * the import's mg path (trait defs may not be parsed yet). */
+        for (size_t li9 = 0; li9 < p->mod->local_import_count; li9++) {
+            const RsLocalImport *imp = &p->mod->local_imports[li9];
+            if (imp->module != s_parse_module_id)
+                continue;
+            bool alias_hit9 = imp->alias_len == resolved_len &&
+                              memcmp(imp->alias, resolved_name,
+                                     resolved_len) == 0;
+            /* Glob imports are recorded with alias "*". */
+            bool glob9 = imp->alias_len == 1 && imp->alias[0] == '*';
+            if (!alias_hit9 && !parse_import_scope_visible(imp->scope))
+                continue;
+            if (!alias_hit9 && !glob9) continue;
+            const char *segs9[17];
+            size_t lens9[17];
+            size_t cnt9 = imp->path_count;
+            if (cnt9 > 16) continue;
+            for (size_t si9 = 0; si9 < cnt9; si9++) {
+                segs9[si9] = imp->path_segs[si9];
+                lens9[si9] = imp->path_lens[si9];
+            }
+            if (glob9) {
+                segs9[cnt9] = resolved_name;
+                lens9[cnt9] = resolved_len;
+                cnt9++;
+            } else if (cnt9 == 0) {
+                continue;
+            }
+            RsMgResolved res9;
+            char err9[192];
+            err9[0] = '\0';
+            int rc9 = mg_lookup_path_ns(s_parse_module_id, segs9, lens9, cnt9, 0,
+                                      &res9, err9, sizeof(err9));
+            if (rc9 <= 0 || res9.kind != RS_MG_ITEM_TRAIT)
+                continue;
+            if (cur(p)->kind == RS_TOK_LT) {
+                int depth9 = 1;
+                advance(p);
+                while (depth9 > 0 && cur(p)->kind != RS_TOK_EOF) {
+                    if (cur(p)->kind == RS_TOK_LT) depth9++;
+                    else if (cur(p)->kind == RS_TOK_GT) depth9--;
+                    else if (cur(p)->kind == RS_TOK_SHR) depth9 -= 2;
+                    advance(p);
+                }
+            }
+            if (out_struct_id)
+                *out_struct_id = rs_intern_dyn(p->mod, res9.mangled,
+                                               res9.mlen, false);
+            return RS_TY_DYN;
+        }
     }
 
     int sid = rs_find_struct(p->mod, resolved_name, resolved_len);
@@ -21437,6 +21511,28 @@ static void parse_local_use_add(RsParser *p, const MgPath *path,
     imp.module = s_parse_module_id;
 
     imp.scope = s_parse_import_scope;
+
+    /* Resolve the import target's home module now (the checker has no
+     * module-graph access): for a glob the path is the module itself,
+     * for a named import it is the item's defining module. */
+    imp.target_module = -1;
+    {
+        RsMgResolved res9;
+        char err9[192];
+        err9[0] = '\0';
+        int rc9 = mg_lookup_path_ns(s_parse_module_id, path->segs,
+                                    path->lens, path->count, 0, &res9,
+                                    err9, sizeof(err9));
+        if (rc9 <= 0) {
+            err9[0] = '\0';
+            rc9 = mg_lookup_path(s_parse_module_id, path->segs, path->lens,
+                                 path->count, &res9, err9, sizeof(err9));
+        }
+        if (rc9 > 0)
+            imp.target_module = res9.kind == RS_MG_ITEM_MODULE
+                                    ? res9.target_module
+                                    : res9.home_module;
+    }
 
     for (size_t si = 0; si < path->count && imp.path_count < 16; si++) {
 
@@ -35247,7 +35343,20 @@ static unsigned long long overload_name_code(const RsFn *f) {
 
 
 
+int rs_import_scope_parent_of(int scope) {
+
+    if (scope <= 0 || (size_t)scope >= s_import_scope_parent_cap) return -1;
+
+    return s_import_scope_parent[scope];
+
+}
+
+
+
 static void push_fn(RsModule *mod, RsFn fn) {
+
+    if (fn.import_scope == 0)
+        fn.import_scope = s_parse_import_scope;
 
     fn.is_async = s_next_fn_async;
 
@@ -37803,6 +37912,8 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
     s_active_fn_tp_count = saved_fn_tp_count;
 
     s_parse_import_scope = saved_import_scope;
+
+    fn.import_scope = new_import_scope;
 
     push_fn(p->mod, fn);
 

@@ -6296,6 +6296,64 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
+        if (!fn && !builtin_drop_call && e->u.call.name_len > 0 &&
+            !find_sym(ctx, e->u.call.name, e->u.call.name_len)) {
+            /* Fn brought in by a local import (use foo::*; or
+             * use foo::Bar;): the defining module differs from the
+             * caller's, so match the mangled suffix only among fns in
+             * the imported module(s) recorded at parse time. */
+            int imp_mods[16];
+            size_t n_imp_mods = 0;
+            for (size_t li = 0; li < ctx->mod->local_import_count; li++) {
+                const RsLocalImport *imp = &ctx->mod->local_imports[li];
+                if (ctx->fn && imp->module != ctx->fn->module_id) continue;
+                {
+                    int cur9 = ctx->fn ? ctx->fn->import_scope : 0;
+                    bool vis9 = false;
+                    for (int d9 = 0; d9 < 256; d9++) {
+                        if (imp->scope == cur9) { vis9 = true; break; }
+                        int par9 = rs_import_scope_parent_of(cur9);
+                        if (par9 < 0 || par9 == cur9) break;
+                        cur9 = par9;
+                    }
+                    if (!vis9) continue;
+                }
+                bool glob9 = imp->alias_len == 1 && imp->alias[0] == '*';
+                bool alias9 = imp->alias_len == e->u.call.name_len &&
+                              memcmp(imp->alias, e->u.call.name,
+                                     e->u.call.name_len) == 0;
+                if ((!glob9 && !alias9) || imp->target_module < 0) continue;
+                bool dup9 = false;
+                for (size_t mi = 0; mi < n_imp_mods; mi++)
+                    if (imp_mods[mi] == imp->target_module) dup9 = true;
+                if (!dup9 && n_imp_mods < 16)
+                    imp_mods[n_imp_mods++] = imp->target_module;
+            }
+            if (n_imp_mods > 0) {
+                const RsFn *match = NULL;
+                size_t nmatch = 0;
+                for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                    const RsFn *cf = &ctx->mod->fns[fi];
+                    bool in_imp = false;
+                    for (size_t mi = 0; mi < n_imp_mods; mi++)
+                        if (cf->module_id == imp_mods[mi]) in_imp = true;
+                    if (!in_imp) continue;
+                    if (cf->name_len <= e->u.call.name_len + 2) continue;
+                    if (cf->name[cf->name_len - e->u.call.name_len - 2] != '_' ||
+                        cf->name[cf->name_len - e->u.call.name_len - 1] != '_')
+                        continue;
+                    if (memcmp(cf->name + cf->name_len - e->u.call.name_len,
+                               e->u.call.name, e->u.call.name_len) != 0)
+                        continue;
+                    match = cf;
+                    nmatch++;
+                }
+                if (nmatch == 1) {
+                    fn = match;
+                    RS_SHIM(RS_SHIM_CHECK_LOCAL_CALLABLE, e->span);
+                }
+            }
+        }
         if (fn) {
             bool defer_closure = false;
             if (fn->name_len >= 12 &&
