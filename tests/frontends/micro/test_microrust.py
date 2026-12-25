@@ -8008,6 +8008,32 @@ def test_general_dyn_iterator():
     run_rs(src, expect_out="ok")
 
 
+def test_general_exit_status_code():
+    # ExitStatus::code() carried a stray `struct_id = -1` in the
+    # checker that clobbered the Option<i32> result type, crashing
+    # payload() when the result was bound and compared. Also pin
+    # Result::unwrap typing and bare `process::exit` via
+    # `use std::process::{self}` (parse-desugared like
+    # thread::spawn; the exiting case is covered by the corpus
+    # process-exit.rs self-spawn test).
+    src = (
+        "use std::process::{self, Command};\n"
+        "fn main() {\n"
+        "    let s = Command::new(\"true\").status().unwrap();\n"
+        "    assert!(s.success());\n"
+        "    assert_eq!(s.code(), Some(0));\n"
+        "    let c = s.code();\n"
+        "    assert_eq!(c, Some(0));\n"
+        "    assert_eq!(c.unwrap_or(-1), 0);\n"
+        "    let f = Command::new(\"false\").status().unwrap();\n"
+        "    assert!(!f.success());\n"
+        "    assert_eq!(f.code(), Some(1));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8319,6 +8345,7 @@ def main():
     test_general_print_single_eval()
     test_general_iter_min_max()
     test_general_dyn_iterator()
+    test_general_exit_status_code()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()

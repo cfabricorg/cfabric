@@ -12177,6 +12177,23 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         parse_call_args_list(p, &ce->u.call.args);
         return ce;
     }
+    if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN &&
+        path->lens[path->count - 1] == 4 &&
+        memcmp(path->segs[path->count - 1], "exit", 4) == 0 &&
+        path->lens[path->count - 2] == 7 &&
+        memcmp(path->segs[path->count - 2], "process", 7) == 0) {
+        /* Bare `process::exit` (via `use std::process::{self}`):
+         * mirror thread::spawn above and std::process::exit in
+         * core_prelude.inc. Without this the generic path is
+         * erased to a default value by mono/checker resolution. */
+        advance(p);
+        RsExpr *ce = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+        ce->struct_id = -1;
+        ce->u.call.name = "__cf_process_exit";
+        ce->u.call.name_len = 17;
+        parse_call_args_list(p, &ce->u.call.args);
+        return ce;
+    }
 
     if (path->count >= 2 && cur(p)->kind == RS_TOK_LPAREN) {
 

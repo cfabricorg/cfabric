@@ -959,7 +959,13 @@ static Value path_expr(Lower *l, const RsExpr *e) {
     }
 
 
-    if (!e->callee && e->u.path.is_call && e->u.path.member_len == 4 &&
+    /* The !e->callee gate used to let a checker-resolved empty
+     * prelude template shadow this intercept for bare
+     * `process::exit` spellings (via `use std::process::{self}`),
+     * making exit a no-op. The std path spelling is already
+     * desugared at parse time, so this intercept only ever sees
+     * bare spellings and prelude templates. */
+    if (e->u.path.is_call && e->u.path.member_len == 4 &&
         memcmp(e->u.path.member, "exit", 4) == 0 &&
         e->u.path.type_name && e->u.path.type_len >= 7 &&
         memmem(e->u.path.type_name, e->u.path.type_len, "process", 7)) {

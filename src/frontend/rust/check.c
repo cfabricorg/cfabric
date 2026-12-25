@@ -10381,9 +10381,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
                 {
                     /* Command::new is intercepted in lowering (process spawn). */
-                    if (e->u.path.type_len == 7 &&
+                    if (e->u.path.type_len >= 7 &&
 
-                        memcmp(e->u.path.type_name, "Command", 7) == 0 &&
+                        memcmp(e->u.path.type_name + e->u.path.type_len - 7,
+                               "Command", 7) == 0 &&
+                        (e->u.path.type_len == 7 ||
+                         e->u.path.type_name[e->u.path.type_len - 8] == ':') &&
 
                         e->u.path.member_len == 3 &&
 
@@ -11550,7 +11553,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
                     e->type = RS_TY_ENUM;
 
-                e->struct_id = -1;
 
                 } else if (is_out9 && (ml9 == 5 && memcmp(mn9, "write", 5) == 0 ||
 
@@ -15694,6 +15696,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             memcpy(cm, ed->name, cl);
             cm[cl] = '_'; cm[cl + 1] = '_';
             memcpy(cm + cl + 2, mn, cml);
+            {
+                /* unwrap typing must not depend on whether a core
+                 * Result/Option template fn happens to exist: when
+                 * it does, the gate below skips this whole block and
+                 * generic specialization binds the payload type
+                 * wrongly (e.g. Result<ExitStatus> unwrap came back
+                 * SLICE). Type it directly from the payload variant. */
+                int sv9 = rs_find_enum_variant(ed, "Some", 4);
+                int ok9 = rs_find_enum_variant(ed, "Ok", 2);
+                int pv9 = sv9 >= 0 ? sv9 : ok9;
+                if (pv9 >= 0 && e->u.method_call.args.count == 0 &&
+                    ((ml == 6 && memcmp(mn, "unwrap", 6) == 0) ||
+                     (ml == 16 && memcmp(mn, "unwrap_unchecked", 16) == 0))) {
+                    e->type = ed->variants[pv9].payload_type;
+                    e->struct_id = ed->variants[pv9].payload_struct_id;
+                    e->elem_type = ed->variants[pv9].payload_elem_type;
+                    e->elem_struct_id = ed->variants[pv9].payload_elem_struct_id;
+                    e->array_len = ed->variants[pv9].payload_array_len;
+                    e->array_inner_len = ed->variants[pv9].payload_array_inner_len;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    break;
+                }
+            }
             if (!find_fn(ctx->mod, cm, cl + 2 + cml)) {
                 size_t ac = e->u.method_call.args.count;
                 int some_v = rs_find_enum_variant(ed, "Some", 4);
