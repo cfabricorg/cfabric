@@ -82,12 +82,13 @@ static VAttributes declaration_attributes(VParser *p) {
                 continue;
             }
             expect(p, V_NAME, "an attribute name");
+            bool qualified = qualified_attribute(p, &attribute);
             if (cf_str_eq(attribute.text, CF_STR_LIT("inline"))) {
                 attrs.inline_hint = true;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("generated")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("keep_args_alive")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("non_exhaustive")) ||
-                       cf_str_eq(attribute.text, CF_STR_LIT("attribute"))) {
+                       cf_str_eq(attribute.text, CF_STR_LIT("repeatable"))) {
                 /* Source metadata. Native calls keep argument storage alive. */
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("noinline"))) {
                 attrs.no_inline = true;
@@ -177,7 +178,8 @@ static VAttributes declaration_attributes(VParser *p) {
                 if (!c_symbol(name) || cf_str_eq(name, CF_STR_LIT("main")))
                     cf_die(string.line, "V: invalid or reserved C export name '%.*s'", CF_STR_FMT(name));
                 attrs.export_name = name;
-            } else if (cf_str_eq(attribute.text, CF_STR_LIT("must_use")) ||
+            } else if (qualified || cf_str_eq(attribute.text, CF_STR_LIT("attribute")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("must_use")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("translated")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("minify")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("type")) ||
@@ -193,11 +195,7 @@ static VAttributes declaration_attributes(VParser *p) {
                        cf_str_eq(attribute.text, CF_STR_LIT("use_once")) ||
                        (attribute.text.ptr[0] >= 'A' && attribute.text.ptr[0] <= 'Z')) {
                 if (take(p, ':')) argument = metadata_argument(p);
-                else if (kind(p) == '(') {
-                    argument = token(p);
-                    if (!v_skip_group(&p->lex, '(')) cf_die(attribute.line, "V: unterminated attribute arguments");
-                    argument.text = cf_str_between(argument.text.ptr, token(p).text.ptr);
-                }
+                else if (kind(p) == '(') argument = attribute_arguments(p);
             } else {
                 cf_die(attribute.line, "V: unsupported attribute '%.*s'", CF_STR_FMT(attribute.text));
             }

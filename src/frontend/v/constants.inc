@@ -32,7 +32,8 @@ static bool defer_named_field_default(VParser *p, VField *field, bool allow_refe
         if (!word_token(after.token)) return false;
         v_advance(&after);
     }
-    if (type_application_followed_by(after, '(')) v_skip_group(&after, '[');
+    if (type_application_followed_by(after, '(') || (callback_type(field->type) && after.token.kind == '['))
+        v_skip_group(&after, '[');
     if (after.token.kind == '(') {
         if (!qualified && (constant_cast_type(start.token) || cf_str_eq(start.token.text, CF_STR_LIT("sizeof"))))
             return false;

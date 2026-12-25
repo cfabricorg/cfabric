@@ -6649,6 +6649,9 @@ static VValue parse_variadic_args(VParser *p, VType type) {
         VValue item = record && word_token(token(p)) && peek(p) == ':'
             ? named_record_argument(p, element, record, element_line)
             : typed_expression(p, 1, element);
+        if (array_items.count == base && kind(p) == ')' && item.type == type && sum_type(element) &&
+            sum_variant_index(record_of(element), type, (CfStr){0}) < 0)
+            return item;
         if (element == VT_POINTER) item = void_pointer_argument(p, item, true, element_line);
         if (array_reference_argument(array_pointer_target(element), item.type)) {
             item = transfer_array(p, item, application_allocations(p, element_line), V_RECORD_TRANSFER, true);
@@ -7372,6 +7375,8 @@ static VValue cast_operand(VParser *p, VType type) {
         v_advance(&p->lex);
         return constant(p, VT_NIL, 0);
     }
+    if (record_type(type) && record_of(type)->anonymous_source && (kind(p) == V_STRUCT || kind(p) == V_UNION))
+        return typed_expression(p, 1, type);
     if (array_type(type) && kind(p) == '[' && peek(p) == ']')
         return typed_expression(p, 1, type);
     if (array_type(type) && kind(p) == '[') {
@@ -9647,6 +9652,7 @@ static VValue variable_address(VParser *p, int at) {
         if (function >= 0) {
             VValue fn = function_reference(p, function, name);
             VType expected = expected_expression_type(p);
+            if (option_type(expected)) expected = record_of(expected)->fields[0].type;
             VType target = single_pointer_target(expected);
             if (!callback_type(target)) return fn;
             return callback_reference(p, coerce(p, target, fn, at, false), at);
@@ -16508,6 +16514,10 @@ static void register_interface(VParser *p, bool public, bool heap) {
 }
 
 static void skip_alias_target(VParser *p) {
+    if (take(p, V_STRUCT) || take(p, V_UNION)) {
+        skip_block(&p->lex);
+        return;
+    }
     while (take(p, '[')) {
         unsigned depth = 1;
         do {
@@ -17238,6 +17248,20 @@ static void add_metadata(VParser *p, VMemberAttributes *attributes, VToken attr,
     attributes->count++;
 }
 
+static bool qualified_attribute(VParser *p, VToken *name) {
+    if (!take(p, '.')) return false;
+    VToken member = expect(p, V_NAME, "a qualified attribute name");
+    name->text = cf_str_between(name->text.ptr, member.text.ptr + member.text.len);
+    return true;
+}
+
+static VToken attribute_arguments(VParser *p) {
+    VToken argument = token(p);
+    if (!v_skip_group(&p->lex, '(')) cf_die(argument.line, "V: unterminated attribute arguments");
+    argument.text = cf_str_between(argument.text.ptr, token(p).text.ptr);
+    return argument;
+}
+
 static VMemberAttributes parse_member_attributes(VParser *p, bool *required) {
     VMemberAttributes attributes = {0};
     while (take(p, '@')) {
@@ -17246,7 +17270,9 @@ static VMemberAttributes parse_member_attributes(VParser *p, bool *required) {
             VToken attr = token(p);
             if (!take(p, V_STRING) && !take(p, V_RAWSTRING)) expect(p, V_NAME, "a field attribute name");
             VToken argument = {0};
-            if (required && cf_str_eq(attr.text, CF_STR_LIT("required"))) {
+            if (attr.kind == V_NAME) qualified_attribute(p, &attr);
+            if (kind(p) == '(') argument = attribute_arguments(p);
+            else if (required && cf_str_eq(attr.text, CF_STR_LIT("required"))) {
                 *required = true;
             } else if (cf_str_eq(attr.text, CF_STR_LIT("json"))) {
                 expect(p, ':', "':' after json field attribute");
