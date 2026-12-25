@@ -22211,6 +22211,14 @@ static void predeclare_local_block_types(RsParser *p) {
 
             rs_lex_next(&peek9);
 
+            if (peek9.cur.kind == RS_TOK_ID) {
+                RsLexer peek9b = peek9;
+
+                rs_lex_next(&peek9b);
+
+                if (peek9b.cur.kind != RS_TOK_COLON) peek9.cur.kind = RS_TOK_EOF;
+            }
+
             if (peek9.cur.kind == RS_TOK_ID &&
                 s_parse_fn_const_count < 64) {
 
