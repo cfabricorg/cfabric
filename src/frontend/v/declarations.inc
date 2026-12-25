@@ -1093,6 +1093,12 @@ static VNumericOperand inference_operand(VParser *p, VLexer *argument, unsigned 
     case V_UNSAFE: {
         if (argument->token.kind != '{') return (VNumericOperand){0};
         v_advance(argument);
+        if (cf_str_eq(argument->token.text, CF_STR_LIT("nil"))) {
+            v_advance(argument);
+            if (argument->token.kind != '}') return (VNumericOperand){0};
+            v_advance(argument);
+            return (VNumericOperand){.type = VT_POINTER};
+        }
         VNumericOperand inner = inference_expression(p, argument, 1, depth + 1);
         if (argument->token.kind != '}') return (VNumericOperand){0};
         v_advance(argument);

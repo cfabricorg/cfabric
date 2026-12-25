@@ -1354,9 +1354,9 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     }
     if (underlying(type) == VT_ARRAY_VIEW && array_type(value.type) && !array_of(value.type).length)
         return borrow_array_view(p, type, value);
-    if (map_type(type) && map_type(value.type) && (alias_type(type) || alias_type(value.type))) {
+    if (map_type(type) && map_type(value.type)) {
         const VRecord *to = record_of(type), *from = record_of(value.type);
-        if (to->fields[0].type == from->fields[0].type &&
+        if (underlying(array_of(to->fields[0].type).element) == underlying(array_of(from->fields[0].type).element) &&
             underlying(array_of(to->fields[1].type).element) == underlying(array_of(from->fields[1].type).element)) {
             value.type = type;
             return value;
@@ -2349,7 +2349,7 @@ static int find_local(const VParser *p, CfStr name) {
 static uint16_t bind_local(VParser *p, VToken name, VType type, bool mutable, bool iteration) {
     int previous = find_local(p, name.text);
     if (previous >= 0 && !p->locals[previous].implicit &&
-        (!iteration || p->locals[previous].block_depth >= p->block_depth))
+        p->locals[previous].block_depth >= p->block_depth)
         cf_die(name.line, "V: redefinition of '%.*s'", CF_STR_FMT(name.text));
     uint16_t index = typed_slot(p, type);
     if (!cf_str_eq(name.text, CF_STR_LIT("_"))) {
@@ -5343,6 +5343,8 @@ static VValue initialize_field_default(VParser *p, const VRecord *owner, const V
         }
         value = coerce(p, field->type, function_reference(p, id, (VToken){functions[id].name, V_FN, at}),
                        at, false);
+    } else if (map_type(field->type) && kind(p) == '{') {
+        value = map_literal(p, field->type);
     } else if (take(p, '{')) {
         value = record_init(p, record_of(field->type), '}', at);
     } else if (array_type(field->type) && kind(p) == '[') {
@@ -5662,6 +5664,9 @@ static VValue record_init(VParser *p, VRecord *record, int end, int opening_line
             const VField *src = &from->fields[index];
             check_field_access(p, from, src, opening_line);
             check_field_access(p, record, dst, opening_line);
+            if (underlying(src->type) != underlying(dst->type))
+                cf_die(opening_line, "V: expected %s, got %s: incompatible field '%.*s'",
+                       record->name, from->name, CF_STR_FMT(dst->name));
             VValue item = load_field(p, source, src);
             store_field(p, value, dst, coerce(p, dst->type, item, opening_line, false));
         }
@@ -15713,10 +15718,10 @@ static uint32_t static_local_storage(VParser *p, VToken name, VStaticValue initi
     }
     VStaticLocal *data = V_RESERVE(static_locals, static_locals.count + 1, name.line, "V: cannot collect static locals");
     bool record = record_type(initial.type);
-    uint32_t size = record ? record_of(initial.type)->size : cf_type_size(abi_type(initial.type));
+    uint32_t size = array_type(initial.type) ? V_ARRAY_HEADER : record ? record_of(initial.type)->size : cf_type_size(abi_type(initial.type));
     uint32_t offset = reserve_global_storage(initial.type, size, name.line);
     if (record) initialize_static_record(initial.type, offset, initial, name.line);
-    else initialize_scalar_storage(underlying(initial.type), offset, initial.value);
+    else if (!array_type(initial.type)) initialize_scalar_storage(underlying(initial.type), offset, initial.value);
     data[static_locals.count++] = (VStaticLocal){name.text.ptr, field, core, offset};
     return offset;
 }
@@ -15738,15 +15743,18 @@ static void declare_static_local(VParser *p) {
         initial = parse_static_value(p, name.text);
     }
     bool record = comptime_struct_type(initial.type);
-    if (!record && (!initial.type || callback_type(initial.type) || !c_abi_type(initial.type)))
+    bool array = array_type(initial.type) && !array_of(initial.type).length && !initial.count;
+    if (!array && !record && (!initial.type || callback_type(initial.type) || !c_abi_type(initial.type)))
         cf_die(name.line, "V: unsupported static local type '%s'", type_name(initial.type));
     uint32_t offset = static_local_storage(p, name, initial);
     uint16_t slot = add_local(p, name, initial.type, mutable);
-    p->locals[slot].element_ref = true;
+    p->locals[slot].element_ref = !array;
+    p->locals[slot].borrowed_array = array;
     p->locals[slot].addressable_record = record;
     p->locals[slot].stable_record = record;
     VValue address = {.type = VT_POINTER,
         .wire = emit(p, OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, offset)};
+    if (array) init_array_owner(p, address, application_allocations(p, name.line));
     write_slot(p, slot, address);
 }
 
@@ -17564,6 +17572,26 @@ static void layout_fields(VParser *p, VRecord *record) {
             } else if (underlying(type) == VT_STRING && kind(p) == V_INTERPOLATED_STRING) {
                 save_field_default(&member, p->lex);
                 v_advance(&p->lex);
+            } else if (map_type(type)) {
+                VLexer start = p->lex;
+                if (kind(p) != '{' && !map_type(parse_type(p)))
+                    cf_die(field.line, "V: expected a map field default");
+                save_field_default(&member, start);
+                skip_block(&p->lex);
+            } else if (kind(p) == V_MATCH || kind(p) == V_IF) {
+                save_field_default(&member, p->lex);
+                bool conditional = kind(p) == V_IF;
+                do {
+                    if (kind(p) != '{') {
+                        v_advance(&p->lex);
+                        if (!inference_find_block(&p->lex)) cf_die(field.line, "V: expected field default block");
+                    }
+                    skip_block(&p->lex);
+                } while (conditional && take(p, V_ELSE));
+            } else if (sum_type(type) && (kind(p) == V_TRUE || kind(p) == V_FALSE ||
+                       kind(p) == V_INTEGER || kind(p) == V_STRING)) {
+                save_field_default(&member, p->lex);
+                v_advance(&p->lex);
             } else if (channel_type(type)) {
                 VLexer start = p->lex;
                 if (underlying(parse_type(p)) != underlying(type) || kind(p) != '{')
@@ -17579,7 +17607,7 @@ static void layout_fields(VParser *p, VRecord *record) {
                 save_field_default(&member, start);
                 skip_block(&p->lex);
             } else if (!defer_named_field_default(p, &member, nested != NULL || array_type(type) ||
-                                                   ((record_type(single_pointer_target(type)) || callback_type(type)) &&
+                                                   ((c_pointer(type) || callback_type(type)) &&
                                                     !cf_str_eq(token(p).text, CF_STR_LIT("nil"))))) {
                 if (nested) {
                     VLexer start = p->lex;
