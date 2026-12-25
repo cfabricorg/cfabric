@@ -3538,7 +3538,7 @@ static VValue typed_expression(VParser *p, int min_prec, VType expected) {
     p->expected_enum = enum_type(payload) ? payload : VT_VOID;
     VType base = numeric_base(expected);
     p->expected_integer = wide_integer(base) ? base : VT_VOID;
-    p->expected_branch = p->bindings || expected == VT_USIZE || floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
+    p->expected_branch = p->bindings || callback_type(expected) || expected == VT_USIZE || floating(expected) || tuple_type(expected) || variant_destination(expected) || array_type(expected) ||
         interface_type(single_pointer_target(expected)) || callback_type(single_pointer_target(expected)) ||
         sum_type(single_pointer_target(expected)) || expected == VT_POINTER ||
         (kind(p) == V_UNSAFE && pointer_type(expected)) ||
@@ -6422,10 +6422,10 @@ static VValue invoke_function(VParser *p, int id, const VValue *args, int at) {
 }
 
 static int specialize_qualified_function(VParser *p, uint16_t module, VToken name, VType receiver,
-                                         CfStr owner, bool explicit_types);
+                                         CfStr owner, bool explicit_types, VType callback);
 
 static int specialize_function(VParser *p, uint16_t module, VToken name, VType receiver, bool explicit_types) {
-    return specialize_qualified_function(p, module, name, receiver, (CfStr){0}, explicit_types);
+    return specialize_qualified_function(p, module, name, receiver, (CfStr){0}, explicit_types, VT_VOID);
 }
 
 static int method_module(VType type) {
@@ -7098,6 +7098,9 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
                 !interface_type(single_pointer_target(value.type)) &&
                 (record_type(value.type) || record_type(single_pointer_target(value.type)));
             args[i] = mutable_argument(p, args[i]);
+        } else if (record_type(type) && (i + 1 < fixed || variadic)) {
+            /* A later argument may mutate the original before the callee starts. */
+            args[i] = snapshot_record(p, args[i]);
         } else if (function && array_type(type) &&
                    underlying(type) == underlying(returned_array_target(function->result))) {
             /* A value parameter can return its own header while sharing the caller's data. */
@@ -7155,6 +7158,8 @@ static VValue parse_function_call(VParser *p, int id, const VValue *receiver, bo
         args[0] = *receiver;
         if (parameter_bit(function->mutable_params, 0))
             args[0] = mutable_receiver(p, *receiver, function->receiver, at);
+        else if (!function->borrow_receiver && record_type(receiver->type) && function->param_count > 1)
+            args[0] = snapshot_record(p, *receiver);
         if (function->releases_receiver && !receiver->record_reference && !receiver->addressable_record &&
             !receiver->stable_record && !pointer_type(receiver->type) && !record_of(function->receiver)->heap)
             args[0] = retain_record_storage(p, args[0], at);
@@ -7275,7 +7280,7 @@ static VValue method_value(VParser *p, VValue receiver, VToken name, int id, boo
 static int lookup_static_method(VParser *p, uint16_t module, CfStr owner, VToken name, bool generic) {
     int id = generic ? -1 : find_qualified_function(p, module, name.text, VT_VOID, owner);
     if (id < 0 && (generic || kind(p) == '('))
-        id = specialize_qualified_function(p, module, name, VT_VOID, owner, generic);
+        id = specialize_qualified_function(p, module, name, VT_VOID, owner, generic, VT_VOID);
     return id;
 }
 
@@ -8625,6 +8630,8 @@ static VValue operand(VParser *p) {
                 return parse_type_member(p, (uint16_t)owner_module, tok);
             }
             int module = v_find_import(&p->program->files[p->file], tok.text, false);
+            if (module < 0 && cf_str_eq(tok.text, p->program->modules[current_module(p)].name))
+                module = current_module(p);
             if (module >= 0) {
                 v_advance(&p->lex);
                 VToken member = expect(p, V_NAME, "a module member");
@@ -8645,10 +8652,18 @@ static VValue operand(VParser *p) {
                         return parse_function_args(p, id, NULL);
                     }
                 }
-                if (take(p, '(')) return parse_call(p, member, (uint16_t)module);
+                if (take(p, '(')) {
+                    if (module == current_module(p)) {
+                        int id = find_function(p, module, member.text, VT_VOID);
+                        if (id >= 0) return parse_function_args(p, id, NULL);
+                    }
+                    return parse_call(p, member, (uint16_t)module);
+                }
                 const VConstant *value = accessible_constant(p, module, member);
                 if (value) return constant_value(p, value);
                 int id = find_function(p, (uint16_t)module, member.text, VT_VOID);
+                if (id < 0 && callback_type(expected_expression_type(p)))
+                    id = specialize_qualified_function(p, module, member, VT_VOID, (CfStr){0}, false, expected_expression_type(p));
                 if (id >= 0) return function_reference(p, id, member);
                 cf_die(member.line, "V: unknown module member '%.*s'", CF_STR_FMT(member.text));
             }
@@ -8662,6 +8677,9 @@ static VValue operand(VParser *p) {
             int id = find_function(p, current_module(p), tok.text, VT_VOID);
             if (id < 0 && imported >= 0) id = find_function(p, (uint16_t)imported, tok.text, VT_VOID);
             if (id < 0 && imported < 0) id = register_vlib_function(p, VT_VOID, tok);
+            if (id < 0 && callback_type(expected_expression_type(p)))
+                id = specialize_qualified_function(p, imported < 0 ? current_module(p) : imported, tok, VT_VOID,
+                                                   (CfStr){0}, false, expected_expression_type(p));
             if (id >= 0) return function_reference(p, id, tok);
             cf_die(tok.line, "V: unknown variable '%.*s'", CF_STR_FMT(tok.text));
         }
@@ -9774,6 +9792,7 @@ static bool terminal_fallback(VLexer lex) {
 static VJoin fallback_join(VParser *p, VType payload, bool discard) {
     VJoin join = {.slot = WIRE_NONE, .discard = discard};
     join.returns_result = p->result_return_depth == p->depth && terminal_fallback(p->lex);
+    if (sum_type(payload) && !option_type(payload)) join.expected = payload;
     if (discard) join.type = payload;
     else if (p->expected_branch_depth == p->depth && option_type(p->expected_branch) &&
              terminal_fallback(p->lex)) join.expected = p->expected_branch;
@@ -18229,6 +18248,8 @@ static VType infer_constant_type(VParser *p, VConstant *value) {
         }
         module = cf_str_eq(name.text, CF_STR_LIT("C")) ? V_C_NAMESPACE : v_find_import(scope, name.text, false);
     }
+    if (module < 0 && kind(p) == '.' && cf_str_eq(name.text, p->program->modules[current_module(p)].name))
+        module = current_module(p);
     bool qualified = module >= 0;
     if (module >= 0) {
         expect(p, '.', "'.' in qualified initializer");

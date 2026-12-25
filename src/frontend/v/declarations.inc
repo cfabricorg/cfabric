@@ -1383,7 +1383,7 @@ static bool infer_literal_bindings(VParser *p, const VGenericRecord *generic, VT
 static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VLexer pattern, VType actual) {
     if (!callback_type(actual)) return;
     VCallback sig = *callback_of(actual);
-    v_advance(&pattern);
+    if (pattern.token.kind == V_FN) v_advance(&pattern);
     if (pattern.token.kind != '(') return;
     v_advance(&pattern);
     for (unsigned i = 0; i < sig.count; i++) {
@@ -1412,7 +1412,7 @@ static void infer_callback_bindings(VTypeBindings *bindings, uint16_t module, VL
 static void infer_lambda_result(VParser *p, VTypeBindings *bindings, uint16_t module, VLexer pattern,
                                 VLexer *argument, unsigned depth) {
     VLexer body = *argument;
-    v_advance(&pattern);
+    if (pattern.token.kind == V_FN) v_advance(&pattern);
     if (pattern.token.kind != '(') return;
     v_advance(&pattern);
     VTypeBindings names = {0};
@@ -1758,7 +1758,7 @@ static VType inference_call_result(VParser *p, uint16_t module, VToken name, VTy
 }
 
 static int specialize_qualified_function(VParser *p, uint16_t module, VToken name, VType receiver,
-                                         CfStr owner, bool explicit_types) {
+                                         CfStr owner, bool explicit_types, VType callback) {
     int index = find_generic_function(module, name.text, receiver, owner);
     if (index < 0) return -1;
     VGenericFunction declaration = generic_functions.data[index];
@@ -1775,6 +1775,10 @@ static int specialize_qualified_function(VParser *p, uint16_t module, VToken nam
             if (memcmp(explicit.types, bindings.types, bindings.params.count * sizeof(*bindings.types)))
                 cf_die(name.line, "V: explicit type arguments do not match the receiver");
         } else parse_type_arguments(p, &bindings, generic->receiver_params);
+    } else if (callback) {
+        infer_callback_bindings(&bindings, module, generic->parameters, callback);
+        for (unsigned i = 0; i < bindings.params.count; i++)
+            if (!bindings.types[i]) cf_die(name.line, "V: cannot infer callback type arguments");
     } else if (generic->receiver_params < bindings.params.count) {
         VLexer argument = p->lex;
         if (owner.len && argument.token.kind == '(') v_advance(&argument);
@@ -2147,6 +2151,8 @@ static uint16_t register_function_literal(VParser *p, int at, VType expected) {
     if (!shorthand && kind(p) != '{') cf_die(line(p), "V: expected a callback body");
     if (expected && !shorthand && !signature.variadic) {
         const VCallback *target = callback_of(expected);
+        if (!signature.result && result_type(target->result) && !result_payload_type(target->result))
+            signature.result = target->result;
         /* Keep the explicit prefix for type checking. Omitted arguments must
          * precede hidden result owners and closure captures in the ABI. */
         while (!target->variadic && signature.count < target->count) {
