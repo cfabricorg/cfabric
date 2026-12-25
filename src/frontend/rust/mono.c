@@ -15443,6 +15443,137 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                            ? find_fn_idx(ctx->mod, pkey, (size_t)pkl) : -1;
 
+            /* Qualified calls may name the trait (`vec_utils::map_`) or
+
+             * the type whose instance method copies are suffixed
+
+             * (`Vec::map_` -> `Vec__i64__map_`): fall back to impl and
+
+             * instance-copy lookup, preferring the candidate whose first
+
+             * parameter pointee matches the first argument. */
+
+            if (pidx < 0) {
+
+                int fb0 = -1;
+
+
+                for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+
+                    const RsFn *cf = &ctx->mod->fns[fi];
+
+
+                    if (cf->type_param_count == 0 ||
+
+                        cf->param_count != e->u.path.args.count ||
+
+                        cf->name_len <= e->u.path.member_len + 2)
+
+                        continue;
+
+                    if (memcmp(cf->name + cf->name_len - e->u.path.member_len,
+
+                               e->u.path.member, e->u.path.member_len) != 0 ||
+
+                        cf->name[cf->name_len - e->u.path.member_len - 2] != '_' ||
+
+                        cf->name[cf->name_len - e->u.path.member_len - 1] != '_')
+
+                        continue;
+
+                    {
+
+                        size_t pre9 = cf->name_len - e->u.path.member_len - 2;
+
+                        bool name_ok = pre9 > e->u.path.type_len &&
+
+                            memcmp(cf->name, e->u.path.type_name, e->u.path.type_len) == 0 &&
+
+                            cf->name[e->u.path.type_len] == '_' &&
+
+                            cf->name[e->u.path.type_len + 1] == '_';
+
+
+                        if (!name_ok) {
+
+                            for (size_t ti = 0; ti < ctx->mod->trait_impl_count; ti++) {
+
+                                const RsTraitImpl *impl = &ctx->mod->trait_impls[ti];
+
+
+                                if (impl->trait_len == e->u.path.type_len &&
+
+                                    !memcmp(impl->trait_name, e->u.path.type_name,
+
+                                              e->u.path.type_len) &&
+
+                                    impl->type_len == pre9 &&
+
+                                    !memcmp(cf->name, impl->type_name, pre9))
+
+                                    name_ok = true;
+
+                            }
+
+                        }
+
+                        if (!name_ok) continue;
+
+                    }
+
+                    if (fb0 < 0) fb0 = (int)fi;
+
+                    if (e->u.path.args.count > 0 && cf->param_count > 0) {
+
+                        int asid9 = -1;
+
+                        RsTypeKind aty9 = infer_arg_type(ctx, e->u.path.args.items[0], &asid9);
+
+
+                        if (cf->params[0].is_ref && aty9 == RS_TY_PTR && asid9 >= 0 &&
+
+                            (size_t)asid9 < ctx->mod->ptr_count) {
+
+                            const RsPtrDef *rpd9 = &ctx->mod->ptrs[asid9];
+
+
+                            aty9 = rpd9->elem_type;
+
+                            asid9 = rpd9->elem_struct_id;
+
+                        }
+
+                        if (aty9 == cf->params[0].type && asid9 == cf->params[0].struct_id) {
+
+                            fb0 = (int)fi;
+
+                            break;
+
+                        }
+
+                    }
+
+                }
+
+                pidx = fb0;
+
+            }
+
+
+
+
+
+            /* Instance copies (Vec__i64__map_) are specialized by the
+
+             * checker instead; mono instantiation from them loses the
+
+             * enclosing substitution. */
+
+            if (pidx >= 0 &&
+
+                ctx->mod->fns[pidx].name_len != (size_t)pkl)
+
+                pidx = -1;
 
 
             if (pidx >= 0 && ctx->mod->fns[pidx].type_param_count > 0 &&
@@ -15534,6 +15665,33 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     if (pm->type_param) {
+                    {
+
+                        const RsExpr *ain9 = e->u.path.args.items[i];
+
+                        const RsExpr *ainner9 = ain9 && ain9->kind == RS_EXPR_BORROW ? ain9->u.borrow.expr : ain9;
+
+
+                        if (ainner9 && ainner9->kind == RS_EXPR_VAR) {
+
+                            int tidx9 = mono_resolve_fn_arg(ctx, ainner9);
+
+
+                            if (tidx9 >= 0 &&
+
+                                ctx->mod->fns[tidx9].name_len >= 12 &&
+
+                                !memcmp(ctx->mod->fns[tidx9].name, "_rs_closure_", 12))
+
+                                infer_closure_params_from_host(ctx->mod,
+
+                                                             &ctx->mod->fns[tidx9], ptpl, i);
+
+                        }
+
+                    }
+
+
 
 
 
