@@ -9258,6 +9258,51 @@ def test_general_plain_const_pattern_value():
     run_rs(src, expect_out="ok")
 
 
+def test_general_hashmap_basics():
+    # HashMap insert/get/remove/len/contains_key/clear via the CFRT
+    # byte-keyed table: &str content keys, int keys/values, slice
+    # values, replacement reporting, and fresh-map inference.
+    src = (
+        "use std::collections::HashMap;\n"
+        "fn main() {\n"
+        "    let mut m = HashMap::new();\n"
+        "    m.insert(\"one\", 111);\n"
+        "    m.insert(\"two\", 222);\n"
+        "    println!(\"one={:?} two={:?} three={:?} len={}\", "
+        "m.get(\"one\"), m.get(\"two\"), m.get(\"three\"), m.len());\n"
+        "    let old = m.insert(\"one\", 999);\n"
+        "    println!(\"old={:?} cur={:?} contains={}\", old, "
+        "m.get(\"one\"), m.contains_key(\"two\"));\n"
+        "    let mut n: HashMap<i32, i32> = HashMap::new();\n"
+        "    for i in 0..50 { n.insert(i, i * 10); }\n"
+        "    let q = 37i32;\n"
+        "    println!(\"nlen={} v={:?}\", n.len(), n.get(&q));\n"
+        "    n.clear();\n"
+        "    println!(\"empty={} len={}\", n.is_empty(), n.len());\n"
+        "    let arr = [5, 6, 7];\n"
+        "    let mut s = HashMap::new();\n"
+        "    s.insert(\"a\", &arr[..]);\n"
+        "    match s.get(\"a\") {\n"
+        "        Some(v) => println!(\"sl={} {}\", v.len(), v[1]),\n"
+        "        None => println!(\"none\"),\n"
+        "    }\n"
+        "    let r = s.remove(\"a\");\n"
+        "    println!(\"removed={:?}\", r.is_some());\n"
+        "}\n"
+    )
+    run_rs(
+        src,
+        expect_out=(
+            "one=Some(111) two=Some(222) three=None len=2\n"
+            "old=Some(111) cur=Some(999) contains=true\n"
+            "nlen=50 v=Some(370)\n"
+            "empty=1 len=0\n"
+            "sl=3 6\n"
+            "removed=true"
+        ),
+    )
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9624,6 +9669,7 @@ def main():
     test_general_ref_pattern_unsized()
     test_general_bound_solving()
     test_general_plain_const_pattern_value()
+    test_general_hashmap_basics()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

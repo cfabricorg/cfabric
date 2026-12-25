@@ -174,6 +174,12 @@ typedef enum {
     CF_RT_CAP_BUF_POP,     /* pop one element into optional output pointer */
     CF_RT_CAP_BUF_GET,     /* pointer to element at index, or NULL */
     CF_RT_CAP_BUF_PUSH_BYTES, /* append raw bytes (elem_size == 1) */
+    CF_RT_CAP_BUF_MAP_NEW,     /* allocate a byte-keyed hash map */
+    CF_RT_CAP_BUF_MAP_INSERT,  /* insert/replace, reports replaced */
+    CF_RT_CAP_BUF_MAP_GET,     /* value pointer by key or NULL */
+    CF_RT_CAP_BUF_MAP_REMOVE,  /* remove by key into optional out */
+    CF_RT_CAP_BUF_MAP_LEN,     /* entry count */
+    CF_RT_CAP_BUF_MAP_CLEAR,   /* drop all entries */
     CF_RT_CAP_OMAP_U64_CREATE, /* ordered u64->u64 map convenience constructor */
 
     CF_RT_CAP_COUNT

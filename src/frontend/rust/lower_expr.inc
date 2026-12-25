@@ -7702,6 +7702,252 @@ static Value method(Lower *l, const RsExpr *e) {
             bool map_container =
                 lower_container_name_starts(csd->name, csd->name_len, "HashMap") ||
                 lower_container_name_starts(csd->name, csd->name_len, "BTreeMap");
+            if (map_container &&
+                lower_container_name_starts(csd->name, csd->name_len,
+                                            "HashMap") &&
+                csd->template_arg_count >= 2) {
+                /* HashMap via the CFRT cf_map_* byte-keyed table. */
+                Type kt9 = type(csd->template_args[0],
+                                csd->template_arg_sids[0]);
+                kt9.elem = csd->template_arg_elem_types[0];
+                kt9.elem_id = csd->template_arg_elem_sids[0];
+                kt9.len = csd->template_arg_array_lens[0];
+                Type vt9 = type(csd->template_args[1],
+                                csd->template_arg_sids[1]);
+                vt9.elem = csd->template_arg_elem_types[1];
+                vt9.elem_id = csd->template_arg_elem_sids[1];
+                vt9.len = csd->template_arg_array_lens[1];
+                /* &slice keys/values are PTR-to-SLICE in the checker
+                 * but stored as fat (data, len) pairs. */
+                {
+                    Type *parts9[2] = { &kt9, &vt9 };
+                    for (int pi9 = 0; pi9 < 2; pi9++) {
+                        Type *tp9 = parts9[pi9];
+                        if (tp9->kind == RS_TY_PTR && tp9->id >= 0 &&
+                            (size_t)tp9->id < l->mod->ptr_count &&
+                            l->mod->ptrs[tp9->id].elem_type == RS_TY_SLICE &&
+                            l->mod->ptrs[tp9->id].elem_struct_id >= 0 &&
+                            (size_t)l->mod->ptrs[tp9->id].elem_struct_id <
+                                l->mod->slice_count) {
+                            const RsSliceDef *sd9 =
+                                &l->mod->slices[l->mod->ptrs[tp9->id]
+                                                    .elem_struct_id];
+                            int sid9 = tp9->id >= 0
+                                ? l->mod->ptrs[tp9->id].elem_struct_id
+                                : -1;
+                            *tp9 = type(RS_TY_SLICE, sid9);
+                            tp9->elem = sd9->elem_type;
+                            tp9->elem_id = sd9->elem_struct_id;
+                        }
+                    }
+                }
+                Wire handle9 = load(scalar(RS_TY_PTR), a.w, 0);
+                bool is_insert9 = ml == 6 && memcmp(mn, "insert", 6) == 0;
+                bool is_get9 = (ml == 3 && memcmp(mn, "get", 3) == 0) ||
+                               (ml == 7 && memcmp(mn, "get_mut", 7) == 0);
+                bool is_contains9 = ml == 12 && memcmp(mn, "contains_key", 12) == 0;
+                bool is_remove9 = ml == 6 && memcmp(mn, "remove", 6) == 0;
+                if (is_insert9 && list->count == 2) {
+                    if (handle9 == WIRE_NONE) handle9 = num(0);
+                    unsigned have9 = label(), made9 = label();
+                    branch(OP_BRNZ, cmp(CC_NE, handle9, num(0)), have9);
+                    {
+                        Wire na9[2] = { num((int64_t)(layout(l, kt9).size ? layout(l, kt9).size : 8)),
+                                        num((int64_t)(layout(l, vt9).size ? layout(l, vt9).size : 8)) };
+                        handle9 = vec_cfrt_call(l, "cf_map_new", scalar(RS_TY_PTR), na9, 2);
+                        store(scalar(RS_TY_PTR), a.w, 0, handle9);
+                    }
+                    mark(have9);
+                    (void)made9;
+                    Value kv9 = typed_expr(l, list->items[0], kt9);
+                    Wire kd9, kl9;
+                    {
+                        Wire stmp9 = frame(l, kt9);
+                        put(l, stmp9, 0, kv9);
+                        kd9 = stmp9;
+                        kl9 = num((int64_t)(layout(l, kt9).size ? layout(l, kt9).size : 8));
+                        if (kt9.kind == RS_TY_SLICE ||
+                            (kt9.kind == RS_TY_STRUCT && kt9.id >= 0 &&
+                             (size_t)kt9.id < l->mod->struct_count &&
+                             lower_container_name_starts(
+                                 l->mod->structs[kt9.id].name,
+                                 l->mod->structs[kt9.id].name_len, "String")) ||
+                            (kt9.kind == RS_TY_PTR && kt9.id >= 0 &&
+                             (size_t)kt9.id < l->mod->ptr_count &&
+                             (l->mod->ptrs[kt9.id].elem_type == RS_TY_SLICE ||
+                              (l->mod->ptrs[kt9.id].elem_type == RS_TY_STRUCT &&
+                               l->mod->ptrs[kt9.id].elem_struct_id >= 0 &&
+                               (size_t)l->mod->ptrs[kt9.id].elem_struct_id <
+                                   l->mod->struct_count &&
+                               lower_container_name_starts(
+                                   l->mod->structs[l->mod->ptrs[kt9.id]
+                                                       .elem_struct_id]
+                                       .name,
+                                   l->mod->structs[l->mod->ptrs[kt9.id]
+                                                       .elem_struct_id]
+                                       .name_len,
+                                   "String"))))) {
+                            str_ptr_len(l, list->items[0], kv9, &kd9, &kl9);
+                        }
+                    }
+                    Value vv9;
+                    if (vt9.kind == RS_TY_SLICE) {
+                        /* &slice values arrive as PTR-to-fat-pair temps;
+                         * load the pair explicitly (convert drops hi). */
+                        Value raw9 = expression(l, list->items[1]);
+                        if (raw9.type.kind == RS_TY_SLICE) {
+                            vv9 = raw9;
+                            vv9.type = vt9;
+                        } else if (raw9.type.kind == RS_TY_PTR) {
+                            vv9 = (Value){vt9,
+                                          load(scalar(RS_TY_PTR), raw9.w, 0),
+                                          load(scalar(RS_TY_USIZE), raw9.w, 8)};
+                        } else {
+                            vv9 = convert(l, vt9, raw9);
+                        }
+                    } else {
+                        vv9 = typed_expr(l, list->items[1], vt9);
+                    }
+                    Wire vtmp9 = frame(l, vt9);
+                    put(l, vtmp9, 0, vv9);
+                    Wire old9 = frame(l, vt9);
+                    copy_bytes(old9, WIRE_NONE, layout(l, vt9).size);
+                    Wire iargs9[5] = { handle9, kd9, kl9, vtmp9, old9 };
+                    Wire had9 = vec_cfrt_call(l, "cf_map_insert", scalar(RS_TY_U64), iargs9, 5);
+                    Type rt9 = expr_type(e);
+                    if (rt9.kind == RS_TY_ENUM && rt9.id >= 0 &&
+                        (size_t)rt9.id < l->mod->enum_count) {
+                        const RsEnumDef *ped9 = &l->mod->enums[rt9.id];
+                        int sv9 = rs_find_enum_variant(ped9, "Some", 4);
+                        int nv9 = rs_find_enum_variant(ped9, "None", 4);
+                        Wire dest9 = frame(l, rt9);
+                        unsigned some9 = label(), endi9 = label();
+                        branch(OP_BRZ, had9, endi9);
+                        store(scalar(RS_TY_I32), dest9, 0, num(sv9));
+                        put(l, dest9, (int)layout(l, rt9).offsets[0],
+                            fetch(l, variant_type(&ped9->variants[sv9]), old9, 0));
+                        jump(endi9);
+                        mark(some9);
+                        store(scalar(RS_TY_I32), dest9, 0, num(nv9));
+                        (void)some9;
+                        mark(endi9);
+                        return value(rt9, dest9);
+                    }
+                    return unit();
+                }
+                if ((is_get9 || is_contains9 || is_remove9) &&
+                    list->count == 1) {
+                    Value kv9 = expression(l, list->items[0]);
+                    /* HashMap::get(&K): a &scalar key arrives as a
+                     * pointer; fetch the pointee so key bytes match
+                     * the by-value insert representation. */
+                    if (kv9.type.kind == RS_TY_PTR && kv9.type.id >= 0 &&
+                        (size_t)kv9.type.id < l->mod->ptr_count &&
+                        l->mod->ptrs[kv9.type.id].elem_type >= RS_TY_BOOL &&
+                        l->mod->ptrs[kv9.type.id].elem_type <= RS_TY_F64 &&
+                        kt9.kind >= RS_TY_BOOL && kt9.kind <= RS_TY_F64) {
+                        kv9 = fetch(l, kt9, kv9.w, 0);
+                    } else if (kv9.type.kind != kt9.kind ||
+                               kv9.type.id != kt9.id) {
+                        kv9 = convert(l, kt9, kv9);
+                    }
+                    Wire kd9, kl9;
+                    {
+                        Wire stmp9 = frame(l, kt9);
+                        put(l, stmp9, 0, kv9);
+                        kd9 = stmp9;
+                        kl9 = num((int64_t)(layout(l, kt9).size ? layout(l, kt9).size : 8));
+                        if (kt9.kind == RS_TY_SLICE ||
+                            (kt9.kind == RS_TY_STRUCT && kt9.id >= 0 &&
+                             (size_t)kt9.id < l->mod->struct_count &&
+                             lower_container_name_starts(
+                                 l->mod->structs[kt9.id].name,
+                                 l->mod->structs[kt9.id].name_len, "String")) ||
+                            (kt9.kind == RS_TY_PTR && kt9.id >= 0 &&
+                             (size_t)kt9.id < l->mod->ptr_count &&
+                             (l->mod->ptrs[kt9.id].elem_type == RS_TY_SLICE ||
+                              (l->mod->ptrs[kt9.id].elem_type == RS_TY_STRUCT &&
+                               l->mod->ptrs[kt9.id].elem_struct_id >= 0 &&
+                               (size_t)l->mod->ptrs[kt9.id].elem_struct_id <
+                                   l->mod->struct_count &&
+                               lower_container_name_starts(
+                                   l->mod->structs[l->mod->ptrs[kt9.id]
+                                                       .elem_struct_id]
+                                       .name,
+                                   l->mod->structs[l->mod->ptrs[kt9.id]
+                                                       .elem_struct_id]
+                                       .name_len,
+                                   "String"))))) {
+                            str_ptr_len(l, list->items[0], kv9, &kd9, &kl9);
+                        }
+                    }
+                    Type rt9 = expr_type(e);
+                    if (is_contains9) {
+                        Wire gargs9[3] = { handle9, kd9, kl9 };
+                        Wire found9 = vec_cfrt_call(l, "cf_map_get", scalar(RS_TY_PTR), gargs9, 3);
+                        return value(scalar(RS_TY_BOOL), cmp(CC_NE, found9, num(0)));
+                    }
+                    Wire dest9 = frame(l, rt9);
+                    unsigned none9 = label(), endg9 = label();
+                    int sv9 = -1, nv9 = -1;
+                    const RsEnumDef *ped9 = NULL;
+                    if (rt9.kind == RS_TY_ENUM && rt9.id >= 0 &&
+                        (size_t)rt9.id < l->mod->enum_count) {
+                        ped9 = &l->mod->enums[rt9.id];
+                        sv9 = rs_find_enum_variant(ped9, "Some", 4);
+                        nv9 = rs_find_enum_variant(ped9, "None", 4);
+                    }
+                    if (is_remove9) {
+                        Wire out9 = frame(l, vt9);
+                        copy_bytes(out9, WIRE_NONE, layout(l, vt9).size);
+                        Wire rargs9[4] = { handle9, kd9, kl9, out9 };
+                        Wire had9 = vec_cfrt_call(l, "cf_map_remove", scalar(RS_TY_U64), rargs9, 4);
+                        unsigned some9 = label();
+                        branch(OP_BRZ, had9, none9);
+                        store(scalar(RS_TY_I32), dest9, 0, num(sv9));
+                        put(l, dest9, (int)layout(l, rt9).offsets[0],
+                            fetch(l, variant_type(&ped9->variants[sv9]), out9, 0));
+                        jump(endg9);
+                        mark(some9);
+                        (void)some9;
+                    } else {
+                        Wire gargs9[3] = { handle9, kd9, kl9 };
+                        Wire got9 = vec_cfrt_call(l, "cf_map_get", scalar(RS_TY_PTR), gargs9, 3);
+                        unsigned some9 = label();
+                        branch(OP_BRZ, got9, none9);
+                        store(scalar(RS_TY_I32), dest9, 0, num(sv9));
+                        {
+                            Type pt9 = variant_type(&ped9->variants[sv9]);
+                            put(l, dest9, (int)layout(l, rt9).offsets[0],
+                                pt9.kind == RS_TY_PTR
+                                    ? value(pt9, got9)
+                                    : fetch(l, pt9, got9, 0));
+                        }
+                        jump(endg9);
+                        mark(some9);
+                        (void)some9;
+                    }
+                    mark(none9);
+                    store(scalar(RS_TY_I32), dest9, 0, num(nv9));
+                    mark(endg9);
+                    return value(rt9, dest9);
+                }
+                if (ml == 3 && memcmp(mn, "len", 3) == 0 && !list->count) {
+                    Wire largs9[1] = { handle9 };
+                    Wire lw9 = vec_cfrt_call(l, "cf_map_len", scalar(RS_TY_USIZE), largs9, 1);
+                    return value(scalar(RS_TY_USIZE), lw9);
+                }
+                if (ml == 8 && memcmp(mn, "is_empty", 8) == 0 && !list->count) {
+                    Wire largs9[1] = { handle9 };
+                    Wire lw9 = vec_cfrt_call(l, "cf_map_len", scalar(RS_TY_USIZE), largs9, 1);
+                    return value(scalar(RS_TY_BOOL), cmp(CC_EQ, lw9, num(0)));
+                }
+                if (ml == 5 && memcmp(mn, "clear", 5) == 0 && !list->count) {
+                    Wire larg9[1] = { handle9 };
+                    (void)vec_cfrt_call(l, "cf_map_clear", scalar(RS_TY_VOID), larg9, 1);
+                    return unit();
+                }
+            }
             if (map_container && list->count == 0 &&
                 ((ml == 4 && memcmp(mn, "iter", 4) == 0) ||
                  (ml == 8 && memcmp(mn, "iter_mut", 8) == 0) ||

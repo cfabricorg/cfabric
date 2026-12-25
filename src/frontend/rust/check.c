@@ -15221,6 +15221,121 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
             }
+            if (is_map_container &&
+                type_name_starts_with_ident(csd->name, csd->name_len,
+                                            "HashMap") &&
+                e->u.method_call.args.count == 0 &&
+                ((cml == 3 && memcmp(cmn, "len", 3) == 0) ||
+                 (cml == 8 && memcmp(cmn, "is_empty", 8) == 0) ||
+                 (cml == 5 && memcmp(cmn, "clear", 5) == 0))) {
+                RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);
+                e->u.method_call.recv_struct_id = recv->struct_id;
+                e->u.method_call.recv_is_ref = true;
+                if (cml == 5) {
+                    e->type = RS_TY_VOID;
+                    e->struct_id = -1;
+                } else if (cml == 8) {
+                    e->type = RS_TY_BOOL;
+                    e->struct_id = -1;
+                } else {
+                    e->type = RS_TY_USIZE;
+                    e->struct_id = -1;
+                }
+                break;
+            }
+            if (is_map_container &&
+                type_name_starts_with_ident(csd->name, csd->name_len,
+                                            "HashMap") &&
+                ((cml == 6 && memcmp(cmn, "insert", 6) == 0 &&
+                  e->u.method_call.args.count == 2) ||
+                 (cml == 12 && memcmp(cmn, "contains_key", 12) == 0 &&
+                  e->u.method_call.args.count == 1) ||
+                 (cml == 6 && memcmp(cmn, "remove", 6) == 0 &&
+                  e->u.method_call.args.count == 1) ||
+                 (cml == 3 && memcmp(cmn, "get", 3) == 0 &&
+                  e->u.method_call.args.count == 1) ||
+                 (cml == 7 && memcmp(cmn, "get_mut", 7) == 0 &&
+                  e->u.method_call.args.count == 1))) {
+                /* HashMap<K, V> method typing: derive K/V from the
+                 * instance when known, else from the arguments, and
+                 * refine the receiver to the concrete instance. */
+                RsTypeKind kt9 = RS_TY_INFER;
+                int ksid9 = -1;
+                RsTypeKind vt9 = cety;
+                int vsid9 = cesid;
+                bool have_kv9 = csd->template_arg_count >= 2;
+                if (have_kv9) {
+                    kt9 = csd->template_args[0];
+                    ksid9 = csd->template_arg_sids[0];
+                }
+                if (!rs_type_is_unresolved(kt9))
+                    contextualize_arg(ctx, e->u.method_call.args.items[0],
+                                      kt9, ksid9);
+                check_expr(ctx, e->u.method_call.args.items[0]);
+                if (!have_kv9) {
+                    kt9 = e->u.method_call.args.items[0]->type;
+                    ksid9 = e->u.method_call.args.items[0]->struct_id;
+                    if (cml == 6 && memcmp(cmn, "insert", 6) == 0 &&
+                        e->u.method_call.args.count == 2) {
+                        check_expr(ctx, e->u.method_call.args.items[1]);
+                        vt9 = e->u.method_call.args.items[1]->type;
+                        vsid9 = e->u.method_call.args.items[1]->struct_id;
+                    }
+                    if (!rs_type_is_unresolved(kt9) && kt9 != RS_TY_VOID) {
+                        RsTypeKind targs9[2] = { kt9, vt9 };
+                        int sids9[2] = { ksid9, vsid9 };
+                        size_t carr9[2] = {0, 0};
+                        int tpl_sid9 = csd->is_instance ? csd->template_sid
+                                                       : recv->struct_id;
+                        int inst9 = rs_intern_generic_struct_n(
+                            ctx->mod, tpl_sid9, targs9, sids9, carr9, 2,
+                            e->span);
+                        if (inst9 >= 0) {
+                            refine_local_binding_type(
+                                ctx, e->u.method_call.receiver,
+                                RS_TY_STRUCT, inst9);
+                            e->u.method_call.recv_struct_id = inst9;
+                        } else {
+                            e->u.method_call.recv_struct_id =
+                                recv->struct_id;
+                        }
+                    } else {
+                        e->u.method_call.recv_struct_id = recv->struct_id;
+                    }
+                } else {
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    if (cml == 6 && memcmp(cmn, "insert", 6) == 0)
+                        contextualize_arg(ctx, e->u.method_call.args.items[1],
+                                          vt9, vsid9), check_expr(ctx, e->u.method_call.args.items[1]);
+                }
+                RS_SHIM(RS_SHIM_CHECK_CONTAINER_METHODS, e->span);
+                e->u.method_call.recv_is_ref = true;
+                if (cml == 12) {
+                    e->type = RS_TY_BOOL;
+                    e->struct_id = -1;
+                } else if (cml == 3 || cml == 7) {
+                    bool is_mut9 = cml == 7;
+                    if (!is_mut9 &&
+                        (vt9 == RS_TY_SLICE || vt9 == RS_TY_ARRAY)) {
+                        /* &slice/&array payloads fetch as fat pairs in
+                         * this IR; a by-value Option<V> payload loads
+                         * the pair from the bucket correctly. */
+                        e->type = RS_TY_ENUM;
+                        e->struct_id =
+                            find_or_intern_option_enum(ctx->mod, vt9, vsid9);
+                    } else {
+                        int pid9 = rs_intern_ptr(ctx->mod, vt9, vsid9, is_mut9);
+                        e->type = RS_TY_ENUM;
+                        e->struct_id =
+                            find_or_intern_option_ptr_enum(ctx->mod, pid9, is_mut9);
+                    }
+                } else {
+                    e->type = RS_TY_ENUM;
+                    e->struct_id =
+                        find_or_intern_option_enum(ctx->mod, vt9, vsid9);
+                }
+                break;
+            }
             if (is_container && has_elem && e->u.method_call.args.count == 1 &&
                 ((cml == 3 && memcmp(cmn, "get", 3) == 0) ||
                  (cml == 7 && memcmp(cmn, "get_mut", 7) == 0) ||

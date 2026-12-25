@@ -322,3 +322,163 @@ void cf_vec_push_bits(void *field, size_t elem_size,
                         unsigned long long bits) {
     cf_vec_push(field, elem_size, &bits);
 }
+
+/* HashMap core: open-addressing table of heap-copied key/value byte
+ * blobs. Keys are compared by content (length + bytes), so &str keys
+ * hash equal across distinct buffers with the same text. */
+typedef struct {
+    unsigned char *key;
+    size_t klen;
+    unsigned char *val;
+    unsigned char state; /* 0 empty, 1 occupied, 2 tombstone */
+} CfMapEntry;
+
+typedef struct {
+    CfMapEntry *entries;
+    size_t cap; /* power of two */
+    size_t len;
+    size_t vsz;
+} CfMap;
+
+static unsigned long long cf_map_hash(const unsigned char *p, size_t n) {
+    unsigned long long h = 1469598103934665603ull ^ (unsigned long long)n;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (unsigned long long)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static void cf_map_bytes_copy(unsigned char *dst, const unsigned char *src,
+                              size_t n) {
+    for (size_t i = 0; i < n; i++) dst[i] = src[i];
+}
+
+static int cf_map_key_eq(const CfMapEntry *e, const unsigned char *k,
+                         size_t klen) {
+    if (e->klen != klen) return 0;
+    for (size_t i = 0; i < klen; i++)
+        if (e->key[i] != k[i]) return 0;
+    return 1;
+}
+
+static CfMapEntry *cf_map_find_slot(CfMap *m, const unsigned char *k,
+                                    size_t klen, int for_insert) {
+    if (!m || !m->cap) return 0;
+    size_t mask = m->cap - 1u;
+    size_t idx = (size_t)cf_map_hash(k, klen) & mask;
+    CfMapEntry *tomb = 0;
+    for (size_t probe = 0; probe < m->cap; probe++) {
+        CfMapEntry *e = &m->entries[idx];
+        if (e->state == 0) return for_insert && tomb ? tomb : e;
+        if (e->state == 2 && !tomb) tomb = e;
+        if (e->state == 1 && cf_map_key_eq(e, k, klen)) return e;
+        idx = (idx + 1u) & mask;
+    }
+    return tomb;
+}
+
+static void cf_map_grow(CfMap *m) {
+    size_t ncap = m->cap ? m->cap * 2u : 16u;
+    CfMapEntry *old = m->entries;
+    size_t ocap = m->cap;
+    CfMapEntry *ne =
+        (CfMapEntry *)calloc(ncap, sizeof(CfMapEntry));
+    if (!ne) abort();
+    m->entries = ne;
+    m->cap = ncap;
+    for (size_t i = 0; i < ocap; i++) {
+        if (old[i].state != 1) continue;
+        CfMapEntry *slot = cf_map_find_slot(m, old[i].key, old[i].klen, 1);
+        *slot = old[i];
+    }
+    free(old);
+}
+
+void *cf_map_new(size_t ksz, size_t vsz) {
+    (void)ksz;
+    CfMap *m = (CfMap *)calloc(1u, sizeof(CfMap));
+    if (!m) abort();
+    m->vsz = vsz ? vsz : 8u;
+    m->cap = 16u;
+    m->entries = (CfMapEntry *)calloc(m->cap, sizeof(CfMapEntry));
+    if (!m->entries) abort();
+    return m;
+}
+
+static unsigned char *cf_map_dup(const unsigned char *src, size_t n) {
+    unsigned char *p =
+        (unsigned char *)calloc(1u, n ? n : 1u);
+    if (!p) abort();
+    if (n) cf_map_bytes_copy(p, src, n);
+    return p;
+}
+
+int cf_map_insert(void *map, const void *kdata, size_t klen,
+                  const void *vptr, void *old_out) {
+    CfMap *m = (CfMap *)map;
+    if (!m || !kdata) abort();
+    if ((m->len + 1u) * 10u > m->cap * 7u) cf_map_grow(m);
+    CfMapEntry *slot =
+        cf_map_find_slot(m, (const unsigned char *)kdata, klen, 1);
+    if (!slot) abort();
+    if (slot->state == 1) {
+        if (old_out)
+            cf_map_bytes_copy((unsigned char *)old_out, slot->val, m->vsz);
+        cf_map_bytes_copy(slot->val, (const unsigned char *)vptr, m->vsz);
+        return 1;
+    }
+    slot->key = cf_map_dup((const unsigned char *)kdata, klen);
+    slot->klen = klen;
+    slot->val = cf_map_dup((const unsigned char *)vptr, m->vsz);
+    slot->state = 1;
+    m->len++;
+    return 0;
+}
+
+void *cf_map_get(void *map, const void *kdata, size_t klen) {
+    CfMap *m = (CfMap *)map;
+    if (!m || !kdata) return 0;
+    CfMapEntry *slot =
+        cf_map_find_slot(m, (const unsigned char *)kdata, klen, 0);
+    if (!slot || slot->state != 1) return 0;
+    return slot->val;
+}
+
+int cf_map_remove(void *map, const void *kdata, size_t klen, void *out) {
+    CfMap *m = (CfMap *)map;
+    if (!m || !kdata) return 0;
+    CfMapEntry *slot =
+        cf_map_find_slot(m, (const unsigned char *)kdata, klen, 0);
+    if (!slot || slot->state != 1) return 0;
+    if (out) cf_map_bytes_copy((unsigned char *)out, slot->val, m->vsz);
+    free(slot->key);
+    free(slot->val);
+    slot->key = 0;
+    slot->val = 0;
+    slot->klen = 0;
+    slot->state = 2;
+    m->len--;
+    return 1;
+}
+
+size_t cf_map_len(void *map) {
+    CfMap *m = (CfMap *)map;
+    return m ? m->len : 0u;
+}
+
+void cf_map_clear(void *map) {
+    CfMap *m = (CfMap *)map;
+    if (!m) return;
+    for (size_t i = 0; i < m->cap; i++) {
+        free(m->entries[i].key);
+        free(m->entries[i].val);
+    }
+    for (size_t i = 0; i < m->cap; i++) {
+        m->entries[i].key = 0;
+        m->entries[i].val = 0;
+        m->entries[i].klen = 0;
+        m->entries[i].state = 0;
+    }
+    m->len = 0;
+}
