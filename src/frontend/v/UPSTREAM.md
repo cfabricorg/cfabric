@@ -19,10 +19,12 @@ CFabric matches the 31 examples for the merged fixes on macOS ARM64.
 ## Language suite on V `b4ad92c93d`
 
 On macOS ARM64, `make test-v-upstream VROOT=/path/to/v V_TEST_JOBS=8 V_TEST_TIMEOUT=60`
-discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,328 of 2,703
-executed files (86.13%)**. There were 375 failures, no timeouts and 116
-skips. The two autofree failures below are included in the 375. A CFabric
-failure alone does not establish an upstream issue.
+discovered 2,819 files in `vlib/v/tests`. CFabric passed **2,440 of 2,703
+executed files (90.27%)**. There were 263 failures, no timeouts and 116
+skips. The two autofree failures below are included in the 263.
+Compared with the previous 2,328 passes, 112 more files passed and no
+previously passing file regressed. The same 116 files were skipped.
+A CFabric failure alone does not establish an upstream issue.
 
 ## ARM64 fails to recognize a map in an empty interface
 
