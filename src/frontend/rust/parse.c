@@ -3947,6 +3947,7 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
             bool direct_subst = false;
 
             if (cur_tpl->name_len == 3 && memcmp(cur_tpl->name, "Box", 3) == 0 &&
+                cur_tpl->is_prelude &&
 
                 arg_count == 1 && i == 0) {
 
@@ -26780,10 +26781,12 @@ static int store_or_replace_struct(RsModule *mod, RsStructDef sd) {
          * field layout; mark them placeholder so they rebuild
          * against the user definition below. */
         if (was_prelude_s)
-            for (size_t i = 0; i < mod->struct_count; i++)
+            for (size_t i = 0; i < mod->struct_count; i++) {
                 if (mod->structs[i].is_instance &&
-                    mod->structs[i].template_sid == existing)
+                    mod->structs[i].template_sid == existing) {
                     mod->structs[i].from_placeholder = true;
+                }
+            }
 
         for (size_t i = 0; i < mod->struct_count; i++) {
 

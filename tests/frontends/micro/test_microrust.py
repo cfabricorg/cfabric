@@ -9551,6 +9551,27 @@ def test_general_user_box_shadow():
     run_rs(src, expect_out="ok")
 
 
+def test_general_generic_ref_arg_binding():
+    # Mono param syms must keep the reference: a &usize argument
+    # binding T=&usize (not usize) so FnOnce bound-sig seeding
+    # patches closure params to &usize.
+    src = (
+        "fn region_identity(x: &usize) -> &usize { x }\n"
+        "fn apply<T, F>(t: T, f: F) -> T where F: FnOnce(T) -> T "
+        "{ f(t) }\n"
+        "fn parameterized(x: &usize) -> usize {\n"
+        "    let z = apply(x, ({|y| region_identity(y)}));\n"
+        "    *z\n"
+        "}\n"
+        "fn main() {\n"
+        "    let x = 3;\n"
+        "    assert_eq!(parameterized(&x), 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9928,6 +9949,7 @@ def main():
     test_general_trait_method_mut_capture()
     test_general_blanket_impl_str()
     test_general_user_box_shadow()
+    test_general_generic_ref_arg_binding()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

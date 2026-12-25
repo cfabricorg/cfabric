@@ -138,3 +138,5 @@ trait-generic.rs
 static-impl.rs
 where-clauses.rs
 regions-early-bound-used-in-bound.rs
+regions-params.rs
+regions-early-bound-used-in-type-param.rs

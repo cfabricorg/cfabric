@@ -18858,15 +18858,22 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
 
 
-                ctx.syms[ctx.sym_count++] = (RsMonoSym){
+                {
+                    RsTypeKind sty9 = p->type;
 
+                    int ssid9 = p->struct_id;
 
+                    if (p->is_ref && sty9 != RS_TY_PTR) {
+                        ssid9 = rs_intern_ptr(mod, sty9, ssid9, p->is_mut);
+                        sty9 = RS_TY_PTR;
+                    }
 
-                    p->name, p->name_len, p->type, p->struct_id, NULL, 0
+                    ctx.syms[ctx.sym_count++] = (RsMonoSym){
 
+                        p->name, p->name_len, sty9, ssid9, NULL, 0
 
-
-                };
+                    };
+                }
 
 
 
@@ -19063,7 +19070,18 @@ void rs_mono_module(RsModule *mod) {
 
 
 
-                ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, p->type, p->struct_id, NULL, 0 };
+                {
+                    RsTypeKind sty9 = p->type;
+
+                    int ssid9 = p->struct_id;
+
+                    if (p->is_ref && sty9 != RS_TY_PTR) {
+                        ssid9 = rs_intern_ptr(mod, sty9, ssid9, p->is_mut);
+                        sty9 = RS_TY_PTR;
+                    }
+
+                    ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, sty9, ssid9, NULL, 0 };
+                }
 
 
 
