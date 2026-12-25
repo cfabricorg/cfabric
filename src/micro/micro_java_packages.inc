@@ -1,3 +1,4 @@
+#include "policy.h"
 /* Each compilation unit has its own import scope. Keep source bytes alive
  * through lowering because the tokens are borrowed slices. Package names
  * consist solely of identifier components joined with a slash. */
@@ -247,7 +248,7 @@ static bool load_type(int pkg, int token, bool inline_code) {
         int n = snprintf(path, sizeof(path), "%s%s%s%s%.*s.java", root, i >= 0 ? "/" : "",
                          prefix, *prefix ? "/" : "", NAME(token));
         if (n < 0 || (size_t)n >= sizeof(path)) JERR(token, "Java source path too long");
-        FILE *fp = fopen(path, "rb");
+        FILE *fp = cf_safe_fopen(path);
         if (!fp) continue;
         char *data = source_bytes + files.used;
         size_t room = sizeof(source_bytes) - files.used;
