@@ -4764,6 +4764,8 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
                                         const RsExprList *args) {
     if (!fn || (!fn->generic_impl_body && fn->type_param_count == 0) || fn->param_count > 16) return fn;
     RsParam tmp[16];
+    int recv_tp_idx9 = fn->param_count > 0
+        ? rs_type_param_sid_index(fn->params[0].struct_id) : -1;
     for (size_t i = 0; i < fn->param_count; i++) tmp[i] = fn->params[i];
     if (recv && fn->param_count > 0 &&
         rs_type_is_unresolved(tmp[0].type) &&
@@ -4839,6 +4841,14 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
                     tpsid[k] = tmp[i].struct_id;
                 }
             }
+        }
+        if (recv_tp_idx9 >= 0 && (size_t)recv_tp_idx9 < fn->type_param_count &&
+            rs_type_is_unresolved(tpt[recv_tp_idx9])) {
+            /* Self params often carry no type_param name (parsed from
+             * the impl prefix); bind the impl tp from the receiver
+             * type recorded in the original param's tp sid. */
+            tpt[recv_tp_idx9] = tmp[0].type;
+            tpsid[recv_tp_idx9] = tmp[0].struct_id;
         }
         rs_subst_generic_type(ctx->mod, &cf.ret_type, &cf.ret_struct_id,
                               NULL, NULL, NULL, tpt, tpsid,
