@@ -67,7 +67,7 @@ static uint32_t read_closure_captures(VParser *p, uint32_t start, uint32_t *alig
             type = record_of(type)->fields[0].type;
         bool binding = mutable && array_type(type) && !array_of(type).length;
         bool cell = mutable && p->locals[local].mutable_parameter && (binding || pointer_type(type));
-        bool borrowed_record = mutable && p->locals[local].borrowed_record && record_of(type)->heap;
+        bool borrowed_record = mutable && p->locals[local].borrowed_record;
         uint32_t align = record_type(type) && !borrowed_record ? storage_alignment(type) : 8;
         if (align < 8) align = 8;
         if (align > *alignment) *alignment = align;
@@ -135,13 +135,14 @@ static void bind_closure_captures(VParser *p, const VFunction *function) {
         VToken name = {capture->name, V_NAME, line(p)};
         /* The slot holds the address of the capture, even for floating-point values. */
         uint16_t local = add_local(p, name, VT_POINTER, capture->mutable);
-        p->locals[local].type = capture->type;
+        bool heap_reference = capture->borrowed_record && record_of(capture->type)->heap;
+        p->locals[local].type = heap_reference ? typed_pointer_tag(capture->type, 1, name.line) : capture->type;
         VValue storage = record_at(p, context, VT_POINTER, capture->offset);
-        if (capture->borrowed_record || capture->captured_cell) storage = load_field(p, storage, &closure_code);
+        if ((capture->borrowed_record && !heap_reference) || capture->captured_cell) storage = load_field(p, storage, &closure_code);
         write_slot(p, local, storage);
         VLocal *binding = &p->locals[local];
-        binding->addressable_record = record_type(capture->type);
-        binding->borrowed_record = capture->borrowed_record;
+        binding->addressable_record = record_type(binding->type);
+        binding->borrowed_record = capture->borrowed_record && !heap_reference;
         binding->reference_parameter = capture->reference_parameter;
         binding->stable_record = binding->addressable_record;
         binding->mutable_parameter = capture->captured_cell;
