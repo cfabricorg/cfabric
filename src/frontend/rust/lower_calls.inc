@@ -413,6 +413,50 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                       : (direct_ref || rec_ref_direct || borrow_ref)
                             ? expression(l, e)
                             : typed_expr(l, e, t);
+                            /* A reference passed straight through (direct/borrow/rec-ref
+
+                             * shortcuts) must still undergo DST unsizing when the
+
+                             * destination pointee is a different instance of the same
+
+                             * generic struct than the source pointee; convert() rebuilds
+
+                             * the destination frame. */
+
+                            if (!recv_autoderef &&
+
+                                (direct_ref || borrow_ref || rec_ref_direct)) {
+
+                                int dst_sid8 = -1;
+
+
+                                if (t.kind == RS_TY_STRUCT) dst_sid8 = t.id;
+
+                                else if (t.kind == RS_TY_PTR && t.id >= 0 &&
+
+                                         (size_t)t.id < l->mod->ptr_count &&
+
+                                         l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT)
+
+                                    dst_sid8 = l->mod->ptrs[t.id].elem_struct_id;
+
+                                if (dst_sid8 >= 0 && v.type.kind == RS_TY_PTR &&
+
+                                    v.type.id >= 0 &&
+
+                                    (size_t)v.type.id < l->mod->ptr_count &&
+
+                                    l->mod->ptrs[v.type.id].elem_type == RS_TY_STRUCT &&
+
+                                    dst_unsizing_fields(l, dst_sid8,
+
+                                                        l->mod->ptrs[v.type.id].elem_struct_id,
+
+                                                        NULL))
+
+                                    v = convert(l, t, v);
+
+                            }
         if (p->is_ref && !record(l, t)) {
             if (direct_ref || borrow_ref) {
                 argv[n++] = v.w;

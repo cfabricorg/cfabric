@@ -37,9 +37,9 @@ match-arm-statics.rs
 mid-path-type-params.rs
 trivial_casts.rs
 issue-13434.rs
-# Known remaining failures (deep clusters)
 dst-raw.rs
 dst-struct-sole.rs
+# Known remaining failures (deep clusters)
 foreach-nested.rs
 generic-static-methods.rs
 hrtb-fn-like-trait.rs

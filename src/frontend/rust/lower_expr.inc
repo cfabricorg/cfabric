@@ -10470,6 +10470,12 @@ static Value expression(Lower *l, const RsExpr *e) {
                     return fetch(l, t, ptr, 0);
                 }
             }
+            /* Dereferencing a fat pointer (to a slice or dyn) yields
+
+             * the fat pair itself, not a pair stored at the pointee. */
+
+            if (is_fat_ptr(v.type)) return (Value){t, v.w, v.hi};
+
             if (v.type.kind != RS_TY_PTR) return v;
             return fetch(l, t, v.w, 0);
         }
@@ -11076,6 +11082,8 @@ static Value expression(Lower *l, const RsExpr *e) {
              * (length or vtable); taking the place address alone would drop
              * it. */
             Value bv = expression(l, inner->u.unary.operand);
+            if (is_fat_ptr(bv.type)) return (Value){t, bv.w, bv.hi};
+
             if (bv.type.kind == RS_TY_SLICE || bv.type.kind == RS_TY_DYN)
                 return (Value){t, bv.w, bv.hi};
             /* `&*box` for a slice/dyn pointee: the fat pair lives
@@ -11099,6 +11107,53 @@ static Value expression(Lower *l, const RsExpr *e) {
             return (Value){t, offset(addr, (int)off), WIRE_NONE};
         }
         Value v = expression(l, inner);
+        /* Borrow of a sized struct place where a DST instance of the
+
+         * same generic struct is expected: rebuild the destination
+
+         * frame with the unsized trailing field as an inline fat
+
+         * pair (see convert()). */
+
+        if (t.kind == RS_TY_PTR && v.type.kind == RS_TY_STRUCT &&
+
+            t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
+
+            v.type.id >= 0 && (size_t)v.type.id < l->mod->struct_count) {
+
+            const RsPtrDef *pd9 = &l->mod->ptrs[t.id];
+
+
+            if (pd9->elem_type == RS_TY_STRUCT &&
+
+                pd9->elem_struct_id >= 0 &&
+
+                (size_t)pd9->elem_struct_id < l->mod->struct_count &&
+
+                pd9->elem_struct_id != v.type.id &&
+
+                l->mod->structs[pd9->elem_struct_id].is_instance &&
+
+                l->mod->structs[v.type.id].is_instance &&
+
+                l->mod->structs[pd9->elem_struct_id].template_sid >= 0 &&
+
+                l->mod->structs[pd9->elem_struct_id].template_sid ==
+
+                    l->mod->structs[v.type.id].template_sid) {
+
+                int sp9 = rs_intern_ptr(l->mod, RS_TY_STRUCT, v.type.id,
+
+                                        pd9->is_mut);
+
+                if (sp9 >= 0)
+
+                    return convert(l, t, value(type(RS_TY_PTR, sp9), v.w));
+
+            }
+
+        }
+
         if (t.kind == RS_TY_DYN && v.type.kind != RS_TY_DYN)
             return convert(l, t, v);
         /* A closure name denotes a function item, not a local with storage.

@@ -615,6 +615,37 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
             return;
         }
     }
+    if (e->kind == RS_EXPR_BORROW && ty == RS_TY_PTR && sid >= 0 &&
+
+        (size_t)sid < mod->ptr_count &&
+
+        mod->ptrs[sid].elem_type == RS_TY_SLICE &&
+
+        mod->ptrs[sid].elem_struct_id >= 0 &&
+
+        (size_t)mod->ptrs[sid].elem_struct_id < mod->slice_count) {
+
+        RsExpr *inner = e->u.borrow.expr;
+
+
+        if (inner && (inner->kind == RS_EXPR_ARRAY_LIT ||
+
+                      inner->kind == RS_EXPR_ARRAY_REPEAT)) {
+
+            const RsSliceDef *sd = &mod->slices[mod->ptrs[sid].elem_struct_id];
+
+
+            contextualize_expr(mod, inner, sd->elem_type,
+
+                               sd->elem_struct_id);
+
+        }
+
+        return;
+
+    }
+
+
     if (e->kind == RS_EXPR_BORROW && ty == RS_TY_SLICE &&
         sid >= 0 && (size_t)sid < mod->slice_count) {
         RsExpr *inner = e->u.borrow.expr;
@@ -5520,6 +5551,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         break;
     }
     case RS_EXPR_CAST:
+        if (!rs_type_is_unresolved(e->u.cast.target) &&
+
+            e->u.cast.target != RS_TY_VOID)
+
+            contextualize_expr(ctx->mod, e->u.cast.expr,
+
+                               e->u.cast.target, e->u.cast.target_struct_id);
+
+
         check_expr(ctx, e->u.cast.expr);
         if (e->u.cast.target == RS_TY_DYN &&
             e->u.cast.target_struct_id >= 0 &&
@@ -16622,26 +16662,24 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
             }
             check_expr(ctx, s->u.let_s.init);
             if (ty == RS_TY_PTR && sid >= 0 &&
+
                 (size_t)sid < ctx->mod->ptr_count &&
-                s->u.let_s.init->type == RS_TY_PTR &&
-                s->u.let_s.init->struct_id >= 0 &&
-                (size_t)s->u.let_s.init->struct_id < ctx->mod->ptr_count) {
-                const RsPtrDef *dcl = &ctx->mod->ptrs[sid];
-                const RsPtrDef *ini =
-                    &ctx->mod->ptrs[s->u.let_s.init->struct_id];
-                if (rs_type_is_unresolved(dcl->elem_type) &&
-                    !rs_type_is_unresolved(ini->elem_type)) {
-                    sid = dcl->is_mut == ini->is_mut
-                              ? s->u.let_s.init->struct_id
-                              : rs_intern_ptr(ctx->mod, ini->elem_type,
-                                              ini->elem_struct_id,
-                                              dcl->is_mut);
-                }
-            }
-            if (ty == RS_TY_PTR && sid >= 0 &&
-                (size_t)sid < ctx->mod->ptr_count &&
+
                 s->u.let_s.init->type == RS_TY_SLICE &&
-                rs_type_is_unresolved(ctx->mod->ptrs[sid].elem_type)) {
+
+                (rs_type_is_unresolved(ctx->mod->ptrs[sid].elem_type) ||
+
+                 (ctx->mod->ptrs[sid].elem_type == RS_TY_SLICE &&
+
+                  ctx->mod->ptrs[sid].elem_struct_id >= 0 &&
+
+                  (size_t)ctx->mod->ptrs[sid].elem_struct_id <
+
+                      ctx->mod->slice_count &&
+
+                  rs_type_is_unresolved(
+
+                      ctx->mod->slices[ctx->mod->ptrs[sid].elem_struct_id].elem_type)))) {
                 const RsExpr *ini = s->u.let_s.init;
                 ty = RS_TY_SLICE;
                 sid = ini->struct_id;
@@ -16649,6 +16687,190 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 esid = ini->elem_struct_id;
                 alen = ini->array_len;
             }
+            if (ty == RS_TY_SLICE && sid >= 0 &&
+
+                (size_t)sid < ctx->mod->slice_count &&
+
+                rs_type_is_unresolved(ctx->mod->slices[sid].elem_type) &&
+
+                s->u.let_s.init->type == RS_TY_SLICE &&
+
+                s->u.let_s.init->struct_id >= 0 &&
+
+                (size_t)s->u.let_s.init->struct_id < ctx->mod->slice_count &&
+
+                !rs_type_is_unresolved(ctx->mod->slices[s->u.let_s.init->struct_id].elem_type)) {
+
+                /* `&[_]` annotation: adopt the initializer slice type. */
+
+                const RsExpr *ini = s->u.let_s.init;
+
+                sid = ini->struct_id;
+
+                ety = ini->elem_type;
+
+                esid = ini->elem_struct_id;
+
+                alen = ini->array_len;
+
+            }
+
+
+            if (ty == RS_TY_PTR && sid >= 0 &&
+
+                (size_t)sid < ctx->mod->ptr_count &&
+
+                ctx->mod->ptrs[sid].elem_type == RS_TY_STRUCT &&
+
+                ctx->mod->ptrs[sid].elem_struct_id >= 0 &&
+
+                (size_t)ctx->mod->ptrs[sid].elem_struct_id < ctx->mod->struct_count &&
+
+                s->u.let_s.init->type == RS_TY_PTR &&
+
+                s->u.let_s.init->struct_id >= 0 &&
+
+                (size_t)s->u.let_s.init->struct_id < ctx->mod->ptr_count &&
+
+                ctx->mod->ptrs[s->u.let_s.init->struct_id].elem_type == RS_TY_STRUCT &&
+
+                ctx->mod->ptrs[s->u.let_s.init->struct_id].elem_struct_id >= 0 &&
+
+                (size_t)ctx->mod->ptrs[s->u.let_s.init->struct_id].elem_struct_id <
+
+                    ctx->mod->struct_count) {
+
+                /* `*const Foo<[_]>` annotation: adopt the concrete DST
+
+                 * instance implied by the initializer array field. */
+
+                const RsStructDef *dsd9 = &ctx->mod->structs[ctx->mod->ptrs[sid].elem_struct_id];
+
+                const RsStructDef *ssd9 = &ctx->mod->structs[ctx->mod->ptrs[s->u.let_s.init->struct_id].elem_struct_id];
+
+
+                if (dsd9->is_instance && ssd9->is_instance &&
+
+                    dsd9->template_sid >= 0 &&
+
+                    dsd9->template_sid == ssd9->template_sid &&
+
+                    ctx->mod->structs[dsd9->template_sid].type_param_count == 1 &&
+
+                    dsd9->field_count == ssd9->field_count && dsd9->field_count >= 1) {
+
+                    size_t last9 = dsd9->field_count - 1;
+
+                    const RsStructField *df9 = &dsd9->fields[last9];
+
+                    const RsStructField *sf9 = &ssd9->fields[last9];
+
+
+                    if (df9->type == RS_TY_SLICE && df9->struct_id >= 0 &&
+
+                        (size_t)df9->struct_id < ctx->mod->slice_count &&
+
+                        rs_type_is_unresolved(ctx->mod->slices[df9->struct_id].elem_type)) {
+
+                        /* Concrete element type: from the source field, or from
+
+                         * the initializer literal when both instances share the
+
+                         * same hole slice definition. */
+
+                        int csid9 = -1;
+
+
+                        if (sf9->type == RS_TY_SLICE && sf9->struct_id >= 0 &&
+
+                            (size_t)sf9->struct_id < ctx->mod->slice_count &&
+
+                            !rs_type_is_unresolved(ctx->mod->slices[sf9->struct_id].elem_type))
+
+                            csid9 = sf9->struct_id;
+
+                        else if (sf9->type == RS_TY_ARRAY)
+
+                            csid9 = rs_intern_slice(ctx->mod, sf9->elem_type,
+
+                                                      sf9->elem_struct_id,
+
+                                                      ctx->mod->slices[df9->struct_id].is_mut);
+
+                        else {
+
+                            const RsExpr *lit9 = s->u.let_s.init;
+
+
+                            if (lit9->kind == RS_EXPR_BORROW) lit9 = lit9->u.borrow.expr;
+
+                            if (lit9->kind == RS_EXPR_STRUCT_LIT) {
+
+                                for (size_t fi9 = 0; fi9 < lit9->u.struct_lit.field_count; fi9++) {
+
+                                    const RsExpr *fv9;
+
+                                    RsTypeKind ek9 = RS_TY_INFER;
+
+                                    int esid9 = -1;
+
+
+                                    if (lit9->u.struct_lit.fields[fi9].index != last9) continue;
+
+                                    fv9 = lit9->u.struct_lit.fields[fi9].value;
+
+                                    if (!rs_type_is_unresolved(fv9->elem_type)) {
+
+                                        ek9 = fv9->elem_type;
+
+                                        esid9 = fv9->elem_struct_id;
+
+                                    } else if (fv9->kind == RS_EXPR_ARRAY_LIT && fv9->u.array_lit.elems.count) {
+
+                                        ek9 = fv9->u.array_lit.elems.items[0]->type;
+
+                                        esid9 = fv9->u.array_lit.elems.items[0]->struct_id;
+
+                                    } else if (fv9->kind == RS_EXPR_ARRAY_REPEAT) {
+
+                                        ek9 = fv9->u.array_repeat.val->type;
+
+                                        esid9 = fv9->u.array_repeat.val->struct_id;
+
+                                    }
+
+                                    if (!rs_type_is_unresolved(ek9))
+
+                                        csid9 = rs_intern_slice(ctx->mod, ek9, esid9,
+
+                                                                  ctx->mod->slices[df9->struct_id].is_mut);
+
+                                    break;
+
+                                }
+
+                            }
+
+                        }
+
+                        if (csid9 >= 0) {
+
+                            int cinst9 = rs_intern_generic_struct1(ctx->mod, dsd9->template_sid, RS_TY_SLICE, csid9, s->span);
+
+
+                            if (cinst9 >= 0)
+
+                                sid = rs_intern_ptr(ctx->mod, RS_TY_STRUCT, cinst9, ctx->mod->ptrs[sid].is_mut);
+
+                        }
+
+                    }
+
+                }
+
+            }
+
+
             if (ty == RS_TY_INFER) {
                 ty = s->u.let_s.init->type;
                 sid = s->u.let_s.init->struct_id;

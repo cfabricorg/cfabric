@@ -1140,6 +1140,14 @@ int rs_intern_generic_struct_n(RsModule *mod, int tpl_sid,
                                const RsTypeKind *args, const int *arg_sids,
                                const size_t *const_args, size_t arg_count,
                                RsSpan span);
+int rs_intern_generic_struct_n_arr(RsModule *mod, int tpl_sid,
+                                   const RsTypeKind *args,
+                                   const int *arg_sids,
+                                   const RsTypeKind *elem_tys,
+                                   const int *elem_sids,
+                                   const size_t *arr_lens,
+                                   const size_t *const_args,
+                                   size_t arg_count, RsSpan span);
 int rs_intern_generic_struct_array1(RsModule *mod, int tpl_sid,
                                     RsTypeKind elem_ty, int elem_sid,
                                     size_t arr_len, RsSpan span);

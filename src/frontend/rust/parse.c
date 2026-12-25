@@ -4142,6 +4142,49 @@ int rs_intern_generic_struct_n(RsModule *mod, int tpl_sid,
 
 
 
+/* Like rs_intern_generic_struct_n but carries array element
+
+ * types and lengths for array-typed arguments (recorded on
+
+ * the instance as template_arg_array_lens). */
+
+int rs_intern_generic_struct_n_arr(RsModule *mod, int tpl_sid,
+
+                                   const RsTypeKind *args,
+
+                                   const int *arg_sids,
+
+                                   const RsTypeKind *elem_tys,
+
+                                   const int *elem_sids,
+
+                                   const size_t *arr_lens,
+
+                                   const size_t *const_args,
+
+                                   size_t arg_count, RsSpan span) {
+
+    if (tpl_sid < 0 || (size_t)tpl_sid >= mod->struct_count) return -1;
+
+    for (size_t i = 0; i < 8; i++) {
+
+        s_last_arg_arr_lens[i] = arr_lens ? arr_lens[i] : 0;
+
+        s_last_arg_arr_inner_lens[i] = 0;
+
+        s_last_arg_elem_types[i] = elem_tys ? elem_tys[i] : RS_TY_INFER;
+
+        s_last_arg_elem_sids[i] = elem_sids ? elem_sids[i] : -1;
+
+    }
+
+    return instantiate_generic_struct(mod, tpl_sid, args, arg_sids,
+
+                                      const_args, arg_count, span);
+
+}
+
+
 int rs_intern_generic_struct1(RsModule *mod, int tpl_sid, RsTypeKind arg,
 
                               int arg_sid, RsSpan span) {

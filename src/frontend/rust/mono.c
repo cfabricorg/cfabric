@@ -14890,6 +14890,22 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                 size_t tcargs[8] = {0};
+                RsTypeKind tarr_elems[8];
+
+                int tarr_esids[8];
+
+                size_t tarr_lens[8] = {0};
+
+
+                for (size_t k = 0; k < 8; k++) {
+
+                    tarr_elems[k] = RS_TY_INFER;
+
+                    tarr_esids[k] = -1;
+
+                }
+
+
 
 
 
@@ -14914,6 +14930,8 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                         assigned[k] = true;
+
+
 
 
 
@@ -15010,11 +15028,54 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                                         assigned[k] = true;
+                                        if (vty == RS_TY_ARRAY) {
 
+                                            tarr_elems[k] = initf->value->elem_type;
 
+                                            tarr_esids[k] = initf->value->elem_struct_id;
+
+                                            tarr_lens[k] = initf->value->array_len;
+
+                                            if (!tarr_lens[k] &&
+
+                                                initf->value->kind == RS_EXPR_ARRAY_LIT)
+
+                                                tarr_lens[k] = initf->value->u.array_lit.elems.count;
+
+                                        }
 
                                     }
 
+                                    if (!assigned[k] &&
+
+                                        (initf->value->kind == RS_EXPR_ARRAY_LIT ||
+
+                                         initf->value->kind == RS_EXPR_ARRAY_REPEAT)) {
+
+                                        /* Array literals infer as UNKNOWN here; record the
+
+                                         * array type (with length) directly. */
+
+                                        const RsExpr *elem0 = initf->value->kind == RS_EXPR_ARRAY_LIT && initf->value->u.array_lit.elems.count ? initf->value->u.array_lit.elems.items[0] : initf->value->u.array_repeat.val;
+
+                                        int esid9 = -1;
+
+
+                                        targs[k] = RS_TY_ARRAY;
+
+                                        tsids[k] = -1;
+
+                                        assigned[k] = true;
+
+                                        if (elem0)
+
+                                            tarr_elems[k] = infer_arg_type_closure(ctx, elem0, &esid9);
+
+                                        tarr_esids[k] = esid9;
+
+                                        tarr_lens[k] = initf->value->array_len ? initf->value->array_len : (initf->value->kind == RS_EXPR_ARRAY_LIT ? initf->value->u.array_lit.elems.count : initf->value->u.array_repeat.count);
+
+                                    }
 
 
                                     break;
@@ -15109,11 +15170,13 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    int inst = rs_intern_generic_struct_n(ctx->mod, sid, targs,
+                    int inst = rs_intern_generic_struct_n_arr(ctx->mod, sid, targs,
 
 
 
-                                                          tsids, tcargs,
+                                                          tsids,
+                                                          tarr_elems, tarr_esids, tarr_lens,
+                                                          tcargs,
 
 
 

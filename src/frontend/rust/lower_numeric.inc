@@ -124,6 +124,173 @@ static bool lower_types_compatible(const RsModule *mod, RsTypeKind a, int asid,
     return asid == bsid;
 }
 
+static Value convert(Lower *l, Type t, Value v);
+
+/* DST unsizing between instances of one generic struct: the
+
+ * destination instance has a SLICE (or DYN) trailing field
+
+ * where the source instance has a sized array (or the concrete
+
+ * trailing type). Returns the trailing field index when the
+
+ * pair (dst_sid, src_sid) is such a conversion. */
+
+static bool dst_unsizing_fields(Lower *l, int dst_sid, int src_sid,
+
+                            size_t *out_last) {
+
+    if (dst_sid < 0 || src_sid < 0 || dst_sid == src_sid ||
+
+        (size_t)dst_sid >= l->mod->struct_count ||
+
+        (size_t)src_sid >= l->mod->struct_count)
+
+        return false;
+
+    const RsStructDef *dsd = &l->mod->structs[dst_sid];
+
+    const RsStructDef *ssd = &l->mod->structs[src_sid];
+
+
+    if (!dsd->is_instance || !ssd->is_instance ||
+
+        dsd->template_sid < 0 || dsd->template_sid != ssd->template_sid ||
+
+        dsd->field_count != ssd->field_count || !dsd->field_count)
+
+        return false;
+
+    size_t last = dsd->field_count - 1;
+
+    Type dft = field_type(&dsd->fields[last]);
+
+    Type sft = field_type(&ssd->fields[last]);
+
+
+    if (!((dft.kind == RS_TY_SLICE && sft.kind == RS_TY_ARRAY) ||
+
+          (dft.kind == RS_TY_DYN && sft.kind != RS_TY_SLICE &&
+
+           sft.kind != RS_TY_DYN)))
+
+        return false;
+
+    for (size_t fi = 0; fi < last; fi++) {
+
+        Type dpf = field_type(&dsd->fields[fi]);
+
+        Type spf = field_type(&ssd->fields[fi]);
+
+
+        if (!lower_types_compatible(l->mod, dpf.kind, dpf.id, spf.kind,
+
+                                      spf.id, 0) ||
+
+            (dpf.kind == RS_TY_ARRAY && dpf.len != spf.len))
+
+            return false;
+
+    }
+
+    if (out_last) *out_last = last;
+
+    return true;
+
+}
+
+
+/* Build a destination DST-instance frame from a source sized
+
+ * frame: copy the sized prefix fields, then store the trailing
+
+ * field converted to its fat pair (slice address + length, or
+
+ * dyn data + vtable). */
+
+static Wire dst_frame_from_sized(Lower *l, int dst_sid, int src_sid,
+
+                               Wire src_addr) {
+
+    const RsStructDef *dsd = &l->mod->structs[dst_sid];
+
+    size_t last = 0;
+
+
+    if (!dst_unsizing_fields(l, dst_sid, src_sid, &last)) return src_addr;
+
+    Type dst = type(RS_TY_STRUCT, dst_sid);
+
+    Type src = type(RS_TY_STRUCT, src_sid);
+
+    Layout dlay = layout(l, dst);
+
+    Layout slay = layout(l, src);
+
+    Wire dest = frame(l, dst);
+
+
+    for (size_t fi = 0; fi < last; fi++) {
+
+        Layout fl = layout(l, field_type(&dsd->fields[fi]));
+
+
+        if (fl.size)
+
+            copy_bytes(offset(dest, (int)dlay.offsets[fi]),
+
+                     offset(src_addr, (int)slay.offsets[fi]), fl.size);
+
+    }
+
+    Type dft = field_type(&dsd->fields[last]);
+
+    Type sft = field_type(&l->mod->structs[src_sid].fields[last]);
+
+    /* Substituted array fields can carry a zero length in the
+
+     * field record; the instance template arguments hold the
+
+     * actual array length. */
+
+    if (sft.kind == RS_TY_ARRAY && sft.len == 0) {
+
+        const RsStructDef *ssd2 = &l->mod->structs[src_sid];
+
+
+        for (size_t ai2 = 0; ai2 < ssd2->template_arg_count; ai2++) {
+
+            if (ssd2->template_args[ai2] == RS_TY_ARRAY &&
+
+                ssd2->template_arg_elem_types[ai2] == sft.elem &&
+
+                ssd2->template_arg_elem_sids[ai2] == sft.elem_id &&
+
+                ssd2->template_arg_array_lens[ai2] > 0) {
+
+                sft.len = ssd2->template_arg_array_lens[ai2];
+
+                break;
+
+            }
+
+        }
+
+    }
+
+    Value pairv = convert(l, dft,
+
+                          value(sft, offset(src_addr,
+
+                                         (int)slay.offsets[last])));
+
+    put(l, dest, (int)dlay.offsets[last], pairv);
+
+    return dest;
+
+}
+
+
 static Value convert(Lower *l, Type t, Value v) {
     Type from = v.type;
     if (t.kind == RS_TY_VOID) return unit();
@@ -224,6 +391,55 @@ static Value convert(Lower *l, Type t, Value v) {
             return value(t, tmp);
         }
     }
+    /* Unsizing between sized and DST instances of one generic
+
+     * struct, through a pointer or by value from a pointer:
+
+     * rebuild the destination frame (see dst_frame_from_sized). */
+
+    if ((t.kind == RS_TY_PTR || t.kind == RS_TY_STRUCT) &&
+
+        from.kind == RS_TY_PTR && from.id >= 0 &&
+
+        (size_t)from.id < l->mod->ptr_count &&
+
+        l->mod->ptrs[from.id].elem_type == RS_TY_STRUCT &&
+
+        !l->mod->ptrs[from.id].is_fn) {
+
+        int dst_sid9 = -1;
+
+
+        if (t.kind == RS_TY_STRUCT) {
+
+            dst_sid9 = t.id;
+
+        } else if (t.id >= 0 && (size_t)t.id < l->mod->ptr_count &&
+
+                   !l->mod->ptrs[t.id].is_fn &&
+
+                   l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT) {
+
+            dst_sid9 = l->mod->ptrs[t.id].elem_struct_id;
+
+        }
+
+        if (dst_sid9 >= 0 &&
+
+            dst_unsizing_fields(l, dst_sid9,
+
+                                l->mod->ptrs[from.id].elem_struct_id,
+
+                                NULL))
+
+            return value(t, dst_frame_from_sized(l, dst_sid9,
+
+                                                  l->mod->ptrs[from.id].elem_struct_id,
+
+                                                  v.w));
+
+    }
+
     if (t.kind == RS_TY_ARRAY && from.kind == RS_TY_SLICE) {
         Type et = element(l, t);
         unsigned esz = layout(l, et).size;
@@ -279,6 +495,36 @@ static Value convert(Lower *l, Type t, Value v) {
         from.id >= 0 && (size_t)from.id < l->mod->ptr_count &&
         l->mod->ptrs[from.id].elem_type == RS_TY_DYN)
         return (Value){t, v.w, num(0)};
+    /* Fat pointer to a dyn trait object (`*const Trait`,
+
+     * `*mut Trait`): form the dyn value (data + vtable hash)
+
+     * and retag it as the pointer type. */
+
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+
+        (size_t)t.id < l->mod->ptr_count &&
+
+        l->mod->ptrs[t.id].elem_type == RS_TY_DYN &&
+
+        l->mod->ptrs[t.id].elem_struct_id >= 0 &&
+
+        (size_t)l->mod->ptrs[t.id].elem_struct_id < l->mod->dyn_count &&
+
+        (from.kind == RS_TY_PTR || from.kind == RS_TY_STRUCT ||
+
+         from.kind == RS_TY_ENUM)) {
+
+        Value dv = convert(l, type(RS_TY_DYN,
+
+                                     l->mod->ptrs[t.id].elem_struct_id), v);
+
+
+        return (Value){t, dv.w, dv.hi};
+
+    }
+
+
     if (t.kind == RS_TY_DYN &&
         (from.kind == RS_TY_PTR || from.kind == RS_TY_STRUCT || from.kind == RS_TY_ENUM) &&
         t.id >= 0 && (size_t)t.id < l->mod->dyn_count) {

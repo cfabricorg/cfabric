@@ -6695,6 +6695,49 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dst_struct_and_raw_ptrs():
+    # DST struct unsizing (sized instance -> fat instance frame with
+    # inline slice pair), hole slice annotations (`&[_]`,
+    # `*const Foo<[_]>` adopt the initializer element type), cast
+    # literal element conversion, and raw dyn pointers whose deref
+    # yields the fat pair itself.
+    src = (
+        "struct Fat<T: ?Sized> { ptr: T }\n"
+        "trait Trait { fn foo(&self) -> isize; }\n"
+        "struct A { f: isize }\n"
+        "impl Trait for A { fn foo(&self) -> isize { self.f } }\n"
+        "fn foo(x: &Fat<[isize]>) {\n"
+        "    assert!(x.ptr.len() == 3);\n"
+        "    assert!(x.ptr[0] == 1);\n"
+        "    assert!(x.ptr[2] == 3);\n"
+        "    let y = &x.ptr;\n"
+        "    assert!(y[1] == 2);\n"
+        "}\n"
+        "fn main() {\n"
+        "    let f1 = Fat { ptr: [1_isize, 2, 3] };\n"
+        "    foo(&f1);\n"
+        "    let f3: &Fat<[isize]> = &f1;\n"
+        "    foo(f3);\n"
+        "    let x = A { f: 42 };\n"
+        "    let z: *const Trait = &x;\n"
+        "    assert!(unsafe { (&*z).foo() } == 42);\n"
+        "    assert!(unsafe { (*z).foo() } == 42);\n"
+        "    let a: *const [_] = &[1, 2, 3];\n"
+        "    assert!(unsafe { (*a)[2] } == 3);\n"
+        "    assert!(unsafe { (*a).len() } == 3);\n"
+        "    let b: &[_] = &[4, 5, 6];\n"
+        "    assert!(b[1] == 5);\n"
+        "    let c = &[7, 8, 9] as *const [i32];\n"
+        "    assert!(unsafe { (*c)[2] } == 9);\n"
+        "    let d: *const Fat<[_]> = &Fat { ptr: [10, 20, 30] };\n"
+        "    assert!(unsafe { (&*d).ptr[1] } == 20);\n"
+        "    assert!(unsafe { (&*d).ptr.len() } == 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_blanket_impl_fn_ptr_receiver():
     # A blanket trait impl (`impl<F> Repro for F where F: FnOnce(..)`)
     # called on a closure receiver, both directly and through a
@@ -7193,6 +7236,7 @@ def main():
     test_general_transmuted_enum_fn_ptr()
     test_general_closure_let_shadows_prior_local()
     test_general_blanket_impl_fn_ptr_receiver()
+    test_general_dst_struct_and_raw_ptrs()
     test_general_deref_target_inference()
     test_general_int_literal_dyn_coercion()
     test_general_module_and_type_same_name()
