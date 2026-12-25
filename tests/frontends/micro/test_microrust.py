@@ -6695,6 +6695,23 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_macro_let_hygiene():
+    # A let binding introduced by a macro template must not capture
+    # identifiers from the call-site fragment, and template-internal
+    # references to the binding still resolve to it.
+    src = (
+        "macro_rules! bad_macro { ($ex:expr) => ({let _x = 9; $ex}) }\n"
+        "macro_rules! own_let { () => ({let y = 3; y + 1}) }\n"
+        "fn main() {\n"
+        "    let _x = 8;\n"
+        "    assert_eq!(bad_macro!(_x), 8);\n"
+        "    assert_eq!(own_let!(), 4);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_bound_return_payload_binding():
     # Type parameters appearing only inside a bound fn return type
     # (Option<B>, Vec<B>) bind from the closure return payload, not
@@ -7531,6 +7548,7 @@ def main():
     test_general_string_line_continuation()
     test_general_deref_string_slice_compare()
     test_general_bound_return_payload_binding()
+    test_general_macro_let_hygiene()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

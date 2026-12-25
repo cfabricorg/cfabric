@@ -41571,6 +41571,127 @@ static bool mb_match_seq(MbMatch *m, MbCursor *pat, MbCursor *in, int depth) {
 
 
 
+/* Hygiene for template-introduced local bindings: a `let` binding
+ * declared in a macro template gets a per-expansion suffix so it
+ * cannot capture identifiers coming from call-site fragments (and
+ * vice versa). Bindings are active until the end of the enclosing
+ * brace block. Fragment text is emitted by callers without going
+ * through this state, so it keeps its original names. */
+typedef struct {
+    const char *name;
+    size_t len;
+    int depth;
+} MbHygBind;
+
+typedef struct {
+    MbHygBind binds[64];
+    size_t nbind;
+    int depth;
+    bool expect_bind;
+    bool expect_pattern;
+    int paren_depth;
+    unsigned hyg_id;
+    char last_char;
+} MbHygState;
+
+static void mb_hyg_register(MbHygState *st, const char *name, size_t len) {
+    if (len == 1 && name[0] == '_') return;
+    for (size_t i = 0; i < st->nbind; i++)
+        if (st->binds[i].len == len && memcmp(st->binds[i].name, name, len) == 0 &&
+            st->binds[i].depth == st->depth)
+            return;
+    if (st->nbind < 64) {
+        st->binds[st->nbind].name = name;
+        st->binds[st->nbind].len = len;
+        st->binds[st->nbind].depth = st->depth;
+        st->nbind++;
+    }
+}
+
+static bool mb_hyg_active(const MbHygState *st, const char *name, size_t len) {
+    for (size_t i = st->nbind; i > 0; i--)
+        if (st->binds[i - 1].len == len &&
+            memcmp(st->binds[i - 1].name, name, len) == 0 &&
+            st->binds[i - 1].depth <= st->depth)
+            return true;
+    return false;
+}
+
+static void mb_hyg_emit_suffix(MbHygState *st, char **out, size_t *olen,
+                               size_t *ocap) {
+    char suf[24];
+    int sl = snprintf(suf, sizeof(suf), "__h%u", st->hyg_id);
+    mb_grow_copy(out, olen, ocap, suf, (size_t)sl);
+}
+
+static void mb_hyg_emit_ident(MbHygState *st, char **out, size_t *olen,
+                              size_t *ocap, const char *s, size_t len) {
+    bool kw_mut_ref = (len == 3 && memcmp(s, "mut", 3) == 0) ||
+                      (len == 3 && memcmp(s, "ref", 3) == 0);
+    if (st->last_char == '.') {
+        mb_grow_copy(out, olen, ocap, s, len);
+        st->last_char = 'x';
+        return;
+    }
+    if (st->expect_pattern && !kw_mut_ref) {
+        mb_hyg_register(st, s, len);
+        mb_grow_copy(out, olen, ocap, s, len);
+        mb_hyg_emit_suffix(st, out, olen, ocap);
+        st->last_char = 'x';
+        return;
+    }
+    if (st->expect_bind) {
+        if (kw_mut_ref) {
+            mb_grow_copy(out, olen, ocap, s, len);
+            st->last_char = 'x';
+            return;
+        }
+        st->expect_bind = false;
+        mb_hyg_register(st, s, len);
+        mb_grow_copy(out, olen, ocap, s, len);
+        mb_hyg_emit_suffix(st, out, olen, ocap);
+        st->last_char = 'x';
+        return;
+    }
+    if (len == 3 && memcmp(s, "let", 3) == 0) {
+        mb_grow_copy(out, olen, ocap, s, len);
+        st->expect_bind = true;
+        st->last_char = 'x';
+        return;
+    }
+    mb_grow_copy(out, olen, ocap, s, len);
+    if (st->hyg_id && mb_hyg_active(st, s, len))
+        mb_hyg_emit_suffix(st, out, olen, ocap);
+    st->last_char = 'x';
+}
+
+static void mb_hyg_char(MbHygState *st, char c) {
+    if (c == '{') {
+        st->depth++;
+    } else if (c == '}') {
+        if (st->depth > 0) st->depth--;
+        while (st->nbind > 0 && st->binds[st->nbind - 1].depth > st->depth)
+            st->nbind--;
+        st->expect_bind = false;
+        st->expect_pattern = false;
+    } else if (st->expect_bind && !st->expect_pattern) {
+        if (c == '(') {
+            st->expect_pattern = true;
+            st->paren_depth = 1;
+            st->expect_bind = false;
+        } else if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+            st->expect_bind = false;
+        }
+    } else if (st->expect_pattern) {
+        if (c == '(') st->paren_depth++;
+        else if (c == ')') {
+            st->paren_depth--;
+            if (st->paren_depth <= 0) st->expect_pattern = false;
+        }
+    }
+    st->last_char = c;
+}
+
 /* Hygiene: copy a label/lifetime token from a macro template with a
  * per-expansion suffix so it cannot capture call-site labels (or be
  * captured by them). Char literals ('a') and 'static are exempt.
@@ -41596,7 +41717,7 @@ static bool mb_hyg_copy(char **out, size_t *olen, size_t *ocap,
     return true;
 }
 
-static void mb_expand_body(MbMatch *m, const char *bp, const char *be,
+static void mb_expand_body(MbMatch *m, const char *bp, const char *be, MbHygState *hyg,
 
                            int iter, size_t *rep_pos,
 
@@ -41644,7 +41765,7 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be,
 
                 if (i > 0 && sep) mb_grow_copy(out, olen, ocap, &sep, 1);
 
-                mb_expand_body(m, inner, inner_end, (int)i, rep_pos, out, olen, ocap);
+                mb_expand_body(m, inner, inner_end, hyg, (int)i, rep_pos, out, olen, ocap);
 
             }
 
@@ -41686,11 +41807,33 @@ static void mb_expand_body(MbMatch *m, const char *bp, const char *be,
 
         }
 
+        if (hyg && bp[0] == '"') {
+            const char *ss = bp++;
+
+            while (bp < be && *bp != '"') {
+                if (*bp == '\\' && bp + 1 < be) bp++;
+                if (bp < be) bp++;
+            }
+            if (bp < be) bp++;
+            mb_grow_copy(out, olen, ocap, ss, (size_t)(bp - ss));
+            if (hyg) hyg->last_char = 'x';
+            continue;
+        }
+
+        if (hyg && (isalpha((unsigned char)*bp) || *bp == '_')) {
+            const char *is9 = bp;
+
+            while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
+            mb_hyg_emit_ident(hyg, out, olen, ocap, is9, (size_t)(bp - is9));
+            continue;
+        }
+
         if (mb_hyg_copy(out, olen, ocap, &bp, be, m->hygiene_id))
             continue;
 
         mb_grow_copy(out, olen, ocap, bp, 1);
 
+        if (hyg) mb_hyg_char(hyg, *bp);
         bp++;
 
     }
@@ -41711,6 +41854,10 @@ static bool mb_try_general(const RsMacroRule *r, const char *in,
 
     m.hygiene_id = ++s_macro_hyg_seq;
 
+    MbHygState hyg;
+    memset(&hyg, 0, sizeof(hyg));
+    hyg.hyg_id = m.hygiene_id;
+
     MbCursor pat = { r->pat, r->pat + r->pat_len };
 
     MbCursor cur = { in, in_end };
@@ -41729,7 +41876,7 @@ static bool mb_try_general(const RsMacroRule *r, const char *in,
 
     size_t rep_pos = 0;
 
-    mb_expand_body(&m, r->body, r->body + r->body_len, -1, &rep_pos, out, olen, ocap);
+    mb_expand_body(&m, r->body, r->body + r->body_len, &hyg, -1, &rep_pos, out, olen, ocap);
 
     return true;
 
@@ -43181,6 +43328,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                     unsigned hyg_id = ++s_macro_hyg_seq;
 
+                    MbHygState hyg;
+                    memset(&hyg, 0, sizeof(hyg));
+                    hyg.hyg_id = hyg_id;
+
                     /* Expand body substituting $param -> arg */
 
                     const char *bp = r->body;
@@ -43269,6 +43420,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                                             ip = pe;
 
+                                        } else if (isalpha((unsigned char)*ip) || *ip == '_') {
+                                            const char *is9 = ip;
+
+                                            while (ip < inner_end && (isalnum((unsigned char)*ip) || *ip == '_')) ip++;
+                                            mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(ip - is9));
                                         } else if (mb_hyg_copy(&out, &olen, &ocap, &ip, inner_end, hyg_id)) {
 
                                             continue;
@@ -43277,6 +43433,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                                             mb_grow_copy(&out, &olen, &ocap, ip, 1);
 
+                                            mb_hyg_char(&hyg, *ip);
                                             ip++;
 
                                         }
@@ -43355,6 +43512,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                             }
 
+                        } else if (isalpha((unsigned char)*bp) || *bp == '_') {
+                            const char *is9 = bp;
+
+                            while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
+                            mb_hyg_emit_ident(&hyg, &out, &olen, &ocap, is9, (size_t)(bp - is9));
                         } else if (mb_hyg_copy(&out, &olen, &ocap, &bp, be, hyg_id)) {
 
                             continue;
@@ -43363,6 +43525,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
 
                             mb_grow_copy(&out, &olen, &ocap, bp, 1);
 
+                            mb_hyg_char(&hyg, *bp);
                             bp++;
 
                         }

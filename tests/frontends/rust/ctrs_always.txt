@@ -59,6 +59,7 @@ unboxed-closures-counter-not-moved.rs
 string-escapes.rs
 match-str.rs
 monad.rs
+let-var-hygiene.rs
 # Known remaining failures (deep clusters)
 issue-14564.rs
 issue-14940.rs
