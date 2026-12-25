@@ -1233,6 +1233,7 @@ static bool range_counter_fits(VParser *p, const Node *node, VType type) {
     return false;
 }
 
+static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
 static VValue convert_tuple(VParser *p, VType type, VValue value, int at);
 
 static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit) {
@@ -1309,12 +1310,25 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
     if (pointer_type(type) && pointer_type(value.type)) {
         const VPointerType *expected = &pointer_types.data[underlying(type) - VT_POINTER_BASE];
         const VPointerType *actual = &pointer_types.data[underlying(value.type) - VT_POINTER_BASE];
-        if (expected->pointee && underlying(expected->pointee) == underlying(actual->pointee)) {
+        unsigned width = integer_width(underlying(target));
+        if ((width && integer_width(underlying(single_pointer_target(value.type))) &&
+             (p->unsafe || width == integer_width(underlying(single_pointer_target(value.type))))) ||
+            (expected->pointee && underlying(expected->pointee) == underlying(actual->pointee))) {
             value.type = type;
             if (explicit && alias_type(type) && (interface_type(target) || sum_type(target)))
                 value.pointer_identity = false;
             return value;
         }
+    }
+    if (array_type(type) && type == array_pointer_target(value.type)) {
+        guard_or_panic(p, value.wire, "nil array reference");
+        value.type = type;
+        return value;
+    }
+    if (interface_type(target) && target == value.type) {
+        if (!value.stable_record) value = retain_record_storage(p, value, at);
+        value.type = type;
+        return value;
     }
     if (interface_type(target) &&
         (record_type(single_pointer_target(value.type)) ||
@@ -2010,7 +2024,6 @@ static VValue project_interface(VParser *p, VType type, VValue source, int at) {
     return value;
 }
 
-static void guard_or_panic(VParser *p, uint16_t valid, const char *message);
 
 static VValue copy_array_value(VParser *p, VValue value, VValue owner, VRecordOperation operation);
 static VValue transfer_array_value(VParser *p, VValue value, VValue owner);
@@ -2174,6 +2187,15 @@ static VValue pack_sum(VParser *p, VType type, VValue payload, int at) {
     return sum_value(p, type, payload, variant);
 }
 
+static VValue option_payload_value(VParser *p, const VField *field, VValue payload, int at) {
+    if (single_pointer_target(field->type) == payload.type && record_type(payload.type)) {
+        if (!payload.stable_record && !payload.addressable_record)
+            payload = retain_record_storage(p, payload, at);
+        payload.type = field->type;
+    }
+    return coerce(p, field->type, payload, at, false);
+}
+
 static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
     const VField *field = &record_of(type)->fields[0];
     /* A sum may take the entire option as a variant, including none. */
@@ -2187,7 +2209,7 @@ static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
         /* The payload of none is uninitialized. Convert only on the present path. */
         uint32_t done = label(p);
         branch(p, OP_BRZ, tag.wire, done);
-        VValue item = coerce(p, field->type, load_field(p, payload, source), at, false);
+        VValue item = option_payload_value(p, field, load_field(p, payload, source), at);
         store_field(p, value, field, item);
         mark(p, done);
         return value;
@@ -2195,7 +2217,7 @@ static VValue pack_option(VParser *p, VType type, VValue payload, int at) {
     bool present = payload.type != VT_NONE;
     /* A literal zero initializes a present null pointer, not an absent option. */
     if (pointer_type(field->type) && is_int_zero(payload)) payload.type = VT_NIL;
-    if (present) payload = coerce(p, field->type, payload, at, false);
+    if (present) payload = option_payload_value(p, field, payload, at);
     VValue value = new_record(p, type);
     store_field(p, value, &sum_tag_field, constant(p, VT_INT, present));
     if (present && field->type != VT_VOID) store_field(p, value, field, payload);
@@ -6897,7 +6919,11 @@ static void parse_call_arguments(VParser *p, const VType *params, uint8_t first,
         /* A temporary option must refer to the caller's mutable header.
          * Appending through the guard updates it even when the data moves. */
         if (payload == value.type && array_type(value.type)) value = mutable_argument(p, value);
-        if (payload == value.type && record_type(payload) && record_of(payload)->size && value.writable) {
+        if (array_reference_argument(array_pointer_target(payload), value.type)) {
+            value = mutable_argument(p, value);
+            value.type = payload;
+            args[i] = pack_option(p, type, value, at);
+        } else if (payload == value.type && record_type(payload) && record_of(payload)->size && value.writable) {
             args[i] = borrow_option_payload(p, type, value);
         } else if (single_pointer_target(payload) == value.type && record_type(value.type) && value.writable) {
             value.type = payload;
