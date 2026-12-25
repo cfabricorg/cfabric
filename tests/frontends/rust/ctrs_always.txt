@@ -136,3 +136,4 @@ task-comm-16.rs
 struct-order-of-eval-1.rs
 trait-generic.rs
 static-impl.rs
+where-clauses.rs

@@ -4718,7 +4718,8 @@ static bool type_has_trait_for_dispatch(const RsModule *mod,
         int eid = rs_find_enum(mod, type_name, type_len);
         if (eid >= 0 && mod->enums[eid].derive_debug) return true;
     }
-    if (rs_parse_type_name(type_name, type_len) != RS_TY_INFER) {
+    if (rs_parse_type_name(type_name, type_len) != RS_TY_INFER ||
+        (type_len == 3 && memcmp(type_name, "str", 3) == 0)) {
         static const char *const prim_traits[] = {
             "Copy", "Clone", "PartialEq", "Eq", "PartialOrd", "Ord",
             "Hash", "Debug", "Display", "Default", "Send", "Sync",
@@ -16992,13 +16993,43 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
         }
-        if (recv->type == RS_TY_SLICE && recv->elem_type == RS_TY_U8) {
+        if ((recv->type == RS_TY_SLICE && recv->elem_type == RS_TY_U8) ||
+            (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+             (size_t)recv->struct_id < ctx->mod->ptr_count &&
+             ctx->mod->ptrs[recv->struct_id].elem_type == RS_TY_SLICE &&
+             ctx->mod->ptrs[recv->struct_id].elem_struct_id >= 0 &&
+             (size_t)ctx->mod->ptrs[recv->struct_id].elem_struct_id <
+                 ctx->mod->slice_count &&
+             ctx->mod->slices[ctx->mod->ptrs[recv->struct_id].elem_struct_id]
+                     .elem_type == RS_TY_U8)) {
             char sm[1024];
             size_t sml = e->u.method_call.name_len < 800
                              ? e->u.method_call.name_len : 800;
             memcpy(sm, "str__", 5);
             memcpy(sm + 5, e->u.method_call.name, sml);
             const RsFn *sfn = find_fn(ctx->mod, sm, 5 + sml);
+            if (!sfn) sfn = find_fn_incl_generic(ctx->mod, sm, 5 + sml);
+            if (!sfn) {
+                /* Blanket/generic impl for str (e.g. impl<T: Eq>
+                 * Equal for T): specialize the template. */
+                const RsFn *gtpl = find_generic_impl_method(
+                    ctx->mod, "str", 3, e->u.method_call.name,
+                    e->u.method_call.name_len, &e->u.method_call.args, false);
+                if (gtpl) {
+                    for (size_t ai = 0; ai < e->u.method_call.args.count; ai++)
+                        check_expr(ctx, e->u.method_call.args.items[ai]);
+                    const RsFn *sp = specialize_shared_fn(
+                        ctx, gtpl, recv, &e->u.method_call.args, e);
+                    if (sp && sp->param_count > 0) {
+                        e->u.method_call.recv_struct_id = recv->struct_id;
+                        e->u.method_call.recv_is_ref = sp->params[0].is_ref;
+                        e->callee = sp;
+                        e->type = sp->ret_type;
+                        e->struct_id = sp->ret_struct_id;
+                        break;
+                    }
+                }
+            }
             if (sfn && sfn->param_count > 0) {
                 if (e->u.method_call.args.count + 1 != sfn->param_count) {
                     cf_micro_diag_error_at(e->span.line, e->span.col,

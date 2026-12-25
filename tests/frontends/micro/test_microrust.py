@@ -9507,6 +9507,26 @@ def test_general_trait_method_mut_capture():
     run_rs(src, expect_out="ok")
 
 
+def test_general_blanket_impl_str():
+    # Blanket impl `impl<T: Eq> Equal for T` on &str/str receivers:
+    # slice receivers must resolve generic impls as `str`.
+    src = (
+        "trait Equal { fn equal(&self, other: &Self) -> bool; }\n"
+        "impl<T> Equal for T where T: Eq {\n"
+        "    fn equal(&self, other: &T) -> bool { self == other }\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert_eq!(\"hello\".equal(&\"hello\"), true);\n"
+        "    assert_eq!(\"hello\".equal(&\"world\"), false);\n"
+        "    let a: &str = \"hello\";\n"
+        "    assert_eq!(a.equal(&\"hello\"), true);\n"
+        "    assert_eq!(3.equal(&3), true);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9882,6 +9902,7 @@ def main():
     test_general_generic_closure_ref_param()
     test_general_trait_map_method()
     test_general_trait_method_mut_capture()
+    test_general_blanket_impl_str()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
