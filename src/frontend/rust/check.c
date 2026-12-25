@@ -8477,17 +8477,50 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 check_expr(ctx, e->u.vec_lit.repeat_val);
             }
         } else {
-            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++) {
-                if (i == 0 || rs_type_is_unresolved(ety)) {
-                    check_expr(ctx, e->u.vec_lit.elems.items[i]);
-                    if (rs_type_is_unresolved(ety)) {
-                        ety = e->u.vec_lit.elems.items[i]->type;
-                        esid = e->u.vec_lit.elems.items[i]->struct_id;
+            if (rs_type_is_unresolved(ety)) {
+                /* Element unification: integer/float literals default
+                 * to i64/f64, but a later concrete element (e.g.
+                 * &one() : &i32) must win over an earlier literal
+                 * element (&1), or fetches read at the wrong width. */
+                for (size_t i = 0; i < e->u.vec_lit.elems.count; i++) {
+                    const RsExpr *el = e->u.vec_lit.elems.items[i];
+                    check_expr(ctx, el);
+                    if (rs_type_is_unresolved(el->type)) continue;
+                    const RsExpr *core = el;
+                    while (core && core->kind == RS_EXPR_BORROW)
+                        core = core->u.borrow.expr;
+                    bool lit_default = false;
+                    if (core && core->kind == RS_EXPR_INT) {
+                        lit_default = el->type == RS_TY_I64;
+                        if (!lit_default && el->type == RS_TY_PTR &&
+                            el->struct_id >= 0 &&
+                            (size_t)el->struct_id < ctx->mod->ptr_count)
+                            lit_default = ctx->mod->ptrs[el->struct_id]
+                                              .elem_type == RS_TY_I64;
+                    } else if (core && core->kind == RS_EXPR_FLOAT) {
+                        lit_default = el->type == RS_TY_F64;
+                        if (!lit_default && el->type == RS_TY_PTR &&
+                            el->struct_id >= 0 &&
+                            (size_t)el->struct_id < ctx->mod->ptr_count)
+                            lit_default = ctx->mod->ptrs[el->struct_id]
+                                              .elem_type == RS_TY_F64;
                     }
-                } else {
-                    contextualize_expr(ctx->mod, e->u.vec_lit.elems.items[i], ety, esid);
-                    check_expr(ctx, e->u.vec_lit.elems.items[i]);
+                    if (!lit_default) {
+                        ety = el->type;
+                        esid = el->struct_id;
+                        break;
+                    }
+                    if (rs_type_is_unresolved(ety)) {
+                        ety = el->type;
+                        esid = el->struct_id;
+                    }
                 }
+            }
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++) {
+                const RsExpr *el = e->u.vec_lit.elems.items[i];
+                if (!rs_type_is_unresolved(ety))
+                    contextualize_expr(ctx->mod, el, ety, esid);
+                check_expr(ctx, el);
             }
         }
         if (rs_type_is_unresolved(ety)) {

@@ -9865,6 +9865,22 @@ def test_general_generic_copy_slice_elem():
     run_rs(src, expect_out="[1, 2, 3]\n[true, false]\n[(), ()]\n[1, 2, 3]")
 
 
+def test_general_vec_lit_elem_unification():
+    # Vec literal element types unify across elements: a concrete
+    # element type (&i32 from a call) wins over an earlier integer
+    # literal element (&1 defaulting to i64), so elements are
+    # stored and fetched at the right width.
+    src = (
+        "fn one() -> i32 { 1 }\n"
+        "fn main() {\n"
+        "    assert_eq!(vec![&one(), &one(), &2], vec![&1, &1, &(one() + one())]);\n"
+        "    assert_eq!(vec![&one(); 2], vec![&1, &one()]);\n"
+        "    println!(\"ok {}\", vec![&1, &one()][1]);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok 1")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10256,6 +10272,7 @@ def main():
     test_general_transmute_ptr_int_address()
     test_general_dyn_dst_field_dispatch()
     test_general_generic_copy_slice_elem()
+    test_general_vec_lit_elem_unification()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
