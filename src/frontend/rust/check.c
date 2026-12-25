@@ -2272,21 +2272,52 @@ static void check_index(RsCheckCtx *ctx, RsExpr *e) {
 }
 
 static const RsFn *find_op_fn(RsCheckCtx *ctx, int struct_id,
-                              const char *method_name, size_t expected_params) {
+                              const char *method_name, size_t expected_params,
+                              RsTypeKind rhs_kind, int rhs_sid) {
     if (struct_id < 0 || (size_t)struct_id >= ctx->mod->struct_count) return NULL;
     const RsStructDef *sd = &ctx->mod->structs[struct_id];
     char mangled[160];
     int n = snprintf(mangled, sizeof(mangled), "%.*s__%s",
                      (int)sd->name_len, sd->name, method_name);
     if (n <= 0 || (size_t)n >= sizeof(mangled)) return NULL;
+    const RsFn *first9 = NULL;
+    const RsFn *num9 = NULL;
+    size_t mlen9 = strlen(method_name);
+
     for (size_t i = 0; i < ctx->mod->fn_count; i++) {
         const RsFn *fn = &ctx->mod->fns[i];
+        bool name_ok9 = false;
+
+        if (fn->param_count != expected_params) continue;
         if (fn->name_len == (size_t)n &&
-            memcmp(fn->name, mangled, (size_t)n) == 0 &&
-            fn->param_count == expected_params)
+            memcmp(fn->name, mangled, (size_t)n) == 0) {
+            name_ok9 = true;
+        } else if (sd->name_len + 4 < fn->name_len &&
+                   memcmp(fn->name, sd->name, sd->name_len) == 0 &&
+                   memcmp(fn->name + sd->name_len, "__ov", 4) == 0) {
+            size_t k9 = sd->name_len + 4;
+
+            while (k9 < fn->name_len && fn->name[k9] >= '0' &&
+                   fn->name[k9] <= '9')
+                k9++;
+            name_ok9 = k9 > sd->name_len + 4 &&
+                       k9 + 2 + mlen9 == fn->name_len &&
+                       fn->name[k9] == '_' && fn->name[k9 + 1] == '_' &&
+                       memcmp(fn->name + k9 + 2, method_name, mlen9) == 0;
+        }
+        if (!name_ok9) continue;
+        if (!first9) first9 = fn;
+        if (!num9 && expected_params >= 2 &&
+            fn->params[1].type >= RS_TY_BOOL &&
+            fn->params[1].type <= RS_TY_F64 &&
+            rhs_kind >= RS_TY_BOOL && rhs_kind <= RS_TY_F64)
+            num9 = fn;
+        if (expected_params < 2 ||
+            (fn->params[1].type == rhs_kind &&
+             fn->params[1].struct_id == rhs_sid))
             return fn;
     }
-    return NULL;
+    return num9 ? num9 : first9;
 }
 
 static bool desugar_op_call(RsCheckCtx *ctx, RsExpr *e, const RsFn *fn,
@@ -5402,9 +5433,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (e->u.unary.op == RS_UN_DEREF &&
                 check_expr_is_mut_place(ctx, e->u.unary.operand))
                 fn = find_op_fn(ctx, e->u.unary.operand->struct_id,
-                                "deref_mut", 1);
+                                "deref_mut", 1, RS_TY_UNKNOWN, -1);
             if (!fn)
-                fn = find_op_fn(ctx, e->u.unary.operand->struct_id, m, 1);
+                fn = find_op_fn(ctx, e->u.unary.operand->struct_id, m, 1, RS_TY_UNKNOWN, -1);
             if (!desugar_op_call(ctx, e, fn, e->u.unary.operand, NULL)) {
                 e->type = e->u.unary.operand->type;
                 e->struct_id = e->u.unary.operand->struct_id;
@@ -5518,7 +5549,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             default: break;
             }
             if (m) {
-                const RsFn *fn = find_op_fn(ctx, e->u.binary.lhs->struct_id, m, 2);
+                const RsFn *fn = find_op_fn(ctx, e->u.binary.lhs->struct_id, m, 2,
+                                                e->u.binary.rhs->type,
+                                                e->u.binary.rhs->struct_id);
                 if (desugar_op_call(ctx, e, fn, e->u.binary.lhs, e->u.binary.rhs))
                     break;
             }
@@ -7559,7 +7592,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             op_sid = ctx->mod->ptrs[e->u.index.base->struct_id].elem_struct_id;
         }
         if (op_sid >= 0 && !e->u.index.is_range && !base_builtin_container) {
-            const RsFn *fn = find_op_fn(ctx, op_sid, "index", 2);
+            const RsFn *fn = find_op_fn(ctx, op_sid, "index", 2, RS_TY_UNKNOWN, -1);
             if (desugar_op_call(ctx, e, fn, e->u.index.base, e->u.index.index)) {
                 if (e->type == RS_TY_PTR && e->struct_id >= 0 &&
                     (size_t)e->struct_id < ctx->mod->ptr_count) {
@@ -17414,7 +17447,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 vsid = pd->elem_struct_id;
             } else if (ptr->type == RS_TY_STRUCT && ptr->struct_id >= 0 &&
                        (size_t)ptr->struct_id < ctx->mod->struct_count) {
-                const RsFn *dfn = find_op_fn(ctx, ptr->struct_id, "deref", 1);
+                const RsFn *dfn = find_op_fn(ctx, ptr->struct_id, "deref", 1, RS_TY_UNKNOWN, -1);
                 if (dfn) {
                     vty = dfn->ret_type;
                     vsid = dfn->ret_struct_id;

@@ -6695,6 +6695,25 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_operator_overload_by_rhs_type():
+    # Binary operators resolve to the trait impl whose RHS
+    # parameter type matches (including __ov<hash> impl names
+    # for trait-arg overloads of the same trait).
+    src = (
+        "use std::ops;\n"
+        "#[derive(Debug, PartialEq)] struct Point { x: isize, y: isize }\n"
+        "impl ops::Add for Point { type Output = Point; fn add(self, other: Point) -> Point { Point { x: self.x + other.x, y: self.y + other.y } } }\n"
+        "impl ops::Add<isize> for Point { type Output = Point; fn add(self, other: isize) -> Point { Point { x: self.x + other, y: self.y + other } } }\n"
+        "fn main() {\n"
+        "    let mut p = Point { x: 10, y: 20 };\n"
+        "    p = p + Point { x: 101, y: 102 }; assert_eq!(p, Point { x: 111, y: 122 });\n"
+        "    p = p + 1; assert_eq!(p, Point { x: 112, y: 123 });\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_str_contains_and_tuple_debug():
     # str/String contains/starts_with/ends_with do substring
     # search, and tuples format with Debug.
@@ -7712,6 +7731,7 @@ def main():
     test_general_macro_ty_fragment_generics()
     test_general_glob_reexport_variant_path()
     test_general_str_contains_and_tuple_debug()
+    test_general_operator_overload_by_rhs_type()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

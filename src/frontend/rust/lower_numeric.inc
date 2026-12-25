@@ -1664,6 +1664,7 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs)
     memcpy(mangled + blen + 2, mname, ml);
     size_t flen = blen + 2 + ml;
     int first = -1;
+    int num9 = -1;
     bool saw_resolved_rhs = false;
     Type rhs_et = rhs;
     if (rhs_et.kind == RS_TY_PTR && rhs_et.id >= 0 &&
@@ -1697,6 +1698,10 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs)
                     pt = type(l->mod->ptrs[pt.id].elem_type,
                               l->mod->ptrs[pt.id].elem_struct_id);
                 if (!rs_type_is_unresolved(pt.kind)) saw_resolved_rhs = true;
+                if (num9 < 0 && pt.kind >= RS_TY_BOOL && pt.kind <= RS_TY_F64 &&
+                    rhs_et.kind >= RS_TY_BOOL && rhs_et.kind <= RS_TY_F64)
+                    num9 = (int)i;
+
                 if (pt.kind == rhs_et.kind && pt.id == rhs_et.id)
                     return (int)i;
             }
@@ -1705,6 +1710,8 @@ static int find_user_trait_method(Lower *l, Type t, const char *mname, Type rhs)
     /* A resolved RHS with only non-matching resolved impls means no
      * user impl applies (e.g. Bar == Bar when only
      * PartialEq<Foo> for Bar exists): fall back structurally. */
+    if (num9 >= 0) return num9;
+
     if (!rs_type_is_unresolved(rhs_et.kind) && saw_resolved_rhs)
         return -1;
     return first;
