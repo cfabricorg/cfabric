@@ -3368,6 +3368,13 @@ static void iter_append_item_args(Lower *l, Value item, const RsFn *fn,
             Value cv = fetch(l, ct, item.w, (int)r.offsets[i]);
             Type pt = param_type(&fn->params[pstart + i]);
             cv = convert(l, pt, cv);
+            if (fn->params[pstart + i].is_ref && !record(l, pt)) {
+                Wire tmp9 = frame(l, pt);
+
+                put(l, tmp9, 0, cv);
+                cv.w = tmp9;
+                cv.hi = WIRE_NONE;
+            }
             if (*n + 1 + pair(pt) > MAX_CALL_ARGS)
                 cf_micro_diag_error_at(l->span.line, l->span.col, "too many iterator callback arguments");
             argv[(*n)++] = cv.w;
@@ -3377,6 +3384,16 @@ static void iter_append_item_args(Lower *l, Value item, const RsFn *fn,
     }
     Type pt = param_type(&fn->params[pstart]);
     Value cv = convert(l, pt, item);
+    if ((fn->params[pstart].is_ref ||
+         (fn->params[pstart].name_len >= 7 &&
+          memcmp(fn->params[pstart].name, "_rs_dp_", 7) == 0)) &&
+        !record(l, pt)) {
+        Wire tmp9 = frame(l, pt);
+
+        put(l, tmp9, 0, cv);
+        cv.w = tmp9;
+        cv.hi = WIRE_NONE;
+    }
     if (*n + 1 + pair(pt) > MAX_CALL_ARGS)
         cf_micro_diag_error_at(l->span.line, l->span.col, "too many iterator callback arguments");
     argv[(*n)++] = cv.w;
@@ -4495,13 +4512,17 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
     if ((named(name, len, "sum") || named(name, len, "product")) && !args->count) {
         bool is_sum = named(name, len, "sum");
         Type rt = expr_type(e);
-        Binding acc = temporary(l, rt);
+        /* Memory-backed accumulator: flop-promoted slots lag
+         * one iteration across the loop back-edge. */
+        Wire accsz9 = num((int64_t)(layout(l, rt).size ? layout(l, rt).size : 8));
+        Wire accw9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                            scalar(RS_TY_PTR), &accsz9, 1);
         if (is_sum)
-            set(l, acc, zero_value(l, rt));
+            put(l, accw9, 0, zero_value(l, rt));
         else if (fp(rt))
-            set(l, acc, convert(l, rt, value(scalar(RS_TY_I64), num(1))));
+            put(l, accw9, 0, convert(l, rt, value(scalar(RS_TY_I64), num(1))));
         else
-            set(l, acc, value(rt, num(1)));
+            put(l, accw9, 0, value(rt, num(1)));
         unsigned loop = label(), have = label(), done = label();
         mark(loop);
         Value next = iter_next_option(l, recv_def_id, recv.w);
@@ -4512,17 +4533,19 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
         mark(have);
         Value item = payload(l, next, some_v);
         Value iv = convert(l, rt, item);
-        Value nv = binary(l, is_sum ? RS_BIN_ADD : RS_BIN_MUL, get(l, acc), iv);
-        set(l, acc, nv);
+        Value nv = binary(l, is_sum ? RS_BIN_ADD : RS_BIN_MUL, fetch(l, rt, accw9, 0), iv);
+        put(l, accw9, 0, nv);
         jump(loop);
         mark(done);
-        return get(l, acc);
+        return fetch(l, rt, accw9, 0);
     }
     if (named(name, len, "fold") && args->count == 2) {
         Type rt = expr_type(e);
-        Binding acc = temporary(l, rt);
+        Wire accsz9 = num((int64_t)(layout(l, rt).size ? layout(l, rt).size : 8));
+        Wire accw9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                            scalar(RS_TY_PTR), &accsz9, 1);
         Value init = expression(l, args->items[0]);
-        set(l, acc, convert(l, rt, init));
+        put(l, accw9, 0, convert(l, rt, init));
         int fid = find_fn_idx(l->mod, args->items[1]);
         unsigned loop = label(), have = label(), done = label();
         mark(loop);
@@ -4537,7 +4560,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
             const RsFn *cf = &l->mod->fns[fid];
             Wire argv[MAX_CALL_ARGS];
             unsigned n = 0;
-            Value av = get(l, acc);
+            Value av = fetch(l, rt, accw9, 0);
             size_t call_arity = cf->param_count >= cf->closure_cap_count
                                     ? cf->param_count - cf->closure_cap_count : 0;
             size_t item_pstart = 1;
@@ -4565,11 +4588,11 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
                 iter_append_item_args(l, item, cf, item_pstart,
                                       call_arity - item_pstart, argv, &n);
             Value nv = call_fn_value(l, fid, rt, argv, n);
-            set(l, acc, nv);
+            put(l, accw9, 0, nv);
         }
         jump(loop);
         mark(done);
-        return get(l, acc);
+        return fetch(l, rt, accw9, 0);
     }
     if ((named(name, len, "min") || named(name, len, "max")) && !args->count) {
         return iter_option(l, rdef->option_enum, false, unit());

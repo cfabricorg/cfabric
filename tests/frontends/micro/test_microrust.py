@@ -6695,6 +6695,19 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_iter_fold_sum_accumulator():
+    # Iterator fold/sum accumulators thread across iterations.
+    src = (
+        "fn main() {\n"
+        "    let x = vec!(1, 2, 3);\n"
+        "    assert_eq!(x.iter().fold(0, |a, b| a + b), 6);\n"
+        "    assert_eq!(x.iter().sum::<i32>(), 6);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_ref_slice_trait_impl():
     # Trait impls on &[T] register under a synthetic ref-target
     # name and resolve for slice-typed receivers.
@@ -7791,6 +7804,7 @@ def main():
     test_general_generic_struct_manual_debug()
     test_general_derefmut_assignment()
     test_general_ref_slice_trait_impl()
+    test_general_iter_fold_sum_accumulator()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

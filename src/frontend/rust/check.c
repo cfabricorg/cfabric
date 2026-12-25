@@ -3472,8 +3472,17 @@ static void patch_closure_item_type(RsModule *mod, RsFn *cf, size_t pstart,
         }
     } else if (item_params >= 1 &&
                rs_type_is_unresolved(cf->params[pstart].type)) {
+        /* Synthetic deref-pattern params (_rs_dp_*) receive
+         * references: patch them to pointer-to-item. */
+        if (cf->params[pstart].name_len >= 7 &&
+            memcmp(cf->params[pstart].name, "_rs_dp_", 7) == 0) {
+            cf->params[pstart].type = RS_TY_PTR;
+            cf->params[pstart].struct_id =
+                rs_intern_ptr(mod, item_ty, item_sid, false);
+        } else {
         cf->params[pstart].type = item_ty;
         cf->params[pstart].struct_id = item_sid;
+        }
         cf->checked = false;
     }
 }
