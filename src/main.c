@@ -2313,6 +2313,7 @@ static bool v_macho_executable(void) {
     char *const *inputs = v_link_artifacts(&count);
     for (size_t i = 0; i < count; i++)
         if (strcmp(inputs[i], "-lm")) return false;
+    cf_safe_check_load("libSystem");
     void *lib = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY | RTLD_LOCAL);
     if (!lib) return false;
     bool used[MAX_EXTERNS];
