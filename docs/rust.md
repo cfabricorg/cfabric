@@ -68,8 +68,8 @@ pass count into a gate.
 
 Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
 **500/500**; the full 1269 selected files of
-`1.1.0/run-pass` score **1229/1269** (40 failures at the last full
-measure, plus one verified fix landed after it; mostly runtime
+`1.1.0/run-pass` score **1233/1269** (36 failures at the last full
+measure; mostly runtime
 assertion failures plus a few crashes and missing-std-surface errors;
 known deep clusters are move-closure state persistence across calls,
 capture coherence under flop promotion, temporary drops on unwind
