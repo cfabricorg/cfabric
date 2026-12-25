@@ -9227,6 +9227,37 @@ if (!list->count &&
             }
             if (a.type.kind >= RS_TY_I8 && a.type.kind <= RS_TY_USIZE)
                 return string_from_int(l, rt, a);
+            /* String::to_string copies the string (like clone). */
+            {
+                Wire src9 = WIRE_NONE;
+                if (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
+                    (size_t)a.type.id < l->mod->struct_count &&
+                    lower_container_name_starts(
+                        l->mod->structs[a.type.id].name,
+                        l->mod->structs[a.type.id].name_len, "String"))
+                    src9 = a.w;
+                else if (a.type.kind == RS_TY_PTR && a.type.id >= 0 &&
+                         (size_t)a.type.id < l->mod->ptr_count &&
+                         l->mod->ptrs[a.type.id].elem_type == RS_TY_STRUCT &&
+                         l->mod->ptrs[a.type.id].elem_struct_id >= 0 &&
+                         (size_t)l->mod->ptrs[a.type.id].elem_struct_id <
+                             l->mod->struct_count &&
+                         lower_container_name_starts(
+                             l->mod->structs[l->mod->ptrs[a.type.id]
+                                                 .elem_struct_id]
+                                 .name,
+                             l->mod->structs[l->mod->ptrs[a.type.id]
+                                                 .elem_struct_id]
+                                 .name_len,
+                             "String"))
+                    src9 = a.w;
+                if (src9 != WIRE_NONE) {
+                    Wire dest = frame(l, rt);
+                    unsigned sz9 = layout(l, rt).size;
+                    copy_bytes(dest, src9, sz9 ? sz9 : 16);
+                    return value(rt, dest);
+                }
+            }
             /* String is a single data pointer and std code treats it as a
              * C string, so an empty String must point at a NUL byte rather
              * than NULL. */

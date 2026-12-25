@@ -9374,6 +9374,22 @@ def test_general_channel_pairing_order():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_to_string():
+    # String::to_string on a String value copies it (the generic
+    # to_string intercept must not fall through to the empty string).
+    src = (
+        "struct S { f0: String, f1: isize }\n"
+        "fn main() {\n"
+        "    let s = \"Hello, world!\".to_string();\n"
+        "    let a = s.to_string();\n"
+        "    println!(\"a=[{}] len={}\", a, a.len());\n"
+        "    let s = S { f0: s.to_string(), ..S { f0: s, f1: 23 } };\n"
+        "    println!(\"f0=[{}] f1={}\", s.f0, s.f1);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="a=[Hello, world!] len=13\nf0=[Hello, world!] f1=23")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9744,6 +9760,7 @@ def main():
     test_general_nested_const_patterns()
     test_general_arc_box_closure_call()
     test_general_channel_pairing_order()
+    test_general_string_to_string()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
