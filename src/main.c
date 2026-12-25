@@ -3101,6 +3101,11 @@ int main(int argc, char **argv) {
     g_cf.target_os   = HOST_OS;
     g_cf.cli_def_count = 0;
     g_cf.base_dir[0]   = '\0';
+    /* Safety flags must take effect even after the program operand. */
+    for (int i = 1; i < argc; i++)
+        if (!strcmp(argv[i], "--safe") || !strcmp(argv[i], "--safe-root") ||
+            !strncmp(argv[i], "--safe-root=", 12))
+            g_cf.safe_mode = true;
     const char *grow_env = cf_safe_getenv("CF_GROW_BUFFERS");
     if (grow_env && grow_env[0] && strcmp(grow_env, "0") != 0)
         g_cf.allow_buffer_growth = true;
