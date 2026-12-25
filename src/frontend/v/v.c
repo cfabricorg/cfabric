@@ -8059,6 +8059,8 @@ static VValue operand(VParser *p) {
         expect(p, '(', "'(' after option type");
         VValue payload = typed_expression(p, 1, item);
         expect(p, ')', "')' after option value");
+        if (item == VT_BOOL && integer_width(payload.type))
+            payload = compare(p, CC_NE, payload, constant(p, payload.type, 0));
         if (payload.type != item && underlying(payload.type) == underlying(item))
             payload = coerce(p, item, payload, tok.line, true);
         return coerce(p, type, payload, tok.line, false);
@@ -8515,13 +8517,32 @@ static VValue narrowed_record_storage(VParser *p, VValue value, int at) {
     return payload;
 }
 
-static VValue variant_cast(VParser *p, VValue value, VToken cast) {
+/* A selector cast reads the field's payload, using its default for none.
+ * Never read absent storage, which may contain an uninitialized string. */
+static VValue option_field_for_cast(VParser *p, VValue option) {
+    VType type = record_of(option.type)->fields[0].type;
+    VJoin join = {.slot = WIRE_NONE};
+    uint32_t missing = label(p), done = label(p);
+    branch(p, OP_BRZ, load_field(p, option, &sum_tag_field).wire, missing);
+    store_join_value(p, &join, load_option_payload(p, option), line(p));
+    jump(p, done);
+    mark(p, missing);
+    store_join_value(p, &join, default_value(p, type), line(p));
+    mark(p, done);
+    return join_value(p, join);
+}
+
+static VValue variant_cast(VParser *p, VValue value, VToken cast, bool selector) {
     CfStr spelling = token(p).text;
     VType target = parse_type(p);
     if (value.type == target) return value;
-    if (option_type(value.type) && sum_type(record_of(value.type)->fields[0].type)) {
-        guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "option not set");
-        value = load_option_payload(p, value);
+    if (option_type(value.type) && !void_option(value.type)) {
+        if (sum_type(record_of(value.type)->fields[0].type)) {
+            guard_or_panic(p, load_field(p, value, &sum_tag_field).wire, "option not set");
+            value = load_option_payload(p, value);
+        } else if (selector) {
+            value = option_field_for_cast(p, value);
+        }
     }
     value = variant_receiver(p, value);
     if (value.type == target) return value;
@@ -9991,7 +10012,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
         }
         if (kind(p) == V_AS) {
             VToken cast = expect(p, V_AS, "'as'");
-            value = variant_cast(p, value, cast);
+            value = variant_cast(p, value, cast, false);
             continue;
         }
         v_advance(&p->lex);
@@ -10558,6 +10579,10 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
                 v_warning(p, member.line, "reading a union field requires unsafe");
             }
             value = read_selected_field(p, value, field);
+            if (kind(p) == V_AS && option_type(value.type)) {
+                VToken cast = expect(p, V_AS, "'as'");
+                value = variant_cast(p, value, cast, true);
+            }
             value.reflected_option = reflected && option_type(value.type);
             if (underlying(value.type) == VT_STRING) value.string_binding = V_STRING_MEMBER;
         } else if (vlib_scalar_receiver(underlying(value.type)) && !cf_str_eq(member.text, CF_STR_LIT("len"))) {
@@ -15676,6 +15701,10 @@ static void layout_return_record(VParser *p, VRecord *record, int at) {
         VType item = record->fields[i].type;
         uint32_t size = record_type(item) ? record_of(item)->size :
                         item == VT_VOID ? 0 : cf_type_size(abi_type(item));
+        if (record->is_option && underlying(item) == VT_STRING) {
+            record->fields[i].sized_string = true;
+            size = string_descriptor_size();
+        }
         uint32_t align = storage_alignment(item);
         if (align > record->alignment) record->alignment = align;
         uint64_t offset = record->is_option ? record->alignment :

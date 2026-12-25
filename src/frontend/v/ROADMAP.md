@@ -85,7 +85,10 @@ message expression runs only when the assertion fails.
   Options support `none`, `or` fallbacks,
   comparisons with `none`, and `?` propagation to an option-returning function.
   An empty `?T{}` yields `none`. A populated struct or array initializer wraps
-  the initialized value in the option.
+  the initialized value in the option. An optional string retains its byte
+  length across embedded NULs. A cast such as `row.text as string` reads
+  the optional field or returns the empty string for `none`. An explicit
+  `?bool(n)` wraps the result of comparing the integer `n` with zero.
   Forwarding an option or result converts the successful payload to the
   destination type and preserves `none` or the original error. A sum with
   an explicit option variant stores that option intact.

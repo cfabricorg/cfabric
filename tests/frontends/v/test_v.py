@@ -1505,6 +1505,31 @@ fn main() {
 """)
 
 
+def test_option_field_casts():
+    run(CFABRIC, "--lang=v", "-e", r"""
+type Choice = int | string
+struct Row {
+    text ?string
+    choice ?&Choice
+}
+fn flag(n int) ?bool { return ?bool(n) }
+fn main() {
+    empty := Row{}
+    assert (empty.text as ?string) == none
+    assert (empty.text as string) == ''
+    item := Choice(42)
+    row := Row{text: 'a\x00b', choice: &item}
+    assert (row.text as string).len == 3
+    assert row.text?.len == 3
+    assert (row.text or { '' }).len == 3
+    assert (row.choice as int) == 42
+    assert (row.choice as Choice) == item
+    assert flag(2)?
+    assert !flag(0)?
+}
+""")
+
+
 def test_optional_calls_and_guards():
     source = """
 @[params]
@@ -7434,6 +7459,7 @@ def main():
     test_error_payloads()
     test_numeric_alias_operators()
     test_nested_array_bindings()
+    test_option_field_casts()
     test_optional_calls_and_guards()
     test_nil_branch_types()
     test_option_literals()
