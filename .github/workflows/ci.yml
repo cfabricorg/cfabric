@@ -63,7 +63,7 @@ jobs:
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/v4.5.0/elan-init.sh | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          lean --version
+          "$HOME/.elan/bin/lean" --version
 
       - name: Full test suite
         run: |
@@ -267,7 +267,7 @@ jobs:
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/v4.5.0/elan-init.sh | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          lean --version
+          "$HOME/.elan/bin/lean" --version
 
       # gcc is the default toolchain on Linux and does not share clang's
       # warning set, but its binary still has to link libm for dlsym to find
