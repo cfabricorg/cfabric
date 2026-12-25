@@ -11662,7 +11662,8 @@ static void infer_closure_params_from_host(const RsModule *mod, RsFn *cf,
 
 
 
-                                           const RsFn *host, size_t host_param_idx) {
+                                           const RsFn *host, size_t host_param_idx, const RsTypeKind *tp_types,
+                                            const int *tp_sids, size_t tp_count) {
 
 
 
@@ -11746,11 +11747,17 @@ static void infer_closure_params_from_host(const RsModule *mod, RsFn *cf,
 
 
 
-                    cf->params[i].type = tp->fn_arg_types[i];
+                    RsTypeKind at9 = tp->fn_arg_types[i];
+                    int asid9 = tp->fn_arg_sids[i];
+
+                    if (tp_types && tp_count)
+                        rs_subst_generic_type(mod, &at9, &asid9, NULL, NULL, NULL,
+                                              tp_types, tp_sids, tp_count, cf->span);
+                    cf->params[i].type = at9;
 
 
 
-                    cf->params[i].struct_id = tp->fn_arg_sids[i];
+                    cf->params[i].struct_id = asid9;
 
 
 
@@ -13868,7 +13875,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                &ctx->mod->fns[tidx], tpl, i);
+                                &ctx->mod->fns[tidx], tpl, i, tp_types, tp_sids, tpl->type_param_count);
 
 
 
@@ -15813,7 +15820,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                                 infer_closure_params_from_host(ctx->mod,
 
-                                                             &ctx->mod->fns[tidx9], ptpl, i);
+                                                             &ctx->mod->fns[tidx9], ptpl, i, ptp, psid, ptpl->type_param_count);
 
                                 if (i < 16) {
 
@@ -16650,7 +16657,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                                    &ctx->mod->fns[tidx], tpl, i + 1);
+                                    &ctx->mod->fns[tidx], tpl, i + 1, tp_types, tp_sids, tpl->type_param_count);
 
 
 

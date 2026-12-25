@@ -2153,6 +2153,7 @@ static Value dyn_method(Lower *l, const RsExpr *e, Value recv,
     bool hidden = indirect_result(l, ret);
     Wire dest = hidden ? frame(l, ret) : WIRE_NONE;
     Binding result = (ret.kind == RS_TY_VOID || hidden) ? (Binding){0} : temporary(l, ret);
+
     unsigned end = label();
     size_t matched = 0;
 
@@ -10047,6 +10048,7 @@ static Value conditional(Lower *l, const RsExpr *e, Type t) {
     if (e->label && e->label_len) {
         Binding result = temporary(l, t);
         unsigned base = l->count;
+
         unsigned end = label();
         Loop loop;
         memset(&loop, 0, sizeof(loop));
@@ -10328,6 +10330,7 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                 argvals[i] = expression(l, e->u.call.args.items[i]);
             Binding result = ret.kind == RS_TY_VOID ? (Binding){0} : temporary(l, ret);
             Wire dest = indirect_result(l, ret) ? frame(l, ret) : WIRE_NONE;
+
             unsigned end = label();
             for (size_t fi = 0; fi < l->mod->fn_count; fi++) {
                 const RsFn *cf = &l->mod->fns[fi];
@@ -10336,22 +10339,37 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                 size_t call_arity = (cf->param_count >= cf->closure_cap_count)
                                         ? (cf->param_count - cf->closure_cap_count) : 0;
                 if (call_arity != argc) continue;
-                if (cf->ret_type != dd->fn_ret_type ||
-                    cf->ret_struct_id != dd->fn_ret_sid) continue;
-                bool bad_sig = false;
-                for (size_t pi = 0; pi < cf->param_count; pi++) {
-                    RsTypeKind ptk = cf->params[pi].type;
-                    if (ptk == RS_TY_UNKNOWN || ptk == RS_TY_INFER) {
-                        bad_sig = true;
-                        break;
-                    }
+                /* Return types must agree, treating unresolved and
+                 * same-family numeric returns as wildcards (inferred
+                 * closure returns are often recorded loosely). */
+                bool ret_ok9 = cf->ret_type == dd->fn_ret_type &&
+                    (cf->ret_struct_id == dd->fn_ret_sid ||
+                     !(cf->ret_type == RS_TY_STRUCT || cf->ret_type == RS_TY_ENUM ||
+                       cf->ret_type == RS_TY_PTR || cf->ret_type == RS_TY_SLICE ||
+                       cf->ret_type == RS_TY_ARRAY || cf->ret_type == RS_TY_TUPLE));
+                bool ret_num9 = cf->ret_type >= RS_TY_BOOL && cf->ret_type <= RS_TY_F64 &&
+                    dd->fn_ret_type >= RS_TY_BOOL && dd->fn_ret_type <= RS_TY_F64;
+                if (!ret_ok9 && !ret_num9 &&
+                    !rs_type_is_unresolved(cf->ret_type) &&
+                    !rs_type_is_unresolved(dd->fn_ret_type))
+                    continue;
+                /* An unresolved parameter type is a wildcard: the
+                 * closure param type is inferred from the expected
+                 * dyn Fn bound, which may not have been recorded on
+                 * the closure fn itself. The tv.hi index check below
+                 * still pins the exact callee. */
+                 bool bad_sig = false;
+
+                 for (size_t pi = 0; pi < cf->param_count; pi++) {
+                     RsTypeKind ptk = cf->params[pi].type;
+
                     if ((ptk == RS_TY_STRUCT || ptk == RS_TY_ENUM ||
                          ptk == RS_TY_PTR || ptk == RS_TY_SLICE) &&
                         cf->params[pi].struct_id < 0) {
                         /* Struct-like types without an id are still allowed for
                          * scalars only; unresolved placeholders are skipped. */
                     }
-                    if (pi < dd->fn_arg_count) {
+                    if (pi < dd->fn_arg_count && !rs_type_is_unresolved(cf->params[pi].type)) {
                         Type ct = param_type(&cf->params[pi]);
                         Type dt = type(dd->fn_arg_types[pi],
                                        dd->fn_arg_sids[pi]);
@@ -10371,14 +10389,14 @@ static Value lower_indirect_call(Lower *l, const RsExpr *e, Type ret) {
                 }
                 if (bad_sig) continue;
                 unsigned next = label();
-                branch(OP_BRZ, cmp(CC_NE, tv.hi, num((uint64_t)fi + 1)), next);
+                branch(OP_BRNZ, cmp(CC_NE, tv.hi, num((uint64_t)fi + 1)), next);
                 Wire argv[MAX_CALL_ARGS];
                 unsigned n = 0;
                 bool hidden = indirect_result(l, ret);
                 if (hidden) argv[n++] = dest;
                 for (size_t i = 0; i < argc; i++) {
                     Type pt = param_type(&cf->params[i]);
-                    Value av = convert(l, pt, argvals[i]);
+                    Value av = rs_type_is_unresolved(pt.kind) ? argvals[i] : convert(l, pt, argvals[i]);
                     if (cf->params[i].is_ref && !record(l, pt)) {
                         Wire tmp = frame(l, pt);
                         put(l, tmp, 0, av);

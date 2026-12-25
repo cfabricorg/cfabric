@@ -6695,6 +6695,24 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_dyn_fn_dispatch_and_bound_inference():
+    # Calling through a dyn Fn value dispatches to the closure
+    # (tag comparison), and a closure passed to a generic
+    # Fn-bounded parameter gets its argument type from the bound.
+    src = (
+        "trait ToPrimitive { fn to_int(&self) {} }\n"
+        "impl ToPrimitive for isize {}\n"
+        "fn doit<T, F>(val: T, f: &F) where F: Fn(T) { f(val); }\n"
+        "fn apply(f: &dyn Fn(i32) -> i32) -> i32 { f(0) }\n"
+        "fn main() {\n"
+        "    doit(0, &|x| { x.to_int(); });\n"
+        "    assert_eq!(apply(&|_x| 42), 42);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_placeholder_vec_push():
     # A Vec<_> with placeholder element type still initializes its
     # frame and accepts pushes (element type recovered from args).
@@ -7565,6 +7583,7 @@ def main():
     test_general_bound_return_payload_binding()
     test_general_macro_let_hygiene()
     test_general_placeholder_vec_push()
+    test_general_dyn_fn_dispatch_and_bound_inference()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()
