@@ -8470,6 +8470,34 @@ def test_general_tuple_pattern_drop_count():
     run_rs(src, expect_out="ok")
 
 
+def test_general_blanket_impl_primitive_receiver():
+    # Blanket impl `impl<T> MyTrait<T> for T where T: Default`
+    # called on a primitive receiver inside a generic fn: the
+    # checker must specialize the impl template instead of
+    # leaving the callee null (identity fallback in lowering).
+    src = (
+        "trait MyTrait<T> { fn get(&self) -> T; }\n"
+        "impl<T> MyTrait<T> for T where T: Default {\n"
+        "    fn get(&self) -> T { Default::default() }\n"
+        "}\n"
+        "#[derive(Copy, Clone)]\n"
+        "struct MyType { dummy: usize }\n"
+        "impl MyTrait<usize> for MyType {\n"
+        "    fn get(&self) -> usize { self.dummy }\n"
+        "}\n"
+        "fn test_eq<T, M>(m: M, v: T) where T: Eq + std::fmt::Debug, M: MyTrait<T> {\n"
+        "    assert_eq!(m.get(), v);\n"
+        "}\n"
+        "fn main() {\n"
+        "    test_eq(22_usize, 0_usize);\n"
+        "    let value = MyType { dummy: 278 };\n"
+        "    test_eq(value, value.dummy);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8798,6 +8826,7 @@ def main():
     test_general_const_str_pattern()
     test_general_struct_update_drops()
     test_general_tuple_pattern_drop_count()
+    test_general_blanket_impl_primitive_receiver()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
