@@ -7265,6 +7265,22 @@ static VValue parse_malloc_noscan(VParser *p, bool string_buffer, int at) {
     return buffer;
 }
 
+static VValue parse_vcalloc_heap(VParser *p, int at) {
+    if (!p->unsafe) cf_die(at, "V: vcalloc_heap requires unsafe");
+    VValue size = typed_expression(p, 1, VT_INT);
+    expect(p, ')', "')' after allocation size");
+    size = coerce(p, VT_INT, size, at, false);
+    VValue buffer = allocate_raw_bytes(p, size);
+    /* Heap records created this way have no field initializers: zero the
+     * allocation, matching V's vcalloc_heap contract. */
+    VValue count = size;
+    count.type = VT_USIZE;
+    VValue args[] = {buffer, constant(p, VT_INT, 0), count};
+    native_call(p, "memset", VT_POINTER, args, 3, 3);
+    buffer.type = typed_pointer_tag(VT_BYTE, 1, at);
+    return buffer;
+}
+
 /* Application allocations are append-only until exit, including across workers. */
 static void branch_on_application_address(VParser *p, VValue address, uint32_t found, uint32_t missing, int at) {
     uint32_t loop = label(p);
@@ -7604,6 +7620,8 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     bool string_buffer = module == V_BUILTIN_NAMESPACE && cf_str_eq(name.text, CF_STR_LIT("malloc_string_buffer"));
     if (id < 0 && local && (string_buffer || cf_str_eq(name.text, CF_STR_LIT("malloc_noscan"))))
         return parse_malloc_noscan(p, string_buffer, name.line);
+    if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("vcalloc_heap")))
+        return parse_vcalloc_heap(p, name.line);
     if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("free")))
         return free_raw_bytes(p, name.line);
     if (id < 0 && local && module == V_BUILTIN_NAMESPACE &&
