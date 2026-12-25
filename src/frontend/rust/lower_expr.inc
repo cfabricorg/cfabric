@@ -12174,6 +12174,15 @@ static Value expression(Lower *l, const RsExpr *e) {
 
                        l->mod->structs[l->mod->ptrs[bv.type.id].elem_struct_id].name_len, "Vec"))))) {
 
+                if (t.kind == RS_TY_PTR && t.id >= 0 &&
+                    (size_t)t.id < l->mod->ptr_count &&
+                    l->mod->ptrs[t.id].elem_type == RS_TY_STRUCT) {
+                    /* Thin &String/&Vec target: the result is the
+                     * place address, not the fat slice pair (which
+                     * pattern deref would misread as a String frame
+                     * at the data pointer). */
+                    return (Value){t, bv.w, WIRE_NONE};
+                }
                 Wire data9, len9;
 
 

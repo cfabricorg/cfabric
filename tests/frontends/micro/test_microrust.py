@@ -8293,6 +8293,27 @@ def test_general_dyn_generic_trait_ref_arg():
     run_rs(src, expect_out="Hi, Joe!\nHi, Mary!\ndone")
 
 
+def test_general_borrow_deref_string_pattern():
+    # match &**s / &*s against string literals: the reborrow
+    # returned the fat slice pair typed as thin &String, so
+    # pattern deref read the length from the data bytes (0) and
+    # the literal arm never matched.
+    src = (
+        "fn foo(s: &String) -> bool {\n"
+        "    match &**s {\n"
+        "        \"kitty\" => true,\n"
+        "        _ => false\n"
+        "    }\n"
+        "}\n"
+        "fn main() {\n"
+        "    assert!(foo(&\"kitty\".to_string()));\n"
+        "    assert!(!foo(&\"gata\".to_string()));\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8617,6 +8638,7 @@ def main():
     test_general_dyn_fnmut_ref_arg()
     test_general_multidispatch_get()
     test_general_dyn_generic_trait_ref_arg()
+    test_general_borrow_deref_string_pattern()
     test_general_unicode_escape_literals()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
