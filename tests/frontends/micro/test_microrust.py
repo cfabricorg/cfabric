@@ -9847,6 +9847,24 @@ def test_general_dyn_dst_field_dispatch():
     run_rs(src, expect_out="direct 32\nok")
 
 
+def test_general_generic_copy_slice_elem():
+    # Generic copies whose slice/array element type stayed inferred
+    # during mono inference get properly typed per-call specialized
+    # copies, without poisoning other instantiations sharing the
+    # same mono copy name.
+    src = (
+        "fn show<T: std::fmt::Debug>(obj: T) { println!(\"{:?}\", obj); }\n"
+        "fn main() {\n"
+        "    let abc = [1, 2, 3];\n"
+        "    show(&abc[..]);\n"
+        "    show(&[true, false][..]);\n"
+        "    show([(), ()]);\n"
+        "    show(&abc[..]);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="[1, 2, 3]\n[true, false]\n[(), ()]\n[1, 2, 3]")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10237,6 +10255,7 @@ def main():
     test_general_fnmut_move_capture_persists()
     test_general_transmute_ptr_int_address()
     test_general_dyn_dst_field_dispatch()
+    test_general_generic_copy_slice_elem()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

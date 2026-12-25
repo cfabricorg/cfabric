@@ -149,3 +149,4 @@ issue-21486.rs
 unboxed-closures-infer-fnmut-move.rs
 tag-align-dyn-variants.rs
 issue-23261.rs
+issue-8898.rs

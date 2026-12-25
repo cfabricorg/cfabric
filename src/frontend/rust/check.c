@@ -4892,10 +4892,15 @@ static bool check_type_has_unresolved(const RsModule *mod, RsTypeKind ty,
             mod, mod->ptrs[sid].elem_type, mod->ptrs[sid].elem_struct_id,
             depth + 1);
     if (ty == RS_TY_SLICE && sid >= 0 &&
-        (size_t)sid < mod->slice_count)
+        (size_t)sid < mod->slice_count) {
+        const RsSliceDef *sld9 = &mod->slices[sid];
+        /* A slice whose element stayed inferred (created by mono
+         * inference before checking) counts as unresolved even
+         * though the slice kind itself is resolved. */
+        if (rs_type_is_unresolved(sld9->elem_type)) return true;
         return check_type_has_unresolved(
-            mod, mod->slices[sid].elem_type, mod->slices[sid].elem_struct_id,
-            depth + 1);
+            mod, sld9->elem_type, sld9->elem_struct_id, depth + 1);
+    }
     if (ty == RS_TY_TUPLE && sid >= 0 &&
         (size_t)sid < mod->tuple_count) {
         const RsTupleDef *td = &mod->tuples[sid];
@@ -4911,7 +4916,21 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
                                          const RsExpr *recv,
                                          const RsExprList *args,
                                          const RsExpr *call_e) {
-    if (!fn || (!fn->generic_impl_body && fn->type_param_count == 0) || fn->param_count > 16) return fn;
+    if (!fn || fn->param_count > 16) return fn;
+    if (!fn->generic_impl_body && fn->type_param_count == 0) {
+        /* Concrete mono copies: still specialize when a parameter
+         * type is deep-unresolved (e.g. slice with inferred element
+         * from mono inference) so callers get a properly typed copy
+         * instead of poisoning the shared copy in place. */
+        bool deep9 = false;
+        for (size_t pi9 = 0; pi9 < fn->param_count; pi9++)
+            if (check_type_has_unresolved(ctx->mod, fn->params[pi9].type,
+                                          fn->params[pi9].struct_id, 0) ||
+                (fn->params[pi9].type == RS_TY_ARRAY &&
+                 rs_type_is_unresolved(fn->params[pi9].elem_type)))
+                deep9 = true;
+        if (!deep9) return fn;
+    }
     RsParam tmp[16];
     int recv_tp_idx9 = fn->param_count > 0
         ? rs_type_param_sid_index(fn->params[0].struct_id) : -1;
@@ -4929,7 +4948,17 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
         size_t pi = ai + (recv ? 1 : 0);
         if (pi >= fn->param_count) break;
         const RsExpr *arg = args->items[ai];
-        if (!arg || rs_type_is_unresolved(tmp[pi].type) == 0) continue;
+        if (!arg) continue;
+        /* Patch shallow-unresolved params, and deep-unresolved
+         * ones (e.g. slice with inferred element from mono) when
+         * the argument has the same kind. */
+        if (!rs_type_is_unresolved(tmp[pi].type) &&
+            !(tmp[pi].type == arg->type &&
+              (check_type_has_unresolved(ctx->mod, tmp[pi].type,
+                                         tmp[pi].struct_id, 0) ||
+               (tmp[pi].type == RS_TY_ARRAY &&
+                rs_type_is_unresolved(tmp[pi].elem_type)))))
+            continue;
         if (rs_type_is_unresolved(arg->type) || arg->type == RS_TY_VOID)
             continue;
         tmp[pi].type = arg->type;
@@ -6963,7 +6992,26 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         check_fn_once(ctx->mod, (RsFn *)nfn7);
                 }
             }
-            if (fn->generic_impl_body)
+            /* Deep-unresolved params (e.g. slice with inferred
+             * element from mono inference) need a fresh specialized
+             * copy: in-place patching would poison other call sites
+             * sharing this mono copy. */
+            bool deep_unres9 = false;
+            for (size_t pi9 = 0; pi9 < fn->param_count &&
+                                pi9 < e->u.call.args.count; pi9++) {
+                const RsExpr *a9 = e->u.call.args.items[pi9];
+                if (a9 && (check_type_has_unresolved(
+                                ctx->mod, fn->params[pi9].type,
+                                fn->params[pi9].struct_id, 0) ||
+                           (fn->params[pi9].type == RS_TY_ARRAY &&
+                            rs_type_is_unresolved(
+                                fn->params[pi9].elem_type))) &&
+                    !rs_type_is_unresolved(a9->type) &&
+                    !check_type_has_unresolved(
+                        ctx->mod, a9->type, a9->struct_id, 0))
+                    deep_unres9 = true;
+            }
+            if (fn->generic_impl_body || deep_unres9)
                 fn = specialize_shared_fn(ctx, fn, NULL, &e->u.call.args, e);
             else
                 refine_callee_params_from_args(ctx->mod, fn, &e->u.call.args);
