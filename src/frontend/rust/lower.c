@@ -596,6 +596,7 @@ static Value zero_value(Lower *l, Type t);
 #define ITER_FLAG_DONE 2
 #define ITER_FLAG_INCL 4
 #define ITER_FLAG_BACKINIT 8
+#define ITER_FLAG_OPEN 16
 
 #include "lower_numeric.inc"
 #include "lower_calls.inc"

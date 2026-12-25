@@ -332,25 +332,38 @@ static Value convert(Lower *l, Type t, Value v) {
         return convert(l, t, value(scalar(RS_TY_I64), out));
     }
     if (t.kind == RS_TY_STRUCT && from.kind == RS_TY_STRUCT &&
-        from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
         t.id >= 0 && (size_t)t.id < l->mod->struct_count &&
-        l->mod->structs[t.id].iter_def > 0 &&
-        (lower_container_name_starts(l->mod->structs[from.id].name,
-                                      l->mod->structs[from.id].name_len, "Vec") ||
-         lower_container_name_starts(l->mod->structs[from.id].name,
-                                      l->mod->structs[from.id].name_len, "VecDeque"))) {
-        /* A Vec value materialized as an iterator struct starts at the front
-         * with no flags set. */
-        int did = l->mod->structs[t.id].iter_def - 1;
-        Wire handle = load(scalar(RS_TY_PTR), v.w, 0);
+        from.id >= 0 && (size_t)from.id < l->mod->struct_count &&
+        l->mod->structs[from.id].iter_def > 0 &&
+        (size_t)(l->mod->structs[from.id].iter_def - 1) <
+            l->mod->iter_count &&
+        l->mod->iters[l->mod->structs[from.id].iter_def - 1].kind ==
+            RS_ITER_RANGE &&
+        l->mod->structs[t.id].iter_def == 0 &&
+        l->mod->structs[t.id].name_len >= 5 &&
+        memcmp(l->mod->structs[t.id].name, "Range", 5) == 0) {
+        /* Range iter value -> Range/RangeTo/RangeFrom/RangeFull
+         * struct: fill start/end fields by name. */
+        const RsIterDef *idf =
+            &l->mod->iters[l->mod->structs[from.id].iter_def - 1];
+        Type it = type(idf->item_type, idf->item_sid);
+        Layout tl = layout(l, t);
         Wire dest = frame(l, t);
-        copy_bytes(dest, WIRE_NONE, layout(l, t).size);
-        store(scalar(RS_TY_PTR), offset(dest, ITER_OFF_PTR), 0,
-              vec_data_of(l, handle));
-        store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0,
-              vec_len_of(l, handle));
-        store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0,
-              num((uint64_t)did + 1));
+
+        copy_bytes(dest, WIRE_NONE, tl.size);
+        for (size_t fi9 = 0; fi9 < l->mod->structs[t.id].field_count; fi9++) {
+            const RsStructField *fld9 = &l->mod->structs[t.id].fields[fi9];
+            Value bv9;
+
+            if (fld9->name_len == 5 && memcmp(fld9->name, "start", 5) == 0)
+                bv9 = record(l, it) ? value(it, load(scalar(RS_TY_PTR), v.w, ITER_OFF_STATE))
+                                      : fetch(l, it, offset(v.w, ITER_OFF_STATE), 0);
+            else if (fld9->name_len == 3 && memcmp(fld9->name, "end", 3) == 0)
+                bv9 = record(l, it) ? value(it, load(scalar(RS_TY_PTR), v.w, ITER_OFF_SECOND))
+                                      : fetch(l, it, offset(v.w, ITER_OFF_SECOND), 0);
+            else continue;
+            put(l, dest, (int)tl.offsets[fi9], convert(l, field_type(fld9), bv9));
+        }
         return value(t, dest);
     }
     if (t.kind == RS_TY_STRUCT &&

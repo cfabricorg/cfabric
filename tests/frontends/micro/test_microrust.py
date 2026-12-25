@@ -6759,6 +6759,7 @@ def test_general_range_values_equality():
         "    assert!(test(RangeFull) == (RangeFull));\n"
         "    assert!((Test(1)..Test(5)) == (Test(1)..Test(5)));\n"
         "    assert!((1..5) != (1..6));\n"
+        "    let mut cnt = 0; for i in (3_usize..).take(3) { cnt += i; } assert_eq!(cnt, 12);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )

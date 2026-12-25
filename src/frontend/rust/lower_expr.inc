@@ -3907,6 +3907,7 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
         (void)rev;
         Wire is_rev = op2(OP_AND, flags, num(ITER_FLAG_REV));
         Wire is_incl = op2(OP_AND, flags, num(ITER_FLAG_INCL));
+        Wire is_open = op2(OP_AND, flags, num(ITER_FLAG_OPEN));
         unsigned fwd = label(), ret = label();
         branch(OP_BRZ, is_rev, fwd);
         /* reverse: done when cur < lo */
@@ -3933,11 +3934,18 @@ static Value iter_next_option(Lower *l, int iter_def_id, Wire iter_base) {
             Binding past_b = temporary(l, scalar(RS_TY_BOOL));
             unsigned incl_lbl = label(), past_done = label();
             branch(OP_BRNZ, is_incl, incl_lbl);
+            unsigned open_lbl = label();
+
+            branch(OP_BRNZ, is_open, open_lbl);
             set(l, past_b, value(scalar(RS_TY_BOOL), cmp(CC_GE, cur.w, hi.w)));
             jump(past_done);
             mark(incl_lbl);
             set(l, past_b, value(scalar(RS_TY_BOOL), cmp(CC_GT, cur.w, hi.w)));
+            jump(past_done);
+            mark(open_lbl);
+            set(l, past_b, value(scalar(RS_TY_BOOL), num(0)));
             mark(past_done);
+
             Wire past = get(l, past_b).w;
             unsigned have = label();
             branch(OP_BRZ, past, have);
@@ -4737,7 +4745,7 @@ static Value iter_repeat(Lower *l, const RsExpr *e, Type rt) {
     const RsIterDef *def = &l->mod->iters[did];
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, num(0));
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)did + 1));
-    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, num(-1));
+    store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, num(INT64_MAX));
     Value val = expression(l, e->u.call.args.items[0]);
     Type it = type(def->item_type, def->item_sid);
     iter_store_value(l, dest, ITER_OFF_STATE, it, convert(l, it, val));
@@ -4798,11 +4806,13 @@ static Value iter_range(Lower *l, const RsExpr *e) {
      * must not leak garbage into equality/clone copies. */
     copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
     int did = l->mod->structs[e->struct_id].iter_def - 1;
-    Wire flags = e->u.range_expr.inclusive ? num(ITER_FLAG_INCL) : num(0);
+    Wire flags = num(e->u.range_expr.inclusive ? ITER_FLAG_INCL : 0);
+    if (!e->u.range_expr.hi) flags = op2(OP_OR, flags, num(ITER_FLAG_OPEN));
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_FLAGS), 0, flags);
     store(scalar(RS_TY_U32), offset(dest, ITER_OFF_DESC), 0, num((uint64_t)did + 1));
     Value lo = e->u.range_expr.lo ? expression(l, e->u.range_expr.lo) : value(it, num(0));
-    Value hi = e->u.range_expr.hi ? expression(l, e->u.range_expr.hi) : value(it, num(0));
+    Value hi = e->u.range_expr.hi ? expression(l, e->u.range_expr.hi)
+                           : value(it, num(uns(it) ? -1 : INT64_MAX));
     if ((rs_type_is_unresolved(it.kind) ||
          ((it.kind == RS_TY_STRUCT || it.kind == RS_TY_ENUM ||
            it.kind == RS_TY_PTR || it.kind == RS_TY_SLICE ||
@@ -4814,6 +4824,10 @@ static Value iter_range(Lower *l, const RsExpr *e) {
     iter_store_value(l, dest, ITER_OFF_STATE, it, lo);
     iter_store_value(l, dest, ITER_OFF_SECOND, it, hi);
     iter_store_value(l, dest, ITER_OFF_POS, it, lo);
+        if (!e->u.range_expr.hi) {
+            /* Open-ended range: length is unbounded for len()/take(). */
+            store(scalar(RS_TY_USIZE), offset(dest, ITER_OFF_LEN), 0, num(INT64_MAX));
+        } else 
         if (it.kind >= RS_TY_BOOL && it.kind <= RS_TY_F64) {
         Binding n = temporary(l, scalar(RS_TY_USIZE));
         unsigned empty = label(), done = label();
