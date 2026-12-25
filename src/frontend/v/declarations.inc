@@ -678,6 +678,11 @@ static VType inference_array_call(VParser *p, VType type, VToken member, VLexer 
         if (payload) result = array_tag(payload, 0, member.line);
     } else if (cf_str_eq(member.text, CF_STR_LIT("filter")))
         result = array_tag(array_of(type).element, 0, member.line);
+    else if (cf_str_eq(member.text, CF_STR_LIT("first")) ||
+             cf_str_eq(member.text, CF_STR_LIT("last")) ||
+             (!array_of(type).length && (cf_str_eq(member.text, CF_STR_LIT("pop")) ||
+                                         cf_str_eq(member.text, CF_STR_LIT("pop_left")))))
+        result = array_of(type).element;
     else if (cf_str_eq(member.text, CF_STR_LIT("sorted")) ||
              cf_str_eq(member.text, CF_STR_LIT("sorted_with_compare")))
         result = array_of(type).length ? array_tag(array_of(type).element, 0, member.line) : type;
@@ -864,6 +869,7 @@ static VType inference_named_operand(VParser *p, VToken name, VLexer *argument, 
         VType result = inference_call_result(p, module, name, VT_VOID, args, depth + 1);
         if (!result && imported >= 0)
             result = inference_call_result(p, (uint16_t)imported, name, VT_VOID, args, depth + 1);
+        if (!result && imported < 0 && branch_hint_name(name.text)) result = VT_BOOL;
         return inference_call_path(p, result, argument, depth);
     }
     if (!type && (argument->token.kind == ',' || argument->token.kind == ')')) {

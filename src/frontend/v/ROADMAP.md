@@ -318,7 +318,8 @@ an array with existing slices, leaving their backing live in its owning scope.
 `trim(n)` preserves capacity for an unshared array and copies the retained
 prefix when slices exist. Negative lengths raise a runtime diagnostic.
 `first()` and `last()` read the endpoint element with its array element type.
-Both panic on an empty array.
+Both panic on an empty array. `typeof` infers the element type of `first()`,
+`last()`, `pop()` and `pop_left()` without evaluating the call.
 `pop()` returns the last element and shortens a mutable dynamic array.
 Existing slices retain their contents when the array detaches. Popping
 an empty array raises a runtime diagnostic.
@@ -737,9 +738,11 @@ original string for a one-element array.
 malformed byte, using the same UTF-8 validation as `split('')`.
 String literals accept `\uHHHH` and `\UHHHHHHHH` for Unicode scalar values.
 Rune literals accept single-digit octal escapes such as `\0` and three-digit
-byte escapes such as `\000`. They retain their rune type in local variables
-and match arms. Bytes can be compared with runes and tested for membership
-in rune arrays.
+byte escapes such as `\000`. A single byte escape gives its unsigned value,
+so `\377` and `\xff` both represent rune 255. Multiple byte escapes in a
+rune literal must encode one UTF-8 code point. Rune literals retain their
+rune type in local variables and match arms. Bytes can be compared with
+runes and tested for membership in rune arrays.
 `[]rune.string()` encodes to one application-owned UTF-8 buffer and replaces
 invalid scalar values with U+FFFD.
 `utf32_decode_to_buffer` encodes into a caller-provided byte buffer.

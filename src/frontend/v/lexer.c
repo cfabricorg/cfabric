@@ -318,6 +318,8 @@ uint32_t v_rune_value(VToken token) {
     const char *p = token.text.ptr + 1, *end = token.text.ptr + token.text.len - 1;
     bool unicode = false;
     uint32_t code = rune_byte(&p, end, token.line, &unicode);
+    // A lone byte escape names its numeric value. Multiple bytes encode UTF-8.
+    if (p == end && token.text.ptr[1] == '\\' && !unicode) return code;
     if (!unicode && code >= 0x80) {
         unsigned extra;
         if (code >= 0xc2 && code <= 0xdf) extra = 1;

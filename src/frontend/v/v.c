@@ -7566,6 +7566,10 @@ static VValue parse_dump(VParser *p, int at);
 static VValue variable_address(VParser *p, int at);
 #include "process_lowering.inc"
 
+static bool branch_hint_name(CfStr name) {
+    return cf_str_eq(name, CF_STR_LIT("_likely_")) || cf_str_eq(name, CF_STR_LIT("_unlikely_"));
+}
+
 static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     if (module == V_MATH_MODULE) return math_call(p, name);
     bool local = module == current_module(p);
@@ -7609,8 +7613,7 @@ static VValue parse_call(VParser *p, VToken name, uint16_t module) {
     }
     if (id < 0) id = specialize_function(p, module, name, VT_VOID, false);
     if (id < 0 && local && cf_str_eq(name.text, CF_STR_LIT("dump"))) return parse_dump(p, name.line);
-    if (id < 0 && local &&
-        (cf_str_eq(name.text, CF_STR_LIT("_likely_")) || cf_str_eq(name.text, CF_STR_LIT("_unlikely_")))) {
+    if (id < 0 && local && branch_hint_name(name.text)) {
         VValue condition = typed_expression(p, 1, VT_BOOL);
         require_type(name.line, VT_BOOL, condition);
         expect(p, ')', "')' after branch hint condition");

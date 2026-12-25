@@ -361,7 +361,7 @@ static bool write_insert(FILE *out, const char *path) {
 
 static void standard_headers(FILE *out) {
     /* V's hosted C preamble exposes these standard declarations. */
-    fputs("#include <stdint.h>\n#include <signal.h>\n"
+    fputs("#include <stdint.h>\n#include <stdlib.h>\n#include <signal.h>\n"
           "#ifndef _WIN32\n#include <pthread.h>\n#include <sys/select.h>\n"
           "#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
           "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);

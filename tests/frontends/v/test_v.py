@@ -453,6 +453,7 @@ fn main() {
     assert '\a\b\f\v\044' == '\x07\x08\x0c\x0b$'
     assert '\44x' == r'\44x'
     assert '\0x'.len == 2
+    assert int(`\x80`) == 128 && `\xff` == rune(255) && `\377` == `\xff`
     assert `🚀` == `\U0001f680` && `★` == `\u2605`
     assert `★` == `\xe2\x98\x85` && `★` == `\342\230\205`
 }
@@ -3760,6 +3761,19 @@ fn main() {
     assert hooks.add(counter.value, 5) == 6
 }
 """)
+    run(CFABRIC, "--lang=v", "-e", r"""
+fn main() {
+    assert typeof(_likely_(false)).name == 'bool'
+    assert typeof(_unlikely_(true)).name == 'bool'
+    fixed := [u16(4), 5]!
+    assert typeof(fixed.first()).name == 'u16'
+    assert typeof(fixed.last()).name == 'u16'
+    mut words := ['hello']
+    assert typeof(words.pop()).name == 'string'
+    assert typeof(words.pop_left()).name == 'string'
+    assert words.len == 1
+}
+""")
     for source, diagnostic in (
         ("fn main() { values := [1]\nvalues << 2 }", "cannot append to immutable"),
         ("fn main() { mut values := [1]!\nvalues << 2 }", "cannot append to a fixed array"),
@@ -6697,6 +6711,7 @@ static inline int32_t header_socket(void) { return SOCK_DGRAM; }
 """)
         (root / "pointer delta.h").write_text(
             "#include <stddef.h>\n"
+            "static inline void *header_alloc(void) { return malloc(1); }\n"
             "#define HEADER_OFFSET INT64_C(0x100000000)\n"
             "static inline ptrdiff_t header_wide(ptrdiff_t input) { return input - HEADER_OFFSET; }"
         )
