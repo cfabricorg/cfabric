@@ -1381,6 +1381,17 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
         if (found > 0) return 1;
         if (found < 0) glob_private = 1;
     }
+    /* Lexical scope chain: enclosing modules are in scope. */
+    {
+        int parent = s_mg.modules[module].parent;
+        if (parent >= 0) {
+            int found = mg_lookup_scope_depth_ns(from_module, parent, name,
+                                                 len, out, depth + 1, want,
+                                                 err, errsz);
+            if (found > 0) return 1;
+            if (found < 0) glob_private = 1;
+        }
+    }
     if (saw_private || glob_private) {
         if (out) memset(out, 0, sizeof(*out));
         if (err && errsz)
