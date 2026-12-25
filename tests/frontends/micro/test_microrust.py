@@ -9133,6 +9133,20 @@ def test_general_generic_slice_arg_from_vec():
     run_rs(src, expect_out="ok")
 
 
+def test_general_float_parse():
+    # str::parse::<f64> handles fractions, signs and exponents.
+    src = (
+        "fn main() {\n"
+        "    assert_eq!(\"3.1415\".parse::<f64>().unwrap(), 3.1415);\n"
+        "    assert_eq!(\"-2.5\".parse::<f64>().unwrap(), -2.5);\n"
+        "    assert_eq!(\"1.5e2\".parse::<f64>().unwrap(), 150.0);\n"
+        "    assert!(\"abc\".parse::<f64>().is_err());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9492,6 +9506,7 @@ def main():
     test_general_default_ufcs_fn_local_import()
     test_general_placeholder_vec_annotation()
     test_general_generic_slice_arg_from_vec()
+    test_general_float_parse()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

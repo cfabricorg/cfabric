@@ -1753,6 +1753,51 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
                 Type pt = variant_type(&ped->variants[okv]);
                 bool is_signed = pt.kind >= RS_TY_I8 && pt.kind <= RS_TY_I64;
                 bool is_unsigned = pt.kind >= RS_TY_U8 && pt.kind <= RS_TY_USIZE;
+                if (pt.kind == RS_TY_F32 || pt.kind == RS_TY_F64) {
+                    /* Float parse via libc strtod on a copied,
+                     * NUL-terminated buffer; full consumption of the
+                     * slice (and at least one char) decides Ok/Err. */
+                    Wire bufsz9 = op2(OP_ADD, s.hi, num(1));
+                    Wire buf9 = call(l, true, runtime_alloc_fn("malloc", 1, true), scalar(RS_TY_PTR), &bufsz9, 1);
+                    Wire endp9 = call(l, true, runtime_alloc_fn("malloc", 1, true), scalar(RS_TY_PTR), (Wire[]){num(8)}, 1);
+                    Wire iw9 = call(l, true, runtime_alloc_fn("malloc", 1, true), scalar(RS_TY_PTR), (Wire[]){num(8)}, 1);
+                    store(scalar(RS_TY_U64), endp9, 0, num(0));
+                    store(scalar(RS_TY_U64), iw9, 0, num(0));
+                    {
+                        unsigned loop9 = label(), done9 = label();
+                        mark(loop9);
+                        branch(OP_BRNZ, cmp(CC_GE, load(scalar(RS_TY_U64), iw9, 0), s.hi), done9);
+                        {
+                            Wire i9 = load(scalar(RS_TY_U64), iw9, 0);
+                            Wire b9 = load(scalar(RS_TY_U8), op2(OP_ADD, s.w, i9), 0);
+                            store(scalar(RS_TY_U8), op2(OP_ADD, buf9, i9), 0, b9);
+                        }
+                        store(scalar(RS_TY_U64), iw9, 0, op2(OP_ADD, load(scalar(RS_TY_U64), iw9, 0), num(1)));
+                        jump(loop9);
+                        mark(done9);
+                        store(scalar(RS_TY_U8), op2(OP_ADD, buf9, s.hi), 0, num(0));
+                    }
+                    Wire sargs9[2] = { buf9, endp9 };
+                    Wire dv9 = call(l, true, runtime_alloc_fn("strtod", 2, true), scalar(RS_TY_F64), sargs9, 2);
+                    Wire consumed9 = op2(OP_SUB, load(scalar(RS_TY_PTR), endp9, 0), buf9);
+                    Wire dest9 = frame(l, t);
+                    Layout lr9 = layout(l, t);
+                    unsigned iserr9 = label(), end99 = label();
+                    branch(OP_BRNZ, cmp(CC_NE, consumed9, s.hi), iserr9);
+                    branch(OP_BRZ, consumed9, iserr9);
+                    store(scalar(RS_TY_I32), dest9, 0, num(okv));
+                    put(l, dest9, (int)lr9.offsets[0], convert(l, pt, value(scalar(RS_TY_F64), dv9)));
+                    jump(end99);
+                    mark(iserr9);
+                    store(scalar(RS_TY_I32), dest9, 0, num(errv));
+                    {
+                        unsigned esz9 = layout(l, variant_type(&ped->variants[errv])).size;
+                        for (unsigned off9 = 0; off9 < esz9; off9 += 8)
+                            store(scalar(RS_TY_U64), offset(dest9, (int)lr9.offsets[0] + (int)off9), 0, num(0));
+                    }
+                    mark(end99);
+                    return value(t, dest9);
+                }
                 if (is_signed || is_unsigned ||
                     pt.kind == RS_TY_ISIZE || pt.kind == RS_TY_USIZE) {
                     unsigned bits = width(pt);
