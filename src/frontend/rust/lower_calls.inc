@@ -228,7 +228,12 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
                                        (int)p->name_len, p->name);
             Type t = type(p->type, p->struct_id);
             Binding *bp = &l->locals[li];
-            Value v = convert(l, t, get(l, *bp));
+            Value v = get(l, *bp);
+            /* By-ref record capture: pass the host frame itself;
+             * converting to the (possibly placeholder) sibling
+             * instance would copy the frame and lose aliasing. */
+            if (!(p->is_ref && record(l, t) && record(l, v.type)))
+                v = convert(l, t, v);
             if (p->is_ref && !record(l, t) && !pair(t)) {
                 if (!bp->memory) {
                     Wire mem = frame(l, t);

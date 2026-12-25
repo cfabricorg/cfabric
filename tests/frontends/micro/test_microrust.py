@@ -6695,6 +6695,21 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_placeholder_vec_push():
+    # A Vec<_> with placeholder element type still initializes its
+    # frame and accepts pushes (element type recovered from args).
+    src = (
+        "fn main() {\n"
+        "    let mut v: Vec<_> = vec![];\n"
+        "    v.push(7);\n"
+        "    assert_eq!(v[0], 7);\n"
+        "    assert_eq!(v.len(), 1);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_macro_let_hygiene():
     # A let binding introduced by a macro template must not capture
     # identifiers from the call-site fragment, and template-internal
@@ -7549,6 +7564,7 @@ def main():
     test_general_deref_string_slice_compare()
     test_general_bound_return_payload_binding()
     test_general_macro_let_hygiene()
+    test_general_placeholder_vec_push()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

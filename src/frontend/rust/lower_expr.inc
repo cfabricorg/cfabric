@@ -746,6 +746,17 @@ static Value vec_literal(Lower *l, const RsExpr *e, Type t) {
     Type et = scalar(RS_TY_I64);
     if (sd->template_arg_count >= 1)
         et = type(sd->template_args[0], sd->template_arg_sids[0]);
+    if (rs_type_is_unresolved(et.kind) && !e->u.vec_lit.is_repeat &&
+        e->u.vec_lit.elems.count == 0) {
+        /* Empty vec! with a placeholder element type: still
+         * initialize the frame so the binding is memory-backed
+         * (pushes through captures must alias the same buffer). */
+        Wire dest = frame(l, t);
+
+        vec_init_field(l, dest, scalar(RS_TY_I64), num(0));
+        return value(t, dest);
+    }
+
     if (rs_type_is_unresolved(et.kind)) {
         /* Recover the element type from the first element expression
          * (e.g. Vec<()> where the checker left the argument INFER). */
@@ -2611,6 +2622,47 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
 }
 
 static Value iter_slice_from_def(Lower *l, Value s, int def_id);
+/* A Vec receiver whose element type stayed a placeholder (Vec<_>
+ * closure capture): recover the element type from the method
+ * argument so container lowering can proceed instead of bailing. */
+static bool vec_placeholder_elem(Lower *l, const RsExpr *e,
+                                 const RsExprList *list, Type st, Type *et_out) {
+    if (st.kind != RS_TY_STRUCT || st.id < 0 ||
+        (size_t)st.id >= l->mod->struct_count)
+        return false;
+    const RsStructDef *sd = &l->mod->structs[st.id];
+    if (!(lower_container_name_starts(sd->name, sd->name_len, "Vec") ||
+          lower_container_name_starts(sd->name, sd->name_len, "VecDeque")))
+        return false;
+    if (sd->template_arg_count < 1 ||
+        !rs_type_is_unresolved(sd->template_args[0]))
+        return false;
+    const char *mn = e->u.method_call.name;
+    size_t ml = e->u.method_call.name_len;
+    if (list->count == 1 &&
+        (named(mn, ml, "push") || named(mn, ml, "push_back"))) {
+        Type at = expr_type(list->items[0]);
+        *et_out = rs_type_is_unresolved(at.kind) ? scalar(RS_TY_I64) : at;
+        return true;
+    }
+    if (list->count == 1 &&
+        (named(mn, ml, "extend") || named(mn, ml, "extend_from_slice"))) {
+        Type st2 = expr_type(list->items[0]);
+        Type vet;
+        if (lower_vec_info(l, st2, &vet)) {
+            *et_out = vet;
+            return true;
+        }
+        if (st2.kind == RS_TY_SLICE || st2.kind == RS_TY_ARRAY) {
+            *et_out = element(l, st2);
+            return true;
+        }
+        *et_out = scalar(RS_TY_I64);
+        return true;
+    }
+    return false;
+}
+
 static Value vec_method(Lower *l, const RsExpr *e, Value a,
                         const RsExprList *list, bool *handled) {
     *handled = false;
@@ -2623,9 +2675,10 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
             const RsPtrDef *pd = &l->mod->ptrs[a.type.id];
             if (pd->elem_type != RS_TY_STRUCT || pd->elem_struct_id < 0 ||
                 (size_t)pd->elem_struct_id >= l->mod->struct_count ||
-                !lower_vec_info(l, type(RS_TY_STRUCT, pd->elem_struct_id), &et))
+                !lower_vec_info(l, type(RS_TY_STRUCT, pd->elem_struct_id), &et) &&
+                                !vec_placeholder_elem(l, e, list, type(RS_TY_STRUCT, pd->elem_struct_id), &et))
                 return unit();
-        } else {
+        } else if (!vec_placeholder_elem(l, e, list, a.type, &et)) {
             return unit();
         }
     }
