@@ -9303,6 +9303,41 @@ def test_general_hashmap_basics():
     )
 
 
+def test_general_nested_const_patterns():
+    # Nested const/unit-variant subpatterns must test (not bind or
+    # crash): Some(None) vs Some(Some(1)), const NONE/NEW_FALSE fields.
+    src = (
+        "enum Direction { North, East, South, West }\n"
+        "struct NewBool(bool);\n"
+        "struct Foo { bar: Option<Direction>, baz: NewBool }\n"
+        "const NONE: Option<Direction> = None;\n"
+        "const NEW_FALSE: NewBool = NewBool(false);\n"
+        "fn main() {\n"
+        "    let r = match Some(Some(Direction::North)) {\n"
+        "        Some(NONE) => 1,\n"
+        "        Some(Some(Direction::North)) => 2,\n"
+        "        _ => 9,\n"
+        "    };\n"
+        "    println!(\"r={}\", r);\n"
+        "    let s = match Some(None) {\n"
+        "        Some(None) => 1,\n"
+        "        _ => 9,\n"
+        "    };\n"
+        "    println!(\"s={}\", s);\n"
+        "    let t = match (Foo { bar: Some(Direction::West), "
+        "baz: NewBool(true) }) {\n"
+        "        Foo { bar: NONE, baz: NEW_FALSE } => 1,\n"
+        "        Foo { bar: _, baz: NEW_FALSE } => 2,\n"
+        "        Foo { bar: Some(Direction::West), "
+        "baz: NewBool(true) } => 3,\n"
+        "        _ => 9,\n"
+        "    };\n"
+        "    println!(\"t={}\", t);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="r=2\ns=1\nt=3")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9670,6 +9705,7 @@ def main():
     test_general_bound_solving()
     test_general_plain_const_pattern_value()
     test_general_hashmap_basics()
+    test_general_nested_const_patterns()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

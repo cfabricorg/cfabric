@@ -9992,6 +9992,32 @@ static bool pattern_is_const_var(const RsModule *mod, const RsExpr *e) {
            rs_find_const(mod, e->u.var.name, e->u.var.len) >= 0;
 }
 
+/* A subpattern VAR is a binding only when it is neither a const nor a
+ * unit variant of the expected type (e.g. `None` inside `Some(None)`,
+ * or a bare direction variant in a struct field). */
+static bool pattern_arg_is_binding(Lower *l, const RsExpr *arg, Type subj_t) {
+    if (!arg || arg->kind != RS_EXPR_VAR ||
+        pattern_is_const_var(l->mod, arg))
+        return false;
+    if (subj_t.kind == RS_TY_ENUM && subj_t.id >= 0 &&
+        (size_t)subj_t.id < l->mod->enum_count) {
+        const RsEnumDef *ed = &l->mod->enums[subj_t.id];
+        int vid = rs_find_enum_variant(ed, arg->u.var.name, arg->u.var.len);
+        if (vid >= 0 && !ed->variants[vid].has_payload) return false;
+        return true;
+    }
+    if (arg->u.var.len > 0 && arg->u.var.name[0] >= 'A' &&
+        arg->u.var.name[0] <= 'Z') {
+        for (size_t ei = 0; ei < l->mod->enum_count; ei++) {
+            int vid = rs_find_enum_variant(&l->mod->enums[ei],
+                                           arg->u.var.name, arg->u.var.len);
+            if (vid >= 0 && !l->mod->enums[ei].variants[vid].has_payload)
+                return false;
+        }
+    }
+    return true;
+}
+
 static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     if (!lo) return num(1);
     /* A diverging subject (`match (return) { .. }`) never actually
@@ -10112,10 +10138,10 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
             if (lo->u.path.is_struct_lit) {
                 for (size_t i = 0; i < lo->u.path.field_count; i++) {
                     const RsFieldInit *f = &lo->u.path.fields[i];
-                    if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
                     unsigned fid = f->index;
                     if (fid >= psd->field_count) continue;
                     Type ft = field_type(&psd->fields[fid]);
+                    if (pattern_arg_is_binding(l, f->value, ft)) continue;
                     Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fid]);
                     Wire cond = pattern_value(l, fv, f->value);
                     test = op2(OP_AND, test, cond);
@@ -10123,15 +10149,15 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
             } else if (lo->u.path.is_call) {
                 for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++) {
                     const RsExpr *el = lo->u.path.args.items[i];
-                    if (el->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, el)) continue;
                     Type ft = field_type(&psd->fields[i]);
+                    if (pattern_arg_is_binding(l, el, ft)) continue;
                     Value fv = fetch(l, ft, pv.w, (int)pr.offsets[i]);
                     Wire cond = pattern_value(l, fv, el);
                     test = op2(OP_AND, test, cond);
                 }
             }
         } else if (lo->u.path.is_call && lo->u.path.args.count == 1 &&
-                   !(lo->u.path.args.items[0]->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo->u.path.args.items[0]))) {
+                   !pattern_arg_is_binding(l, lo->u.path.args.items[0], variant_type(ev))) {
             Type pt = variant_type(ev);
             if (pt.kind != RS_TY_VOID && !rs_type_is_unresolved(pt.kind) &&
                 !(pt.kind == RS_TY_TUPLE && pt.id < 0)) {
@@ -10149,10 +10175,10 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
         Wire test = num(1);
         for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
             const RsFieldInit *f = &lo->u.struct_lit.fields[i];
-            if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
             unsigned fid = f->index;
             if (fid >= psd->field_count) continue;
             Type ft = field_type(&psd->fields[fid]);
+            if (pattern_arg_is_binding(l, f->value, ft)) continue;
             Value fv = fetch(l, ft, subject.w, (int)sr.offsets[fid]);
             Wire cond = pattern_value(l, fv, f->value);
             test = op2(OP_AND, test, cond);
@@ -10165,8 +10191,8 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
         Wire test = num(1);
         for (size_t i = 0; i < td->count && i < lo->u.tuple_lit.elems.count; i++) {
             const RsExpr *el = lo->u.tuple_lit.elems.items[i];
-            if (el->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, el)) continue;
             Type ft = tuple_elem_type(td, i);
+            if (pattern_arg_is_binding(l, el, ft)) continue;
             Value fv = fetch(l, ft, subject.w, r.offsets[i]);
             Wire cond = pattern_value(l, fv, el);
             test = op2(OP_AND, test, cond);
@@ -10179,6 +10205,50 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
     }
     if (lo->kind == RS_EXPR_PATH && lo->u.path.is_call)
         return num(1);
+    if (lo->kind == RS_EXPR_VAR && pattern_is_const_var(l->mod, lo) &&
+        subject.type.kind == RS_TY_ENUM && subject.type.id >= 0 &&
+        (size_t)subject.type.id < l->mod->enum_count) {
+        /* Const enum subpattern (e.g. `Some(NONE)`): comparing against
+         * the materialized const value mistypes the payload when the
+         * const's enum instance differs from the subject's. Compare
+         * structurally through the const initializer instead. */
+        int ci9 = rs_find_const(l->mod, lo->u.var.name, lo->u.var.len);
+        const RsExpr *init9 = ci9 >= 0 ? l->mod->consts[ci9].value : NULL;
+        while (init9 && init9->kind == RS_EXPR_BORROW)
+            init9 = init9->u.borrow.expr;
+        if (init9 && init9->kind == RS_EXPR_PATH && init9->u.path.member) {
+            const RsEnumDef *ed9 = &l->mod->enums[subject.type.id];
+            int vid9 = rs_find_enum_variant(ed9, init9->u.path.member,
+                                            init9->u.path.member_len);
+            if (vid9 >= 0) {
+                Wire test9 = cmp(CC_EQ, tag(l, subject), num(vid9));
+                const RsEnumVariant *ev9 = &ed9->variants[vid9];
+                if (ev9->has_payload && init9->u.path.is_call &&
+                    init9->u.path.args.count == 1) {
+                    Type pt9 = variant_type(ev9);
+                    if (pt9.kind != RS_TY_VOID &&
+                        !rs_type_is_unresolved(pt9.kind)) {
+                        Value pv9 = fetch(l, pt9, subject.w,
+                                          layout(l, subject.type).offsets[0]);
+                        Wire cond9 = pattern_value(
+                            l, pv9, init9->u.path.args.items[0]);
+                        test9 = op2(OP_AND, test9, cond9);
+                    }
+                }
+                return test9;
+            }
+        }
+    }
+    if (lo->kind == RS_EXPR_VAR && pattern_is_const_var(l->mod, lo)) {
+        /* Const patterns compare structurally through the const
+         * initializer: materializing the const value can mistype it
+         * (UNKNOWN) when its type instance differs from the subject's. */
+        int ci8 = rs_find_const(l->mod, lo->u.var.name, lo->u.var.len);
+        const RsExpr *init8 = ci8 >= 0 ? l->mod->consts[ci8].value : NULL;
+        while (init8 && init8->kind == RS_EXPR_BORROW)
+            init8 = init8->u.borrow.expr;
+        if (init8 && init8 != lo) return pattern_value(l, subject, init8);
+    }
     Value lower = expression(l, lo);
     if (subject.type.kind == RS_TY_PTR && subject.type.id >= 0 &&
         (size_t)subject.type.id < l->mod->ptr_count &&
@@ -10564,10 +10634,10 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
             if (lo->u.path.is_struct_lit) {
                 for (size_t i = 0; i < lo->u.path.field_count; i++) {
                     const RsFieldInit *f = &lo->u.path.fields[i];
-                    if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
                     unsigned fid = f->index;
                     if (fid >= psd->field_count) continue;
                     Type ft = field_type(&psd->fields[fid]);
+                    if (pattern_arg_is_binding(l, f->value, ft)) continue;
                     Value fv = fetch(l, ft, pv.w, (int)pr.offsets[fid]);
                     Wire eq = pattern_value(l, fv, f->value);
                     test = op2(OP_AND, test, eq);
@@ -10575,15 +10645,15 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
             } else if (lo->u.path.is_call) {
                 for (size_t i = 0; i < lo->u.path.args.count && i < psd->field_count; i++) {
                     const RsExpr *el = lo->u.path.args.items[i];
-                    if (el->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, el)) continue;
                     Type ft = field_type(&psd->fields[i]);
+                    if (pattern_arg_is_binding(l, el, ft)) continue;
                     Value fv = fetch(l, ft, pv.w, (int)pr.offsets[i]);
                     Wire eq = pattern_value(l, fv, el);
                     test = op2(OP_AND, test, eq);
                 }
             }
         } else if (lo->u.path.is_call && lo->u.path.args.count == 1 &&
-                   !(lo->u.path.args.items[0]->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, lo->u.path.args.items[0]))) {
+                   !pattern_arg_is_binding(l, lo->u.path.args.items[0], variant_type(ev))) {
             Type pt = variant_type(ev);
             if (pt.kind != RS_TY_VOID && !rs_type_is_unresolved(pt.kind) &&
                 !(pt.kind == RS_TY_TUPLE && pt.id < 0)) {
@@ -10601,10 +10671,10 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
         Wire test = num(1);
         for (size_t i = 0; i < lo->u.struct_lit.field_count; i++) {
             const RsFieldInit *f = &lo->u.struct_lit.fields[i];
-            if (f->value->kind == RS_EXPR_VAR && !pattern_is_const_var(l->mod, f->value)) continue;
             unsigned fid = f->index;
             if (fid >= psd->field_count) continue;
             Type ft = field_type(&psd->fields[fid]);
+            if (pattern_arg_is_binding(l, f->value, ft)) continue;
             Value fv = fetch(l, ft, subject.w, (int)sr.offsets[fid]);
             Wire eq = pattern_value(l, fv, f->value);
             test = op2(OP_AND, test, eq);
@@ -10657,6 +10727,50 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     }
     if (lo->kind == RS_EXPR_PATH && lo->u.path.is_call)
         return num(1);
+    if (lo->kind == RS_EXPR_VAR && pattern_is_const_var(l->mod, lo) &&
+        subject.type.kind == RS_TY_ENUM && subject.type.id >= 0 &&
+        (size_t)subject.type.id < l->mod->enum_count) {
+        /* Const enum subpattern (e.g. `Some(NONE)`): comparing against
+         * the materialized const value mistypes the payload when the
+         * const's enum instance differs from the subject's. Compare
+         * structurally through the const initializer instead. */
+        int ci9 = rs_find_const(l->mod, lo->u.var.name, lo->u.var.len);
+        const RsExpr *init9 = ci9 >= 0 ? l->mod->consts[ci9].value : NULL;
+        while (init9 && init9->kind == RS_EXPR_BORROW)
+            init9 = init9->u.borrow.expr;
+        if (init9 && init9->kind == RS_EXPR_PATH && init9->u.path.member) {
+            const RsEnumDef *ed9 = &l->mod->enums[subject.type.id];
+            int vid9 = rs_find_enum_variant(ed9, init9->u.path.member,
+                                            init9->u.path.member_len);
+            if (vid9 >= 0) {
+                Wire test9 = cmp(CC_EQ, tag(l, subject), num(vid9));
+                const RsEnumVariant *ev9 = &ed9->variants[vid9];
+                if (ev9->has_payload && init9->u.path.is_call &&
+                    init9->u.path.args.count == 1) {
+                    Type pt9 = variant_type(ev9);
+                    if (pt9.kind != RS_TY_VOID &&
+                        !rs_type_is_unresolved(pt9.kind)) {
+                        Value pv9 = fetch(l, pt9, subject.w,
+                                          layout(l, subject.type).offsets[0]);
+                        Wire cond9 = pattern_value(
+                            l, pv9, init9->u.path.args.items[0]);
+                        test9 = op2(OP_AND, test9, cond9);
+                    }
+                }
+                return test9;
+            }
+        }
+    }
+    if (lo->kind == RS_EXPR_VAR && pattern_is_const_var(l->mod, lo)) {
+        /* Const patterns compare structurally through the const
+         * initializer: materializing the const value can mistype it
+         * (UNKNOWN) when its type instance differs from the subject's. */
+        int ci8 = rs_find_const(l->mod, lo->u.var.name, lo->u.var.len);
+        const RsExpr *init8 = ci8 >= 0 ? l->mod->consts[ci8].value : NULL;
+        while (init8 && init8->kind == RS_EXPR_BORROW)
+            init8 = init8->u.borrow.expr;
+        if (init8 && init8 != lo) return pattern_value(l, subject, init8);
+    }
     Value lower = expression(l, lo);
     if (!p->is_range) return binary(l, RS_BIN_EQ, subject, lower).w;
     Wire ge = binary(l, RS_BIN_GE, subject, lower).w;
