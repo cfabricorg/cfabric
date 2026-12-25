@@ -2678,17 +2678,8 @@ static int run_v_linked(const char *input, int argc, char **argv, int prog_arg_s
 }
 #endif
 
-static pid_t start_link_input(const char *source, const char *object, bool parallel,
+static int compile_link_input(const char *source, const char *object, bool parallel,
                               const char *const *vala_paths, int vala_count) {
-    /* A failed translation unit exits in cf_die. Keep it in a child so the
-     * driver can still remove all the staged files. */
-    pid_t worker = fork();
-    if (worker < 0) {
-        fprintf(stderr, "cfabric: cannot start compiler: %s\n", strerror(errno));
-        return -1;
-    }
-    if (worker) return worker;
-
     /* A multi-TU build already has a pool. Keep per-object parallelism available
      * when the caller provides an explicit CF_OBJECT_JOBS setting. */
     if (parallel && setenv("CF_OBJECT_JOBS", "1", 0) != 0)
@@ -2699,7 +2690,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
 #if CF_FRONTEND_VALA
     if (vala_count > 1) {
         vala_compile_files(vala_paths, vala_count);
-        _exit(write_hosted_object(object));
+        return write_hosted_object(object);
     }
 #else
     (void)vala_paths;
@@ -2712,7 +2703,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     const char *text = language == CF_LANG_V ? NULL : cf_load_source(source);
     if (!text && language != CF_LANG_V) {
         fprintf(stderr, "%s\n", g_cf.last_err);
-        _exit(1);
+        return 1;
     }
 #if CF_FRONTEND_RUST
     rust_set_crate_graph_path(g_rust_crate_graph);
@@ -2726,11 +2717,25 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     cf_frontend_compile(language, text, source);
 #if CF_FRONTEND_V
     if (language == CF_LANG_V) {
-        if (!write_v_link_manifest(object)) _exit(1);
-        _exit(write_standalone_object(object));
+        if (!write_v_link_manifest(object)) return 1;
+        return write_standalone_object(object);
     }
 #endif
-    _exit(write_link_object(object, language));
+    return write_link_object(object, language);
+}
+
+static pid_t start_link_input(const char *source, const char *object, bool parallel,
+                              const char *const *vala_paths, int vala_count) {
+    /* A failed translation unit exits in cf_die. Keep it in a child so the
+     * driver can still remove all the staged files. */
+    pid_t worker = fork();
+    if (worker < 0) {
+        fprintf(stderr, "cfabric: cannot start compiler: %s\n", strerror(errno));
+        return -1;
+    }
+    if (worker) return worker;
+
+    _exit(compile_link_input(source, object, parallel, vala_paths, vala_count));
 }
 
 static int link_native(char *const inputs[], int count, const char *output, bool shared, int jobs) {
@@ -2904,6 +2909,11 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     int active = 0;
     for (int i = 0; i < count && rc == 0; i++) {
         if (!args[i + first] || args[i + first] == inputs[i]) continue;
+        if (cf_safe_enabled()) {
+            rc = compile_link_input(inputs[i], args[i + first], false,
+                                    vala_paths, i == first_vala ? vala_count : 0);
+            continue;
+        }
         pid_t pid = start_link_input(inputs[i], args[i + first], jobs > 1,
                                      vala_paths, i == first_vala ? vala_count : 0);
         if (pid < 0) {
@@ -4582,7 +4592,7 @@ int main(int argc, char **argv) {
 
     CfLanguage lang = input_language(input_arg);
     if (lang == CF_LANG_WRENNATIVE) {
-        g_cf.allow_buffer_growth = true;
+        g_cf.allow_buffer_growth = !cf_safe_enabled();
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
     }
     const char *source = input_arg;

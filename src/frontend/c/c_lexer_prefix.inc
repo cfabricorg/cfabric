@@ -31,6 +31,7 @@ static void release_lex_prefix(void) {
 }
 
 static void try_lex_prefix(void) {
+    if (cf_safe_enabled()) return;
     /* Adjacent strings can cross a newline. A statement terminator between
      * the two halves keeps tokenization independent of the unread suffix. */
     size_t end = s_pp_output.len;

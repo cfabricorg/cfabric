@@ -201,7 +201,7 @@ static void arm_release_object_batches(void) {
 }
 
 void cf_arm64_object_pipeline_begin(bool trace, bool try_source) {
-    if (CF_DEBUG || g_cf.lib_mode || (g_cf.cli_flags & CLI_DUMP_NETLIST) || getenv("CF_OPT_TRACE")) return;
+    if (cf_safe_enabled() || CF_DEBUG || g_cf.lib_mode || (g_cf.cli_flags & CLI_DUMP_NETLIST) || getenv("CF_OPT_TRACE")) return;
     const char *jobs = getenv("CF_OBJECT_JOBS");
     if (!jobs && g_cf.tok_count < 150000) return;
     int workers = jobs ? atoi(jobs) : cf_hw_threads();
