@@ -15001,6 +15001,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                    int tpl_idx9 = (int)(tpl - ctx->mod->fns);
                     rs_subst_generic_type(ctx->mod, &inst.ret_type,
 
 
@@ -15017,6 +15018,9 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                    /* Substitution may instantiate generic impls,
+                     * reallocating mod->fns: re-derive tpl. */
+                    tpl = &ctx->mod->fns[tpl_idx9];
                     rs_clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
 
 
@@ -17764,6 +17768,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                    int tpl_idx9 = (int)(tpl - ctx->mod->fns);
                     rs_subst_generic_type(ctx->mod, &inst.ret_type,
 
 
@@ -17780,6 +17785,9 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
+                    /* Substitution may instantiate generic impls,
+                     * reallocating mod->fns: re-derive tpl. */
+                    tpl = &ctx->mod->fns[tpl_idx9];
                     rs_clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
 
 
