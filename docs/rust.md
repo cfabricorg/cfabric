@@ -67,8 +67,9 @@ signature, so progress is comparable between runs. `--min-pass N` turns the
 pass count into a gate.
 
 Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
-**493/500** (the first 220 all pass); the full 1269 selected files of
-`1.1.0/run-pass` score **1102/1269**. This corpus is not a target to pass
+**499/500**; the full 1269 selected files of
+`1.1.0/run-pass` score was **1102/1269** at the 493/500 baseline
+(only generic-static-methods remains in the first 500). This corpus is not a target to pass
 completely - many tests exercise std APIs or pre-1.0 syntax the frontend
 does not implement on purpose. The value is in the repeating causes; the
 top signatures are runtime assertion failures, crashes
