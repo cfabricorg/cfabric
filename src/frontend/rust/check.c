@@ -4813,9 +4813,49 @@ static void reserve_fn_slots(RsModule *mod, size_t extra) {
     mod->fn_cap = ncap;
 }
 
+/* Deep unresolved check (placeholder template arguments included),
+ * mirroring mono_type_has_unresolved in mono.c. */
+static bool check_type_has_unresolved(const RsModule *mod, RsTypeKind ty,
+                                      int sid, int depth) {
+    if (depth > 8) return false;
+    if (rs_type_is_unresolved(ty)) return true;
+    if (ty == RS_TY_STRUCT && sid >= 0 &&
+        (size_t)sid < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[sid];
+        if (sd->is_instance)
+            for (size_t k = 0; k < sd->template_arg_count && k < 8; k++)
+                if (check_type_has_unresolved(mod, sd->template_args[k],
+                                              sd->template_arg_sids[k],
+                                              depth + 1))
+                    return true;
+    }
+    if (ty == RS_TY_ENUM && sid >= 0 &&
+        (size_t)sid < mod->enum_count) {
+        const RsEnumDef *ed = &mod->enums[sid];
+        if (ed->is_instance)
+            for (size_t k = 0; k < ed->template_arg_count && k < 8; k++)
+                if (check_type_has_unresolved(mod, ed->template_args[k],
+                                              ed->template_arg_sids[k],
+                                              depth + 1))
+                    return true;
+    }
+    if (ty == RS_TY_PTR && sid >= 0 &&
+        (size_t)sid < mod->ptr_count)
+        return check_type_has_unresolved(
+            mod, mod->ptrs[sid].elem_type, mod->ptrs[sid].elem_struct_id,
+            depth + 1);
+    if (ty == RS_TY_SLICE && sid >= 0 &&
+        (size_t)sid < mod->slice_count)
+        return check_type_has_unresolved(
+            mod, mod->slices[sid].elem_type, mod->slices[sid].elem_struct_id,
+            depth + 1);
+    return false;
+}
+
 static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
-                                        const RsExpr *recv,
-                                        const RsExprList *args) {
+                                         const RsExpr *recv,
+                                         const RsExprList *args,
+                                         const RsExpr *call_e) {
     if (!fn || (!fn->generic_impl_body && fn->type_param_count == 0) || fn->param_count > 16) return fn;
     RsParam tmp[16];
     int recv_tp_idx9 = fn->param_count > 0
@@ -4904,7 +4944,52 @@ static const RsFn *specialize_shared_fn(RsCheckCtx *ctx, const RsFn *fn,
             tpt[recv_tp_idx9] = tmp[0].type;
             tpsid[recv_tp_idx9] = tmp[0].struct_id;
         }
-        rs_subst_generic_type(ctx->mod, &cf.ret_type, &cf.ret_struct_id,
+                /* Bind any remaining type params from the expected return
+         * type (e.g. `map<U>` called where Vec<String> is expected:
+         * U occurs only in the return type and the closure bound,
+         * so neither params nor receiver can bind it). */
+        /* Expected type: the call expr's contextualized type, or
+         * the enclosing fn's return for a tail call whose expr type
+         * was already substituted with placeholders by mono. */
+        RsTypeKind exp_ty9 = call_e ? call_e->type : RS_TY_INFER;
+        int exp_sid9 = call_e ? call_e->struct_id : -1;
+        RsTypeKind exp_ety9 = call_e ? call_e->elem_type : RS_TY_INFER;
+        int exp_esid9 = call_e ? call_e->elem_struct_id : -1;
+        if (call_e && ctx->fn && ctx->fn->body.tail == call_e &&
+            (rs_type_is_unresolved(exp_ty9) ||
+             check_type_has_unresolved(ctx->mod, exp_ty9, exp_sid9, 0)) &&
+            !rs_type_is_unresolved(ctx->fn->ret_type) &&
+            !check_type_has_unresolved(ctx->mod, ctx->fn->ret_type,
+                                       ctx->fn->ret_struct_id, 0)) {
+            exp_ty9 = ctx->fn->ret_type;
+            exp_sid9 = ctx->fn->ret_struct_id;
+        }
+        if (call_e && !rs_type_is_unresolved(exp_ty9) &&
+            exp_ty9 != RS_TY_VOID &&
+            !check_type_has_unresolved(ctx->mod, exp_ty9, exp_sid9, 0)) {
+            RsTypeKind tpt_save[8];
+            int tpsid_save[8];
+            RsTypeKind telems9[8];
+            int telemsids9[8];
+            for (size_t k = 0; k < 8; k++) {
+                tpt_save[k] = tpt[k];
+                tpsid_save[k] = tpsid[k];
+                telems9[k] = RS_TY_INFER;
+                telemsids9[k] = -1;
+            }
+            infer_tpl_type_arg(ctx->mod, fn->ret_type, fn->ret_struct_id,
+                               RS_TY_INFER, -1, exp_ty9,
+                               exp_sid9, exp_ety9,
+                               exp_esid9, tpt, tpsid,
+                               telems9, telemsids9);
+            for (size_t k = 0; k < fn->type_param_count; k++) {
+                if (!rs_type_is_unresolved(tpt_save[k])) {
+                    tpt[k] = tpt_save[k];
+                    tpsid[k] = tpsid_save[k];
+                }
+            }
+        }
+rs_subst_generic_type(ctx->mod, &cf.ret_type, &cf.ret_struct_id,
                               NULL, NULL, NULL, tpt, tpsid,
                               fn->type_param_count, fn->span);
         for (size_t i = 0; i < fn->param_count; i++)
@@ -6395,7 +6480,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
                 rs_type_is_unresolved(fn->ret_type) &&
 
-                !rs_type_is_unresolved(e->type))
+                !rs_type_is_unresolved(e->type) &&
+                (rs_type_is_unresolved(fn->ret_type) ||
+                 check_type_has_unresolved(ctx->mod, fn->ret_type,
+                                           fn->ret_struct_id, 0)))
 
                 want_inst7 = true;
 
@@ -6410,13 +6498,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 int ges7[8];
                 size_t ga7[8];
                 for (size_t ti7 = 0; ti7 < 8; ti7++) {
+                    /* Seed from the mono copy's concrete template
+                     * arguments so re-instantiation keeps them; only
+                     * the placeholder slot(s) get rebound below. */
+                    bool seeded7 = fn->mono_instantiated &&
+                        ti7 < fn->template_arg_count &&
+                        !check_type_has_unresolved(
+                            ctx->mod, fn->template_args[ti7],
+                            fn->template_arg_sids[ti7], 0);
                     gt7[ti7] = ti7 < e->explicit_type_count
-                                   ? e->explicit_types[ti7] : RS_TY_INFER;
+                                   ? e->explicit_types[ti7]
+                                   : seeded7 ? fn->template_args[ti7]
+                                             : RS_TY_INFER;
                     gs7[ti7] = ti7 < e->explicit_type_count
-                                   ? e->explicit_sids[ti7] : -1;
-                    ge7[ti7] = RS_TY_INFER;
-                    ges7[ti7] = -1;
-                    ga7[ti7] = 0;
+                                   ? e->explicit_sids[ti7]
+                                   : seeded7 ? fn->template_arg_sids[ti7]
+                                             : -1;
+                    ge7[ti7] = seeded7 ? fn->template_arg_elem_types[ti7]
+                                       : RS_TY_INFER;
+                    ges7[ti7] = seeded7 ? fn->template_arg_elem_sids[ti7]
+                                        : -1;
+                    ga7[ti7] = ti7 < fn->template_arg_count && seeded7
+                                   ? fn->template_arg_array_lens[ti7]
+                                   : 0;
                 }
                 if (e->explicit_type_count == 0) {
 
@@ -6427,7 +6531,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
 
                         for (size_t k7 = 0; k7 < fn->template_arg_count && k7 < 8; k7++) {
 
-                            if (rs_type_is_unresolved(fn->template_args[k7])) { rpi7 = (int)k7; break; }
+                            if (check_type_has_unresolved(
+                                    ctx->mod, fn->template_args[k7],
+                                    fn->template_arg_sids[k7], 0)) {
+                                rpi7 = (int)k7;
+                                break;
+                            }
 
                         }
 
@@ -6438,10 +6547,63 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
 
                     if (rpi7 >= 0 && rpi7 < 8) {
-
-                        gt7[rpi7] = e->type;
-
-                        gs7[rpi7] = e->struct_id;
+                        /* Bind the placeholder from the expected
+                         * result type by matching the declared
+                         * return shape (Vec<U> vs Vec<String>), not
+                         * by taking the whole expected type. The
+                         * enclosing fn's return is the expected type
+                         * for a tail call whose own expr type was
+                         * already substituted with the placeholder. */
+                        RsTypeKind exp_ty7 = e->type;
+                        int exp_sid7 = e->struct_id;
+                        RsTypeKind exp_ety7 = e->elem_type;
+                        int exp_esid7 = e->elem_struct_id;
+                        if ((rs_type_is_unresolved(exp_ty7) ||
+                             check_type_has_unresolved(ctx->mod, exp_ty7,
+                                                       exp_sid7, 0)) &&
+                            ctx->fn && ctx->fn->body.tail == e &&
+                            !check_type_has_unresolved(ctx->mod,
+                                                       ctx->fn->ret_type,
+                                                       ctx->fn->ret_struct_id, 0)) {
+                            exp_ty7 = ctx->fn->ret_type;
+                            exp_sid7 = ctx->fn->ret_struct_id;
+                        }
+                        if (!rs_type_is_unresolved(exp_ty7) &&
+                            !check_type_has_unresolved(ctx->mod, exp_ty7,
+                                                       exp_sid7, 0)) {
+                            RsTypeKind gt_save7[8];
+                            int gs_save7[8];
+                            RsTypeKind ge_save7[8];
+                            int ges_save7[8];
+                            for (size_t k7 = 0; k7 < 8; k7++) {
+                                gt_save7[k7] = gt7[k7];
+                                gs_save7[k7] = gs7[k7];
+                                ge_save7[k7] = ge7[k7];
+                                ges_save7[k7] = ges7[k7];
+                            }
+                            infer_tpl_type_arg(
+                                ctx->mod, fn->ret_type, fn->ret_struct_id,
+                                RS_TY_INFER, -1, exp_ty7, exp_sid7, exp_ety7,
+                                exp_esid7, gt7, gs7, ge7, ges7);
+                            for (size_t k7 = 0; k7 < 8; k7++) {
+                                if (!rs_type_is_unresolved(gt_save7[k7]) &&
+                                    !check_type_has_unresolved(
+                                        ctx->mod, gt_save7[k7], gs_save7[k7], 0)) {
+                                    gt7[k7] = gt_save7[k7];
+                                    gs7[k7] = gs_save7[k7];
+                                    ge7[k7] = ge_save7[k7];
+                                    ges7[k7] = ges_save7[k7];
+                                }
+                            }
+                            /* Bare type-param return: the whole
+                             * expected type is the argument. */
+                            if (rs_type_is_unresolved(gt7[rpi7])) {
+                                gt7[rpi7] = exp_ty7;
+                                gs7[rpi7] = exp_sid7;
+                                ge7[rpi7] = exp_ety7;
+                                ges7[rpi7] = exp_esid7;
+                            }
+                        }
 
                     }
 
@@ -6465,7 +6627,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             if (fn->generic_impl_body)
-                fn = specialize_shared_fn(ctx, fn, NULL, &e->u.call.args);
+                fn = specialize_shared_fn(ctx, fn, NULL, &e->u.call.args, e);
             else
                 refine_callee_params_from_args(ctx->mod, fn, &e->u.call.args);
             if (fn->inferred_ret && !fn->checked &&
@@ -10566,7 +10728,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             if (fn->generic_impl_body)
-                fn = specialize_shared_fn(ctx, fn, NULL, &e->u.path.args);
+                fn = specialize_shared_fn(ctx, fn, NULL, &e->u.path.args, e);
             else
                 refine_callee_params_from_args(ctx->mod, fn, &e->u.path.args);
             e->callee = fn;
@@ -11697,13 +11859,13 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             &e->u.method_call.args, false);
                         if (tpl9)
                             pfn = specialize_shared_fn(
-                                ctx, tpl9, mrecv, &e->u.method_call.args);
+                                ctx, tpl9, mrecv, &e->u.method_call.args, e);
                     }
                 }
                 if (pfn && (pfn->generic_impl_body ||
                             pfn->type_param_count > 0))
                     pfn = specialize_shared_fn(ctx, pfn, mrecv,
-                                               &e->u.method_call.args);
+                                               &e->u.method_call.args, e);
                 if (pfn && pfn->param_count == e->u.method_call.args.count + 1) {
                     e->callee = pfn;
                     e->u.method_call.recv_is_ref = pfn->params[0].is_ref;
@@ -13766,8 +13928,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             fake9.struct_id = isid9;
 
                             const RsFn *cp9 = specialize_shared_fn(ctx, tpl9, &fake9,
-
-                                                     &e->u.method_call.args);
+                                                     &e->u.method_call.args, NULL);
                                                      /* Not a generic copy for reachability purposes: dyn
                                                       * dispatch cannot reach it through callee links. */
                                                      if (cp9) ((RsFn *)cp9)->emitted_generic_copy = false;
@@ -16887,7 +17048,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         cf9->name[cf9->name_len - mlen9 - 2] != '_')
                         continue;
                     fn = specialize_shared_fn(ctx, cf9, recv,
-                                                &e->u.method_call.args);
+                    &e->u.method_call.args, e);
                     if (fn) break;
                 }
             }
@@ -17387,7 +17548,27 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                    fn->param_count - 1, e->u.method_call.args.count);
         }
         if (fn->generic_impl_body || fn->type_param_count > 0)
-            fn = specialize_shared_fn(ctx, fn, recv, &e->u.method_call.args);
+            fn = specialize_shared_fn(ctx, fn, recv, &e->u.method_call.args, e);
+        /* Mono copies created with a placeholder type argument (e.g.
+         * map<U> with U inferred only from the expected return type)
+         * bypass specialize above: re-specialize from the template
+         * when the copy's return type still contains unresolved
+         * placeholders and the expected type can bind them. */
+        if (fn->mono_instantiated && fn->template_fidx >= 0 &&
+            (size_t)fn->template_fidx < ctx->mod->fn_count &&
+            fn->template_fidx != (int)(fn - ctx->mod->fns) &&
+            check_type_has_unresolved(ctx->mod, fn->ret_type,
+                                      fn->ret_struct_id, 0)) {
+            const RsFn *tpl9 = &ctx->mod->fns[fn->template_fidx];
+            if (tpl9->type_param_count > 0 || tpl9->generic_impl_body) {
+                const RsFn *nfn9 = specialize_shared_fn(
+                    ctx, tpl9, recv, &e->u.method_call.args, e);
+                if (nfn9 && !check_type_has_unresolved(
+                                ctx->mod, nfn9->ret_type,
+                                nfn9->ret_struct_id, 0))
+                    fn = nfn9;
+            }
+        }
         /* Patch unresolved parameter types from the receiver and
 
          * arguments: template fns directly, and mono copies whose
@@ -19029,6 +19210,42 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
                                            RS_SHIM_CHECK_METHOD_FALLBACK,
                                            "closure return type unknown");
             fn->ret_struct_id = -1;
+        }
+    }
+    /* Mono copies whose declared return still contains unresolved
+     * placeholders (a type param mono could not infer, e.g. map<U>
+     * from a closure): bind them from the checked body tail type,
+     * mirroring inferred_ret handling above. */
+    if (!fn->inferred_ret && fn->mono_instantiated && fn->body.tail &&
+        check_type_has_unresolved(mod, fn->ret_type, fn->ret_struct_id, 0) &&
+        !rs_type_is_unresolved(fn->body.tail->type) &&
+        fn->body.tail->type != RS_TY_VOID &&
+        !check_type_has_unresolved(mod, fn->body.tail->type,
+                                    fn->body.tail->struct_id, 0)) {
+        RsTypeKind targs9[8];
+        int tsids9[8];
+        RsTypeKind telems9[8];
+        int telemsids9[8];
+        for (size_t k = 0; k < 8; k++) {
+            targs9[k] = RS_TY_INFER;
+            tsids9[k] = -1;
+            telems9[k] = RS_TY_INFER;
+            telemsids9[k] = -1;
+        }
+        infer_tpl_type_arg(mod, fn->ret_type, fn->ret_struct_id,
+                           RS_TY_INFER, -1, fn->body.tail->type,
+                           fn->body.tail->struct_id,
+                           fn->body.tail->elem_type,
+                           fn->body.tail->elem_struct_id, targs9, tsids9,
+                           telems9, telemsids9);
+        RsTypeKind nrty9 = fn->ret_type;
+        int nrsid9 = fn->ret_struct_id;
+        if (rs_subst_generic_type_ex(mod, &nrty9, &nrsid9, NULL, NULL, NULL,
+                                     targs9, tsids9, 8, fn->span, telems9,
+                                     telemsids9, NULL) &&
+            !check_type_has_unresolved(mod, nrty9, nrsid9, 0)) {
+            fn->ret_type = nrty9;
+            fn->ret_struct_id = nrsid9;
         }
     }
     s_ctor_module_id = saved_ctor_mod;

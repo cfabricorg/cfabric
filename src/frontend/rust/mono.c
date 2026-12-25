@@ -17844,6 +17844,21 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
                                              tpl->type_param_count, tpl->span);
 
+                    /* Record template linkage (this manual copy path
+                     * left template_fidx zeroed) so the checker can
+                     * re-specialize placeholders mono could not infer
+                     * (e.g. map<U> bound only by the expected return
+                     * type at the call site). */
+                    inst.template_fidx = (int)(tpl - ctx->mod->fns);
+                    inst.template_arg_count = tpl->type_param_count;
+                    for (size_t k9 = 0; k9 < tpl->type_param_count && k9 < 8; k9++) {
+                        inst.template_args[k9] = tp_types[k9];
+                        inst.template_arg_sids[k9] = tp_sids[k9];
+                        inst.template_arg_elem_types[k9] = RS_TY_INFER;
+                        inst.template_arg_elem_sids[k9] = -1;
+                        inst.template_arg_array_lens[k9] = 0;
+                    }
+
 
 
                     if (ctx->mod->fn_count == ctx->mod->fn_cap) {
