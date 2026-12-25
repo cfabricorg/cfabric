@@ -8583,6 +8583,22 @@ def test_general_deep_recursion_frame_size():
     run_rs(src, expect_out="ok")
 
 
+def test_general_lifetime_field_deref():
+    # Dereferencing a &'a T struct field: the pointee type comes
+    # from the field's recorded elem type when the ptr def still
+    # carries the placeholder.
+    src = (
+        "#[derive(Copy, Clone)]\n"
+        "struct Box<'a, T:'a> { t: &'a T }\n"
+        "fn main() {\n"
+        "    let b1 = Box { t: &3 };\n"
+        "    assert!(*b1.t == 3);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8916,6 +8932,7 @@ def main():
     test_general_trait_method_value_dispatch()
     test_general_deferred_method_resolution()
     test_general_deep_recursion_frame_size()
+    test_general_lifetime_field_deref()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

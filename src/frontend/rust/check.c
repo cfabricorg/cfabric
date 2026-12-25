@@ -5629,6 +5629,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsPtrDef *pd = &ctx->mod->ptrs[e->u.unary.operand->struct_id];
             e->type = pd->elem_type;
             e->struct_id = pd->elem_struct_id;
+            /* Field-carried pointer types (&'a T fields) record the
+             * concrete element on the operand expr while the ptr def
+             * keeps the placeholder: prefer the operand's elem. */
+            if (rs_type_is_unresolved(e->type) &&
+                !rs_type_is_unresolved(e->u.unary.operand->elem_type)) {
+                e->type = e->u.unary.operand->elem_type;
+                e->struct_id = e->u.unary.operand->elem_struct_id;
+            }
             e->elem_type = e->u.unary.operand->elem_type;
             e->elem_struct_id = e->u.unary.operand->elem_struct_id;
             e->array_len = e->u.unary.operand->array_len;
