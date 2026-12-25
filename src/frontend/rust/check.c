@@ -15953,6 +15953,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
             }
+            if (is_vec_like && e->u.method_call.args.count == 1 &&
+                ((cml == 7 && memcmp(cmn, "connect", 7) == 0) ||
+                 (cml == 4 && memcmp(cmn, "join", 4) == 0))) {
+                /* Vec::connect / Vec::join produce a String;
+                 * lowering implements them in vec_method. */
+                int str_sid9 = rs_find_struct(ctx->mod, "String", 6);
+                if (str_sid9 >= 0) {
+                    e->type = RS_TY_STRUCT;
+                    e->struct_id = str_sid9;
+                    e->u.method_call.recv_struct_id = recv->struct_id;
+                    e->u.method_call.recv_is_ref = true;
+                    break;
+                }
+            }
             if (is_vec_like && e->u.method_call.args.count == 1) {
                 const char *vmn = e->u.method_call.name;
                 size_t vml = e->u.method_call.name_len;
@@ -18189,6 +18203,16 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             e->type = RS_TY_ENUM;
                             e->struct_id = find_or_intern_option_enum(
                                 ctx->mod, cety9, cesid9);
+                        } else if (ac9 == 1 &&
+                                   ((cml9 == 7 && memcmp(cmn9, "connect", 7) == 0) ||
+                                    (cml9 == 4 && memcmp(cmn9, "join", 4) == 0))) {
+                            int str_sid9 = rs_find_struct(ctx->mod, "String", 6);
+                            if (str_sid9 < 0) {
+                                matched9 = false;
+                            } else {
+                                e->type = RS_TY_STRUCT;
+                                e->struct_id = str_sid9;
+                            }
                         } else {
                             matched9 = false;
                         }

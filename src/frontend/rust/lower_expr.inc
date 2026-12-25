@@ -3024,6 +3024,107 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
     if (!esz) esz = 1;
     Wire field = a.w;
 
+    if (list->count == 1 &&
+        (named(name, nl, "connect") || named(name, nl, "join"))) {
+        /* Exact-size build: pass 1 sums element lengths plus
+         * separators, pass 2 copies bytes into one allocation. */
+        *handled = true;
+        Value sepv = expression(l, list->items[0]);
+        Wire sdata, slen;
+        str_ptr_len(l, list->items[0], sepv, &sdata, &slen);
+        Wire vlen = vec_len_field(l, field);
+        Wire vdata = vec_data_field(l, field);
+        /* Element (data, len) extraction shape. */
+        enum { CJ_STR, CJ_SLICE, CJ_BYTE } cjkind = CJ_STR;
+        Type cjet = et;
+        if (et.kind == RS_TY_U8) {
+            cjkind = CJ_BYTE;
+        } else if (et.kind == RS_TY_SLICE) {
+            cjkind = CJ_SLICE;
+        } else if (et.kind == RS_TY_PTR && et.id >= 0 &&
+                   (size_t)et.id < l->mod->ptr_count) {
+            const RsPtrDef *cpd = &l->mod->ptrs[et.id];
+            cjet = type(cpd->elem_type, cpd->elem_struct_id);
+            cjkind = cjet.kind == RS_TY_SLICE ? CJ_SLICE : CJ_STR;
+        }
+        Binding idx9 = temporary(l, scalar(RS_TY_USIZE));
+        Binding tot9 = temporary(l, scalar(RS_TY_USIZE));
+        set(l, idx9, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, tot9, value(scalar(RS_TY_USIZE), num(0)));
+        unsigned loop1 = label(), done1 = label();
+        mark(loop1);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, idx9).w, vlen), done1);
+        {
+            Wire i1 = get(l, idx9).w;
+            Wire edata1, elen1;
+            if (cjkind == CJ_BYTE) {
+                edata1 = indexed(l, vdata, cjet, i1);
+                elen1 = num(1);
+            } else if (cjkind == CJ_SLICE) {
+                Value ev1 = fetch(l, cjet, indexed(l, vdata, cjet, i1), 0);
+                edata1 = ev1.w;
+                elen1 = ev1.hi;
+            } else {
+                Value ev1 = fetch(l, cjet, indexed(l, vdata, cjet, i1), 0);
+                edata1 = load(scalar(RS_TY_PTR), ev1.w, 0);
+                elen1 = load(scalar(RS_TY_USIZE), ev1.w, 8);
+            }
+            (void)edata1;
+            Wire nt1 = op2(OP_ADD, get(l, tot9).w, elen1);
+            nt1 = op2(OP_ADD, nt1, mux(cmp(CC_EQ, i1, num(0)), num(0), slen));
+            set(l, tot9, value(scalar(RS_TY_USIZE), nt1));
+            set(l, idx9, value(scalar(RS_TY_USIZE), op2(OP_ADD, i1, num(1))));
+        }
+        jump(loop1);
+        mark(done1);
+        Wire total9 = get(l, tot9).w;
+        Wire alloc9 = op2(OP_ADD, total9, num(1));
+        Wire buf9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                         scalar(RS_TY_PTR), &alloc9, 1);
+        store(scalar(RS_TY_U8), op2(OP_ADD, buf9, total9), -1, num(0));
+        Binding pos9 = temporary(l, scalar(RS_TY_USIZE));
+        set(l, pos9, value(scalar(RS_TY_USIZE), num(0)));
+        set(l, idx9, value(scalar(RS_TY_USIZE), num(0)));
+        unsigned loop2 = label(), done2 = label();
+        mark(loop2);
+        branch(OP_BRNZ, cmp(CC_GE, get(l, idx9).w, vlen), done2);
+        {
+            Wire i2 = get(l, idx9).w;
+            Wire edata2, elen2;
+            if (cjkind == CJ_BYTE) {
+                edata2 = indexed(l, vdata, cjet, i2);
+                elen2 = num(1);
+            } else if (cjkind == CJ_SLICE) {
+                Value ev2 = fetch(l, cjet, indexed(l, vdata, cjet, i2), 0);
+                edata2 = ev2.w;
+                elen2 = ev2.hi;
+            } else {
+                Value ev2 = fetch(l, cjet, indexed(l, vdata, cjet, i2), 0);
+                edata2 = load(scalar(RS_TY_PTR), ev2.w, 0);
+                elen2 = load(scalar(RS_TY_USIZE), ev2.w, 8);
+            }
+            Wire cur2 = get(l, pos9).w;
+            /* Branch-free separator: zero-length memcpy for i == 0. */
+            Wire seplen2 = mux(cmp(CC_EQ, i2, num(0)), num(0), slen);
+            Wire sargs2[3] = { op2(OP_ADD, buf9, cur2), sdata, seplen2 };
+            (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                       scalar(RS_TY_PTR), sargs2, 3);
+            cur2 = op2(OP_ADD, cur2, seplen2);
+            Wire cargs2[3] = { op2(OP_ADD, buf9, cur2), edata2, elen2 };
+            (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                       scalar(RS_TY_PTR), cargs2, 3);
+            cur2 = op2(OP_ADD, cur2, elen2);
+            set(l, pos9, value(scalar(RS_TY_USIZE), cur2));
+            set(l, idx9, value(scalar(RS_TY_USIZE), op2(OP_ADD, i2, num(1))));
+        }
+        jump(loop2);
+        mark(done2);
+        Wire dest9 = frame(l, rt);
+        store(scalar(RS_TY_PTR), dest9, 0, buf9);
+        store(scalar(RS_TY_USIZE), dest9, 8, total9);
+        return value(rt, dest9);
+    }
+
     if (!list->count && (named(name, nl, "len") || named(name, nl, "count"))) {
         *handled = true;
         return value(scalar(RS_TY_USIZE), vec_len_field(l, field));

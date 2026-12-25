@@ -9701,6 +9701,25 @@ def test_general_trait_default_tuple_return():
     run_rs(src, expect_out="[hi] [hi]")
 
 
+def test_general_vec_connect_join():
+    # Vec::connect (and join) build a String by joining elements
+    # with a separator, for empty/single/multi-element vecs of
+    # String and &str elements.
+    src = (
+        "fn main() {\n"
+        "    let v = vec![\"a\".to_string(), \"bb\".to_string(), \"ccc\".to_string()];\n"
+        "    println!(\"[{}]\", v.connect(\"-\"));\n"
+        "    let e: Vec<String> = vec![];\n"
+        "    println!(\"[{}]\", e.connect(\"-\"));\n"
+        "    let o = vec![\"only\".to_string()];\n"
+        "    println!(\"[{}]\", o.connect(\"-\"));\n"
+        "    let w = vec![\"x\", \"yy\"];\n"
+        "    println!(\"[{}]\", w.join(\", \"));\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="[a-bb-ccc]\n[]\n[only]\n[x, yy]")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10085,6 +10104,7 @@ def main():
     test_general_container_through_deref()
     test_general_deref_value_compare()
     test_general_trait_default_tuple_return()
+    test_general_vec_connect_join()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
