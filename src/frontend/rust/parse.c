@@ -16341,6 +16341,10 @@ static RsExpr *parse_primary(RsParser *p) {
 
         for (size_t i = 0; i < pcount && s_parse_local_count < 128; i++) {
 
+                    /* Or-pattern alternatives must bind the same
+                     * names; register each name once per arm so
+                     * checker sym indices match lowering bind slots
+                     * for whichever alternative is taken. */
             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
 
                 fn.params[i].name, fn.params[i].name_len,
@@ -17139,6 +17143,15 @@ static RsExpr *parse_primary(RsParser *p) {
 
                         continue;
 
+                    /* Or-pattern alternatives bind the same names;
+                     * register each once per arm so checker sym
+                     * indices match lowering bind slots. */
+                    bool dup9 = false;
+                    for (size_t di9 = saved_arm_locals; di9 < s_parse_local_count; di9++)
+                        if (s_parse_locals[di9].len == blens[bi] &&
+                            memcmp(s_parse_locals[di9].name, bnames[bi], blens[bi]) == 0)
+                            dup9 = true;
+                    if (dup9) continue;
                     s_parse_locals[s_parse_local_count++] = (RsParseLocal){
 
                         bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false

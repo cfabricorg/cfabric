@@ -7787,6 +7787,31 @@ def test_general_format_large_output():
     run_rs(src, expect_out="ok")
 
 
+def test_general_or_pattern_bindings():
+    # Or-pattern alternatives must bind from the alternative that
+    # actually matched (previously all alternatives bound in order,
+    # so the last one's values won), and binding registration must
+    # dedupe names per arm in both parser locals and checker syms
+    # so lowering bind slots stay aligned with checker indices.
+    # By-value pattern bindings also snapshot record subjects.
+    src = (
+        "fn main() {\n"
+        "    match (1, 2, 3) {\n"
+        "        (1, a, b) | (2, b, a) => { assert_eq!(a, 2); assert_eq!(b, 3); },\n"
+        "        _ => panic!(),\n"
+        "    }\n"
+        "    match (2, 3, 1) {\n"
+        "        (1, a, b) | (2, b, a) => { assert_eq!(a, 1); assert_eq!(b, 3); },\n"
+        "        _ => panic!(),\n"
+        "    }\n"
+        "    let mut x = Box::new(1);\n"
+        "    match x { y => { x = Box::new(2); assert_eq!(*y, 1); } }\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8089,6 +8114,7 @@ def main():
     test_general_channel_turbofish_element_type()
     test_general_box_fn_array_and_closure_ret_fallback()
     test_general_format_large_output()
+    test_general_or_pattern_bindings()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

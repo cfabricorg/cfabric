@@ -9567,7 +9567,10 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
 static void bind_pattern_value(Lower *l, Value subject, bool is_mut,
                                const char *name, size_t name_len) {
     if (named(name, name_len, "_")) return;
-    if (is_mut) {
+    if (is_mut || record(l, subject.type)) {
+        /* By-value bindings snapshot record values: aliasing the
+         * subject frame would let later assignment to the source
+         * local (match-reassign) leak into the binding. */
         Binding b = temporary(l, subject.type);
         set(l, b, subject);
         bind(l, b, false, true, name, name_len);
@@ -10026,6 +10029,54 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
     return op2(OP_AND, ge, hb);
 }
 
+/* Bind one matched alternative's pattern (or-pattern dispatch calls
+ * this only for the alternative whose test succeeded). */
+static void match_bind_one_pattern(Lower *l, Value subject,
+                                   const RsMatchPat *p, bool subject_ref) {
+    const RsExpr *lo = p->lo;
+    if (!lo) return;
+    if (p->bind_name) {
+        const RsExpr *lo2 = lo;
+        Value subj2 = subject;
+        while (lo2 && lo2->kind == RS_EXPR_BORROW) {
+            subj2 = pattern_deref(l, subj2);
+            lo2 = lo2->u.borrow.expr;
+        }
+        if (subj2.type.kind != RS_TY_ENUM || !lo2 ||
+            lo2->kind != RS_EXPR_PATH) {
+            bind_pattern_default(l, lo);
+            return;
+        }
+        const RsEnumDef *ed = &l->mod->enums[subj2.type.id];
+        int vid = rs_find_enum_variant(ed, lo2->u.path.member, lo2->u.path.member_len);
+        if (vid < 0 || !ed->variants[vid].has_payload) {
+            bind_pattern_default(l, lo);
+            return;
+        }
+        Value pv = payload(l, subj2, vid);
+        if (p->bind_ref) {
+            Wire paddr = record(l, pv.type)
+                             ? pv.w
+                             : offset(subj2.w, (int)layout(l, subj2.type).offsets[0]);
+            int pid = rs_intern_ptr(l->mod, pv.type.kind, pv.type.id,
+                                    p->bind_mut);
+            bind(l, direct(value(type(RS_TY_PTR, pid), paddr)),
+                 false, true, p->bind_name, p->bind_len);
+        } else {
+            bind_pattern_value(l, pv, p->bind_mut,
+                               p->bind_name, p->bind_len);
+        }
+        return;
+    }
+    if (subject_ref && s_pattern_ref_depth == 0) {
+        s_pattern_ref_depth = 1;
+        bind_pattern_vars(l, subject, lo);
+        s_pattern_ref_depth = 0;
+    } else {
+        bind_pattern_vars(l, subject, lo);
+    }
+}
+
 static Value match_expr(Lower *l, const RsExpr *e, Type t) {
     Value subject = expression(l, e->u.match_expr.subject);
     if (subject.type.kind == RS_TY_UNKNOWN || subject.type.kind == RS_TY_INFER) {
@@ -10039,61 +10090,32 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
         unsigned saved = l->count, next = label();
         Wire test = WIRE_NONE;
         bool wildcard = false;
+        Wire conds[16];
         for (size_t j = 0; j < arm->pat_count; j++) {
             Wire cond = pattern(l, subject, &arm->pats[j]);
+            if (j < 16) conds[j] = cond;
             test = j ? op2(OP_OR, test, cond) : cond;
             wildcard |= arm->pats[j].is_wildcard;
         }
         if (!wildcard) branch(OP_BRZ, test, next);
-        for (size_t j = 0; j < arm->pat_count; j++) {
-            const RsMatchPat *p = &arm->pats[j];
-            const RsExpr *lo = p->lo;
-            if (!lo) continue;
-            if (p->bind_name) {
-                /* `&Some(b)`: unwrap borrow layers on both the pattern
-                 * (to reach the PATH node) and the subject (to the enum). */
-                const RsExpr *lo2 = lo;
-                Value subj2 = subject;
-                while (lo2 && lo2->kind == RS_EXPR_BORROW) {
-                    subj2 = pattern_deref(l, subj2);
-                    lo2 = lo2->u.borrow.expr;
-                }
-                if (subj2.type.kind != RS_TY_ENUM || !lo2 ||
-                    lo2->kind != RS_EXPR_PATH) {
-                    bind_pattern_default(l, lo);
+        {
+            unsigned bind_done = label();
+            for (size_t j = 0; j < arm->pat_count; j++) {
+                if (j + 1 < arm->pat_count && j < 16) {
+                    unsigned alt_next = label();
+                    branch(OP_BRZ, conds[j], alt_next);
+
+
+                    match_bind_one_pattern(l, subject, &arm->pats[j],
+                                           e->u.match_expr.subject_ref != 0);
+                    jump(bind_done);
+                    mark(alt_next);
                 } else {
-                    const RsEnumDef *ed = &l->mod->enums[subj2.type.id];
-                    int vid = rs_find_enum_variant(ed, lo2->u.path.member, lo2->u.path.member_len);
-                    if (vid < 0 || !ed->variants[vid].has_payload) {
-                        bind_pattern_default(l, lo);
-                        continue;
-                    }
-                    Value pv = payload(l, subj2, vid);
-                    if (p->bind_ref) {
-                        /* pv.w is the fetched payload *value* for scalar
-                         * payloads, not its address: compute the place
-                         * address from the subject unconditionally. */
-                        Wire paddr = record(l, pv.type)
-                                         ? pv.w
-                                         : offset(subj2.w, (int)layout(l, subj2.type).offsets[0]);
-                        int pid = rs_intern_ptr(l->mod, pv.type.kind, pv.type.id,
-                                                p->bind_mut);
-                        bind(l, direct(value(type(RS_TY_PTR, pid), paddr)),
-                             false, true, p->bind_name, p->bind_len);
-                    } else {
-                        bind_pattern_value(l, pv, p->bind_mut,
-                                           p->bind_name, p->bind_len);
-                    }
-                }
-            } else {
-                if (e->u.match_expr.subject_ref && s_pattern_ref_depth == 0) {
-                    s_pattern_ref_depth = 1;
-                    bind_pattern_vars(l, subject, lo);
-                    s_pattern_ref_depth = 0;
-                } else {
-                    bind_pattern_vars(l, subject, lo);
+                    match_bind_one_pattern(l, subject, &arm->pats[j],
+                                           e->u.match_expr.subject_ref != 0);
                 }
             }
+            mark(bind_done);
         }
         if (arm->guard) branch(OP_BRZ, expression(l, arm->guard).w, next);
         if (arm->body->type == RS_TY_VOID && t.kind != RS_TY_VOID)
