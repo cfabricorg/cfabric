@@ -8705,6 +8705,32 @@ def test_general_line_column_macros():
     run_rs(src, expect_out="ok")
 
 
+def test_general_glob_variant_imports():
+    # Enum variants re-exported via pub use Enum::* can be imported
+    # by name from other modules and used in patterns; nested
+    # module paths resolve through enclosing scopes.
+    src = (
+        "pub use Foo::*;\n"
+        "use nest::{Bar, D, E, F};\n"
+        "pub enum Foo { A, B(isize), C { a: isize } }\n"
+        "fn _f(f: Foo) { match f { A | B(_) | C { .. } => {} } }\n"
+        "mod nest {\n"
+        "    pub use self::Bar::*;\n"
+        "    pub enum Bar { D, E(isize), F { a: isize } }\n"
+        "}\n"
+        "fn _f2(f: Bar) { match f { D | E(_) | F { .. } => {} } }\n"
+        "mod test1 {\n"
+        "    mod bar { pub fn p() -> isize { 2 } }\n"
+        "    pub mod baz {\n"
+        "        use test1::bar::p;\n"
+        "        pub fn my_main() { assert!(p() == 2); }\n"
+        "    }\n"
+        "}\n"
+        "fn main() { test1::baz::my_main(); println!(\"ok\"); }\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -9043,6 +9069,7 @@ def main():
     test_general_tuple_eq_mixed_widths()
     test_general_drop_statement_and_match_order()
     test_general_line_column_macros()
+    test_general_glob_variant_imports()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

@@ -12795,6 +12795,27 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
                 pe->struct_id = -1;
 
                 int veid = rs_find_enum(p->mod, va->enum_name, va->enum_len);
+        if (veid < 0) {
+            /* Enum defs carry module-mangled names (_rs_m<N>__Bar):
+             * match by suffix. */
+            for (size_t ei9 = 0; ei9 < p->mod->enum_count; ei9++) {
+                const RsEnumDef *ed9 = &p->mod->enums[ei9];
+                if (ed9->is_instance) continue;
+                if (ed9->name_len == va->enum_len &&
+                    memcmp(ed9->name, va->enum_name, va->enum_len) == 0) {
+                    veid = (int)ei9;
+                    break;
+                }
+                if (ed9->name_len > va->enum_len + 2 &&
+                    memcmp(ed9->name + ed9->name_len - va->enum_len,
+                           va->enum_name, va->enum_len) == 0 &&
+                    ed9->name[ed9->name_len - va->enum_len - 2] == '_' &&
+                    ed9->name[ed9->name_len - va->enum_len - 1] == '_') {
+                    veid = (int)ei9;
+                    break;
+                }
+            }
+        }
 
                 if (veid >= 0) {
 
@@ -13149,6 +13170,27 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             if (va && !parse_local_shadowed(path->segs[0], path->lens[0])) {
 
                 int veid = rs_find_enum(p->mod, va->enum_name, va->enum_len);
+        if (veid < 0) {
+            /* Enum defs carry module-mangled names (_rs_m<N>__Bar):
+             * match by suffix. */
+            for (size_t ei9 = 0; ei9 < p->mod->enum_count; ei9++) {
+                const RsEnumDef *ed9 = &p->mod->enums[ei9];
+                if (ed9->is_instance) continue;
+                if (ed9->name_len == va->enum_len &&
+                    memcmp(ed9->name, va->enum_name, va->enum_len) == 0) {
+                    veid = (int)ei9;
+                    break;
+                }
+                if (ed9->name_len > va->enum_len + 2 &&
+                    memcmp(ed9->name + ed9->name_len - va->enum_len,
+                           va->enum_name, va->enum_len) == 0 &&
+                    ed9->name[ed9->name_len - va->enum_len - 2] == '_' &&
+                    ed9->name[ed9->name_len - va->enum_len - 1] == '_') {
+                    veid = (int)ei9;
+                    break;
+                }
+            }
+        }
 
                 if (veid >= 0) {
 
@@ -13477,6 +13519,13 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         }
 
         if (full.kind == RS_MG_ITEM_CONST) {
+            /* Pattern tuple/struct forms (E(_) / F { .. }) go to the
+             * generic pattern-call handling below the resolution
+             * blocks (the rc>0 diag would longjmp past it). */
+            if (s_parsing_pattern &&
+                (cur(p)->kind == RS_TOK_LPAREN ||
+                 cur(p)->kind == RS_TOK_LBRACE))
+                goto finish_path_tail;
 
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
 
@@ -14734,6 +14783,7 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
 
     }
 
+finish_path_tail:
     if (cur(p)->kind == RS_TOK_LPAREN) {
 
         advance(p);
@@ -14769,6 +14819,27 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         pe->struct_id = -1;
 
         int veid = rs_find_enum(p->mod, va->enum_name, va->enum_len);
+        if (veid < 0) {
+            /* Enum defs carry module-mangled names (_rs_m<N>__Bar):
+             * match by suffix. */
+            for (size_t ei9 = 0; ei9 < p->mod->enum_count; ei9++) {
+                const RsEnumDef *ed9 = &p->mod->enums[ei9];
+                if (ed9->is_instance) continue;
+                if (ed9->name_len == va->enum_len &&
+                    memcmp(ed9->name, va->enum_name, va->enum_len) == 0) {
+                    veid = (int)ei9;
+                    break;
+                }
+                if (ed9->name_len > va->enum_len + 2 &&
+                    memcmp(ed9->name + ed9->name_len - va->enum_len,
+                           va->enum_name, va->enum_len) == 0 &&
+                    ed9->name[ed9->name_len - va->enum_len - 2] == '_' &&
+                    ed9->name[ed9->name_len - va->enum_len - 1] == '_') {
+                    veid = (int)ei9;
+                    break;
+                }
+            }
+        }
 
         if (veid >= 0) {
 

@@ -101,6 +101,19 @@ typedef struct {
     int home_module;
 } RsMgResolved;
 
+/* Enum variants recorded at scan time for glob re-export lookup
+ * (`pub use Bar::*`): variants are not module items. */
+typedef struct {
+    int module;
+    unsigned vis;
+    const char *enum_name;
+    size_t enum_len;
+    const char *var_name;
+    size_t var_len;
+} RsMgVariant;
+static RsMgVariant s_mg_variants[8192];
+static size_t s_mg_variant_count;
+
 static RsMgGraph s_mg;
 static int s_parse_module_id;
 static const char *s_crate_graph_file;
@@ -310,6 +323,7 @@ static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
             /* Rust type, value and macro namespaces are separate. */
             /* A module and a type may share a name (2015-era rustc
              * accepted `mod Foo {}` alongside `struct Foo;`). */
+    s_mg_variant_count = 0;
             if ((kind == RS_MG_ITEM_MODULE ||
 
                  item->kind == RS_MG_ITEM_MODULE) &&
@@ -1065,7 +1079,61 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "enum name");
             mg_add_decl(mod, module_id, name.text, name.text_len,
                         RS_MG_ITEM_ENUM, vis, name.span.line, name.span.col, -1);
-            mskip_item(&lex);
+            /* Register variants as items (mangled = enum name) so
+             * glob re-exports (`pub use Bar::*`) and imports of
+             * individual variants resolve. Scan the body for
+             * top-level variant identifiers. */
+            {
+                int bdepth = 0;
+                bool in_body = false;
+                while (mcur(&lex)->kind != RS_TOK_EOF) {
+                    RsTok bk2 = *mcur(&lex);
+                    if (!in_body) {
+                        if (bk2.kind == RS_TOK_LBRACE) { in_body = true; bdepth = 1; }
+                        else if (bk2.kind == RS_TOK_SEMI) break;
+                        madv(&lex);
+                        continue;
+                    }
+                    if (bk2.kind == RS_TOK_LBRACE) {
+                        bdepth++;
+                        madv(&lex);
+                        continue;
+                    }
+                    if (bk2.kind == RS_TOK_RBRACE) {
+                        bdepth--;
+                        madv(&lex);
+                        if (bdepth <= 0) break;
+                        continue;
+                    }
+                    if (bdepth == 1 && bk2.kind == RS_TOK_ID) {
+                        RsLexer save_lex = lex;
+                        madv(&lex);
+                        RsTok nx = *mcur(&lex);
+                        if (nx.kind == RS_TOK_LPAREN ||
+                            nx.kind == RS_TOK_LBRACE ||
+                            nx.kind == RS_TOK_COMMA ||
+                            nx.kind == RS_TOK_EQ) {
+                            if (s_mg_variant_count < 8192) {
+                                RsMgVariant *vrec =
+                                    &s_mg_variants[s_mg_variant_count++];
+                                vrec->module = module_id;
+                                vrec->vis = vis;
+                                vrec->enum_name = mg_arena_copy(
+                                    &mod->arena, name.text, name.text_len);
+                                vrec->enum_len = name.text_len;
+                                vrec->var_name = mg_arena_copy(
+                                    &mod->arena, bk2.text, bk2.text_len);
+                                vrec->var_len = bk2.text_len;
+                            }
+                        } else {
+                            lex = save_lex;
+                            madv(&lex);
+                        }
+                        continue;
+                    }
+                    madv(&lex);
+                }
+            }
             continue;
         }
         if (tok.kind == RS_TOK_ID && tok.text_len == 5 &&
@@ -1326,6 +1394,8 @@ static bool mg_item_matches_ns(const RsMgItem *item, int want) {
     return true;
 }
 
+static RsModule *s_parse_current_mod;
+
 static int mg_lookup_scope_depth_ns(int from_module, int module, const char *name,
                                     size_t len, RsMgResolved *out, int depth,
                                     int want, char *err, size_t errsz) {
@@ -1380,6 +1450,34 @@ static int mg_lookup_scope_depth_ns(int from_module, int module, const char *nam
                                              len, out, depth + 1, want, err, errsz);
         if (found > 0) return 1;
         if (found < 0) glob_private = 1;
+        /* Glob re-exports of enum variants (`pub use Bar::*`). */
+        if (found == 0 && want != 2 && want != 4) {
+            for (size_t vi9 = 0; vi9 < s_mg_variant_count; vi9++) {
+                const RsMgVariant *vr = &s_mg_variants[vi9];
+                if (vr->var_len != len ||
+                    memcmp(vr->var_name, name, len) != 0)
+                    continue;
+                if (vr->module != use->target_module &&
+                    vr->module != module)
+                    continue;
+                if (vr->vis != RS_MG_VIS_PUB &&
+                    vr->module != from_module &&
+                    !mg_is_descendant(from_module, vr->module))
+                    continue;
+                if (out) {
+                    memset(out, 0, sizeof(*out));
+                    /* Value-namespace hit: patterns/values resolve
+                     * the variant by name against the subject enum;
+                     * posing as a type item breaks pattern parsing. */
+                    out->kind = RS_MG_ITEM_CONST;
+                    out->mangled = vr->var_name;
+                    out->mlen = vr->var_len;
+                    out->target_module = vr->module;
+                    out->home_module = vr->module;
+                }
+                return 1;
+            }
+        }
     }
     /* Lexical scope chain: enclosing modules are in scope. */
     {
@@ -1679,6 +1777,29 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
     item->vis = use->pub_vis ? use->pub_vis : RS_MG_VIS_PRIVATE;
     item->line = use->line;
     item->col = use->col;
+    /* Variant imports resolved via the scan registry also need a
+     * var alias so patterns/values parse as the enum variant. */
+    if (target->kind == RS_MG_ITEM_CONST &&
+        !mg_find_var_alias(use->module, alias, alias_len)) {
+        for (size_t vi9 = 0; vi9 < s_mg_variant_count; vi9++) {
+            const RsMgVariant *vr = &s_mg_variants[vi9];
+            if (vr->var_len == target->mlen &&
+                memcmp(vr->var_name, target->mangled, target->mlen) == 0 &&
+                vr->module == target->home_module &&
+                s_mg_var_alias_count < 128) {
+                s_mg_var_aliases[s_mg_var_alias_count++] = (RsMgVarAlias){
+                    .module = use->module,
+                    .alias = alias,
+                    .alias_len = alias_len,
+                    .enum_name = vr->enum_name,
+                    .enum_len = vr->enum_len,
+                    .var_name = vr->var_name,
+                    .var_len = vr->var_len
+                };
+                break;
+            }
+        }
+    }
 }
 
 static int mg_macro_only_crate_name(const char *name, size_t len) {
