@@ -6695,6 +6695,29 @@ def test_general_transmuted_enum_fn_ptr():
     run_rs(src, expect_out="ok")
 
 
+def test_general_absolute_path_and_fn_impl():
+    # Leading-:: paths anchor at the crate root in impl trait
+    # position, and trait impls for fn-pointer types resolve.
+    src = (
+        "trait MyTrait { fn foo(&self); }\n"
+        "impl<A, B, C> MyTrait for fn(A, B) -> C { fn foo(&self) {} }\n"
+        "fn bar<T: MyTrait>(t: &T) { t.foo(); }\n"
+        "fn thing(a: isize, b: isize) -> isize { a + b }\n"
+        "mod base {\n"
+        "    pub trait HasNew { fn new() -> Self; }\n"
+        "    pub struct Foo { dummy: () }\n"
+        "    impl ::base::HasNew for Foo { fn new() -> Foo { Foo { dummy: () } } }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let thing: fn(isize, isize) -> isize = thing;\n"
+        "    bar(&thing);\n"
+        "    let _f: base::Foo = base::HasNew::new();\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def test_general_range_values_equality():
     # Range values (including RangeFull and struct-bounded ranges)
     # compare by bounds, and clone round-trips.
@@ -7636,6 +7659,7 @@ def main():
     test_general_dyn_fn_dispatch_and_bound_inference()
     test_general_dyn_trait_satisfies_bounds()
     test_general_range_values_equality()
+    test_general_absolute_path_and_fn_impl()
     test_general_vec_lit_in_instantiated_closure()
     test_general_ref_receiver_methods_and_format()
     test_general_deref_target_inference()

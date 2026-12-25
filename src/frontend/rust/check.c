@@ -16163,6 +16163,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         } else if (recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
                            (size_t)recv->struct_id < ctx->mod->ptr_count &&
                            ctx->mod->ptrs[recv->struct_id].is_fn) {
+                    size_t tilen9 = 0;
+                    const char *tin9 = rs_tuple_impl_inst_name(
+                        ctx->mod, RS_TY_PTR, recv->struct_id, &tilen9);
+
                     /* Fn-ptr (closure) receiver: blanket trait methods are
                      * resolved below by generic-impl search; the underlying
                      * fn name, when the receiver names one, is its identity. */
@@ -16170,6 +16174,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     if (recv->kind == RS_EXPR_VAR)
                         cfnfp9 = find_fn(ctx->mod, recv->u.var.name,
                                          recv->u.var.len);
+                    if (tin9) {
+                        tname = tin9;
+                        tlen = tilen9;
+                    } else 
                     if (cfnfp9) {
                         tname = cfnfp9->name;
                         tlen = cfnfp9->name_len;

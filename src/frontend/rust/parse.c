@@ -28651,15 +28651,23 @@ static void parse_qualified_name(RsParser *p, MgPath *path) {
 
     memset(path, 0, sizeof(*path));
 
-    while (cur(p)->kind == RS_TOK_COLONCOLON) advance(p);
+    bool absolute_path9 = false;
+    while (cur(p)->kind == RS_TOK_COLONCOLON) { absolute_path9 = true; advance(p); }
+
+    if (absolute_path9) {
+        path->segs[0] = "crate";
+        path->lens[0] = 5;
+        path->count = 1;
+    }
+
 
     RsTok first = expect(p, RS_TOK_ID);
 
-    path->segs[0] = first.text;
+    path->segs[path->count] = first.text;
 
-    path->lens[0] = first.text_len;
+    path->lens[path->count] = first.text_len;
 
-    path->count = 1;
+    path->count++;
 
     while (cur(p)->kind == RS_TOK_COLONCOLON) {
 
@@ -29453,6 +29461,76 @@ static void parse_impl(RsParser *p) {
         }
 
 
+
+    if (cur(p)->kind == RS_TOK_FN) {
+        /* Fn-pointer trait impl: store the template for
+         * on-demand instantiation by concrete fn type. The
+         * return type is the final target argument. */
+        const char *ttrait = NULL;
+        size_t ttrait_len = 0;
+        {
+            RsMgResolved tr9;
+            char terr9[192];
+            terr9[0] = '\0';
+            int trc9 = mg_lookup_path(s_parse_module_id, first_path.segs,
+                                      first_path.lens, first_path.count,
+                                      &tr9, terr9, sizeof(terr9));
+            if (trc9 > 0 && tr9.kind == RS_MG_ITEM_TRAIT) {
+                ttrait = tr9.mangled;
+                ttrait_len = tr9.mlen;
+            } else if (is_builtin_trait_name(first_path.segs[first_path.count - 1],
+                                             first_path.lens[first_path.count - 1])) {
+                ttrait = first_path.segs[first_path.count - 1];
+                ttrait_len = first_path.lens[first_path.count - 1];
+            }
+        }
+        if (!ttrait) {
+            skip_parser_item_tail(p);
+            return;
+        }
+        const RsTypeParam *saved_atps = s_active_tps;
+        size_t saved_atpc = s_active_tp_count;
+        bool saved_asubst = s_active_subst;
+        if (impl_tp_count > 0) {
+            s_active_tps = impl_tps;
+            s_active_tp_count = impl_tp_count;
+            s_active_subst = false;
+        }
+        int gsid9 = -1;
+        RsTypeKind gty9 = parse_type_full(p, &gsid9, NULL, NULL, NULL);
+        s_active_tps = saved_atps;
+        s_active_tp_count = saved_atpc;
+        s_active_subst = saved_asubst;
+        parse_where_clause_bounds(p, impl_tps, impl_tp_count);
+        if (cur(p)->kind == RS_TOK_LBRACE && gty9 == RS_TY_PTR && gsid9 >= 0 &&
+            (size_t)gsid9 < p->mod->ptr_count &&
+            p->mod->ptrs[gsid9].is_fn &&
+            p->mod->ptrs[gsid9].fn_arg_count + 1 <= 8 &&
+            s_tuple_impl_count < sizeof(s_tuple_impls) / sizeof(s_tuple_impls[0])) {
+            const RsPtrDef *pd9 = &p->mod->ptrs[gsid9];
+            RsGenericImplTpl *tpl = &s_tuple_impls[s_tuple_impl_count++];
+            memset(tpl, 0, sizeof(*tpl));
+            tpl->is_enum = false;
+            tpl->struct_id = -1;
+            tpl->trait_name = ttrait;
+            tpl->trait_len = ttrait_len;
+            memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
+            tpl->tp_count = impl_tp_count;
+            tpl->target_arg_count = pd9->fn_arg_count + 1;
+            tpl->has_target_arg_types = true;
+            for (size_t k = 0; k < pd9->fn_arg_count && k < 8; k++) {
+                tpl->target_arg_types[k] = pd9->fn_arg_types[k];
+                tpl->target_arg_sids[k] = pd9->fn_arg_sids[k];
+            }
+            tpl->target_arg_types[pd9->fn_arg_count] = pd9->fn_ret_type;
+            tpl->target_arg_sids[pd9->fn_arg_count] = pd9->fn_ret_sid;
+            tpl->body_start = *p;
+            tpl->module_id = s_parse_module_id;
+            tpl->active = false;
+        }
+        skip_parser_item_tail(p);
+        return;
+    }
 
         if (cur(p)->kind == RS_TOK_LBRACKET) {
 
@@ -33220,6 +33298,19 @@ const char *rs_tuple_impl_inst_name(RsModule *mod, RsTypeKind ty, int sid,
             eelems[k] = td->elem_types[k];
             eesids[k] = td->elem_struct_ids[k];
             earrs[k] = td->array_lens[k];
+        }
+    } else if (ty == RS_TY_PTR && sid >= 0 && (size_t)sid < mod->ptr_count &&
+               mod->ptrs[sid].is_fn) {
+        const RsPtrDef *pd9 = &mod->ptrs[sid];
+
+        count = pd9->fn_arg_count + 1;
+        for (size_t k = 0; k + 1 < count && k < 16; k++) {
+            etys[k] = pd9->fn_arg_types[k];
+            esids[k] = pd9->fn_arg_sids[k];
+        }
+        if (count > 0 && count <= 16) {
+            etys[count - 1] = pd9->fn_ret_type;
+            esids[count - 1] = pd9->fn_ret_sid;
         }
     } else if (ty == RS_TY_VOID) {
         count = 0;
