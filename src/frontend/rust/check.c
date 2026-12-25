@@ -17740,6 +17740,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             rs_instantiate_blanket_trait_default(ctx->mod, tname, tlen,
                                                  e->u.method_call.name, mlen))
             fn = find_fn(ctx->mod, mangled, flen);
+        if (!fn &&
+            rs_instantiate_any_trait_default(ctx->mod, tname, tlen,
+                                             e->u.method_call.name, mlen))
+            fn = find_fn(ctx->mod, mangled, flen);
         if (!fn) {
             /* Generic impl methods for enum instances are instantiated
              * on demand: activate the receiver enum instance's impls. */

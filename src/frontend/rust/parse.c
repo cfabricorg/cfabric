@@ -32418,7 +32418,9 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
 
                 (is_copy && sd->derive_copy) ||
 
-                (is_default && sd->derive_default))
+                (is_default && sd->derive_default) ||
+
+                (is_clone && sd->is_prelude))
 
                 return true;
 
@@ -32436,6 +32438,17 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
 
                     return true;
 
+            }
+
+            /* Prelude Clone/Copy impls for named structs (String)
+             * live as generic impl templates, not trait_impl records. */
+            for (size_t gi = 0; gi < s_generic_impl_count; gi++) {
+                const RsGenericImplTpl *gt = &s_generic_impls[gi];
+                if (!gt->is_enum && gt->struct_id == arg_sid &&
+                    gt->trait_name &&
+                    trait_bound_name_matches(tb, tbl, gt->trait_name,
+                                             gt->trait_len))
+                    return true;
             }
 
             return false;
@@ -32470,6 +32483,15 @@ static bool generic_impl_bound_satisfied(RsModule *mod,
 
                     return true;
 
+            }
+
+            for (size_t gi = 0; gi < s_generic_impl_count; gi++) {
+                const RsGenericImplTpl *gt = &s_generic_impls[gi];
+                if (gt->is_enum && gt->struct_id == arg_sid &&
+                    gt->trait_name &&
+                    trait_bound_name_matches(tb, tbl, gt->trait_name,
+                                             gt->trait_len))
+                    return true;
             }
 
             return false;
@@ -35782,7 +35804,11 @@ void rs_activate_enum_instance(RsModule *mod, int eid) {
 
     if (!mod->enums[eid].is_instance) return;
 
-    instantiate_generic_impls_for_existing_enums(mod, eid);
+    /* instantiate_generic_impls_for_existing_enums expects the
+     * template id (it scans instances by template_eid). */
+    int tpl = mod->enums[eid].template_eid;
+
+    if (tpl >= 0) instantiate_generic_impls_for_existing_enums(mod, tpl);
 
 }
 
