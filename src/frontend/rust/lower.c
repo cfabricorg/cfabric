@@ -2648,6 +2648,12 @@ static void lower_function(Lower *l, unsigned fn_idx) {
                   num(0));
     }
     Type ret = type(fn->ret_type, fn->ret_struct_id);
+    /* Closures whose return type was never inferred (ret stays
+     * UNKNOWN) would convert the tail value to a default zero;
+     * fall back to the checked tail expression's type. */
+    if (rs_type_is_unresolved(ret.kind) && fn->body.tail &&
+        !rs_type_is_unresolved(fn->body.tail->type))
+        ret = expr_type(fn->body.tail);
     unsigned slot = 0;
     l->result = indirect_result(l, ret) ? read_slot(scalar(RS_TY_PTR), slot++) : WIRE_NONE;
     for (size_t j = 0; j < fn->param_count; j++) {

@@ -7750,6 +7750,24 @@ def test_general_channel_turbofish_element_type():
     run_rs(src, expect_out="ok")
 
 
+def test_general_box_fn_array_and_closure_ret_fallback():
+    # [Box<Fn() -> Option<()>>; 1] annotations must contextualize
+    # array elements with the element type (not the array type),
+    # and closures whose return type was never inferred must not
+    # convert their tail value to a default zero in lowering.
+    src = (
+        "fn main() {\n"
+        "    let functions: [Box<Fn() -> Option<()>>; 1] = [Box::new(|| None)];\n"
+        "    let f = &functions[0];\n"
+        "    assert_eq!((*f)(), None);\n"
+        "    let v: Vec<Option<()>> = functions.iter().map(|g| (*g)()).collect();\n"
+        "    assert_eq!(v, vec![None]);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -8050,6 +8068,7 @@ def main():
     test_general_result_eq_unresolved_payload_and_slice_alias()
     test_general_box_dyn_fn_call()
     test_general_channel_turbofish_element_type()
+    test_general_box_fn_array_and_closure_ret_fallback()
     test_primitive_intrinsic_path_and_trait_impl()
     test_primitive_checked_overflow_is_none()
     test_std_layout_size_align_shim()

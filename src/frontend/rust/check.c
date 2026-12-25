@@ -500,9 +500,19 @@ static void contextualize_expr(RsModule *mod, RsExpr *e, RsTypeKind ty,
         }
     }
     if (e->kind == RS_EXPR_ARRAY_LIT &&
-        !(ty == RS_TY_ARRAY && sid < 0)) {
+        ((ty == RS_TY_ARRAY && !rs_type_is_unresolved(e->elem_type)) ||
+         !(ty == RS_TY_ARRAY && sid < 0))) {
+        /* Elements take the array's element type, not the array
+         * type itself (previously [Box<dyn Fn>]-style annotations
+         * never reached Box::new element calls). */
+        RsTypeKind ety9 = ty;
+        int esid9 = sid;
+        if (ty == RS_TY_ARRAY && !rs_type_is_unresolved(e->elem_type)) {
+            ety9 = e->elem_type;
+            esid9 = e->elem_struct_id;
+        }
         for (size_t i = 0; i < e->u.array_lit.elems.count; i++)
-            contextualize_expr(mod, e->u.array_lit.elems.items[i], ty, sid);
+            contextualize_expr(mod, e->u.array_lit.elems.items[i], ety9, esid9);
         return;
     }
     if (e->kind == RS_EXPR_STRUCT_LIT && ty == RS_TY_STRUCT &&
@@ -17519,6 +17529,12 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         int esid = s->u.let_s.elem_struct_id;
         size_t alen = s->u.let_s.array_len;
         if (s->u.let_s.init) {
+            if (ty == RS_TY_ARRAY && s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+                !rs_type_is_unresolved(ety))
+                s->u.let_s.init->elem_type = ety;
+            if (ty == RS_TY_ARRAY && s->u.let_s.init->kind == RS_EXPR_ARRAY_LIT &&
+                !rs_type_is_unresolved(ety))
+                s->u.let_s.init->elem_struct_id = esid;
             if (ty != RS_TY_INFER)
                 contextualize_expr(ctx->mod, s->u.let_s.init, ty, sid);
             if (ty == RS_TY_STRUCT && sid >= 0 &&
