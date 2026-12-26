@@ -1088,7 +1088,7 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     const char *call = "count_lines";
     if (limit.len && fd && g_unit.prog->threads && cf_ptr_size() == 8 &&
         (g_cf.target_os == CF_OS_LINUX || g_cf.target_os == CF_OS_DARWIN) &&
-        !loop.array && !loop.prefix) {
+        !loop.array && (!loop.prefix || loop.printing)) {
         d->parallel_lines = true;
         call = "parallel_lines";
         source = mpl_fmt("%s,%s,%d", mpl_name(d, limit, '$'), fd, probe);
@@ -1538,6 +1538,7 @@ static void mpl_dynamic_program(MplProgram *p) {
         mpl_add(&code, "#define MPL_QUEUES 1\n");
         mpl_add(&code, mpl_queues);
     }
+    if (d.parallel_lines && d.format_lines) mpl_add(&code, mpl_range_turns);
     if (d.format_lines) mpl_add(&code, mpl_format_lines);
     if (p->threads || d.count_pattern) mpl_add(&code, "static MPL_TLS void *inherited_pattern;\n");
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);

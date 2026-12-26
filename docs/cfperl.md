@@ -289,15 +289,23 @@ oversized records from the input buffer. It flushes a partial block at
 the end of each file. Interactive input keeps its ordinary line reads.
 
 With `use threads`, place `# cfperl: parallel $workers` before a private
-read-only `open` to let a recognized match-counting loop split a regular
-file on 64-bit Linux and macOS. Stock Perl ignores this comment. The
-limit includes the calling thread. Limits below two, files smaller than
-2 MiB and nonregular inputs keep the serial reader. Each worker reads
-every Nth 256 KiB range with `pread`. Range boundaries advance through
-the next newline, so even a record spanning several ranges counts once.
-The binary probe runs once before the workers share a compiled pattern.
+read-only `open` to split a regular file on 64-bit Linux and macOS.
+The hint applies to recognized counting and direct printing loops.
+Stock Perl ignores this comment. The limit includes the calling thread.
+Limits below two, files smaller than 2 MiB and nonregular inputs keep
+the serial reader. The binary probe runs once before workers share a
+compiled pattern. Use this on files that remain stable during the scan.
 
-For one file, `grep.pl -c` uses up to eight workers, with at most one
+With N workers, each worker independently reads every Nth range with
+`pread`. Ranges cover 256 KiB for counts and 1 MiB for printing.
+Boundaries advance through the next newline, so even a record spanning
+several ranges belongs to one worker. For numbered matches, each worker
+counts its line breaks and passes the next starting number to its
+successor before formatting. Each worker reuses a 2 MiB output buffer
+and waits for the previous range to finish printing before its first
+write. Larger records stream directly from the input buffer.
+
+For one file, `grep.pl` uses up to eight workers, with at most one
 worker per MiB. For multiple files the default is up to eight workers
 when printing and twelve when counting.
 Use `-j N` to choose a different limit from 1 through 32. The main thread

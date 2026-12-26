@@ -220,6 +220,7 @@ sub print_lines {
     my $hits = 0;
     for my $file (@paths) {
         my $prefix = $file . ":";
+        # cfperl: parallel $file_jobs
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         while (my $text = <INPUT>) {
@@ -239,6 +240,7 @@ sub print_numbered {
     my $hits = 0;
     for my $file (@paths) {
         my $prefix = $file . ":";
+        # cfperl: parallel $file_jobs
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         my $line = 0;
@@ -312,11 +314,13 @@ for my $file (@files) {
 }
 
 if (scalar @batch) {
-    if (scalar @batch == 1 && $count) {
+    if (scalar @batch == 1) {
         $file_jobs = $jobs ? $jobs : 8;
-        my $result = count_files($pattern, $batch[0]);
-        if (length($result)) { print $result; exit 0; }
-        exit 1;
+        if ($count) {
+            my $result = count_files($pattern, $batch[0]);
+            if (length($result)) { print $result; exit 0; }
+            exit 1;
+        }
     }
     # Streaming also keeps the main thread busy draining ordered output.
     if (!$jobs) { $jobs = $count ? 12 : 8; }
@@ -453,8 +457,9 @@ even if the pattern matches several times.
 Use up to I<N> workers for plain matches, B<-n> or B<-c>. Set I<N> to 1
 through 32, or use 0 (the default) for up to 8 workers printing matches
 and 12 workers counting matches across files. For one regular file of
-at least 2 MiB, native B<-c> uses up to 8 workers by default on 64-bit
-Linux and macOS. B<-j 1> disables splitting. For multiple files workers take
+at least 2 MiB, the native program uses up to 8 workers by default on
+64-bit Linux and macOS. They read separate ranges and print complete lines
+in file order. B<-j 1> disables splitting. For multiple files workers take
 the next file from a shared queue as they finish. Plain and numbered searches
 print directly with one worker. With multiple workers the main thread drains
 chunks in file discovery order while the workers search. The window holds

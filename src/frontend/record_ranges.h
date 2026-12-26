@@ -19,7 +19,7 @@ typedef struct {
     size_t capacity;
 } CfRecordBuffer;
 
-enum { CF_RECORD_BLOCK = 262144, CF_RECORD_PEEK = 4096 };
+enum { CF_RECORD_PEEK = 4096 };
 
 static inline int cf_read_at(int fd, char *dest, size_t n, int64_t pos) {
     while (n) {
@@ -37,8 +37,8 @@ static inline int cf_read_at(int fd, char *dest, size_t n, int64_t pos) {
  * to EOF. Two boundaries in the same long record yield an empty range.
  * Only the worker owning that record extends its read beyond the peek. */
 static inline int cf_record_range(CfRecordBuffer *buf, int fd, int64_t pos, int64_t size,
-                                  const char **begin, const char **end) {
-    size_t n = CF_RECORD_BLOCK + CF_RECORD_PEEK;
+                                  size_t width, const char **begin, const char **end) {
+    size_t n = width + CF_RECORD_PEEK;
     uint64_t remaining = size - pos;
     if (remaining < n) n = (size_t)remaining;
     size_t used = 0, skip = 0;
@@ -52,7 +52,7 @@ static inline int cf_record_range(CfRecordBuffer *buf, int fd, int64_t pos, int6
         char *p = buf->data;
         if (!cf_read_at(fd, p + used, n - used, pos + used)) return 0;
         if (!used && pos) {
-            const char *lf = memchr(p, 10, n < CF_RECORD_BLOCK ? n : CF_RECORD_BLOCK);
+            const char *lf = memchr(p, 10, n < width ? n : width);
             if (!lf) {
                 *begin = *end = p;
                 return 1;
@@ -60,7 +60,7 @@ static inline int cf_record_range(CfRecordBuffer *buf, int fd, int64_t pos, int6
             skip = lf + 1 - p;
         }
         *begin = p + skip;
-        size_t from = used ? used : CF_RECORD_BLOCK;
+        size_t from = used ? used : width;
         if (from < n) {
             const char *lf = memchr(p + from, 10, n - from);
             if (lf) {

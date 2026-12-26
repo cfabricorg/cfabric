@@ -637,6 +637,39 @@ static void save_line(void *array, const char *p, size_t n) {
 }
 );
 
+/* Each worker has one predecessor and one successor. A numbering turn
+ * moves on after counting LF, independently of the slower output turn.
+ * Only the worker that owns a turn can send it on around the ring. */
+static const char mpl_range_turns[] =
+    "#include <pthread.h>\n#define MPL_RANGE_OUTPUT 1\n"
+    MPL_C(
+enum { RANGE_NUMBER = 1, RANGE_PRINT = 2 };
+typedef struct RangeTurn {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    struct RangeTurn *next;
+    int ready;
+    uint64_t base;
+} RangeTurn;
+static uint64_t await_turn(RangeTurn *t, int kind) {
+    pthread_mutex_lock(&t->lock);
+    while (!(t->ready & kind))
+        if (pthread_cond_wait(&t->changed, &t->lock)) exit(2);
+    t->ready &= ~kind;
+    uint64_t base = t->base;
+    pthread_mutex_unlock(&t->lock);
+    return base;
+}
+static void pass_turn(RangeTurn *t, int kind, uint64_t base) {
+    t = t->next;
+    pthread_mutex_lock(&t->lock);
+    if (kind == RANGE_NUMBER) t->base = base;
+    t->ready |= kind;
+    pthread_cond_signal(&t->changed);
+    pthread_mutex_unlock(&t->lock);
+}
+);
+
 /* A private push/join sequence never exposes individual elements. Keep
  * the growing page outside the arena until its address is stable, then
  * let a joining thread take ownership like any other large string. */
@@ -650,6 +683,9 @@ typedef struct {
     int printing;
     V sink;
     size_t limit;
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+    RangeTurn *turn;
+) "#endif\n" MPL_C(
 } LineBuffer;
 /* A print loop never exposes its result. Reuse one block across files and
  * bypass it entirely for an oversized record already in the input buffer. */
@@ -658,6 +694,13 @@ static void print_bytes(const char *p, size_t n) {
     if (n && fwrite(p, 1, n, stdout) != n) exit(1);
 }
 static void flush_lines(LineBuffer *b) {
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+    /* Also take the turn for an oversized first record or an empty range. */
+    if (b->turn) {
+        await_turn(b->turn, RANGE_PRINT);
+        b->turn = 0;
+    }
+) "#endif\n" MPL_C(
     if (!b->len) return;
 ) "#ifdef MPL_QUEUES\n" MPL_C(
     if (b->limit) {
@@ -722,9 +765,11 @@ static void format_line(void *state, const char *p, size_t n) {
     if (need > b->cap && (b->printing || b->limit)) {
         need -= b->len;
         flush_lines(b);
-        if (!print_block) print_block = take(65536);
-        b->data = print_block;
-        b->cap = 65536;
+        if (!b->cap) {
+            if (!print_block) print_block = take(65536);
+            b->data = print_block;
+            b->cap = 65536;
+        }
         if (need > b->cap) {
             print_bytes(prefix->ptr, prefix->len);
             print_bytes(digits+sizeof(digits)-width, width);
@@ -1167,27 +1212,72 @@ static const char mpl_parallel_lines[] =
 typedef struct {
     int fd, invert, workers;
     int64_t size;
+    size_t width;
     V (*scan)(void *,const char *,const char *,int,Collector *);
     void *ctx;
+    Collector *out;
 } RangeScan;
 typedef struct {
     RangeScan *job;
     pthread_t tid;
     int index;
     V hits;
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+    RangeTurn turn;
+    uint64_t lines;
+    LineBuffer block;
+    LineNumber number;
+    Collector dest;
+) "#endif\n" MPL_C(
 } RangeWorker;
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+static void init_writer(RangeWorker *w, RangeWorker *next, Collector *out) {
+    RangeTurn *t = &w->turn;
+    t->next = &next->turn;
+    if (!w->index) t->ready = RANGE_NUMBER | RANGE_PRINT;
+    if (pthread_mutex_init(&t->lock, 0) || pthread_cond_init(&t->changed, 0)) exit(2);
+    LineBuffer *source = out->array;
+    w->block.prefix = source->prefix;
+    w->block.printing = 1;
+    w->block.cap = w->job->width * 2;
+    w->block.data = malloc(w->block.cap);
+    if (!w->block.data) exit(1);
+    w->dest.array = &w->block;
+    w->dest.save = format_line;
+    if (source->number) w->block.number = w->dest.number = &w->number;
+}
+static V print_range(RangeWorker *w, const char *p, const char *end) {
+    RangeScan *job = w->job;
+    if (w->block.number) {
+        uint64_t lines = count_lf(p, end) + (p < end && end[-1] != 10);
+        w->lines += lines;
+        w->number.cursor = p;
+        w->number.value = await_turn(&w->turn, RANGE_NUMBER);
+        pass_turn(&w->turn, RANGE_NUMBER, w->number.value + lines);
+    }
+    w->block.turn = &w->turn;
+    V hits = p < end ? job->scan(job->ctx, p, end, job->invert, &w->dest) : 0;
+    flush_lines(&w->block);
+    pass_turn(&w->turn, RANGE_PRINT, 0);
+    return hits;
+}
+) "#endif\n" MPL_C(
 static void *scan_ranges(void *arg) {
     RangeWorker *w = arg;
     RangeScan *job = w->job;
     CfRecordBuffer buf = {0};
-    int64_t step = (int64_t)job->workers * CF_RECORD_BLOCK;
+    int64_t step = (int64_t)job->workers * job->width;
     V hits = 0;
-    for (int64_t pos = (int64_t)w->index * CF_RECORD_BLOCK; pos < job->size;) {
+    for (int64_t pos = (int64_t)w->index * job->width; pos < job->size;) {
         const char *p, *end;
-        if (!cf_record_range(&buf, job->fd, pos, job->size, &p, &end)) {
+        if (!cf_record_range(&buf, job->fd, pos, job->size, job->width, &p, &end)) {
             fprintf(stderr, "cannot read file range\n");
             exit(1);
         }
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+        if (job->out) hits += print_range(w, p, end);
+        else
+) "#endif\n" MPL_C(
         if (p < end) hits += job->scan(job->ctx, p, end, job->invert, 0);
         if (job->size - pos <= step) break;
         pos += step;
@@ -1215,13 +1305,21 @@ static int parallel_lines(V limit, int fd, int probe,
 ) "#endif\n" MPL_C(
     int n = requested > 32 ? 32 : (int)requested;
     if (n > st.st_size / 1048576) n = st.st_size / 1048576;
-    RangeScan job = {fd, invert, n, st.st_size, scan, ctx};
+    /* Larger output ranges amortize ordered handoffs. Counting needs
+     * only an input block and benefits from a smaller working set. */
+    size_t width = out ? 1048576 : 262144;
+    RangeScan job = {fd, invert, n, st.st_size, width, scan, ctx, out};
     RangeWorker *workers = calloc(n, sizeof(RangeWorker));
     if (!workers) exit(1);
     for (int i = 0; i < n; i++) {
         workers[i].job = &job;
         workers[i].index = i;
-        if (i && pthread_create(&workers[i].tid, 0, scan_ranges, &workers[i])) {
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+        if (out) init_writer(&workers[i], &workers[i+1 == n ? 0 : i+1], out);
+) "#endif\n" MPL_C(
+    }
+    for (int i = 1; i < n; i++) {
+        if (pthread_create(&workers[i].tid, 0, scan_ranges, &workers[i])) {
             fprintf(stderr, "cannot create range worker\n");
             exit(2);
         }
@@ -1231,6 +1329,18 @@ static int parallel_lines(V limit, int fd, int probe,
         if (i && pthread_join(workers[i].tid, 0)) exit(2);
         add_hits(counter, workers[i].hits);
     }
+) "#ifdef MPL_RANGE_OUTPUT\n" MPL_C(
+    /* The final range may still pass its turns to an already joined worker. */
+    if (out) {
+        for (int i = 0; i < n; i++) {
+            RangeTurn *t = &workers[i].turn;
+            pthread_cond_destroy(&t->changed);
+            pthread_mutex_destroy(&t->lock);
+            if (!MPL_NO_FREE) free(workers[i].block.data);
+            if (out->number) out->number->value += workers[i].lines;
+        }
+    }
+) "#endif\n" MPL_C(
     if (!MPL_NO_FREE) free(workers);
     return 0;
 }

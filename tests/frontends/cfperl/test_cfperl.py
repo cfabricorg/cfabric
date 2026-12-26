@@ -596,6 +596,25 @@ def check(tmp):
             r = subprocess.run([binary, "-c", *args], cwd=ranges, capture_output=True, timeout=10)
             assert (r.returncode, r.stdout, r.stderr) == (0 if expected else 1, expected, b""), (args, r)
             count += 1
+    for flags in ([], ["-n"]):
+        baseline = subprocess.check_output([search, "-j", "1", *flags, "hit", "parts"],
+                                           cwd=ranges, timeout=10)
+        for binary in (search, scalar_search, retained):
+            for jobs in ("0", "2", "3", "32"):
+                r = subprocess.run([binary, "-j", jobs, *flags, "hit", "parts"], cwd=ranges,
+                                   capture_output=True, timeout=10)
+                assert (r.returncode, r.stdout == baseline, r.stderr) == (0, True, b""), (flags, jobs)
+                count += 1
+    # A range can flush several times. No later range may interleave its
+    # bytes, even while the next block already knows its first line number.
+    (ranges / "dense").write_bytes((b"x\ny\n" * 100 + b"\n") * 5400 + b"x")
+    for pattern in ("^x$", "^$", "missing"):
+        expected = subprocess.run([search, "-j", "1", "-n", pattern, "dense"], cwd=ranges,
+                                  capture_output=True, timeout=10)
+        r = subprocess.run([search, "-j", "2", "-n", pattern, "dense"], cwd=ranges,
+                           capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout == expected.stdout, r.stderr) == (expected.returncode, True, b""), pattern
+        count += 1
     # Find the rightmost LF in each byte position. A VT immediately
     # after an LF must survive even if several newlines share the word.
     lanes = [b"h", b"", b""] + [b"\v" + b"x" * i + b"h" for i in range(32)]
