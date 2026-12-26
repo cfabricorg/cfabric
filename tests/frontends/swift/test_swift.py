@@ -583,10 +583,20 @@ def check_static_constructors():
     static let id = "context"
     static let names = ["a", "b", "a"]
     static let group = Group(id: id, description: "abc" + "def", names: Set(names))
+    static let base = Item(value: 41)
+    static let updated: Item = {
+        var item = base
+        item.value += 1
+        print(7)
+        return item
+    }()
+    static let count: Int = readUpdated()
+    static func readUpdated() -> Int { print(8); return updated.value }
     static let box: Box = Box(seed())
     static func seed() -> Int { print(70); return 41 }
     static func read() -> Int { return box.count }
 }
+struct Item { var value: Int }
 struct Group {
     let id: String
     let description: String
@@ -603,8 +613,12 @@ print(Tools.group.names.count)
 Tools.box.bump()
 print(Tools.read())
 print(Tools.box.count)
+print(Tools.count)
+print(Tools.count)
+print(Tools.updated.value)
+print(Tools.base.value)
 """
-    expected = "context\nabcdef\n2\n70\n42\n42\n"
+    expected = "context\nabcdef\n2\n70\n42\n42\n8\n7\n42\n42\n42\n41\n"
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
@@ -612,6 +626,9 @@ print(Tools.box.count)
         r = compiler("-o", exe, "--lang=swift", "-e", source)
         assert r.returncode == 0, r.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in ("{ return 1 }(2)", "Pair(x: 1)"):
+        r = compiler("--lang=swift", "-e", "struct Pair { let x: Int; static let p: Int = " + bad + " }")
+        assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
     for bad in ("Missing()", "Pair(x: true)", "Pair(x: 1", "Pair(x: 1, x: 2)"):
         r = compiler("--lang=swift", "-e", "struct Pair { let x: Int; static let p = " + bad + " }")
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
