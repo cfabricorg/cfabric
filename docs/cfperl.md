@@ -183,8 +183,16 @@ counts, and reports the median of five warm runs including process startup
 and file discovery. Tools use their default thread counts. Add `--single`
 to compare bare matches with lexical loops using a constant or a scalar
 pattern on one concatenated C file. This mode also measures sparse starts
-and an escaped suffix. Neither mode times compilation. For separate DFA
-construction and scan timings, build and run `bench/benchmark_regex.c`.
+and an escaped suffix. Compilation time is excluded.
+
+Run `python3 bench/benchmark_cfperl_grep.py --compare-flags --runs 61`
+to time four builds of `grep.pl` on one snapshot. The benchmark compares
+the default build, `--syscalls`, [`--no-free`](linker.md#omitting-free-in-short-lived-programs)
+and both flags together. Only supported Linux targets inline syscalls.
+With `--no-free`, CFPerl still joins workers but retains their arenas
+and line buffers until process exit.
+
+For separate DFA construction and scan timings, build and run `bench/benchmark_regex.c`.
 Run `python3 bench/profile_cfperl_grep.py` for
 thread counts, discovery costs and controlled loop comparisons.
 

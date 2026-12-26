@@ -2342,8 +2342,31 @@ void cf_opt_rust_core(IPCore *core) {
     pass_dce(core->start_node, core->end_node);
 }
 
+/* Call arguments are evaluated before the contiguous OP_ARG nodes. Drop only
+ * the argument transfer and the call, preserving effects such as free(f()).
+ * CFPerl also declares byte buffers as char * in its direct IR path. */
+void cf_elide_free_calls(void) {
+    for (uint32_t i = 1; i < g_cf.node_count; i++) {
+        Node *call = &g_cf.nodes[i];
+        if (call->op != OP_EXTERN_CALL || call->aux != 1 || call[-1].op != OP_ARG ||
+            (uint32_t)call->imm >= g_cf.extern_count) continue;
+        const ExternFn *fn = &g_cf.externs[call->imm];
+        if (strcmp(fn->name, "free") || fn->is_var || fn->is_variadic || fn->no_prototype ||
+            fn->num_params != 1 || fn->weak || fn->weak_undefined || fn->asm_label ||
+            fn->no_inline || fn->visibility > VIS_DEFAULT ||
+            fn->ret_type.base != TY_VOID || fn->ret_type.ptr_depth) continue;
+        CType arg = g_cf.param_types[fn->param_offset];
+        if (arg.ptr_depth != 1 || arg.fn_sig || arg.is_array ||
+            (arg.base != TY_VOID && arg.base != TY_I8)) continue;
+        call[-1] = (Node){OP_NOP, 0, REG_NONE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0, 0};
+        *call = (Node){OP_CONST, FLAG_PURE | FLAG_NONNEG, REG_NONE, 0,
+                       WIRE_NONE, WIRE_NONE, WIRE_NONE, 0, (int32_t)cf_add_const(0)};
+    }
+}
+
 void cf_opt_netlist(void) {
     cf_ir_validate("pre-opt");
+    if (g_cf.no_free) cf_elide_free_calls();
     g_cf.stat_const_fold  = 0;
     g_cf.stat_dsp_fusions = 0;
     g_cf.stat_dead_pruned = 0;

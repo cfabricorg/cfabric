@@ -768,6 +768,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     d.body = (MplCode){0};
     mpl_statements(&d, p->top, p->ntop, true);
     MplCode code = {0};
+    mpl_add(&code, g_cf.no_free ? "#define MPL_NO_FREE 1\n" : "#define MPL_NO_FREE 0\n");
     if (p->threads) {
         mpl_require_stdio(0);
         d.arrays = true;

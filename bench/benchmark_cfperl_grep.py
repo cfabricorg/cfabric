@@ -4,6 +4,7 @@ Use --single to compare constant and scalar patterns on one concatenated C file.
 import argparse
 import os
 from pathlib import Path
+import platform
 import random
 import shutil
 import statistics
@@ -14,6 +15,21 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, LC_ALL="C")
 SCRIPT = ROOT / "examples/cfperl/grep.pl"
+
+
+def flag_builds(work):
+    if platform.system() != "Linux":
+        print("Note: --syscalls has no effect on this host (requires a supported Linux target).")
+    builds = {"default": "./cfgrep"}
+    for name, flags in (
+        ("syscalls", ["--syscalls"]),
+        ("no-free", ["--no-free"]),
+        ("both", ["--syscalls", "--no-free"]),
+    ):
+        subprocess.run([ROOT / "cfabric", "--exe", *flags, "-o", name, SCRIPT],
+                       check=True, cwd=work, env=ENV)
+        builds[name] = "./" + name
+    return builds
 
 
 def snapshot(work):
@@ -34,7 +50,7 @@ def snapshot(work):
     subprocess.run(["git", "init", "-q"], cwd=work, check=True)
     subprocess.run(["git", "add", "-f", "src"], cwd=work, check=True)
     print(f"{files} tracked files, {total / 2**20:.2f} MiB")
-    subprocess.run([ROOT / "cfabric", "--exe", "-o", "cfgrep", SCRIPT], check=True, cwd=work)
+    subprocess.run([ROOT / "cfabric", "--exe", "-o", "cfgrep", SCRIPT], check=True, cwd=work, env=ENV)
 
 
 def single_file(work):
@@ -92,21 +108,31 @@ def counts(data, single):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--single", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--single", action="store_true")
+    mode.add_argument("--compare-flags", action="store_true",
+                      help="compare grep.pl with --syscalls, --no-free and both flags")
+    parser.add_argument("--runs", type=int, default=5, help="timed runs after one warmup")
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (single_file if args.single else snapshot)(work)
+        builds = flag_builds(work) if args.compare_flags else None
         patterns = ["return", "^static ", "(return|break|continue)[ ;]"]
         if args.single:
             patterns.extend(["cf_re_[a-z]+", r"\)$"])
         for pattern in patterns:
-            cmds = commands(work, args.single, pattern)
-            names = [name for name, cmd in cmds.items() if name.startswith("CFPerl") or shutil.which(cmd[0])]
+            if builds:
+                cmds = {name: [exe, "-c", pattern, "src"] for name, exe in builds.items()}
+            else:
+                cmds = commands(work, args.single, pattern)
+            names = [name for name, cmd in cmds.items() if cmd[0].startswith("./") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             expected = None
             rng = random.Random(42)
-            for trial in range(6):
+            for trial in range(args.runs + 1):
                 rng.shuffle(names)
                 for name in names:
                     start = time.perf_counter()
@@ -120,7 +146,7 @@ def main():
                         raise ValueError((pattern, name, sorted(diff)[:10]))
                     if trial:
                         timings[name].append(elapsed * 1000)
-            print(f"/{pattern}/  {sum(expected.values())} lines in {len(expected)} files, median of 5 runs")
+            print(f"/{pattern}/  {sum(expected.values())} lines in {len(expected)} files, median of {args.runs} runs")
             for name, times in timings.items():
                 print(f"  {name:16} {statistics.median(times):8.2f} ms")
 

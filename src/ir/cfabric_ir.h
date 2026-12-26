@@ -1150,6 +1150,7 @@ typedef struct {
 #endif
     bool      size_report;      /* --size-report: rank emitted functions by code size */
     bool      inline_syscalls;  /* --syscalls: inline selected Linux libc calls */
+    bool      no_free;          /* --no-free: elide direct libc free calls */
     int       target_arch;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
     int       target_os;       /* enum CfTargetOs; defaults to the host OS */
@@ -1933,6 +1934,7 @@ uint32_t cf_array_dimension(uint32_t length, uint32_t next, int line);
 CType    cf_array_element(CType t);
 uint32_t cf_type_size(CType t);
 uint32_t cf_type_align(CType t);
+void     cf_elide_free_calls(void);
 void     cf_opt_netlist(void);
 void     cf_opt_rust_core(IPCore *core);
 #define MAX_PGO_BRANCHES 16384

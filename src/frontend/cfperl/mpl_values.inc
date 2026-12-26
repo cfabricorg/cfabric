@@ -26,6 +26,7 @@ static void *take(size_t n) {
 }
 static void release(void) {
     MPL_FINISH();
+    if (MPL_NO_FREE) return;
     free(line_buf);
     line_buf = 0;
     line_cap = 0;
@@ -535,6 +536,7 @@ static void *worker_main(void *arg) {
     Job *job = arg;
     job->result = job->fn(job->n, job->args);
     finish_jobs();
+    if (MPL_NO_FREE) return 0;
     free(line_buf);
     job->owned = pages;
     return 0;
@@ -568,6 +570,7 @@ static V join_job(V id) {
     V result = job->result;
     if ((result & 3) == 2) { fprintf(stderr,"threads require scalar results\n"); exit(2); }
     if (result && !(result & 1)) result = string((char *)result);
+    if (MPL_NO_FREE) return result;
     Page *page = job->owned;
     while (page) {
         Page *prev = page->prev;

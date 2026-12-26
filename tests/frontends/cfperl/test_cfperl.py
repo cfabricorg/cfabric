@@ -413,6 +413,15 @@ def check(tmp):
         assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
         count += 1
 
+    # Retained worker arenas must still deliver each joined string to the caller.
+    retained = Path(tmp) / "grep-retained"
+    r = compiler("--exe", "--syscalls", "--no-free", "-o", retained, examples / "grep.pl")
+    assert r.returncode == 0, r
+    r = subprocess.run([retained, "-c", "-j", "4", "error:"], cwd=tree,
+                       text=True, capture_output=True, timeout=10)
+    assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["lib/source.c:1", "new file:1"], r
+    count += 1
+
     # A clean v2 subtree and --tracked must work even without a Git executable.
     subprocess.run(["git", "update-index", "--index-version=2"], cwd=tree, check=True)
     env = dict(os.environ, PATH=str(tree))

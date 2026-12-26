@@ -373,6 +373,8 @@ static void print_usage(void) {
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
         "  --syscalls            Experimental: inline Linux syscalls for smaller static binaries\n"
         "                        (x64, ARM64, RV64, s390x). Does not set errno.\n"
+        "  --no-free             Omit direct libc free calls for short-lived programs\n"
+        "                        Retains allocations until process exit.\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
         "  --keep-function=NAME  Keep a function and its dependencies with --gc-functions\n"
         "  --explain-parallel    Explain C loops and report runtime worker counts\n"
@@ -3718,6 +3720,7 @@ static int run_cli(int argc, char **argv) {
         /* V and checked C honor -O0. Other frontends accept it for compatibility. */
         if (strcmp(a, "-O0") == 0) { g_cf.cli_no_opt = true; continue; }
         if (strcmp(a, "--syscalls") == 0) { g_cf.inline_syscalls = true; continue; }
+        if (!strcmp(a, "--no-free") || !strcmp(a, "--nofree")) { g_cf.no_free = true; continue; }
         if (strcmp(a, "--gc-functions") == 0) { g_cf.cli_flags |= CLI_GC_FUNCTIONS; continue; }
         if (strncmp(a, "--keep-function=", 16) == 0) {
             cf_function_gc_add_root(a + 16);

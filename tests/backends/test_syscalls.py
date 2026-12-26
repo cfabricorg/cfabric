@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check --syscalls on cross-compiled objects and run it on Linux hosts."""
+"""Check --syscalls and --no-free on cross-compiled objects and native programs."""
 import platform
 import subprocess
 import tempfile
@@ -40,6 +40,13 @@ void other(void) {
 }
 """
 
+FREE = """
+#include <stdlib.h>
+static int calls;
+static void *allocate(void) { calls++; return malloc(32); }
+int main(void) { free(allocate()); return calls != 1; }
+"""
+
 FALLBACK = """
 extern int close(int) __attribute__((weak));
 extern long write(long, const void *, unsigned long);
@@ -64,6 +71,10 @@ def main():
 
         for arch, instruction in WRITE.items():
             target = arch + "-linux"
+            normal = build(target, FREE, "-c")
+            retained = build(target, FREE, "--syscalls", "--no-free", "-c")
+            assert b"\0free\0" in normal and b"\0free\0" not in retained, target
+            assert b"\0malloc\0" in retained, target
             before = build(target, PROGRAM + OTHER, "-c")
             after = build(target, PROGRAM + OTHER, "--syscalls", "-c")
             assert instruction in after and instruction not in before, target
@@ -97,7 +108,17 @@ def main():
             assert b"\0" + name + b"\0" in fallback, name
         local = "int getpid(void) { return 73; } int f(void) { return getpid(); }"
         assert build("x86_64-linux", local, "-c") == build("x86_64-linux", local, "--syscalls", "-c")
+
+        # Indirect calls, custom implementations and argument side effects survive.
+        indirect = "#include <stdlib.h>\nvoid (*release)(void *) = free;"
+        assert b"\0free\0" in build("x86_64-linux", indirect, "--no-free", "-c")
+        for program in (FREE, "int calls; void free(void *p) { calls++; } "
+                              "int main(void) { free(0); return calls != 1; }"):
+            src.write_text(program)
+            subprocess.run([CF, "--nofree", "--exe", "-o", out, src], check=True)
+            subprocess.run([out], check=True)
     print("[PASS] experimental Linux syscall inlining")
+    print("[PASS] direct free call elision")
 
 
 if __name__ == "__main__":

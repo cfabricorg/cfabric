@@ -141,6 +141,20 @@ cfabric --target=aarch64-linux --linker=cfabric -o hello hello.o
 chmod +x hello
 ```
 
+## Omitting free in short-lived programs
+
+`--no-free` (also `--nofree`) omits direct calls to the external libc
+`free` function in compiled source. Arguments still run, so `free(f())`
+still calls `f()`. Indirect calls, functions defined in the same translation
+unit, weak or renamed symbols and calls inside prebuilt libraries are
+unchanged. The flag leaves `realloc`, file closing and thread joins intact.
+
+Use this only for short-lived programs with a bounded allocation budget.
+The allocator cannot reuse the retained blocks, so memory consumption can
+grow with cumulative allocation until the process exits. Avoid this flag
+for libraries, long-running processes or programs that replace libc
+`free` at link time. It is off by default and independent of `--syscalls`.
+
 ## s390x linking
 
 ```sh
