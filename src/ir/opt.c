@@ -2356,6 +2356,11 @@ void cf_opt_netlist(void) {
             OPT_PASS(P_DCE, pass_dce(core->start_node, core->end_node));
             continue;
         }
+        if (recursive_inline_candidate(c)) {
+            bool expanded = false;
+            OPT_PASS(P_INLINE, expanded = inline_into_core(c, true));
+            if (expanded) cf_core_mark_dirty(core);
+        }
         OPT_PASS(P_NULL, pass_null_checks(core, has_result_contracts));
         RUN_CAS_IF_DIRTY(core);
         if (!core->label_addresses) {
@@ -2417,7 +2422,7 @@ void cf_opt_netlist(void) {
             if (!cf_core_has_body(core) || core->label_addresses || core->has_volatile_memory ||
                 (core->has_checked_memory && !core->checked_scalar_inline)) continue;
             bool inlined = false;
-            OPT_PASS(P_INLINE, inlined = inline_into_core(c));
+            OPT_PASS(P_INLINE, inlined = inline_into_core(c, false));
             if (inlined) {
                 any_inlined = true;
                 cf_core_mark_dirty(core);

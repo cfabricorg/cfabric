@@ -82,7 +82,7 @@ integer arguments 1 through 63. A fresh 576-byte stack cache is shared
 only within one call tree. Captures, I/O, other function calls and table
 construction disable caching. Both caching and loop unrolling are disabled
 by `--density`, `-O0` and debug builds. For short pure numeric recursions
-with a base case and two recursive calls, the frontend can inline one
+with a base case and two recursive calls, the shared IR optimizer can inline one
 level when caching is unavailable. The `calls.lua` benchmark exercises
 this path with two changing arguments.
 

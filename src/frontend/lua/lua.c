@@ -37,7 +37,7 @@ typedef struct {
     Kind types[ARGS], result;
     unsigned lengths[ARGS]; /* Array bounds are part of the specialization. */
     unsigned id, self_calls;
-    bool branching, effects, memo, expand;
+    bool branching, effects, memo;
 } Instance;
 typedef struct {
     Cursor c;
@@ -47,7 +47,6 @@ typedef struct {
     Local cache, key;
     unsigned scratch_end;
     int count, depth, blocks, break_to;
-    bool expanding;
 } Parser;
 static struct {
     Definition defs[FUNCTIONS];
@@ -90,53 +89,6 @@ static Value invoke(Parser *p, Definition *def, Value *args, int n);
 #include "memo.inc"
 #include "stmt.inc"
 
-/* Expand a single level of a small two-return recursion. A fresh set
- * of parameter slots preserves simultaneous argument evaluation. */
-static bool can_expand(Instance *f) {
-    if (!f->branching || f->memo || f->effects || f->result != NUM ||
-        g_cf.cli_no_opt || (g_cf.cli_flags & CLI_DENSITY) || CF_DEBUG ||
-        !cf_bulk_mem_ok() || f->self_calls > 2)
-        return false;
-    for (int j = 0; j < f->def->count; j++)
-        if (f->types[j] != NUM) return false;
-    Cursor c = f->def->body;
-    if (c.tok != IF) return false;
-    const int pattern[] = {THEN, RETURN, END, RETURN, END};
-    unsigned at = 0;
-    for (int i = 0; i < 40; i++) {
-        lex(&c);
-        if (c.tok == pattern[at]) {
-            if (++at == sizeof(pattern) / sizeof(*pattern)) return true;
-        } else if (at == 1 || at == 3 || !c.tok || c.tok >= AND || c.tok == ';')
-            return false;
-    }
-    return false;
-}
-
-static Value expand_call(Parser *p, Value *args) {
-    Definition *d = p->fn->def;
-    Parser nested = {.fn = p->fn, .core = p->core, .c = d->body, .expanding = true};
-    Parser *q = &nested;
-    for (int j = 0; j < d->count; j++) {
-        Local *param = bind(q, d->params[j], args[j].k, args[j].len);
-        write_local(q, param, args[j]);
-    }
-    Local result = {.k = NUM, .slot = slot(q, NUM)};
-    int recurse = label(q), join = label(q);
-    need(q, IF, "if");
-    guard(q, recurse);
-    need(q, THEN, "then");
-    need(q, RETURN, "return");
-    write_local(q, &result, expr(q, 1));
-    jump(q, join);
-    mark(q, recurse);
-    need(q, END, "end");
-    need(q, RETURN, "return");
-    write_local(q, &result, expr(q, 1));
-    mark(q, join);
-    return read_local(q, &result);
-}
-
 /* Cache by concrete signature. Install before descending for recursion. */
 static Value invoke(Parser *p, Definition *def, Value *args, int n) {
     if (n != def->count)
@@ -173,8 +125,6 @@ static Value invoke(Parser *p, Definition *def, Value *args, int n) {
             f->self_calls++;
         else
             p->fn->effects = true;
-    } else if (p->fn == f && f->expand && !p->expanding) {
-        return expand_call(p, args);
     } else if (f->memo) {
         Value actual[] = {args[0], memo_argument(p, f)};
         return call(p, OP_CORE_CALL, i, NUM, actual, 2, false);
@@ -241,7 +191,6 @@ void lua_compile_pipeline(const char *source, const char *path) {
         core->is_static = i != 0;
         core->ret_type = i ? abi(f->result) : (CType){.base = TY_I32};
         f->memo = memo_candidate(f);
-        f->expand = can_expand(f);
         core->num_params = f->def->count + f->memo;
         core->param_offset = cf_reserve_param_types(core->num_params);
         for (int j = 0; j < core->num_params; j++)

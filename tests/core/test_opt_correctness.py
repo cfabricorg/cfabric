@@ -2,7 +2,7 @@
 """
 Milestone 7: Compiler Optimization & Correctness A/B Regression Suite.
 Compiles and runs representative kernels at both -O0 and -O2, verifying
-identical observable behavior (stdout + exit code) across all 11 areas,
+identical observable behavior (stdout + exit code) across the optimization passes,
 and measures -O0 vs -O2 runtime performance on a compute-heavy workload.
 """
 import os
@@ -130,6 +130,17 @@ int main(void) {
     }
     int msub = 100 - 7 * 9;
     printf("%d %d\n", acc, msub);
+    return 0;
+}
+""",
+    "12_recursive_inline": r"""
+#include <stdio.h>
+static double walk(double depth, double value) {
+    if (depth <= 0) return value * value;
+    return walk(depth - 1, value + 1) + walk(depth - 1, value - 1);
+}
+int main(void) {
+    printf("%.0f %.0f %.0f\n", walk(0,3), walk(1,2), walk(8,1));
     return 0;
 }
 """,

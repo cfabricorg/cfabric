@@ -563,9 +563,46 @@ static bool cf_core_has_cold(const IPCore *core) {
     return false;
 }
 
-static bool inline_into_core(uint32_t caller_id) {
+/* Expand one level before tail-accumulator lowering obscures the two
+ * calls. The cloned body is never visited by this pass again. Restrict
+ * this to small, scalar, read-only functions with a single base guard. */
+static bool recursive_inline_candidate(uint32_t id) {
+    const IPCore *c = &g_cf.cores[id];
+    if (c->no_inline || c->dynamic_stack || c->local_mem_bytes ||
+        c->label_addresses || c->has_contract_checks || c->checked_scalar_inline ||
+        c->end_node - c->start_node > 48 || c->num_params > 8 ||
+        c->num_locals != c->num_params || cf_preemptible_function(c) ||
+        c->ret_type.base != TY_F64 || c->ret_type.ptr_depth ||
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
+        !cf_bulk_mem_ok() || CF_DEBUG || (g_cf.cli_flags & CLI_DENSITY) ||
+        g_cf_pgo_gen_path[0] || g_cf_pgo_use_path[0]) return false;
+    for (unsigned p = 0; p < c->num_params; p++)
+        if (!c->slots[p].is_fp || c->slots[p].is_f32 || c->slots[p].is_vec) return false;
+    int calls = 0, guards = 0, returns = 0;
+    for (uint32_t j = c->start_node; j < c->end_node; j++) {
+        const Node *n = &g_cf.nodes[j];
+        if (n->flags & FLAG_DEAD) continue;
+        switch (n->op) {
+        case OP_CONST: case OP_FFLOP_RD: case OP_FCMP: case OP_LABEL:
+        case OP_FMUL: case OP_FDIV: case OP_FADD: case OP_FSUB:
+        case OP_ITOF: case OP_UTOF: case OP_FNEG: case OP_ARG: case OP_NOP: break;
+        case OP_BRZ: case OP_BRNZ: case OP_BR_FCMP: guards++; break;
+        case OP_RET: returns++; break;
+        case OP_CORE_CALL:
+            if ((uint32_t)n->imm != id || returns != 1) return false;
+            calls++;
+            break;
+        default: return false;
+        }
+    }
+    return guards == 1 && returns == 2 && calls == 2;
+}
+
+static bool inline_into_core(uint32_t caller_id, bool expand_self) {
     IPCore *caller = &g_cf.cores[caller_id];
     bool direct_return = caller->checked_scalar_inline;
+    /* Self expansion adds slots to the very core we are reading. */
+    const uint16_t original_locals = caller->num_locals;
     uint32_t start = caller->start_node;
     uint32_t end   = caller->end_node;
     uint32_t span = end - start;
@@ -573,8 +610,8 @@ static bool inline_into_core(uint32_t caller_id) {
 
     /* Quick scan: does caller have any inlinable OP_CORE_CALL? */
     cf_compute_core_heat(caller);
-    bool any_cand = false;
-    for (uint32_t i = start; i < end; i++) {
+    bool any_cand = expand_self;
+    for (uint32_t i = start; !any_cand && i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if (!(n->flags & FLAG_DEAD) && n->op == OP_CORE_CALL &&
             core_is_inlinable((uint32_t)n->imm, caller_id, g_cf_node_heat[i])) {
@@ -622,8 +659,10 @@ static bool inline_into_core(uint32_t caller_id) {
             continue;
         }
 
-        if (n.op == OP_CORE_CALL && core_is_inlinable((uint32_t)n.imm, caller_id, g_cf_node_heat[i])) {
+        if (n.op == OP_CORE_CALL && (expand_self ||
+            core_is_inlinable((uint32_t)n.imm, caller_id, g_cf_node_heat[i]))) {
             IPCore *cal = &g_cf.cores[n.imm];
+            uint16_t cal_locals = expand_self ? original_locals : cal->num_locals;
             bool has_ret = !(cal->ret_type.base == TY_VOID && cal->ret_type.ptr_depth == 0);
             /* On IA-32 a 64-bit integer return arrives as a lo/hi pair in
              * eax:edx and the call site stores it into the hidden result slot
@@ -637,8 +676,8 @@ static bool inline_into_core(uint32_t caller_id) {
 
             /* Detect which callee slots are live and which params are read-only */
             uint8_t cal_used[MAX_LOCALS], cal_written[MAX_LOCALS];
-            memset(cal_used, 0, cal->num_locals);
-            memset(cal_written, 0, cal->num_locals);
+            memset(cal_used, 0, cal_locals);
+            memset(cal_written, 0, cal_locals);
             for (uint32_t j = cal->start_node; j < cal->end_node; j++) {
                 const Node *cn = &g_cf.nodes[j];
                 if (cn->flags & FLAG_DEAD) continue;
@@ -673,7 +712,7 @@ static bool inline_into_core(uint32_t caller_id) {
                     }
                 }
             }
-            for (uint16_t s = 0; s < cal->num_locals; s++) {
+            for (uint16_t s = 0; s < cal_locals; s++) {
                 if (!cal_used[s]) continue;
                 if (s < cal->num_params && (reuse_caller_slot[s] >= 0 || reuse_const_node[s] >= 0)) continue;
                 new_slots_total++;
@@ -728,7 +767,7 @@ static bool inline_into_core(uint32_t caller_id) {
 
                 /* 1. Map callee locals (reusing caller slots & substituting const params!) */
                 uint16_t slot_map[MAX_LOCALS];
-                for (uint16_t s = 0; s < cal->num_locals; s++) {
+                for (uint16_t s = 0; s < cal_locals; s++) {
                     if (!cal_used[s] || (s < cal->num_params && reuse_const_node[s] >= 0)) {
                         slot_map[s] = 0;
                         continue;
