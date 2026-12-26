@@ -598,7 +598,9 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
             char name[CF_IDENT_SIZE];
             int is_code = 0;
             uint32_t value = 0;
-            cf_link_sym_get(i, name, sizeof(name), &is_code, &value, NULL);
+            uint32_t body = 0;
+            cf_link_sym_get(i, name, sizeof(name), &is_code, &value, &body);
+            if (!is_code && body) continue; /* TLS extent, not ordinary data */
             if (!name[0] || !strncmp(name, "__cf_", 5) || nexp >= export_cap) continue;
             snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", name);
             exports[nexp].rva = is_code ? value : (0x80000000ULL | value);
@@ -616,7 +618,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         }
         for (uint32_t i = 0; i < g_cf.global_count; i++) {
             const GlobalVar *var = &g_cf.globals[i];
-            if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
+            if (var->replacement || var->is_static || var->thread_local || !strncmp(var->name, "__cf_", 5)) continue;
             if (nexp >= export_cap) break;
             snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", var->name);
             exports[nexp].rva = 0x80000000ULL | var->data_off; /* data marker */
