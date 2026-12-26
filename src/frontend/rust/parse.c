@@ -1765,11 +1765,11 @@ static RsExpr *parse_primary(RsParser *p) {
     if (tok.kind == RS_TOK_ID) {
         advance(p);
         if (tok.text_len == 4 && memcmp(tok.text, "core", 4) == 0 &&
-            cur(p)->kind == RS_TOK_COLONCOLON) {
+            mg_find_crate("core", 4) < 0 && cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);
         }
         if (tok.text_len == 5 && memcmp(tok.text, "alloc", 5) == 0 &&
-            cur(p)->kind == RS_TOK_COLONCOLON) {
+            mg_find_crate("alloc", 5) < 0 && cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_alloc_prelude(p, tok);
         }
         if (tok.text_len == 7 && memcmp(tok.text, "size_of", 7) == 0 &&

@@ -642,9 +642,9 @@ def test_rust_source_sysroot():
                         "pub fn r#type() -> i32 { 40 }\n"
                         "pub fn base() -> i32 { local::r#type() }\n")
         (lib / "alloc/src/lib.rs").write_text(
-            "use core::base;\npub fn bump() -> i32 { base() + 1 }\n")
+            "pub fn bump() -> i32 { core::base() + 1 }\n")
         (lib / "std/src/lib.rs").write_text(
-            "use alloc::bump;\npub fn answer() -> i32 { bump() + 1 }\n")
+            "pub fn answer() -> i32 { alloc::bump() + 1 }\n")
         result = run(["run"], root, env)
         assert result.returncode == 0, result
         core.write_text("pub fn base() -> i32 { 41 }\n")
