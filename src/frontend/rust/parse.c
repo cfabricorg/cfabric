@@ -16,13 +16,14 @@ typedef struct {
     const char *body;
     size_t body_len;
     bool exported, reexport;
-    int owner;
+    int owner, def_crate;
     unsigned visibility;
 } RsMacroRule;
 
 typedef struct {
     RsMacroRule *rules;
     size_t count;
+    int crate;
 } RsMacroScope;
 
 static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope);
@@ -5148,6 +5149,7 @@ typedef struct MacroGroup {
 typedef struct MacroRow {
     struct MacroRow *parent, *next;
     MacroGroup *groups;
+    const char *crate_name;
     size_t index;
     size_t count;
     MacroBinding bindings[16];
@@ -5247,6 +5249,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 const char *before = arg;
                 MacroRow *item = rs_alloc(arena, sizeof(*item));
                 item->parent = row;
+                item->crate_name = row->crate_name;
                 item->index = index++;
                 if (!macro_match(arena, pat + 2, close, &arg, end, item, true)) {
                     arg = before;
@@ -5511,9 +5514,10 @@ static void macro_render(char **out, size_t *len, size_t *cap,
         p = macro_ident_end(name);
         size_t n = (size_t)(p - name);
         const MacroBinding *binding = macro_lookup(row, name, n);
-        /* Rule scopes are per crate, so the definition and invocation
-         * currently share the same root. */
-        if (mg_text_eq(name, n, "crate")) mb_grow_copy(out, len, cap, "crate", 5);
+        if (mg_text_eq(name, n, "crate")) {
+            const char *root = row->crate_name ? row->crate_name : "crate";
+            mb_grow_copy(out, len, cap, root, strlen(root));
+        }
         else if (binding) mb_grow_copy(out, len, cap, binding->value, binding->value_len);
         else mb_grow_copy(out, len, cap, name - 1, n + 1);
     }
@@ -5788,6 +5792,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                     for (size_t ri = 0; ri < rule_count && *end == close; ri++) {
                         const char *arg = p;
                         bindings = (MacroRow){0};
+                        if (rules[ri].reexport && rules[ri].def_crate != scope->crate)
+                            bindings.crate_name = s_mg.crates[rules[ri].def_crate].name;
                         if (rules[ri].name_len == il && !memcmp(rules[ri].name, is, il) &&
                             macro_match(arena, rules[ri].pattern, rules[ri].pattern_end,
                                         &arg, end, &bindings, false)) {

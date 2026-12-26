@@ -842,6 +842,7 @@ static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
         }
         rule.name = use->alias;
         rule.name_len = use->alias_len;
+        if (!rule.reexport) rule.def_crate = s_mg.modules[target]->crate;
         rule.owner = use->module;
         rule.visibility = use->pub_vis;
         rule.reexport = true;
@@ -858,6 +859,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = s_mg.modules[module_id];
     if (module->parent >= 0)
         module->macros = s_mg.modules[module->parent]->macros;
+    module->macros.crate = module->crate;
     if (module->path && module->source)
         cf_micro_diag_set_source("rust", module->path, module->source);
     module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
@@ -1600,7 +1602,7 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
                                    deps[i].from);
         s_mg.crates[from].deps_mask |= 1UL << to;
     }
-    for (int i = 0; i < crate_lines; i++)
-        mg_scan_module(mod, s_mg.crates[i].root_module);
     mg_finish_graph_scan(mod);
+    for (int i = 0; i < crate_lines; i++)
+        mg_scan_module(mod, s_mg.crates[s_mg.order[i]].root_module);
 }

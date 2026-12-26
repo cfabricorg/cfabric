@@ -652,6 +652,29 @@ def test_rust_source_sysroot():
         assert result.returncode == 1 and "Compiling" in result.stderr, result
 
 
+def test_rust_macro_crate_origin():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        lib = root / "library"
+        for name in ("core", "alloc"):
+            (lib / name / "src").mkdir(parents=True)
+        (lib / "core/src/lib.rs").write_text("pub mod defs; pub fn base() -> i32 { 42 }")
+        (lib / "core/src/defs.rs").write_text("""
+            #[macro_export]
+            macro_rules! value { () => { $crate::base() } }
+            pub use value;
+        """)
+        (lib / "alloc/src/lib.rs").write_text("""
+            use core::defs::value;
+            pub fn base() -> i32 { 1 }
+            pub fn answer() -> i32 { value!() }
+        """)
+        write_project(root, simple_manifest(),
+                      "use alloc::answer; fn main() -> i32 { answer() - 42 }")
+        result = run(["run"], root, dict(os.environ, CFABRIC_RUST_SRC=str(lib)))
+        assert result.returncode == 0, result
+
+
 def test_path_dependencies_and_crate_namespaces():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3864,6 +3887,7 @@ def main():
         test_make_toolchain,
         test_external_toolchains,
         test_rust_source_sysroot,
+        test_rust_macro_crate_origin,
         test_path_dependencies_and_crate_namespaces,
         test_check_features,
         test_test_harness,
