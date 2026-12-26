@@ -1724,11 +1724,14 @@ SwVal sw_primary(SwiftParser *p) {
                 return sw_enum_value(p, genen, ci, ln);
             }
         }
+        if (!sw_find_var(p, tok.text)) {
+            if (p->static_owner && !strcmp(tok.text, "Self"))
+                sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
+            sw_qualify_type(p, tok.text, sizeof(tok.text));
+        }
         /* Type-qualified constants and functions, then enum cases. */
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".") &&
             !sw_find_var(p, tok.text)) {
-            if (p->static_owner && !strcmp(tok.text, "Self"))
-                sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
             SwEnum *en = sw_enum_find(p, tok.text);
             SwStruct *sd = sw_struct_find(p, tok.text);
             SwClass *cd = sw_class_find(p, tok.text);
@@ -1743,15 +1746,6 @@ SwVal sw_primary(SwiftParser *p) {
                 if (strlen(tok.text) + strlen(member.text) + 1 < 48) {
                     char qualified[48];
                     sw_static_name(qualified, tok.text, &member);
-                    SwEnum *nested = sw_enum_find(p, qualified);
-                    if (nested) {
-                        if (nested->string_raw && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
-                            return sw_raw_enum_init(p, nested, line);
-                        sw_expect_sym(p, ".");
-                        int ci = sw_enum_case_index(p, nested, p->lex.t.text, line);
-                        sw_next(&p->lex);
-                        return sw_enum_value(p, nested, ci, line);
-                    }
                     SwFunc *method = sw_func(p, qualified);
                     if (method) {
                         SwVal args[64];

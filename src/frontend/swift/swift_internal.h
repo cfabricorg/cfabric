@@ -408,6 +408,7 @@ typedef struct {
     unsigned var_count;
     SwStaticLet static_lets[SW_MAX_STATIC_LETS];
     int nstatic_lets, static_owner;
+    SwStruct *struct_scope;
     SwFunc funcs[SW_MAX_FUNCS];
     unsigned func_count;
     SwGeneric generics[SW_MAX_GENERICS];
@@ -604,6 +605,7 @@ unsigned sw_new_slot(IPCore *core);
 uint16_t sw_read_slot(unsigned slot);
 void sw_write_slot(unsigned slot, uint16_t value);
 int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner);
+void sw_qualify_type(SwiftParser *p, char *name, size_t cap);
 int sw_named_type(SwiftParser *p, const char *name);
 void sw_layout_struct(SwiftParser *p, SwStruct *sd);
 int sw_type_lookup(SwiftParser *p, const char *name, int line);

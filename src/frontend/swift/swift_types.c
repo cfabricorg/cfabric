@@ -18,7 +18,37 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 
 
 
+/* Resolve a nested type from the innermost lexical owner outwards. */
+static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
+    if (!p->struct_scope) return 0;
+    const char *scope = p->struct_scope->name;
+    int len = (int)strlen(scope);
+    while (len > 0) {
+        if (snprintf(out, 48, "%.*s.%s", len, scope, name) < 48 &&
+            (sw_struct_find(p, out) || sw_enum_find(p, out))) return 1;
+        while (len && scope[--len] != '.') {}
+    }
+    return 0;
+}
+
+/* Leave member accesses such as .self or .rawValue for their callers. */
+void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
+    char nested[48];
+    if (sw_nested_name(p, name, nested)) snprintf(name, cap, "%s", nested);
+    while (sw_struct_find(p, name) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind != SW_ID || snprintf(nested, sizeof(nested), "%s.%s", name, look.t.text) >= 48 ||
+            !(sw_struct_find(p, nested) || sw_enum_find(p, nested))) break;
+        snprintf(name, cap, "%s", nested);
+        sw_next(&look);
+        p->lex = look;
+    }
+}
+
 int sw_named_type(SwiftParser *p, const char *name) {
+    char scoped[48];
+    if (sw_nested_name(p, name, scoped)) name = scoped;
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
     if (p->imports_foundation && !strcmp(name, "Data"))
@@ -783,6 +813,7 @@ int sw_parse_type(SwiftParser *p) {
                 sw_die(aline, "unexpected associated type access");
             }
         }
+        if (!resolved) sw_qualify_type(p, name, sizeof(name));
         if (!resolved && !strcmp(name, "ContinuousClock") && cf_target_darwin()) {
             SwTKind kind = SW_T_CLOCK;
             if (sw_accept_sym(p, ".")) {

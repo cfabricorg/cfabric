@@ -405,6 +405,28 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_nested_structs():
+    source = """struct Chat {
+    struct Listing {
+        struct Tools { let count: Int }
+        let tools: Tools
+        func size() -> Int { tools.count }
+    }
+    static func make() -> Listing { Listing(tools: Listing.Tools(count: 7)) }
+}
+struct Other { struct Listing { let title: String } }
+let row: Chat.Listing = Chat.make()
+let more = Chat.Listing.Tools(count: 42)
+print(row.size())
+print(more.count)
+print(Other.Listing(title: "saved").title)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n42\nsaved\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "let wrong: Listing = row")
+    assert r.returncode != 0 and "unknown type 'Listing'" in r.stderr, r.stderr
+
+
 def check_coding_keys():
     if sys.platform != "darwin":
         return
@@ -899,6 +921,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_nested_structs()
     check_coding_keys()
     check_string_enums()
     check_zip_predicates()
