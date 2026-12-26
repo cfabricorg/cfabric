@@ -806,6 +806,10 @@ static size_t count_lf(const char *p, const char *end) {
         count += __builtin_cf_count_byte64(p, 10);
         p += 64;
     }
+    while (end-p >= 16) {
+        count += __builtin_cf_count_byte16(p, 10);
+        p += 16;
+    }
 ) "#endif\n" MPL_C(
     while (end-p >= 8) {
         count += __builtin_popcountll(lf_mask(p));

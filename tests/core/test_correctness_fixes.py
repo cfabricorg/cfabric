@@ -74,6 +74,15 @@ def differential_cases():
 
     out["count_byte_vectors"] = r"""
         #include <stdio.h>
+        static int count16(unsigned char *p, int x) {
+        #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
+            return __builtin_cf_count_byte16(p, x);
+        #else
+            int hits = 0;
+            for (int i = 0; i < 16; i++) hits += p[i] == (unsigned char)x;
+            return hits;
+        #endif
+        }
         static int count(unsigned char *p, int x) {
         #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
             return __builtin_cf_count_byte64(p, x);
@@ -87,6 +96,7 @@ def differential_cases():
             unsigned char buf[65] = {0};
             for (int i = 0; i <= 64; i++) {
                 printf("%d/%d ", count(buf+1, 0), count(buf+1, -1));
+                printf("%d/%d ", count16(buf+49, 0), count16(buf+49, -1));
                 if (i < 64) buf[1+(i*19)%64] = 255;
             }
             return 0;
