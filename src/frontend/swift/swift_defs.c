@@ -2623,7 +2623,13 @@ void sw_access_modifier(SwiftParser *p) {
     }
     if (!discardable && p->lex.t.kind != SW_ID) return;
     const char *word = p->lex.t.text;
-    if (!strcmp(word, "public") || !strcmp(word, "internal") ||
+    /* package is contextual. Leave calls and assignments to a variable
+     * named package for the ordinary expression parser. */
+    if (!strcmp(word, "package")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID) p->lex = look;
+    } else if (!strcmp(word, "public") || !strcmp(word, "internal") ||
         !strcmp(word, "private") || !strcmp(word, "fileprivate")) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)

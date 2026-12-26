@@ -812,6 +812,21 @@ print(tokens == [Token.text("two"), Token.number(2)])
     assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
 
 
+def check_package_access():
+    source = """package struct Tool {
+    package static let limit = 64
+    package var count: Int
+    package var display: Int { count + 1 }
+}
+package func read(_ tool: Tool) -> Int { tool.display }
+var package = 1
+package = read(Tool(count: package))
+print(package, Tool.limit)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 64\n", (r.stdout, r.stderr)
+
+
 def check_json_any():
     if sys.platform != "darwin":
         return
@@ -2688,6 +2703,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
     check_enum_initializers()
+    check_package_access()
     check_json_any()
     check_recursive_equality()
     check_enum_defaults()

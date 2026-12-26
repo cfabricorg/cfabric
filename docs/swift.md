@@ -48,8 +48,9 @@ For an explicit entry point, mark one concrete enum, struct or class with
 The method may be `async` or `throws` under the same inline execution rules
 as other functions. Mixing this form with top-level statements is an error.
 
-The frontend accepts `public`, `internal`, `private` and `fileprivate` access
-modifiers and `final class` declarations. `Sendable` and `@unchecked Sendable`
+The frontend accepts `public`, `package`, `internal`, `private` and `fileprivate`
+access modifiers and `final class` declarations. Package boundaries are
+not enforced. `Sendable` and `@unchecked Sendable`
 are marker conformances only. CFabric does not verify thread safety or actor
 isolation. Structs and enums can nest concrete structs and enums. Use a qualified
 name such as `Tools.View` outside the enclosing type. Static methods and
