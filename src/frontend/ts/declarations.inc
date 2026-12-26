@@ -82,6 +82,10 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     /* JS permits a later method to replace an earlier definition. No body
      * has been lowered yet, so reuse its slot and discard the old signature. */
     uint32_t id = replace < 0 ? g_cf.core_count++ : (uint32_t)replace;
+    if (class_id && internal)
+        for (unsigned i = 1; i < count; i++)
+            if (params[i].base == TS_TYPE_STRING && (boxed_string_params[id] & (1u << i)))
+                params[i] = abi_type(TS_TYPE_ANY);
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
     if (internal) snprintf(core->name, sizeof(core->name), ".Lcf_ts_fn_%u", id);

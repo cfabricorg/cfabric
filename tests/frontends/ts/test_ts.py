@@ -2062,6 +2062,22 @@ def test_default_parameters():
         run("--lang=ts", "-e", source, expected=1, error=error)
 
 
+def test_dynamic_method_string():
+    run("--lang=ts", "-e", """
+        class Handler {
+            label(key: string): string {
+                switch (key) {
+                    case "named": return "known";
+                    default: return key === undefined ? "missing" : "other";
+                }
+            }
+        }
+        const obj: any = {key: "named"};
+        const h = new Handler();
+        console.log(h.label(obj.key), h.label(obj.absent), h.label("unknown"));
+    """, stdout="known missing other\n")
+
+
 def test_missing_string_result():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -5346,6 +5362,7 @@ if __name__ == "__main__":
         test_loops()
         test_default_parameters()
         test_rest_parameters()
+        test_dynamic_method_string()
         test_missing_string_result()
         test_source_imports()
         test_default_imports()

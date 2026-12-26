@@ -304,6 +304,9 @@ static uint8_t global_types[MAX_GLOBALS]; /* representation of the module variab
 static bool global_shared[MAX_GLOBALS], global_ready[MAX_GLOBALS], global_promoted[MAX_GLOBALS];
 /* What earlier attempts at this compilation found out. */
 static bool global_dynamic[MAX_GLOBALS], global_captured[MAX_GLOBALS];
+/* Internal method parameters that receive dynamically keyed property values. */
+static uint16_t boxed_string_params[MAX_CORES];
+static bool rebox_methods;
 static bool lowering_functions;
 static TsToken global_const_str[MAX_GLOBALS];
 typedef struct {
@@ -469,17 +472,22 @@ static void compile_program(const char *source, const char *path) {
             save_batch(false);
         }
     }
+    /* Collect every affected method before retrying instead of restarting
+     * the module once per dynamic argument. */
+    if (rebox_methods) longjmp(ts_restart, 1);
     emit_program(start, parsed);
     g_cf.diagnostic_file = NULL;
 }
 
 void ts_compile_pipeline(const char *source, const char *path) {
     memset(global_dynamic, 0, sizeof(global_dynamic));
+    memset(boxed_string_params, 0, sizeof(boxed_string_params));
     memset(global_captured, 0, sizeof(global_captured));
     ts_restarts = 0;
     ts_data_end = 0;
     ts_inferring = true;
     if (setjmp(ts_restart) && ++ts_restarts > 4) ts_inferring = false;
+    rebox_methods = false;
     compile_program(source, path);
     ts_inferring = false;
 }

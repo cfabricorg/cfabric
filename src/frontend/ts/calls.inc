@@ -806,6 +806,15 @@ static TsValue call_arguments(TsParser *p, TsToken name, uint8_t kind, int id, c
             TsToken arg_tok = p->lex.token;
             TsValue arg = expression(p, 1);
             uint8_t type = g_cf.param_types[sig.param_offset + count].base;
+            /* A property lookup may be undefined even with a string
+             * annotation. Rebuild both sides of this private method call
+             * with a boxed slot, preserving the external native ABI. */
+            if (fn && fn->class_id && g_cf.cores[id].is_static && count < required &&
+                type == TS_TYPE_STRING && arg.type == TS_TYPE_ANY &&
+                !(boxed_string_params[id] & (1u << count))) {
+                boxed_string_params[id] |= 1u << count;
+                rebox_methods = true;
+            }
             /* Nothing runs between the last argument and a callee that only
              * compares it: lend it the string inside the array or object. */
             if (fn && fn->quiet && !fn->async && count < required && type == TS_TYPE_STRING &&
