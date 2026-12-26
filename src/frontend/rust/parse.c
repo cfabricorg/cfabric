@@ -6357,6 +6357,9 @@ static void parse_module_tree(RsModule *mod, int module_id) {
     const char *prev_diag_path = s_mg_diag_path;
     const char *prev_diag_source = s_mg_diag_source;
     s_parse_module_id = module_id;
+    /* A later sibling can supply a macro used inside an already scanned body. */
+    if (module->late_macros)
+        module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
     if (module->path && module->source) {
         s_mg_diag_path = module->path;
         s_mg_diag_source = module->source;

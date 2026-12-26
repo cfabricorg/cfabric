@@ -71,6 +71,7 @@ typedef struct {
     RsMacroScope macros;
     RsLexer *pending;
     bool retry_path;
+    bool late_macros;
     int parsed;
 } RsMgModule;
 
@@ -1564,7 +1565,8 @@ static void mg_resolve_imports(RsModule *mod) {
                     rc = 1;
                 }
             }
-            if (rc <= 0 && !use->has_macro) (void)mg_import_macro(mod, use);
+            if (rc <= 0 && !use->has_macro && mg_import_macro(mod, use))
+                s_mg.modules[use->module]->late_macros = true;
             if (rc <= 0 && use->has_macro) {
                 use->resolved = 1;
                 progress++;

@@ -1478,6 +1478,14 @@ def test_decl_macros():
         }
     """, "42")
     run_rs("""
+        mod earlier {
+            use crate::later::twice;
+            pub fn answer() -> i32 { twice!(21) }
+        }
+        mod later { pub macro twice($x:expr) { ($x) * 2 } }
+        fn main() -> i32 { earlier::answer() - 42 }
+    """)
+    run_rs("""
         pub macro twice($x:expr) { ($x) * 2 }
         pub(crate) macro choose {
             () => { 2 },
