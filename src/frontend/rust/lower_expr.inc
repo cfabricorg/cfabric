@@ -8511,6 +8511,11 @@ static Value method(Lower *l, const RsExpr *e) {
     bool ptr_scalar_deref9 = false;
 
     if (!list->count && a.type.kind == RS_TY_PTR && a.hi == WIRE_NONE &&
+        (named(e->u.method_call.name, e->u.method_call.name_len, "as_ptr") ||
+         named(e->u.method_call.name, e->u.method_call.name_len, "as_mut_ptr")))
+        return value(expr_type(e), a.w);
+
+    if (!list->count && a.type.kind == RS_TY_PTR && a.hi == WIRE_NONE &&
         a.type.id >= 0 && (size_t)a.type.id < l->mod->ptr_count &&
         !named(e->u.method_call.name, e->u.method_call.name_len, "clone") &&
         !named(e->u.method_call.name, e->u.method_call.name_len, "as_ref") &&
@@ -12790,11 +12795,11 @@ static Value expression(Lower *l, const RsExpr *e) {
             }
         }
         if (e->u.cast.transmute) {
-            /* A by-ref parameter variable transmute-to-int
-             * reinterprets the stored pointer word (its address),
-             * not the pointee value VAR lowering would fetch. */
+            /* Transmuting a reference parameter to another reference or
+             * an integer reinterprets its address, before autoderef. */
             if (e->u.cast.expr->kind == RS_EXPR_VAR &&
-                t.kind >= RS_TY_BOOL && t.kind <= RS_TY_U128 &&
+                ((t.kind >= RS_TY_BOOL && t.kind <= RS_TY_U128) ||
+                 t.kind == RS_TY_PTR) &&
                 !record(l, t)) {
                 int li9 = find_local_binding(l, e->u.cast.expr->u.var.name,
                                              e->u.cast.expr->u.var.len);
@@ -12812,8 +12817,8 @@ static Value expression(Lower *l, const RsExpr *e) {
                                        e->u.cast.expr->u.var.name,
                                        e->u.cast.expr->u.var.len) == 0)
                                 refparam9 = true;
-                    if (bp9->memory ||
-                        bp9->value.type.kind == RS_TY_PTR || refparam9)
+                    if (refparam9 || (t.kind != RS_TY_PTR &&
+                        (bp9->memory || bp9->value.type.kind == RS_TY_PTR)))
                         return value(t, bp9->value.w);
                 }
             }
