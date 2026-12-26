@@ -1025,6 +1025,13 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def {
+            (@CFG: $cfg:meta;) => { #[cfg($cfg)] fn f() -> i32 { 42 } }
+        }
+        def! { @CFG: any(false, true); }
+        fn main() -> i32 { f() - 42 }
+    """)
+    run_rs("""
         #[rustc_builtin_macro]
         #[macro_export]
         macro_rules! assert_eq { ($($args:tt)*) => { compile_error!("placeholder") } }

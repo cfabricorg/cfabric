@@ -5406,7 +5406,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             row->bindings[row->count++] = (MacroBinding){name, doc, len, (size_t)(finish - doc), true};
             continue;
         }
-        if (mg_text_eq(kind, kind_len, "meta") && ((pat == stop && repeating) || *pat == ',')) {
+        if (mg_text_eq(kind, kind_len, "meta") && ((pat == stop && repeating) || *pat == ',' || *pat == ';')) {
             if (!isalpha((unsigned char)*arg) && *arg != '_') return false;
             arg = macro_ident_end(arg);
             const char *next = macro_space(arg);
