@@ -1,5 +1,8 @@
 /* Native and cross-target compiler frontends without a package-specific IR
  * graph. Delegate actual language/target checks to CFabric. */
+#ifdef __APPLE__
+#include <unistd.h>
+#endif
 #include "provider.h"
 #include "manifest.h"
 #include "util.h"
@@ -23,7 +26,23 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
         snprintf(error, size, "%s does not support the Rust/Python test, feature or build-script protocol", lang);
         return 1;
     }
-    if (multi) {
+    int objc = !strcmp(lang, "objc");
+    for (size_t i = 0; i < nodes; i++)
+        if (!strcmp(graph->nodes[i].language, "objc")) objc = 1;
+    if (multi && objc) {
+        if (library || strcmp(backend, "native") ||
+            (strcmp(lang, "objc") && strcmp(lang, "c") && strcmp(lang, "swift"))) {
+            snprintf(error, size, "Objective-C dependencies require a native C, Swift or Objective-C executable");
+            return 1;
+        }
+        for (size_t i = 0; i < nodes; i++) {
+            const char *dep = graph->nodes[i].language;
+            if (i != graph->root_index && strcmp(dep, "c") && strcmp(dep, "objc")) {
+                snprintf(error, size, "unsupported Objective-C dependency language '%s'", dep);
+                return 1;
+            }
+        }
+    } else if (multi) {
         if (library || strcmp(backend, "native") || (strcmp(lang, "c") && strcmp(lang, "ts"))) {
             snprintf(error, size, "native executable C/TypeScript + C/Python package linking is supported; %s/%s is not", lang, backend);
             return 1;
@@ -45,9 +64,24 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     argv[n++] = (char *)r->cfabric_path;
     /* For multiple TUs the compiler must infer each input's own language. */
     if (!multi) argv[n++] = flag;
-    if (multi && (!strcmp(lang, "c") || r->check_only)) argv[n++] = "--link";
+    if (multi && !objc && (!strcmp(lang, "c") || r->check_only)) argv[n++] = "--link";
     for (size_t i = 0; i < pf; i++) argv[n++] = r->profile->flags[i];
     for (size_t i = 0; i < tf; i++) argv[n++] = r->target->flags[i];
+#ifdef __APPLE__
+    /* Check cross-language symbols with a real link in a private directory. */
+    char dir[] = "/tmp/cfpkg-check.XXXXXX", binary[sizeof(dir) + 8];
+    int check_link = multi && objc && r->check_only;
+    if (check_link) {
+        if (!mkdtemp(dir)) {
+            free(argv);
+            snprintf(error, size, "cannot create temporary link directory");
+            return 1;
+        }
+        snprintf(binary, sizeof(binary), "%s/check", dir);
+        argv[n++] = "-o";
+        argv[n++] = binary;
+    } else
+#endif
     if (r->check_only) argv[n++] = "--emit-only";
     else {
         if (library) argv[n++] = "-c";
@@ -58,7 +92,12 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     }
     argv[n++] = (char *)r->build_path;
     char **objects = calloc(nodes ? nodes : 1, sizeof(*objects));
-    if (!objects) { free(argv); snprintf(error,size,"out of memory"); return 1; }
+    if (!objects) {
+#ifdef __APPLE__
+        if (check_link) rmdir(dir);
+#endif
+        free(argv); snprintf(error,size,"out of memory"); return 1;
+    }
     int rc = 0;
     if (multi) for (size_t i = 0; i < nodes; i++) {
         if (i == graph->root_index) continue;
@@ -89,6 +128,9 @@ static int build(const CfPkgBuildRequest *r, char *error, size_t size) {
     if(!rc)rc=cfpkg_run_process(argv);
     for(size_t i=0;i<nodes;i++)free(objects[i]);
     free(objects);free(argv);
+#ifdef __APPLE__
+    if (check_link) { remove(binary); rmdir(dir); }
+#endif
     if (rc < 0) { snprintf(error, size, "failed to start cfabric"); return 1; }
     if (rc) return rc;
     if (!r->check_only && !cfpkg_is_regular_file(r->output_path)) {

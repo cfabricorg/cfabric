@@ -1575,6 +1575,9 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
                            !strcmp(manifest->language,"python")) &&
                           (!strcmp(dep_manifest->language,"c") ||
                            !strcmp(dep_manifest->language,"python"));
+        native_edge |= (!strcmp(manifest->language, "swift") || !strcmp(manifest->language, "c")) &&
+                       !strcmp(dep_manifest->language, "objc");
+        native_edge |= !strcmp(manifest->language, "objc") && !strcmp(dep_manifest->language, "c");
         if (strcmp(dep_manifest->language, manifest->language) != 0 && !native_edge) {
             errorf("dependency '%s' uses language '%s' (expected '%s' to match '%s')",
                    dep->name, dep_manifest->language, manifest->language, manifest->name);

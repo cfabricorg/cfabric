@@ -4269,10 +4269,26 @@ def test_all_frontend_providers():
             path = Path(tmp) / language
             made = run(["new", "--lang", language, str(path)])
             assert made.returncode == 0, (language, made.stderr)
+            if language == "objc":
+                if sys.platform == "darwin":
+                    result = run(["run", "--cfabric", str(CFABRIC)], cwd=path)
+                    assert result.returncode == 0 and result.stdout == "Hello from CFabric!\n", result
+                continue
             if sys.platform != "linux" or platform.machine() != "x86_64":
                 continue
             built = run(["run" if language == "wrenvm" else "build", "--cfabric", str(CFABRIC)], cwd=path)
             assert built.returncode == 0, (language, built.stderr)
+        if sys.platform == "darwin":
+            app, math = Path(tmp) / "swapp", Path(tmp) / "mathobjc"
+            assert run(["new", "--lang", "swift", str(app)]).returncode == 0
+            assert run(["new", "--lang", "objc", "--lib", str(math)]).returncode == 0
+            with (app / "cfabric.toml").open("a") as f:
+                f.write('\n[dependencies]\nmathobjc = { path = "../mathobjc" }\n')
+            (app / "src/main.swift").write_text(
+                '@_extern(c) func add(_ a: Int, _ b: Int) -> Int\nprint(add(20, 22))\n')
+            assert run(["check", "--cfabric", str(CFABRIC)], cwd=app).returncode == 0
+            result = run(["run", "--cfabric", str(CFABRIC)], cwd=app)
+            assert result.returncode == 0 and result.stdout == "42\n", result
         # Real multi-TU native link; no subprocess or generated JS computation.
         if sys.platform == "linux" and platform.machine() == "x86_64":
             app, math = Path(tmp) / "app", Path(tmp) / "math"
