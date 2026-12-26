@@ -1022,6 +1022,12 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! size {
+            ($($name:ident),*) => { ${count($name)} };
+        }
+        fn main() -> i32 { size!(a,b,c) + size!() - 3 }
+    """)
+    run_rs("""
         macro_rules! indices {
             ($($name:ident),+) => { 0 $( + ${ignore($name)} ${index()} )+ };
         }

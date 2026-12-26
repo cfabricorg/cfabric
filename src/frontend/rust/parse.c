@@ -5412,6 +5412,19 @@ static void macro_render(char **out, size_t *len, size_t *cap,
             mb_grow_copy(out, len, cap, p++, 1);
             continue;
         }
+        if (end - p >= 12 && !memcmp(p, "${count($", 9)) {
+            const char *after = macro_ident_end(p + 9);
+            const MacroGroup *group = macro_group(row, p + 8, after);
+            if (group && end - after >= 2 && !memcmp(after, ")}", 2)) {
+                size_t count = 0;
+                for (const MacroRow *r = group->items; r; r = r->next) count++;
+                char number[32];
+                int n = snprintf(number, sizeof(number), "%zu", count);
+                mb_grow_copy(out, len, cap, number, (size_t)n);
+                p = after + 2;
+                continue;
+            }
+        }
         if (row->parent && end - p >= 10 && !memcmp(p, "${index()}", 10)) {
             char number[32];
             int n = snprintf(number, sizeof(number), "%zu", row->index);
