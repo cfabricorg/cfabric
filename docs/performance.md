@@ -345,6 +345,78 @@ its xyz tables are 2-D now, with frames bit-identical to the flattened version
 
 Full provenance, deviations and the animation design: [`examples/c/juggler/README.md`](../examples/c/juggler/README.md).
 
+### 5.6 C vs Rust: the same five examples
+
+The five flagship examples also have transliterated Rust ports in `bench/rust/`
+(same algorithm, PRNG seeds and stdout). `make bench-c-rust`
+([`bench/bench_c_vs_rust.py`](../bench/bench_c_vs_rust.py)) runs each example
+through four engines on the host ISA:
+
+- **CFabric C**: `cfabric -c` wall compile; in-process `--stats` `exec`.
+- **Clang `-O3` C**: `clang -O3 -c` wall compile; min of 25 process runs minus
+  the do-nothing startup floor (2.40 ms).
+- **CFabric Rust**: `cfabric -o` wall compile; in-process `--stats` `exec`.
+- **rustc `-O` Rust**: `rustc -O -C overflow-checks=no -o` wall compile; min of
+  25 process runs minus startup (2.77 ms).
+
+Compile columns are wall-to-wall fresh processes (`-c` objects for C, `-o`
+executables for Rust), so compile ratios compare only within a language.
+Every engine's stdout was compared byte-for-byte with the Clang `-O3` C run;
+raw output in [`bench/c_rust_results.txt`](../bench/c_rust_results.txt).
+
+| Example | CFabric C comp (`-c`) | CFabric C run | Clang `-O3` comp (`-c`) | Clang `-O3` run* | CFabric Rust comp (`-o`) | CFabric Rust run | rustc `-O` comp (`-o`) | rustc `-O` run* | CF-Rust vs rustc-O | CF-C vs Clang-O3 | CF-Rust vs CF-C |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| raytracer | 5.88 ms | 2.390 ms | 44.1 ms | 2.820 ms | 15.31 ms | 176.726 ms | 126.6 ms | 2.551 ms | 69.28× | 0.85× | 73.94× |
+| sort_merge | 8.13 ms | 4.224 ms | 64.7 ms | 4.724 ms | 15.11 ms | 21.400 ms | 159.3 ms | 6.515 ms | 3.28× | 0.89× | 5.07× |
+| sort_quick | 5.49 ms | 7.694 ms | 47.0 ms | 8.799 ms | 14.62 ms | 27.083 ms | 134.2 ms | 8.299 ms | 3.26× | 0.87× | 3.52× |
+| sudoku | 7.18 ms | 1.954 ms | 72.2 ms | 2.936 ms | 15.65 ms | 173.076 ms | 148.6 ms | 2.566 ms | 67.46× | 0.67× | 88.58× |
+| sudoku_dlx | 9.24 ms | 4.197 ms | 202.1 ms | 4.013 ms | 23.44 ms | 25.071 ms | 305.6 ms | 3.362 ms | 7.46× | 1.05× | 5.97× |
+| **geomean** | **7.05 ms** | — | **72.2 ms** | — | **16.55 ms** | — | **165.1 ms** | — | **13.02×** | **0.86×** | **14.75×** |
+
+<sub>\* compiled-binary run = min of 25 process runs minus the startup floor
+(clang `-O3` 2.40 ms, rustc `-O` 2.77 ms); CFabric run = in-process `exec`
+(min of 7).</sub>
+
+Executable size, geomean: Clang `-O3` C **35.6 KB**, rustc `-O` Rust
+**442.6 KB**, CFabric Rust `-o` **92.0 KB** (**0.21×** rustc, up to 265 KB for
+`sudoku_dlx` vs 459 KB).
+
+What the matrix says:
+
+1. **C parity reproduces**: CFabric C runtime geomean is **0.86×** of Clang
+   `-O3` (0.67–1.05× per example), matching §1 and §5.1.
+2. **Rust compile speed and size keep the `-o` advantage**: 16.6 ms vs
+   165.1 ms for `rustc -O` (**10.0× faster**) and 92 KB vs 443 KB binaries
+   (**0.21×**), consistent with the 15 `bench/rust/` micro-workloads.
+3. **Rust runtime on these examples is 13.0× behind `rustc -O`** (3.3–69.3×),
+   almost entirely on call-heavy programs (`raytracer`, `sudoku`). The cause
+   is in the Rust frontend, not the ports: every function currently emits a
+   per-call unwind handler (a 512-byte `setjmp` buffer, register/unregister
+   calls) and zero-initializes its live-flag/temp frame, adding ~100–300 ns to
+   every call. Loop-dominated kernels (the micro-workloads in `bench/rust/`,
+   0.40–1.82× historically) are unaffected. Skipping the handler for functions
+   with nothing to drop is the obvious next optimization.
+4. **Differential gate**: all engines — CFabric C, CFabric Rust (JIT + `-o`),
+   rustc `-O` — match Clang's C stdout byte-for-byte on all five examples.
+   The gate originally flagged CFabric's *C* ARM64 build of `raytracer.c`
+   (`25364125` vs `25701928`): PnR 4b-abi coalesced the first shadow-ray
+   argument (`hx + nx*1e-4`) into `d0`, then the emitter reused `d0` as scratch
+   while evaluating the following arguments, so the call received `d0 = 0`
+   instead of the hit point and 4,211 of 64,000 floor pixels rendered
+   unshadowed. ARM64 ABI coalescing now skips the emitter's scratch registers
+   (`d0..d2`, `x6`/`x7`), and the C build matches Clang.
+5. Porting surfaced three Rust-frontend bugs, now fixed with regression tests:
+   `static mut` arrays over 8 KiB lost their inline storage silently; field
+   assignment through an indexed `&mut [Struct]` parameter wrote through the
+   `(data, len)` descriptor instead of the data pointer; and the index
+   expression of a `static mut` array assignment was never type-checked, so a
+   nested read such as `A[B[i] as usize] = v` lowered to index 0.
+6. **`sudoku_dlx` is the largest port** (556 lines of C → Rust). Its grid
+   arrays (`CAND`, `SCRATCH`, `UNION_GRID`) are local arrays passed as
+   `&mut [i64]` slices rather than `static mut` globals, because cfabric
+   can't mutably borrow a `static mut` array as a whole (`&mut STATIC` is
+   rejected with "cannot borrow immutable variable as mutable").
+
 ---
 
 ## 6. Compile Time & Code Size (CFabric vs GCC vs TinyCC vs Clang)

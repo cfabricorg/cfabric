@@ -138,6 +138,10 @@ Historical results for the former C99 emitter across 15 unmodified `no_std` **Ru
 - **Compile latency (`-o`, self-contained Mach-O/ELF)**: **5.3–6.9 ms** (**15–20× faster** than `rustc -O` `102–118 ms`), **48 KB** binaries vs. **426 KB**.
 - **Runtime (5-run median, 15/15 byte-for-byte match)**: **10/15 beat `rustc -O`**, **12/15 ≤ 1.11×**. See [`docs/rust.md`](docs/rust.md).
 
+**C vs Rust matrix** on the five flagship examples in `examples/c/` and their Rust ports in `bench/rust/` ([`bench/bench_c_vs_rust.py`](bench/bench_c_vs_rust.py), [`docs/performance.md`](docs/performance.md) §5.6):
+- **C (CFabric vs Clang `-O3`)**: **0.86×** runtime geomean (0.67–1.05× per example).
+- **Rust (CFabric vs `rustc -O`)**: compiles **10.0× faster** (16.6 ms vs 165.1 ms `-o`) with **0.21×** binary size (92 KB vs 443 KB); runtime is currently **13.0×** behind `rustc -O` on these call-heavy examples (the Rust frontend's per-call unwind handler), while all engines match the C stdout byte-for-byte.
+
 See [`docs/performance.md`](docs/performance.md) for the complete ARM64, x86-64, RISC-V 64, and WebAssembly tables.
 
 ---

@@ -11,6 +11,7 @@ The Rust frontend (`CF_FRONTEND_RUST`) lowers the checked Rust AST directly into
 
 make test-rust
 python3 bench/bench_rust_vs_rustc.py
+python3 bench/bench_c_vs_rust.py     # C vs Rust four-way example matrix
 ```
 
 To build and test just the Rust frontend, run `make FRONTENDS=rust test-rust` in a clean checkout. This build excludes the C frontend and legacy micro-language translators.
@@ -130,6 +131,8 @@ The lowerer declares all function signatures before emitting bodies, so forward 
 ## Historical benchmark vs. `rustc 1.100.1`
 
 The following measurements and optimization notes describe the former C99 emitter. Run `python3 bench/bench_rust_vs_rustc.py` to measure the current pipeline.
+
+The five flagship C examples in `examples/c/` also have line-for-line Rust ports in `bench/rust/` (`raytracer`, `sort_merge`, `sort_quick`, `sudoku`, `sudoku_dlx`) and a four-way C-vs-Rust matrix (CFabric C, Clang `-O3` C, CFabric Rust, `rustc -O`): see [`performance.md` §5.6](performance.md#56-c-vs-rust-the-same-five-examples).
 
 All 15 unmodified zero-crate workloads in `bench/rust/` produced byte-for-byte identical stdout across `cfabric` JIT, `cfabric -o`, `rustc -C opt-level=0`, and `rustc -O` (`-C overflow-checks=no`) on Apple Silicon (warmed-up median of 5 runs):
 
