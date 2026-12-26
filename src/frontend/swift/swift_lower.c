@@ -671,11 +671,11 @@ int sw_printf(void) {
 
 
 
-void sw_emit_printf(SwiftParser *p, const char *text, int has_value,
+static void sw_emit_printf(SwiftParser *p, const char *text, const char *suffix,
                            uint16_t value) {
     int id = sw_printf();
     char fmt[512];
-    int n = snprintf(fmt, sizeof(fmt), "%s%s", text, has_value ? "%lld" : "");
+    int n = snprintf(fmt, sizeof(fmt), "%s%s", text, suffix);
     if (n < 0 || (size_t)n >= sizeof(fmt))
         sw_die(0, "print format string too long");
     uint32_t format = cf_store_literal(fmt, (size_t)n + 1);
@@ -684,7 +684,7 @@ void sw_emit_printf(SwiftParser *p, const char *text, int has_value,
     uint16_t a0 = sw_node(OP_ARG, 0, 0, address, WIRE_NONE, WIRE_NONE, 8);
     g_cf.nodes[a0].next = UINT16_MAX;
     uint16_t call;
-    if (has_value) {
+    if (*suffix) {
         uint16_t a1 = sw_node(OP_ARG, 0, 1, value, WIRE_NONE, WIRE_NONE, 8);
         g_cf.nodes[a1].next = 0;
         call = sw_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
@@ -699,7 +699,7 @@ void sw_emit_printf(SwiftParser *p, const char *text, int has_value,
 
 
 void sw_print_text(SwiftParser *p, const char *text) {
-    sw_emit_printf(p, text, 0, WIRE_NONE);
+    sw_emit_printf(p, text, "", WIRE_NONE);
 }
 
 
@@ -724,8 +724,8 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     if (value.n != want)
         sw_die(line, "print value has the wrong shape");
     SwType *t = &p->types[type];
-    if (t->kind == SW_T_INT) {
-        sw_emit_printf(p, "", 1, value.w[0]);
+    if (t->kind == SW_T_INT || t->kind == SW_T_UINT64) {
+        sw_emit_printf(p, "", t->kind == SW_T_UINT64 ? "%llu" : "%lld", value.w[0]);
         return;
     }
     if (t->kind == SW_T_CLASS)
@@ -762,7 +762,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
         uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
                                 WIRE_NONE, WIRE_NONE, 0);
-        sw_emit_printf(p, "", 1, word);
+        sw_emit_printf(p, "", "%lld", word);
         sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
                                       WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);

@@ -689,7 +689,7 @@ static int sw_class_field_type(SwiftParser *p, SwClass *cd, int fi, int line) {
     int inferred;
     int64_t value = 0;
     if (p->lex.t.kind == SW_INT) {
-        inferred = SW_TYPE_INT;
+        inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
         value = p->lex.t.value;
         sw_next(&p->lex);
     } else if (p->lex.t.kind == SW_ID &&

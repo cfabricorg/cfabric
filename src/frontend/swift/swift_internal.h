@@ -50,7 +50,7 @@ typedef struct {
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
-    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64
 } SwTKind;
 
 
@@ -265,6 +265,7 @@ typedef struct {
     int lv_mem;             /* lvalue is indirect class/struct memory */
     uint16_t lv_base;       /* memory lvalue base pointer wire */
     int lv_byte_off;        /* byte offset from lv_base */
+    int integer_literal;
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
 
@@ -638,7 +639,6 @@ int sw_struct_method_index(SwStruct *sd, const char *name);
 int sw_enum_method_index(SwEnum *en, const char *name);
 int sw_type_tag(SwiftParser *p, int type);
 int sw_printf(void);
-void sw_emit_printf(SwiftParser *p, const char *text, int has_value, uint16_t value);
 void sw_print_text(SwiftParser *p, const char *text);
 void sw_emit_putchar(SwiftParser *p, uint16_t value);
 void sw_print_value(SwiftParser *p, int type, SwVal value, int line);

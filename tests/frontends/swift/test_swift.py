@@ -108,6 +108,14 @@ struct Message: Sendable { let value: Int }
 print(Box(Message(value: 42).value).get())""")
     assert r.returncode == 0 and r.stdout == '42\n', (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """let n: UInt64 = UInt64.max
+print(n)
+print(n > 0)
+print(n / 2)
+print(n % 10)
+print(1 < n)""")
+    assert r.returncode == 0 and r.stdout == '18446744073709551615\ntrue\n9223372036854775807\n5\ntrue\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)

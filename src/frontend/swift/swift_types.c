@@ -23,6 +23,7 @@ int sw_type_lookup(SwiftParser *p, const char *name, int line) {
         return SW_TYPE_INT;
     if (p->imports_foundation && !strcmp(name, "NSLock"))
         return sw_type_intern(p, SW_T_LOCK, 0, 0);
+    if (!strcmp(name, "UInt64")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     for (int i = 0; i < p->enum_count; i++)
@@ -400,6 +401,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal) {
+        v.type = want;
+        return v;
+    }
     if (wt->kind == SW_T_STRING) {
         if (!sw_is_string(p, v.type))
             sw_die(line, "type mismatch: expected a String");
@@ -782,6 +787,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     if (t < 0) { snprintf(out, cap, "Unknown"); return; }
     SwType *ty = &p->types[t];
     if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
+    else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
     else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "NSLock");

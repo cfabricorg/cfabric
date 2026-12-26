@@ -1242,6 +1242,7 @@ SwVal sw_primary(SwiftParser *p) {
         memset(&v, 0, sizeof(v));
         v.type = 0;
         v.n = 1;
+        v.integer_literal = 1;
         v.w[0] = sw_const(tok.value);
         return v;
     }
@@ -1397,6 +1398,15 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
             return sw_decimal_int(p, line);
+        if (!strcmp(tok.text, "UInt64") && sw_accept_sym(p, ".")) {
+            if (p->lex.t.kind != SW_ID ||
+                (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
+                sw_die(line, "expected UInt64.min or UInt64.max");
+            SwVal bound = {.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1};
+            bound.w[0] = sw_const(!strcmp(p->lex.t.text, "max") ? -1 : 0);
+            sw_next(&p->lex);
+            return bound;
+        }
         /* S8c: generic type construction and generic enum cases. */
         SwGenericType *gtype = sw_gen_type_find(p, tok.text);
         if (gtype && !sw_find_var(p, tok.text)) {
@@ -2098,6 +2108,13 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                    !strcmp(op, "/") || !strcmp(op, "%");
     int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
                    !strcmp(op, ">") || !strcmp(op, ">=");
+    int unsigned_type = -1;
+    if (left.type >= 0 && p->types[left.type].kind == SW_T_UINT64) unsigned_type = left.type;
+    if (right.type >= 0 && p->types[right.type].kind == SW_T_UINT64) unsigned_type = right.type;
+    if (unsigned_type >= 0) {
+        left = sw_convert(p, left, unsigned_type, line);
+        right = sw_convert(p, right, unsigned_type, line);
+    }
     uint16_t lw, rw;
     if (is_arith) {
         lw = sw_int_wire(p, left, op, line);
@@ -2112,13 +2129,13 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     SwVal r;
     memset(&r, 0, sizeof(r));
-    r.type = is_arith ? SW_TYPE_INT : SW_TYPE_BOOL;
+    r.type = is_arith ? (unsigned_type >= 0 ? unsigned_type : SW_TYPE_INT) : SW_TYPE_BOOL;
     r.n = 1;
     if (!strcmp(op, "+")) r.w[0] = sw_node(OP_ADD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
     else if (!strcmp(op, "-")) r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
     else if (!strcmp(op, "*")) r.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
-    else if (!strcmp(op, "/")) r.w[0] = sw_node(OP_SDIV, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
-    else if (!strcmp(op, "%")) r.w[0] = sw_node(OP_SMOD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else if (!strcmp(op, "/")) r.w[0] = sw_node(unsigned_type >= 0 ? OP_UDIV : OP_SDIV, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
+    else if (!strcmp(op, "%")) r.w[0] = sw_node(unsigned_type >= 0 ? OP_UMOD : OP_SMOD, FLAG_PURE, 0, lw, rw, WIRE_NONE, 0);
     else {
         uint8_t cc = CC_EQ;
         if (!strcmp(op, "<")) cc = CC_LT;
@@ -2128,6 +2145,12 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         else if (!strcmp(op, "==")) cc = CC_EQ;
         else if (!strcmp(op, "!=")) cc = CC_NE;
         else sw_die(line, "unsupported operator '%s'", op);
+        if (unsigned_type >= 0 && is_order) {
+            if (cc == CC_LT) cc = CC_LO;
+            else if (cc == CC_LE) cc = CC_LS;
+            else if (cc == CC_GT) cc = CC_HI;
+            else cc = CC_HS;
+        }
         r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
     }
     return r;
