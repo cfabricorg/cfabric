@@ -5823,6 +5823,20 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                     if (rule_count) memcpy(grown, rules, rule_count * sizeof(*rules));
                     rules = grown;
                 }
+                if (exported && !decl) {
+                    r.def_crate = mg_module_crate(scope->module);
+                    r.owner = mg_crate_root_module(r.def_crate);
+                    r.visibility = RS_MG_VIS_PUB;
+                    r.reexport = true;
+                    if (r.owner != scope->module) {
+                        /* Inherited scopes can share the previous array. */
+                        RsMacroScope *root = &s_mg.modules[r.owner]->macros;
+                        RsMacroRule *copy = rs_alloc(arena, (root->count + 1) * sizeof(*copy));
+                        if (root->count) memcpy(copy, root->rules, root->count * sizeof(*copy));
+                        copy[root->count++] = r;
+                        root->rules = copy;
+                    }
+                }
                 rules[rule_count++] = r;
                 if (single) break;
             }

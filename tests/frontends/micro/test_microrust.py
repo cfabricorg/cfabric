@@ -1667,6 +1667,16 @@ def test_tier22_i128_u128():
 def test_modules_and_use():
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in {
+            "main.rs": "mod defs; mod user; fn main() -> i32 { user::answer() - 42 }",
+            "defs.rs": "#[macro_export] macro_rules! value { () => { 42 } }",
+            "user.rs": "pub fn answer() -> i32 { crate::value!() }",
+        }.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in {
             "main.rs": "mod user; mod defs; fn main() -> i32 { user::answer() - 42 }",
             "user.rs": "use crate::defs::define; const N: i32 = 42; define! { answer }",
             "defs.rs": "pub(crate) macro define($name:ident) { pub fn $name() -> i32 { N } }",
