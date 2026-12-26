@@ -39,6 +39,7 @@ static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     if (hidden) ret = scalar(RS_TY_VOID);
     c->ret_type = abi_type(ret);
     c->is_defined = true;
+    c->py_export = fn->is_public;
     c->hls_ret_bits = width(ret);
     c->hls_ret_unsigned = uns(ret);
     for (const RsAttr *a = fn->attrs; a; a = a->next) {

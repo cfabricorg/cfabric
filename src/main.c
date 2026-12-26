@@ -707,6 +707,9 @@ static void py_ext_mod_name(const char *path, char *out, size_t cap) {
 }
 
 static int write_standalone_object(const char *path);
+static int run_cc(char *const args[], const char *action);
+static int write_core_object(const char *source, CfLanguage lang, const char *dir,
+                             char *path, size_t capacity);
 
 static char *py_ext_read_file(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -842,7 +845,7 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path, Cf
         } else if (py_frontend) {
             if (!py[0] || py[0] == '_' || !strcmp(py, "main")) continue;
         } else {
-            if (lang == CF_LANG_TS) {
+            if (lang == CF_LANG_TS || lang == CF_LANG_RUST) {
                 if (!core->py_export) continue;
             } else if (core->is_static) continue;
             if (py[0] == '.' || py[0] == '_' || !strcmp(py, "main")) continue;
@@ -1010,18 +1013,28 @@ static int cfabric_py_build_ext(const char *input_path, const char *out_path, Cf
         return 1;
     }
 
-    char cmd[PATH_MAX * 3 + 256];
+    /* Even scalar Rust functions register a panic handler. Link the same
+     * runtime object as a standalone Rust program after collecting exports. */
+    char core_path[PATH_MAX] = "";
+    if (lang == CF_LANG_RUST &&
+        write_core_object(NULL, lang, td, core_path, sizeof(core_path)) != 0) {
+        if (*core_path) unlink(core_path);
+        unlink(shim_path);
+        unlink(obj_path);
+        rmdir(td);
+        return 1;
+    }
+    char *args[] = {
+        "cc", "-O2", "-shared",
 #ifdef __APPLE__
-    snprintf(cmd, sizeof(cmd),
-             "cc -O2 -shared -undefined dynamic_lookup -o \"%s\" \"%s\" \"%s\"",
-             final_out, shim_path, obj_path);
+        "-undefined", "dynamic_lookup",
 #else
-    snprintf(cmd, sizeof(cmd),
-             "cc -O2 -shared -fPIC -o \"%s\" \"%s\" \"%s\"",
-             final_out, shim_path, obj_path);
+        "-fPIC",
 #endif
-    cf_safe_check_exec("cc");
-    int rc = system(cmd);
+        "-o", final_out, shim_path, obj_path, *core_path ? core_path : NULL, NULL
+    };
+    int rc = run_cc(args, "link Python extension");
+    if (*core_path) unlink(core_path);
     unlink(shim_path);
     unlink(obj_path);
     rmdir(td);
