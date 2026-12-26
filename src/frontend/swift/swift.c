@@ -188,6 +188,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
             sw_skip_definition(&p);
             continue;
         }
+        if (p.entry_line) sw_die(p.lex.t.line, "top-level code conflicts with @main");
         if (!main_started) {
             main->start_node = g_cf.node_count;
             main_started = 1;
@@ -197,11 +198,25 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_stmt(&p);
     }
     p.core = main;
+    if (!main_started) main->start_node = g_cf.node_count;
+    if (p.entry_line) {
+        SwFunc *entry = NULL;
+        for (unsigned i = 0; i < p.func_count; i++) {
+            if (!strcmp(p.funcs[i].name, p.entry_name) && !p.funcs[i].nparams)
+                entry = &p.funcs[i];
+        }
+        if (!entry || entry->has_result)
+            sw_die(p.entry_line, "@main requires a static func main() with no result");
+        /* Use the same inline await and error propagation as top-level code. */
+        p.awaiting = 1;
+        p.try_mode = 3;
+        sw_call(&p, entry, NULL, 0, p.entry_line);
+        p.awaiting = p.try_mode = 0;
+    }
     if (sw_actor_total_instances(&p) > 0) {
         sw_actor_main_end(&p);
     }
     p.in_top_level = 0;
-    if (!main_started) main->start_node = g_cf.node_count;
     uint16_t zero = sw_const(0);
     p.core = main;
     sw_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, 0);

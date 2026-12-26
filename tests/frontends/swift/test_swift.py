@@ -83,6 +83,29 @@ print(chat == Chat(agent: nil, count: 42))
         r = compiler(library, main)
         assert r.returncode != 0 and f"{main}:2:" in r.stderr, r.stderr
 
+        main.write_text("@main enum Main { static func main() async { await CLI.main() } }")
+        library.write_text("enum CLI { static func main() async { print(42) } }")
+        r = compiler(main, library)
+        assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+        library.write_text("print(1)\n" + library.read_text())
+        r = compiler(library, main)
+        assert r.returncode != 0 and "top-level code conflicts with @main" in r.stderr, r.stderr
+
+
+def check_main_attribute():
+    r = compiler("--lang=swift", "-e", """@main public struct App {
+    static func main(_ x: Int) { print(x) }
+    static func main() { print(7) }
+}""")
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+    for source in ("@main enum App { case idle }",
+                   "@main struct App { static func main(_ x: Int) {} }",
+                   "@main enum App { static func main() -> Int { 42 } }",
+                   "@main struct App {}\n@main struct Other {}",
+                   "@main func run() {}"):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode != 0 and "@main" in r.stderr, (source, r.stderr)
+
 
 def check_protocol_inheritance():
     r = compiler("--lang=swift", "-e", """struct Chat: Paged { let count: Int; func size() -> Int { self.count + 30 } }
@@ -1508,7 +1531,20 @@ print(1)
 """
     r = compiler("--lang=swift", "-e", versions)
     assert r.returncode == 0 and r.stdout == "1\n", (r.stdout, r.stderr)
+    for arch, name in (("arm64", "arm64"), ("x64", "x86_64")):
+        # Select the requested architecture even when cross-compiling.
+        source = f"""#if targetEnvironment(simulator)
+import UnexpectedSimulator
+#elseif arch({name}) && !(arch(arm64) && arch(x86_64))
+print(1)
+#else
+import WrongTarget
+#endif
+"""
+        r = compiler(f"--arch={arch}", "--emit-only", "--lang=swift", "-e", source)
+        assert r.returncode == 0, (arch, r.stderr)
     for invalid in ("#if swift(>6)\n#endif", "#if compiler(<6.)\n#endif",
+                    "#if arch()\n#endif", "#if targetEnvironment(\n#endif",
                     "#if false", "#else", "#if true\n#else\n#else\n#endif", "#if os(\n#endif"):
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and "swift:" in r.stderr, (invalid, r.stderr)
@@ -1642,6 +1678,7 @@ def run_fast_tier(s2_cases):
     check_effects()
     check_properties()
     check_maicore()
+    check_main_attribute()
     check_conditions()
     check_c_calls()
     generics_ops_source = fixture_path("generics_ops").read_text()

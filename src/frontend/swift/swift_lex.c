@@ -231,13 +231,15 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
     } else {
         if (l->t.kind != SW_ID) sw_die(l->line, "expected Swift compilation condition");
         int os = !strcmp(l->t.text, "os");
+        int arch = !strcmp(l->t.text, "arch");
+        int environment = !strcmp(l->t.text, "targetEnvironment");
         int module = !strcmp(l->t.text, "canImport");
         int version = !strcmp(l->t.text, "swift") || !strcmp(l->t.text, "compiler");
         value = !strcmp(l->t.text, "true");
         sw_next(l);
         if (version) {
             value = sw_version_condition(l);
-        } else if (os || module) {
+        } else if (os || arch || environment || module) {
             if (!sw_cond_accept(l, "(") || l->t.kind != SW_ID)
                 sw_die(l->line, "expected name in compilation condition");
             const char *name = l->t.text;
@@ -245,6 +247,17 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
                 value = (!strcmp(name, "macOS") && cf_target_darwin()) ||
                         (!strcmp(name, "Windows") && cf_target_windows()) ||
                         (!strcmp(name, "Linux") && g_cf.target_os == CF_OS_LINUX);
+            else if (arch)
+                value = (!strcmp(name, "arm64") && g_cf.target_arch == ARCH_ARM64) ||
+                        (!strcmp(name, "x86_64") && g_cf.target_arch == ARCH_X64) ||
+                        (!strcmp(name, "arm") && g_cf.target_arch == ARCH_ARM32) ||
+                        (!strcmp(name, "i386") && g_cf.target_arch == ARCH_X86) ||
+                        (!strcmp(name, "riscv64") && g_cf.target_arch == ARCH_RV64) ||
+                        (!strcmp(name, "riscv32") && g_cf.target_arch == ARCH_RV32) ||
+                        (!strcmp(name, "wasm32") && g_cf.target_arch == ARCH_WASM) ||
+                        (!strcmp(name, "s390x") && g_cf.target_arch == ARCH_S390X);
+            else if (environment)
+                value = 0; /* No simulator or Mac Catalyst targets. */
             else
                 value = !strcmp(name, "Swift") || (cf_target_darwin() &&
                         (!strcmp(name, "Foundation") || !strcmp(name, "Security")));

@@ -470,6 +470,8 @@ typedef struct {
     int gen_type_build_args[SW_MAX_GEN_TYPE_INST][SW_MAX_GEN_PARAMS];
     int protocol_decl;      /* protocol declaration being parsed, or -1 */
     unsigned main_core;
+    int entry_line;
+    char entry_name[SW_FUNCTION_NAME_SIZE];
     int type_count;
     int pending_dict_line[SW_MAX_TYPES];
     SwType types[SW_MAX_TYPES];

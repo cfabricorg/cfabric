@@ -43,6 +43,11 @@ Diagnostics identify the original path and line. Use `--` before program
 arguments that end in `.swift`. This mode shares a single visibility scope
 and entry point. It does not produce a Swift module for Apple tools.
 
+For an explicit entry point, mark one concrete enum, struct or class with
+`@main` and give it a `static func main()` with no arguments or result.
+The method may be `async` or `throws` under the same inline execution rules
+as other functions. Mixing this form with top-level statements is an error.
+
 The frontend accepts `public`, `internal`, `private` and `fileprivate` access
 modifiers and `final class` declarations. `Sendable` and `@unchecked Sendable`
 are marker conformances only. CFabric does not verify thread safety or actor
@@ -282,9 +287,12 @@ support equality, printing and the uppercase `uuidString` property.
 Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
 
 Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.
-Conditions support `os(macOS)`, `os(Linux)`, `os(Windows)`, `canImport`,
+Conditions support `os(macOS)`, `os(Linux)`, `os(Windows)`, `arch`, `canImport`,
 `swift` and `compiler` version checks (both target 6.4.2 with `>=` or `<`),
 boolean literals, parentheses, `!`, `&&` and `||`. Undefined flags are false.
+`arch` checks the selected target using Swift names such as `arm64` and
+`x86_64`. `targetEnvironment` evaluates to false because CFabric has no
+simulator or Mac Catalyst target.
 `canImport` checks CFabric's built-in modules (Swift plus Foundation and
 Security on macOS). It does not probe the installed SDK.
 

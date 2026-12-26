@@ -2109,11 +2109,37 @@ void sw_access_modifier(SwiftParser *p) {
 
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
+    int main_line = 0;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "main")) {
+            main_line = look.t.line;
+            p->lex = look;
+            sw_next(&p->lex);
+        }
+    }
     sw_access_modifier(p);
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
+    }
+    if (main_line) {
+        /* Leave the type itself to the ordinary declaration and body passes. */
+        if (declare) {
+            if (p->entry_line) sw_die(main_line, "multiple @main declarations");
+            SwLexer look = p->lex;
+            if (look.t.kind != SW_ID || (strcmp(look.t.text, "enum") &&
+                strcmp(look.t.text, "struct") && strcmp(look.t.text, "class")))
+                sw_die(main_line, "@main requires an enum, struct or class");
+            sw_next(&look);
+            if (look.t.kind != SW_ID || strlen(look.t.text) >= 48)
+                sw_die(main_line, "expected an @main type name of at most 47 characters");
+            p->entry_line = main_line;
+            snprintf(p->entry_name, sizeof(p->entry_name), "%s.main", look.t.text);
+        }
+        return 0;
     }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "import")) {
         sw_next(&p->lex);
