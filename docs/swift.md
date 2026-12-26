@@ -97,6 +97,14 @@ membership with `contains`, `count`, `isEmpty`,
 iteration and order-independent equality. Construction removes duplicates
 by linear search in bounded storage. Iteration order is unspecified.
 
+## Constrained extensions
+
+An extension of a generic struct may add instance methods under one
+`where T == ConcreteType` or `where T: Protocol` requirement. The extension
+can precede the struct declaration. Only matching specializations receive
+the methods. Additional conformances and computed properties in these
+extensions are unsupported.
+
 ## Protocol inheritance
 
 A conformance list can name a protocol declared later in the compilation

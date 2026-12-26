@@ -165,6 +165,20 @@ void sw_check_generic_equalities(SwiftParser *p, const char *gname,
 
 
 
+/* Only add the member to matching specializations. The extension's
+ * requirement must never constrain construction of the underlying type. */
+void sw_attach_extension_method(SwiftParser *p, SwStruct *sd, SwGenMethod *gm) {
+    int actual = sd->gen_types[gm->extension_param - 1];
+    if (gm->extension_protocol >= 0) {
+        if (!sw_type_conforms(p, actual, gm->extension_protocol)) return;
+    } else if (gm->extension_type != actual) return;
+    if (sw_struct_method_index(sd, gm->name) >= 0)
+        sw_die(gm->line, "duplicate extension method '%s'", gm->name);
+    if (sd->nmethods == SW_MAX_METHODS) sw_die(gm->line, "too many struct methods");
+    sw_gen_method_to_func(p, gm, sd->gen_types, p->gen_types[sd->gen_tpl].ntypes,
+                          &sd->methods[sd->nmethods++], gm->line);
+}
+
 void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
                                   const int *args, int nargs, SwFunc *f,
                                   int line) {
@@ -182,6 +196,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
         sw_die(line, "too many flattened parameters in generic type method");
     f->flat_arity = flat;
     f->is_mutating = gm->is_mutating;
+    f->has_result = gm->has_result;
     if (g_cf.core_count >= MAX_CORES)
         sw_die(line, "too many functions for generic type");
     f->core = g_cf.core_count++;
@@ -349,7 +364,9 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         if (gt->nmethods > SW_MAX_METHODS)
             sw_die(line, "too many methods in generic type '%s'", gt->name);
         for (int i = 0; i < gt->nmethods; i++) {
-            if (gt->methods[i].is_generic) {
+            if (gt->methods[i].extension_param) {
+                sw_attach_extension_method(p, sd, &gt->methods[i]);
+            } else if (gt->methods[i].is_generic) {
                 SwFunc *m = &sd->methods[sd->nmethods];
                 sw_instantiate_generic_type_method(p, tpl, &gt->methods[i],
                                                    args, nargs, 1, idx,

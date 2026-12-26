@@ -173,6 +173,9 @@ typedef struct {
     int is_generic;
     int gen_index;
     int nouter;
+    int extension_param; /* one-based index, zero for an ordinary method */
+    int extension_type, extension_protocol;
+    int has_result;
     int sig_pos;
     int sig_line;
     SwToken sig_tok;
@@ -438,6 +441,8 @@ typedef struct {
     int gen_active_generic; /* generic instance body being emitted, or -1 */
     int gen_active_types[SW_MAX_GEN_PARAMS];
     /* S8c: generic type templates, instances and active type-parameter map. */
+    SwSave extensions[SW_MAX_FUNCS];
+    int extension_count;
     SwGenericType gen_types[SW_MAX_GEN_TYPES];
     int gen_type_count;
     int generic_type_decl;  /* type template declaration being parsed, or -1 */
@@ -669,6 +674,7 @@ int sw_subst_type(SwiftParser *p, int t, const int *args, int nargs);
 void sw_check_generic_constraints(SwiftParser *p, const char *gname, char tnames[SW_MAX_GEN_PARAMS][48], int ntypes, int nconstraints[SW_MAX_GEN_PARAMS], int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS], const int *args, int line);
 void sw_type_display(SwiftParser *p, int t, char *out, size_t cap);
 void sw_check_generic_equalities(SwiftParser *p, const char *gname, int neq, const int *eq_lhs, const int *eq_rhs, const int *args, int nargs, int line);
+void sw_attach_extension_method(SwiftParser *p, SwStruct *sd, SwGenMethod *gm);
 void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm, const int *args, int nargs, SwFunc *f, int line);
 void sw_instantiate_generic_type_method(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_kind, int owner_index, int method_index, SwFunc *m, int line);
 void sw_instantiate_generic_type_init(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_index, SwFunc *m, int line);

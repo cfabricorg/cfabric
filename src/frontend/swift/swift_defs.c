@@ -1194,6 +1194,75 @@ static void sw_resolve_functions(SwiftParser *p) {
     p->lex = saved;
 }
 
+static void sw_resolve_extensions(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    for (int i = 0; i < p->extension_count; i++) {
+        SwSave ext = p->extensions[i];
+        p->lex.pos = ext.pos;
+        p->lex.line = ext.line;
+        p->lex.t = ext.t;
+        sw_next(&p->lex);
+        SwGenericType *gt = sw_gen_type_find(p, p->lex.t.text);
+        if (!gt || gt->kind != 1)
+            sw_die(ext.line, "constrained extension requires a generic struct '%s'", p->lex.t.text);
+        int tpl = (int)(gt - p->gen_types);
+        sw_next(&p->lex);
+        sw_expect_word(p, "where");
+        int k = 0;
+        while (k < gt->ntypes && strcmp(gt->tnames[k], p->lex.t.text)) k++;
+        if (k == gt->ntypes || p->lex.t.kind != SW_ID)
+            sw_die(ext.line, "expected generic parameter of '%s'", gt->name);
+        sw_next(&p->lex);
+        int type = -1, proto = -1;
+        if (sw_accept_sym(p, ":")) {
+            SwProtocol *pr = sw_protocol_find(p, p->lex.t.text);
+            if (!pr) sw_die(ext.line, "unknown extension protocol '%s'", p->lex.t.text);
+            proto = (int)(pr - p->protocols);
+            sw_next(&p->lex);
+        } else {
+            sw_expect_sym(p, "==");
+            type = sw_parse_type(p);
+        }
+        sw_expect_sym(p, "{");
+        p->generic_type_decl = tpl;
+        while (!sw_accept_sym(p, "}")) {
+            sw_access_modifier(p);
+            int mutating = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating");
+            if (mutating) sw_next(&p->lex);
+            sw_expect_word(p, "func");
+            int line = p->lex.t.line;
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected extension method name");
+            if (gt->nmethods == SW_MAX_METHODS) sw_die(line, "too many generic struct methods");
+            SwGenMethod *gm = &gt->methods[gt->nmethods];
+            memset(gm, 0, sizeof(*gm));
+            snprintf(gm->name, sizeof(gm->name), "%s", p->lex.t.text);
+            sw_next(&p->lex);
+            gm->line = line;
+            gm->is_mutating = mutating;
+            gm->extension_param = k + 1;
+            gm->extension_type = type;
+            gm->extension_protocol = proto;
+            unsigned nparams = 0;
+            sw_parse_signature(p, gm->pnames, gm->ptypes, &nparams, &gm->ret_type, line);
+            gm->nparams = (int)nparams;
+            gm->has_result = p->sig_has_result;
+            gm->body_pos = p->lex.pos;
+            gm->body_line = p->lex.line;
+            gm->body_tok = p->lex.t;
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
+            gt->nmethods++;
+            for (int j = 0; j < p->struct_count; j++) {
+                SwStruct *sd = &p->structs[j];
+                if (sd->from_generic && sd->gen_tpl == tpl)
+                    sw_attach_extension_method(p, sd, gm);
+            }
+        }
+        p->generic_type_decl = -1;
+    }
+    p->lex = saved;
+}
+
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);
@@ -1210,6 +1279,7 @@ void sw_resolve_protocols(SwiftParser *p) {
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
     }
+    sw_resolve_extensions(p);
     sw_resolve_functions(p);
     for (int i = 0; i < p->struct_count; i++)
         sw_derive_struct(p, &p->structs[i]);
@@ -1372,7 +1442,22 @@ void sw_protocol_def(SwiftParser *p) {
 
 
 
+static int sw_constrained_extension(SwiftParser *p, int declare) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "where")) return 0;
+    if (declare) {
+        if (p->extension_count == SW_MAX_FUNCS) sw_die(p->lex.line, "too many constrained extensions");
+        p->extensions[p->extension_count++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    }
+    sw_skip_definition(p);
+    return 1;
+}
+
 void sw_extension_def(SwiftParser *p) {
+    if (sw_constrained_extension(p, 1)) return;
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
     if (p->lex.t.kind != SW_ID)
@@ -2112,6 +2197,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
 
 
 void sw_extension_functions(SwiftParser *p) {
+    if (sw_constrained_extension(p, 0)) return;
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
     if (p->lex.t.kind != SW_ID)

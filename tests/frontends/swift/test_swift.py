@@ -558,6 +558,29 @@ print(y == y)
     assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_constrained_extensions():
+    source = """extension FileStore where Chat == AgentChat {
+    func summary() -> String { self.chat.title }
+}
+extension FileStore where Chat: PagedChat {
+    func size() -> Int { self.chat.count }
+}
+struct FileStore<Chat> { let chat: Chat }
+protocol PagedChat { var count: Int { get } }
+struct AgentChat: PagedChat { let title: String; let count: Int }
+let a = FileStore(chat: AgentChat(title: "Hello", count: 8))
+let b = FileStore(chat: 42)
+print(a.summary())
+print(a.size())
+print(b.chat)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "Hello\n8\n42\n", (r.stdout, r.stderr)
+    for method in ("summary", "size"):
+        r = compiler("--lang=swift", "-e", source + f"print(b.{method}())")
+        assert r.returncode != 0 and "has no member" in r.stderr, r.stderr
+
+
 def check_method_overloads():
     if sys.platform != "darwin":
         return
@@ -1222,6 +1245,7 @@ def run_fast_tier(s2_cases):
     check_memberwise_defaults()
     check_field_defaults()
     check_custom_equality()
+    check_constrained_extensions()
     check_method_overloads()
     check_discardable_result()
     check_private_setters()
