@@ -2367,6 +2367,10 @@ SwVal sw_primary(SwiftParser *p) {
                     SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
                     for (int j = 0; j < field.n; j++)
                         field.w[j] = sw_read_slot(self->slots[ac->field_off[fi] + j]);
+                    if (!ac->fields[fi].is_let && p->types[type].kind == SW_T_VALUE_ARRAY) {
+                        field.lv_var = self;
+                        field.lv_off = ac->field_off[fi];
+                    }
                     return field;
                 }
             }
@@ -2589,6 +2593,10 @@ SwVal sw_postfix(SwiftParser *p) {
         sw_next(&p->lex);
         if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
             v = sw_task_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "append")) {
+            v = sw_value_array_append(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "union")) {
@@ -2852,6 +2860,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 out.n = fn;
                 for (int j = 0; j < fn; j++)
                     out.w[j] = v.w[ac->field_off[fi] + j];
+                if (!ac->fields[fi].is_let && p->types[out.type].kind == SW_T_VALUE_ARRAY) {
+                    out.lv_var = v.lv_var;
+                    out.lv_off = ac->field_off[fi];
+                }
                 v = out;
                 continue;
             }

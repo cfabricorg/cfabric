@@ -673,7 +673,10 @@ S2 additions:
   and no async task spawning beyond these serialized/correlated mailbox calls.
 - Arrays of `String`, `Bool`, `UInt64`, `UUID`, file `URL`, concrete structs and
   enums use immutable storage in the field arena. They support indexing,
-  `count`, `isEmpty`, iteration and equality for equatable elements. An enum
+  `count`, `isEmpty`, iteration and equality for equatable elements. Mutable
+  locals and isolated actor fields support `append`. Each append copies the
+  prefix into a fresh snapshot in the bounded arena, so retaining an older
+  value is safe. Actor fields can start with `[]`. An enum
   can contain an array of its own type, such as `case branch([Tree])`.
   Recursive enum values support traversal through pattern matching.
   Synthesized equality for recursive enums and structs follows nested arrays

@@ -485,6 +485,37 @@ print(await a.allowed())
     assert r.returncode == 0 and r.stdout == "true\ntrue true\n2\nfalse\n", (r.stdout, r.stderr)
 
 
+def check_value_array_append():
+    source = """struct Call { let id: Int; let amount: Int }
+actor Log {
+    private var calls: [Call] = []
+    func add(_ call: Call) -> Int {
+        let before = calls
+        calls.append(call)
+        return before.count * 100 + self.calls[0].id + calls[calls.count - 1].amount
+    }
+}
+let a = Log()
+let b = Log()
+print(await a.add(Call(id: 1, amount: 5)), await a.add(Call(id: 2, amount: 7)), await b.add(Call(id: 4, amount: 5)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "6 108 9\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("private var", "private let"))
+    assert r.returncode != 0 and "append requires" in r.stderr, r.stderr
+    source = """var names: [String] = []
+var x = "abc"
+names.append(x)
+let old = names
+x = "xyz"
+names.append(x)
+print(old.count, old[0], names[1])"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 abc xyz\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("var names", "let names"))
+    assert r.returncode != 0 and "append requires" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3414,6 +3445,7 @@ def run_fast_tier(s2_cases):
     check_explicit_existentials()
     check_nonisolated_class_fields()
     check_actor_enum_results()
+    check_value_array_append()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

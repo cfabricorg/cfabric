@@ -2491,6 +2491,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         return type;
     }
     if (cd && fi == SW_MAX_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
+    if (ac && type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, "[")) {
+        sw_expect_sym(p, "]");
+        ac->default_mask |= 1u << fi;
+        return type;
+    }
     if (!ac && type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
@@ -2848,6 +2853,7 @@ void sw_actor_def(SwiftParser *p) {
             int fi = ac->nfields++;
             snprintf(ac->fields[fi].name, sizeof(ac->fields[fi].name), "%s", fname);
             ac->fields[fi].type = ftype;
+            ac->fields[fi].is_let = is_let;
             ac->field_off[fi] = ac->total_nvals;
             ac->total_nvals += fn;
             (void)sw_accept_sym(p, ";");
