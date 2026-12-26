@@ -118,7 +118,7 @@ Inheriting associated types or generic requirements is unsupported.
 ## Value structs and JSON on macOS
 
 Concrete structs can contain up to 32 stored fields within the 32-word
-flattened value limit. An explicit initializer accepts named parameters and
+flattened value limit and up to 32 instance methods including getters. An explicit initializer accepts named parameters and
 a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
 and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument

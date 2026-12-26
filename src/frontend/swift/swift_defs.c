@@ -734,7 +734,7 @@ void sw_struct_def(SwiftParser *p) {
             if (previous >= 0 && (sd->methods[previous].is_getter || sd->methods[previous].is_generic ||
                 (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate method '%s'", mname);
-            if (sd->nmethods == SW_MAX_METHODS)
+            if (sd->nmethods == SW_MAX_STRUCT_METHODS)
                 sw_die(mline, "too many methods in struct '%s'", sd->name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
                 SwFunc *m = &sd->methods[sd->nmethods++];
@@ -786,7 +786,7 @@ void sw_struct_def(SwiftParser *p) {
                     memset(&sd->deferred[sd->nfields], 0, sizeof(sd->deferred[0]));
                 }
                 if (mi >= 0) sw_die(property_line, "duplicate member '%s'", fname);
-                if (sd->nmethods == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
+                if (sd->nmethods == SW_MAX_STRUCT_METHODS || g_cf.core_count >= MAX_CORES)
                     sw_die(property_line, "too many struct methods");
                 if (ftype < 0) sd->method_signatures[sd->nmethods] = annotation;
                 SwFunc *getter = &sd->methods[sd->nmethods++];

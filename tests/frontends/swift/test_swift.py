@@ -558,6 +558,17 @@ print(y == y)
     assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_struct_method_limit():
+    methods = [f"func m{i}() -> Int {{ self.n + {i} }}" for i in range(33)]
+    for count in (32, 33):
+        source = "struct Home { let n: Int\n" + "\n".join(methods[:count]) + "}\nprint(Home(n: 11).m31())"
+        r = compiler("--lang=swift", "-e", source)
+        if count == 32:
+            assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+        else:
+            assert r.returncode != 0 and "too many methods in struct" in r.stderr, r.stderr
+
+
 def check_constrained_extensions():
     source = """extension FileStore where Chat == AgentChat {
     func summary() -> String { self.chat.title }
@@ -1245,6 +1256,7 @@ def run_fast_tier(s2_cases):
     check_memberwise_defaults()
     check_field_defaults()
     check_custom_equality()
+    check_struct_method_limit()
     check_constrained_extensions()
     check_method_overloads()
     check_discardable_result()

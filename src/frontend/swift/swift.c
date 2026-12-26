@@ -4,7 +4,9 @@
 
 void swift_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
-    SwiftParser p;
+    /* The fixed tables are several MiB. Keep them off the host stack and
+     * reset them for each compilation, as with the shared IR state. */
+    static SwiftParser p;
     memset(&p, 0, sizeof(p));
     p.generic_decl = -1;
     p.gen_active_generic = -1;

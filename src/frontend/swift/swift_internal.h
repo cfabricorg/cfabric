@@ -242,12 +242,12 @@ typedef struct {
     int encode_nil[SW_MAX_STRUCT_FIELDS];
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;
-    SwSave method_signatures[SW_MAX_METHODS];
-    char method_labels[SW_MAX_METHODS][16][48];
+    SwSave method_signatures[SW_MAX_STRUCT_METHODS];
+    char method_labels[SW_MAX_STRUCT_METHODS][16][48];
     int field_off[SW_MAX_STRUCT_FIELDS];
     SwField fields[SW_MAX_STRUCT_FIELDS];
     int nmethods;
-    SwFunc methods[SW_MAX_METHODS];
+    SwFunc methods[SW_MAX_STRUCT_METHODS];
     int nproto;
     int protos[SW_MAX_PROTOCOLS];
     /* S8c: set when this concrete type was monomorphized from a generic type. */
