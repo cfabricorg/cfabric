@@ -288,15 +288,14 @@ static void mx_add_rebase(MexBuf *reb, uint32_t seg, uint32_t off) {
     mx_u8(reb, 0x50 | 1); /* REBASE_OPCODE_DO_REBASE_IMM_TIMES, 1 */
 }
 
-static uint32_t mx_codesign(uint8_t *file, uint64_t sig_off, uint64_t text_size,
-                            const char *identifier, bool main_binary, uint8_t **out) {
+static uint32_t mx_signature_header(uint64_t sig_off, uint64_t text_size,
+                                    const char *identifier, bool main_binary, MexBuf *header) {
     uint32_t ident_len = (uint32_t)strlen(identifier) + 1;
     uint32_t nslots = (uint32_t)((sig_off + MX_CODE_PAGE - 1) / MX_CODE_PAGE);
     uint32_t cd_len = 88 + ident_len + nslots * 32;
     uint32_t sig_len = (uint32_t)mx_align(20 + (uint64_t)cd_len, 8);
-    uint8_t *sig = calloc(1, sig_len);
-    if (!sig) cf_die(0, "cannot allocate Mach-O code signature");
-    MexBuf b = { .p = sig, .len = 0, .cap = sig_len };
+    MexBuf b = {0};
+    mx_reserve(&b, 20 + 88 + ident_len);
     mx_be32(&b, 0xfade0cc0u); /* SuperBlob */
     mx_be32(&b, 20u + cd_len);
     mx_be32(&b, 1);
@@ -328,16 +327,16 @@ static uint32_t mx_codesign(uint8_t *file, uint64_t sig_off, uint64_t text_size,
     mx_be32(&b, 0);
     mx_be32(&b, main_binary ? 1u : 0u);
     mx_bytes(&b, identifier, ident_len);
-    for (uint32_t i = 0; i < nslots; i++) {
-        uint64_t start = (uint64_t)i * MX_CODE_PAGE;
-        uint64_t end = start + MX_CODE_PAGE;
-        if (end > sig_off) end = sig_off;
-        uint8_t hash[32] = {0};
-        if (file) cf_sha256(file + start, (size_t)(end - start), hash);
-        mx_bytes(&b, hash, sizeof(hash));
-    }
-    *out = sig;
+    *header = b;
     return sig_len;
+}
+
+static void mx_sign_pages(uint8_t *file, uint64_t sig_off, uint8_t *hash) {
+    for (uint64_t start = 0; start < sig_off; start += MX_CODE_PAGE) {
+        size_t len = sig_off - start < MX_CODE_PAGE ? (size_t)(sig_off - start) : MX_CODE_PAGE;
+        cf_sha256(file + start, len, hash);
+        hash += 32;
+    }
 }
 
 /* --- Dyld export trie ---------------------------------------------------- */
@@ -755,8 +754,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     uint64_t stroff = symoff + nlist.len;
     uint64_t indirect_off = mx_align(stroff + strtab.len, 8);
     uint64_t sig_off = mx_align(indirect_off + indirect.len, 16);
-    uint8_t *sig = NULL;
-    uint64_t sig_size = mx_codesign(NULL, sig_off, text_sec_size, identifier, !dylib, &sig);
+    MexBuf sig;
+    uint64_t sig_size = mx_signature_header(sig_off, text_sec_size, identifier, !dylib, &sig);
     uint64_t linkedit_filesize = sig_off + sig_size - linkedit_off;
     uint64_t file_size = sig_off + sig_size;
     uint64_t data_const_addr = base + dc_off;
@@ -1149,28 +1148,34 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         }
     }
 
-    /* Code signature over the finished image. */
-    uint8_t *sig2 = NULL;
-    uint64_t sig2_size = mx_codesign(file, sig_off, text_sec_size, identifier, !dylib, &sig2);
-    if (sig2_size != sig_size) {
-        fprintf(stderr, "cfabric: internal Mach-O signature size mismatch\n");
-        return false;
-    }
-    memcpy(file + sig_off, sig2, (size_t)sig2_size);
-    free(sig);
-    free(sig2);
+    /* The CodeDirectory is already laid out. Fill its page hashes directly
+     * in the finished image, immediately after the terminated identifier. */
+    memcpy(file + sig_off, sig.p, sig.len);
+    free(sig.p);
+    mx_sign_pages(file, sig_off, file + sig_off + sig.len);
 
-    /* A single executable needs only one temporary file. Create it after
-     * linking succeeds and keep its descriptor until publication. */
-    int fd = stage ? mkstemp(stage) : -1;
-    FILE *out = stage ? (fd < 0 ? NULL : fdopen(fd, "wb")) : fopen(path, "wb");
+    /* A staged executable already has a descriptor and a contiguous image. */
+    int fd = -1;
     bool ok = false;
-    if (out) {
-        ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size;
-        if (stage && ok && fchmod(fd, 0755)) ok = false;
-        if (fclose(out) != 0) ok = false;
-    } else if (fd >= 0) {
-        close(fd);
+    if (stage) {
+        fd = mkstemp(stage);
+        if (fd >= 0) {
+            size_t done = 0;
+            while (done < file_size) {
+                ssize_t n = write(fd, file + done, (size_t)file_size - done);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+                done += (size_t)n;
+            }
+            ok = done == file_size && fchmod(fd, 0755) == 0;
+            if (close(fd) != 0) ok = false;
+        }
+    } else {
+        FILE *out = fopen(path, "wb");
+        if (out) {
+            ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size;
+            if (fclose(out) != 0) ok = false;
+        }
     }
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s': %s\n", path, strerror(errno));
