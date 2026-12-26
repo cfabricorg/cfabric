@@ -2482,11 +2482,13 @@ static void temp_register(Lower *l, Wire addr, Type t) {
     if (l->all_temp_count < 512) {
         /* Spill the address into the pre-setjmp block (past the 64
          * live cells): the addr wire itself may not survive the
-         * longjmp into panic cleanup. */
+         * longjmp into panic cleanup. Only the first 15 entries
+         * are cleanup-processed, so only they need spill cells. */
         l->temps[idx].addr_idx = l->all_temp_count;
-        store(scalar(RS_TY_PTR),
-              offset(l->temp_live_base, (64 + l->all_temp_count) * 8),
-              0, addr);
+        if (l->all_temp_count < 15)
+            store(scalar(RS_TY_PTR),
+                  offset(l->temp_live_base, (64 + l->all_temp_count) * 8),
+                  0, addr);
         l->all_temps[l->all_temp_count++] = l->temps[idx];
     }
 }

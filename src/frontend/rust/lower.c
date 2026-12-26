@@ -3086,8 +3086,8 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         /* Live-flag cells for expression temporaries, allocated
          * before setjmp like live_base so the address wire is
          * already valid at setjmp time and survives longjmp. */
-        l->temp_live_base = stack_bytes(l, (64 + 512) * 8, 8);
-        for (unsigned li9 = 0; li9 < 64 + 512; li9++)
+        l->temp_live_base = stack_bytes(l, (64 + 15) * 8, 8);
+        for (unsigned li9 = 0; li9 < 64 + 15; li9++)
             store(scalar(RS_TY_USIZE),
                   offset(l->temp_live_base, li9 * 8), 0, num(0));
         l->temp_count = 0;

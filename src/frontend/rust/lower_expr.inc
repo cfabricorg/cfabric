@@ -2835,6 +2835,20 @@ static bool lower_slice_view(Lower *l, Value v, Type *st_out,
     if (t.kind == RS_TY_PTR && t.id >= 0 &&
         (size_t)t.id < l->mod->ptr_count) {
         const RsPtrDef *pd = &l->mod->ptrs[t.id];
+        if (pd->elem_type == RS_TY_PTR && pd->elem_struct_id >= 0 &&
+            (size_t)pd->elem_struct_id < l->mod->ptr_count) {
+            /* &&[T]: thin pointer to the fat-pair storage. */
+            const RsPtrDef *pd2 = &l->mod->ptrs[pd->elem_struct_id];
+            if (pd2->elem_type == RS_TY_SLICE && pd2->elem_struct_id >= 0 &&
+                (size_t)pd2->elem_struct_id < l->mod->slice_count) {
+                Type st = type(RS_TY_SLICE, pd2->elem_struct_id);
+                if (st_out) *st_out = st;
+                if (data) *data = load(scalar(RS_TY_PTR), v.w, 0);
+                if (len) *len = load(scalar(RS_TY_USIZE), v.w, 8);
+                if (et_out) *et_out = element(l, st);
+                return true;
+            }
+        }
         if (pd->elem_type == RS_TY_SLICE && pd->elem_struct_id >= 0 &&
             (size_t)pd->elem_struct_id < l->mod->slice_count) {
             Type st = type(RS_TY_SLICE, pd->elem_struct_id);

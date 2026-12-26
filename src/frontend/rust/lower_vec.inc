@@ -150,10 +150,10 @@ static Value vec_option_ptr(Lower *l, Type rt, Wire cond, Wire ptr) {
     int none_v = rs_find_enum_variant(ed, "None", 4);
     int some_v = rs_find_enum_variant(ed, "Some", 4);
     Wire dest = frame(l, rt);
-    store(scalar(RS_TY_I32), dest, 0, num(none_v));
+    tag_store(l, dest, rt, num(none_v));
     unsigned done = label();
     branch(OP_BRZ, cond, done);
-    store(scalar(RS_TY_I32), dest, 0, num(some_v));
+    tag_store(l, dest, rt, num(some_v));
     if (some_v >= 0 && ed->variants[some_v].has_payload) {
         Type pt = variant_type(&ed->variants[some_v]);
         put(l, dest, layout(l, rt).offsets[0], convert(l, pt, value(scalar(RS_TY_PTR), ptr)));

@@ -2057,11 +2057,12 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
                     (size_t)pc.type.id < l->mod->enum_count) {
                     const RsEnumDef *ped = &l->mod->enums[pc.type.id];
                     int some_v = rs_find_enum_variant(ped, "Some", 4);
-                    Wire otag = tag(l, value(
+                    Wire otag = tag(l, fetch(
+                                        l,
                                         some_v >= 0 ? variant_type(&ped->variants[some_v])
                                                   : scalar(RS_TY_I32),
-                                        offset(pc.w,
-                                               (int)layout(l, pc.type).offsets[0])));
+                                        pc.w,
+                                        (int)layout(l, pc.type).offsets[0]));
                     Wire is_some = cmp(CC_EQ, tag(l, pc), num(some_v));
                     Wire is_less = cmp(CC_EQ, otag, num(less_v));
                     Wire is_equal = cmp(CC_EQ, otag, num(equal_v));
