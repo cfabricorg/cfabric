@@ -2384,6 +2384,12 @@ def test_const_impl():
     """)
     run_rs("trait Value: Sized + Missing {} fn main() {}", expect_fail=True)
     run_rs("""
+        #[macro_export]
+        #[rustc_builtin_macro]
+        macro_rules! cfg { ($($arg:tt)*) => {} }
+        fn main() -> i32 { assert!(crate::cfg!(all())); assert!(!crate::cfg!(any())); 0 }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

@@ -1191,23 +1191,6 @@ static RsExpr *parse_panic_macro(RsParser *p, RsSpan span) {
 }
 
 static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
-    if (path->count > 1 && cur(p)->kind == RS_TOK_BANG &&
-        mg_text_eq(path->segs[path->count - 1], path->lens[path->count - 1], "panic")) {
-        RsMgResolved target;
-        char err[192] = {0};
-        if (mg_lookup_path(s_parse_module_id, path->segs, path->lens, path->count - 1,
-                           &target, err, sizeof(err)) == 1 && target.kind == RS_MG_ITEM_MODULE) {
-            int owner = target.target_module;
-            const RsMacroScope *scope = &s_mg.modules[owner]->macros;
-            for (size_t i = 0; i < scope->count; i++) {
-                const RsMacroRule *rule = &scope->rules[i];
-                if (rule->builtin && rule->owner == owner && rule->reexport &&
-                    mg_visible(rule->visibility, owner, s_parse_module_id) &&
-                    mg_text_eq(rule->name, rule->name_len, "panic"))
-                    return parse_panic_macro(p, span);
-            }
-        }
-    }
     char raw[256];
     rs_join_path(raw, sizeof(raw), path->segs, path->lens, path->count);
     if (path->count == 1) {
@@ -1535,7 +1518,46 @@ static void raw_literal_text(RsParser *p, RsTok *tok) {
     tok->text_len = len;
 }
 
+/* Resolve the macro namespace before parsing an expression path. Only
+ * exported compiler builtins may reuse the unqualified expression parser. */
+static void resolve_builtin_macro(RsParser *p) {
+    RsLexer scan = p->lex;
+    MgPath path = {0};
+    while (mcur(&scan)->kind == RS_TOK_ID && path.count < RS_MG_MAX_PATH) {
+        RsTok segment = *mcur(&scan);
+        madv(&scan);
+        if (!mmatch(&scan, RS_TOK_COLONCOLON)) return;
+        path.segs[path.count] = segment.text;
+        path.lens[path.count++] = segment.text_len;
+        if (mcur(&scan)->kind != RS_TOK_ID) return;
+        RsLexer name = scan;
+        RsTok id = *mcur(&scan);
+        madv(&scan);
+        if (mcur(&scan)->kind != RS_TOK_BANG) {
+            scan = name;
+            continue;
+        }
+        RsMgResolved target;
+        char err[192] = {0};
+        if (mg_lookup_path(s_parse_module_id, path.segs, path.lens, path.count,
+                           &target, err, sizeof(err)) != 1 || target.kind != RS_MG_ITEM_MODULE) return;
+        int owner = target.target_module;
+        const RsMacroScope *scope = &s_mg.modules[owner]->macros;
+        for (size_t i = 0; i < scope->count; i++) {
+            const RsMacroRule *rule = &scope->rules[i];
+            if (rule->builtin && rule->owner == owner && rule->reexport &&
+                mg_visible(rule->visibility, owner, s_parse_module_id) &&
+                rule->name_len == id.text_len && !memcmp(rule->name, id.text, id.text_len)) {
+                p->lex = name;
+                return;
+            }
+        }
+        return;
+    }
+}
+
 static RsExpr *parse_primary(RsParser *p) {
+    if (cur(p)->kind == RS_TOK_ID) resolve_builtin_macro(p);
     RsTok tok = *cur(p);
     bool is_move_closure = false;
     if (tok.kind == RS_TOK_ID && tok.text_len == 4 &&
