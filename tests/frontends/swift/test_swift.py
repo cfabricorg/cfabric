@@ -663,6 +663,38 @@ print(b.v)"""
     assert r.returncode == 0 and r.stdout == "8\n", (r.stdout, r.stderr)
 
 
+def check_deferred_reference_collections():
+    source = """actor Runtime {
+    final class Family {
+        var failures: [Key: Failure] = [:]
+        func save(_ n: Int) -> Int {
+            failures[Key(id: 1)] = Failure(code: n)
+            return failures[Key(id: 1)]!.code
+        }
+    }
+    var entries: [Key: Failure] = [:]
+    func record(_ n: Int) -> Int {
+        entries[Key(id: n)] = Failure(code: n)
+        return entries[Key(id: n)]!.code
+    }
+}
+struct Key: Hashable { let id: Int }
+struct Failure { let code: Int }
+let value = Runtime.Family()
+let runtime = Runtime()
+print(value.save(7), await runtime.record(23))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7 23\n", (r.stdout, r.stderr)
+    for before, after, error in [
+        ("struct Failure", "struct Missing", "unknown type 'Failure'"),
+        ("struct Key: Hashable", "struct Key", "unsupported dictionary key"),
+        ("entries: [Key: Failure] = [:]", "entries: [Key: Failure] = []", "initializer type mismatch"),
+    ]:
+        r = compiler("--lang=swift", "-e", source.replace(before, after))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3599,6 +3631,7 @@ def run_fast_tier(s2_cases):
     check_actor_init_defaults()
     check_actor_children()
     check_nested_actor_types()
+    check_deferred_reference_collections()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

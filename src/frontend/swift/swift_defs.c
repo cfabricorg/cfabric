@@ -2497,10 +2497,77 @@ void sw_collect_extensions(SwiftParser *p) {
     p->lex = saved;
 }
 
+/* Empty collection defaults establish a two-word layout even when
+ * nested key and value types are declared in another source file. */
+static int sw_defer_empty_collection(SwiftParser *p, SwSave *site, int actor) {
+    SwLexer look = p->lex;
+    int depth = 1;
+    sw_next(&look);
+    while (depth) {
+        if (look.t.kind == SW_EOF) sw_die(look.line, "unterminated collection type");
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "[")) depth++;
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "]")) depth--;
+        sw_next(&look);
+    }
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "[")) return 0;
+    sw_next(&look);
+    if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) sw_next(&look);
+    else if (!actor) return 0;
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "]")) return 0;
+    *site = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    p->lex = look;
+    sw_next(&p->lex);
+    return 1;
+}
+
+static void sw_resolve_collections(SwiftParser *p, int owner, SwField *fields, SwSave *sites, int n) {
+    p->type_scope = owner;
+    for (int i = 0; i < n; i++) {
+        if (!sites[i].line) continue;
+        p->lex.pos = sites[i].pos;
+        p->lex.line = sites[i].line;
+        p->lex.t = sites[i].t;
+        int type = sw_parse_type(p);
+        sw_expect_sym(p, "=");
+        sw_expect_sym(p, "[");
+        int dict = sw_accept_sym(p, ":");
+        sw_expect_sym(p, "]");
+        if (p->types[type].kind != (dict ? SW_T_DICT : SW_T_VALUE_ARRAY))
+            sw_die(sites[i].line, "collection field initializer type mismatch");
+        fields[i].type = type;
+    }
+}
+
+void sw_resolve_reference_collections(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    int outer = p->type_scope;
+    for (int i = 0; i < p->class_count; i++) {
+        SwClass *cd = &p->classes[i];
+        sw_resolve_collections(p, cd->type_id, cd->fields, cd->collection_types, cd->nfields);
+    }
+    for (int i = 0; i < p->actor_count; i++) {
+        SwActor *ac = &p->actors[i];
+        sw_resolve_collections(p, ac->type_id, ac->fields, ac->collection_types, ac->nfields);
+    }
+    p->type_scope = outer;
+    p->lex = saved;
+}
+
 /* Parse the same restricted initializers in declaration and body scans.
  * NSLock is constructed for each allocation, never shared by the class. */
 static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
-    int type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
+    int type = -1;
+    if (sw_accept_sym(p, ":")) {
+        if ((ac || cd) && fi < SW_MAX_FIELDS && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") &&
+            sw_defer_empty_collection(p, ac ? &ac->collection_types[fi] : &cd->collection_types[fi], ac != NULL)) {
+            if (ac) ac->default_mask |= 1u << fi;
+            else cd->default_mask |= 1u << fi;
+            return SW_TYPE_INVALID;
+        }
+        type = sw_parse_type(p);
+    }
     if (!sw_accept_sym(p, "=")) {
         if (type < 0) sw_die(line, "expected a field type or initializer");
         return type;
@@ -2622,7 +2689,7 @@ void sw_class_def(SwiftParser *p) {
             }
             if (cd->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
-            int fn = sw_type_nvals(p, ftype);
+            int fn = cd->collection_types[cd->nfields].line ? 2 : sw_type_nvals(p, ftype);
             if (fn > SW_MAX_WIRES || cd->total_nvals + fn > SW_MAX_WIRES)
                 sw_die(fline, "class '%s' exceeds the flattened field limit", cd->name);
             int fi = cd->nfields++;
@@ -2916,7 +2983,7 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "string fields are not in the S7a subset");
             if (sw_optional_aggregate_leaf(p, ftype) >= 0)
                 sw_die(fline, "optional String/array fields in actors are not in the S11a subset");
-            int fn = shared ? 0 : sw_type_nvals(p, ftype);
+            int fn = shared ? 0 : ac->collection_types[ac->nfields].line ? 2 : sw_type_nvals(p, ftype);
             if (fn > SW_MAX_WIRES || ac->total_nvals + fn > SW_MAX_WIRES)
                 sw_die(fline, "actor '%s' exceeds the flattened field limit", ac->name);
             int fi = ac->nfields++;

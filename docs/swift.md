@@ -671,6 +671,8 @@ S2 additions:
   conformance. The class must synchronize its own mutable state.
   Isolated dictionary fields accept `[:]` and subscript updates. A field
   such as `[String: any Provider]` can refer to a protocol declared later.
+  Empty dictionary defaults on classes and actors also allow later
+  declarations of key and value types. Hashability is checked after lookup.
   The dispatcher boxes conforming value types in its own field arena.
   Native actor initializers and methods accept structs and enums containing
   supported value fields. Argument widths are checked after layout, so a

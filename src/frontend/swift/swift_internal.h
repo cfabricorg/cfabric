@@ -369,6 +369,7 @@ typedef struct {
     SwField fields[SW_MAX_FIELDS];
     unsigned default_mask;
     int64_t defaults[SW_MAX_FIELDS];
+    SwSave collection_types[SW_MAX_FIELDS];
     int has_init;
     SwFunc init;
     int nmethods;
@@ -428,6 +429,7 @@ typedef struct {
     SwField fields[SW_MAX_FIELDS];
     unsigned default_mask;
     int64_t defaults[SW_MAX_FIELDS];
+    SwSave collection_types[SW_MAX_FIELDS];
     int has_init;
     SwFunc init;
     SwSave deinit_body;
@@ -968,6 +970,7 @@ int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *re
 void sw_protocol_def(SwiftParser *p);
 void sw_derive_struct(SwiftParser *p, SwStruct *sd);
 int sw_derivable_field(SwiftParser *p, int type, int coding);
+void sw_resolve_reference_collections(SwiftParser *p);
 void sw_resolve_protocols(SwiftParser *p);
 void sw_collect_extensions(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);
