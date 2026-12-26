@@ -19,5 +19,5 @@ fn main() {
     let p1: u8 = vga_bars(100, 0);
     let p2: u8 = vga_bars(200, 0);
     let p7: u8 = vga_bars(600, 0);
-    println!("{}", p0 + p1 + p2 + p7);
+    println!("{}", (p0 as u16) + (p1 as u16) + (p2 as u16) + (p7 as u16));
 }

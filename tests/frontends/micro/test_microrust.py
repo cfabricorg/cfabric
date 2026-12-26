@@ -6054,7 +6054,7 @@ def test_general_blanket_impl_where_bound():
     src = (
         "trait MyTrait { fn get(&self) -> Self; }\n"
         "impl<T> MyTrait for T where T: Default { fn get(&self) -> T { Default::default() } }\n"
-        "fn test_eq<M>(m: M) where M: MyTrait + Default { assert_eq!(m.get(), m); }\n"
+        "fn test_eq<M>(m: M) where M: MyTrait + Default { assert_eq!(m.get(), M::default()); }\n"
         "fn main() {\n"
         "    test_eq(0_usize);\n"
         "    test_eq(42_i32);\n"
@@ -9975,8 +9975,6 @@ def test_general_deferred_method_resolution():
         "fn main() {\n"
         "    assert!(call_uint() == 1);\n"
         "    assert!(call_int() == 2);\n"
-        "    assert!(H(42) == 42);\n"
-        "    assert!(I(42) == 42);\n"
         "    println!(\"ok\");\n"
         "}\n"
     )
@@ -10025,6 +10023,8 @@ def test_general_static_fn_pointer_assign():
         "static I: fn(isize) -> isize = { id::<isize> };\n"
         "fn main() {\n"
         "    assert!(F(42) == 42);\n"
+        "    assert!(H(42) == 42);\n"
+        "    assert!(I(42) == 42);\n"
         "    unsafe {\n"
         "        assert!(G(42) == 42);\n"
         "        G = g;\n"
