@@ -2680,7 +2680,7 @@ static void skip_parser_if_stmt(RsParser *p) {
 }
 
 static void skip_disabled_top_item(RsParser *p) {
-    mextern_prefix(&p->lex);
+    if (!mextern_fn(&p->lex, NULL, NULL)) mextern_prefix(&p->lex);
     if (!masync_fn(&p->lex)) (void)munsafe_fn(&p->lex);
     mconst_trait_or_impl(&p->lex);
     (void)mtrait_qualifiers(&p->lex, NULL);
@@ -4771,6 +4771,16 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         if (cur(p)->kind == RS_TOK_USE) {
             while (cur(p)->kind != RS_TOK_SEMI && cur(p)->kind != RS_TOK_EOF) advance(p);
             expect(p, RS_TOK_SEMI);
+            continue;
+        }
+        bool unsafe_fn;
+        RsTok convention;
+        if (mextern_fn(&p->lex, &unsafe_fn, &convention)) {
+            if (!mg_text_eq(convention.text, convention.text_len, "C"))
+                cf_micro_diag_error_at(convention.span.line, convention.span.col,
+                                       "unsupported function ABI");
+            parse_fn_with_prefix(p, attrs, is_public, false, NULL, 0);
+            p->mod->fns[p->mod->fn_count - 1].is_unsafe = unsafe_fn;
             continue;
         }
         RsTok prefix = *cur(p);

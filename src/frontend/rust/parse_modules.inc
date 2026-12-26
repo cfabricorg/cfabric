@@ -392,6 +392,25 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
     return enabled;
 }
 
+/* An extern function with a body is an ordinary definition in the
+ * module, unlike declarations inside an extern block. */
+static bool mextern_fn(RsLexer *lex, bool *unsafe_fn, RsTok *abi) {
+    RsLexer next = *lex;
+    (void)mmatch(&next, RS_TOK_CONST);
+    bool unsafe = mg_text_eq(mcur(&next)->text, mcur(&next)->text_len, "unsafe");
+    if (unsafe) madv(&next);
+    if (!mg_text_eq(mcur(&next)->text, mcur(&next)->text_len, "extern")) return false;
+    madv(&next);
+    if (mcur(&next)->kind != RS_TOK_STR) return false;
+    RsTok convention = *mcur(&next);
+    madv(&next);
+    if (mcur(&next)->kind != RS_TOK_FN) return false;
+    if (unsafe_fn) *unsafe_fn = unsafe;
+    if (abi) *abi = convention;
+    *lex = next;
+    return true;
+}
+
 static void mextern_prefix(RsLexer *lex) {
     if (!mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return;
     RsLexer next = *lex;
@@ -882,7 +901,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         bool macro_use = false;
         int attr_enabled = mskip_attributes(&lex, &path, &macro_use, NULL, NULL);
         unsigned vis = mparse_visibility(&lex, module_id);
-        mextern_prefix(&lex);
+        if (!mextern_fn(&lex, NULL, NULL)) mextern_prefix(&lex);
         if (!masync_fn(&lex)) (void)munsafe_fn(&lex);
         mconst_trait_or_impl(&lex);
         (void)mtrait_qualifiers(&lex, NULL);

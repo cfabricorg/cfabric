@@ -1937,6 +1937,16 @@ def test_env_macro():
 
 def test_opaque_types():
     run_rs("""
+        pub unsafe extern "C" fn add(x: i32) -> i32 { x + 1 }
+        extern "C" fn safe_add(x: i32) -> i32 { unsafe { return add(x); } }
+        fn main() -> i32 { safe_add(41) - 42 }
+    """)
+    error = run_rs("""
+        unsafe extern "C" fn add(x: i32) -> i32 { x + 1 }
+        fn main() -> i32 { add(41) - 42 }
+    """, expect_fail=True)
+    assert "unsafe" in error, error
+    run_rs("""
         unsafe extern "C" {
             #[cfg(any())] pub static value: i32;
             #[cfg(any())] pub static mut other: i32;
