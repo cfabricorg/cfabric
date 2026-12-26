@@ -1187,6 +1187,19 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (strcmp(name, "cf_rust_panic") == 0) return (void *)(uintptr_t)&cf_rust_panic;
     if (strcmp(name, "cf_panic_register") == 0) return (void *)(uintptr_t)&cf_panic_register;
     if (strcmp(name, "cf_panic_unregister") == 0) return (void *)(uintptr_t)&cf_panic_unregister;
+#ifdef __APPLE__
+    /* Foundation must register its classes even when libobjc is already
+     * loaded by another JIT client. Keep its handle alive for generated code. */
+    if (!g_cf.safe_mode && (!strcmp(name, "objc_getClass") || !strcmp(name, "sel_registerName") ||
+        !strcmp(name, "objc_msgSend") || !strcmp(name, "objc_autoreleasePoolPush") ||
+        !strcmp(name, "objc_autoreleasePoolPop"))) {
+        static void *foundation;
+        if (!foundation)
+            foundation = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation",
+                                RTLD_LAZY | RTLD_LOCAL);
+        if (foundation) return dlsym(foundation, name);
+    }
+#endif
     /* 3. Dynamic lookup in host libc/libSystem/libm via dlsym */
     void *sym = dlsym(RTLD_DEFAULT, name);
     if (sym != NULL) {

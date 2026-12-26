@@ -69,3 +69,4 @@ OBJC
 "$cf" --objc-compiler=cfabric -o "$dir/pool" "$dir/main.swift" "$dir/pool.m"
 [ "$("$dir/pool")" = 5 ]
 "$cf" --objc-compiler=cfabric -DEXPECTED=5 "$dir/main.m"
+"$cf" --lang=objc --objc-compiler=cfabric -e 'int main(void) { @autoreleasepool { return [@"abc" length] != 3; } }'

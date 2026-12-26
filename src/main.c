@@ -5107,6 +5107,15 @@ static int run_cli(int argc, char **argv) {
 
     cf_safe_check_output(out_path);
 #ifdef CF_HOSTED_POSIX
+#if defined(__APPLE__) && CF_FRONTEND_C
+    if (rt_lang == CF_LANG_OBJC && g_native_objc && !link_mode && !special_output &&
+        !out_path && !(g_cf.cli_flags & CLI_HOSTED) && g_cf.target_arch == HOST_ARCH &&
+        g_cf.target_os == HOST_OS) {
+        /* Use the same JIT path as C, including inline source and argv. */
+        g_cf.objc_mode = true;
+        rt_lang = CF_LANG_C;
+    }
+#endif
     if (rt_lang == CF_LANG_OBJC && !link_mode) {
         if (!input_arg || stdin_source || special_output || (g_cf.cli_flags & CLI_INLINE_CODE) || cf_linker)
             cf_die(0, "Objective-C requires a source file and the native system linker");
