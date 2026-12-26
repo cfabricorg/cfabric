@@ -2,6 +2,7 @@
 #define CFPKG_GRAPH_H
 
 #include <stddef.h>
+#include <stdio.h>
 #include <sys/types.h>
 
 /* The native build planner owns one command-lifetime graph. Lists are
@@ -31,6 +32,7 @@ typedef struct {
     int dry, explain, jobs;
 } Plan;
 
+void write_json_string(FILE *f, const char *s);
 void die(const char *fmt, ...);
 char *fmt(const char *format, ...);
 void push(Words *list, char *s);

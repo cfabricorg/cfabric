@@ -17,6 +17,7 @@ static void help(void) {
          "  -e, --enabled              Show only enabled features\n"
          "  -d, --disabled             Show only disabled features\n"
          "  -q, --quiet                Print one name per line\n"
+         "  -j, --json                 Print feature metadata as JSON\n"
          "      --tree                 Show feature dependencies\n"
          "      --reverse              Show dependents instead\n"
          "      --has NAME             Exit 0 if enabled, 1 otherwise\n"
@@ -93,10 +94,41 @@ static void tree(FeatureQuery *q, char *name, int reverse, int depth, Words *see
     free(children.v);
 }
 
+static void json_list(const char *key, Words words) {
+    printf(",\"%s\":[", key);
+    for (size_t i = 0; i < words.n; i++) {
+        if (i) putchar(',');
+        write_json_string(stdout, words.v[i]);
+    }
+    putchar(']');
+}
+
+static void json_feature(FeatureQuery *q, FeatureInfo *f, int active) {
+    printf("{\"name\":");
+    write_json_string(stdout, f->name);
+    printf(",\"enabled\":%s,\"default\":%s,\"reason\":", active ? "true" : "false",
+           contains(q->defaults, f->name) ? "true" : "false");
+    write_json_string(stdout, active ? reason(q, f->name) : "disabled");
+    printf(",\"description\":");
+    write_json_string(stdout, f->description);
+    printf(",\"category\":");
+    write_json_string(stdout, f->category);
+    json_list("requires", f->requires);
+    json_list("enables", f->enables);
+    json_list("conflicts", f->conflicts);
+    json_list("defines", f->defines);
+    json_list("sources", f->sources);
+    json_list("pkg_config", f->packages);
+    Words dependents = edges(q, f, 1);
+    json_list("dependents", dependents);
+    free(dependents.v);
+    putchar('}');
+}
+
 int cfpkg_cmd_features(int argc, char **argv, int native) {
     FeatureQuery q = {.use_defaults = 1};
     char *name = NULL, *has = NULL;
-    int filter = 0, quiet = 0, show_tree = 0, reverse = 0;
+    int filter = 0, quiet = 0, json = 0, show_tree = 0, reverse = 0;
     for (int i = 2; i < argc; i++) {
         char *s = argv[i];
         if (!strcmp(s, "-h") || !strcmp(s, "--help")) {
@@ -106,6 +138,7 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
         if (!strcmp(s, "-a") || !strcmp(s, "--all")) filter = 'a';
         else if (!strcmp(s, "-e") || !strcmp(s, "--enabled")) filter = 'e';
         else if (!strcmp(s, "-d") || !strcmp(s, "--disabled")) filter = 'd';
+        else if (!strcmp(s, "-j") || !strcmp(s, "--json")) json = 1;
         else if (!strcmp(s, "--tree")) show_tree = 1;
         else if (!strcmp(s, "--reverse")) show_tree = reverse = 1;
         else if (!strcmp(s, "-q") || !strcmp(s, "--quiet")) quiet = 1;
@@ -129,21 +162,28 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
 
     int simulate = !filter && (!q.use_defaults || q.requested.n || q.disabled.n || q.all);
     Words seen = {0};
-    if (show_tree && quiet) die("choose either --tree or --quiet");
-    if (!show_tree && !quiet && !name && !simulate)
+    if (show_tree + quiet + json > 1) die("choose one of --tree, --quiet or --json");
+    if (name && !lookup_feature(&q, name)) die("unknown feature '%s'", name);
+    if (json) {
+        printf("{\"package\":");
+        write_json_string(stdout, q.package);
+        printf(",\"features\":[");
+    } else if (!show_tree && !quiet && !name && !simulate)
         printf("%-18s %-10s %-16s %s\n", "NAME", "STATUS", "REQUIRES", "DESCRIPTION");
     size_t total = 0, enabled = 0;
-    int found = 0;
+    int emitted = 0;
     for (size_t i = 0; i < q.count; i++) {
         FeatureInfo *f = &q.items[i];
         if (name ? strcmp(name, f->name) : !strcmp(f->name, "default")) continue;
-        found = 1;
         int active = contains(q.active, f->name);
         total++;
         enabled += active;
         if ((filter == 'e' && !active) || (filter == 'd' && active)) continue;
         if (!name && simulate && !active) continue;
-        if (show_tree) {
+        if (json) {
+            if (emitted++) putchar(',');
+            json_feature(&q, f, active);
+        } else if (show_tree) {
             if (!contains(seen, f->name)) tree(&q, f->name, reverse, 0, &seen);
         } else if (quiet) puts(f->name);
         else if (name) detail(f, active, contains(q.defaults, f->name));
@@ -151,7 +191,7 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
         else printf("%-18s %-10s %-16s %s\n", f->name, active ? "enabled" : "disabled",
                     join(f->requires), f->description);
     }
-    if (name && !found) die("unknown feature '%s'", name);
-    if (!show_tree && !quiet && !name) printf("%zu/%zu features enabled\n", enabled, total);
+    if (json) printf("],\"enabled_count\":%zu,\"total\":%zu}\n", enabled, total);
+    else if (!show_tree && !quiet && !name) printf("%zu/%zu features enabled\n", enabled, total);
     return 0;
 }

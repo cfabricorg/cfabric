@@ -520,18 +520,6 @@ static void recipes(void) {
     }
 }
 
-static void json_string(FILE *f, char *s) {
-    fputc('"', f);
-    for (; *s; s++) {
-        if (*s == '"' || *s == '\\') fputc('\\', f);
-        if ((unsigned char)*s < 32)
-            fprintf(f, "\\u%04x", (unsigned char)*s);
-        else
-            fputc(*s, f);
-    }
-    fputc('"', f);
-}
-
 static void database(char *dir) {
     if (plan.dry) return;
     FILE *f = fopen("compile_commands.json", "w");
@@ -544,13 +532,13 @@ static void database(char *dir) {
         if (!first) fputs(",\n", f);
         first = 0;
         fputs("{\"directory\":", f);
-        json_string(f, dir);
+        write_json_string(f, dir);
         fputs(",\"file\":", f);
-        json_string(f, a->inputs.v[0]);
+        write_json_string(f, a->inputs.v[0]);
         fputs(",\"arguments\":[", f);
         each (j, a->args) {
             if (j) fputc(',', f);
-            json_string(f, a->args.v[j]);
+            write_json_string(f, a->args.v[j]);
         }
         fputs("]}", f);
     }
