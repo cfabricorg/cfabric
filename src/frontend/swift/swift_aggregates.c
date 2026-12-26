@@ -1314,6 +1314,8 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
         }
         return eq;
     }
+    if (p->types[type].kind == SW_T_URL)
+        sw_die(line, "URL equality is unsupported");
     if (sw_is_string(p, type))
         return sw_string_compare(p, a, b, "==", line).w[0];
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)

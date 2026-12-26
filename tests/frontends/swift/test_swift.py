@@ -195,6 +195,47 @@ print(xs != [])
     assert r.returncode == 0 and r.stdout == "y\ntrue\ntrue\n2\n7\ntrue\ntrue\nfirst\n2\nfalse\n[3]\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_file_urls():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Log { let url: URL }
+func file(_ base: URL, _ name: String) -> URL {
+    return base.appendingPathComponent(name, isDirectory: false)
+}
+let root = URL(fileURLWithPath: "/", isDirectory: true)
+let dir = root.appendingPathComponent("/a b/", isDirectory: true)
+let a = Log(url: file(dir, "猫.json"))
+let b = file(dir, "two")
+print(root.lastPathComponent)
+print(root.deletingLastPathComponent().path)
+print(dir.path)
+print(a.url.path)
+print(a.url.lastPathComponent)
+print(a.url.deletingLastPathComponent().path)
+print(b.path)
+print(b.isFileURL)
+print(URL(fileURLWithPath: "/one/").deletingLastPathComponent().path)
+print(dir.appendingPathComponent("/child").path)
+print(root.appendingPathComponent("file").path)
+print(dir.appendingPathComponent("").path)
+"""
+    expected = "/\n/\n/a b\n/a b/猫.json\n猫.json\n/a b\n/a b/two\ntrue\n/\n/a b/child\n/file\n/a b\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "url"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in ('URL(string: "https://example.com")', 'URL(fileURLWithPath: "relative")',
+                'URL(fileURLWithPath: 1)', 'URL(fileURLWithPath: "/", isDirectory: 1)',
+                'URL(fileURLWithPath: "/").appendingPathComponent(false)',
+                'URL(fileURLWithPath: "/").absoluteString'):
+        r = compiler("--lang=swift", "-e", "import Foundation\nlet u = " + bad)
+        assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_uuid_sets():
     if sys.platform != "darwin":
         return
@@ -1827,6 +1868,7 @@ def run_fast_tier(s2_cases):
     check_continuations()
     check_protocol_inheritance()
     check_value_arrays()
+    check_file_urls()
     check_uuid_sets()
     check_string_sets()
     check_function_references()

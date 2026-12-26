@@ -61,6 +61,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return SW_TYPE_INT;
     if (p->imports_foundation && !strcmp(name, "Data"))
         return sw_type_intern(p, SW_T_DATA, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "URL"))
+        return sw_type_intern(p, SW_T_URL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSLock"))
@@ -110,7 +112,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_DATA || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_URL || t->kind == SW_T_DATA || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -693,7 +695,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem == SW_TYPE_INT) return sw_type_intern(p, SW_T_ARRAY, elem, 0);
     if (elem >= 0) {
         switch (p->types[elem].kind) {
-        case SW_T_BOOL: case SW_T_STRING: case SW_T_UUID: case SW_T_UINT64:
+        case SW_T_BOOL: case SW_T_STRING: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
         case SW_T_STRUCT:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
@@ -941,6 +943,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
+    else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");

@@ -1833,6 +1833,8 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder"))
             return sw_json_encode(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
+            return sw_file_url(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             return sw_make_uuid(p, line);
@@ -2264,6 +2266,10 @@ SwVal sw_postfix(SwiftParser *p) {
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || p->types[v.type].kind == SW_T_SET ||
                             p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
+            v = sw_url_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID && !strcmp(field, "uuidString")) {

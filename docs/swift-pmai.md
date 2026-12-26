@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentDebugLog.swift:6` uses Foundation’s `URL` type. |
+| MaiCore | 147 | `AgentDebugLog.swift:7` uses Foundation’s `FileHandle` type. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -73,8 +73,10 @@ also rejects extensions on a known actor.
    1,024-byte literal limit as their first error.
 4. **Support the host APIs and package dependencies.** Startup reads
    `CommandLine.arguments` and `ProcessInfo.processInfo.environment`.
-   MaiCore needs Foundation types such as `URL`, `Date` and `FileManager`,
-   plus JSON decoding. The package imports C modules including
+   Absolute file URLs support path access, appending components and
+   extracting the last component or parent. MaiCore still needs relative
+   paths, `standardizedFileURL`, `FileHandle`, `Date`, `FileManager` and
+   JSON decoding. The package imports C modules including
    `CMaiTerminal` and `CMaiWinHTTP`, and Swift dependencies including
    Crypto, NIO, QRCodeGenerator and Forwiroh.
 5. **Execute concurrent work.** Inline `await` can run the entry wrapper.

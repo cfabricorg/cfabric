@@ -315,7 +315,16 @@ with an optional final return. Nested returns are rejected. This reference
 is internal to CFabric and cannot be passed to Objective-C as an NSLock.
 `UUID()` generates a version 4 value with Darwin's UUID routines. UUIDs
 support equality, printing and the uppercase `uuidString` property.
-Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
+`URL(fileURLWithPath:)` accepts absolute POSIX paths and supports `path`,
+`isFileURL`, `lastPathComponent`, `deletingLastPathComponent()` and
+`appendingPathComponent(_:)`. The initializer and append method accept
+an optional `isDirectory:` argument. Only the path is stored. The directory
+hint is evaluated but does not change these path operations. The path
+retains its UTF-8 bytes without filesystem normalization. Trailing slashes
+are removed except at the root. Relative literal paths are rejected.
+Computed relative paths and appends exceeding the string limit trap.
+Network URLs, URL equality and `standardizedFileURL` remain unsupported.
+Other missing Foundation types include `FileHandle` and `Date`.
 
 Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.
 Conditions support `os(macOS)`, `os(Linux)`, `os(Windows)`, `arch`, `canImport`,
@@ -913,6 +922,7 @@ emitted IR:
 - `swift_json.c` — JSON encoding of Swift value structs
 - `swift_continuation.c` — checked continuations on Darwin
 - `swift_aggregates.c` — arrays, strings, fields and optional aggregates
+- `swift_url.c` — absolute file URLs and path operations
 - `swift_stmt.c` — statements and pattern matching
 - `swift_defs.c` — declarations, instantiation emission and validation
 - `swift_diag.c` / `swift_limits.h` — diagnostics wrapper and central limits

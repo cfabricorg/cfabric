@@ -1,0 +1,114 @@
+#include "swift_internal.h"
+
+/* File URLs own an immutable absolute POSIX path. Keep the root slash when
+ * stripping directory separators. A component boundary is always a byte
+ * boundary, even when the path contains multibyte UTF-8 characters. */
+static uint16_t path_end(SwiftParser *p, SwVal path, int trim, int line) {
+    unsigned end = sw_new_slot(p->core);
+    sw_write_slot(end, path.w[1]);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t n = sw_read_slot(end);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, n, sw_const(1), WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t prev = sw_node(OP_SUB, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, path.w[0], prev, line);
+    uint16_t ch = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t slash = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, sw_const('/'), WIRE_NONE, 0);
+    sw_node(trim ? OP_BRZ : OP_BRNZ, 0, 0, slash, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(end, prev);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_read_slot(end);
+}
+
+static void require_path(uint16_t valid, int line) {
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
+static SwVal path_argument(SwiftParser *p, int line) {
+    SwVal path = sw_expr(p, 1);
+    if (!sw_is_string(p, path.type)) sw_die(line, "file URL requires a String path");
+    /* The directory hint has no effect on the supported path projections.
+     * Evaluate the argument for its side effects and validate its type. */
+    if (sw_accept_sym(p, ",")) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "isDirectory"))
+            sw_die(line, "expected isDirectory argument");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        (void)sw_bool_wire(p, sw_expr(p, 1), "isDirectory", line);
+    }
+    sw_expect_sym(p, ")");
+    return path;
+}
+
+SwVal sw_file_url(SwiftParser *p, int line) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "fileURLWithPath"))
+        sw_die(line, "only URL(fileURLWithPath:) is supported");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwToken first = p->lex.t;
+    if (first.kind == SW_STR && !first.interp && first.value <= SW_MAX_STRING && first.text[0] != '/') {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && (!strcmp(look.t.text, ")") || !strcmp(look.t.text, ",")))
+            sw_die(line, "file URL requires an absolute path");
+    }
+    SwVal path = path_argument(p, line);
+    SwVal slash = sw_string_value(p, "/", 1, line);
+    require_path(sw_string_has_affix(p, path, slash, 0, line).w[0], line);
+    path.w[1] = path_end(p, path, 1, line);
+    return sw_materialize_field_payload(p, path, sw_type_intern(p, SW_T_URL, 0, 0), line);
+}
+
+SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
+    SwVal path = {.type = SW_TYPE_STRING, .n = 2, .w = {url.w[0], url.w[1]}};
+    if (!strcmp(name, "path")) return path;
+    if (!strcmp(name, "isFileURL"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(1)}};
+    if (!strcmp(name, "lastPathComponent")) {
+        uint16_t start = path_end(p, path, 0, line);
+        uint16_t root = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, path.w[1], sw_const(1), WIRE_NONE, 0);
+        start = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), start, root, 0);
+        path.w[0] = sw_array_elem_addr(p, path.w[0], start, line);
+        path.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, path.w[1], start, WIRE_NONE, 0);
+        return path;
+    }
+    if (!strcmp(name, "deletingLastPathComponent")) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        path.w[1] = path_end(p, path, 0, line);
+        path.w[1] = path_end(p, path, 1, line);
+        path.type = url.type;
+        return path;
+    }
+    if (!strcmp(name, "appendingPathComponent")) {
+        sw_expect_sym(p, "(");
+        SwVal component = path_argument(p, line);
+        SwVal slash = sw_string_value(p, "/", 1, line);
+        uint16_t leading = sw_string_has_affix(p, component, slash, 0, line).w[0];
+        uint16_t root = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, path.w[1], sw_const(1), WIRE_NONE, 0);
+        uint16_t skip = sw_node(OP_AND, FLAG_PURE, 0, root, leading, WIRE_NONE, 0);
+        component.w[0] = sw_array_elem_addr(p, component.w[0], skip, line);
+        component.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, component.w[1], skip, WIRE_NONE, 0);
+        uint16_t joined = sw_node(OP_OR, FLAG_PURE, 0, root, leading, WIRE_NONE, 0);
+        slash.w[1] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, joined, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t prefix = sw_node(OP_ADD, FLAG_PURE, 0, path.w[1], slash.w[1], WIRE_NONE, 0);
+        uint16_t size = sw_node(OP_ADD, FLAG_PURE, 0, prefix, component.w[1], WIRE_NONE, 0);
+        uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE,
+                                size, sw_const(p->string_limit), WIRE_NONE, 0);
+        require_path(fits, line);
+        uint16_t dst = sw_field_arena_alloc_words(p, size, line);
+        sw_array_copy_dynamic(p, dst, path.w[0], path.w[1], line);
+        sw_array_copy_dynamic(p, sw_array_elem_addr(p, dst, path.w[1], line), slash.w[0], slash.w[1], line);
+        sw_array_copy_dynamic(p, sw_array_elem_addr(p, dst, prefix, line), component.w[0], component.w[1], line);
+        SwVal result = {.type = url.type, .n = 2, .w = {dst, size}};
+        result.w[1] = path_end(p, result, 1, line);
+        return result;
+    }
+    sw_die(line, "unsupported URL member '%s'", name);
+    return path;
+}
