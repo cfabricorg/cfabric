@@ -252,6 +252,13 @@ def check(tmp):
         }
     """)
     streams(regex, "ERR: a/2\nwarn: ignore/3\nxerr: a/2\nerror: Ab_/42", "ERR: a/2\nerror: Ab_/42", "")
+    run("regex_anchors", r"""
+        print "a" if "abc" =~ /^ab/ && "abc" !~ /^bc/;
+        print "b" if "abc\n" =~ /bc$/ && "a" !~ /bc$/ && "abc\n\n" !~ /bc$/;
+        print "c" if "abc" =~ /^abc$/ && "abc\n" =~ /^abc$/ && "abcd" !~ /^abc$/;
+        print "d" if "" =~ /^$/ && "\n" =~ /^$/ && "abc" !~ /^$/;
+        print "e" if "a.b" =~ /^a\.b$/ && "abc" !~ /^a\.b$/;
+    """, "abcde")
     run("regex_ops", r"""
         my $x = "aababc";
         print "a" if $x =~ /(ab)+c$/;
@@ -262,7 +269,7 @@ def check(tmp):
         print "f" if "42" =~ /^\d+$/ && "42\n\n" !~ /^\d+$/;
         print "g" if 12 / 3 == 4;
     """, "abcdefg")
-    for pattern in ("[z-a]", "[abc", "a**", "(abc", r"\1", "a" * 64 + "$", "(a|b)*a" + "." * 9):
+    for pattern in ("[z-a]", "[abc", "a**", "(abc", r"\1", "a" * 64 + "+", "(a|b)*a" + "." * 9):
         r = compiler("--lang=miniperl", "-e", f'print "x" if "abc" =~ /{pattern}/;')
         assert r.returncode != 0 and "invalid regex" in r.stderr, (pattern, r)
         count += 1

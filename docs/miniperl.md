@@ -90,7 +90,8 @@ while (<STDIN>) {
 }
 ```
 
-Literal searches use `strstr`. On hosted builds with the C frontend, MiniPerl
+Literal searches use `strstr`. Anchored literals such as `/^warn:/`, `/log$/`
+and `/^OK$/` use direct string comparisons. On hosted builds with the C frontend, MiniPerl
 compiles more complex patterns to byte-based deterministic automata. Identical
 patterns share a matcher. No pattern parsing, backtracking or allocation is
 needed in the matching loop. The shared compiler in `src/frontend/re_dfa.h`

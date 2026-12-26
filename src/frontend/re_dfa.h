@@ -9,6 +9,25 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Classify plain literals before building a DFA. Callers can substitute
+ * native string operations and apply their own end-anchor convention. */
+typedef struct {
+    const char *text;
+    size_t len;
+    bool anchored, end;
+} CfReLiteral;
+
+static inline bool cf_re_literal(CfReLiteral *out, const char *p, size_t len) {
+    bool anchored = len && p[0] == '^';
+    if (anchored) { p++; len--; }
+    bool end = len && p[len-1] == '$';
+    if (end) len--;
+    for (size_t i = 0; i < len; i++)
+        if (strchr("\\.^$*+?()[]{}|", p[i])) return false;
+    *out = (CfReLiteral){p, len, anchored, end};
+    return true;
+}
+
 typedef struct {
     unsigned width, count, initial;
     bool anchored, end;

@@ -69,13 +69,30 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e) {
     bool fold = e->num & MPL_RE_FOLD;
     for (MplRegex *m = d->regexes; m; m = m->next)
         if (m->fold == fold && cf_str_eq(m->pattern, e->text)) return m->id;
-    CfReDfa re;
-    const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
-    if (error) mpl_die(e->line, "invalid regex: %s", error);
     MplRegex *m = mpl_alloc(sizeof(*m));
     *m = (MplRegex){d->regexes, e->text, fold, d->serial++};
     d->regexes = m;
     MplCode *code = &d->globals;
+    CfReLiteral lit;
+    if (!fold && cf_re_literal(&lit, e->text.ptr, e->text.len)) {
+        const char *value = mpl_quoted(cf_str(lit.text, lit.len));
+        mpl_add(code, mpl_fmt("static int match%u(const char *p){", m->id));
+        if (lit.anchored) {
+            mpl_add(code, mpl_fmt("if(strncmp(p,%s,%zu))return 0;", value, lit.len));
+            if (lit.end)
+                mpl_add(code, mpl_fmt("p+=%zu;return !*p || (*p==10 && !p[1]);}\n", lit.len));
+            else mpl_add(code, "return 1;}\n");
+        } else {
+            /* The literal contains no newline, so a final LF cannot be part of it. */
+            mpl_add(code, mpl_fmt("size_t n=strlen(p);if(n && p[n-1]==10)n--;"
+                                  "return n>=%zu && !strncmp(p+(n-%zu),%s,%zu);}\n",
+                                  lit.len, lit.len, value, lit.len));
+        }
+        return m->id;
+    }
+    CfReDfa re;
+    const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
+    if (error) mpl_die(e->line, "invalid regex: %s", error);
     mpl_add(code, mpl_fmt("static int match%u(const char *p){unsigned s=%u;"
                           "const unsigned char *map=(const unsigned char *)%s;"
                           "const unsigned char *step=(const unsigned char *)%s;"
