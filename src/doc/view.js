@@ -27,10 +27,10 @@ document.addEventListener('keydown', event => {
 });
 const groups = {
     Packages: [], Modules: [], Classes: [], Interfaces: [], Structs: [], Unions: [],
-    Enums: [], Functions: [], Methods: [], Files: []
+    Enums: [], Functions: [], Methods: [], Properties: [], Files: []
 };
 const categories = {class: 'Classes', interface: 'Interfaces', struct: 'Structs',
-    union: 'Unions', enum: 'Enums', function: 'Functions', method: 'Methods'};
+    union: 'Unions', enum: 'Enums', function: 'Functions', method: 'Methods', property: 'Properties'};
 const modules = new Map();
 const bySection = new Map();
 let pkg;
@@ -76,6 +76,15 @@ for (const child of browse.children) {
 
 for (const entries of Object.values(groups)) {
     entries.sort((a, b) => a.name.localeCompare(b.name));
+}
+const reader = document.createElement('div');
+reader.id = 'reader';
+reader.hidden = true;
+document.querySelector('main').append(reader);
+// Offer name-based navigation only when there is a single candidate.
+const typeLinks = new Map();
+for (const type of [...groups.Classes, ...groups.Interfaces, ...groups.Enums, ...groups.Structs, ...groups.Unions]) {
+    typeLinks.set(type.name, typeLinks.has(type.name) ? null : type.id);
 }
 const local = document.createElement('div');
 local.id = 'local';
@@ -182,7 +191,10 @@ function numberLines(details) {
     });
 }
 document.addEventListener('toggle', e => {
-    if (e.target.open && e.target.closest('main')) numberLines(e.target);
+    if (e.target.open && e.target.closest('main')) {
+        numberLines(e.target);
+        colorSource(e.target);
+    }
 }, true);
 
 let active = null;
@@ -208,8 +220,25 @@ async function show(section, line) {
         }
         if (request !== revision) return;
     }
-    section.hidden = false;
     const file = bySection.get(section);
+    const type = line && classFor(file, line);
+    document.body.classList.toggle('reading', !!type);
+    for (const link of browse.querySelectorAll('[aria-current]')) link.removeAttribute('aria-current');
+    const current = type ? type.id : (line || file.id);
+    for (const link of browse.querySelectorAll('a[href="#' + current + '"]')) link.setAttribute('aria-current', 'page');
+    if (type) {
+        readClass(file, type, line);
+        return;
+    }
+    reader.hidden = true;
+    section.hidden = false;
+    for (const code of section.querySelectorAll('article code')) highlight(code);
+    for (const entry of file.symbols) {
+        if (entry.kind !== 'class' && entry.kind !== 'interface') continue;
+        const strong = document.getElementById(entry.id).querySelector('strong');
+        if (!strong.firstElementChild) strong.replaceChildren(ref(entry.name, entry.id));
+    }
+    if (!compact && !line && location.hash === '#' + file.id) section.scrollIntoView();
     if (local.dataset.file !== section.id) {
         local.dataset.file = section.id;
         if (file.symbols.length) local.replaceChildren(group('On this page', file.symbols, true));
@@ -220,6 +249,7 @@ async function show(section, line) {
     } else if (line) {
         const details = section.querySelector('details');
         numberLines(details);
+        colorSource(details);
         details.open = true;
         document.getElementById(line)?.scrollIntoView({block: 'center'});
     } else if (compact) window.scrollTo(0, 0);

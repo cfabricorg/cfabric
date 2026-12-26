@@ -32,6 +32,18 @@ untracked local experiments stay out. The index represents the working copy.
   include inactive conditional branches. C fragments in `.inc` always use
   this mode. These results are marked `outline`.
 
+### Reading a class
+
+Select a class or interface to see its declaration, constructor, properties
+and methods together. Choose a group or filter by signature and comment.
+The `#` link points to a member, the line number opens highlighted source,
+and the file breadcrumb returns to the full file. Underlined types link to
+a unique name in the index. This is a navigation aid without import resolution.
+
+TypeScript and JavaScript outlines include ordinary fields and multiline
+parameter lists up to 16 KiB. Complex expressions and computed names may
+still require reading the source.
+
 ## Document another package
 
 Build with `make cfdoc` on macOS or Linux. This also builds `cfpkg`.

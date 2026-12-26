@@ -1,0 +1,155 @@
+// Highlight text nodes only. Source text and comments never become HTML.
+const tokens = /\/\/.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|\b\d+(?:\.\d+)?\b/g;
+const keywords = new Set(('abstract async await break case catch class const constructor continue declare def default do else enum export extends extern false for from function get if implements import in interface let namespace new null override private protected public readonly return set static struct super switch this throw true try type typedef undefined union var virtual while').split(' '));
+const primitives = new Set('any bigint bool boolean char double float int long never number object short signed size_t string unknown unsigned void'.split(' '));
+
+function highlight(node, self) {
+    if (node.dataset.colored) return;
+    const text = node.textContent;
+    const fragment = document.createDocumentFragment();
+    let pos = 0;
+    for (const match of text.matchAll(tokens)) {
+        const word = match[0];
+        const kind = word.startsWith('/') ? 'comment' : /^["'`]/.test(word) ? 'string'
+            : keywords.has(word) ? 'keyword' : /^\d/.test(word) ? 'number'
+            : primitives.has(word) || /^[A-Z]/.test(word) ? 'type'
+            : /^\s*\(/.test(text.slice(match.index + word.length, match.index + word.length + 12)) ? 'call' : '';
+        if (!kind) continue;
+        const destination = kind === 'type' && node.tagName === 'CODE' && typeLinks.get(word);
+        const token = destination && destination !== self ? ref(word, destination) : document.createElement('span');
+        token.className = 'tok-' + kind;
+        token.textContent = word;
+        fragment.append(text.slice(pos, match.index), token);
+        pos = match.index + word.length;
+    }
+    fragment.append(text.slice(pos));
+    node.replaceChildren(fragment);
+    node.dataset.colored = '1';
+}
+
+function colorSource(details) {
+    for (const line of details.querySelectorAll('pre > span')) {
+        if (line.dataset.colored) continue;
+        const anchor = line.firstElementChild;
+        anchor.remove();
+        highlight(line);
+        line.prepend(anchor);
+    }
+}
+
+function classFor(file, id) {
+    const entry = file.symbols.find(s => s.id === id);
+    if (!entry) return null;
+    if (entry.kind === 'class' || entry.kind === 'interface') return entry;
+    if (entry.kind !== 'method' && entry.kind !== 'property') return null;
+    const owner = entry.name.split('.')[0];
+    return file.symbols.find(s => s.name === owner && ['class', 'interface'].includes(s.kind));
+}
+
+function ref(text, id) {
+    const link = label('a', text);
+    link.href = '#' + id;
+    return link;
+}
+
+function readClass(file, type, target) {
+    const declaration = document.getElementById(type.id);
+    const heading = document.createElement('div');
+    heading.className = 'class-heading';
+    const crumb = label('div', file.context + '  /  ');
+    crumb.className = 'crumb';
+    crumb.append(ref(file.name, file.id));
+    const title = label('h1', type.name);
+    const line = declaration.querySelector('a').cloneNode(true);
+    line.textContent = 'Source · ' + line.textContent;
+    line.className = 'source-link';
+    const code = label('code', declaration.querySelector('code').textContent);
+    highlight(code, type.id);
+    heading.append(crumb, line, label('small', type.kind), title, code);
+    const intro = declaration.querySelector('p');
+    if (intro) heading.append(intro.cloneNode(true));
+
+    const buckets = new Map(['Constructor', 'Properties', 'Static methods', 'Methods', 'Private', 'Protected']
+        .map(name => [name, []]));
+    const members = file.symbols.filter(s => ['method', 'property'].includes(s.kind) && s.name.startsWith(type.name + '.'));
+    for (const s of members) {
+        const article = document.getElementById(s.id);
+        const sig = article.querySelector('code').textContent;
+        const name = s.name.slice(type.name.length + 1);
+        const category = name === 'constructor' || name === '__init__' ? 'Constructor'
+            : s.kind === 'property' ? 'Properties' : /^private\b/.test(sig) ? 'Private'
+            : /^protected\b/.test(sig) ? 'Protected' : /^(?:(?:public|async)\s+)*static\b/.test(sig) ? 'Static methods' : 'Methods';
+        buckets.get(category).push({s, article, sig, name});
+    }
+    const bar = document.createElement('div');
+    bar.className = 'member-bar';
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.placeholder = 'Filter members';
+    search.setAttribute('aria-label', search.placeholder);
+    const body = document.createElement('div');
+    body.className = 'members';
+    const tabs = new Map();
+    const rows = [];
+    const categories = new Map();
+    function tab(name, count) {
+        const button = label('button', name);
+        button.append(label('em', String(count)));
+        button.onclick = () => select(name);
+        tabs.set(name, button);
+        bar.append(button);
+    }
+    tab('All', members.length);
+    let focus = 'All';
+    for (const [category, items] of buckets) {
+        if (!items.length) continue;
+        tab(category, items.length);
+        const block = document.createElement('div');
+        const h = label('h2', category);
+        block.append(h);
+        categories.set(category, block);
+        for (const {s, article, sig, name} of items) {
+            const row = document.createElement('div');
+            row.className = 'member';
+            const anchor = ref('#', s.id);
+            anchor.title = 'Link to ' + name;
+            anchor.setAttribute('aria-label', anchor.title);
+            const source = article.querySelector('a').cloneNode(true);
+            source.title = 'View source for ' + name;
+            const signature = label('code', sig.replace(/\n  /g, '\n'));
+            highlight(signature, type.id);
+            row.append(anchor, signature, source);
+            const comment = article.querySelector('p');
+            if (comment) row.append(comment.cloneNode(true));
+            rows.push({row, category, entry: s, text: (sig + ' ' + (comment?.textContent || '')).toLowerCase()});
+            block.append(row);
+        }
+        body.append(block);
+    }
+    bar.append(search);
+    const empty = label('p', 'No matching members');
+    body.append(empty);
+    function select(name) {
+        focus = name;
+        const query = search.value.toLowerCase().trim();
+        for (const [key, button] of tabs) button.setAttribute('aria-pressed', String(key === name));
+        for (const {row, category, text} of rows) {
+            row.hidden = (name !== 'All' && name !== category) || !text.includes(query);
+        }
+        for (const block of categories.values()) block.hidden = !block.querySelector('.member:not([hidden])');
+        empty.hidden = rows.some(item => !item.row.hidden);
+        if (bar.getBoundingClientRect().top <= 0) body.scrollIntoView();
+    }
+    search.oninput = () => select(focus);
+    reader.replaceChildren(heading);
+    if (members.length) reader.append(bar, body);
+    reader.hidden = false;
+    select('All');
+    const selected = rows.find(item => item.entry.id === target);
+    if (selected) {
+        selected.row.classList.add('selected');
+        selected.row.scrollIntoView({block: 'center'});
+    } else window.scrollTo(0, 0);
+    local.replaceChildren(group(type.name, members.map(s => ({...s, name: s.name.slice(type.name.length + 1)})), true));
+    local.dataset.file = '';
+}
