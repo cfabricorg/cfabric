@@ -79,7 +79,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
     int nwb = p->ninout_count;
     if (nret > 1 || nwb > 0) {
         if (nret + nwb > SW_RETBUF_WORDS)
-            sw_die(line, "inout count write-back exceeds the return buffer");
+            sw_die(line, "inout write-back exceeds the return buffer");
         sw_ensure_retbuf(p);
         SwVal v;
         memset(&v, 0, sizeof(v));
@@ -96,12 +96,11 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             uint16_t base = sw_retbuf_addr(p);
             sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, v.w[i], (int32_t)(i * 8));
         }
-        /* S6f: the live count of each inout [Int] parameter follows the
-         * nominal return words so the caller can write it back. */
+        /* Return live array counts and flattened struct fields. */
         for (int k = 0; k < nwb; k++) {
             uint16_t base = sw_retbuf_addr(p);
             sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
-                    sw_read_slot(p->inout_count_slots[k]),
+                    sw_read_slot(p->inout_slots[k]),
                     (int32_t)((nret + k) * 8));
         }
         uint16_t base = sw_retbuf_addr(p);

@@ -566,10 +566,13 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
+            p->inout_allowed = is_mutating ? 0 : 2;
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            p->inout_allowed = 0;
             SwFunc *m = &en->methods[en->nmethods++];
             sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
                               nparams, ret_type, flat);
+            m->inout_mask = p->sig_inout_mask;
             m->is_mutating = is_mutating;
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");
@@ -1360,9 +1363,12 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (is_inout) {
             if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
                 sw_die(line, "inout generic type parameters are not in the S8a subset");
-            if (!sw_is_array(p, ptypes[nparams]))
-                sw_die(line, "only 'inout [Int]' parameters are supported in "
-                       "the S6d subset");
+            if (sw_is_array(p, ptypes[nparams])) {
+                if (p->inout_allowed != 1)
+                    sw_die(line, "array 'inout' parameters are only supported on free functions");
+            } else if (!sw_is_struct(p, ptypes[nparams])) {
+                sw_die(line, "inout requires [Int] or a concrete struct");
+            }
             inout_mask |= 1u << nparams;
         }
         if ((defaults || actor) && sw_accept_sym(p, "=")) {
@@ -1708,8 +1714,11 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             m->ret_type = sw_parse_type(p);
         } else {
             unsigned nparams = 0;
+            p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                          sig.line, &m->nil_defaults, sd->method_labels[i], 0);
+            p->inout_allowed = 0;
+            m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
             for (int j = 0; j < i; j++) {
@@ -2800,6 +2809,18 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
 
 
 
+static void sw_bind_inout(SwiftParser *p, SwVar *v, int line) {
+    v->is_inout = v->is_var = 1;
+    /* Array elements are already shared. Only the live count changes.
+     * Struct parameters use copy-in/copy-out for their entire layout. */
+    int first = sw_is_array(p, v->type) ? 1 : 0;
+    if (!v->n) sw_die(line, "empty inout struct is unsupported");
+    if (p->ninout_count + v->n - first > SW_RETBUF_WORDS)
+        sw_die(line, "inout write-back exceeds the return buffer");
+    for (int j = first; j < v->n; j++)
+        p->inout_slots[p->ninout_count++] = v->slots[j];
+}
+
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
                                        char params[16][48], int ptypes[16],
@@ -2846,18 +2867,8 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
-        if (sw_is_array(p, ptypes[i]) && ((inout_mask >> i) & 1u)) {
-            /* S6d: borrow the caller's pointer/count so element writes
-             * land in the caller's storage; no private copy is made.
-             * S6f: remember the count slot so the return path can send
-             * the live count back for whole-array replacement. */
-            v->is_inout = 1;
-            if (p->ninout_count == 16)
-                sw_die(line, "too many inout parameters");
-            p->inout_count_slots[p->ninout_count++] = v->slots[1];
-            continue;
-        }
-        sw_copy_value_param(p, v, ptypes[i], line);
+        if ((inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
+        else sw_copy_value_param(p, v, ptypes[i], line);
     }
     if (initializer && sw_is_enum(p, ret_type)) {
         int saved_owner = p->static_owner;
@@ -3286,7 +3297,8 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
-        sw_copy_value_param(p, v, ptypes[i], line);
+        if ((f->inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
+        else sw_copy_value_param(p, v, ptypes[i], line);
     }
     p->in_value_method = 1;
     p->in_mutating_method = f->is_mutating;
@@ -3306,6 +3318,7 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     }
     p->in_value_method = saved_val;
     sw_emit_return(p, 0, (SwVal){0}, line);
+    p->ninout_count = 0;
     p->in_mutating_method = saved_mut;
     p->mut_self_n = saved_mut_self;
     core->end_node = g_cf.node_count;
@@ -3518,7 +3531,9 @@ void sw_enum_functions(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
+            p->inout_allowed = is_mutating ? 0 : 2;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            p->inout_allowed = 0;
             m->has_result = p->sig_has_result;
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             if (is_mutating != m->is_mutating)

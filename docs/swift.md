@@ -263,6 +263,11 @@ Enum payloads can refer to concrete types declared in later files.
 Arrays and dictionaries can break cycles between structs and enums.
 Recursive inline storage is rejected.
 
+Free functions and nonmutating concrete struct and enum methods accept
+`inout` struct parameters. Pass a whole mutable variable with `&`. The
+caller copies the fields in and writes them back on return. Passing the
+same variable twice as `inout` in one call is rejected.
+
 Concrete enums can derive `Equatable` when their associated values support
 equality. Only the active case’s payload participates in comparison.
 Nonthrowing, nonfailable enum initializers support labels, defaults, local
@@ -651,7 +656,7 @@ S2 additions:
   callee can change the length, a variable that has been passed `&` loses its
   literal capacity for later constant-index and slice diagnostics; those checks
   stay best-effort. Element borrows (`&a[i]`), overlapping `&a, &a` in one call,
-  non-array inout types, and `inout` on methods, protocol requirements or
+  scalar inout types, and `inout [Int]` on methods, protocol requirements or
   actors remain diagnosed. Recursive functions that only borrow their array
   through `inout` parameters work, because the callee allocates no per-site
   storage of its own. S6e adds the dynamic members `isEmpty`, `first`/`last`
@@ -792,7 +797,7 @@ S2 additions:
   `String` or `[Int]` for method parameters/returns (including constrained
   generic/associated-type instances), while tuple elements and optionals
   remain diagnosed, as do arrays/strings in actor methods (actors stay
-  `Int`-only) and `inout` parameters on methods.
+  `Int`-only) and `inout` array parameters on methods.
 - stored String and array fields (S10a/S10b): concrete and generic structs,
   classes and enums may store `String`/`[Int]` fields and enum payloads, and
   protocols may require `String`/`[Int]` properties; tagged dispatch reads and

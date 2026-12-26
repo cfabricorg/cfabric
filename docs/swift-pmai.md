@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:1135` uses an `inout AgentRunLimits` parameter in `AgentRunInterruption.extend(_:)`. |
+| MaiCore | 147 | `AgentModels.swift:1415` uses `public internal(set)` on `autoModelNotice`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 

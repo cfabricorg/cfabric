@@ -812,6 +812,53 @@ print(tokens == [Token.text("two"), Token.number(2)])
     assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
 
 
+def check_inout_struct():
+    source = """struct Limits { var n: Int; var time: Int? }
+enum Cap {
+    case calls
+    case time
+    func disable(_ limits: inout Limits) {
+        switch self {
+        case .calls: limits.n = 0
+        case .time: limits.time = nil
+        }
+    }
+}
+struct Controller {
+    func bump(_ a: inout Limits, _ b: inout Limits) -> Int {
+        let n = a.n
+        a.n = b.n
+        b.n = n
+        return n
+    }
+}
+func clear(_ limits: inout Limits) { Cap.time.disable(&limits) }
+var a = Limits(n: 4, time: 23)
+var b = Limits(n: 9, time: 42)
+print(Controller().bump(&a, &b))
+print(a.n, b.n)
+clear(&a)
+Cap.calls.disable(&b)
+print(a.time == nil, b.n, b.time ?? 0)
+"""
+    expected = "4\n9 4\ntrue 0 42\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "inout"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for invalid, message in [
+        (source.replace("bump(&a, &b)", "bump(&a, &a)"), "overlapping inout"),
+        (source.replace("var a =", "let a ="), "mutable variable"),
+        (source.replace("clear(&a)", "clear(a)"), "pass '&variable'"),
+        (source + "var c = Controller(); clear(&c)", "exact parameter type"),
+    ]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode > 0 and message in r.stderr, r.stderr
+
+
 def check_enum_layout():
     with tempfile.TemporaryDirectory() as tmp:
         model = Path(tmp) / "Models.swift"
@@ -2745,6 +2792,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
     check_enum_initializers()
+    check_inout_struct()
     check_enum_layout()
     check_enum_capacity()
     check_package_access()
@@ -3049,7 +3097,7 @@ def run_fast_tier(s2_cases):
         ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
          "'inout' parameters are only supported on free functions"),
         ("func f(_ n: inout Int) { }; print(1)",
-         "only 'inout [Int]' parameters are supported"),
+         "inout requires [Int] or a concrete struct"),
         ("func f(_ a: inout [Int]) { }; var n = 1; f(&n)",
          "'&' requires an array variable"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(a)",

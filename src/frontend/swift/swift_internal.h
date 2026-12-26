@@ -141,7 +141,7 @@ typedef struct {
     int gen_index;
     int has_result;
     int is_emitted;         /* S8c: generic-type instance method emitted */
-    /* Bit i is set when parameter i is an `inout [Int]` borrow (S6d). */
+    /* Bit i is set when parameter i is an inout borrow. */
     unsigned inout_mask;
     /* Actor methods keep the lexer position of their body `{` so the
      * dispatcher can replay the body once per actor instance. */
@@ -350,7 +350,7 @@ struct SwVar {
     int is_var;
     int is_pending;
     int pending_id;
-    int is_inout;           /* borrowed inout [Int] parameter of this core */
+    int is_inout;           /* borrowed inout parameter of this core */
     unsigned slots[SW_MAX_WIRES];
 };
 
@@ -544,15 +544,11 @@ typedef struct {
     unsigned pending_token_slot[SW_MAX_PENDING];
     unsigned pending_ready_slot[SW_MAX_PENDING];
     unsigned pending_result_slot[SW_MAX_PENDING];
-    /* Out-parameters of sw_parse_signature for the signature just parsed.
-     * Only free functions allow `inout`; other declaration sites leave
-     * inout_allowed clear and reject the keyword with a diagnostic. */
     unsigned sig_inout_mask;
     int sig_has_result;
-    int inout_allowed;
-    /* S6f: count flop slots of the current function's inout [Int] parameters,
-     * in parameter order, written back after the nominal return words. */
-    unsigned inout_count_slots[16];
+    int inout_allowed; /* 1 for functions, 2 for nonmutating value methods */
+    /* Write-back slots follow nominal return words, in parameter order. */
+    unsigned inout_slots[SW_RETBUF_WORDS];
     int ninout_count;
     int cap_cores[CF_RT_CAP_COUNT];
     uint8_t cap_emitted[CF_RT_CAP_COUNT];
@@ -640,6 +636,8 @@ void sw_array_copy(SwiftParser *p, uint16_t dest, uint16_t src, int capacity, in
 int sw_const_eval(uint16_t wire, long long *out, int depth);
 void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
+SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
+                       SwVar **borrowed, unsigned *nborrow, int line);
 SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
 uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int line);
 uint16_t sw_glob_addr(uint32_t off);

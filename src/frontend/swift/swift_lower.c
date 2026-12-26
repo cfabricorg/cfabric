@@ -184,10 +184,7 @@ uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
 
 
 
-/* `borrowed` lists the caller variables passed as inout [Int] parameters, in
- * parameter order. The callee returns its nominal words first, then one live
- * count per inout parameter, so the caller writes those counts back into its
- * own count slots (S6f). */
+/* The return buffer carries the result, then inout payloads in call order. */
 SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
                           unsigned nf, int ret_type, SwVar **borrowed,
                           unsigned nborrow, int line) {
@@ -211,11 +208,15 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
         for (int i = 0; i < nret; i++)
             r.w[i] = sw_node(OP_MEM_LD, FLAG_PURE, aux, call, WIRE_NONE,
                              WIRE_NONE, (int32_t)(i * 8));
+        int offset = nret;
         for (unsigned k = 0; k < nborrow; k++) {
-            uint16_t count = sw_node(OP_MEM_LD, FLAG_PURE, aux, call,
-                                     WIRE_NONE, WIRE_NONE,
-                                     (int32_t)((nret + (int)k) * 8));
-            sw_write_slot(borrowed[k]->slots[1], count);
+            SwVar *v = borrowed[k];
+            int first = sw_is_array(p, v->type) ? 1 : 0;
+            for (int j = first; j < v->n; j++) {
+                uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, aux, call,
+                                        WIRE_NONE, WIRE_NONE, offset++ * 8);
+                sw_write_slot(v->slots[j], word);
+            }
         }
     } else {
         r.n = nret;
@@ -1000,6 +1001,31 @@ unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count
     return count;
 }
 
+SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
+                       SwVar **borrowed, unsigned *nborrow, int line) {
+    int type = f->ptypes[i];
+    if (!((f->inout_mask >> i) & 1u)) {
+        if (arg.is_borrow)
+            sw_die(line, "argument %u of '%s' is not an inout parameter", i, f->name);
+        return sw_convert(p, arg, type, line);
+    }
+    if (!arg.is_borrow || !arg.lv_var)
+        sw_die(line, "parameter %u of '%s' is inout; pass '&variable'", i, f->name);
+    SwVar *v = arg.lv_var;
+    for (unsigned k = 0; k < *nborrow; k++)
+        if (borrowed[k] == v) sw_die(line, "overlapping inout access to '%s'", v->name);
+    if (sw_is_array(p, type)) {
+        if (!sw_is_array(p, v->type) || arg.n != 2)
+            sw_die(line, "inout parameter %u of '%s' requires an array variable", i, f->name);
+        /* Whole-array replacement invalidates the literal capacity. */
+        v->type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
+    } else if (v->type != type || !v->is_var) {
+        sw_die(line, "inout struct requires a mutable variable of the exact parameter type");
+    }
+    borrowed[(*nborrow)++] = v;
+    return arg;
+}
+
 SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                      int line) {
     nargs = sw_fill_defaults(p, f, args, nargs, line);
@@ -1011,36 +1037,7 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
     SwVar *borrowed[16];
     unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
-        if ((f->inout_mask >> i) & 1u) {
-            if (!args[i].is_borrow)
-                sw_die(line, "parameter %u of '%s' is inout; pass '&variable'",
-                       i, f->name);
-            if (!args[i].lv_var || !sw_is_array(p, args[i].type) || args[i].n != 2)
-                sw_die(line, "inout parameter %u of '%s' requires an array variable",
-                       i, f->name);
-            for (unsigned k = 0; k < nborrow; k++)
-                if (borrowed[k] == args[i].lv_var)
-                    sw_die(line, "overlapping inout access to '%s' is not in "
-                           "the S6d subset", args[i].lv_var->name);
-            borrowed[nborrow++] = args[i].lv_var;
-            /* S6f: an inout callee can replace the array with one of a
-             * different length, so the caller's literal capacity is no
-             * longer a static bound for later constant indices/slices. */
-            if (p->types[args[i].lv_var->type].inner != 0)
-                args[i].lv_var->type =
-                    sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
-            /* Borrow: pass the caller's pointer and live count unchanged. */
-            for (int j = 0; j < 2; j++) {
-                if (nf == MAX_CALL_ARGS)
-                    sw_die(line, "too many flattened arguments");
-                flat[nf++] = args[i].w[j];
-            }
-            continue;
-        }
-        if (args[i].is_borrow)
-            sw_die(line, "argument %u of '%s' is not an inout parameter",
-                   i, f->name);
-        SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
+        SwVal a = sw_call_argument(p, f, i, args[i], borrowed, &nborrow, line);
         if (a.n != sw_type_nvals(p, f->ptypes[i]))
             sw_die(line, "argument %u of '%s' has the wrong shape", i, f->name);
         for (int j = 0; j < a.n; j++) {
