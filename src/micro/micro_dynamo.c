@@ -1202,11 +1202,13 @@ static void dx_emit_runtime(MicroBuf *out) {
         "    for (c = 0; c < maxcol; c++) {\n"
         "        if (scales[c] < 0.0) printf(\"         \");\n"
         "        else {\n"
-        "            char buf[64];\n"
-        "            char *e;\n"
-        "            snprintf(buf, sizeof buf, \"%E\", scales[c]);\n"
-        "            e = strrchr(buf, 'E');\n"
-        "            printf(\"  %7s\", e ? e : \"\");\n"
+        /* Scales are positive powers of ten. Format the exponent directly
+         * so printing a table does not require snprintf or strrchr. */
+        "            int exp = (int)floor(log10(scales[c]) + 0.5);\n"
+        "            char buf[6]; int pos = 5; buf[pos] = 0;\n"
+        "            do { buf[--pos] = '0' + exp % 10; exp /= 10; } while (exp || pos > 3);\n"
+        "            buf[--pos] = '+'; buf[--pos] = 'E';\n"
+        "            printf(\"  %7s\", buf + pos);\n"
         "        }\n"
         "    }\n"
         "    printf(\"\\n\");\n"
@@ -1235,7 +1237,12 @@ static void dx_emit_runtime(MicroBuf *out) {
         "        for (i = 0; i < ns; i++) { if (i) printf(\";\"); printf(\"%f\", vals[i][x]); }\n"
         "        printf(\"\\n\");\n"
         "    }\n"
-        "}\n\n"
+        "}\n\n");
+    /* A console-only deck needs no filesystem imports. */
+    int i;
+    for (i = 0; i < g_nruns; i++) if (g_runs[i].nplots) break;
+    if (i == g_nruns) return;
+    mb_puts(out,
         "static void dyn_plot_svg(const char *path, const char *title, const char *runid,\n"
         "                         const char *const *names, const double *const *vals,\n"
         "                         const int *groups, const double *glos, const double *ghis,\n"
@@ -2535,7 +2542,8 @@ void micro_dynamo_to_c(const char *src, const char *path, MicroBuf *out) {
             cf_die(0, "dynamo: no run matches '%s' (runs: %s)", cf_dynamo_select, names.data);
         }
         mb_puts(out, "int main(void) {\n");
-        mb_puts(out, "    _dx_csv = getenv(\"CF_DYNAMO_CSV\") != NULL;\n");
+        if (g_cf.target_arch != ARCH_WASM)
+            mb_puts(out, "    _dx_csv = getenv(\"CF_DYNAMO_CSV\") != NULL;\n");
         for (i = 0; i < g_nruns; i++) {
             if (!selected[i]) continue;
             mb_printf(out, "    run_%d();\n", i);
