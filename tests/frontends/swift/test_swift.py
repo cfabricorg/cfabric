@@ -153,7 +153,10 @@ print(job ?? -1)
 
 
 def check_structs():
-    source = """struct Pair: Equatable {
+    r = compiler("--lang=swift", "-e", """struct Plain { let id: Int }
+struct Invalid: Codable { let item: Plain? }""")
+    assert r.returncode != 0 and "cannot synthesize Codable" in r.stderr, r.stderr
+    source = """struct Pair: Codable, Equatable {
     let a: Int
     let b: Int
     public init(a: Int, b: Int) { self.a = a; self.b = b }

@@ -39,9 +39,9 @@ def compare(sources, tmp):
 def compare_fragments(sources, tmp):
     # Exercise complete declarations from files whose remaining types or
     # task-group methods are still outside the frontend subset.
-    chat, boundary, _ = (sources / "AgentChat.swift").read_text().partition("public struct AgentChatFork")
+    chat, boundary, _ = (sources / "AgentChat.swift").read_text().partition("public struct AgentChat:")
     if not boundary:
-        raise SystemExit("Cannot locate the end of the ChatSession excerpt")
+        raise SystemExit("Cannot locate the end of the AgentChatFork excerpt")
     signal, boundary, _ = (sources / "AgentChangeSignal.swift").read_text().partition("public func wait(")
     if not boundary:
         raise SystemExit("Cannot locate the start of AgentChangeSignal.wait")
@@ -52,6 +52,10 @@ print(id.uuidString)
 print(ChatSession.legacyID(for: id))
 print(ChatSession.newID())
 print(ChatSession.newID())
+let root = UUID()
+let fork = AgentChatFork(parentID: id, rootID: root)
+print(fork == AgentChatFork(parentID: id, rootID: root))
+print(fork != AgentChatFork(parentID: root, rootID: id))
 let signal = AgentChangeSignal()
 print(signal.revision)
 signal.notify()
@@ -64,12 +68,12 @@ print(signal.revision)
         flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
         subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
         lines = subprocess.check_output([exe], text=True, timeout=10).splitlines()
-        original, legacy, first, second, *revisions = lines
+        original, legacy, first, second, same, different, *revisions = lines
         if (legacy != str(UUID(original)) or first == second or
                 any(str(UUID(value)) != value for value in (first, second)) or
-                revisions != ["0", "1", "2"]):
+                same != "true" or different != "true" or revisions != ["0", "1", "2"]):
             raise SystemExit(f"{compiler} failed the MaiCore excerpt check: {lines!r}")
-    print("ChatSession and AgentChangeSignal.notify excerpts passed with both compilers", flush=True)
+    print("ChatSession, AgentChatFork and AgentChangeSignal.notify excerpts passed with both compilers", flush=True)
 
 
 def main():
