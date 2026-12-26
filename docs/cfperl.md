@@ -181,8 +181,11 @@ stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files
 from the current `src/` tree into a temporary repository, checks per-file
 counts, and reports the median of five warm runs including process startup
 and file discovery. Tools use their default thread counts. Add `--single`
-for one concatenated C file and patterns fixed at compile time. Neither
-mode times compilation. Run `python3 bench/profile_cfperl_grep.py` for
+to compare bare matches with lexical loops using a constant or a scalar
+pattern on one concatenated C file. This mode also measures sparse starts
+and an escaped suffix. Neither mode times compilation. For separate DFA
+construction and scan timings, build and run `bench/benchmark_regex.c`.
+Run `python3 bench/profile_cfperl_grep.py` for
 thread counts, discovery costs and controlled loop comparisons.
 
 ### Packages and objects
@@ -220,7 +223,7 @@ prepend their directories. Paths must be literal and relative paths start
 at the compiler's working directory. A quoted `require "./Value.pm";` still
 resolves relative to the file containing the directive.
 
-For example, put this in `Local/Log.pm`.
+For example, put this in `lib/Local/Log.pm`.
 
 ```perl
 package Local::Log;
@@ -234,17 +237,21 @@ sub important {
 The entry script can call the function by its qualified name.
 
 ```perl
-require Local::Log;
+use lib 'lib';
+use Local::Log ();
 while (<STDIN>) {
     print $_ if Local::Log::important($_);
 }
 ```
 
-CFabric reads these files at compile time. The first require of each
-normalized path runs its initializer at that point in the program.
-Standalone executables need no module files at runtime. End each module
-with `1;`. Circular dependencies are rejected. This subset has no dynamic
-require, runtime `@INC` changes, general `use` imports or CPAN loader.
+CFPerl resolves dependencies at compile time and embeds each module
+initializer once in the executable. A top-level `use Local::Log;` or
+`use Local::Log ();` initializes the module before the caller's ordinary
+statements. The empty list explicitly suppresses imports. A top-level
+`require` initializes the module at that statement if needed.
+
+End each module with `1;`. Circular dependencies, custom import methods,
+dynamic require, runtime `@INC` changes and CPAN loading are unsupported.
 
 ### Calling C
 

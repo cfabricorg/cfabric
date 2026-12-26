@@ -1,5 +1,5 @@
 """Time complete searches on a snapshot of the tracked src/ tree.
-Use --single for a single concatenated C file and patterns fixed at build time.
+Use --single to compare constant and scalar patterns on one concatenated C file.
 """
 import argparse
 import os
@@ -49,14 +49,22 @@ def single_file(work):
 
 def commands(work, single, pattern):
     if single:
-        script = work / "count.pl"
-        script.write_text('open my $fh, "<", "input.txt" or die "open failed";\n'
-                          'my $n = 0;\nwhile (<$fh>) { if (/' + pattern + '/) { $n++; } }\n'
-                          'print $n, "\\n";\n')
-        subprocess.run([ROOT / "cfabric", "--exe", "-o", "count", "count.pl"],
-                       check=True, cwd=work, env=ENV)
+        for name, setup, read, test in (
+            ("count", "", "<$fh>", f"/{pattern}/"),
+            ("constant", "", "my $s = <$fh>", f"$s =~ /{pattern}/"),
+            ("scalar", "my $pattern = shift @ARGV;\n", "my $s = <$fh>", "$s =~ /$pattern/"),
+        ):
+            script = work / (name + ".pl")
+            script.write_text('open my $fh, "<", "input.txt" or die "open failed";\n'
+                              + setup + 'my $n = 0;\n'
+                              + f'while ({read}) {{ if ({test}) {{ $n++; }} }}\n'
+                              + 'print $n, "\\n";\n')
+            subprocess.run([ROOT / "cfabric", "--exe", "-o", name, script],
+                           check=True, cwd=work, env=ENV)
         return {
-            "CFPerl": ["./count"],
+            "CFPerl bare": ["./count"],
+            "CFPerl constant": ["./constant"],
+            "CFPerl scalar": ["./scalar", pattern],
             "Perl": ["perl", "count.pl"],
             "rg": ["rg", "--no-config", "-c", pattern, "input.txt"],
             "grep": ["grep", "-Ec", pattern, "input.txt"],
@@ -89,9 +97,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (single_file if args.single else snapshot)(work)
-        for pattern in ("return", "^static ", "(return|break|continue)[ ;]"):
+        patterns = ["return", "^static ", "(return|break|continue)[ ;]"]
+        if args.single:
+            patterns.extend(["cf_re_[a-z]+", r"\)$"])
+        for pattern in patterns:
             cmds = commands(work, args.single, pattern)
-            names = [name for name, cmd in cmds.items() if name == "CFPerl" or shutil.which(cmd[0])]
+            names = [name for name, cmd in cmds.items() if name.startswith("CFPerl") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             expected = None
             rng = random.Random(42)
@@ -111,7 +122,7 @@ def main():
                         timings[name].append(elapsed * 1000)
             print(f"/{pattern}/  {sum(expected.values())} lines in {len(expected)} files, median of 5 runs")
             for name, times in timings.items():
-                print(f"  {name:10} {statistics.median(times):8.2f} ms")
+                print(f"  {name:16} {statistics.median(times):8.2f} ms")
 
 
 if __name__ == "__main__":

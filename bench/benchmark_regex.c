@@ -1,17 +1,65 @@
 /* cc -O3 bench/benchmark_regex.c -o /tmp/cf-re && /tmp/cf-re
- * Boolean search on the common subset, excluding one-time compilation. */
+ * Compare the CORE search, compact CORE test and expanded bounded scanner
+ * on their common subset. Construction times exclude the search loops. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
-#include "../src/frontend/re_dfa.h"
+#include "../src/frontend/re_dfa_pack.h"
 #include "../src/runtime/re/re_core.c"
 
-static int search(const CfReDfa *d, const unsigned char *p) {
-    unsigned state = d->initial;
-    while (*p && state) {
-        if (!d->end && state >= 128) return 1;
-        state = d->next[(state & 127) * d->width + d->classes[*p++]];
+static double ms(clock_t start, clock_t end) {
+    return (end - start) * 1000.0 / CLOCKS_PER_SEC;
+}
+
+static int measure(const char *pattern, const char *workload, const char *texts[8]) {
+    const unsigned char *p[8], *end[8];
+    int expected[8];
+    for (unsigned i = 0; i < 8; i++) {
+        p[i] = (const unsigned char *)texts[i];
+        end[i] = p[i] + strlen(texts[i]);
+        expected[i] = cfrt_re_search(pattern, texts[i]) >= 0;
     }
-    return state >= 128;
+
+    CfReDfa d;
+    size_t len = strlen(pattern);
+    clock_t start = clock();
+    for (unsigned i = 0; i < 1000; i++) {
+        const char *err = cf_re_compile(&d, pattern, len, false);
+        if (err) { puts(err); return 1; }
+    }
+    double build_us = ms(start, clock()); /* 1000 builds in ms = us per build */
+    size_t compact_bytes = cf_re_packed_size(&d);
+    uint8_t *table = malloc(compact_bytes);
+    if (!table) return 1;
+    cf_re_pack(table, &d);
+    cf_re_expand(&d);
+    for (unsigned i = 0; i < 8; i++) {
+        if ((int)cfrt_re_test(table, p[i], pattern, pattern) != expected[i] ||
+            cf_re_test_span(&d, p[i], end[i], false) != expected[i]) {
+            fprintf(stderr, "mismatch for /%s/ on %s input %u\n", pattern, workload, i);
+            free(table);
+            return 1;
+        }
+    }
+
+    int runtime = 0, compact = 0, expanded = 0;
+    start = clock();
+    for (unsigned j = 0; j < 1000000; j++)
+        runtime += cfrt_re_search(pattern, texts[j & 7]) >= 0;
+    clock_t mid = clock();
+    for (unsigned j = 0; j < 1000000; j++)
+        compact += cfrt_re_test(table, p[j & 7], pattern, pattern);
+    clock_t after = clock();
+    for (unsigned j = 0; j < 1000000; j++)
+        expanded += cf_re_test_span(&d, p[j & 7], end[j & 7], false);
+    clock_t stop = clock();
+    free(table);
+    if (runtime != compact || compact != expanded) return 1;
+    printf("%-20s %-7s build %.2f us  runtime %.2f ms  compact %.2f ms (%zu B)"
+           "  expanded %.2f ms (%u B)  hits %d\n",
+           pattern, workload, build_us, ms(start, mid), ms(mid, after), compact_bytes,
+           ms(after, stop), d.count * d.width, runtime);
+    return 0;
 }
 
 int main(void) {
@@ -25,29 +73,13 @@ int main(void) {
     const char *patterns[] = {"^[a-z]+=[0-9]+$", "id=\\d+", "(error|warning):", "^x.*z$"};
     const char *texts[] = {"id=42", "error: file", "x", "warning: id=1234", "z",
                            "name=1234567", "xxxyz", "log: nothing to report"};
-    for (unsigned i = 0; i < sizeof(patterns)/sizeof(*patterns); i++) {
-        const char *pattern = patterns[i];
-        CfReDfa d;
-        const char *err = cf_re_compile(&d, pattern, strlen(pattern), false);
-        if (err) { puts(err); return 1; }
-        for (int j = 0; j < 8; j++)
-            if (search(&d, (const unsigned char *)texts[j]) != (cfrt_re_search(pattern, texts[j]) >= 0))
-                return 1;
-        cf_re_expand(&d);
-        for (int j = 0; j < 8; j++) {
-            const unsigned char *p = (const unsigned char *)texts[j];
-            if (cf_re_test_span(&d, p, p + strlen(texts[j]), false) !=
-                (cfrt_re_search(pattern, texts[j]) >= 0)) return 1;
-        }
-        int a = 0, b = 0;
-        clock_t start = clock();
-        for (int j = 0; j < 1000000; j++) a += cfrt_re_search(pattern, texts[j & 7]) >= 0;
-        clock_t mid = clock();
-        for (int j = 0; j < 1000000; j++) b += search(&d, (const unsigned char *)texts[j & 7]);
-        clock_t end = clock();
-        if (a != b) return 1;
-        printf("%-20s runtime %.2f ms  DFA %.2f ms  hits %d\n", pattern,
-               (mid-start)*1000.0/CLOCKS_PER_SEC, (end-mid)*1000.0/CLOCKS_PER_SEC, a);
-    }
-    return 0;
+    for (unsigned i = 0; i < sizeof(patterns)/sizeof(*patterns); i++)
+        if (measure(patterns[i], "mixed", texts)) return 1;
+
+    const char *dense[] = {"id=0", "id=42", "id=2 id=3", "id=4", "id=123456",
+                          "xid=9", "id=x id=1", "id=88"};
+    const char *sparse[] = {"source file, no match here", "a long line without the necessary prefix",
+                           "node table, already processed", "no records found", "search completed",
+                           "ready to start", "logging enabled at startup", "last record: id=42"};
+    return measure("id=\\d+", "dense", dense) || measure("id=\\d+", "sparse", sparse);
 }

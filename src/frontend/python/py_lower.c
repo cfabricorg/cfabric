@@ -2,7 +2,7 @@
 #include "cfabric_ir.h"
 #include "cf_str.h"
 #include "frontend/diag.h"
-#include "frontend/re_dfa.h"
+#include "frontend/re_dfa_pack.h"
 #include "ir/rt_caps.h"
 #include <math.h>
 
@@ -1043,15 +1043,8 @@ static PyRegex *regex_plan(Lower *l, const PyExpr *literal, bool match) {
     if (cf_re_compile(&d, p, n, false)) return NULL;
     PyRegex *r = malloc(sizeof(*r));
     if (!r) cf_micro_diag_error_at(literal->line, literal->col, "python: out of memory");
-    /* Byte encoding shared with cfrt_re_test. No alignment or endian requirements. */
-    uint32_t rows = d.count * d.width;
-    uint32_t off = cf_reserve_literal(3 + 256 + rows);
-    uint8_t *table = (uint8_t *)g_cf.str_pool + off;
-    table[0] = d.initial;
-    table[1] = d.end;
-    table[2] = d.width - 1;
-    memcpy(table + 3, d.classes, 256);
-    memcpy(table + 3 + 256, d.next, rows);
+    uint32_t off = cf_reserve_literal(cf_re_packed_size(&d));
+    cf_re_pack((uint8_t *)g_cf.str_pool + off, &d);
     *r = (PyRegex){l->regexes, literal, cf_store_literal(literal->str_val, literal->str_len + 1), off, match};
     l->regexes = r;
     return r;
