@@ -187,12 +187,16 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
                  "  --no-config       Ignore project settings (requires a path or stdin)\n"
                  "  --config PATH     Read [fmt] settings from TOML\n"
                  "  --indent tabs|N   Indent with tabs or N spaces (1..16)\n"
-                 "  --style NAME      C preset (default or radare2)\n"
+                 "  --style NAME      Select a shared or C-specific formatting preset\n"
+                 "  --list-styles     List preset names, scope and formatting conventions\n"
                  "  --check           List files needing changes and exit 1\n"
                  "  --stdout          Print a single formatted file\n"
                  "  --lang LANGUAGE   Set input language or restrict directory scans\n"
                  "  --stdin, -        Read stdin and write stdout (use --lang)\n"
                  "  --list-languages  Show language IDs and extensions");
+            return 0;
+        } else if (!strcmp(s, "--list-styles")) {
+            fmt_list_styles();
             return 0;
         } else if (!strcmp(s, "--list-languages")) {
             for (size_t j = 0; j < cfpkg_provider_count(); j++) {
@@ -211,6 +215,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
         else if (!strcmp(s, "--indent") && i + 1 < argc) o.indent = fmt_indent_arg(argv[++i]);
         else if (!strncmp(s, "--indent=", 9)) o.indent = fmt_indent_arg(s + 9);
         else if (!strcmp(s, "--style") && i + 1 < argc) style = argv[++i];
+        else if (!strncmp(s, "--style=", 8)) style = s + 8;
         else if (!strcmp(s, "--lang") && i + 1 < argc) {
             o.lang = cfpkg_language_name(argv[++i]);
             if (!o.lang) die("unknown language '%s'", argv[i]);
@@ -220,7 +225,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
     const char *start = paths.n == 1 && strcmp(paths.v[0], "-") ? paths.v[0] : ".";
     if (config && no_config) die("choose --config or --no-config");
     if (no_config && !paths.n) die("--no-config requires an explicit path or stdin");
-    o.config = fmt_config(config, style, start, no_config);
+    o.config = fmt_config(config, style, start, no_config, o.lang);
     if (!paths.n) {
         if (!o.config.root) die("provide a file or directory outside a project");
         push(&paths, o.config.root);

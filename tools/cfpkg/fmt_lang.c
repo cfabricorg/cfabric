@@ -16,7 +16,7 @@ static int among(const char *lang, const char *names) {
     return 0;
 }
 
-FmtLayout fmt_layout(const char *lang, CfPkgTomlValue *settings) {
+FmtLayout fmt_layout(const char *lang, int compact, int idiomatic) {
     FmtLayout l = {.trim = 1, .indent = -1};
     if (among(lang, "fab python micropython ruby micronim microjulia micromojo micror cfperl"))
         l.comment = "#";
@@ -37,16 +37,12 @@ FmtLayout fmt_layout(const char *lang, CfPkgTomlValue *settings) {
     if (among(lang, "rust swift microjava microcsharp v microgo vala microzig")) {
         l.indent = among(lang, "v microgo") ? 0 : 4;
     }
-    if (settings) for (size_t i = 0; i < settings->as.table.count; i++) {
-        CfPkgTomlEntry e = settings->as.table.entries[i];
-        if (!strcmp(e.key, "indent") || !strcmp(e.key, "indent-width") ||
-            !strcmp(e.key, "command")) continue;
-        if (e.value->kind != CFPKG_TOML_BOOL) die("fmt.%s.%s must be boolean", lang, e.key);
-        if (!strcmp(e.key, "space-after-comma")) l.commas = e.value->as.boolean;
-        else if (!strcmp(e.key, "space-around-assignment")) l.assignment = e.value->as.boolean;
-        else if (!strcmp(e.key, "trim-trailing-whitespace")) l.trim = e.value->as.boolean;
-        else die("unknown fmt.%s option '%s'", lang, e.key);
+    if (idiomatic) {
+        if (among(lang, "microgo v")) l.indent = 0;
+        else if (among(lang, "microjs ts ruby lua microlua")) l.indent = 2;
+        else l.indent = 4;
     }
+    if (compact) l.commas = l.assignment = 0;
     return l;
 }
 

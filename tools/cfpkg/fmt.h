@@ -31,10 +31,12 @@ typedef struct {
     FmtLanguage languages[CFPKG_PROVIDER_MAX];
 } FmtConfig;
 
-FmtConfig fmt_config(const char *file, const char *style, const char *start, int no_config);
+void fmt_list_styles(void);
+FmtConfig fmt_config(const char *file, const char *style, const char *start,
+                     int no_config, const char *language);
 int fmt_indent_arg(const char *arg);
 FmtLanguage *fmt_language(FmtConfig *cfg, const char *name);
-FmtLayout fmt_layout(const char *lang, CfPkgTomlValue *settings);
+FmtLayout fmt_layout(const char *lang, int compact, int idiomatic);
 void format_language(FILE *out, const char *src, const char *lang,
                      FmtLayout layout, int indent);
 void format_c(FILE *out, const char *src, const CStyle *style);
