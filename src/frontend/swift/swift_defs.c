@@ -21,20 +21,19 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         if (derived && strcmp(kind, "struct"))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_find(p, pname);
-        if (!pr && (!strcmp(pname, "Sendable") || derived)) {
-            /* Sendable is a marker. Derived protocols require field checks. */
-            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
-            int idx = p->protocol_count++;
-            pr = &p->protocols[idx];
-            strcpy(pr->name, pname);
-            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
-        }
         if (!pr) {
             if (!strcmp(kind, "class") &&
                 (sw_class_find(p, pname) || sw_struct_find(p, pname) ||
                  sw_enum_find(p, pname)))
                 sw_die(pline, "class inheritance is not in the subset");
-            sw_die(pline, "unknown protocol '%s'", pname);
+            /* Reserve a stable index for a protocol declared later in this
+             * compilation unit. Missing definitions fail before validation. */
+            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
+            int idx = p->protocol_count++;
+            pr = &p->protocols[idx];
+            strcpy(pr->name, pname);
+            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+            if (!derived && strcmp(pname, "Sendable")) pr->unresolved_line = pline;
         }
         int pi = (int)(pr - p->protocols);
         for (int i = 0; i < *nproto; i++)
@@ -540,19 +539,22 @@ void sw_protocol_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* protocol */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a protocol name");
-    if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
     char pname[48];
     snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
-    if (sw_protocol_find(p, pname) || sw_struct_find(p, pname) ||
+    SwProtocol *pr = sw_protocol_find(p, pname);
+    if ((pr && !pr->unresolved_line) || sw_struct_find(p, pname) ||
         sw_enum_find(p, pname) || sw_class_find(p, pname) ||
         sw_actor_find(p, pname))
         sw_die(line, "duplicate type '%s'", pname);
-    int idx = p->protocol_count;
-    SwProtocol *pr = &p->protocols[idx];
-    memset(pr, 0, sizeof(*pr));
-    snprintf(pr->name, sizeof(pr->name), "%s", pname);
-    pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
-    p->protocol_count++;
+    if (!pr) {
+        if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
+        int id = p->protocol_count++;
+        pr = &p->protocols[id];
+        strcpy(pr->name, pname);
+        pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, id, 0);
+    }
+    int idx = (int)(pr - p->protocols);
+    pr->unresolved_line = 0;
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
     sw_expect_sym(p, "{");

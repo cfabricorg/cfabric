@@ -40,6 +40,19 @@ def check_swift_files():
         main.write_text("print(Index.get(43))")
         r = compiler(library, main)
         assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+        contract = Path(tmp) / "Contract.swift"
+        library.write_text("struct Chat: Record { let count: Int }")
+        contract.write_text("protocol Record { var count: Int { get } }")
+        main.write_text("let chat: Record = Chat(count: 7)\nprint(chat.count)")
+        for inputs in [(library, contract), (contract, library)]:
+            r = compiler(*inputs, main)
+            assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+        r = compiler(library, main)
+        assert r.returncode != 0 and f"{library}:1:" in r.stderr and "unknown protocol 'Record'" in r.stderr, r.stderr
+        contract.write_text("protocol Record { var title: String { get } }")
+        r = compiler(library, contract, main)
+        assert r.returncode != 0 and "title" in r.stderr, r.stderr
+        library.write_text("")
         main.write_text("// diagnostic location\nprint(missing)")
         r = compiler(library, main)
         assert r.returncode != 0 and f"{main}:2:" in r.stderr, r.stderr

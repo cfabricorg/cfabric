@@ -325,6 +325,7 @@ typedef struct {
     int type_id;
     int nmethods;
     SwFunc methods[SW_MAX_PROTO_METHODS];
+    int unresolved_line;
     int nprops;
     SwProtoProp props[SW_MAX_PROTO_PROPS];
     int nassocs;
