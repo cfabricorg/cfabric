@@ -55,6 +55,7 @@ static bool objc_source(const char *path) {
     fclose(f);
     buf[n] = 0;
     const char *s = buf + strspn(buf, " \t\r\n");
+    if (!strncmp(s, "@hw", 3) || !strncmp(s, "@hls", 4)) return false;
     return *s == '#' || *s == '@' || !strncmp(s, "//", 2) || !strncmp(s, "/*", 2) ||
            (*s != '%' && (strchr(s, '{') || strstr(s, "@interface") || strstr(s, "@implementation")));
 }
@@ -3847,14 +3848,16 @@ static int run_cli(int argc, char **argv) {
             group_inputs[group_count++] = a;
             continue;
         }
-        if (group_count && !strcmp(a, "-o")) {
+        if (!strcmp(a, "-o") && (group_count ||
+            (input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) && input_language(input_arg) == CF_LANG_OBJC))) {
             if (i + 1 >= argc) cf_die(0, "-o requires an output path");
             out_path = argv[++i];
             continue;
         }
         if (input_arg != NULL && !(g_cf.cli_flags & CLI_HOSTED_OBJ)) {
             bool group_separator = !(g_cf.cli_flags & CLI_INLINE_CODE) &&
-                (input_language(input_arg) == CF_LANG_VALA || input_language(input_arg) == CF_LANG_SWIFT) &&
+                (input_language(input_arg) == CF_LANG_VALA || input_language(input_arg) == CF_LANG_SWIFT ||
+                 input_language(input_arg) == CF_LANG_OBJC) &&
                 !strcmp(a, "--");
             prog_arg_start = i + group_separator;
             break;

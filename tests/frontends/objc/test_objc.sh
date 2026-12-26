@@ -86,3 +86,5 @@ echo 'print(countChars(12345))' > "$dir/use.swift"
 [ "$("$dir/group")" = 12 ]
 "$cf" -o "$dir/group" "$dir/api.swift" "$dir/use.swift" "$dir/bridge.o" "$dir/offset.c"
 [ "$("$dir/group")" = 12 ]
+"$cf" -DEXPECTED=5 "$dir/main.m" -o "$dir/trailing"
+"$dir/trailing"
