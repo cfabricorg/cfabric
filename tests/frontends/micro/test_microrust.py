@@ -1023,6 +1023,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($a:ty => $b:ty) => { fn answer() -> i32 { 42 } }
+        }
+        def! { Simd<T, N> => Pair<A, B> }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             (impl $ty:ty { fn $name:ident }) => { fn $name() -> i32 { 42 } }
         }
         def! { impl Vec<T, N> { fn answer } }

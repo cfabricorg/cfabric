@@ -5333,7 +5333,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 (!isalpha((unsigned char)arg[1]) && arg[1] != '_')) return false;
             arg = macro_ident_end(arg + 1);
         } else if (type_path && ((pat == stop && repeating) ||
-                                (pat < stop && (*pat == '$' || *pat == ';' || *pat == '{')))) {
+                                (pat < stop && strchr("$;{=", *pat)))) {
             arg = macro_type_end(arg, end);
         } else if (expr && pat == stop && repeating) {
             arg = macro_boundary(arg, *end, true);
@@ -5357,6 +5357,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                     if (arg == value) arg++;
                 }
             } else arg = macro_ident_end(arg);
+        } else if (type_path && pat == stop && macro_space(macro_type_end(arg, end)) == end) {
+            arg = end;
         } else if (pat == stop) {
             arg = macro_boundary(arg, *end, true);
             if (arg != end && !trailing_comma) return false;
