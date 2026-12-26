@@ -20,7 +20,7 @@ typedef struct {
     MplRegex *regexes;
     bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
-    MplExpr *entry_test;
+    MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -412,7 +412,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         return mpl_fmt("read_name(&%s)", mpl_dyn_stream(op));
     case MPL_E_READ:
         d->lines = true;
-        return mpl_fmt("read_line(%s)", mpl_dyn_stream(op));
+        return mpl_fmt("%s(%s)", e == d->borrowed_read ? "borrow_line" : "read_line", mpl_dyn_stream(op));
     case MPL_E_MATCH: {
         const char *subject = e->a ? mpl_value(d, e->a) : "v__";
         const char *negate = e->num & MPL_RE_NEGATE ? "!" : "";
@@ -520,6 +520,51 @@ static MplStmt *mpl_single_statement(MplStmt *s) {
     MplStmt *body = s->body[0];
     if (body->kind != MPL_S_BLOCK) return body;
     return body->nbody == 1 ? body->body[0] : NULL;
+}
+
+/* A lexical line can borrow getline's storage when the entire body only
+ * inspects or prints it. Another read, a user call or a store that could
+ * outlive the iteration needs the normal owning reader. */
+static bool mpl_line_expr(MplExpr *e) {
+    if (!e) return true;
+    switch (e->kind) {
+    case MPL_E_NUM: case MPL_E_REAL: case MPL_E_VAR: case MPL_E_STR:
+        return true;
+    case MPL_E_OP: case MPL_E_MATCH: case MPL_E_TERNARY: case MPL_E_UNARY:
+        return mpl_line_expr(e->a) && mpl_line_expr(e->b) && mpl_line_expr(e->c);
+    case MPL_E_CALL:
+        if (e->nargs == 2 && MPL_IS(e->text, "index"))
+            return mpl_line_expr(e->args[0]) && mpl_line_expr(e->args[1]);
+        return e->nargs == 1 && (MPL_IS(e->text, "length") || MPL_IS(e->text, "defined")) &&
+               mpl_line_expr(e->args[0]);
+    default: return false;
+    }
+}
+
+static bool mpl_line_body(MplStmt **stmts, unsigned count) {
+    for (unsigned i = 0; i < count; i++) {
+        MplStmt *s = stmts[i];
+        MplExpr *e = s->e;
+        switch (s->kind) {
+        case MPL_S_DECL:
+            if (!s->decl_my || s->nnames != 1 || s->text.ptr[0] != '$' || !mpl_line_expr(e)) return false;
+            break;
+        case MPL_S_IF: case MPL_S_BLOCK:
+            if (!mpl_line_expr(e) || !mpl_line_body(s->body, s->nbody) ||
+                !mpl_line_body(s->els, s->nels)) return false;
+            break;
+        case MPL_S_PRINT: case MPL_S_LOOPCTRL:
+            if (!mpl_line_expr(e)) return false;
+            break;
+        case MPL_S_EXPR:
+            if (e->kind == MPL_E_INCDEC && e->a->kind == MPL_E_VAR) break;
+            if (e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
+                e->a->kind == MPL_E_VAR && e->b->kind == MPL_E_NUM) break;
+            return false;
+        default: return false;
+        }
+    }
+    return true;
 }
 
 /* Only pass a dirent to a test reached directly from readdir, through
@@ -745,6 +790,10 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                 break;
             }
             if (loop) mpl_entry_hint(d, s);
+            if (loop && e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
+                e->a->kind == MPL_E_VAR && e->a->num && e->b->kind == MPL_E_READ &&
+                mpl_line_body(s->body, s->nbody))
+                d->borrowed_read = e->b;
             const char *cond = mpl_value(d, e);
             if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", cond);
             else if (loop && e->kind == MPL_E_ASSIGN &&

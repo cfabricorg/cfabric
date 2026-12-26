@@ -101,6 +101,10 @@ other variables still refer to the full string. Calls to C APIs such as
 `fopen` and `getenv` use a reusable per-thread buffer to supply a trailing
 NUL. File names and environment variable names must be valid C strings.
 
+In a loop such as `while (my $line = <STDIN>) { print $line; }`, CFPerl
+can borrow the input buffer for one iteration. If the body saves the line,
+calls a user subroutine or reads again, CFPerl keeps an independent copy.
+
 ### Regular expressions
 
 A bare pattern searches `$_`. Use `=~` or `!~` to test another scalar.

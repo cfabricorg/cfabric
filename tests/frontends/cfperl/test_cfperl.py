@@ -515,6 +515,25 @@ def check(tmp):
     filename = write(tmp, "path with spaces", "a\0b\n")
     streams(paths, filename + "\n", filename + "\na\0b\n", "")
 
+    # The line buffer may be borrowed only until another read or a store.
+    saved = write(tmp, "saved_lines.pl", r"""
+        my @keep;
+        while (my $line = <STDIN>) {
+            push @keep, $line;
+            my $next = <STDIN>;
+            print $line;
+        }
+        print join("|", @keep);
+    """)
+    streams(saved, "foo\n" + "z" * 80000 + "\nbar\nend", "foo\nbar\nfoo\n|bar\n", "")
+    borrowed = write(tmp, "borrowed.pl", r"""
+        use threads;
+        while (my $s = <STDIN>) {
+            if ($s =~ /b$/) { print length($s), $s; }
+        }
+    """)
+    streams(borrowed, "a\0b\nno\nb", "4a\0b\n1b", "")
+
     # Native threads run ordinary named subs, including non-search work.
     run("thread_values", r"""
         use threads;

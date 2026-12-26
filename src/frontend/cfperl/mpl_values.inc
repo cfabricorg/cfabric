@@ -382,10 +382,17 @@ static V unpack_uint(V data, size_t offset, unsigned width) {
 );
 
 static const char mpl_lines[] = MPL_C(
-static V read_line(FILE *fp) {
+static MPL_TLS Str line_view;
+static V borrow_line(FILE *fp) {
     V n = getline(&line_buf, &line_cap, fp);
     if (n < 0) return 0;
-    return copy_bytes(line_buf, n);
+    line_view.ptr = line_buf;
+    line_view.len = n;
+    return (V)&line_view;
+}
+static V read_line(FILE *fp) {
+    Str *s = (Str *)borrow_line(fp);
+    return s ? copy_bytes(s->ptr, s->len) : 0;
 }
 );
 
@@ -437,6 +444,8 @@ typedef struct {
 static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
     Str *pat = bytes(pattern);
     if (cache->pattern && equal((Str *)cache->pattern, pat)) return;
+    /* A pattern itself can come from the reusable line buffer. */
+    if (pat->ptr == line_buf) pat = (Str *)copy_bytes(pat->ptr, pat->len);
     cache->pattern = (V)pat;
     const char *p = pat->ptr;
     size_t len = pat->len;
