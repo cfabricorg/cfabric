@@ -52,6 +52,23 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
                 (int32_t)p->actor_ret_label);
         return;
     }
+    /* Effectful calls return a success tag followed by the ordinary payload.
+     * A cancellation already carries its own (zero) tag. */
+    if (p->cur_ret_type >= 0 && p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT &&
+        (!has_value || value.type != p->cur_ret_type)) {
+        int inner = p->types[p->cur_ret_type].inner;
+        int n = sw_type_nvals(p, inner);
+        SwVal tagged = {.type = p->cur_ret_type, .n = n + 1};
+        tagged.w[0] = sw_const(1);
+        if (has_value && value.type != SW_TYPE_VOID) {
+            value = sw_convert(p, value, inner, line);
+            for (int j = 0; j < n; j++) tagged.w[j+1] = value.w[j];
+        } else {
+            for (int j = 0; j < n; j++) tagged.w[j+1] = sw_const(0);
+        }
+        value = tagged;
+        has_value = 1;
+    }
     int nret = sw_type_nvals(p, p->cur_ret_type);
     int nwb = p->ninout_count;
     if (nret > 1 || nwb > 0) {
@@ -1138,6 +1155,16 @@ void sw_stmt(SwiftParser *p) {
         p->lex.pos = save.pos;
         p->lex.line = save.line;
         p->lex.t = save.t;
+    }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "throw")) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "CancellationError"))
+            sw_die(tok.line, "only CancellationError can be thrown");
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        sw_cancel(p, tok.line);
+        return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
         if (p->in_locked_body) sw_die(tok.line, "withLock only supports a final return");

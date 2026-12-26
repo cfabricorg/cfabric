@@ -146,7 +146,8 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
         }
     }
     SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
-    sw_detach_return(p, m->ret_type, &r, line);
+    r = sw_effect_result(p, r, p->try_mode, line);
+    if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
     return r;
 }
 
@@ -2146,10 +2147,10 @@ SwVal sw_unary(SwiftParser *p) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
         sw_next(&p->lex);
         int mode = sw_accept_sym(p, "?") ? 1 : sw_accept_sym(p, "!") ? 2 : 3;
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "await"))
-            sw_die(nest_line, "expected await after try");
-        sw_next(&p->lex);
-        r = sw_with_continuation(p, mode, nest_line);
+        int saved = p->try_mode;
+        p->try_mode = mode;
+        r = sw_unary(p);
+        p->try_mode = saved;
         sw_nest_leave(p);
         return r;
     }
@@ -2157,8 +2158,12 @@ SwVal sw_unary(SwiftParser *p) {
         int await_line = p->lex.t.line;
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_ID) {
-            if (!strcmp(p->lex.t.text, "withCheckedContinuation")) {
-                r = sw_with_continuation(p, 0, await_line);
+            if (!strcmp(p->lex.t.text, "withCheckedContinuation") ||
+                !strcmp(p->lex.t.text, "withCheckedThrowingContinuation")) {
+                int mode = p->try_mode;
+                p->try_mode = 0;
+                r = sw_with_continuation(p, mode, await_line);
+                p->try_mode = mode;
                 sw_nest_leave(p);
                 return r;
             }
@@ -2170,7 +2175,9 @@ SwVal sw_unary(SwiftParser *p) {
                 return r;
             }
         }
+        p->awaiting++;
         r = sw_unary(p);
+        p->awaiting--;
         sw_nest_leave(p);
         return r;
     }

@@ -421,8 +421,23 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (!sw_accept_sym(p, ",")) break;
     }
     sw_expect_sym(p, ")");
+    int effects = 0;
+    if (defaults && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
+        effects |= SW_ASYNC;
+        sw_next(&p->lex);
+    }
+    if (defaults && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+        effects |= SW_THROWS;
+        sw_next(&p->lex);
+    }
     int ret_type = 0;
     if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
+    else if (effects) ret_type = sw_type_intern(p, SW_T_UNIT, 0, 0);
+    if (effects) {
+        if (sw_type_nvals(p, ret_type) >= SW_MAX_WIRES)
+            sw_die(line, "async or throwing return exceeds the wire limit");
+        ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ret_type);
+    }
     int flat = 0;
     if (p->generic_decl < 0 && p->generic_type_decl < 0) {
         for (unsigned i = 0; i < nparams; i++)
@@ -831,6 +846,8 @@ void sw_class_def(SwiftParser *p) {
             cd->has_init = 1;
             sw_store_callable(&cd->init, "init", g_cf.core_count++, params, ptypes,
                               nparams, 0, flat);
+            if (p->types[ret_type].kind == SW_T_EFFECT_RESULT)
+                sw_die(iline, "async or throwing initializers are unsupported");
             cd->init.nil_defaults = defaults;
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");

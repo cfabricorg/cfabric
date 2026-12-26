@@ -1047,7 +1047,8 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
     }
     SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
                            nborrow, line);
-    sw_detach_return(p, f->ret_type, &r, line);
+    r = sw_effect_result(p, r, p->try_mode, line);
+    if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
     return r;
 }
 

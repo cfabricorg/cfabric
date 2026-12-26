@@ -88,12 +88,54 @@ SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
     return sw_void_value();
 }
 
-/* mode: await, try?, try!, or top-level try. */
+void sw_cancel(SwiftParser *p, int line) {
+    if (p->in_locked_body || p->in_continuation)
+        sw_die(line, "cannot throw out of a nonthrowing closure");
+    if (p->in_top_level) {
+        uint16_t code = sw_const(1);
+        CType status = {.base = TY_I32};
+        sw_extern_call(p, "exit", unit, &code, 1, &status, line);
+        return;
+    }
+    if (p->cur_ret_type < 0) sw_die(line, "unhandled cancellation");
+    SwType type = p->types[p->cur_ret_type];
+    if (type.kind != SW_T_EFFECT_RESULT || !(type.ref & SW_THROWS))
+        sw_die(line, "unhandled cancellation in a nonthrowing function");
+    SwVal failed = {.type = p->cur_ret_type, .n = sw_type_nvals(p, p->cur_ret_type)};
+    for (int i = 0; i < failed.n; i++) failed.w[i] = sw_const(0);
+    sw_emit_return(p, 1, failed, line);
+}
+
+/* Both a continuation and an ordinary throwing call produce this layout. */
+SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line) {
+    if (value.type < 0) return value;
+    SwType type = p->types[value.type];
+    if (type.kind != SW_T_EFFECT_RESULT) return value;
+    if ((type.ref & SW_ASYNC) && !p->awaiting) sw_die(line, "async call requires await");
+    if (type.ref & SW_THROWS) {
+        if (!mode) sw_die(line, "throwing call requires try");
+        if (mode == 2) require_wire(value.w[0], line);
+        if (mode == 3) {
+            uint32_t success = cf_new_label(line);
+            sw_node(OP_BRNZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, success);
+            sw_cancel(p, line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, success);
+        }
+        if (mode == 1 && !sw_is_optional(p, type.inner)) {
+            value.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
+            return value;
+        }
+    }
+    if (p->types[type.inner].kind == SW_T_UNIT) return sw_void_value();
+    SwVal out = {.type = type.inner, .n = value.n - 1};
+    for (int j = 0; j < out.n; j++) out.w[j] = value.w[j+1];
+    return out;
+}
+
+/* mode: await, try?, try!, or propagating try. */
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "checked continuations require native macOS");
-    if (mode == 3 && !p->in_top_level)
-        sw_die(line, "use try? or try! inside a function");
     expect(p, mode ? "withCheckedThrowingContinuation" : "withCheckedContinuation");
     sw_expect_sym(p, "{");
     sw_expect_sym(p, "(");
@@ -136,22 +178,8 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
     uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, load_word(base, STATE),
                           sw_const(RETURNED), WIRE_NONE, 0);
-    if (mode == 2) require_wire(ok, line);
-    if (mode == 3) {
-        uint32_t success = cf_new_label(line);
-        sw_node(OP_BRNZ, 0, 0, ok, WIRE_NONE, WIRE_NONE, success);
-        uint16_t code = sw_const(1);
-        CType status = {.base = TY_I32};
-        sw_extern_call(p, "exit", unit, &code, 1, &status, line);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, success);
-    }
-    if (mode != 1 && p->types[type.inner].kind == SW_T_UNIT) return sw_void_value();
-    int tag = mode == 1 && !sw_is_optional(p, type.inner);
-    SwVal out = {.type = type.inner, .n = n + tag};
-    if (tag) {
-        out.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
-        out.w[0] = ok;
-    }
-    for (int j = 0; j < n; j++) out.w[j+tag] = load_word(base, RESULT + 8*j);
-    return out;
+    int result = sw_type_intern(p, SW_T_EFFECT_RESULT, mode ? SW_THROWS : 0, type.inner);
+    SwVal out = {.type = result, .n = n + 1, .w = {ok}};
+    for (int j = 0; j < n; j++) out.w[j+1] = load_word(base, RESULT + 8*j);
+    return sw_effect_result(p, out, mode, line);
 }

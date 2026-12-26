@@ -51,7 +51,7 @@ typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
     SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_DICT, SW_T_VALUES,
-    SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION
+    SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT
 } SwTKind;
 
 
@@ -429,6 +429,7 @@ typedef struct {
     int in_top_level;
     int in_continuation;
     int in_locked_body;
+    int awaiting, try_mode;
     int loop_depth;
     int in_actor_method;
     int in_mutating_method;
@@ -721,6 +722,9 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit
 SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line);
 SwVal sw_primary(SwiftParser *p);
 SwVal sw_postfix(SwiftParser *p);
+enum { SW_ASYNC = 1, SW_THROWS = 2 };
+void sw_cancel(SwiftParser *p, int line);
+SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line);
 int sw_continuation_type(SwiftParser *p, int line);
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);

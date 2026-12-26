@@ -108,9 +108,12 @@ let answer = await withCheckedContinuation { (reply: CheckedContinuation<Int, Ne
     reply.resume(returning: 42)
 }
 print(answer)
-let cancelled = try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Int, any Error>) in
-    c.resume(throwing: CancellationError())
+func fetch() async throws -> Int {
+    return try await withCheckedThrowingContinuation { (c: CheckedContinuation<Int, any Error>) in
+        c.resume(throwing: CancellationError())
+    }
 }
+let cancelled = try? await fetch()
 print(cancelled ?? -1)
 try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
     var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
@@ -147,6 +150,29 @@ print(job ?? -1)
         reply.resume(throwing: CancellationError())
     }""")
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
+
+
+def check_effects():
+    r = compiler("--lang=swift", "-e", """class Inbox {
+    func get(_ n: Int) async throws -> Int {
+        if n == 0 { throw CancellationError() }
+        return n + 1
+    }
+}
+func answer(_ n: Int) async throws -> Int {
+    let v = try await Inbox().get(n)
+    return v * 2
+}
+let a = try? await answer(20)
+let b = try? await answer(0)
+print(a ?? -1)
+print(b ?? -1)
+""")
+    assert r.returncode == 0 and r.stdout == "42\n-1\n", (r.stdout, r.stderr)
+    for call, error in [("await read()", "requires try"), ("try read()", "requires await"),
+                        ("func bad() { throw CancellationError() }", "unhandled cancellation")]:
+        r = compiler("--lang=swift", "-e", "func read() async throws -> Int { return 1 }\n" + call)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
 def check_properties():
@@ -418,6 +444,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_continuations()
     check_dictionaries()
+    check_effects()
     check_properties()
     check_maicore()
     check_conditions()

@@ -51,7 +51,8 @@ int sw_type_nvals(SwiftParser *p, int type) {
         t->kind == SW_T_ASSOC_PARAM)
         return 1;
     if (t->kind == SW_T_STRUCT) return p->structs[t->ref].total_nvals;
-    if (t->kind == SW_T_OPTIONAL) return 1 + sw_type_nvals(p, t->inner);
+    if (t->kind == SW_T_OPTIONAL || t->kind == SW_T_EFFECT_RESULT)
+        return 1 + sw_type_nvals(p, t->inner);
     if (t->kind == SW_T_PROTOCOL) return 2;
     if (t->kind == SW_T_ENUM) {
         SwEnum *en = &p->enums[t->ref];

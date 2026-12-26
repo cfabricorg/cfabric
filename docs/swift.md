@@ -73,7 +73,16 @@ Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.
 
-## Checked continuations on macOS
+## Async functions and checked continuations
+
+Free functions and concrete class methods can declare `async`, `throws` or
+both. Calls run inline. Use `await` for async calls and `try` to propagate
+`throw CancellationError()` through throwing callers. The compiler carries
+a success flag alongside the result. A direct `try?` call yields an optional
+and `try!` traps on failure. Task groups and general error handling are
+outside this subset.
+
+### Checked continuations on macOS
 
 Use an explicitly typed closure parameter with `await withCheckedContinuation`
 (`CheckedContinuation<T, Never>`) or `try? await withCheckedThrowingContinuation`
