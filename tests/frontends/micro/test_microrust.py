@@ -990,6 +990,20 @@ def test_tier12_13_drop_labels_macros():
     )
 
 
+def test_decl_macros():
+    run_rs("""
+        pub macro twice($x:expr) { ($x) * 2 }
+        pub(crate) macro choose {
+            () => { 2 },
+            ($x:expr) => { $x },
+        }
+        fn main() -> i32 {
+            println!("{}", twice!(choose!(20)) + choose!());
+            0
+        }
+    """, "42")
+
+
 def test_tier14_features():
     # loop returning a value via `break expr;` + multi-arm macro_rules! + panic!/todo!
     run_rs(
@@ -2234,6 +2248,7 @@ def main():
     test_tier7_patterns_and_sugar()
     test_tier8_to_11_ergonomics()
     test_tier12_13_drop_labels_macros()
+    test_decl_macros()
     test_tier14_features()
     test_tier15_features()
     test_tier16_mut_slices()

@@ -4941,8 +4941,22 @@ static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, si
     (*buf)[*len] = '\0';
 }
 
+/* Recognize the declaration prefix without consuming ordinary pub items. */
+static const char *macro_decl_name(const char *p) {
+    if (!strncmp(p, "pub", 3)) {
+        p += 3;
+        if (!strncmp(p, "(crate)", 7)) p += 7;
+        if (!isspace((unsigned char)*p)) return NULL;
+        while (isspace((unsigned char)*p)) p++;
+    }
+    if (strncmp(p, "macro", 5) || !isspace((unsigned char)p[5])) return NULL;
+    p += 5;
+    while (isspace((unsigned char)*p)) p++;
+    return isalpha((unsigned char)*p) || *p == '_' ? p : NULL;
+}
+
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
-    if (!strstr(src, "macro_rules!")) return src;
+    if (!strstr(src, "macro")) return src;
     RsMacroRule rules[32];
     size_t rule_count = 0;
 
@@ -4983,14 +4997,21 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             mb_grow_copy(&out, &olen, &ocap, ss, (size_t)(p - ss));
             continue;
         }
-        if (strncmp(p, "macro_rules!", 12) == 0 && rule_count < 32) {
-            p += 12;
-            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        const char *decl = macro_decl_name(p);
+        if ((decl || !strncmp(p, "macro_rules!", 12)) && rule_count < 32) {
+            const char *start = p;
+            p = decl ? decl : p + 12;
+            while (isspace((unsigned char)*p)) p++;
             const char *ns = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t nl = (size_t)(p - ns);
-            while (*p && *p != '{') p++;
-            if (*p == '{') p++;
+            while (isspace((unsigned char)*p)) p++;
+            bool single = decl && *p == '(';
+            if (!single && *p != '{') {
+                mb_grow_copy(&out, &olen, &ocap, start, (size_t)(p - start));
+                continue;
+            }
+            if (!single) p++;
             /* Parse one or more arms: ( $p1:expr, ... ) => { body } ; */
             while (*p) {
                 while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';') p++;
@@ -5049,7 +5070,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 r.body_len = (size_t)(p - bs);
                 if (*p == '}') p++;
                 if (rule_count < 32) rules[rule_count++] = r;
+                if (single) break;
             }
+            /* Preserve source lines for diagnostics after a definition. */
+            for (const char *q = start; q < p; q++)
+                if (*q == '\n') mb_grow_copy(&out, &olen, &ocap, q, 1);
+            if (start < p) mb_grow_copy(&out, &olen, &ocap, " ", 1);
             continue;
         }
         /* Check if current identifier matches a macro call `name!(...)` */
