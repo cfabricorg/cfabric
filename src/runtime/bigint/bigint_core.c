@@ -4,12 +4,16 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <math.h>
 #include <string.h>
 
 typedef struct {
     uint32_t length, negative;
     uint32_t hash, next;
+    /* A Python numeric slot can change type during a loop or a call. */
+    uint32_t floating;
+    double real;
     uint32_t words[];
 } CfBigInt;
 
@@ -57,7 +61,7 @@ static CfBigInt *bi_unpack(long long x) {
 
 static long long bi_pack(CfBigInt *b) {
     if (!b) abort();
-    if (b->length <= 2) {
+    if (!b->floating && b->length <= 2) {
         uint64_t mag = bi_word(b);
         if (mag <= 0x7fffffffffffffffull) {
             long long x = (long long)mag;
@@ -73,7 +77,7 @@ static long long bi_pack(CfBigInt *b) {
         uint32_t link = bi_buckets[b->hash & (bi_capacity - 1)];
         while (link) {
             CfBigInt *other = bi_table[link - 1];
-            if (other->hash == b->hash && !bi_compare(other, b)) {
+            if (other->hash == b->hash && other->floating == b->floating && !bi_compare(other, b)) {
                 bi_drop(b);
                 return (long long)(0x8000000000000000ull + (link - 1));
             }
@@ -97,6 +101,19 @@ static long long bi_pack(CfBigInt *b) {
     bi_table[bi_used] = b;
     bi_link(bi_used);
     return (long long)(0x8000000000000000ull + bi_used++);
+}
+
+static int bi_real(long long x) {
+    return bi_handle(x) && bi_unpack(x)->floating;
+}
+
+long long cfrt_bigint_box_float(double v) {
+    CfBigInt *b = bi_new(2);
+    b->floating = 1;
+    b->real = v;
+    b->length = 2;
+    memcpy(b->words, &v, sizeof(double));
+    return bi_pack(b);
 }
 
 long long cfrt_bigint_clear(void) {
@@ -133,6 +150,17 @@ long long cfrt_bigint_parse(const char *s) {
 
 char *cfrt_bigint_text(long long x) {
     CfBigInt *a = bi_unpack(x);
+    if (a->floating) {
+        char *buf = malloc(64);
+        if (!buf) abort();
+        for (int digits = 1; digits <= 17; digits++) {
+            snprintf(buf, 64, "%.*g", digits, a->real);
+            if (strtod(buf, 0) == a->real) break;
+        }
+        if (a->real > -1e16 && a->real < 1e16 && a->real == floor(a->real))
+            snprintf(buf, 64, "%.1f", a->real);
+        return buf;
+    }
     CfBigInt *b = bi_handle(x) ? bi_copy(a) : a;
     char *s = malloc((size_t)b->length * 10 + 3);
     if (!s) abort();
@@ -155,6 +183,7 @@ char *cfrt_bigint_text(long long x) {
 
 double cfrt_bigint_float(long long x) {
     if (!bi_handle(x)) return (double)x;
+    if (bi_real(x)) return bi_unpack(x)->real;
     if (bi_unpack(x)->length > 32) return bi_unpack(x)->negative ? -1.0 / 0.0 : 1.0 / 0.0;
     char *text = cfrt_bigint_text(x);
     double v = strtod(text, 0);
@@ -191,7 +220,11 @@ long long cfrt_bigint_from_float(double v) {
 long long cfrt_bigint_compare_float(long long x, double y, long long op) {
     int cmp;
     if (y != y) return op == '!';
-    if (y > 1.7976931348623157e308) cmp = -1;
+    if (bi_real(x)) {
+        double v = bi_unpack(x)->real;
+        if (v != v) return op == '!';
+        cmp = (v > y) - (v < y);
+    } else if (y > 1.7976931348623157e308) cmp = -1;
     else if (y < -1.7976931348623157e308) cmp = 1;
     else {
         CfBigInt *a = bi_unpack(x);
@@ -253,6 +286,7 @@ static double bi_ratio(const CfBigInt *a, const CfBigInt *b) {
 }
 
 double cfrt_bigint_ratio(long long x, long long y) {
+    if (bi_real(x) || bi_real(y)) return cfrt_bigint_float(x) / cfrt_bigint_float(y);
     if (x > -9007199254740992ll && x < 9007199254740992ll &&
         y > -9007199254740992ll && y < 9007199254740992ll)
         return (double)x / (double)y;
@@ -289,6 +323,32 @@ static CfBigInt *bi_floor(const CfBigInt *a, const CfBigInt *b, int mod) {
 }
 
 long long cfrt_bigint_op(long long op, long long x, long long y) {
+    if (op == 'B') return bi_real(x) ? bi_unpack(x)->real != 0.0 : x != 0;
+    if (op == 'T') return bi_real(x);
+    if (op == 'I') return bi_real(x) ? cfrt_bigint_from_float(bi_unpack(x)->real) : x;
+    if (bi_real(x) || bi_real(y)) {
+        if (op == 'C') {
+            int reverse = bi_real(x);
+            long long integer = reverse ? y : x;
+            double real = bi_unpack(reverse ? x : y)->real;
+            int cmp = cfrt_bigint_compare_float(integer, real, '>') -
+                      cfrt_bigint_compare_float(integer, real, '<');
+            return reverse ? -cmp : cmp;
+        }
+        double a = cfrt_bigint_float(x), b = cfrt_bigint_float(y);
+        if (op == '+') return cfrt_bigint_box_float(a + b);
+        if (op == '-') return cfrt_bigint_box_float(a - b);
+        if (op == '*') return cfrt_bigint_box_float(a * b);
+        if (op == '/') return cfrt_bigint_box_float(floor(a / b));
+        if (op == '%') {
+            double r = fmod(a, b);
+            if (r != 0.0 && (r < 0) != (b < 0)) r += b;
+            return cfrt_bigint_box_float(r);
+        }
+        if (op == 'P') return cfrt_bigint_box_float(pow(a, b));
+        if (op == 'A') return cfrt_bigint_box_float(a < 0 ? -a : a);
+        abort();
+    }
     if (!bi_handle(x) && !bi_handle(y)) {
         if (op == 'R' && y >= 0) return x >> (y > 63 ? 63 : y);
         if (op == 'L' && y >= 0 && y < 64) {

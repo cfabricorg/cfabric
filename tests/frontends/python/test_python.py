@@ -12,6 +12,27 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_aug_ratio", """
+a = 2 ** 80
+a /= 2
+print(a, a > 0, a == 2**79, isinstance(a, float), int(a))
+x = 9
+for i in range(3):
+    x /= 2
+print(x, x + 1, x * 2, isinstance(x, int))
+y = 2**1200
+y /= 2**1200
+print(y)
+z = 0
+z /= 3
+print(z, bool(z), not z)
+x += 0.5
+print(x)
+try:
+    x /= z
+except ZeroDivisionError:
+    print("zero")
+"""),
     ("bi_ratio", """
 a = 2 ** 1200
 print(a / a == 1.0, -a / (3*a) == -1.0 / 3.0)

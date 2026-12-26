@@ -412,6 +412,15 @@ static uint16_t integer_from_float(Lower *l, uint16_t wire) {
     return emit_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
 }
 
+static uint16_t box_float(Lower *l, uint16_t wire) {
+    CType param = {.base = TY_F64};
+    int id = ensure_ext(l, "cfrt_bigint_box_float", 1, false, (CType){.base = TY_I64}, &param);
+    uint16_t arg = emit_node(OP_ARG, FLAG_FLOAT, 0, wire, WIRE_NONE, WIRE_NONE, 8);
+    g_cf.nodes[arg].next = UINT16_MAX;
+    l->core->has_calls = true;
+    return emit_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+}
+
 static uint16_t ensure_f64(Lower *l, PyVal v) {
     if (v.kind == PYV_FLOAT) return v.wire;
     if (l->bigint && v.kind == PYV_INT) {
@@ -1196,11 +1205,19 @@ static PyVal lower_native_decl(Lower *l, const PyStmt *decl, const PyExpr *e) {
     return (PyVal){rv,PYV_INT};
 }
 
+static uint16_t numeric_truth(Lower *l, PyVal v) {
+    if (v.kind == PYV_FLOAT)
+        return emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_NE, v.wire, emit_f64(0.0), WIRE_NONE, 0);
+    if (l->bigint && v.kind == PYV_INT)
+        return call_ext_3(l, "cfrt_bigint_op", emit_i64('B'), v.wire, emit_i64(0));
+    return v.wire;
+}
+
 static uint16_t lower_bool_expr(Lower *l, const PyExpr *e) {
     PyVal v = lower_expr(l, e);
     if (v.kind == PYV_NONE) return emit_i64(0);
     if (v.kind == PYV_STR) return emit_i64(1);
-    return v.wire;
+    return numeric_truth(l, v);
 }
 
 static uint16_t emit_cmp_op(int op, uint16_t a, uint16_t b) {
@@ -1260,7 +1277,7 @@ static uint16_t emit_bin_op_rhs(int op, uint16_t a, uint16_t b, const PyExpr *rh
 
 static uint16_t integer_ratio(Lower *l, uint16_t a, uint16_t b) {
     uint32_t valid = cf_new_label(0);
-    emit_node(OP_BRNZ, 0, 0, b, WIRE_NONE, WIRE_NONE, valid);
+    emit_node(OP_BRNZ, 0, 0, numeric_truth(l, (PyVal){b, PYV_INT}), WIRE_NONE, WIRE_NONE, valid);
     python_error(l, "ZeroDivisionError", "division by zero");
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
     CType params[] = {{.base = TY_I64}, {.base = TY_I64}};
@@ -1314,7 +1331,7 @@ static uint16_t integer_op(Lower *l, int op, uint16_t a, uint16_t b, const PyExp
     }
     if (!native && !(rhs && rhs->kind == PY_EXPR_INT && rhs->int_val > 0)) {
         bool division = code == '/' || code == '%';
-        uint16_t valid = b;
+        uint16_t valid = division ? numeric_truth(l, (PyVal){b, PYV_INT}) : b;
         if (!division) {
             uint16_t sign = call_ext_3(l, "cfrt_bigint_op", emit_i64('C'), b, emit_i64(0));
             valid = emit_cmp_op(PY_TOK_GE, sign, emit_i64(0));
@@ -1904,7 +1921,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         if (e->op == PY_TOK_TILDE)
             return (PyVal){integer_op(l, PY_TOK_CARET, v.wire, emit_i64(-1), NULL), PYV_INT};
         if (e->op == PY_TOK_KW_NOT)
-            return (PyVal){emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.wire, emit_i64(0), WIRE_NONE, 0), PYV_BOOL};
+            return (PyVal){emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, numeric_truth(l, v), emit_i64(0), WIRE_NONE, 0), PYV_BOOL};
         return v;
     }
     case PY_EXPR_BIN: {
@@ -2054,9 +2071,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         uint16_t truth = (av.kind == PYV_STR) ? call_ext_1(l, "cfrt_so_len", av.wire)
                        : (av.kind == PYV_LIST) ? call_ext_1(l, "cfrt_vec_len", av.wire)
                        : (av.kind == PYV_DICT) ? call_ext_1(l, "cfrt_dict_len", av.wire)
-                       : (av.kind == PYV_FLOAT) ? emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_NE,
-                                                            av.wire, emit_f64(0.0), WIRE_NONE, 0)
-                       : av.wire;
+                       : numeric_truth(l, av);
         if (e->op == PY_TOK_KW_AND)
             emit_node(OP_BRZ, 0, 0, truth, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
         else
@@ -2183,6 +2198,8 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                     return (PyVal){integer_from_float(l, v.wire), PYV_INT};
                 if (v.kind == PYV_STR)
                     return (PyVal){call_ext_1(l, l->bigint ? "cfrt_bigint_parse" : "atoll", v.wire), PYV_INT};
+                if (l->bigint && v.kind == PYV_INT)
+                    return (PyVal){call_ext_3(l, "cfrt_bigint_op", emit_i64('I'), v.wire, emit_i64(0)), PYV_INT};
                 return (PyVal){v.wire, PYV_INT};
             }
             {
@@ -2233,6 +2250,10 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 PyVal ov = lower_expr(l, e->args[0]);
                 if (e->args[1]->kind == PY_EXPR_IDENT) {
                     const char *tn = e->args[1]->name;
+                    if (l->bigint && ov.kind == PYV_INT && (!strcmp(tn, "int") || !strcmp(tn, "float"))) {
+                        uint16_t fp = call_ext_3(l, "cfrt_bigint_op", emit_i64('T'), ov.wire, emit_i64(0));
+                        return (PyVal){emit_cmp_op(PY_TOK_EQEQ, fp, emit_i64(!strcmp(tn, "float"))), PYV_BOOL};
+                    }
                     if (!strcmp(tn, "int"))
                         return (PyVal){emit_i64(ov.kind == PYV_INT || ov.kind == PYV_BOOL ? 1 : 0), PYV_BOOL};
                     if (!strcmp(tn, "float"))
@@ -2965,7 +2986,29 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
             write_local_val(l, loc, call_ext_2(l, "cfrt_so_concat", cur, rhs.wire));
             return;
         }
-        uint16_t res = integer_op(l, aug_to_bin(s->op), cur, rhs.wire, s->expr);
+        /* Preserve the one-word slot across loop backedges even if true
+         * division changes its Python type on the first iteration. */
+        uint16_t res;
+        if (l->bigint && s->op == PY_TOK_SLASHEQ) {
+            uint16_t value;
+            if (loc->kind != PYV_FLOAT && rhs.kind != PYV_FLOAT)
+                value = integer_ratio(l, cur, rhs.wire);
+            else {
+                uint16_t a = ensure_f64(l, (PyVal){cur, loc->kind});
+                uint16_t b = ensure_f64(l, rhs);
+                uint32_t ok = cf_new_label(0);
+                emit_node(OP_BRNZ, 0, 0, numeric_truth(l, (PyVal){b, PYV_FLOAT}), WIRE_NONE, WIRE_NONE, ok);
+                python_error(l, "ZeroDivisionError", "float division by zero");
+                emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+                value = emit_node(OP_FDIV, FLAG_PURE | FLAG_FLOAT, 0, a, b, WIRE_NONE, 0);
+            }
+            res = loc->kind == PYV_FLOAT ? value : box_float(l, value);
+        } else {
+            if (l->bigint && loc->kind == PYV_FLOAT) cur = box_float(l, cur);
+            if (l->bigint && rhs.kind == PYV_FLOAT) rhs.wire = box_float(l, rhs.wire);
+            res = integer_op(l, aug_to_bin(s->op), cur, rhs.wire, s->expr);
+            if (l->bigint && loc->kind == PYV_FLOAT) res = ensure_f64(l, (PyVal){res, PYV_INT});
+        }
         write_local_val(l, loc, res);
         return;
     }

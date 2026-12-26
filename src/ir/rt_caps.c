@@ -314,6 +314,10 @@ static const char s_strops_core_unit[] =
 
 static const char s_bigint_core_unit[] =
     "double ldexp(double, int);\n"
+    "double floor(double);\n"
+    "double fmod(double, double);\n"
+    "double pow(double, double);\n"
+    "int snprintf(char *, size_t, const char *, ...);\n"
     "double strtod(const char *, char **);\n"
     "void free(void *);\n"
     "void *memcpy(void *, const void *, size_t);\n"
@@ -3585,6 +3589,12 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .name = "cfrt_bigint_ratio", .ret_base = TY_F64,
         .param_base = { TY_I64, TY_I64 }, .nparams = 2,
         .summary = "BigInt ratio (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_BOX_FLOAT] = {
+        .name = "cfrt_bigint_box_float", .ret_base = TY_I64,
+        .param_base = { TY_F64 }, .nparams = 1,
+        .summary = "BigInt box_float (CORE)",
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
     },
     [CF_RT_CAP_BIGINT_CLEAR] = {
