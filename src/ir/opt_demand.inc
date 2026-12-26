@@ -74,6 +74,7 @@ typedef struct {
     uint64_t incoming[CF_PARAM_WORDS];
     uint64_t outputs, variant_mask, writes;
     int variant;
+    unsigned trim;
     bool local, removable;
 } CoreDemand;
 
@@ -128,7 +129,9 @@ static uint64_t demand_store(const IPCore *f, const CoreDemand *d, const Node *n
 /* Only a closed set of direct callers can establish that a result is dead. */
 static bool demand_local(uint32_t c) {
     const IPCore *f = &g_cf.cores[c];
+    /* Library clients can look up even static functions by name. */
     return cf_core_has_body(f) && f->is_static && !s_core_addr_taken[c] &&
+           (!g_cf.lib_mode || f->private_abi) &&
            (int32_t)c != g_cf.main_core_id && (int32_t)c != g_cf.init_core_id &&
            !f->py_export && !f->weak && !f->is_asm && !f->is_variadic &&
            !f->uses_va_start && !f->no_prototype && !f->label_addresses &&
@@ -161,7 +164,7 @@ static bool demand_removable(const IPCore *core) {
     return returned && !count_core_loops(core);
 }
 
-/* Leave the physical calling convention intact. Only replace a producer
+/* For retained argument positions, only replace a producer
  * dedicated to this transfer. Its inputs still go through normal DCE, so
  * evaluating an argument can retain calls, traps and volatile accesses. */
 static bool demand_zero(uint16_t w) {
@@ -229,8 +232,11 @@ static bool demand_call(uint32_t start, uint32_t i) {
         demand_drop(call);
         return true;
     }
-    bool changed = false;
-    for (unsigned j = 0; j < count; j++)
+    unsigned trim = s_demand[id].trim;
+    bool changed = trim != 0;
+    for (unsigned j = count - trim; j < count; j++) demand_drop(&args[j]);
+    call->aux -= trim;
+    for (unsigned j = 0; j < count - trim; j++)
         if (!(s_demand[id].incoming[j / 64] & (UINT64_C(1) << (j % 64))))
             changed |= demand_zero(args[j].in0);
     return changed;
@@ -257,6 +263,14 @@ static bool pass_demand(void) {
             }
             if (!whole) continue;
             d->local = demand_local(c);
+            /* A dead suffix can be removed without renumbering slots or
+             * changing either argument bank's remaining register indices. */
+            if (d->local && !CF_DEBUG && !f->private_abi && !f->has_tail_call) {
+                for (unsigned j = f->num_params; j-- > 0;) {
+                    if (d->incoming[j / 64] & (UINT64_C(1) << (j % 64))) break;
+                    d->trim++;
+                }
+            }
             d->removable = d->local && demand_removable(f);
             if (d->local && !d->removable && f->num_params) d->writes = demand_writes(f);
         }
@@ -275,8 +289,14 @@ static bool pass_demand(void) {
                     if (sole != WIRE_NONE) ambiguous = true;
                     sole = (uint16_t)i;
                 } else if (cf_op_is_inline_asm(n->op) || n->op == OP_VA_BASE) ambiguous = true;
-                if ((n->op == OP_CORE_TAIL || (n->op == OP_CORE_CALL && n->in2 != WIRE_NONE)) &&
-                    (uint32_t)n->imm < g_cf.core_count) s_demand[n->imm].outputs = UINT64_MAX;
+                if ((n->op == OP_CORE_TAIL || n->op == OP_CORE_CALL) &&
+                    (uint32_t)n->imm < g_cf.core_count) {
+                    CoreDemand *target = &s_demand[n->imm];
+                    if (n->op == OP_CORE_TAIL || n->in2 != WIRE_NONE)
+                        target->outputs = UINT64_MAX;
+                    if (target->trim && (n->op == OP_CORE_TAIL || f->has_checked_memory ||
+                                         !demand_bundle(f->start_node, i))) target->trim = 0;
+                }
                 uint16_t inputs[] = {n->in0, n->in1, n->in2};
                 for (unsigned j = 0; j < 3; j++) {
                     uint16_t w = inputs[j];
@@ -318,6 +338,9 @@ static bool pass_demand(void) {
                 changed = true;
             }
         }
+        /* All bundles were verified against the original signature. */
+        for (uint32_t c = 0; c < g_cf.core_count; c++)
+            g_cf.cores[c].num_params -= s_demand[c].trim;
         if (!changed) {
             invalidate_callsite_counts();
             return true;

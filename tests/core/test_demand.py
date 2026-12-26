@@ -134,6 +134,21 @@ print(second.y)
     assert "val=13" in clone and "val=17" not in clone and "val=19" not in clone
 
 
+def test_argument_suffix():
+    before, after = compare(r"""
+#include <stdio.h>
+static int side(void) { puts("evaluated"); return 3; }
+static int sum(int a,int b,int c,int d,int e,int f,int g,int h,int i,int unused) {
+    return a+b+c+d+e+f+g+h+i;
+}
+int main(void) {
+    printf("%d\n", sum(1,2,3,4,5,6,7,8,9,side()));
+    return 0;
+}
+""", "evaluated\n45\n")
+    assert before.count(" ARG ") == after.count(" ARG ") + 1, (before, after)
+
+
 def test_pointer_outputs():
     before, after = compare(r"""
 #include <stdio.h>
@@ -190,6 +205,7 @@ if __name__ == "__main__":
     test_calls()
     test_outputs()
     test_specialization()
+    test_argument_suffix()
     test_pointer_outputs()
     test_frontends()
     print("Demand tests passed")

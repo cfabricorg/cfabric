@@ -35,6 +35,22 @@ def link(*sources, defs=(), includes=(), emit_only=False):
                                  len(includes), strings(defs), len(defs), int(emit_only))
 
 
+def test_visible_result():
+    # The source caller discards the result. A JIT client still consumes it.
+    assert lib.cf_compile(b"""
+        static int seen;
+        static __attribute__((noinline)) int record(int n, int scale) {
+            seen = n;
+            return n * scale;
+        }
+        int use(int n) { record(n, 2); return seen; }
+    """) == 0, lib.cf_last_error()
+    ptr = lib.cf_get_fn(b'record')
+    assert ptr
+    record = c.CFUNCTYPE(c.c_int, c.c_int, c.c_int)(ptr)
+    assert record(6, 7) == 42
+
+
 def test_lifetime():
     assert lib.cf_compile(b'int old(void){return 19;}') == 0
     old = fn(lib.cf_get_fn(b'old'))
@@ -223,6 +239,7 @@ def test_diagnostics():
 
 
 if __name__ == '__main__':
+    test_visible_result()
     test_lifetime()
     test_failure()
     test_definitions()
