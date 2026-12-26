@@ -3418,6 +3418,24 @@ def test_const_impl():
         fn main() -> i32 { read() - 42 }
     """)
     run_rs("""
+        fn read(x: Boxed<Boxed<i32>>) -> i32 { x.inner.inner }
+        struct Boxed<T> { inner: T }
+        fn main() -> i32 {
+            let item = Boxed::<i32> { inner: 42 };
+            read(Boxed::<Boxed<i32>> { inner: item }) - 42
+        }
+    """)
+    run_rs("""
+        fn read(x: Boxed, y: Boxed<i32>) {}
+        struct Boxed<T> { inner: T }
+        fn main() {}
+    """, expect_fail=True)
+    run_rs("""
+        fn read(x: Boxed<i32, u32>) {}
+        struct Boxed<T> { inner: T }
+        fn main() {}
+    """, expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
