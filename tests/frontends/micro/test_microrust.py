@@ -2428,6 +2428,20 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        fn main() -> i32 {
+            let mut n = 0;
+            for i in (0..5).rev() { if i == 3 { continue; } n = n * 10 + i; }
+            assert_eq!(n, 4210);
+            for i in (2..2).rev() { n += i; }
+            for i in (4..=1).rev() { n += i; }
+            assert_eq!(n, 4210);
+            let mut m = 0;
+            for i in (1..=3).rev() { m = m * 10 + i; }
+            assert_eq!(m, 321);
+            0
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

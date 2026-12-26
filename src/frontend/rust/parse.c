@@ -3090,6 +3090,22 @@ static void bind_tuple(RsParser *p, RsBlock *blk, RsTupleBindings *pat, RsTok to
     }
 }
 
+static bool parenthesized_range(RsLexer scan) {
+    if (!mmatch(&scan, RS_TOK_LPAREN)) return false;
+    unsigned depth = 0;
+    while (mcur(&scan)->kind != RS_TOK_EOF) {
+        RsTokKind k = mcur(&scan)->kind;
+        if (!depth && (k == RS_TOK_DOTDOT || k == RS_TOK_DOTDOTEQ)) return true;
+        if (k == RS_TOK_LBRACKET || k == RS_TOK_LPAREN || k == RS_TOK_LBRACE) depth++;
+        if (k == RS_TOK_RBRACKET || k == RS_TOK_RPAREN || k == RS_TOK_RBRACE) {
+            if (!depth) return false;
+            depth--;
+        }
+        madv(&scan);
+    }
+    return false;
+}
+
 static void parse_block(RsParser *p, RsBlock *blk) {
     size_t saved_locals = s_parse_local_count;
     expect(p, RS_TOK_LBRACE);
@@ -3344,6 +3360,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             if (tuple) tuple_pattern(p, &pattern);
             else var = expect(p, RS_TOK_ID);
             expect(p, RS_TOK_IN);
+            bool grouped = parenthesized_range(p->lex);
+            if (grouped) advance(p);
             RsExpr *start_e = parse_expr(p);
             if (cur(p)->kind == RS_TOK_LBRACE) {
                 char *ibuf = (char *)rs_alloc(&p->mod->arena, 32);
@@ -3402,6 +3420,17 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 s->u.for_s.inclusive = false;
             }
             s->u.for_s.end = parse_expr(p);
+            if (grouped) {
+                expect(p, RS_TOK_RPAREN);
+                if (match(p, RS_TOK_DOT)) {
+                    RsTok adaptor = expect(p, RS_TOK_ID);
+                    if (!mg_text_eq(adaptor.text, adaptor.text_len, "rev"))
+                        cf_micro_diag_error_at(adaptor.span.line, adaptor.span.col, "unsupported range adaptor");
+                    expect(p, RS_TOK_LPAREN);
+                    expect(p, RS_TOK_RPAREN);
+                    s->u.for_s.reverse = true;
+                }
+            }
             parse_block(p, &s->u.for_s.body);
             rs_block_push(&p->mod->arena, blk, s);
             continue;

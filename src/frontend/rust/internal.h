@@ -452,6 +452,7 @@ struct RsStmt {
             RsExpr *start;
             RsExpr *end;
             bool inclusive;
+            bool reverse;
             RsBlock body;
         } for_s;
         struct {

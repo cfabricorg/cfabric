@@ -508,27 +508,35 @@ static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
     Value start = typed_expr(l, s->u.for_s.start, t);
     Value end = typed_expr(l, s->u.for_s.end, t);
     Binding i = temporary(l, t);
-    set(l, i, start);
+    bool reverse = s->u.for_s.reverse;
+    set(l, i, reverse ? end : start);
     bind(l, i, false, true);
     unsigned head = label();
     unsigned lanes = l->unroll;
     l->unroll = 1;
     mark(head);
     for (unsigned lane = 0; lane < lanes; lane++) {
-        Wire stop = cmp(s->u.for_s.inclusive ? CC_GT : CC_GE, get(i).w, end.w);
+        Wire current_index = get(i).w;
+        Wire stop = cmp(s->u.for_s.inclusive ? CC_GT : CC_GE,
+                        reverse ? start.w : current_index, reverse ? current_index : end.w);
         branch(OP_BRNZ, stop, loop->end);
+        /* Decrement exclusive ranges only after establishing non-emptiness. */
+        if (reverse && !s->u.for_s.inclusive)
+            write_slot(i.value.w, op2(OP_SUB, current_index, num(1)));
         loop->next = label();
         uint32_t begin = g_cf.node_count;
         block(l, &s->u.for_s.body, scalar(RS_TY_VOID));
-        if (lanes == 1 && !s->u.for_s.inclusive &&
+        if (!reverse && lanes == 1 && !s->u.for_s.inclusive &&
             fold_integer_range(l, &s->u.for_s.body, begin, i.value.w, start.w, end.w)) {
             l->count = loop->base;
             return;
         }
         mark(loop->next);
         Wire current = get(i).w;
-        if (s->u.for_s.inclusive) branch(OP_BRNZ, cmp(CC_EQ, current, end.w), loop->end);
-        write_slot(i.value.w, op2(OP_ADD, current, num(1)));
+        if (s->u.for_s.inclusive)
+            branch(OP_BRNZ, cmp(CC_EQ, current, reverse ? start.w : end.w), loop->end);
+        if (!reverse || s->u.for_s.inclusive)
+            write_slot(i.value.w, op2(reverse ? OP_SUB : OP_ADD, current, num(1)));
     }
     jump(head);
     l->count = loop->base;
