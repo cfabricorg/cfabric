@@ -151,11 +151,13 @@ typedef enum {
     RS_ATTR_UNROLL,
     RS_ATTR_STREAM,
     RS_ATTR_TEST,
-    RS_ATTR_SHOULD_PANIC
+    RS_ATTR_SHOULD_PANIC,
+    RS_ATTR_LANG
 } RsAttrKind;
 
 typedef struct RsAttr {
     RsAttrKind kind;
+    const char *lang_name;
     bool has_arg;
     int arg;
     struct RsAttr *next;

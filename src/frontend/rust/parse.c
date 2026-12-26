@@ -3387,6 +3387,19 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (mg_text_eq(id.text, id.text_len, "lang")) {
+            expect(p, RS_TOK_EQ);
+            RsTok name = expect(p, RS_TOK_STR);
+            expect(p, RS_TOK_RBRACKET);
+            if (!name.text_len)
+                cf_micro_diag_error_at(name.span.line, name.span.col, "empty language item name");
+            RsAttr *attr = rs_alloc(&p->mod->arena, sizeof(*attr));
+            attr->kind = RS_ATTR_LANG;
+            attr->lang_name = mg_arena_copy(&p->mod->arena, name.text, name.text_len);
+            *tail = attr;
+            tail = &attr->next;
+            continue;
+        }
         if (id.text_len == 4 && memcmp(id.text, "test", 4) == 0) {
             if (cur(p)->kind != RS_TOK_RBRACKET)
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
@@ -4828,6 +4841,15 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
     fn.is_public = is_public;
     fn.attrs = attrs;
     for (const RsAttr *a = attrs; a; a = a->next) {
+        if (a->kind == RS_ATTR_LANG) {
+            for (size_t i = 0; i < p->mod->fn_count; i++) {
+                for (const RsAttr *old = p->mod->fns[i].attrs; old; old = old->next) {
+                    if (old->kind == RS_ATTR_LANG && !strcmp(old->lang_name, a->lang_name))
+                        cf_micro_diag_error_at(name.span.line, name.span.col,
+                                               "duplicate language item '%s'", a->lang_name);
+                }
+            }
+        }
         if (a->kind == RS_ATTR_TEST) fn.is_test = true;
         if (a->kind == RS_ATTR_SHOULD_PANIC) fn.is_should_panic = true;
     }

@@ -2252,6 +2252,17 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        #[lang = "contract_build_check_ensures"]
+        pub const fn identity<T>(value: T) -> T { value }
+        fn main() -> i32 { identity(42) - 42 }
+    """)
+    error = run_rs("""
+        #[lang = "duplicate"] fn a() {}
+        #[lang = "duplicate"] fn b() {}
+        fn main() {}
+    """, expect_fail=True)
+    assert "duplicate language item" in error, error
+    run_rs("""
         #[expect(deprecated, reason = "compatibility")]
         fn value() -> i32 { 42 }
         fn main() -> i32 { value() - 42 }
