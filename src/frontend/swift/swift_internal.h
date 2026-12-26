@@ -254,6 +254,7 @@ typedef struct {
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     unsigned char private_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
+    int emitting_json;
     SwSave encoder_body;
     char encoder_name[48];
     int encode_nil[SW_MAX_STRUCT_FIELDS];
@@ -551,6 +552,8 @@ typedef struct {
     uint8_t cap_emitted[CF_RT_CAP_COUNT];
     int arena_ready;
     uint32_t arena_off;
+    int json_ready[2];
+    uint32_t json_off[2];
     int field_arena_ready[2];
     int standard_handles_ready;
     uint32_t standard_handles;

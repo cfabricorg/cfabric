@@ -283,11 +283,12 @@ encodes as JSON `null`. A custom `encode(to:)` can create a keyed container
 using `CodingKeys.self` and write stored fields once each. For nil fields,
 `encode` writes `null` and `encodeIfPresent` omits the key. General control
 flow and arbitrary encoding expressions are unsupported. Encodable fields
-include `Date`, `UUID`, `Int`, `UInt`, `UInt64`, `Bool`, UTF-8 `String`, string enums and nested encodable
-structs. Read `data.count` or iterate over the bytes with `for byte in data`.
-CFabric stores each byte in one word of the 16,384-word field arena and
-reserves the maximum size of the encoded value, allowing six bytes per input
-byte for JSON escapes. Actor handlers allocate directly encoded values in
+include `Double`, `Date`, `UUID`, `Int`, `UInt`, `UInt64`, `Bool`, UTF-8 `String`, string enums and nested encodable
+structs. Arrays and String-keyed dictionaries encode as JSON arrays and
+objects. Nonfinite numbers throw an encoding error. Recursive struct
+encoding is unsupported. Read `data.count` or iterate over the bytes with `for byte in data`.
+CFabric stages the output in a bounded buffer and copies one word per
+encoded byte into the 16,384-word field arena. Actor handlers allocate directly encoded values in
 a separate field arena of the same size. Neither arena reclaims space. Unsupported field encodings fail at compile time.
 Decoding and the Foundation binary ABI are unsupported.
 

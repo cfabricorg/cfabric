@@ -1403,6 +1403,37 @@ print("éA19".wholeMatch(of: /[0-9]+/) == nil)
     assert r.returncode == 0 and r.stdout == prefix + "\n", (r.stdout, r.stderr)
 
 
+def check_json_collections():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Row: Encodable {
+    let ids: [Int]
+    let scores: [Double]
+    let fields: [String: String]
+}
+let row = Row(ids: [1,2,3], scores: [1.25, 2.5], fields: ["a\n":"b\"", "c":"d"])
+let empty = Row(ids: [], scores: [], fields: [:])
+let rows = [row, empty]
+FileHandle.standardOutput.write(try JSONEncoder().encode(rows))
+"""
+    expected = [{"ids": [1, 2, 3], "scores": [1.25, 2.5], "fields": {"a\n": 'b"', "c": "d"}},
+                {"ids": [], "scores": [], "fields": {}}]
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and json.loads(r.stdout) == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "collections"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert json.loads(subprocess.check_output([exe], timeout=10)) == expected
+    r = compiler("--lang=swift", "-e", """import Foundation
+let bad = [1.0, 0.0 / 0.0]
+let result = try? JSONEncoder().encode(bad)
+print(result == nil)
+""")
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+
+
 def check_json_encoder():
     if sys.platform != "darwin":
         return
@@ -2576,6 +2607,7 @@ def run_fast_tier(s2_cases):
     check_long_strings()
     check_multiline_strings()
     check_json_encoder()
+    check_json_collections()
     check_trimming()
     check_static_members()
     check_explicit_initializers()

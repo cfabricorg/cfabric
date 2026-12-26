@@ -1,57 +1,30 @@
 #include "swift_internal.h"
 
-/* Data uses one word per byte in the immutable field arena. Reserve the
- * largest representation before writing. */
-static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *chars, int line) {
-    SwType t = p->types[type];
-    switch (t.kind) {
-    case SW_T_OPTIONAL: {
-        int inner = json_capacity(p, t.inner, words + 1, chars, line);
-        return inner < 4 ? 4 : inner;
+/* Collection lengths are dynamic. Stage one synchronous encoding per
+ * writer, then copy its exact byte count into immutable Data. */
+static uint16_t json_buffer(SwiftParser *p) {
+    int actor = !!p->in_actor_method;
+    if (!p->json_ready[actor]) {
+        const char *name = actor ? "__cf_swift_actor_json" : "__cf_swift_json";
+        p->json_off[actor] = sw_global_alloc(p, name, SW_FIELD_ARENA_WORDS * 8, 8,
+                                             (CType){.base = TY_I64});
+        p->json_ready[actor] = 1;
     }
-    case SW_T_STRING:
-        *chars = sw_node(OP_ADD, FLAG_PURE, 0, *chars, words[1], WIRE_NONE, 0);
-        return 2;
-    case SW_T_ENUM: {
-        SwEnum *en = &p->enums[t.ref];
-        if (!en->codable) sw_die(line, "JSONEncoder requires a Codable string enum");
-        int longest = 0;
-        for (int i = 0; i < en->ncases; i++)
-            if (en->cases[i].raw_len > longest) longest = en->cases[i].raw_len;
-        return 2 + longest * 6;
-    }
-    case SW_T_INT: case SW_T_UINT64: return 20;
-    case SW_T_DATE: return 32;
-    case SW_T_UUID: return 38;
-    case SW_T_BOOL: return 5;
-    case SW_T_STRUCT: {
-        SwStruct *sd = &p->structs[t.ref];
-        if (!sd->codable) sw_die(line, "JSONEncoder requires a Codable struct");
-        if (sd->raw_init && !sd->encoder_body.line)
-            return json_capacity(p, sd->fields[0].type, words, chars, line);
-        int size = 2, emitted = 0;
-        for (int i = 0; i < sd->nfields; i++) {
-            if (sd->coding_keys && sd->key_index[i] < 0) continue;
-            size += (emitted++ != 0) + 3;
-            if (sd->coding_keys) {
-                SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
-                SwEnumCase *key = &keys->cases[sd->key_index[i]];
-                for (int j = 0; j < key->raw_len; j++) {
-                    unsigned char c = key->raw[j];
-                    size += (c < 32 || c == '"' || c == 92) ? 6 : 1;
-                }
-            } else size += (int)strlen(sd->fields[i].name);
-            size += json_capacity(p, sd->fields[i].type, words + sd->field_off[i], chars, line);
-            if (size > SW_FIELD_ARENA_WORDS) sw_die(line, "JSON object exceeds the Swift arena");
-        }
-        return size;
-    }
-    default: sw_die(line, "unsupported JSONEncoder field type");
-    }
-    return 0;
+    return sw_glob_addr(p->json_off[actor]);
+}
+
+static void json_room(uint16_t pos, uint16_t count, int line) {
+    uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, pos, count, WIRE_NONE, 0);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, end,
+                            sw_const(SW_FIELD_ARENA_WORDS), WIRE_NONE, 0);
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
 }
 
 static void json_text(SwiftParser *p, SwVal *data, const char *text, int line) {
+    json_room(data->w[1], sw_const(strlen(text)), line);
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
     int i = 0;
     for (; text[i]; i++)
@@ -81,6 +54,7 @@ static void json_string(SwiftParser *p, SwVal *data, SwVal v, int line) {
         escape = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, escape, match, WIRE_NONE, 0);
     }
     uint16_t at = sw_read_slot(pos);
+    json_room(at, sw_node(OP_MUX, FLAG_PURE, 0, sw_const(6), sw_const(1), escape, 0), line);
     uint16_t dst = sw_array_elem_addr(p, data->w[0], at, line);
     sw_node(OP_BRZ, 0, 0, escape, WIRE_NONE, WIRE_NONE, plain);
     data->w[1] = at;
@@ -107,8 +81,8 @@ static void json_string(SwiftParser *p, SwVal *data, SwVal v, int line) {
 
 /* The default strategy writes reference seconds as a JSON number.
  * 17 significant digits round-trip a finite binary64 value. */
-static void json_date(SwiftParser *p, SwVal *data, SwVal v, unsigned success, int line) {
-    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "encoding Date requires native macOS");
+static void json_double(SwiftParser *p, SwVal *data, SwVal v, unsigned success, int line) {
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "encoding Double or Date requires native macOS");
     uint16_t buf = sw_stack_buffer(p, 32);
     CType params[] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_U64},
                       {.base = TY_I8, .ptr_depth = 1}};
@@ -136,16 +110,57 @@ static void json_date(SwiftParser *p, SwVal *data, SwVal v, unsigned success, in
     len = sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(0), valid, 0);
 
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
+    json_room(data->w[1], len, line);
     sw_unpack_bytes(p, dst, buf, len, line);
     data->w[1] = sw_node(OP_ADD, FLAG_PURE, 0, data->w[1], len, WIRE_NONE, 0);
 }
 
 static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, int line) {
-    if (p->types[v.type].kind == SW_T_DATE) {
-        json_date(p, data, v, success, line);
+    SwType t = p->types[v.type];
+    if (t.kind == SW_T_DATE || t.kind == SW_T_DOUBLE) {
+        json_double(p, data, v, success, line);
         return;
     }
-    SwType t = p->types[v.type];
+    if (t.kind == SW_T_ARRAY || t.kind == SW_T_VALUE_ARRAY || t.kind == SW_T_DICT) {
+        int dict = t.kind == SW_T_DICT;
+        if (dict && t.ref != SW_TYPE_STRING)
+            sw_die(line, "JSONEncoder requires String dictionary keys");
+        int elem = t.kind == SW_T_ARRAY ? SW_TYPE_INT : t.inner;
+        SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
+        int keys = dict ? 2 : 0;
+        json_text(p, data, dict ? "{" : "[", line);
+        unsigned index = sw_new_slot(p->core), pos = sw_new_slot(p->core);
+        sw_write_slot(index, sw_const(0));
+        sw_write_slot(pos, data->w[1]);
+        uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t i = sw_read_slot(index);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, v.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+        uint16_t start = sw_read_slot(pos);
+        data->w[1] = start;
+        json_text(p, data, ",", line);
+        data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, data->w[1], start, i, 0);
+        uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(keys + item.n), WIRE_NONE, 0);
+        uint16_t addr = sw_array_elem_addr(p, v.w[0], offset, line);
+        if (dict) {
+            SwVal key = {.type = SW_TYPE_STRING, .n = 2};
+            for (int j = 0; j < keys; j++)
+                key.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, j * 8);
+            json_string(p, data, key, line);
+            json_text(p, data, ":", line);
+        }
+        for (int j = 0; j < item.n; j++)
+            item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, (keys + j) * 8);
+        json_write(p, data, item, success, line);
+        sw_write_slot(pos, data->w[1]);
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        data->w[1] = sw_read_slot(pos);
+        json_text(p, data, dict ? "}" : "]", line);
+        return;
+    }
     if (t.kind == SW_T_OPTIONAL) {
         unsigned pos = sw_new_slot(p->core);
         uint32_t none = cf_new_label(line), done = cf_new_label(line);
@@ -166,8 +181,12 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
     }
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
+        if (!sd->codable) sw_die(line, "JSONEncoder requires a Codable struct");
+        if (sd->emitting_json) sw_die(line, "recursive struct encoding is unsupported");
+        sd->emitting_json = 1;
         if (sd->raw_init && !sd->encoder_body.line) {
             json_write(p, data, sw_struct_field(p, v, 0), success, line);
+            sd->emitting_json = 0;
             return;
         }
         json_text(p, data, "{", line);
@@ -217,9 +236,11 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
             }
         }
         json_text(p, data, "}", line);
+        sd->emitting_json = 0;
         return;
     }
     if (t.kind == SW_T_ENUM) {
+        if (!p->enums[t.ref].codable) sw_die(line, "JSONEncoder requires a Codable string enum");
         json_string(p, data, sw_enum_raw_string(p, v, line), line);
         return;
     }
@@ -238,9 +259,11 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
         for (int i = 0; i < 2; i++)
             text.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, yes.w[i], no.w[i], v.w[0], 0);
     } else {
+        if (t.kind != SW_T_INT && t.kind != SW_T_UINT64) sw_die(line, "unsupported JSONEncoder field type");
         text = sw_int_to_string(p, v.w[0], t.kind == SW_T_UINT64, line);
     }
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
+    json_room(data->w[1], text.w[1], line);
     sw_array_copy_dynamic(p, dst, text.w[0], text.w[1], line);
     data->w[1] = sw_node(OP_ADD, FLAG_PURE, 0, data->w[1], text.w[1], WIRE_NONE, 0);
     if (t.kind == SW_T_UUID) json_text(p, data, "\"", line);
@@ -251,19 +274,17 @@ SwVal sw_json_encode(SwiftParser *p, int line) {
     SwVal value = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     if (value.type < 0) sw_die(line, "expected an encodable value");
-    uint16_t chars = sw_const(0);
-    int fixed = json_capacity(p, value.type, value.w, &chars, line);
-    /* A single ASCII control character may need six bytes. The number of
-     * strings is bounded by the flattened struct width. */
-    uint16_t escaped = sw_node(OP_MUL, FLAG_PURE, 0, chars, sw_const(6), WIRE_NONE, 0);
-    uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, escaped, sw_const(fixed), WIRE_NONE, 0);
     int type = sw_type_intern(p, SW_T_DATA, 0, 0);
     SwVal data = {.type = type, .n = 2};
-    data.w[0] = sw_field_arena_alloc_words(p, capacity, line);
+    data.w[0] = json_buffer(p);
     data.w[1] = sw_const(0);
     unsigned success = sw_new_slot(p->core);
     sw_write_slot(success, sw_const(1));
     json_write(p, &data, value, success, line);
+    uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, data.w[1], sw_const(1), data.w[1], 0);
+    uint16_t bytes = sw_field_arena_alloc_words(p, size, line);
+    sw_array_copy_dynamic(p, bytes, data.w[0], data.w[1], line);
+    data.w[0] = bytes;
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
     SwVal out = {.type = result, .n = 3, .w = {sw_read_slot(success), data.w[0], data.w[1]}};
     return sw_effect_result(p, out, p->try_mode, line);

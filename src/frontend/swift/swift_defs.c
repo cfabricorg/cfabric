@@ -616,8 +616,11 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
     case SW_T_DATE: case SW_T_UUID: case SW_T_ARRAY: return 1;
-    case SW_T_DOUBLE: case SW_T_URL: return !coding;
-    case SW_T_DICT: return !coding && sw_derivable_field(p, p->types[type].inner, 0);
+    case SW_T_DOUBLE: return 1;
+    case SW_T_URL: return !coding;
+    case SW_T_DICT:
+        return (!coding || p->types[type].ref == SW_TYPE_STRING) &&
+               sw_derivable_field(p, p->types[type].inner, coding);
     case SW_T_ENUM: {
         SwEnum *en = &p->enums[p->types[type].ref];
         return coding ? en->codable : en->equatable || !en->has_payload;

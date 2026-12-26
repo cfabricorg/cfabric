@@ -722,7 +722,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_BOOL: case SW_T_STRING: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
-        case SW_T_STRUCT: case SW_T_ENUM:
+        case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
         }
