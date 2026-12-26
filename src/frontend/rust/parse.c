@@ -3359,6 +3359,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 3 && memcmp(id.text, "doc", 3) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
             (id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
+            mg_text_eq(id.text, id.text_len, "expect") ||
             (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
             (id.text_len == 4 && memcmp(id.text, "deny", 4) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "forbid", 6) == 0) ||
@@ -3421,7 +3422,8 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             continue;
         }
         else if ((id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
-                 (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
+                 mg_text_eq(id.text, id.text_len, "expect") ||
+            (id.text_len == 4 && memcmp(id.text, "warn", 4) == 0) ||
                  (id.text_len == 4 && memcmp(id.text, "deny", 4) == 0) ||
                  (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0) ||
                  (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||

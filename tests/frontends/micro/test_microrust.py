@@ -2245,6 +2245,11 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        #[expect(deprecated, reason = "compatibility")]
+        fn value() -> i32 { 42 }
+        fn main() -> i32 { value() - 42 }
+    """)
+    run_rs("""
         #![feature(decl_macro, const_trait_impl,)]
         pub macro answer() { 42 }
         fn main() -> i32 { answer!() - 42 }
