@@ -2017,6 +2017,13 @@ def test_const_impl():
 
 
 def test_cfg_skip_and_extern_crate():
+    many = ", ".join(f'feature = "x{i}"' for i in range(100))
+    run_rs(f"""
+        #[cfg(any({many}, all()))]
+        fn first() -> i32 {{ 21 }}
+        cfg_select! {{ any({many}, all()) => {{ fn second() -> i32 {{ 21 }} }} }}
+        fn main() -> i32 {{ first() + second() - 42 }}
+    """)
     run_rs("""
         #[cfg(any())] pub async unsafe fn cleanup<T: ?Sized>(p: *mut T) {}
         #[cfg(any())] async fn other() {}

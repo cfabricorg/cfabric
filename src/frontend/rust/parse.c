@@ -3251,22 +3251,8 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
         expect(p, RS_TOK_LBRACKET);
         RsTok id = expect(p, RS_TOK_ID);
         if (id.text_len == 3 && memcmp(id.text, "cfg", 3) == 0) {
-            RsTok toks[64];
-            size_t count = 0;
-            int depth_b = 1;
-            while (depth_b > 0 && cur(p)->kind != RS_TOK_EOF) {
-                if (cur(p)->kind == RS_TOK_LBRACKET) depth_b++;
-                else if (cur(p)->kind == RS_TOK_RBRACKET) {
-                    depth_b--;
-                    if (depth_b == 0) break;
-                }
-                if (count < sizeof(toks) / sizeof(toks[0]))
-                    toks[count++] = *cur(p);
-                advance(p);
-            }
+            if (!rs_cfg_eval_attribute(&p->lex) && out_enabled) *out_enabled = 0;
             expect(p, RS_TOK_RBRACKET);
-            if (!rs_cfg_eval_tokens(toks, count) && out_enabled)
-                *out_enabled = 0;
             continue;
         }
         int skip_attr = (out_enabled && !*out_enabled) ||
@@ -5589,19 +5575,11 @@ static const char *macro_cfg_select(const char *open, bool items, char **out,
     while (*p && *p != close) {
         RsLexer lex;
         rs_lex_init(&lex, p);
-        RsTok tokens[256];
-        size_t count = 0;
-        while (lex.cur.kind != RS_TOK_FATARROW) {
-            if (lex.cur.kind == RS_TOK_EOF || count == sizeof(tokens) / sizeof(*tokens))
-                cf_micro_diag_error_at(lex.cur.span.line, lex.cur.span.col,
-                                       "invalid cfg_select predicate");
-            tokens[count++] = lex.cur;
-            madv(&lex);
-        }
-        RsCfgEval eval = {.toks = tokens, .count = count};
-        bool fallback = count == 1 && mg_text_eq(tokens[0].text, tokens[0].text_len, "_");
+        RsCfgEval eval = {.lex = &lex};
+        bool fallback = mg_text_eq(lex.cur.text, lex.cur.text_len, "_");
+        if (fallback) madv(&lex);
         bool matches = fallback || cfg_eval_expr(&eval);
-        if (!fallback && eval.pos != count)
+        if (lex.cur.kind != RS_TOK_FATARROW)
             cfg_fail_at(&eval, cfg_peek(&eval), "unexpected token before =>");
         p = macro_space(p + lex.pos);
         bool block = *p == '{';

@@ -114,18 +114,16 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
 }
 
 typedef struct {
-    const RsTok *toks;
-    size_t count;
-    size_t pos;
+    RsLexer *lex;
     int failed;
 } RsCfgEval;
 
 static const RsTok *cfg_peek(const RsCfgEval *e) {
-    return e->pos < e->count ? &e->toks[e->pos] : NULL;
+    return &e->lex->cur;
 }
 
 static void cfg_advance(RsCfgEval *e) {
-    if (e->pos < e->count) e->pos++;
+    rs_lex_next(e->lex);
 }
 
 static void cfg_fail_at(RsCfgEval *e, const RsTok *tok, const char *message) {
@@ -213,11 +211,8 @@ static int cfg_eval_expr(RsCfgEval *e) {
     return rs_cfg_match(key, klen, NULL, 0, 0);
 }
 
-static int rs_cfg_eval_tokens(const RsTok *toks, size_t count) {
-    RsCfgEval eval;
-    memset(&eval, 0, sizeof(eval));
-    eval.toks = toks;
-    eval.count = count;
+static int rs_cfg_eval_attribute(RsLexer *lex) {
+    RsCfgEval eval = {.lex = lex};
     if (!cfg_match_kind(&eval, RS_TOK_LPAREN)) {
         cfg_fail_at(&eval, cfg_peek(&eval), "expected '(' after cfg");
         return 0;
@@ -228,7 +223,7 @@ static int rs_cfg_eval_tokens(const RsTok *toks, size_t count) {
         cfg_fail_at(&eval, cfg_peek(&eval), "expected ')'");
         return 0;
     }
-    if (eval.pos != eval.count) {
+    if (lex->cur.kind != RS_TOK_RBRACKET) {
         cfg_fail_at(&eval, cfg_peek(&eval), "unexpected trailing tokens");
         return 0;
     }

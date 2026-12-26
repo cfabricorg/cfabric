@@ -349,7 +349,13 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
             cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                                    "expected '[' after '#'");
         madv(lex);
-        RsTok toks[64];
+        if (mcur(lex)->kind == RS_TOK_ID && mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "cfg")) {
+            madv(lex);
+            if (!rs_cfg_eval_attribute(lex)) enabled = 0;
+            madv(lex);
+            continue;
+        }
+        RsTok toks[4];
         size_t count = 0;
         int depth = 1;
         while (depth > 0) {
@@ -380,10 +386,7 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
                                        "expected #[path = \"file.rs\"]");
             *path = toks[2];
         }
-        if (count >= 2 && toks[0].kind == RS_TOK_ID &&
-            mg_text_eq(toks[0].text, toks[0].text_len, "cfg")) {
-            if (!rs_cfg_eval_tokens(toks + 1, count - 1)) enabled = 0;
-        }
+
     }
     return enabled;
 }
