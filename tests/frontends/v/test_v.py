@@ -7110,6 +7110,16 @@ def test_c_extern_globals_and_renames():
     # @[markused] on a __global block, and typed entries without initializers.
     src = "@[markused]\n__global (\n\ta int\n\tb = 2\n)\nfn main() { println(a + b) }\n"
     assert run(CFABRIC, "--lang=v", "-e", src).stdout == "2\n"
+    # volatile record fields (plain and C records) parse and keep their flag.
+    src = "struct SecretByte { mut: volatile value u8 }\nfn main() { mut b := SecretByte{} b.value = 7 println(b.value) }\n"
+    assert run(CFABRIC, "--lang=v", "-e", src).stdout == "7\n"
+    # A C record with no host header definition cannot be probed; lay it out
+    # locally from its V-side field declarations instead of dying.
+    src = (
+        "struct C.point { pub: x i32 y i32 }\n"
+        "fn main() { p := C.point{x: 3, y: 4} println(p.x + p.y) }\n"
+    )
+    assert run(CFABRIC, "--lang=v", "-e", src).stdout == "7\n"
 
 
 def test_c_global_initializers():

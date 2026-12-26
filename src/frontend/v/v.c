@@ -6168,13 +6168,16 @@ static VType declared_c_record_type(VParser *p, VToken name) {
             continue;
         }
         VToken field = field_selector(p, "a C record field", NULL);
+        bool volatile_field = cf_str_eq(field.text, CF_STR_LIT("volatile"));
+        if (volatile_field) field = field_selector(p, "a C record field", NULL);
         if (!c_symbol(c_field_name(field.text))) cf_die(field.line, "V: invalid C record field name");
         VType type = parse_type(p);
         bool inline_array = array_type(type) && array_of(type).length;
         if (array_type(type) && !inline_array)
             cf_die(field.line, "V: C record array fields need a fixed length");
         add_field(record, (VField){.name = field.text, .type = type, .public = true, .mutable = mutable,
-                                   .inline_array = inline_array, .packed_int = type == VT_INT}, field.line);
+                                   .inline_array = inline_array, .packed_int = type == VT_INT,
+                                   .volatile_cell = volatile_field}, field.line);
     }
     p->lex = saved;
     p->file = saved_file;
@@ -6192,13 +6195,39 @@ static VType declared_c_record_type(VParser *p, VToken name) {
         }
         fields[i] = (VCLayoutField){.name = c_field_name(field->name), .size = size};
     }
-    uint32_t alignment;
-    uint16_t files[V_MAX_FILES];
-    size_t file_count = c_header_scope(p->program, p->program->files[declaration.file].module, files);
-    if (!v_probe_c_record(files, file_count, name.text, declaration.c_typedef, fields, count,
-                          &record->size, &alignment) || alignment > 16)
-        cf_die(name.line, "V: cannot resolve host layout for '%s'", record->name);
-    for (uint32_t i = 0; i < count; i++) record->fields[i].offset = fields[i].offset;
+    uint32_t alignment = 1;
+    bool probed = false;
+    if (!(g_cf.cli_flags & CLI_BARE_METAL)) {
+        uint16_t files[V_MAX_FILES];
+        size_t file_count = c_header_scope(p->program, p->program->files[declaration.file].module, files);
+        probed = v_probe_c_record(files, file_count, name.text, declaration.c_typedef, fields, count,
+                                  &record->size, &alignment) &&
+                 alignment >= 1 && alignment <= 16 && (alignment & (alignment - 1)) == 0;
+    }
+    if (probed) {
+        for (uint32_t i = 0; i < count; i++) record->fields[i].offset = fields[i].offset;
+    } else {
+        /* No usable host layout: bare-metal output or a probe that fails
+         * against freestanding headers (e.g. Vinix's pthread.h). Lay the
+         * record out locally from its V-side field declarations with
+         * natural alignment, as native V does, instead of dying. */
+        uint64_t offset = 0;
+        alignment = 1;
+        for (uint32_t i = 0; i < count; i++) {
+            const VField *field = &record->fields[i];
+            uint32_t falign = field->packed_int ? 4 :
+                              field->inline_array ? storage_alignment(array_of(field->type).element) :
+                                                    storage_alignment(field->type);
+            if (!falign) falign = 1;
+            if (falign > alignment) alignment = falign;
+            offset = (offset + falign - 1) & ~(uint64_t)(falign - 1);
+            if (offset + fields[i].size > INT32_MAX)
+                cf_die(name.line, "V: C record '%s' layout is too large", record->name);
+            record->fields[i].offset = (uint32_t)offset;
+            offset += fields[i].size;
+        }
+        record->size = count ? (uint32_t)align_size((uint32_t)offset, alignment) : 0;
+    }
     free(fields);
     record->alignment = alignment;
     record->opaque_c = !count;
@@ -17733,6 +17762,8 @@ static void layout_fields(VParser *p, VRecord *record) {
                 field_mutable |= mut;
             } else p->lex = saved;
         }
+        bool volatile_field = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("volatile"));
+        if (volatile_field) v_advance(&p->lex);
         VLexer start = p->lex;
         VToken field = expect_member_name(p, "a struct field name");
         VLexer bracket = p->lex;
@@ -17760,7 +17791,7 @@ static void layout_fields(VParser *p, VRecord *record) {
         }
         named_fields |= !embedded;
         VField member = {.type = type, .shared = shared, .public = field_public || (embedded && nested->public), .mutable = field_mutable || embedded,
-                         .embedded = embedded && !record->is_union, .name = field.text};
+                         .embedded = embedded && !record->is_union, .name = field.text, .volatile_cell = volatile_field};
         if (take(p, '=')) {
             if (record->is_union && !record->union_default) {
                 record->union_default = record->field_count + 1;
