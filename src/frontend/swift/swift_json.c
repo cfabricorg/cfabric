@@ -27,6 +27,8 @@ static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *ch
     case SW_T_STRUCT: {
         SwStruct *sd = &p->structs[t.ref];
         if (!sd->codable) sw_die(line, "JSONEncoder requires a Codable struct");
+        if (sd->raw_string && !sd->encoder_body.line)
+            return json_capacity(p, SW_TYPE_STRING, words, chars, line);
         int size = 2, emitted = 0;
         for (int i = 0; i < sd->nfields; i++) {
             if (sd->coding_keys && sd->key_index[i] < 0) continue;
@@ -164,6 +166,10 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
     }
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
+        if (sd->raw_string && !sd->encoder_body.line) {
+            json_string(p, data, sw_struct_field(p, v, 0), line);
+            return;
+        }
         json_text(p, data, "{", line);
         uint16_t start = data->w[1];
         int emitted = 0, definite = 0;

@@ -104,6 +104,30 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
+def compare_provider_id(sources, tmp):
+    source = (sources / "AgentModels.swift").read_text()
+    start = source.index("public struct ProviderID:")
+    end = source.index("public struct ProviderCapabilities:", start)
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + r"""
+let typed: ProviderID = "custom"
+print(ProviderID.hello.rawValue, ProviderID.openAI.description)
+print(typed, ProviderID("hello") == ProviderID.hello)
+print("provider=\(typed)")
+let data = try! JSONEncoder().encode(typed)
+for byte in data { print(byte) }
+var values: [ProviderID: Int] = [:]
+values[ProviderID.openAI] = 4
+print(values[ProviderID("openai")]!)
+let ids = Set([typed, ProviderID.hello, ProviderID("hello")])
+print(ids.count, ids.contains(typed))
+""")
+    reference, result = compare_output(main, tmp, "provider-id")
+    if result != reference:
+        raise SystemExit(f"ProviderID mismatch: expected {reference!r}, got {result!r}")
+    print("ProviderID literals, description, encoding and collections matched swiftc", flush=True)
+
+
 def compare_goal_prompt(sources, tmp):
     source = (sources / "AgentGoal.swift").read_text()
     start = source.index('    return """', source.index("public enum AgentGoalPrompt"))
@@ -358,6 +382,7 @@ def main():
         compare_definitions(core, tmp)
         compare_record(core, tmp)
         compare_goal_prompt(core, tmp)
+        compare_provider_id(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 

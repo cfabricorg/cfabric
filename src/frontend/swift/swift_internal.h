@@ -244,6 +244,8 @@ typedef struct {
     int nfields;
     int is_tuple;
     int equatable, codable, decl_line;
+    int hashable, raw_string;
+    SwFunc *description_getter;
     unsigned equality_core;
     int pending_layout, laying_out;
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];

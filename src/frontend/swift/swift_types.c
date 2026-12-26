@@ -704,8 +704,9 @@ int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
 
 int sw_set_type(SwiftParser *p, int elem, int line) {
     if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_UUID &&
-                     p->types[elem].kind != SW_T_URL))
-        sw_die(line, "only Set<String>, Set<UUID> and Set<URL> are supported");
+                     p->types[elem].kind != SW_T_URL &&
+                     !(sw_is_struct(p, elem) && p->structs[p->types[elem].ref].hashable)))
+        sw_die(line, "Set requires String, UUID, URL or a Hashable struct");
     return sw_type_intern(p, SW_T_SET, elem, elem);
 }
 

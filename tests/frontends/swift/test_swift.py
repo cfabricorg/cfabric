@@ -1733,6 +1733,32 @@ print(chat.isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_string_identifiers():
+    source = r"""struct Key: RawRepresentable, Hashable, CustomStringConvertible {
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    var description: String { "key:" + rawValue }
+}
+let item = Key(rawValue: "abc")
+let copy = Key(rawValue: "abc")
+let keys = Set([item, copy])
+var map: [Key: Int] = [:]
+map[copy] = 42
+print(item, "\(copy)")
+print(item == copy, keys.count, map[item]!)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "key:abc key:abc\ntrue 1 42\n", (r.stdout, r.stderr)
+    for bad, reason in (
+        ("struct Bad: RawRepresentable { let value: String }", "rawValue"),
+        ("struct Bad: RawRepresentable { let rawValue: String; init(_ s: String) { self.rawValue = s } }", "init(rawValue:"),
+        ("struct Bad: CustomStringConvertible { var description: Int { 1 } }", "description getter"),
+        ("struct A: Equatable { let n: Int }; struct Bad: Hashable { let a: A }", "cannot synthesize Hashable"),
+    ):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and reason in r.stderr, r.stderr
+
+
 def check_string_literal_initializers():
     source = """enum Defaults { static let label: ID = "later" }
 struct ID: ExpressibleByStringLiteral {
@@ -2426,6 +2452,7 @@ def run_fast_tier(s2_cases):
     check_discardable_result()
     check_private_setters()
     check_struct_getters()
+    check_string_identifiers()
     check_string_literal_initializers()
     check_delegating_initializers()
     check_initializer_labels()

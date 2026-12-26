@@ -666,6 +666,11 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
         uint16_t w = sw_int_wire(p, v, "string interpolation", line);
         return sw_int_to_string(p, w, line);
     }
+    if (sw_is_struct(p, v.type)) {
+        SwStruct *sd = &p->structs[p->types[v.type].ref];
+        if (sd->description_getter)
+            return sw_value_call_method(p, v.type, sd->name, sd->description_getter, v, line);
+    }
     sw_die(line, "string interpolation supports Int and String only in "
            "the S7d subset");
     return (SwVal){0};
@@ -1364,7 +1369,8 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
 int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     if (key < 0 || value < 0) sw_die(line, "cannot infer dictionary entry type");
     SwTKind k = p->types[key].kind;
-    if (k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID && k != SW_T_URL &&
+    if (!(k == SW_T_STRUCT && p->structs[p->types[key].ref].hashable) &&
+        k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID && k != SW_T_URL &&
         k != SW_T_BOOL && k != SW_T_UINT64)
         sw_die(line, "unsupported dictionary key type");
     if (sw_type_has_param(p, value)) sw_die(line, "unsupported dictionary value type");

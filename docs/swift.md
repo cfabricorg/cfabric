@@ -116,7 +116,8 @@ python3 tests/frontends/swift/check_maicore.py ../pmai --scan
 
 Use `var scores: [String: Int] = [:]` or a nonempty literal. Typed struct
 fields also accept `[:]` as a default. Keys can be `Int`, `UInt64`, `Bool`,
-`String` or macOS Foundation `UUID` and file `URL` values. Subscript reads return
+`String`, concrete `Hashable` structs or macOS Foundation `UUID` and file
+`URL` values. Subscript reads return
 optionals. Subscript writes insert or replace, and assigning `nil` removes
 an entry. The subset includes `count`, `isEmpty`, `removeValue(forKey:)`,
 `removeAll()` and iteration over `values`. `Array(d.values)` captures a
@@ -154,9 +155,9 @@ allows up to 63 consuming atoms and 127 live states. Unsupported patterns
 produce a compile error. `firstMatch` and `wholeMatch` require an immediate
 `== nil` or `!= nil` check. Match objects and captures are unavailable.
 
-## String, UUID and URL sets
+## Sets
 
-Immutable `Set<String>`, `Set<UUID>` and `Set<URL>` values support
+Immutable sets of `String`, `UUID`, file `URL` and concrete `Hashable` structs support
 array literals, construction from matching arrays, empty constructors,
 membership with `contains`, `count`, `isEmpty`,
 iteration and order-independent equality. Construction removes duplicates
@@ -199,6 +200,14 @@ Concrete structs conforming to `ExpressibleByStringLiteral` can implement
 `init(stringLiteral: String)` to convert a plain string literal in a typed
 binding, a static constant or a function argument. Interpolated strings and
 values already bound as `String` do not receive this conversion.
+
+A `RawRepresentable` struct can wrap a single stored `rawValue: String`
+and supply a nonfailable `init(rawValue:)`. Default JSON encoding for
+these wrappers emits the string itself. A `CustomStringConvertible`
+struct can supply a computed `description: String` for printing and
+interpolation. `Hashable` structs support equality and linear collection
+lookup. General hashing APIs are unsupported.
+
 A struct initializer can delegate with a single `self.init(...)` call.
 The target evaluates field defaults. Cyclic delegation is rejected.
 Struct initializers can overload by argument labels, including `_` and

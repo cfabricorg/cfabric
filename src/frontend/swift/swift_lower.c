@@ -842,6 +842,10 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     }
     if (t->kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t->ref];
+        if (sd->description_getter) {
+            sw_print_value(p, SW_TYPE_STRING, sw_stringify(p, value, line), line);
+            return;
+        }
         char head[96];
         if (sd->is_tuple) {
             sw_print_text(p, "(");

@@ -22,7 +22,9 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
         int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
-                      (!strcmp(kind, "struct") && !strcmp(pname, "ExpressibleByStringLiteral"));
+                      (!strcmp(kind, "struct") && (!strcmp(pname, "ExpressibleByStringLiteral") ||
+                       !strcmp(pname, "RawRepresentable") || !strcmp(pname, "Hashable") ||
+                       !strcmp(pname, "CustomStringConvertible")));
         SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
         int raw = en && en->string_raw;
         if (raw && !strcmp(pname, "CodingKey")) {
@@ -1071,6 +1073,9 @@ void sw_struct_def(SwiftParser *p) {
     p->struct_count++;
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, sd->protos, &sd->nproto, "struct", sd->name, line);
+    /* Collection declarations may use this key before layout validation. */
+    for (int j = 0; j < sd->nproto; j++)
+        if (!strcmp(p->protocols[sd->protos[j]].name, "Hashable")) sd->hashable = 1;
     p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -1460,6 +1465,19 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
     p->lex = saved;
 }
 
+/* Sets and dictionaries use equality-based linear lookup. Reject fields
+ * whose equality alone would not satisfy Swift's Hashable requirement. */
+static int sw_hashable_field(SwiftParser *p, int type) {
+    SwType t = p->types[type];
+    switch (t.kind) {
+    case SW_T_OPTIONAL: case SW_T_VALUE_ARRAY: case SW_T_SET:
+        return sw_hashable_field(p, t.inner);
+    case SW_T_STRUCT: return p->structs[t.ref].hashable;
+    case SW_T_ENUM: return !p->enums[t.ref].has_payload;
+    default: return sw_derivable_field(p, type, 0);
+    }
+}
+
 void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
     if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
@@ -1475,17 +1493,33 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     }
     for (int i = 0; i < sd->nproto; i++) {
         const char *name = p->protocols[sd->protos[i]].name;
+        if (!strcmp(name, "RawRepresentable")) {
+            if (sd->nfields != 1 || strcmp(sd->fields[0].name, "rawValue") ||
+                sd->fields[0].type != SW_TYPE_STRING)
+                sw_die(line, "RawRepresentable requires a single stored rawValue: String");
+            for (SwInitializer *init = sd->initializers; init; init = init->next)
+                if (init->nparams == 1 && !strcmp(init->labels[0], "rawValue") &&
+                    init->types[0] == SW_TYPE_STRING) sd->raw_string = 1;
+            if (!sd->raw_string) sw_die(line, "RawRepresentable requires init(rawValue: String)");
+        }
+        if (!strcmp(name, "CustomStringConvertible")) {
+            int mi = sw_struct_method_index(sd, "description");
+            if (mi < 0 || !sd->methods[mi].is_getter || sd->methods[mi].ret_type != SW_TYPE_STRING)
+                sw_die(line, "CustomStringConvertible requires a String description getter");
+            sd->description_getter = &sd->methods[mi];
+        }
         int coding = sw_encoding_protocol(name);
         if (coding && sd->encoder_body.line) continue;
         if (!strcmp(name, "Equatable") && sd->equality_core) continue;
-        if (!coding && strcmp(name, "Equatable")) continue;
+        if (!coding && strcmp(name, "Equatable") && strcmp(name, "Hashable")) continue;
         for (int j = 0; j < sd->nfields; j++) {
             if (coding && sd->coding_keys && sd->key_index[j] < 0) {
                 if (strcmp(name, "Encodable") && sd->defaults[j].kind == SW_EOF && !sw_is_optional(p, sd->fields[j].type))
                     sw_die(line, "missing coding key for field '%s'", sd->fields[j].name);
                 continue;
             }
-            if (!sw_derivable_field(p, sd->fields[j].type, coding))
+            if (!strcmp(name, "Hashable") ? !sw_hashable_field(p, sd->fields[j].type) :
+                !sw_derivable_field(p, sd->fields[j].type, coding))
                 sw_die(line, "cannot synthesize %s for field '%s'", name, sd->fields[j].name);
         }
     }
@@ -1724,7 +1758,8 @@ void sw_resolve_protocols(SwiftParser *p) {
                     sw_die(sd->decl_line, "'%s' requires init(stringLiteral: String)", sd->name);
             }
             if (sw_encoding_protocol(name)) sd->codable = 1;
-            if (!strcmp(name, "Equatable")) sd->equatable = 1;
+            if (!strcmp(name, "Hashable")) sd->hashable = 1;
+            if (!strcmp(name, "Equatable") || sd->hashable) sd->equatable = 1;
         }
     }
     for (int i = 0; i < p->type_count; i++)
