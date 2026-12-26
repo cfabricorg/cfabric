@@ -1570,6 +1570,16 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
+            sw_expect_sym(p, "(");
+            uint16_t x = sw_int_wire(p, sw_expr(p, 1), "range element", line);
+            sw_expect_sym(p, ")");
+            uint16_t lo = sw_compare(CC_GE, x, v.w[0]);
+            uint16_t hi = sw_compare(p->types[v.type].inner ? CC_LE : CC_LT, x, v.w[1]);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1};
+            v.w[0] = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, lo, hi, WIRE_NONE, 0);
+            continue;
+        }
         if (sw_is_string(p, v.type)) {
             int is_call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
             if (!strcmp(field, "count")) {

@@ -80,6 +80,12 @@ print(choose(0) ?? 99)
 print((false ? 1 : nil) ?? 99)""")
     assert r.returncode == 0 and r.stdout == '1\n3\n99\n99\n', (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """print((0..<3).contains(3))
+print((0...3).contains(3))
+print((-1..<1).contains(-1))
+print((0..<0).contains(0))""")
+    assert r.returncode == 0 and r.stdout == 'false\ntrue\ntrue\nfalse\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)
