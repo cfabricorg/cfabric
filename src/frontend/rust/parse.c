@@ -643,6 +643,14 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             cf_micro_diag_error_at(id.span.line, id.span.col, "%s",
                                    err[0] ? err : "invalid type path");
         if (rc > 0) {
+            if (res.kind == RS_MG_ITEM_PRIMITIVE) {
+                RsTypeKind primitive = rs_parse_type_name(res.mangled, res.mlen);
+                if (primitive == RS_TY_INFER)
+                    cf_micro_diag_error_at(id.span.line, id.span.col,
+                                           "unsupported primitive type '%.*s'",
+                                           (int)res.mlen, res.mangled);
+                return primitive;
+            }
             if (res.kind == RS_MG_ITEM_ALIAS ||
                 res.kind == RS_MG_ITEM_STRUCT ||
                 res.kind == RS_MG_ITEM_ENUM) {

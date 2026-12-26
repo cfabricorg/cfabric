@@ -18,7 +18,8 @@ enum {
     RS_MG_ITEM_FOREIGN_STATIC,
     RS_MG_ITEM_TRAIT,
     RS_MG_ITEM_MODULE,
-    RS_MG_ITEM_ALIAS
+    RS_MG_ITEM_ALIAS,
+    RS_MG_ITEM_PRIMITIVE
 };
 
 enum {
@@ -1486,6 +1487,14 @@ static void mg_resolve_imports(RsModule *mod) {
             int rc = mg_lookup_path(use->module, use->segs, use->lens,
                                     use->seg_count, &target, error,
                                     sizeof(error));
+            if (!rc && use->seg_count == 1 &&
+                (rs_parse_type_name(use->segs[0], use->lens[0]) != RS_TY_INFER ||
+                 mg_text_eq(use->segs[0], use->lens[0], "char") ||
+                 mg_text_eq(use->segs[0], use->lens[0], "str"))) {
+                target = (RsMgResolved){.kind = RS_MG_ITEM_PRIMITIVE,
+                                        .mangled = use->segs[0], .mlen = use->lens[0]};
+                rc = 1;
+            }
             if (rc < 0 && !use->is_glob) {
                 /* A private type-namespace item can coexist with a public
                  * function. Retry only the terminal value name. */

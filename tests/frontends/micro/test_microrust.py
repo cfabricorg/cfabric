@@ -1722,6 +1722,12 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        mod primitive { pub use i32; pub use bool; }
+        use primitive::i32 as Int;
+        fn result(t: primitive::bool) -> Int { if t { 42 } else { 0 } }
+        fn main() -> i32 { result(true) - 42 }
+    """)
+    run_rs("""
         mod defs { pub(crate) macro add($n:expr) { $n + 2 } }
         use defs::add;
         fn main() -> i32 { add!(40) - 42 }
