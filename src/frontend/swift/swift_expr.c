@@ -1324,6 +1324,34 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     return result;
 }
 
+/* Darwin CLOCK_MONOTONIC includes time asleep, unlike CLOCK_UPTIME_RAW. */
+static SwVal sw_clock_now(SwiftParser *p, int line) {
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "ContinuousClock requires native macOS");
+    uint16_t clock_id = sw_const(6); /* Darwin clockid_t CLOCK_MONOTONIC */
+    CType type = {.base = TY_I32};
+    SwVal instant = {.type = sw_type_intern(p, SW_T_INSTANT, 0, 0), .n = 1};
+    instant.w[0] = sw_extern_call(p, "clock_gettime_nsec_np", (CType){.base = TY_U64},
+                                  &clock_id, 1, &type, line);
+    return instant;
+}
+
+static SwVal sw_duration(SwiftParser *p, int line) {
+    sw_expect_sym(p, ".");
+    SwToken unit = p->lex.t;
+    int factor = !strcmp(unit.text, "seconds") ? 1000000000 :
+                 !strcmp(unit.text, "milliseconds") ? 1000000 :
+                 !strcmp(unit.text, "microseconds") ? 1000 :
+                 !strcmp(unit.text, "nanoseconds") ? 1 : 0;
+    if (unit.kind != SW_ID || !factor) sw_die(line, "expected a duration unit");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_INT, line);
+    sw_expect_sym(p, ")");
+    SwVal out = {.type = sw_type_intern(p, SW_T_DURATION, 0, 0), .n = 1};
+    out.w[0] = sw_node(OP_MUL, FLAG_PURE, 0, value.w[0], sw_const(factor), WIRE_NONE, 0);
+    return out;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -1492,6 +1520,17 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, sline);
+        }
+        if (cf_target_darwin() && !strcmp(tok.text, "ContinuousClock")) {
+            if (sw_accept_sym(p, "(")) {
+                sw_expect_sym(p, ")");
+                return (SwVal){.type = sw_type_intern(p, SW_T_CLOCK, 0, 0), .n = 1, .w = {sw_const(0)}};
+            }
+            sw_expect_sym(p, ".");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "now"))
+                sw_die(line, "expected ContinuousClock.now");
+            sw_next(&p->lex);
+            return sw_clock_now(p, line);
         }
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
@@ -1785,6 +1824,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_CONTINUATION && !strcmp(field, "resume")) {
             v = sw_resume(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CLOCK && !strcmp(field, "now")) {
+            v = sw_clock_now(p, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
@@ -2303,6 +2346,19 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                    !strcmp(op, "/") || !strcmp(op, "%");
     int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
                    !strcmp(op, ">") || !strcmp(op, ">=");
+    int left_time = left.type >= 0 && p->types[left.type].kind == SW_T_INSTANT;
+    int right_time = right.type >= 0 && p->types[right.type].kind == SW_T_INSTANT;
+    if (left_time || right_time) {
+        if (left_time && right.type >= 0 && p->types[right.type].kind == SW_T_DURATION &&
+            (!strcmp(op, "+") || !strcmp(op, "-"))) {
+            SwVal out = {.type = left.type, .n = 1};
+            out.w[0] = sw_node(*op == '+' ? OP_ADD : OP_SUB, FLAG_PURE, 0,
+                               left.w[0], right.w[0], WIRE_NONE, 0);
+            return out;
+        }
+        if (!left_time || !right_time || (!is_order && !is_eq))
+            sw_die(line, "unsupported ContinuousClock.Instant operation");
+    }
     int unsigned_type = -1;
     if (left.type >= 0 && p->types[left.type].kind == SW_T_UINT64) unsigned_type = left.type;
     if (right.type >= 0 && p->types[right.type].kind == SW_T_UINT64) unsigned_type = right.type;
@@ -2443,7 +2499,11 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
             left = sw_short_circuit(p, left, op.text, prec, op.line);
             continue;
         }
-        SwVal right = sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
+        int duration = left.type >= 0 && p->types[left.type].kind == SW_T_INSTANT &&
+                       (!strcmp(op.text, "+") || !strcmp(op.text, "-")) &&
+                       p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".");
+        SwVal right = duration ? sw_duration(p, op.line) :
+                      sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
     if (minprec == 1 && sw_accept_sym(p, "?"))

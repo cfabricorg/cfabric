@@ -742,6 +742,17 @@ int sw_parse_type(SwiftParser *p) {
                 sw_die(aline, "unexpected associated type access");
             }
         }
+        if (!resolved && !strcmp(name, "ContinuousClock") && cf_target_darwin()) {
+            SwTKind kind = SW_T_CLOCK;
+            if (sw_accept_sym(p, ".")) {
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Instant"))
+                    sw_die(line, "expected ContinuousClock.Instant");
+                sw_next(&p->lex);
+                kind = SW_T_INSTANT;
+            }
+            t = sw_type_intern(p, kind, 0, 0);
+            resolved = 1;
+        }
         if (!resolved && !strcmp(name, "CheckedContinuation") && cf_target_darwin()) {
             t = sw_continuation_type(p, line);
             resolved = 1;
@@ -808,6 +819,9 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
+    else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
+    else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");
+    else if (ty->kind == SW_T_DURATION) snprintf(out, cap, "Duration");
     else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "NSLock");
     else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");
     else if (ty->kind == SW_T_OPTIONAL) {

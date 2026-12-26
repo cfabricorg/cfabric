@@ -151,6 +151,16 @@ print(job ?? -1)
 
 def check_properties():
     if sys.platform == "darwin":
+        r = compiler("--lang=swift", "-e", """let clock = ContinuousClock()
+let first: ContinuousClock.Instant = clock.now
+let later = first + .seconds(2)
+print(first < later)
+print(first + .milliseconds(2000) == later)
+print(later - .seconds(2) == first)
+print(ContinuousClock.now >= first)
+""")
+        assert r.returncode == 0 and r.stdout == "true\n" * 4, (r.stdout, r.stderr)
+
         r = compiler("--lang=swift", "-e", """import Foundation
 final class Inbox {
     private let lock = NSLock()
