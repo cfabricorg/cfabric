@@ -171,6 +171,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg remove <dep>` | Remove a dependency |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
+| `cfpkg import-swiftpm [--print] [path]` | Convert a local SwiftPM executable to `cfabric.toml` |
 | `cfpkg import-cargo [options]` | Convert Cargo manifests to `cfabric.toml` |
 | `cfpkg import-pyproject [options]` | Convert PEP 621 `pyproject.toml` manifests to `cfabric.toml` |
 | `cfpkg help <command>` | Show command help |
@@ -412,6 +413,32 @@ produce `.v` files under `rtl/` and cannot be run directly.
 - Supports `--root <dir>`, `--profile`, `--bin`, `--target`, `--features`,
   `--no-default-features`, `--all-features`, `--cfabric`.
 - Only native targets are supported; library targets cannot be installed.
+
+## import-swiftpm
+
+Run `cfpkg import-swiftpm` in a trusted Swift package directory or pass the
+directory or its `Package.swift` path. SwiftPM evaluates the manifest as
+Swift code. The importer calls `swift package dump-package` for settings
+and `swift package describe --type json` for the resolved source path.
+Use `--print` or `--dry-run` to preview. Existing manifests are preserved.
+
+```sh
+cd examples/swift
+../../cfpkg import-swiftpm --print
+../../cfpkg run
+swift run Dice
+```
+
+The importer supports one executable target with one Swift source file,
+no dependencies, plugins or resources, and unconditional
+`.linkedFramework("Security")` style settings. It uses the target name
+for the binary and assigns version `0.1.0` because the package manifest
+does not declare its own release version. The source must also fit
+[CFabric's Swift subset](swift.md).
+
+For a native macOS executable, put `frameworks = ["Security", "Network"]`
+in `[package]` to pass one `-framework` argument per library at link time.
+Framework linking alone does not provide Swift declarations for SDK APIs.
 
 ## Cargo import (`import-cargo`)
 

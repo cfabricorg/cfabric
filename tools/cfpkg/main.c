@@ -31,6 +31,7 @@ static void print_help(FILE *out) {
           "  package          Create a source archive for a standalone package\n"
           "  install          Build and install package binaries\n"
           "  uninstall        Remove files installed by a native cc build\n"
+          "  import-swiftpm   Convert a local SwiftPM executable to cfabric.toml\n"
           "  import-cargo     Convert a Cargo.toml manifest to cfabric.toml\n"
           "  import-pyproject Convert a pyproject.toml manifest to cfabric.toml\n"
           "  import-requirements Fetch PyPI deps from requirements.txt into vendor/\n"
@@ -124,6 +125,7 @@ int main(int argc, char **argv) {
             return cfpkg_cmd_package(sub_argc, sub_argv);
         if (!strcmp(cmd, "install"))
             return cfpkg_cmd_install(sub_argc, sub_argv, argv[0]);
+        if (!strcmp(cmd, "import-swiftpm")) return cfpkg_cmd_import_swiftpm(sub_argc, sub_argv);
         if (!strcmp(cmd, "import-cargo"))
             return cfpkg_cmd_import_cargo(sub_argc, sub_argv);
         if (!strcmp(cmd, "import-pyproject"))
@@ -167,6 +169,7 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "remove")) return cfpkg_cmd_remove(argc, argv);
     if (!strcmp(arg, "package")) return cfpkg_cmd_package(argc, argv);
     if (!strcmp(arg, "install")) return cfpkg_cmd_install(argc, argv, argv[0]);
+    if (!strcmp(arg, "import-swiftpm")) return cfpkg_cmd_import_swiftpm(argc, argv);
     if (!strcmp(arg, "import-cargo")) return cfpkg_cmd_import_cargo(argc, argv);
     if (!strcmp(arg, "import-pyproject")) return cfpkg_cmd_import_pyproject(argc, argv);
     if (!strcmp(arg, "import-requirements")) return cfpkg_cmd_import_requirements(argc, argv);

@@ -13,6 +13,41 @@ cfabric --lang=swift -e 'var i = 0; var s = 0; while i < 10 { s = s + i; i = i +
 cfabric --verilog --tb --lang=swift -e 'func fact(_ n: Int) -> Int { if n < 2 { return 1 }; return n * fact(n - 1) }; print(fact(10))'
 ```
 
+## macOS frameworks and C calls
+
+The [dice example](../examples/swift/dice.swift) uses the same source with
+CFabric and Apple Swift. Run these commands from the repository root on macOS.
+
+```sh
+./cfabric examples/swift/dice.swift
+./cfabric -o /tmp/dice examples/swift/dice.swift -framework Security
+/tmp/dice
+swift examples/swift/dice.swift
+swift run --package-path examples/swift Dice
+(cd examples/swift && ../../cfpkg run)
+```
+
+The JIT resolves `SecRandomCopyBytes` from Security.framework. For a native
+executable, `-framework Security` passes the dependency to the system linker.
+Repeat `-framework` for additional libraries. With `-c`, supply frameworks
+at the final link step. See [SwiftPM import](cfpkg.md#import-swiftpm).
+
+The Swift frontend recognizes one Security binding,
+`SecRandomCopyBytes(kSecRandomDefault, count, &variable)`. The count must be
+a literal from 0 through 8 and the destination must be a mutable 64-bit
+`Int`. The compiler copies that word to stack storage and back, preserving
+bytes outside the requested range. The sample checks the return status and
+discards values 252 through 255 so each die face has 42 possible byte values.
+General SDK module imports, Swift overlays and Objective-C dispatch remain
+unsupported.
+
+For a separate C implementation, CFabric also accepts Apple's experimental
+`@_extern(c) func add(_ x: Int, _ y: Int) -> Int` syntax. Use an exact C
+symbol name and signed 64-bit parameters and result. Build both files with
+`./cfabric -o /tmp/app main.swift add.c`. Apple Swift requires
+`-enable-experimental-feature Extern` and a linked C implementation for
+this declaration. The dice app needs neither.
+
 ## Subset
 
 S1 (the five benchmark kernels use only this):

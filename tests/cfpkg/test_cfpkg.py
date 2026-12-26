@@ -78,7 +78,7 @@ def test_help():
 
 
 def test_help_command():
-    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import-cargo"):
+    for command in ("new", "init", "build", "run", "check", "test", "clean", "tree", "metadata", "add", "remove", "package", "install", "import-cargo", "import-swiftpm"):
         res = run([command, "--help"])
         assert res.returncode == 0, f"{command} --help failed: {res.stderr!r}"
         assert res.stdout.startswith(f"Usage: cfpkg {command}"), res.stdout
@@ -3685,6 +3685,32 @@ def test_watch_workspace_members():
             proc.wait(timeout=10)
 
 
+def test_import_swiftpm():
+    if not shutil.which("swift"):
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        sample = ROOT / "examples/swift"
+        for name in ("Package.swift", "dice.swift"):
+            shutil.copy(sample / name, root)
+        dest = root / "cfabric.toml"
+        expected = (sample / dest.name).read_text()
+        r = run(["import-swiftpm", "--print", str(root / "Package.swift")])
+        assert r.returncode == 0 and r.stdout == expected and not dest.exists(), r
+        r = run(["import-swiftpm"], root)
+        assert r.returncode == 0 and dest.read_text() == expected, r.stderr
+        r = run(["import-swiftpm"], root)
+        assert r.returncode != 0 and "already exists" in r.stderr, r.stderr
+        if sys.platform == "darwin":
+            r = run(["run"], root)
+            assert r.returncode == 0 and int(r.stdout) in range(1, 7), r.stderr
+        package = root / "Package.swift"
+        package.write_text(package.read_text().replace(".executableTarget(", ".target("))
+        r = run(["import-swiftpm", "--print"], root)
+        assert r.returncode != 0 and "one SwiftPM executable" in r.stderr, r.stderr
+        assert dest.read_text() == expected
+
+
 def test_frameworks():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3706,6 +3732,7 @@ def main():
         print(f"missing cfpkg binary: {CFPKG} (run: make cfpkg)", file=sys.stderr)
         return 1
     tests = [
+        test_import_swiftpm,
         test_frameworks,
         test_version,
         test_help,

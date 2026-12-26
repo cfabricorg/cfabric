@@ -22,7 +22,7 @@ sources = ["src/doc/*.c", "src/lsp/json.c", "src/index/*.c"]
 [[bin]]
 name = "cfpkg"
 path = "tools/cfpkg/main.c"
-sources = ["tools/cfpkg/*.c"]
+sources = ["tools/cfpkg/*.c", "src/lsp/json.c"]
 
 [lib]
 name = "cfabric"
