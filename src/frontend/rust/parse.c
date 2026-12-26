@@ -10502,6 +10502,38 @@ bool saved_nobb = s_no_binary_after_block;
                            "expected expression, got %s", rs_tok_name(tok.kind));
     return rs_new_expr(&p->mod->arena, RS_EXPR_DEFAULT, tok.span);
 }
+
+/* Materialize the endpoints and needle once, in source order. */
+static RsExpr *range_contains(RsParser *p, RsExpr *range, RsExpr *needle) {
+    RsSpan span = range->span;
+    RsExpr *start = range->u.range_expr.lo;
+    RsExpr *end = range->u.range_expr.hi;
+    bool inclusive = range->u.range_expr.inclusive;
+    RsArena *arena = &p->mod->arena;
+    RsExpr *scope = cp_unit(arena, span);
+    scope->type = RS_TY_BOOL;
+    RsBlock *body = &scope->u.if_expr.then_blk;
+    const char *lo = cp_temp_name(arena, "lo");
+    const char *hi = cp_temp_name(arena, "hi");
+    const char *item = cp_temp_name(arena, "item");
+    rs_block_push(arena, body, cp_let_stmt(arena, lo, start, span));
+    rs_block_push(arena, body, cp_let_stmt(arena, hi, end, span));
+    rs_block_push(arena, body, cp_let_stmt(arena, item, needle, span));
+    RsExpr *left = rs_new_expr(arena, RS_EXPR_BINARY, span);
+    left->u.binary.op = RS_BIN_LE;
+    left->u.binary.lhs = cp_var_expr(arena, lo, span);
+    left->u.binary.rhs = cp_var_expr(arena, item, span);
+    RsExpr *right = rs_new_expr(arena, RS_EXPR_BINARY, span);
+    right->u.binary.op = inclusive ? RS_BIN_LE : RS_BIN_LT;
+    right->u.binary.lhs = cp_var_expr(arena, item, span);
+    right->u.binary.rhs = cp_var_expr(arena, hi, span);
+    body->tail = rs_new_expr(arena, RS_EXPR_BINARY, span);
+    body->tail->u.binary.op = RS_BIN_AND;
+    body->tail->u.binary.lhs = left;
+    body->tail->u.binary.rhs = right;
+    return scope;
+}
+
 static RsExpr *parse_postfix(RsParser *p) {
     RsExpr *e = parse_primary(p);
     for (;;) {
@@ -10561,6 +10593,13 @@ static RsExpr *parse_postfix(RsParser *p) {
                     mc->explicit_sids[mi] = msids[mi];
                 }
                 parse_call_args_list(p, &mc->u.method_call.args);
+                if (e->kind == RS_EXPR_RANGE && e->u.range_expr.lo && e->u.range_expr.hi &&
+                    mg_text_eq(fname.text, fname.text_len, "contains") &&
+                    mc->u.method_call.args.count == 1 &&
+                    mc->u.method_call.args.items[0]->kind == RS_EXPR_BORROW) {
+                    e = range_contains(p, e, mc->u.method_call.args.items[0]->u.borrow.expr);
+                    continue;
+                }
                 e = mc;
             } else {
                 RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_FIELD, fname.span);

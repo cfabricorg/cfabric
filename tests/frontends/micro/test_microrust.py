@@ -3392,6 +3392,16 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        fn main() -> i32 {
+            let width: usize = 8;
+            assert!((1..=8usize).contains(&width));
+            assert!(!(1..8usize).contains(&width));
+            assert!((8usize..9usize).contains(&width));
+            assert!(!(9usize..=1usize).contains(&width));
+            0
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
