@@ -8,6 +8,9 @@ decoder to open one group of modules at a time, including over `file://`.
 Search matches file paths and symbol names. The initial view shows the public
 API in `include/cfabric.h`.
 
+The layout uses the full viewport. Choose **Full width** to expand navigation
+across the page. Select a link or press Escape to return to the split view.
+
 The sidebar groups files by package and source directory under **Packages**
 and **Modules**. **Files** lists individual paths. Expand a symbol category
 to jump to a declaration. Each result shows its source path to distinguish
@@ -32,6 +35,9 @@ untracked local experiments stay out. The index represents the working copy.
 ## Document another package
 
 Build with `make cfdoc` on macOS or Linux. This also builds `cfpkg`.
+With a current `cfpkg`, use `cfpkg build --bin cfdoc` in the CFabric checkout.
+`make install` installs both tools. If `cfpkg` is already on PATH, use
+`make install-cfdoc PREFIX="$HOME/.local"` to install only the documentation tool.
 The two programs can live side by side or on PATH. Run this demo from the checkout.
 
 ```sh

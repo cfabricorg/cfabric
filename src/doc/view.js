@@ -8,6 +8,23 @@ const publicHeader = 'include/' + document.querySelector('h1').textContent + '.h
 const home = sections[files.findIndex(a => a.textContent === publicHeader)] || sections[0];
 
 const browse = document.getElementById('browse');
+const expand = label('button', 'Full width');
+expand.id = 'expand-nav';
+expand.setAttribute('aria-controls', 'browse');
+document.querySelector('.tools').prepend(expand);
+function expandNav(wide) {
+    document.body.classList.toggle('expanded', wide);
+    expand.textContent = wide ? 'Restore sidebar' : 'Full width';
+    expand.setAttribute('aria-pressed', String(wide));
+}
+expandNav(false);
+expand.onclick = () => expandNav(!document.body.classList.contains('expanded'));
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && document.body.classList.contains('expanded')) {
+        expandNav(false);
+        expand.focus();
+    }
+});
 const groups = {
     Packages: [], Modules: [], Classes: [], Interfaces: [], Structs: [], Unions: [],
     Enums: [], Functions: [], Methods: [], Files: []
@@ -209,6 +226,7 @@ async function show(section, line) {
 }
 
 function jump() {
+    expandNav(false);
     const id = location.hash.slice(1);
     const match = /^(m[0-9]+)([LS][0-9]+)?$/.exec(id);
     const section = match && document.getElementById(match[1]);
@@ -216,7 +234,10 @@ function jump() {
 }
 document.querySelector('nav').onclick = e => {
     const link = e.target.closest('a');
-    if (link && link.hash === location.hash) jump();
+    if (link) {
+        expandNav(false);
+        if (link.hash === location.hash) jump();
+    }
 };
 addEventListener('hashchange', jump);
 jump();
