@@ -352,7 +352,7 @@ void rs_lex_next(RsLexer *lex) {
             is_float = true;
             lex_advance(lex);
             if (lex_peek(lex) == '+' || lex_peek(lex) == '-') lex_advance(lex);
-            while (isdigit((unsigned char)lex_peek(lex))) lex_advance(lex);
+            while (isdigit((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') lex_advance(lex);
         }
         size_t num_end = lex->pos;
         if (isalpha((unsigned char)lex_peek(lex))) {
