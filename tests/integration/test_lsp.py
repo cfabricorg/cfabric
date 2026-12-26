@@ -137,6 +137,31 @@ def check(enabled):
         print("LSP protocol, package metadata, overlay diagnostics and C outline OK")
 
 
+def check_native_includes():
+    with tempfile.TemporaryDirectory(prefix="cf lsp native ") as tmp:
+        root = Path(tmp).resolve()
+        headers = root / "include" / "demo"
+        headers.mkdir(parents=True)
+        (headers / "demo.h").write_text("/* padding */\n" * 2048 + "#define VALUE 42\n")
+        (root / "extra/demo").mkdir(parents=True)
+        (root / "extra/demo/demo.h").write_text("#error wrong include order\n")
+        (root / "cfabric.toml").write_text(
+            '[package]\nname="demo"\nversion="0.1.0"\nlanguage="c"\nkind="lib"\ntoolchain="cc"\n'
+            '[build]\nincludes=["include", "other dir"]\n'
+            '[lib]\nname="demo"\npath="src/demo.c"\n'
+            '[profile.lsp]\nflags=["-Iextra", "--grow-buffers"]\n')
+        # A file outside the native target still uses the package's public headers.
+        uri = (root / "example.c").as_uri()
+        messages = run([frame("initialize", {"rootUri": root.as_uri()}, 1), frame("initialized"),
+                        frame("cfabric/project", {}, 2),
+                        open_doc(uri, "c", '#include "demo/demo.h"\nint example(void) { return VALUE; }\n'),
+                        frame("shutdown", id=3), frame("exit")])
+        package = messages[1]["result"]["packages"][0]
+        assert package["include_dirs"] == [str(root / d) for d in ("include", "other dir", "extra")], package
+        assert messages[2]["params"]["diagnostics"] == [], messages[2]
+        print("Native C build includes and LSP flags apply to non-target files")
+
+
 def check_buffer_growth():
     with tempfile.TemporaryDirectory(prefix="cf lsp buffers ") as tmp:
         root = Path(tmp).resolve()
@@ -216,5 +241,6 @@ if __name__ == "__main__":
     enabled = set(sys.argv[1].split()) if len(sys.argv) > 1 else {"c", "ts"}
     check(enabled)
     if "c" in enabled:
+        check_native_includes()
         check_buffer_growth()
         check_occurrences()

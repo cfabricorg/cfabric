@@ -75,6 +75,8 @@ typedef struct CfPkgManifest {
     size_t pkg_config_count;
     char **frameworks;
     size_t framework_count;
+    char **build_includes; /* package-wide [build].includes for native C */
+    size_t build_include_count;
     int use_cargo;     /* explicit package.toolchain = "cargo" */
     int use_cc;       /* native host compiler graph */
     int use_make;      /* explicit package.toolchain = "make" */

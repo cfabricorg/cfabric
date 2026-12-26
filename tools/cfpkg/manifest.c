@@ -299,6 +299,13 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
             return 0;
         }
     }
+    if (manifest->use_cc) {
+        const CfPkgTomlValue *build = cfpkg_toml_table_get(root, "build");
+        const CfPkgTomlValue *includes = cfpkg_toml_table_get(build, "includes");
+        if (includes && !extract_string_array(ctx, includes, "build.includes",
+                                               &manifest->build_includes, &manifest->build_include_count))
+            return 0;
+    }
     CfPkgTomlEntry *pc = find_entry(package, "pkg-config");
     if (pc) {
         if (!extract_string_array(ctx, pc->value, "package.pkg-config",
@@ -1566,6 +1573,9 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     for (size_t i = 0; i < manifest->framework_count; i++)
         free(manifest->frameworks[i]);
     free(manifest->frameworks);
+    for (size_t i = 0; i < manifest->build_include_count; i++)
+        free(manifest->build_includes[i]);
+    free(manifest->build_includes);
     free(manifest->build_script_path);
     free(manifest->bin_name);
     free(manifest->bin_path);

@@ -61,14 +61,19 @@ under the workspace and document directory. It does not emit or execute code.
 
 ## C header search paths and buffer limits
 
-The server reads `-I` and `--grow-buffers` from the nearest enclosing
-package in the project metadata. It reads `[profile.dev]` first, then
-adds settings from `[profile.lsp]`. For example, a project that builds
-with the system C compiler can use this `cfabric.toml` configuration.
+The server uses the nearest enclosing package in the project metadata.
+For `toolchain = "cc"`, it searches the directories listed in
+`[build].includes` in `cfabric.toml` before any profile include paths.
+It then reads `-I` and `--grow-buffers` from `[profile.dev]` and
+`[profile.lsp]`, in that order. This also applies to files outside the
+package's build targets.
 
 ```toml
+[build]
+includes = ["include"]
+
 [profile.dev]
-flags = ["-Iinclude", "-Isrc/ir"]
+flags = ["-Isrc/ir"]
 
 [profile.lsp]
 flags = ["--grow-buffers"]
@@ -81,8 +86,8 @@ growth for C analysis in the LSP and CFDoc without passing the flag to
 no extra profile is needed. Other packages keep their own buffer settings.
 
 Paths are relative to the package directory. Both `-Idir` and separate
-`"-I", "dir"` arguments work. For Make projects, list the same directories
-here as in the Makefile. The server does not read Makefile variables.
+`"-I", "dir"` arguments work. For Make projects, list the include paths
+in the profile flags. The server does not read Makefile variables.
 
 ## Vim
 

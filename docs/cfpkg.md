@@ -763,7 +763,8 @@ produce `.v` files under `rtl/` and cannot be run directly.
     `target_directory`, `version`, `cfpkg_version`, and `resolve`.
   - Packages can include `include_dirs` and `grow_buffers` for
     [C analysis in the LSP and CFDoc](lsp.md#c-header-search-paths-and-buffer-limits).
-    These come from `-I` and `--grow-buffers` in the `dev` and `lsp` profiles.
+    For native `cc` packages, `[build].includes` supplies the first search
+    paths. The `dev` and `lsp` profiles can add `-I` and `--grow-buffers`.
 - `cfpkg add <name> --path <dir> [--dev] [--optional] [--no-default-features]
   [--features a,b] [--package <real>]`
   - preserves unrelated manifest lines and comments

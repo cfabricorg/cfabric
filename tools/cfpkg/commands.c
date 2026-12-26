@@ -7569,12 +7569,28 @@ static int metadata_emit_dependency(CmdText *out, const MetaPkg *pkg,
     return 0;
 }
 
-/* The lsp profile supplements dev without passing CFabric flags to host cc. */
+static int metadata_emit_include_dir(CmdText *out, const char *root, const char *dir, int *first) {
+    if (!*dir) return 0;
+    char *path = resolve_relative_path(root, dir);
+    if (!path) return -1;
+    int failed = cmd_text_append(out, *first ? "\"include_dirs\": [" : ", ") != 0 ||
+                 json_quote(out, path) != 0;
+    free(path);
+    if (failed) return -1;
+    *first = 0;
+    return 0;
+}
+
+/* Native builds search [build] includes before profile flags. */
 static int metadata_emit_analysis_options(CmdText *out, const MetaPkg *pkg) {
+    const CfPkgManifest *m = pkg->manifest;
     const char *profiles[] = {"dev", "lsp", NULL};
     int first = 1, grow_buffers = 0;
+    for (size_t i = 0; i < m->build_include_count; i++)
+        if (metadata_emit_include_dir(out, pkg->root, m->build_includes[i], &first) != 0)
+            return -1;
     for (size_t p = 0; profiles[p]; p++) {
-        const CfPkgProfile *profile = cfpkg_manifest_find_profile(pkg->manifest, profiles[p]);
+        const CfPkgProfile *profile = cfpkg_manifest_find_profile(m, profiles[p]);
         if (!profile) continue;
         for (size_t i = 0; i < profile->flag_count; i++) {
             const char *flag = profile->flags[i];
@@ -7582,14 +7598,7 @@ static int metadata_emit_analysis_options(CmdText *out, const MetaPkg *pkg) {
             if (strncmp(flag, "-I", 2)) continue;
             const char *dir = flag + 2;
             if (!*dir && i + 1 < profile->flag_count) dir = profile->flags[++i];
-            if (!*dir) continue;
-            char *path = resolve_relative_path(pkg->root, dir);
-            if (!path) return -1;
-            int failed = cmd_text_append(out, first ? "\"include_dirs\": [" : ", ") != 0 ||
-                         json_quote(out, path) != 0;
-            free(path);
-            if (failed) return -1;
-            first = 0;
+            if (metadata_emit_include_dir(out, pkg->root, dir, &first) != 0) return -1;
         }
     }
     if (!first && cmd_text_append(out, "],\n      ") != 0) return -1;
