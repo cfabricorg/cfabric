@@ -2941,7 +2941,8 @@ static void skip_disabled_statement(RsParser *p) {
 
 /* Block items are visible before their declarations. Never walk into
  * nested blocks, which have their own item namespace. */
-static void collect_block_fns(RsParser scan) {
+static void collect_block_items(RsParser scan) {
+    RsBlockImport *parent = s_block_imports;
     RsBlockFn *outer = s_block_fns;
     while (cur(&scan)->kind != RS_TOK_RBRACE && cur(&scan)->kind != RS_TOK_EOF) {
         if (cur(&scan)->kind == RS_TOK_LBRACE) {
@@ -2952,6 +2953,35 @@ static void collect_block_fns(RsParser scan) {
             int enabled = 1;
             (void)parse_attrs(&scan, &enabled);
             if (!enabled) skip_disabled_statement(&scan);
+            continue;
+        }
+        if (cur(&scan)->kind == RS_TOK_USE) {
+            RsTok tok = *cur(&scan);
+            advance(&scan);
+            MgPath prefix = {0};
+            int first = s_mg.use_count;
+            mg_parse_use_branch(scan.mod, &scan.lex, s_parse_module_id, RS_MG_VIS_PRIVATE,
+                                &prefix, tok.span.line, tok.span.col);
+            expect(&scan, RS_TOK_SEMI);
+            int end = s_mg.use_count;
+            s_mg.use_count = first;
+            for (int i = first; i < end; i++) {
+                const RsMgUse *use = &s_mg.uses[i];
+                if (use->is_glob)
+                    cf_micro_diag_error_at(use->line, use->col, "unsupported block glob import");
+                RsMgResolved target;
+                char err[192] = {0};
+                if (mg_lookup_path(s_parse_module_id, use->segs, use->lens, use->seg_count,
+                                   &target, err, sizeof(err)) != 1)
+                    cf_micro_diag_error_at(use->line, use->col, "%s", *err ? err : "unknown block import");
+                if (mg_text_eq(use->alias, use->alias_len, "_")) continue;
+                for (RsBlockImport *it = s_block_imports; it != parent; it = it->next)
+                    if (it->len == use->alias_len && !memcmp(it->name, use->alias, it->len))
+                        cf_micro_diag_error_at(use->line, use->col, "duplicate block import");
+                RsBlockImport *item = rs_alloc(&scan.mod->arena, sizeof(*item));
+                *item = (RsBlockImport){use->alias, use->alias_len, s_parse_module_id, target, s_block_imports};
+                s_block_imports = item;
+            }
             continue;
         }
         if (!match(&scan, RS_TOK_FN)) {
@@ -3006,7 +3036,8 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     expect(p, RS_TOK_LBRACE);
     memset(blk, 0, sizeof(*blk));
     RsBlockFn *outer = s_block_fns;
-    collect_block_fns(*p);
+    RsBlockImport *parent = s_block_imports;
+    collect_block_items(*p);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         if (match(p, RS_TOK_SEMI)) continue;
         RsAttr *attrs = NULL;
@@ -3017,6 +3048,10 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 skip_disabled_statement(p);
                 continue;
             }
+        }
+        if (match(p, RS_TOK_USE)) {
+            skip_parser_until_semi(p);
+            continue;
         }
         RsTok tok = *cur(p);
         RsLexer look = p->lex;
@@ -3497,6 +3532,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     }
 
     expect(p, RS_TOK_RBRACE);
+    s_block_imports = parent;
     s_block_fns = outer;
     s_parse_local_count = saved_locals;
 }
@@ -6519,6 +6555,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
 
 static void reset_parse_state(void) {
     s_closure_count = 0;
+    s_block_imports = NULL;
     s_block_fns = NULL;
     s_closure_seq = 0;
     s_parse_local_count = 0;

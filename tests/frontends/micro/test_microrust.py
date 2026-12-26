@@ -2398,6 +2398,19 @@ def test_const_impl():
         fn main() -> i32 { <Number>::answer() - 42 }
     """)
     run_rs("""
+        mod values { pub fn n() -> i32 { 40 } pub fn step() -> i32 { 2 } }
+        fn main() -> i32 {
+            let a = get();
+            use crate::values::{n as get, step};
+            { use crate::values::step as get; assert_eq!(get(), 2); }
+            a + step() - 42
+        }
+    """)
+    run_rs("""
+        mod values { pub fn n() -> i32 { 0 } }
+        fn main() -> i32 { { use crate::values::n; } n() }
+    """, expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

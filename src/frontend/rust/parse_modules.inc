@@ -111,6 +111,16 @@ typedef struct {
     int home_module;
 } RsMgResolved;
 
+typedef struct RsBlockImport {
+    const char *name;
+    size_t len;
+    int module;
+    RsMgResolved target;
+    struct RsBlockImport *next;
+} RsBlockImport;
+
+static RsBlockImport *s_block_imports;
+
 static RsMgGraph s_mg;
 static int s_parse_module_id;
 static const char *s_crate_graph_file;
@@ -1394,7 +1404,16 @@ static int mg_lookup_path_kind(int from_module, const char *const *segs,
         }
     } else {
         RsMgResolved first;
-        int found = mg_lookup_scope_depth(from_module, from_module, segs[0], lens[0],
+        int found = 0;
+        for (const RsBlockImport *item = s_block_imports; item; item = item->next) {
+            if (item->module == from_module && item->len == lens[0] &&
+                !memcmp(item->name, segs[0], lens[0])) {
+                first = item->target;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) found = mg_lookup_scope_depth(from_module, from_module, segs[0], lens[0],
                                     &first, call && count == 1, 0, err, errsz);
         if (!found && from_module != root_module && s_mg.crates[crate].prelude_use) {
             RsMgUse *prelude = &s_mg.uses[s_mg.crates[crate].prelude_use - 1];
