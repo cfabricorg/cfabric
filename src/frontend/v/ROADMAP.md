@@ -1,8 +1,8 @@
 # Native V frontend
 
-CFabric compiles V directly to its netlist. The shared optimizer and native
-backends produce JIT code and object files. Hosted executable builds link
-those objects with the platform linker.
+CFabric compiles V directly to its netlist. The shared optimizer and backends
+produce JIT code, object files, executables and WebAssembly modules. The
+Linux RISC-V writers can link ordinary V programs without a system linker.
 
 ## Run a program or test
 
@@ -11,6 +11,9 @@ Build CFabric with `make` or select the standalone frontend with
 
 ```sh
 ./cfabric examples/v/hello.v
+./cfabric --target=wasm --wasm-names -o /tmp/hello.wasm examples/v/hello.v
+./cfabric --target=rv64-linux --exe -o /tmp/hello.rv64 examples/v/hello.v
+./cfabric --target=rv32-linux --exe -o /tmp/hello.rv32 examples/v/hello.v
 ./cfabric -c -o /tmp/cfabric-v-hello.o examples/v/hello.v
 ./cfabric -o /tmp/cfabric-v-hello examples/v/hello.v
 /tmp/cfabric-v-hello
@@ -210,8 +213,12 @@ optimization flag such as `-O2` overrides it.
 Use `-Dname=value` to override a scalar `$d('name', default)` value.
 Hosted module loading accepts `.c.v` sources and selects platform-specific
 files before falling back to the corresponding `_default` sources.
-Architecture suffixes such as `.arm64.v` and `.amd64.v` select sources for
-the target. A matching declaration in the same file family can override a
+Architecture suffixes such as `.arm64.v`, `.amd64.v`, `.rv32.v`, `.rv64.v`
+and `.wasm32.v` select sources for the target. Compile-time branches accept
+`$if wasm32`, `$if rv32` and `$if rv64`. Both RISC-V targets also accept
+the longer names `riscv32` and `riscv64`. Wasm modules import host functions
+such as `env.puts` and `env.printf` for console output.
+A matching declaration in the same file family can override a
 portable function. When both an architecture-specific implementation and a
 `.c.v` implementation are available, the C implementation takes precedence.
 On the host target, active `#include`, `#insert`, and `#define` directives
@@ -803,9 +810,9 @@ and right shifts.
 They can refer to other compile-time constants, including forward references
 and constants imported from another module.
 `sizeof(T)` returns a `u32` byte count for native scalars, pointers, and
-fixed arrays of those types. Hosted V strings have a 24-byte descriptor
-for `sizeof`, struct field layout and array stride. V `int` is 64 bits on hosted targets and
-32 bits on i386 DOS. Explicit `i32` and C `int` remain 32 bits.
+fixed arrays of those types. On RV32 and i386 DOS, V `int` is 32 bits and
+the string descriptor is 12 bytes. RV64 and Wasm use 64-bit integer values
+and 24-byte descriptors. Explicit `i32` and C `int` remain 32 bits.
 Explicit numeric casts convert `true` to 1 and `false` to 0.
 Explicit floating-point to integer casts truncate toward zero. At compile
 time, CFabric diagnoses values that exceed the destination integer range.

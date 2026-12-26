@@ -46,6 +46,31 @@ For direct execution on the matching host, name the entry point `main`.
 Export the helper under the spelling used by C, such as `sum_pair`. Assembly
 routines are responsible for following the target calling convention.
 
+## Portable leaf functions
+
+For a small arithmetic routine that should run in a browser or on RISC-V,
+put `.arch armv8-a` before the first symbol. On ARM64 the assembler encodes
+the instructions directly. On Wasm, RV32 and RV64 it lowers the following
+subset to integer IR. Wasm also accepts this subset without the directive.
+
+```asm
+.arch armv8-a
+.text
+.global main
+main:
+    mov x0, #6
+    mov x1, #7
+    mul x0, x0, x1
+    ret
+```
+
+Each label starts a new function with no arguments. Initialize registers
+with `mov` from an unsigned 16-bit immediate, an initialized register or
+`xzr`. The available register operations are `add`, `sub`, `mul`, `and`,
+`orr` and `eor`. End each function with `ret` to return `x0`. These
+operations use the low 32 bits on RV32. Branches, memory operands and
+inline assembly are outside this subset.
+
 ## Instructions
 
 The following instructions work both in standalone files and in inline

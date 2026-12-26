@@ -50,7 +50,8 @@ reuses their slots. It traces locals, globals, lists, dictionaries, objects
 and closures, and preserves values created before the loop for callers.
 Programs using generators or async fibers defer collection to shutdown
 because suspended frames may hold references. Native exports, CPython extension
-and hybrid scalar entry points, and Verilog retain fixed-width integers.
+and hybrid scalar entry points, Verilog, WebAssembly and RV32 retain fixed-width
+integers. The tagged bigint runtime needs a native link and 64-bit handles.
 Integer powers use the exponent's runtime sign. A negative exponent yields
 a float, while a nonnegative exponent keeps the result exact. Equal promoted
 integers share a handle for dictionary lookups. External library arguments
