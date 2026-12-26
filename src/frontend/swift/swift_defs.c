@@ -2677,6 +2677,29 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
 
 
 
+/* Shared class references live outside the actor's mutable state. The
+ * constructor publishes one pointer per handle before sending init. */
+static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line) {
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "nonisolated class fields require a native target");
+    int type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
+    sw_expect_sym(p, "=");
+    SwClass *cd = p->lex.t.kind == SW_ID ? sw_class_find(p, p->lex.t.text) : NULL;
+    SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+    if (!cd || !sendable || !sw_type_conforms(p, cd->type_id, (int)(sendable - p->protocols)))
+        sw_die(line, "nonisolated let requires a Sendable class constructor");
+    if (type >= 0 && type != cd->type_id) sw_die(line, "actor field initializer type mismatch");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    int fi = ac->nfields;
+    char name[64];
+    snprintf(name, sizeof(name), "__swift_actor_shared_%d_%d", ac->type_id, fi);
+    ac->shared_off[fi] = sw_global_alloc(p, name, 8 * SW_MAX_ACTOR_INSTANCES, 8, (CType){.base = TY_I64});
+    ac->nonisolated_mask |= 1u << fi;
+    ac->default_mask |= 1u << fi;
+    return cd->type_id;
+}
+
 void sw_actor_def(SwiftParser *p) {
     int line = p->lex.t.line;
     if (!(g_cf.cli_flags & CLI_VERILOG) &&
@@ -2714,6 +2737,12 @@ void sw_actor_def(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int setter = sw_struct_access(p);
+        int shared = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated");
+        if (shared) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "let"))
+                sw_die(p->lex.t.line, "nonisolated actor fields require let");
+        }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
@@ -2767,7 +2796,8 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "too many fields in actor '%s'", ac->name);
             if (sw_actor_field_index(ac, fname) >= 0 || sw_actor_method_index(ac, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            int ftype = sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
+            int ftype = shared ? sw_actor_shared_field(p, ac, fline)
+                               : sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
@@ -2791,7 +2821,7 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "string fields are not in the S7a subset");
             if (sw_optional_aggregate_leaf(p, ftype) >= 0)
                 sw_die(fline, "optional String/array fields in actors are not in the S11a subset");
-            int fn = sw_type_nvals(p, ftype);
+            int fn = shared ? 0 : sw_type_nvals(p, ftype);
             if (fn > SW_MAX_WIRES || ac->total_nvals + fn > SW_MAX_WIRES)
                 sw_die(fline, "actor '%s' exceeds the flattened field limit", ac->name);
             int fi = ac->nfields++;

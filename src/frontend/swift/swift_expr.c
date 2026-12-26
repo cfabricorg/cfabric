@@ -1184,6 +1184,23 @@ void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id,
 
 
 
+static void sw_actor_publish_shared(SwiftParser *p, SwActor *ac, int id, int line) {
+    for (int i = 0; i < ac->nfields; i++) {
+        if (!(ac->nonisolated_mask & (1u << i))) continue;
+        SwClass *cd = &p->classes[p->types[ac->fields[i].type].ref];
+        SwVal args[16];
+        SwVal obj = sw_make_class(p, cd, args, 0, line);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_glob_addr(ac->shared_off[i]),
+                WIRE_NONE, obj.w[0], id * 8);
+    }
+}
+
+static SwVal sw_actor_shared_value(SwiftParser *p, SwActor *ac, int fi, uint16_t id, int line) {
+    uint16_t addr = sw_array_elem_addr(p, sw_glob_addr(ac->shared_off[fi]), id, line);
+    uint16_t obj = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    return (SwVal){.type = ac->fields[fi].type, .n = 1, .w = {obj}};
+}
+
 static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
     if (!p->in_top_level) sw_die(line, "static actor access requires top-level code");
     sw_expect_sym(p, ".");
@@ -1194,6 +1211,7 @@ static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
         sw_next(&p->lex);
         uint32_t done = cf_new_label(line);
         sw_node(OP_BRNZ, 0, 0, sw_read_slot(inst->ready_slot), WIRE_NONE, WIRE_NONE, done);
+        sw_actor_publish_shared(p, ac, i, line);
         (void)sw_actor_roundtrip(p, inst->mbox_off, 0, NULL, 0, line);
         sw_write_slot(inst->ready_slot, sw_const(1));
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -1216,6 +1234,7 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     SwFunc *init = ac->has_init ? &ac->init : NULL;
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, init, args, nargs, line, flat);
+    sw_actor_publish_shared(p, ac, id, line);
     uint16_t status = sw_actor_roundtrip(p, mbox, 0, flat, words, line);
     if (init && p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
         /* The caller owns the instance ID. Only the success tag crosses
@@ -2342,6 +2361,8 @@ SwVal sw_primary(SwiftParser *p) {
                 SwActor *ac = &p->actors[p->types[self->type].ref];
                 int fi = sw_actor_field_index(ac, tok.text);
                 if (fi >= 0) {
+                    if (ac->nonisolated_mask & (1u << fi))
+                        return sw_actor_shared_value(p, ac, fi, sw_const(p->actor_self_id), line);
                     int type = ac->fields[fi].type;
                     SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
                     for (int j = 0; j < field.n; j++)
@@ -2812,6 +2833,13 @@ SwVal sw_postfix(SwiftParser *p) {
             SwActor *ac = &p->actors[p->types[v.type].ref];
             int fi = sw_actor_field_index(ac, field);
             if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
+                if (ac->nonisolated_mask & (1u << fi)) {
+                    int self = p->in_actor_method && v.lv_var && !strcmp(v.lv_var->name, "self");
+                    if (!self && v.n != 1) sw_die(line, "malformed actor handle");
+                    uint16_t id = self ? sw_const(p->actor_self_id) : v.w[0];
+                    v = sw_actor_shared_value(p, ac, fi, id, line);
+                    continue;
+                }
                 if (!p->in_actor_method)
                     sw_die(line, "actor '%s' field '%s' is isolated; call a method instead",
                            ac->name, field);

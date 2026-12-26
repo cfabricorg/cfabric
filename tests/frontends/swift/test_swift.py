@@ -397,6 +397,42 @@ print(await Counter.shared.add(2))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_nonisolated_class_fields():
+    source = """import Foundation
+final class Signal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = 0
+    var revision: Int { lock.withLock { generation } }
+    func notify() { lock.withLock { generation += 1 } }
+}
+actor Budget {
+    static let shared = Budget()
+    nonisolated let changes = Signal()
+    func record() -> Int {
+        changes.notify()
+        return self.changes.revision
+    }
+}
+let a = Budget()
+let b = Budget()
+let alias = a
+alias.changes.notify()
+print(await a.record(), b.changes.revision)
+print(alias.changes.revision, await b.record())
+Budget.shared.changes.notify()
+print(Budget.shared.changes.revision, a.changes.revision)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 0\n2 1\n1 2\n", (r.stdout, r.stderr)
+    for before, after, error in [
+        ("nonisolated let", "nonisolated var", "require let"),
+        (": @unchecked Sendable", "", "Sendable class"),
+        ("changes.notify()", "self.changes = Signal()", "cannot assign to nonisolated let"),
+    ]:
+        r = compiler("--lang=swift", "-e", source.replace(before, after, 1))
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3309,6 +3345,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_methods()
     check_actor_callbacks()
     check_shared_actor()
+    check_nonisolated_class_fields()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

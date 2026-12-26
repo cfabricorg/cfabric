@@ -651,7 +651,12 @@ S2 additions:
   field can omit `init`.
   Read-only computed properties run on the dispatcher when accessed with
   `await`. Native getters can return optional value structs. Stored fields
-  accept `private(set)` and remain isolated.
+  accept `private(set)` and remain isolated. Native actors also support
+  `nonisolated let changes = Signal()` for an already declared class marked
+  `Sendable` or `@unchecked Sendable`. The caller creates one object per
+  actor handle before sending the initializer request. Both sides read the
+  same reference without a mailbox round trip. CFabric trusts the declared
+  conformance. The class must synchronize its own mutable state.
   Native actor initializers and methods accept structs containing supported
   value fields. Queued calls copy arguments at send time. An explicit
   immutable snapshot avoids depending on when Swift schedules a child task

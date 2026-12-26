@@ -1255,6 +1255,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     }
     p->actor_ret_label = cf_new_label(line);
     p->in_actor_method = 1;
+    p->actor_self_id = (int)(inst - ac->inst);
     SwVar *selfv = &p->vars[p->var_count++];
     memset(selfv, 0, sizeof(*selfv));
     snprintf(selfv->name, sizeof(selfv->name), "self");
@@ -1295,7 +1296,7 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
             (int32_t)inst->method_labels[method_id]);
     if (!method_id) {
         for (int i = 0; i < ac->nfields; i++) {
-            if (!(ac->default_mask & (1u << i))) continue;
+            if (!(ac->default_mask & (1u << i)) || (ac->nonisolated_mask & (1u << i))) continue;
             uint16_t value = p->types[ac->fields[i].type].kind == SW_T_INSTANT
                 ? sw_clock_now(p, line).w[0] : sw_const(ac->defaults[i]);
             sw_write_slot(inst->state_slots[ac->field_off[i]], value);

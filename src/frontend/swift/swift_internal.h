@@ -429,6 +429,8 @@ typedef struct {
     int has_init;
     SwFunc init;
     SwSave deinit_body;
+    unsigned nonisolated_mask;
+    uint32_t shared_off[SW_MAX_FIELDS];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
     /* Each specialized method has its own mailbox ID and type bindings. */
@@ -547,6 +549,7 @@ typedef struct {
     int *task_failure;
     int loop_depth;
     int in_actor_method;
+    int actor_self_id;
     int in_mutating_method;
     int mut_self_n;
     unsigned *actor_ret_slots;
