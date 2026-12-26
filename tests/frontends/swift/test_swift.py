@@ -84,11 +84,13 @@ print(chat == Chat(agent: nil, count: 42))
         assert r.returncode != 0 and f"{main}:2:" in r.stderr, r.stderr
 
         main.write_text("@main enum Main { static func main() async { await CLI.main() } }")
-        library.write_text("enum CLI { static func main() async { print(42) } }")
-        r = compiler(main, library)
-        assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+        library.write_text("enum CLI { static let version = 42; static func main() async { await run() } }")
+        contract.write_text("extension CLI { static func run() async { print(version) } }")
+        for inputs in [(main, library, contract), (contract, library, main)]:
+            r = compiler(*inputs)
+            assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
         library.write_text("print(1)\n" + library.read_text())
-        r = compiler(library, main)
+        r = compiler(library, main, contract)
         assert r.returncode != 0 and "top-level code conflicts with @main" in r.stderr, r.stderr
 
 
@@ -105,6 +107,15 @@ def check_main_attribute():
                    "@main func run() {}"):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode != 0 and "@main" in r.stderr, (source, r.stderr)
+
+
+def check_enum_extensions():
+    r = compiler("--lang=swift", "-e", """enum Mode: String { case hello }
+extension Mode { func label() -> String { self.rawValue } }
+print(Mode.hello.label())""")
+    assert r.returncode == 0 and r.stdout == "hello\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "enum Mode { case hello }\nextension Mode { case other }")
+    assert r.returncode != 0 and "enum extension" in r.stderr, r.stderr
 
 
 def check_protocol_inheritance():
@@ -1663,6 +1674,7 @@ def run_fast_tier(s2_cases):
     check_custom_equality()
     check_struct_method_limit()
     check_struct_extensions()
+    check_enum_extensions()
     check_constrained_extensions()
     check_method_overloads()
     check_discardable_result()

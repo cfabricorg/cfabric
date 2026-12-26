@@ -249,6 +249,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     return 1;
 }
 
+static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension);
+
 static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
@@ -283,6 +285,10 @@ static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
     }
     if (owner && en->coding_key && !strcmp(strrchr(ename, '.') + 1, "CodingKeys"))
         owner->coding_keys = en->type_id;
+    sw_enum_members(p, en, line, 0);
+}
+
+static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
@@ -332,6 +338,8 @@ static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
             (void)sw_accept_sym(p, ";");
             continue;
         }
+        if (extension)
+            sw_die(p->lex.t.line, "expected a method, static member or typealias in enum extension");
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "case"))
             sw_die(p->lex.t.line, "expected 'case' or 'func' in enum");
         sw_next(&p->lex);
@@ -1646,7 +1654,7 @@ static int sw_constrained_extension(SwiftParser *p, int declare) {
     return 1;
 }
 
-/* A plain extension may appear before the struct or protocol it extends.
+/* A plain extension may appear before the type it extends.
  * Replay its declarations after collecting the top-level type names. */
 void sw_extension_def(SwiftParser *p) {
     if (sw_constrained_extension(p, 1)) return;
@@ -1665,6 +1673,11 @@ static void sw_declare_extension(SwiftParser *p) {
     snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    SwEnum *en = sw_enum_find(p, pname);
+    if (en) {
+        sw_enum_members(p, en, line, 1);
+        return;
+    }
     SwStruct *sd = sw_struct_find(p, pname);
     if (sd) {
         SwStruct *outer = p->struct_scope;
@@ -1681,9 +1694,8 @@ static void sw_declare_extension(SwiftParser *p) {
     }
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
-        if (sw_struct_find(p, pname) || sw_class_find(p, pname) ||
-            sw_enum_find(p, pname) || sw_actor_find(p, pname))
-            sw_die(line, "extensions on concrete types are not in the S4d subset");
+        if (sw_class_find(p, pname) || sw_actor_find(p, pname))
+            sw_die(line, "class and actor extensions are unsupported");
         sw_die(line, "unknown protocol '%s' in extension", pname);
     }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
@@ -2431,6 +2443,10 @@ void sw_extension_functions(SwiftParser *p) {
     if (sw_constrained_extension(p, 0)) return;
     SwLexer look = p->lex;
     sw_next(&look);
+    if (look.t.kind == SW_ID && sw_enum_find(p, look.t.text)) {
+        sw_enum_functions(p);
+        return;
+    }
     if (look.t.kind == SW_ID && sw_struct_find(p, look.t.text)) {
         sw_struct_functions(p);
         return;
@@ -2444,9 +2460,8 @@ void sw_extension_functions(SwiftParser *p) {
     sw_next(&p->lex);
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
-        if (sw_struct_find(p, pname) || sw_class_find(p, pname) ||
-            sw_enum_find(p, pname) || sw_actor_find(p, pname))
-            sw_die(line, "extensions on concrete types are not in the S4d subset");
+        if (sw_class_find(p, pname) || sw_actor_find(p, pname))
+            sw_die(line, "class and actor extensions are unsupported");
         sw_die(line, "unknown protocol '%s' in extension", pname);
     }
     sw_expect_sym(p, "{");

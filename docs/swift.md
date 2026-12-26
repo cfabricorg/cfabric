@@ -139,9 +139,10 @@ by linear search in bounded storage. Iteration order is unspecified.
 
 ## Extensions
 
-A concrete struct extension can add static functions and instance methods,
-including mutating methods. The extension may appear before the struct.
-Stored properties are unsupported in extensions.
+Concrete struct and enum extensions can add static functions, static
+constants and instance methods, including mutating methods. The extension
+may appear before the type. Extensions cannot add stored instance
+properties or enum cases.
 
 An extension of a generic struct may add instance methods under one
 `where T == ConcreteType` or `where T: Protocol` requirement. The extension
