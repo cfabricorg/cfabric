@@ -454,6 +454,20 @@ def check(tmp):
             assert (r.returncode, r.stdout, r.stderr) == (0 if selected else 1, expected, ""), (pattern, flags, r)
             count += 1
 
+    # A wildcard loop can make the last byte decisive. Trailing spaces,
+    # different alternatives and a consumed LF can still need the full DFA.
+    records = ["\n", "a\n", "a;\n", "a  \n", "a;  \n", "b;\n", "a?\n",
+               "b?\n", "b!\n", "x;\n", "a" + "x" * 70000 + "}\n", "a!"]
+    write(code, "records", "".join(records))
+    for pattern in (r"^a.*[;}!] *$", r"^a.+[;}!]$", r"^(a.*[;!]|b.*[?!])$",
+                    r"^a.*;\n$", r"^.*$", r"^a[^x]*[;!]$"):
+        expected = "".join(f"records:{i}:" + line.rstrip("\n") + "\n"
+                           for i, line in enumerate(records, 1) if re.search(pattern, line))
+        r = subprocess.run([search, "--no-ignore", "-n", pattern, "records"], cwd=code,
+                           text=True, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout, r.stderr) == (0, expected, ""), (pattern, r)
+        count += 1
+
     # Use the walker's actual order. A worker can have no hits, and a final
     # unterminated record must not run into the following file's prefix.
     ordered = Path(tmp) / "ordered"

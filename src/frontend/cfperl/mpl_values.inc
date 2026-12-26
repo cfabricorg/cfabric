@@ -1087,6 +1087,8 @@ static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
     }
     return 0;
 }
+static V count_suffix(CfReDfa *d, CfReShift *plan, const char *p, const char *end, int invert, Collector *out) {
+) MPL_COUNT_RECORDS("hit=cf_re_test_record(d,plan,(const unsigned char *)p,(const unsigned char *)next);") MPL_C(
 static V count_records(Pattern *cache, const char *p, const char *end, int invert, Collector *out) {
 ) MPL_COUNT_RECORDS("hit=match_span(cache,p,next);") MPL_C(
 /* Search complete blocks for mandatory bytes, then verify the candidate
@@ -1134,6 +1136,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
         return count_literal(p, end, lit->text, lit->len, lit->probe_a, lit->probe_b, out);
     }
     CfReDfa *d = cache->d;
+    if (!cache->literal && shift->skip_middle)
+        return count_suffix(d, shift, p, end, invert, out);
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
     if (!invert && !cache->literal && shift->distance)
         return count_prefixes(d, shift, p, end, out);

@@ -257,6 +257,8 @@ typedef struct {
     uint64_t first[2], second[2];
     unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
+    bool skip_middle;
+    uint8_t loop[128], last[256];
 } CfReShift;
 
 /* Find two byte pairs covering every possible start. Walk only the
@@ -396,6 +398,32 @@ static inline void cf_re_pack_shift(CfReShift *out, const CfReParser *r, CfReSeq
     out->ends = ends;
 }
 
+/* A self-loop matching every non-LF byte stays active to the end of a
+ * record. Once reached, skip the middle if every state with such a loop
+ * agrees on acceptance after the last byte. For example, in ^a.*[;}] *$
+ * a final semicolon decides the match, but a space needs the full DFA. */
+static inline void cf_re_plan_last(CfReShift *out, const CfReDfa *d,
+                                   const CfReParser *r, const uint64_t *states) {
+    uint64_t loops = 0;
+    for (unsigned i = 0; i < r->atoms; i++)
+        loops |= r->follow[i] & (UINT64_C(1) << i);
+    for (unsigned c = 0; c < 256 && loops; c++)
+        if (c != 10) loops &= r->bytes[c];
+    if (!loops) return;
+    for (unsigned s = 0; s < d->count; s++)
+        out->loop[s] = (states[s] & loops) != 0;
+    uint8_t decision[256];
+    for (unsigned k = 0; k < d->width; k++) {
+        unsigned results = 0; /* 1 rejects, 2 accepts, 3 needs more context. */
+        for (unsigned s = 1; s < d->count; s++)
+            if (out->loop[s])
+                results |= (d->next[s*d->width+k] & 128) ? 2 : 1;
+        decision[k] = results == 3 ? 0 : results;
+        if (results == 2) out->skip_middle = true;
+    }
+    for (unsigned c = 0; c < 256; c++) out->last[c] = decision[d->classes[c]];
+}
+
 /* State zero is dead. Bit 7 marks accepting states. Each column represents
  * bytes that match precisely the same set of positions. Pass NULL for d to
  * check syntax before the caller knows the search mode. */
@@ -423,6 +451,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     d->min_len = seq.min_len;
     d->first_byte = 0;
     if (shift) {
+        shift->skip_middle = false;
         shift->starts = 0;
         shift->key_len = 0;
         shift->pairs = 0;
@@ -481,6 +510,8 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);
         }
     }
+    if (shift && d->anchored && d->end && !r.bytes[10])
+        cf_re_plan_last(shift, d, &r, states);
     return NULL;
 }
 
@@ -541,6 +572,22 @@ static inline bool cf_re_test_span(const CfReDfa *d, const unsigned char *p,
             if (final_lf && state >= 128 && p+1 == end && *p == 10) return true;
             state = d->next[((state & 127) << 8) + *p++];
         }
+    }
+    return state >= 128;
+}
+
+/* One LF-delimited record, with an optional final LF, after expansion.
+ * Only a skip_middle plan rules out consuming the delimiter. */
+static inline bool cf_re_test_record(const CfReDfa *d, const CfReShift *plan,
+                                     const unsigned char *p, const unsigned char *end) {
+    if (!plan->skip_middle) return cf_re_test_span(d, p, end, true);
+    if (p < end && end[-1] == 10) end--;
+    if ((size_t)(end-p) < d->min_len) return false;
+    unsigned state = d->initial;
+    unsigned last = p < end ? plan->last[end[-1]] : 0;
+    while (p < end && state) {
+        if (last && plan->loop[state & 127]) return last == 2;
+        state = d->next[((state & 127) << 8) + *p++];
     }
     return state >= 128;
 }
