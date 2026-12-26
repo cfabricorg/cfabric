@@ -993,7 +993,10 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 
 
 
-SwVal sw_default_argument(SwiftParser *p, int type, int line) {
+SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
+    int type = f->ptypes[index];
+    if (type == SW_TYPE_INT || type == SW_TYPE_BOOL)
+        return (SwVal){.type = type, .n = 1, .w = {sw_const(f->default_int[index])}};
     if (p->types[type].kind == SW_T_CALLBACK) {
         uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                    WIRE_NONE, WIRE_NONE, p->empty_callback_core);
@@ -1004,7 +1007,7 @@ SwVal sw_default_argument(SwiftParser *p, int type, int line) {
 
 unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count, int line) {
     while (count < (unsigned)f->nparams && (f->default_mask & (1u << count))) {
-        args[count] = sw_default_argument(p, f->ptypes[count], line);
+        args[count] = sw_default_argument(p, f, count, line);
         count++;
     }
     return count;

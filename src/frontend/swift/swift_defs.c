@@ -1424,7 +1424,7 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
-                              unsigned *out_nparams, int *out_ret, int line, unsigned *defaults,
+                              unsigned *out_nparams, int *out_ret, int line, SwFunc *defaults,
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
     SwGeneric *actor = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
@@ -1491,6 +1491,16 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (!is_inout && param.kind == SW_T_OPTIONAL &&
                 p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_INT &&
+                       (p->lex.t.kind == SW_INT || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "-")))) {
+                int negative = sw_accept_sym(p, "-");
+                if (p->lex.t.kind != SW_INT) sw_die(line, "expected integer default");
+                defaults->default_int[nparams] = negative ? -p->lex.t.value : p->lex.t.value;
+                sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_BOOL && p->lex.t.kind == SW_ID &&
+                       (!strcmp(p->lex.t.text, "true") || !strcmp(p->lex.t.text, "false"))) {
+                defaults->default_int[nparams] = !strcmp(p->lex.t.text, "true");
+                sw_next(&p->lex);
             } else if (defaults && allow_effects && labels && param.kind == SW_T_CALLBACK &&
                        !param.ref && p->types[param.inner].kind == SW_T_EFFECT_RESULT &&
                        p->types[param.inner].ref == SW_ASYNC &&
@@ -1545,7 +1555,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     *out_nparams = nparams;
     *out_ret = ret_type;
     p->sig_inout_mask = inout_mask;
-    if (defaults) *defaults = default_mask;
+    if (defaults) defaults->default_mask = default_mask;
     return flat;
 }
 
@@ -1849,7 +1859,7 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             unsigned nparams = 0;
             p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         sig.line, &m->default_mask, sd->method_labels[i], 0);
+                                         sig.line, m, sd->method_labels[i], 0);
             p->inout_allowed = 0;
             m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;
@@ -1895,7 +1905,7 @@ static void sw_resolve_functions(SwiftParser *p) {
                 sw_die(sig.line, "duplicate static property '%s'", f->name);
         } else {
             f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
-                                         sig.line, &f->default_mask, p->function_labels[i], 1);
+                                         sig.line, f, p->function_labels[i], 1);
         }
         for (unsigned j = 0; j < i; j++) {
             SwFunc *other = &p->funcs[j];
@@ -2021,7 +2031,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         p->lex.t = m->body_tok;
         unsigned nparams = 0;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                     m->body_line, &m->default_mask, NULL, 1);
+                                     m->body_line, m, NULL, 1);
         m->nparams = (int)nparams;
         m->has_result = p->sig_has_result;
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
@@ -2865,18 +2875,19 @@ void sw_actor_def(SwiftParser *p) {
             if (ac->has_init)
                 sw_die(iline, "duplicate init in actor '%s'", ac->name);
             sw_next(&p->lex);
-            char params[16][48];
-            int ptypes[16];
             unsigned nparams = 0;
-            int ret_type = 0;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, iline, NULL, NULL, 1);
+            SwFunc *init = &ac->init;
+            strcpy(init->name, "init");
+            init->flat_arity = sw_signature(p, init->pnames, init->ptypes, &nparams,
+                                            &init->ret_type, iline, init, NULL, 1);
+            init->nparams = (int)nparams;
+            int ret_type = init->ret_type;
             if (p->sig_has_result)
                 sw_die(iline, "actor init cannot declare a return type");
             if (p->types[ret_type].kind == SW_T_EFFECT_RESULT &&
                 (p->types[ret_type].ref & SW_ASYNC))
                 sw_die(iline, "async actor initializers are unsupported");
             ac->has_init = 1;
-            sw_store_callable(&ac->init, "init", 0, params, ptypes, nparams, ret_type, flat);
             sw_actor_check_sig(p, ac, "init", &ac->init, iline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
             ac->init.body_pos = body.pos;
@@ -2937,7 +2948,8 @@ void sw_actor_def(SwiftParser *p) {
     /* Static handles occupy the prefix before ordinary construction sites. */
     ac->next_construct = ac->ninstances;
     if (ac->ninstances && ac->has_init &&
-        (ac->init.nparams || p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
+        (ac->init.default_mask != (1u << ac->init.nparams) - 1 ||
+         p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
         sw_die(line, "static actor instances require a nonthrowing zero-argument init");
     if (!ac->has_init && ac->default_mask != (1u << ac->nfields) - 1)
         sw_die(line, "actor '%s' requires an explicit init", ac->name);

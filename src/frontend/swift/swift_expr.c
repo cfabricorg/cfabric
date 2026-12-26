@@ -402,7 +402,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
             sw_die(line, "missing or mislabeled argument to '%s'", f->name);
         for (int i = f->nparams - 1; i >= 0; i--) {
             if (n && positions[n - 1] == i) args[i] = args[--n];
-            else args[i] = sw_default_argument(p, f->ptypes[i], line);
+            else args[i] = sw_default_argument(p, f, i, line);
         }
         n = f->nparams;
     }
@@ -1137,6 +1137,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
 unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                                   SwVal *args, unsigned nargs, int line,
                                   uint16_t *flat) {
+    if (f) nargs = sw_fill_defaults(p, f, args, nargs, line);
     int expected = f ? f->nparams : 0;
     if ((int)nargs != expected)
         sw_die(line, "actor '%s' method expects %d arguments, got %u",
@@ -1227,6 +1228,15 @@ SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
     return field;
 }
 
+static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
+                                    SwVal *args, unsigned nargs, int line) {
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned words = sw_actor_prepare_args(p, ac, ac->has_init ? &ac->init : NULL,
+                                            args, nargs, line, flat);
+    sw_actor_publish_shared(p, ac, id, line);
+    return sw_actor_roundtrip(p, ac->inst[id].mbox_off, 0, flat, words, line);
+}
+
 static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
     if (!p->in_top_level) sw_die(line, "static actor access requires top-level code");
     sw_expect_sym(p, ".");
@@ -1237,8 +1247,8 @@ static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
         sw_next(&p->lex);
         uint32_t done = cf_new_label(line);
         sw_node(OP_BRNZ, 0, 0, sw_read_slot(inst->ready_slot), WIRE_NONE, WIRE_NONE, done);
-        sw_actor_publish_shared(p, ac, i, line);
-        (void)sw_actor_roundtrip(p, inst->mbox_off, 0, NULL, 0, line);
+        SwVal args[16];
+        (void)sw_actor_initialize(p, ac, i, args, 0, line);
         sw_write_slot(inst->ready_slot, sw_const(1));
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         return (SwVal){.type = ac->type_id, .n = 1, .w = {sw_const(i)}};
@@ -1253,15 +1263,11 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     if (ac->next_construct >= ac->ninstances)
         sw_die(line, "internal actor instance mismatch for '%s'", ac->name);
     int id = ac->next_construct++;
-    uint32_t mbox = ac->inst[id].mbox_off;
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
     SwFunc *init = ac->has_init ? &ac->init : NULL;
-    uint16_t flat[MAX_CALL_ARGS];
-    unsigned words = sw_actor_prepare_args(p, ac, init, args, nargs, line, flat);
-    sw_actor_publish_shared(p, ac, id, line);
-    uint16_t status = sw_actor_roundtrip(p, mbox, 0, flat, words, line);
+    uint16_t status = sw_actor_initialize(p, ac, id, args, nargs, line);
     if (init && p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
         /* The caller owns the instance ID. Only the success tag crosses
          * the reply mailbox, so a failed init never exposes the handle. */

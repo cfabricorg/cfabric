@@ -643,7 +643,10 @@ S2 additions:
   `__actor_dispatch` are two pipeline kernels connected by one `cf_fifo_*`
   mailbox per actor instance plus the reply mailbox. An actor can declare
   `static let shared = Counter()` with its own nonthrowing zero-argument
-  initializer. Each such declaration reserves a mailbox and initializes
+  initializer. Actor initializers can omit trailing arguments with literal
+  `Int` defaults, including for static instances. Free and static functions
+  also accept integer and Boolean literal defaults.
+  Each such declaration reserves a mailbox and initializes
   its state once on first access. Actor construction, static instance access,
   method calls and `async let` require top-level code. Actor
   fields are isolated from the caller; calling a method on `self`, actor
