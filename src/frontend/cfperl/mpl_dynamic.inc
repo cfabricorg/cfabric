@@ -20,6 +20,8 @@ typedef struct {
     MplRegex *regexes;
     bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub, collect_lines;
+    bool format_lines, buffered;
+    MplExpr *joined;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
     CfStr package, methods[MPL_MAX_FUNCS];
@@ -622,14 +624,63 @@ static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
     return id;
 }
 
+/* A local array used once before returning join("", @array) can become
+ * a byte buffer if its sole use is a supported push. Reject shadowing,
+ * indexing and early returns that would bypass buffer finalization. */
+static bool mpl_join_expr(MplExpr *e, CfStr name, MplExpr **use) {
+    if (!e) return true;
+    if (e->kind == MPL_E_INDEX && !e->num && e->text.len == name.len &&
+        !memcmp(e->text.ptr+1, name.ptr+1, name.len-1)) return false;
+    if (e->kind == MPL_E_VAR && cf_str_eq(e->text, name)) {
+        if (*use) return false;
+        *use = e;
+    }
+    for (unsigned i = 0; i < e->nargs; i++)
+        if (!mpl_join_expr(e->args[i], name, use)) return false;
+    return mpl_join_expr(e->a, name, use) && mpl_join_expr(e->b, name, use) &&
+           mpl_join_expr(e->c, name, use);
+}
+
+static bool mpl_join_body(MplStmt **body, unsigned n, CfStr name, MplExpr **use) {
+    for (unsigned i = 0; i < n; i++) {
+        MplStmt *s = body[i];
+        if (s->kind == MPL_S_RETURN) return false;
+        for (unsigned j = 0; j < s->nnames; j++)
+            if (cf_str_eq(s->names[j], name)) return false;
+        if (!mpl_join_expr(s->e, name, use) || !mpl_join_expr(s->error, name, use) ||
+            !mpl_join_body(s->body, s->nbody, name, use) ||
+            !mpl_join_body(s->els, s->nels, name, use)) return false;
+    }
+    return true;
+}
+
+static MplExpr *mpl_join_source(MplSub *sub) {
+    unsigned n = sub->nbody;
+    if (n < 3 || sub->body[n-1]->kind != MPL_S_RETURN) return NULL;
+    MplExpr *e = sub->body[n-1]->e;
+    if (!e || e->kind != MPL_E_CALL || !MPL_IS(e->text, "join") || e->nargs != 2 ||
+        e->args[0]->kind != MPL_E_STR || e->args[0]->text.len || e->args[1]->kind != MPL_E_VAR) return NULL;
+    CfStr name = e->args[1]->text;
+    if (name.ptr[0] != '@' || MPL_IS(name, "@_") || MPL_IS(name, "@ARGV")) return NULL;
+    for (unsigned i = 0; i+1 < n; i++) {
+        MplStmt *s = sub->body[i];
+        if (s->kind != MPL_S_DECL || !s->decl_my || s->nnames != 1 || s->e || !cf_str_eq(s->text, name))
+            continue;
+        MplExpr *use = NULL;
+        if (mpl_join_body(sub->body+i+1, n-i-2, name, &use)) return use;
+    }
+    return NULL;
+}
+
 typedef struct {
     MplExpr *read, *match, *counter, *array;
     bool topic;
+    MplExpr *prefix;
 } MplCount;
 
 /* Fuse a regex test followed by one increment or a push of the unmodified
  * record. Reject aliases, computed destinations and other effects. */
-static bool mpl_count_loop(MplStmt *s, MplCount *loop) {
+static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplCount *loop) {
     if (s->kind != MPL_S_WHILE) return false;
     MplExpr *read = s->e;
     bool topic = read->kind == MPL_E_READ;
@@ -648,18 +699,33 @@ static bool mpl_count_loop(MplStmt *s, MplCount *loop) {
     CfStr target = match->a ? match->a->text : CF_STR_LIT("$_");
     if (!cf_str_eq(target, subject) || (match->b && cf_str_eq(match->b->text, subject))) return false;
     MplStmt *body = mpl_single_statement(test);
+    if (!body && !topic && d->joined && test->nbody == 1) {
+        MplStmt *block = test->body[0];
+        if (block->kind != MPL_S_BLOCK || block->nbody != 2 ||
+            block->body[0]->kind != MPL_S_EXPR || block->body[1]->kind != MPL_S_EXPR) return false;
+        MplExpr *trim = block->body[0]->e, *push = block->body[1]->e;
+        if (trim->kind != MPL_E_CALL || !MPL_IS(trim->text, "chomp") || trim->nargs != 1 ||
+            trim->args[0]->kind != MPL_E_VAR || !cf_str_eq(trim->args[0]->text, subject) ||
+            push->kind != MPL_E_CALL || !MPL_IS(push->text, "push") || push->nargs != 4 ||
+            push->args[0] != d->joined || push->args[1]->kind != MPL_E_VAR ||
+            push->args[1]->text.ptr[0] != '$' || cf_str_eq(push->args[1]->text, subject) ||
+            push->args[2]->kind != MPL_E_VAR || !cf_str_eq(push->args[2]->text, subject) ||
+            push->args[3]->kind != MPL_E_STR || !MPL_IS(push->args[3]->text, "\n")) return false;
+        *loop = (MplCount){.read=read, .match=match, .prefix=push->args[1]};
+        return true;
+    }
     if (!body || body->kind != MPL_S_EXPR) return false;
     MplExpr *inc = body->e;
     if (inc->kind == MPL_E_CALL && MPL_IS(inc->text, "push") && inc->nargs == 2 &&
         inc->args[0]->kind == MPL_E_VAR && inc->args[0]->text.ptr[0] == '@' &&
         inc->args[1]->kind == MPL_E_VAR && cf_str_eq(inc->args[1]->text, subject)) {
-        *loop = (MplCount){read, match, NULL, inc->args[0], topic};
+        *loop = (MplCount){.read=read, .match=match, .array=inc->args[0], .topic=topic};
         return true;
     }
     if (inc->kind != MPL_E_INCDEC || !MPL_IS(inc->text, "++") || inc->a->kind != MPL_E_VAR ||
         inc->a->text.ptr[0] != '$' || cf_str_eq(inc->a->text, subject) ||
         (match->b && cf_str_eq(inc->a->text, match->b->text))) return false;
-    *loop = (MplCount){read, match, inc->a, NULL, topic};
+    *loop = (MplCount){.read=read, .match=match, .counter=inc->a, .topic=topic};
     return true;
 }
 
@@ -671,7 +737,12 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     const char *scan;
     mpl_add(&d->body, "{");
     const char *dest;
-    if (loop.array) {
+    if (loop.prefix) {
+        d->format_lines = d->buffered = true;
+        mpl_add(&d->body, mpl_fmt("result.prefix=bytes(%s);Collector out={&result,format_line};",
+                                   mpl_value(d, loop.prefix)));
+        dest = "0,&out";
+    } else if (loop.array) {
         d->collect_lines = true;
         mpl_add(&d->body, mpl_fmt("Collector out={%s,save_line};", mpl_items(d, loop.array)));
         dest = "0,&out";
@@ -726,7 +797,7 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
     MplCount loop;
     MplStmt *close = stmts[i+1];
     if (close->kind != MPL_S_CLOSE || close->error || !cf_str_eq(close->handle, handle) ||
-        !mpl_count_loop(stmts[i], &loop) || !cf_str_eq(loop.read->text, handle)) return 0;
+        !mpl_count_loop(d, stmts[i], &loop) || !cf_str_eq(loop.read->text, handle)) return 0;
     if (init && (!loop.counter || init->nnames != 1 || !init->decl_my || !init->e || init->e->kind != MPL_E_NUM ||
                  !cf_str_eq(init->text, loop.counter->text))) return 0;
 
@@ -798,7 +869,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_WHILE: case MPL_S_IF: {
             bool loop = s->kind == MPL_S_WHILE;
             MplCount scan;
-            if (loop && mpl_count_loop(s, &scan)) {
+            if (loop && mpl_count_loop(d, s, &scan)) {
                 mpl_emit_count(d, scan, NULL, false);
                 break;
             }
@@ -915,9 +986,21 @@ static void mpl_dynamic_program(MplProgram *p) {
         for (unsigned j = 0; !sub->inferred && j < sub->nparams; j++)
             mpl_add(&d.body, mpl_fmt("V %s=at(&a__,%u);\n", mpl_name(&d, sub->params[j], '$'), j));
         unsigned n = sub->nbody;
+        d.joined = mpl_join_source(sub);
+        d.buffered = false;
         if (n && sub->body[n-1]->kind == MPL_S_EXPR) {
             mpl_statements(&d, sub->body, n-1, false);
             mpl_add(&d.body, mpl_fmt("return %s;\n", mpl_value(&d, sub->body[n-1]->e)));
+        } else if (d.joined) {
+            MplCode outer = d.body;
+            d.body = (MplCode){0};
+            mpl_statements(&d, sub->body, n-1, false);
+            if (d.buffered) mpl_add(&outer, "LineBuffer result={0};");
+            mpl_add(&outer, d.body.data);
+            d.body = outer;
+            if (d.buffered) mpl_add(&d.body, "return finish_buffer(&result);\n");
+            else mpl_statements(&d, sub->body+n-1, 1, false);
+            d.joined = NULL;
         } else mpl_statements(&d, sub->body, n, false);
         mpl_add(&d.body, "return 0;}\n");
     }
@@ -964,6 +1047,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     }
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
     if (d.collect_lines) mpl_add(&code, mpl_collect_lines);
+    if (d.format_lines) mpl_add(&code, mpl_format_lines);
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
     if (p->threads) mpl_add(&code, mpl_threads);
     mpl_add(&code, d.globals.data);

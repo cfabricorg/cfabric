@@ -541,6 +541,45 @@ static void save_line(void *array, const char *p, size_t n) {
 }
 );
 
+/* A private push/join sequence never exposes individual elements. Keep
+ * the growing page outside the arena until its address is stable, then
+ * let a joining thread take ownership like any other large string. */
+static const char mpl_format_lines[] = MPL_C(
+typedef struct { Page *page; size_t len, cap; Str *prefix; } LineBuffer;
+static void format_line(void *state, const char *p, size_t n) {
+    LineBuffer *b = state;
+    Str *prefix = b->prefix;
+    size_t max = (size_t)-1 - sizeof(Page) - sizeof(Str);
+    if (prefix->len >= max-b->len || n > max-b->len-prefix->len-1) exit(1);
+    size_t need = b->len+prefix->len+n+1;
+    if (need > b->cap) {
+        size_t cap = b->cap ? b->cap : 4096;
+        while (cap < need) cap = cap > max/2 ? need : cap*2;
+        b->page = realloc(b->page, sizeof(Page)+sizeof(Str)+cap);
+        if (!b->page) exit(1);
+        b->cap = cap;
+    }
+    char *dest = (char *)(b->page+1)+sizeof(Str)+b->len;
+    memcpy(dest, prefix->ptr, prefix->len);
+    dest += prefix->len;
+    memcpy(dest, p, n);
+    b->len += prefix->len+n;
+    if (!n || p[n-1] != 10) {
+        dest[n] = 10;
+        b->len++;
+    }
+}
+static V finish_buffer(LineBuffer *b) {
+    if (!b->page) return view("", 0);
+    b->page->prev = pages;
+    pages = b->page;
+    Str *s = (Str *)(pages+1);
+    s->ptr = (char *)(s+1);
+    s->len = b->len;
+    return (V)s;
+}
+);
+
 /* One callback per block keeps the pattern-specific matcher inside the
  * record loop. An empty stream never needs a runtime pattern compiled. */
 static const char mpl_count_lines[] = MPL_C(

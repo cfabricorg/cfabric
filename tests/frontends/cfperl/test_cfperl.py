@@ -396,7 +396,7 @@ def check(tmp):
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
-    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "save_line"):
+    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
     for args, lines, status in [
@@ -734,6 +734,23 @@ def check(tmp):
         print join("|", @hits);
     """)
     streams(collect_other, "x\nx", "other|other", "")
+    # Private arrays can be built directly in the return string. Inspecting
+    # an element or keeping a second use of the array requires ordinary push.
+    for extra, before in (("", ""), ("print $out[1];", "hit"), ('push @out, "!";', "")):
+        formatted = write(tmp, "formatted.pl", r"""
+            sub lines {
+                my $prefix = ">";
+                my @out;
+                while (my $s = <STDIN>) {
+                    if ($s =~ /hit/) { chomp($s); push @out, $prefix, $s, "\n"; }
+                }
+                EXTRA
+                return join("", @out);
+            }
+            print lines();
+        """.replace("EXTRA", extra))
+        after = "!" if extra.startswith("push") else ""
+        streams(formatted, "hit\nmiss\nhit\0again", before + ">hit\n>hit\0again\n" + after, "")
 
     # Reuse a single scalar-pattern site across fast paths and fallbacks.
     # The 32nd mask bit is usable, while the 33rd requires the DFA.

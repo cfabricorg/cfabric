@@ -164,20 +164,17 @@ sub count_files {
 sub matching_lines {
     my ($pattern, @paths) = @_;
     my @out;
-    my @matches;
     for my $file (@paths) {
-        @matches = ();
+        my $prefix = $file . ":";
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         while (my $text = <INPUT>) {
-            if ($text =~ /$pattern/) { push @matches, $text; }
+            if ($text =~ /$pattern/) {
+                chomp($text);
+                push @out, $prefix, $text, "\n";
+            }
         }
         close INPUT;
-        my $prefix = $file . ":";
-        for my $text (@matches) {
-            push @out, $prefix, $text;
-            if ($text !~ /\n/) { push @out, "\n"; }
-        }
     }
     return join("", @out);
 }

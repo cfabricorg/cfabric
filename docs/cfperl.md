@@ -195,9 +195,11 @@ while (my $s = <$fh>) { if ($s =~ /$pattern/) { push @matches, $s; } }
 
 Constant patterns generate a bounded matcher at compile time. Scalar
 patterns are prepared on the first input record. A single push of the
-unmodified input line preserves its original line ending. CFPerl keeps the
-ordinary reader if the counter can change the pattern, the push computes
-a new value, or the loop has other effects.
+unmodified input line preserves its original line ending. When a subroutine
+only uses a private array for `chomp($s); push @out, $prefix, $s, "\n";`
+and ends in `return join("", @out);`, the scanner can append directly to
+one growing result buffer. Reading an array element or using the array
+elsewhere keeps ordinary array semantics.
 
 When a read-only `open`, the search loop and `close` form one sequence,
 CFPerl can read blocks directly from the file descriptor. It also recognizes
