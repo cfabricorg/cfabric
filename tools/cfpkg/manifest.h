@@ -58,6 +58,7 @@ typedef struct CfPkgManifest {
     char **pkg_config;
     size_t pkg_config_count;
     int use_cargo;     /* explicit package.toolchain = "cargo" */
+    int use_cc;       /* native host compiler graph */
     int use_make;      /* explicit package.toolchain = "make" */
     int use_configure; /* explicit package.toolchain = "configure" */
     int use_meson;     /* explicit package.toolchain = "meson" */

@@ -1,26 +1,36 @@
+include = ["tools/cfpkg/compiler.toml"]
+
 [package]
 name = "cfabric"
 version = "1.6.0"
 language = "c"
 kind = "bin"
-toolchain = "make"
+toolchain = "cc"
 
 [[bin]]
 name = "cfabric"
 path = "src/main.c"
+groups = ["core"]
+sources = ["src/main.c", "src/lsp/*.c", "src/index/index.c"]
 
 [[bin]]
 name = "cfdoc"
 path = "src/doc/main.c"
+groups = ["core"]
+sources = ["src/doc/*.c", "src/lsp/json.c", "src/index/*.c"]
 
 [[bin]]
 name = "cfpkg"
 path = "tools/cfpkg/main.c"
+sources = ["tools/cfpkg/*.c"]
 
 [lib]
 name = "cfabric"
 path = "src/api.c"
+groups = ["core"]
+sources = ["src/api.c"]
+type = ["shared", "static"]
 
 [profile.dev]
-flags = ["-Isrc", "-Isrc/ir", "-Isrc/frontend", "-Isrc/arch", "-Isrc/gpu",
-         "-Isrc/fpga", "-Isrc/micro", "-Isrc/link", "-Iinclude", "-Ibuild"]
+flags = ["-O2", "-Isrc", "-Isrc/ir", "-Isrc/frontend", "-Isrc/arch", "-Isrc/gpu",
+         "-Isrc/fpga", "-Isrc/micro", "-Isrc/link", "-Iinclude", "-Itarget/generated"]

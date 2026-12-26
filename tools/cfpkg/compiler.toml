@@ -1,0 +1,87 @@
+[vars]
+CF_RT_HTTP = "1"
+
+[build]
+flags = ["-Wall", "-Wextra", "-std=c99", "-Wno-unused-parameter", "-Wno-unused-variable"]
+includes = ["src", "src/ir", "src/frontend", "src/arch", "src/gpu", "src/fpga", "src/micro",
+            "src/link", "include", "third_party/wren/src/include", "third_party/wren/src/vm",
+            "third_party/wren/src/optional", "target/generated"]
+defines = ["CF_RT_HTTP=${CF_RT_HTTP}"]
+
+[group.core]
+sources = ["src/policy.c", "src/runtime.c", "src/util.c", "src/link_api.c", "src/rt_core.c",
+           "src/pkgconfig/*.c", "src/frontend/**/*.c", "src/micro/micro_*.c", "src/link/*.c",
+           "src/ir/*.c", "src/runtime/pyhost/pyhost_core.c", "src/arch/*.c", "src/gpu/*.c",
+           "src/fpga/*.c", "src/binopt/*.c", "third_party/wren/src/vm/*.c",
+           "third_party/wren/src/optional/*.c"]
+exclude = ["src/frontend/ts/ts_json.c"]
+
+[platform.linux]
+defines = ["_GNU_SOURCE"]
+ldflags = ["-Wl,--no-as-needed"]
+libs = ["dl", "m"]
+
+[toolchain.macos-x64]
+os = "macos"
+arch = "x86_64"
+flags = ["-arch", "x86_64"]
+ldflags = ["-arch", "x86_64"]
+
+[profile.release]
+flags = ["-O3", "-DNDEBUG"]
+
+[profile.asan]
+flags = ["-g", "-fsanitize=address"]
+ldflags = ["-fsanitize=address"]
+
+[file."src/frontend/holyc/holyc.c"]
+generated = ["target/generated/holyc_prelude.inc", "target/generated/holyc_extensions.inc"]
+
+[file."src/frontend/holyc/exe.c"]
+generated = ["target/generated/holyc_exe.inc"]
+
+[file."src/doc/render.c"]
+generated = ["target/generated/doc/view.inc"]
+
+[[rule]]
+inputs = ["src/frontend/holyc/prelude.hc"]
+outputs = ["target/generated/holyc_prelude.inc"]
+command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
+
+[[rule]]
+inputs = ["src/frontend/holyc/extensions.hc"]
+outputs = ["target/generated/holyc_extensions.inc"]
+command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
+
+[[rule]]
+inputs = ["src/frontend/holyc/exe.hc"]
+outputs = ["target/generated/holyc_exe.inc"]
+command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
+
+[[rule]]
+inputs = ["src/doc/reader.js", "src/doc/view.js"]
+outputs = ["target/generated/doc/view.inc"]
+command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
+
+[install]
+bins = ["cfabric", "cfpkg", "cfdoc"]
+libs = ["cfabric"]
+headers = ["include/cfabric.h", "include/cfabric-ts.h", "include/cfabric-native.d.ts"]
+pkg-config = true
+description = "CFabric C99 compiler and embeddable micro-JIT"
+
+[[rule]]
+name = "selftest"
+inputs = ["tests/cfpkg/selftest.c", "tools/cfpkg/toml.c", "tools/cfpkg/provider.c",
+          "tools/cfpkg/manifest.c", "tools/cfpkg/sha256.c", "tools/cfpkg/util.c",
+          "tools/cfpkg/import_requirements.c"]
+outputs = ["target/tests/cfpkg_selftest"]
+command = "${CC:-cc} -std=c99 -Itools/cfpkg {inputs} -o {output}"
+
+[task.test]
+depends = ["build", "selftest"]
+command = "CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/test_cfpkg.py && CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/native.py"
+
+[task.docs]
+depends = ["cfdoc", "cfpkg"]
+command = "{out}/bin/cfdoc --outline -o {out}/docs ."

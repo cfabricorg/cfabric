@@ -266,11 +266,12 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
         char *name = take_string(ctx, tool->value, "package.toolchain");
         if (!name) return 0;
         manifest->use_cargo = !strcmp(name, "cargo");
+        manifest->use_cc = !strcmp(name, "cc");
         manifest->use_make = !strcmp(name, "make");
         manifest->use_configure = !strcmp(name, "configure");
         manifest->use_meson = !strcmp(name, "meson");
         manifest->use_cmake = !strcmp(name, "cmake");
-        int external = manifest->use_make || manifest->use_configure ||
+        int external = manifest->use_cc || manifest->use_make || manifest->use_configure ||
                        manifest->use_meson || manifest->use_cmake;
         int valid = !strcmp(name, "cfabric") ||
                     (manifest->use_cargo && !strcmp(manifest->language, "rust")) ||
@@ -278,7 +279,7 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
         free(name);
         if (!valid) {
             fail(ctx, tool->line, tool->column,
-                 "package.toolchain must be 'cfabric', 'make'/'configure'/'meson'/'cmake' for C, or, for Rust, 'cargo'");
+                 "package.toolchain must be 'cfabric', 'cc'/'make'/'configure'/'meson'/'cmake' for C, or, for Rust, 'cargo'");
             return 0;
         }
     }
@@ -366,6 +367,16 @@ static char *bin_name_from_path(const char *path, const char *package_name,
     return dup_string(base, len);
 }
 
+/* Metadata exposes the entry point of a native target. Its remaining
+ * source files and compiler options belong to the native build planner. */
+static int native_target_key(const char *key) {
+    static const char *keys[] = {"sources", "groups", "exclude", "type", "links",
+        "flags", "includes", "defines", "ldflags", "libs", "pkg-config", "depends", NULL};
+    for (size_t i = 0; keys[i]; i++)
+        if (!strcmp(keys[i], key)) return 1;
+    return 0;
+}
+
 static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
                       const CfPkgTomlValue *table, int line, int column) {
     char *name = NULL;
@@ -374,7 +385,7 @@ static int append_bin(Ctx *ctx, CfPkgManifest *manifest,
         static const char *allowed[] = {"name", "path", NULL};
         for (size_t i = 0; i < table->as.table.count; i++) {
             CfPkgTomlEntry *entry = &table->as.table.entries[i];
-            int ok = 0;
+            int ok = manifest->use_cc && native_target_key(entry->key);
             for (size_t j = 0; allowed[j]; j++) {
                 if (entry->key_len == strlen(allowed[j]) &&
                     !memcmp(entry->key, allowed[j], entry->key_len)) {
@@ -557,7 +568,7 @@ static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
     static const char *allowed[] = {"name", "path", NULL};
     for (size_t i = 0; i < lib->as.table.count; i++) {
         CfPkgTomlEntry *entry = &lib->as.table.entries[i];
-        int ok = 0;
+        int ok = manifest->use_cc && native_target_key(entry->key);
         for (size_t j = 0; allowed[j]; j++) {
             if (entry->key_len == strlen(allowed[j]) &&
                 !memcmp(entry->key, allowed[j], entry->key_len)) {
@@ -1341,6 +1352,11 @@ int cfpkg_manifest_parse(const char *source, size_t length,
         cfpkg_toml_free(root);
         return -1;
     }
+    const char *toolchain = cfpkg_toml_table_get_string(
+        cfpkg_toml_table_get(root, "package"), "toolchain", NULL);
+    int native = toolchain && !strcmp(toolchain, "cc");
+    static const char *native_keys[] = {"include", "build", "group", "file", "task",
+        "rule", "platform", "arch", "toolchain", "vars", "probe", "install", NULL};
     static const char *allowed_root[] = {"package", "bin", "lib",
                                          "dependencies", "dev-dependencies",
                                          "features", "profile", "target",
@@ -1348,6 +1364,8 @@ int cfpkg_manifest_parse(const char *source, size_t length,
     for (size_t i = 0; i < root->as.table.count && !ctx.failed; i++) {
         CfPkgTomlEntry *entry = &root->as.table.entries[i];
         int ok = 0;
+        for (size_t j = 0; native && native_keys[j]; j++)
+            if (!strcmp(entry->key, native_keys[j])) ok = 1;
         for (size_t j = 0; allowed_root[j]; j++) {
             if (entry->key_len == strlen(allowed_root[j]) &&
                 !memcmp(entry->key, allowed_root[j], entry->key_len)) {

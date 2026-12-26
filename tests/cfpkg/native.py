@@ -5,7 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-CFPKG = Path(__file__).resolve().parents[2] / "cfpkg"
+ROOT = Path(__file__).resolve().parents[2]
+CFPKG = Path(os.environ.get("CFPKG_TEST_BIN_DIR", ROOT)).resolve() / "cfpkg"
 
 
 def run(*args, expected=0, **env):

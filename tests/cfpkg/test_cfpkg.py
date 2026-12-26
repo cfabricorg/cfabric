@@ -13,9 +13,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CFPKG = ROOT / "cfpkg"
-CFABRIC = ROOT / "cfabric"
-SELFTEST = ROOT / "build" / "cfpkg_selftest"
+BIN_DIR = Path(os.environ.get("CFPKG_TEST_BIN_DIR", ROOT)).resolve()
+CFPKG = BIN_DIR / "cfpkg"
+CFABRIC = BIN_DIR / "cfabric"
+SELFTEST = ROOT / ("target/tests" if BIN_DIR != ROOT else "build") / "cfpkg_selftest"
 
 
 def run(args, cwd=None, env=None):

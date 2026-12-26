@@ -46,3 +46,8 @@ obj_dir/
 examples/dynamo/world3-pkg/target/
 # DYNAMO frontend generated charts
 dynamo_*.svg
+
+# Native cfpkg artifacts
+/target/
+/compile_commands.json
+/cfpkg.lock
