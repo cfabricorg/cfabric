@@ -919,15 +919,18 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         free(dir);
         return -1;
     }
-    int rc = cfpkg_toml_parse(text, len, &root, &err);
+    Table *parsed = NULL;
+    int rc = cfpkg_toml_parse(text, len, &parsed, &err);
     free(text);
-    package = get(root, "package");
-    const char *tool = cfpkg_toml_table_get_string(package, "toolchain", NULL);
+    Table *pkg = get(parsed, "package");
+    const char *tool = cfpkg_toml_table_get_string(pkg, "toolchain", NULL);
     if (rc || !tool || !same(tool, "cc")) {
-        cfpkg_toml_free(root);
+        cfpkg_toml_free(parsed);
         free(dir);
         return -1;
     }
+    root = parsed;
+    package = pkg;
     if (argc == 3 && (same(argv[2], "--help") || same(argv[2], "-h"))) return -1;
     if (same(command, "build")) {
         for (int j = 2; j < argc; j++) {
