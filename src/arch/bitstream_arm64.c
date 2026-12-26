@@ -2926,6 +2926,24 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_POPCNT: {
             uint32_t rn = load_int_op(n->in0, 8);
             uint32_t rd = dst_int_reg(n, 8);
+            if (g_cf.no_simd) {
+                /* Sum adjacent bit counts using integer registers only.
+                 * x16 is reserved for emitter scratch. */
+                emit32(0xD341FC10u | (rn << 5));                /* lsr x16, rn, #1 */
+                emit32(0x9200F210u);                            /* and x16, x16, #0x55... */
+                emit32(0xCB100000u | (rn << 5) | rd);           /* sub rd, rn, x16 */
+                emit32(0xD342FC10u | (rd << 5));                /* lsr x16, rd, #2 */
+                emit32(0x9200E400u | (rd << 5) | rd);           /* and rd, rd, #0x33... */
+                emit32(0x9200E610u);                            /* and x16, x16, #0x33... */
+                emit32(0x8B100000u | (rd << 5) | rd);           /* add rd, rd, x16 */
+                emit32(0x8B401000u | (rd << 16) | (rd << 5) | rd); /* add rd, rd, rd, lsr #4 */
+                emit32(0x9200CC00u | (rd << 5) | rd);           /* and rd, rd, #0x0f... */
+                emit32(0xB200C3F0u);                            /* mov x16, #0x01... */
+                emit32(0x9B107C00u | (rd << 5) | rd);           /* mul rd, rd, x16 */
+                emit32(0xD378FC00u | (rd << 5) | rd);           /* lsr rd, rd, #56 */
+                store_int_dst(n, rd);
+                break;
+            }
             emit32(0x9E670000u | (rn << 5) | 0u); /* fmov d0, rn */
             emit32(0x0E205800u);                  /* cnt v0.8b, v0.8b */
             emit32(0x0E31B800u);                  /* addv b0, v0.8b */

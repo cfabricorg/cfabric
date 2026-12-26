@@ -539,6 +539,14 @@ def check(tmp):
         r = subprocess.run([search, "-n", pat, "probes"], cwd=corpus, capture_output=True, timeout=10)
         assert (r.returncode, r.stdout == expected, r.stderr) == (0, True, b""), pat
         count += 1
+    scalar_search = Path(tmp) / "grep-scalar"
+    r = compiler("--exe", "--no-simd", "-o", scalar_search, examples / "grep.pl")
+    assert r.returncode == 0, r
+    for pat in ("eXZe", "^eXZe", "(eXZe|iQQi|s99s|a55a)$"):
+        def numbered(binary):
+            return subprocess.check_output([binary, "-n", pat, "probes"], cwd=corpus, timeout=10)
+        assert numbered(scalar_search) == numbered(search), pat
+        count += 1
     # Count LF across full blocks with no matches, including consecutive
     # separators, nearby vertical tabs and a long unterminated record.
     skipped = b"\n\v\n\n\xff\n" * 25000

@@ -437,6 +437,27 @@ Two notes from getting there, both worth keeping:
 
 ---
 
+### Scalar code generation
+
+Pass `--no-simd` to disable packed vector instructions in CFabric's native
+code generators. Other optimizations stay enabled. The flag covers C,
+TypeScript and Lua loop vectorization, the shared optimizer's paired
+floating-point updates and CFPerl's byte searches. Explicit CFabric byte
+search and count builtins use scalar loops. The CLI also accepts the existing
+`CF_NO_SIMD=1` environment setting outside safe mode.
+
+On ARM64 the compiler uses integer instructions for population counts.
+On x86-64 it disables optional AVX, SSE4.1 and POPCNT paths. Scalar floating
+point and ABI register transfers still use the platform's FP registers,
+including SSE2 on x86-64. The flag preserves the target ABI. It cannot
+change handwritten assembly, linked libraries, or code generated later
+by external tools from LLVM IR, JVM bytecode or GPU source.
+
+```sh
+./cfabric --exe -o /tmp/cfgrep examples/cfperl/grep.pl
+./cfabric --exe --no-simd -o /tmp/cfgrep-scalar examples/cfperl/grep.pl
+```
+
 ## 12. Code density
 
 `--density` asks each backend for its native compact encoding. It is opt-in and

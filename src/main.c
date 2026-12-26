@@ -394,6 +394,7 @@ static void print_usage(void) {
         "  --entry=SYMBOL         Set the static ELF linker's entry point\n"
         "  --side-deck=DLL        Write a z/OS IMPORT deck for public definitions\n"
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
+        "  --no-simd             Disable packed vector instructions and auto-vectorization\n"
         "  --syscalls            Experimental: inline Linux syscalls for smaller static binaries\n"
         "                        (x64, ARM64, RV64, s390x). Does not set errno.\n"
         "  --no-free             Omit direct libc free calls for short-lived programs\n"
@@ -3146,6 +3147,10 @@ static int compile_objc(const char *source, const char *object) {
     args[n++] = "clang";
     args[n++] = "-x";
     args[n++] = "objective-c";
+    if (g_cf.no_simd) {
+        args[n++] = "-fno-vectorize";
+        args[n++] = "-fno-slp-vectorize";
+    }
     if (g_cf.cli_flags & CLI_DEBUG) args[n++] = "-g";
     for (unsigned i = 0; i < g_cf.inc_dir_count; i++) {
         args[n++] = "-I";
@@ -3751,6 +3756,7 @@ static int run_cli(int argc, char **argv) {
             break;
         }
     }
+    g_cf.no_simd = cf_safe_getenv("CF_NO_SIMD") != NULL;
     const char *grow_env = cf_safe_getenv("CF_GROW_BUFFERS");
     if (grow_env && grow_env[0] && strcmp(grow_env, "0") != 0)
         g_cf.allow_buffer_growth = true;
@@ -3883,6 +3889,7 @@ static int run_cli(int argc, char **argv) {
         }
         /* V and checked C honor -O0. Other frontends accept it for compatibility. */
         if (strcmp(a, "-O0") == 0) { g_cf.cli_no_opt = true; continue; }
+        if (strcmp(a, "--no-simd") == 0) { g_cf.no_simd = true; continue; }
         if (strcmp(a, "--syscalls") == 0) { g_cf.inline_syscalls = true; continue; }
         if (!strcmp(a, "--no-free") || !strcmp(a, "--nofree")) { g_cf.no_free = true; continue; }
         if (strcmp(a, "--gc-functions") == 0) { g_cf.cli_flags |= CLI_GC_FUNCTIONS; continue; }

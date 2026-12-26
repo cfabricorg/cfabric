@@ -2345,7 +2345,7 @@ static void pass_pair_const_stores(IPCore *core) {
             if (in[k] != WIRE_NONE && in[k] >= start && in[k] < end && s_dsp_uses[in[k]] < 2) s_dsp_uses[in[k]]++;
     }
     uint16_t splat = WIRE_NONE;
-    bool widen = !CF_DEBUG && cf_bulk_mem_ok() && !(g_cf.cli_flags & CLI_DENSITY);
+    bool widen = !g_cf.no_simd && !CF_DEBUG && cf_bulk_mem_ok() && !(g_cf.cli_flags & CLI_DENSITY);
     uint32_t live[3];
     int have = 0;
     for (uint32_t i = start; i < end; i++) {

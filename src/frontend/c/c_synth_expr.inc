@@ -2625,6 +2625,50 @@ static uint16_t emit_bool_or(uint16_t a, uint16_t b) {
     return emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, a, b, WIRE_NONE, 0);
 }
 
+/* Scalar lowering for explicit byte-search builtins. Evaluate arguments
+ * only once, including expressions with side effects. Keep loop invariants
+ * in slots so the allocator sees their lifetime across the backedge. */
+static ExprVal synth_scalar_bytes(uint16_t p, uint16_t q, const uint16_t *keys,
+                                  unsigned n, unsigned width) {
+    bool count = q == WIRE_NONE;
+    int index = alloc_temp_int_slot(), total = count ? alloc_temp_int_slot() : -1;
+    int inputs[10];
+    uint32_t loop = alloc_label(), done = alloc_label();
+    for (unsigned i = 0; i < n+2; i++) {
+        if (count && i == 1) continue;
+        inputs[i] = alloc_temp_int_slot();
+        uint16_t v = i == 0 ? p : i == 1 ? q :
+            emit_node(OP_UXTB, FLAG_PURE | FLAG_NONNEG, 0, keys[i-2], WIRE_NONE, WIRE_NONE, 0);
+        emit_node(OP_FFLOP_WR, 0, 0, v, WIRE_NONE, WIRE_NONE, inputs[i]);
+    }
+    emit_node(OP_FFLOP_WR, 0, 0, emit_const_int(0), WIRE_NONE, WIRE_NONE, index);
+    if (count) emit_node(OP_FFLOP_WR, 0, 0, emit_const_int(0), WIRE_NONE, WIRE_NONE, total);
+    emit_block_label(loop);
+    uint16_t pos = read_flop(index);
+    uint16_t left = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U8, 0), read_flop(inputs[0]), pos, WIRE_NONE, 0);
+    uint16_t right = count ? WIRE_NONE :
+        emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_U8, 0), read_flop(inputs[1]), pos, WIRE_NONE, 0);
+    uint16_t hit = WIRE_NONE;
+    for (unsigned i = 0; i < n; i += 2) {
+        uint16_t match = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, left, read_flop(inputs[i+2]), WIRE_NONE, 0);
+        if (!count) {
+            uint16_t eq = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, right, read_flop(inputs[i+3]), WIRE_NONE, 0);
+            match = emit_bool_and(match, eq);
+        }
+        hit = i ? emit_bool_or(hit, match) : match;
+    }
+    if (count) {
+        uint16_t sum = emit_node(OP_ADD, FLAG_PURE | FLAG_NONNEG, 0, read_flop(total), hit, WIRE_NONE, 0);
+        emit_node(OP_FFLOP_WR, 0, 0, sum, WIRE_NONE, WIRE_NONE, total);
+    } else emit_cond_branch(OP_BRNZ, hit, done);
+    uint16_t next = emit_node(OP_ADD_IMM, FLAG_PURE | FLAG_NONNEG, 0, pos, WIRE_NONE, WIRE_NONE, 1);
+    emit_node(OP_FFLOP_WR, 0, 0, next, WIRE_NONE, WIRE_NONE, index);
+    uint16_t more = emit_node(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_LO, next, WIRE_NONE, WIRE_NONE, width);
+    emit_cond_branch(OP_BRNZ, more, loop);
+    emit_label(done);
+    return (ExprVal){read_flop(count ? total : index), cf_int_type(false)};
+}
+
 /* Form one mask for up to four pairs. Keep the two input streams
  * independent so the caller can probe arbitrary byte positions. */
 static uint16_t synth_pair_mask(uint16_t p, uint16_t q, int off,
@@ -2681,6 +2725,7 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk) {
         bytes[n++] = ty_is_float(y.type) ? coerce_wire(y.wire, y.type, make_type(TY_U8)) : y.wire;
     } while (n < 8 && peek_kind() == TOK_COMMA);
     expect_tok(TOK_RPAREN, "')' after byte pairs");
+    if (g_cf.no_simd) return synth_scalar_bytes(p.wire, q.wire, bytes, n, bulk ? 64 : 16);
     uint16_t keys[8];
     for (unsigned i = 0; i < n; i++)
         keys[i] = emit_node(OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_I8x16,
@@ -2733,6 +2778,7 @@ static ExprVal synth_count_byte64(uint32_t line) {
     expect_tok(TOK_RPAREN, "')' after byte");
     uint8_t vec = FLAG_PURE | FLAG_FLOAT;
     uint16_t byte = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
+    if (g_cf.no_simd) return synth_scalar_bytes(p.wire, WIRE_NONE, &byte, 1, 64);
     uint16_t key = emit_node(OP_VSPLAT, vec, VEC_I8x16, byte, WIRE_NONE, WIRE_NONE, 0);
     uint16_t sum = WIRE_NONE;
     for (unsigned off = 0; off < 64; off += 16) {

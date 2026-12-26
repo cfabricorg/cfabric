@@ -15,7 +15,7 @@ static bool vector_body(Cursor c, CfStr index) {
 static bool vector_table(Parser *p, Local *var, Cursor body, unsigned first) {
     enum { CAP = 48 };
     unsigned size = g_cf.node_count - first;
-    if (g_cf.target_arch != ARCH_ARM64 || !cf_bulk_mem_ok() || var->limit % 2 ||
+    if (g_cf.no_simd || g_cf.target_arch != ARCH_ARM64 || !cf_bulk_mem_ok() || var->limit % 2 ||
         size > CAP || !size || !vector_body(body, var->name))
         return false;
     Node scalar[CAP];

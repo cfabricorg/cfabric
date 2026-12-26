@@ -1169,6 +1169,7 @@ typedef struct {
     struct CfDebug *debug;      /* allocated only for -g output */
 #endif
     bool      size_report;      /* --size-report: rank emitted functions by code size */
+    bool      no_simd;          /* --no-simd: scalar code, retaining the target FP ABI */
     bool      inline_syscalls;  /* --syscalls: inline selected Linux libc calls */
     bool      no_free;          /* --no-free: elide direct libc free calls */
     int       target_arch;

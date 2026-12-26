@@ -54,6 +54,21 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    out["scalar_popcount"] = r"""
+        #include <stdio.h>
+        static int bits(unsigned long long x) { return __builtin_popcountll(x); }
+        int main(void) {
+            unsigned long long x = 1;
+            int total = bits(0) + bits(~0ULL);
+            for (int i = 0; i < 1000; i++) {
+                total += bits(x);
+                x = x*1234567891234567ULL+13;
+            }
+            printf("%d", total);
+            return 0;
+        }
+    """
+
     out["count_byte_vectors"] = r"""
         #include <stdio.h>
         static int count(unsigned char *p, int x) {
@@ -2012,8 +2027,16 @@ def main():
                     continue
             else:
                 want = None
-            for label, argv in (("arm64", [CF, path]),
-                                ("x64", [CF_X64, path])):
+            variants = [("arm64", [CF, path]), ("x64", [CF_X64, path])]
+            if name in ("count_byte_vectors", "loop_pair_broadcasts", "byte_pair_lanes", "scalar_popcount"):
+                variants += [(label + " scalar", [argv[0], "--no-simd", path]) for label, argv in variants]
+                for arch in ("arm64", "x64"):
+                    got = run([CF, "--arch=" + arch, "--no-simd", "--emit-only", "--netlist", path], cwd=td)
+                    checked += 1
+                    if got.returncode or re.search(r"\bw\d+\s+V(?!A_BASE)\w+", got.stderr):
+                        print("  [FAIL] %s [%s]: expected scalar code, rc=%d" % (name, arch, got.returncode))
+                        fails += 1
+            for label, argv in variants:
                 if not os.path.exists(argv[0]):
                     continue
                 got = run(argv, cwd=td)

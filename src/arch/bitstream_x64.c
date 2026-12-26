@@ -579,8 +579,13 @@ static void x_str_rbp(int src, int32_t neg_off) {
 }
 
 static void x_movsd_rr(int dst, int src, bool is_f32) {
-    (void)is_f32;
     if (dst == src) return;
+    if (g_cf.no_simd) {
+        eb(is_f32 ? 0xF3 : 0xF2);
+        rex(false, dst, 0, src);
+        eb(0x0F); eb(0x10); modrm_rr(dst, src); /* movss / movsd */
+        return;
+    }
     /* Use full-register movapd (66 0F 28) instead of partial-lane movsd/movss:
      * breaks false upper-lane dependencies on x86-64 & translates 1:1 on Rosetta 2! */
     eb(0x66);
@@ -1998,7 +2003,7 @@ static void emit_one_core_x64(IPCore *core) {
             uint64_t val = (uint64_t)g_cf.consts[n->imm];
             if (is_fp) {
                 int xd = dst_xfp(n, 0);
-                if (val == 0) {
+                if (val == 0 && !g_cf.no_simd) {
                     /* xorpd xd, xd */
                     eb(0x66); rex(false, xd, 0, xd); eb(0x0F); eb(0x57); modrm_rr(xd, xd);
                 } else if (s_fp_pool_cnt < X64_FP_POOL_MAX) {
@@ -2173,7 +2178,7 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_POPCNT: {
             int rn = load_xint(n->in0, X_RAX);
             int rd = dst_xint(n, X_RAX);
-            if (!X64_HAS(POPCNT)) {
+            if (g_cf.no_simd || !X64_HAS(POPCNT)) {
                 x_popcnt_sse2(rd, rn);
                 store_xint(n, rd);
                 break;
@@ -2559,6 +2564,14 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_FNEG: {
             int xn = load_xfp(n->in0, 0);
             int xd = dst_xfp(n, 0);
+            if (g_cf.no_simd) {
+                x_movq_xr(X_RCX, xn);
+                rex(true, 0, 0, X_RCX); eb(0x0F); eb(0xBA);
+                modrm_rr(7, X_RCX); eb(is_f32 ? 31 : 63); /* btc sign bit */
+                x_movq_rx(xd, X_RCX);
+                store_xfp(n, xd);
+                break;
+            }
             uint64_t mask = is_f32 ? 0x80000000ULL : 0x8000000000000000ULL;
             if (s_fp_pool_cnt < X64_FP_POOL_MAX) {
                 x_movsd_rip_pool(1, mask, is_f32);
@@ -2574,6 +2587,14 @@ static void emit_one_core_x64(IPCore *core) {
         case OP_FABS: {
             int xn = load_xfp(n->in0, 0);
             int xd = dst_xfp(n, 0);
+            if (g_cf.no_simd) {
+                x_movq_xr(X_RCX, xn);
+                rex(true, 0, 0, X_RCX); eb(0x0F); eb(0xBA);
+                modrm_rr(6, X_RCX); eb(is_f32 ? 31 : 63); /* btr sign bit */
+                x_movq_rx(xd, X_RCX);
+                store_xfp(n, xd);
+                break;
+            }
             uint64_t mask = is_f32 ? 0x7FFFFFFFULL : 0x7FFFFFFFFFFFFFFFULL;
             if (s_fp_pool_cnt < X64_FP_POOL_MAX) {
                 x_movsd_rip_pool(1, mask, is_f32);
@@ -2597,7 +2618,7 @@ static void emit_one_core_x64(IPCore *core) {
             /* SSE4.1 roundsd/roundss xd, xn, #1 (floor toward -inf; supported on Rosetta 2 & all modern x64) */
             int xn = load_xfp(n->in0, 0);
             int xd = dst_xfp(n, 0);
-            if (!X64_HAS(SSE41)) {
+            if (g_cf.no_simd || !X64_HAS(SSE41)) {
                 x_floor_sse2(xd, xn, is_f32);
                 store_xfp(n, xd);
                 break;
@@ -3612,7 +3633,7 @@ void cf_x64_reset_fixups(void) {
  * and finish() after the last one, so the run's state (fixups, labels,
  * object references) must persist across batches. */
 void cf_x64_emit_start(void) {
-    s_allowed_features = x64_allowed_features();
+    s_allowed_features = g_cf.no_simd ? 0 : x64_allowed_features();
     bool link = cf_link_active();
     s_x64_fix_start = link ? s_fix_cnt : 0;
     s_off         = link ? g_cf.jit_base_off : 0;

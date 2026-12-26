@@ -1286,7 +1286,7 @@ static bool blit_ident(uint32_t *p, uint32_t end, CfStr *out) {
 static bool try_synth_simd_blit(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (g_cf.cli_flags & CLI_VERILOG) return false;
+    if (g_cf.no_simd || (g_cf.cli_flags & CLI_VERILOG)) return false;
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return false;
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;
