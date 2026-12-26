@@ -760,52 +760,57 @@ static uint16_t vec_slot(TsParser *p) {
     return cf_add_core_slot(p->core, (FlopSlot){.is_fp = 1, .is_vec = 1});
 }
 
+static bool match_tok_str(TsLexer *lex, int kind, const char *s) {
+    if (lex->token.kind != kind) return false;
+    if (s && !cf_str_eq(lex->token.text, cf_str_cstr(s))) return false;
+    advance(lex);
+    return true;
+}
+
+static bool match_unit_increment(TsLexer *lex, CfStr name) {
+    bool prefix = lex_take(lex, TS_INC);
+    if (!cf_str_eq(lex->token.text, name) || !lex_take(lex, TS_NAME)) return false;
+    return prefix || lex_take(lex, TS_INC);
+}
+
+/* Parse the common prefix once for the SIMD candidates. Each matcher
+ * keeps its own restrictions on the comparison, bound and increment. */
+typedef struct {
+    CfStr index, bound;
+    bool inclusive, length, prefix, compound;
+    TsLexer body;
+} TsSimdLoop;
+
+static bool match_simd_loop(TsLexer lex, TsSimdLoop *loop) {
+    loop->index = lex.token.text;
+    if (!lex_take(&lex, TS_NAME)) return false;
+    loop->inclusive = lex_take(&lex, TS_LE);
+    if (!loop->inclusive && !lex_take(&lex, '<')) return false;
+    loop->bound = lex.token.text;
+    if (!lex_take(&lex, TS_NAME)) return false;
+    loop->length = lex_take(&lex, '.');
+    if (loop->length && !match_tok_str(&lex, TS_NAME, "length")) return false;
+    if (!lex_take(&lex, ';')) return false;
+    loop->prefix = lex_take(&lex, TS_INC);
+    if (!cf_str_eq(lex.token.text, loop->index) || !lex_take(&lex, TS_NAME)) return false;
+    loop->compound = !loop->prefix && !lex_take(&lex, TS_INC);
+    if (loop->compound && (!match_tok_str(&lex, TS_COMPOUND, "+=") ||
+                           !match_tok_str(&lex, TS_NUM, "1"))) return false;
+    if (!lex_take(&lex, ')')) return false;
+    loop->body = lex;
+    return true;
+}
+
 /* Emit a 4x-unrolled 128-bit f64x2 SIMD reduction (8 doubles / 64B per iter)
  * for canonical dense number[] sum loops:
  *   for (let i = ...; i < bound; i++) { [const tmp = a[i];] s += a[i] | tmp; }
  * Updates `s` and advances `i` to the last multiple-of-8 boundary, then falls
  * through to the scalar fast loop for the remaining 0..7 tail elements. */
-static void try_emit_ts_simd_array_sum(TsParser *p, bool counted) {
-    if (!counted || !ts_simd_enabled() || p->core->num_locals + 10 >= MAX_LOCALS) return;
-    TsLexer lex = p->lex;
-    /* Condition: iv < bnd  OR  iv < arr.length */
-    if (lex.token.kind != TS_NAME) return;
-    CfStr iv_name = lex.token.text;
-    advance(&lex);
-    if (lex.token.kind != '<') return;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME) return;
-    CfStr bnd_name = lex.token.text;
-    advance(&lex);
-    bool bnd_is_len = false;
-    if (lex.token.kind == '.') {
-        advance(&lex);
-        if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, CF_STR_LIT("length"))) return;
-        bnd_is_len = true;
-        advance(&lex);
-    }
-    if (lex.token.kind != ';') return;
-    advance(&lex);
-    /* Increment: iv++  OR  ++iv  OR  iv += 1 */
-    if (lex.token.kind == TS_INC) {
-        advance(&lex);
-        if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_name)) return;
-        advance(&lex);
-    } else if (lex.token.kind == TS_NAME && cf_str_eq(lex.token.text, iv_name)) {
-        advance(&lex);
-        if (lex.token.kind == TS_INC) {
-            advance(&lex);
-        } else if (lex.token.kind == TS_COMPOUND && cf_str_eq(lex.token.text, CF_STR_LIT("+="))) {
-            advance(&lex);
-            if (lex.token.kind != TS_NUM || !cf_str_eq(lex.token.text, CF_STR_LIT("1"))) return;
-            advance(&lex);
-        } else return;
-    } else return;
-    if (lex.token.kind != ')') return;
-    advance(&lex);
-    /* Body: optional `{ ... }`, either `s += a[i];` or `const t [: number] = a[i]; s += t;` */
-    bool braced = false;
-    if (lex.token.kind == '{') { braced = true; advance(&lex); }
+static void try_emit_ts_simd_array_sum(TsParser *p, const TsSimdLoop *loop) {
+    if (loop->inclusive || p->core->num_locals + 10 >= MAX_LOCALS) return;
+    TsLexer lex = loop->body;
+    CfStr iv_name = loop->index, bnd_name = loop->bound;
+    bool bnd_is_len = loop->length, braced = lex_take(&lex, '{');
     CfStr tmp_name = {0}, arr_name = {0}, acc_name = {0};
     if (lex.token.kind == TS_CONST || lex.token.kind == TS_LET) {
         advance(&lex);
@@ -971,39 +976,15 @@ static bool try_emit_ts_push_fill_bool(TsParser *p, bool counted, unsigned first
     TsLexer lex = p->lex;
     if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_loc->name)) return false;
     advance(&lex);
-    bool inclusive = false;
-    if (lex.token.kind == '<') inclusive = false;
-    else if (lex.token.kind == TS_LE) inclusive = true;
-    else return false;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME) return false;
+    bool inclusive = lex_take(&lex, TS_LE);
+    if (!inclusive && !lex_take(&lex, '<')) return false;
     CfStr bnd_name = lex.token.text;
-    advance(&lex);
-    if (lex.token.kind != ';') return false;
-    advance(&lex);
-    /* iv++ or ++iv */
-    if (lex.token.kind == TS_INC) {
-        advance(&lex);
-        if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_loc->name)) return false;
-        advance(&lex);
-    } else if (lex.token.kind == TS_NAME && cf_str_eq(lex.token.text, iv_loc->name)) {
-        advance(&lex);
-        if (lex.token.kind != TS_INC) return false;
-        advance(&lex);
-    } else return false;
-    if (lex.token.kind != ')') return false;
-    advance(&lex);
-    bool braced = false;
-    if (lex.token.kind == '{') { braced = true; advance(&lex); }
-    if (lex.token.kind != TS_NAME) return false;
+    if (!lex_take(&lex, TS_NAME) || !lex_take(&lex, ';') ||
+        !match_unit_increment(&lex, iv_loc->name) || !lex_take(&lex, ')')) return false;
+    bool braced = lex_take(&lex, '{');
     CfStr arr_name = lex.token.text;
-    advance(&lex);
-    if (lex.token.kind != '.') return false;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, CF_STR_LIT("push"))) return false;
-    advance(&lex);
-    if (lex.token.kind != '(') return false;
-    advance(&lex);
+    if (!lex_take(&lex, TS_NAME) || !lex_take(&lex, '.') ||
+        !match_tok_str(&lex, TS_NAME, "push") || !lex_take(&lex, '(')) return false;
     bool fill_val = false;
     if (lex.token.kind == TS_TRUE) fill_val = true;
     else if (lex.token.kind == TS_FALSE) fill_val = false;
@@ -1059,42 +1040,12 @@ static bool try_emit_ts_push_fill_bool(TsParser *p, bool counted, unsigned first
 
 /* Emit a 128-bit NEON/SSE2 loop for dense boolean[] constant fill (64B/iter)
  * or zero/nonzero count (`if (!a[i]) count++`, 32B/iter via OP_VCMPEQZ+OP_VPADAL). */
-static void try_emit_ts_simd_bool_loop(TsParser *p, bool counted) {
-    if (!counted || !ts_simd_enabled() || p->core->num_locals + 10 >= MAX_LOCALS) return;
-    TsLexer lex = p->lex;
-    if (lex.token.kind != TS_NAME) return;
-    CfStr iv_name = lex.token.text;
-    advance(&lex);
-    bool inclusive = false;
-    if (lex.token.kind == '<') inclusive = false;
-    else if (lex.token.kind == TS_LE) inclusive = true;
-    else return;
-    advance(&lex);
-    if (lex.token.kind != TS_NAME) return;
-    CfStr bnd_name = lex.token.text;
-    advance(&lex);
-    bool bnd_is_len = false;
-    if (lex.token.kind == '.') {
-        advance(&lex);
-        if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, CF_STR_LIT("length"))) return;
-        bnd_is_len = true;
-        advance(&lex);
-    }
-    if (lex.token.kind != ';') return;
-    advance(&lex);
-    if (lex.token.kind == TS_INC) {
-        advance(&lex);
-        if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, iv_name)) return;
-        advance(&lex);
-    } else if (lex.token.kind == TS_NAME && cf_str_eq(lex.token.text, iv_name)) {
-        advance(&lex);
-        if (lex.token.kind != TS_INC) return;
-        advance(&lex);
-    } else return;
-    if (lex.token.kind != ')') return;
-    advance(&lex);
-    bool braced = false;
-    if (lex.token.kind == '{') { braced = true; advance(&lex); }
+static void try_emit_ts_simd_bool_loop(TsParser *p, const TsSimdLoop *loop) {
+    if (loop->compound || p->core->num_locals + 10 >= MAX_LOCALS) return;
+    TsLexer lex = loop->body;
+    CfStr iv_name = loop->index, bnd_name = loop->bound;
+    bool inclusive = loop->inclusive, bnd_is_len = loop->length;
+    bool braced = lex_take(&lex, '{');
 
     bool is_fill = false, is_count = false, fill_val = false, neg_cond = false;
     CfStr arr_name = {0}, acc_name = {0};
@@ -1229,19 +1180,6 @@ static void try_emit_ts_simd_bool_loop(TsParser *p, bool counted) {
     branch(p, OP_LABEL, WIRE_NONE, lbl_done);
 }
 
-static bool match_tok_str(TsLexer *lex, int kind, const char *s) {
-    if (lex->token.kind != kind) return false;
-    if (s && !cf_str_eq(lex->token.text, cf_str_cstr(s))) return false;
-    advance(lex);
-    return true;
-}
-
-static bool match_unit_increment(TsLexer *lex, CfStr name) {
-    bool prefix = lex_take(lex, TS_INC);
-    if (!cf_str_eq(lex->token.text, name) || !lex_take(lex, TS_NAME)) return false;
-    return prefix || lex_take(lex, TS_INC);
-}
-
 /* A loop with no other work can add an invariant in one step when every
  * partial sum is exact. The triangle bound covers the product and every
  * intermediate integer, even if the addend and initial sum have opposite
@@ -1353,21 +1291,12 @@ static void try_emit_ts_count_sum(TsParser *p, bool counted) {
 /* Bit-exact 2-wide f64x2 NEON/SSE2 vectorization for independent Mandelbrot-style
  * escape-time loops: processes x and x+1 in parallel lanes with identical IEEE-754
  * fmul/fadd/fsub operations (no FMA contraction, no reassociation). */
-static void try_emit_ts_simd_mandelbrot(TsParser *p, bool counted) {
-    if (!counted || !ts_simd_enabled() || p->core->num_locals + 12 >= MAX_LOCALS) return;
-    TsLexer lex = p->lex;
-    /* Header: x < width; x++ ) { */
-    if (lex.token.kind != TS_NAME) return;
-    CfStr x_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, '<', NULL)) return;
-    if (lex.token.kind != TS_NAME) return;
-    CfStr w_name = lex.token.text; advance(&lex);
-    if (!match_tok_str(&lex, ';', NULL)) return;
-    if (lex.token.kind != TS_NAME || !cf_str_eq(lex.token.text, x_name)) return;
-    advance(&lex);
-    if (!match_tok_str(&lex, TS_INC, NULL)) return;
-    if (!match_tok_str(&lex, ')', NULL)) return;
-    if (!match_tok_str(&lex, '{', NULL)) return;
+static void try_emit_ts_simd_mandelbrot(TsParser *p, const TsSimdLoop *loop) {
+    if (loop->inclusive || loop->length || loop->prefix || loop->compound ||
+        p->core->num_locals + 12 >= MAX_LOCALS) return;
+    TsLexer lex = loop->body;
+    CfStr x_name = loop->index, w_name = loop->bound;
+    if (!lex_take(&lex, '{')) return;
     /* const cr = <scale> * x / width - <off>; */
     if (lex.token.kind != TS_CONST && lex.token.kind != TS_LET) return;
     advance(&lex);
@@ -1719,10 +1648,13 @@ static void lower_loop(TsParser *p, bool counted) {
             p->locals[bnd_idx[k]].type = TS_TYPE_INT;
         }
         p->version_depth++;
-        try_emit_ts_simd_array_sum(p, counted);
-        try_emit_ts_simd_bool_loop(p, counted);
+        TsSimdLoop loop;
+        if (counted && ts_simd_enabled() && match_simd_loop(p->lex, &loop)) {
+            try_emit_ts_simd_array_sum(p, &loop);
+            try_emit_ts_simd_bool_loop(p, &loop);
+            try_emit_ts_simd_mandelbrot(p, &loop);
+        }
         try_emit_ts_count_sum(p, counted);
-        try_emit_ts_simd_mandelbrot(p, counted);
         emit_loop_core(p, counted);
         p->version_depth--;
         for (unsigned k = 0; k < iv_cnt; k++) {
