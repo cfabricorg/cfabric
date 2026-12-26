@@ -559,6 +559,18 @@ def check(tmp):
     scalar_search = Path(tmp) / "grep-scalar"
     r = compiler("--exe", "--no-simd", "-o", scalar_search, examples / "grep.pl")
     assert r.returncode == 0, r
+    # Find the rightmost LF in each byte position. A VT immediately
+    # after an LF must survive even if several newlines share the word.
+    lanes = [b"h", b"", b""] + [b"\v" + b"x" * i + b"h" for i in range(32)]
+    lanes += [b"x" * 65000 + b"h", b"\vh", b"\v" + b"x" * 70000 + b"h"]
+    (corpus / "lanes").write_bytes(b"\n".join(lanes))
+    expected = b"".join(f"lanes:{i}:".encode() + s + b"\n"
+                        for i, s in enumerate(lanes, 1) if b"h" in s)
+    for binary in (search, scalar_search):
+        for pat in ("h", "h$", "h|zz"):
+            result = subprocess.check_output([binary, "-n", pat, "lanes"], cwd=corpus, timeout=10)
+            assert result == expected, (binary, pat)
+            count += 1
     for pat in ("eXZe", "^eXZe", "(eXZe|iQQi|s99s|a55a)$"):
         def numbered(binary):
             return subprocess.check_output([binary, "-n", pat, "probes"], cwd=corpus, timeout=10)

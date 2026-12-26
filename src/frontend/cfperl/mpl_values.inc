@@ -781,8 +781,15 @@ static V finish_buffer(LineBuffer *b) {
 static const char mpl_count_lines[] = MPL_C(
 typedef struct { const char *cursor; uint64_t value; } LineNumber;
 typedef struct { void *array; void (*save)(void *,const char *,size_t); LineNumber *number; } Collector;
-/* Count separators skipped by a block search. Mask before adding so
- * carries cannot cross lanes, even for adjacent LF and VT bytes. */
+/* Mask before adding so carries cannot cross lanes, even for adjacent
+ * LF and VT bytes. Each matching byte contributes just its high bit. */
+static uint64_t lf_mask(const char *p) {
+    uint64_t x, low = 0x7f7f7f7f7f7f7f7fULL;
+    memcpy(&x, p, 8);
+    x ^= 0x0a0a0a0a0a0a0a0aULL;
+    return ~(((x & low) + low) | x | low);
+}
+/* Count separators skipped by a block search. */
 static size_t count_lf(const char *p, const char *end) {
     size_t count = 0;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
@@ -791,16 +798,26 @@ static size_t count_lf(const char *p, const char *end) {
         p += 64;
     }
 ) "#endif\n" MPL_C(
-    uint64_t low = 0x7f7f7f7f7f7f7f7fULL;
     while (end-p >= 8) {
-        uint64_t x;
-        memcpy(&x, p, 8);
-        x ^= 0x0a0a0a0a0a0a0a0aULL;
-        count += __builtin_popcountll(~(((x & low) + low) | x | low));
+        count += __builtin_popcountll(lf_mask(p));
         p += 8;
     }
     while (p < end) count += *p++ == 10;
     return count;
+}
+/* Return the byte after the last LF in [base,p). The usual subtract-one
+ * zero test can mark a higher lane after a borrow, so use an exact mask
+ * when searching backwards. Never load across the start of the block. */
+static const char *line_start(const char *base, const char *p) {
+    if (MPL_WORD_SEARCH) {
+        while (p-base >= 8) {
+            uint64_t mask = lf_mask(p-8);
+            if (mask) return p-(__builtin_clzll(mask) >> 3);
+            p -= 8;
+        }
+    }
+    while (p > base && p[-1] != 10) p--;
+    return p;
 }
 /* These matchers cannot consume LF. Find the start only on a hit that
  * needs to be copied, then resume at the next record in either mode. */
@@ -808,7 +825,7 @@ static const char *finish_match(Collector *out, const char *base, const char *p,
     const char *nl = memchr(p, 10, end-p);
     const char *next = nl ? nl+1 : end;
     if (out) {
-        while (p > base && p[-1] != 10) p--;
+        p = line_start(base, p);
         out->save(out->array, p, next-p);
     }
     return next;
@@ -892,7 +909,7 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
         }
         if (!used) break;
         char *end = buf + used;
-        if (more) while (end > buf && end[-1] != 10) end--;
+        if (more && end[-1] != 10) end = (char *)line_start(buf, end);
         if (end > buf) {
             LineNumber *line = out ? out->number : 0;
             if (line) line->cursor = buf;
@@ -1072,7 +1089,7 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         if (!hit) break;
         const char *nl = memchr(hit, 10, end-hit);
         const char *next = nl ? nl+1 : end;
-        while (hit > p && hit[-1] != 10) hit--;
+        hit = line_start(p, hit);
         if (match_span(cache, hit, next)) {
             hits++;
             if (out) out->save(out->array, hit, next-hit);
