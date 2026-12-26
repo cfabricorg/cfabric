@@ -278,13 +278,26 @@ static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReS
         if (next != bit) len = 0;
         unsigned c = 0;
         while (!(r->bytes[c] & bit)) c++;
-        run[len++] = c;
+        if (len < sizeof(run)) run[len++] = c;
         if (len > out->key_len) {
             memcpy(out->key, run, len);
             out->key_len = len;
-            if (len == sizeof(run)) break;
         }
         next = r->follow[__builtin_ctzll(bit)];
+        /* A field label can be common while its value is selective.
+         * A required two-member class after '=' in 'ms=[89]' gives
+         * exactly two pairs to test, '=8' and '=9'. */
+        if (!(next & (next-1)) && (next & seq.required & multi) && !(next & r->bytes['\n'])) {
+            unsigned n = 0;
+            uint64_t ones = 0x0101010101010101ULL;
+            for (unsigned j = 0; j < 256; j++) {
+                if (!(r->bytes[j] & next)) continue;
+                if (n == 2) { n++; break; }
+                out->first[n] = ones * c;
+                out->second[n++] = ones * j;
+            }
+            if (n == 2) { out->pairs = 1; break; }
+        }
     }
 }
 
@@ -344,7 +357,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)
             cf_re_required_key(shift, &r, seq);
-        if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2)
+        if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2 && !shift->pairs)
             cf_re_prefix_pairs(shift, &r, seq);
     }
     if (!seq.min_len && !d->end) {

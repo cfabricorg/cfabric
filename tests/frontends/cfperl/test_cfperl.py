@@ -744,6 +744,10 @@ def check(tmp):
     for pattern in ("ab[ax]b", "a[ab]a$", "a(ba|ab)$", "a+b[ab]", "a[ab]+a$"):
         hits = [line for line in retry.splitlines(True) if re.search(pattern, line)]
         streams(collect, retry, "|".join(["first", "second", *hits]), "", args=[pattern])
+    fields = "id=8\nms=80\nabcdefghijk ms=98\nms=1\nms=\nms=90\nabcdefghijk ms=80"
+    for pattern in ("ms=[89][0-9]", "abcdefghijk.*ms=[89]", "ms=[89]?", r"ms=[8\n]", "ms=[189]"):
+        hits = [line for line in fields.splitlines(True) if re.search(pattern, line)]
+        streams(collect, fields, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""
         my @hits;
         while (<STDIN>) { if (/ok/) { push @hits, $_; } }
