@@ -646,7 +646,11 @@ S2 additions:
   inheritance/protocol conformance,
   and construction beyond the instance bounds are diagnosed. Integer and
   Boolean literal defaults initialize each instance before its initializer
-  body runs. An actor with defaults for every field can omit `init`. Native blocking calls can pass strings and named callbacks
+  body runs. An actor with defaults for every field can omit `init`.
+  Read-only computed properties run on the dispatcher when accessed with
+  `await`. Native getters can return optional value structs. Stored fields
+  accept `private(set)` and remain isolated.
+  Native blocking calls can pass strings and named callbacks
   (including optional callbacks), and return strings or tagged async and
   throwing results. Only blocking calls read extra reply words after their
   matching token. Pending `async let` calls still require scalar Int replies.

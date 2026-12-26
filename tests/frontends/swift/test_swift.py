@@ -397,6 +397,32 @@ print(await Counter.shared.add(2))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_actor_getters():
+    source = """struct Usage {
+    let count: Int
+    let busy: Bool
+}
+actor Budget {
+    private(set) var turns = 2
+    var remaining: Int { 4 - turns }
+    var used: Usage? { Usage(count: turns, busy: turns > 2) }
+    func claim() { self.turns = self.turns + 1 }
+}
+let a = Budget()
+print(await a.remaining)
+await a.claim()
+let used = await a.used
+print(await a.remaining, used!.count, used!.busy)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n1 3 true\n", (r.stdout, r.stderr)
+    for bad, error in (("actor A { let x: Int { 1 } }", "requires var"),
+                       ("actor A { private(set) var x: Int { 1 } }", "no setter"),
+                       (source.replace("a.remaining", "a.remaining()"), "not callable")):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_defaults():
     source = """actor Budget {
     private var turns = 2
@@ -3236,6 +3262,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_methods()
     check_actor_callbacks()
     check_shared_actor()
+    check_actor_getters()
     check_actor_defaults()
     check_actor_deinit()
     check_throwing_actor_init()

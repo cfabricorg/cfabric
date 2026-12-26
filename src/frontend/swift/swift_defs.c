@@ -2704,7 +2704,7 @@ void sw_actor_def(SwiftParser *p) {
         sw_die(p->lex.t.line, "actor inheritance/protocol conformance is not in the S5b subset");
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_access_modifier(p);
+        int setter = sw_struct_access(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
@@ -2747,6 +2747,7 @@ void sw_actor_def(SwiftParser *p) {
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             int fline = p->lex.t.line;
+            int is_let = !strcmp(p->lex.t.text, "let");
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID)
                 sw_die(fline, "expected a field name");
@@ -2755,9 +2756,26 @@ void sw_actor_def(SwiftParser *p) {
             sw_next(&p->lex);
             if (ac->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in actor '%s'", ac->name);
-            if (sw_actor_field_index(ac, fname) >= 0)
+            if (sw_actor_field_index(ac, fname) >= 0 || sw_actor_method_index(ac, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
             int ftype = sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                if (is_let) sw_die(fline, "computed property requires var");
+                if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
+                if (ac->default_mask & (1u << ac->nfields))
+                    sw_die(fline, "computed property cannot have an initializer");
+                if (ac->nmethods == SW_MAX_METHODS)
+                    sw_die(fline, "too many methods in actor '%s'", ac->name);
+                SwFunc *getter = &ac->methods[ac->nmethods++];
+                sw_store_callable(getter, fname, 0, NULL, NULL, 0, ftype, 0);
+                getter->is_getter = getter->has_result = 1;
+                getter->body_pos = p->lex.pos;
+                getter->body_line = p->lex.line;
+                getter->body_tok = p->lex.t;
+                sw_skip_block(p);
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
             if (sw_is_array(p, ftype))
                 sw_die(fline, "array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
@@ -2811,7 +2829,7 @@ void sw_actor_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (sw_actor_method_index(ac, mname) >= 0)
+            if (sw_actor_method_index(ac, mname) >= 0 || sw_actor_field_index(ac, mname) >= 0)
                 sw_die(mline, "duplicate actor method '%s'", mname);
             if (ac->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in actor '%s'", ac->name);

@@ -1070,6 +1070,15 @@ static int actor_value_type(SwiftParser *p, int type) {
 int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
                          unsigned *nargs, int line) {
     SwFunc *m = &ac->methods[mi];
+    if (m->is_getter) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+            sw_die(line, "computed property '%s' is not callable", m->name);
+        if (!actor_value_type(p, m->ret_type) || sw_type_nvals(p, m->ret_type) > SW_MAX_WIRES ||
+            ((g_cf.cli_flags & CLI_VERILOG) && m->ret_type != SW_TYPE_INT))
+            sw_die(line, "unsupported actor getter result for '%s'", m->name);
+        *nargs = 0;
+        return mi;
+    }
     if (!m->is_generic) {
         sw_parse_call_args(p, args, nargs, line);
         return mi;
@@ -2817,7 +2826,8 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             int mi = sw_actor_method_index(ac, field);
-            if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            if (mi >= 0 && (ac->methods[mi].is_getter ||
+                            (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")))) {
                 if (p->in_actor_method)
                     sw_die(line, "calling an actor method on self is not in the S5b subset");
                 v = sw_actor_call_method(p, ac, mi, v, line);
