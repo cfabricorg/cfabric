@@ -1,6 +1,7 @@
 #include "cbridge.h"
 #include "policy.h"
 #include "cf_vec.h"
+#include "cf_names.h"
 #include "cfabric_ir.h"
 #include "module.h"
 #include "frontend.h"
@@ -13,8 +14,9 @@ typedef enum { V_QUOTED_HEADER, V_SYSTEM_HEADER, V_DEFINE, V_INSERT } VDirective
 
 typedef struct {
     char *text;
+    uint32_t next;
     uint16_t file;
-    VDirectiveKind kind;
+    uint8_t kind;
 } VDirective;
 
 typedef struct {
@@ -26,6 +28,9 @@ typedef struct {
 } VBridge;
 
 static CF_VEC(VDirective) directives;
+static CfNames directive_names;
+/* One-based links, first by file for layout probes, then by module. */
+static struct { uint32_t head, tail; } directive_lists[V_MAX_FILES];
 static CF_VEC(VBridge) bridges;
 static uint16_t units[V_MAX_FILES];
 static size_t unit_count;
@@ -35,23 +40,34 @@ static char library_hooks[2][CF_IDENT_SIZE];
 void v_reset_header_bridges(void) {
     for (size_t i = 0; i < directives.count; i++) free(directives.data[i].text);
     for (size_t i = 0; i < bridges.count; i++) free(bridges.data[i].arguments);
+    cf_names_free(&directive_names);
+    memset(directive_lists, 0, sizeof(directive_lists));
     directives.count = bridges.count = unit_count = 0;
     library_hooks[0][0] = library_hooks[1][0] = 0;
 }
 
+static void link_directive(uint16_t id, uint32_t i) {
+    uint32_t tail = directive_lists[id].tail;
+    if (tail) directives.data[tail - 1].next = i + 1;
+    else directive_lists[id].head = i + 1;
+    directive_lists[id].tail = i + 1;
+    directives.data[i].next = 0;
+}
+
 static void add_directive(uint16_t file, VDirectiveKind kind, CfStr text, int line) {
-    for (size_t i = 0; i < directives.count; i++) {
-        const VDirective *directive = &directives.data[i];
-        if (directive->file == file && directive->kind == kind &&
-            cf_str_eq(cf_str_cstr(directive->text), text)) return;
-    }
+    uint32_t scope = (uint32_t)kind << 16 | file;
+    if (cf_names_find(&directive_names, scope, text) != UINT32_MAX) return;
+    if (directives.count >= UINT32_MAX) cf_die(line, "V: too many C directives");
     VDirective *data = cf_vec_reserve(directives.data, &directives.capacity, directives.count + 1, sizeof(*data));
     if (!data) cf_die(line, "V: cannot allocate C directives");
     directives.data = data;
     char *copy = malloc(text.len + 1);
     if (!copy) cf_die(line, "V: cannot allocate C directive");
     cf_str_terminate(copy, text);
-    data[directives.count++] = (VDirective){.text = copy, .file = file, .kind = kind};
+    uint32_t i = (uint32_t)directives.count++;
+    data[i] = (VDirective){.text = copy, .file = file, .kind = kind};
+    cf_names_add(&directive_names, scope, copy, i);
+    link_directive(file, i);
 }
 
 void v_add_bridge_header(uint16_t file, const char *path, bool system, int line) {
@@ -81,18 +97,24 @@ static VBridge *add_bridge(uint16_t file, uint16_t external, CfStr name, int lin
  * file in that module. Compile their wrappers in a single translation unit. */
 void v_group_header_bridges(const VProgram *program) {
     bool linked[V_BUILTIN_NAMESPACE + 1] = {0};
-    /* A test entry is loaded first, but its headers can use the module's declarations. */
-    for (size_t i = 0; i < directives.count; i++) {
-        VDirective directive = directives.data[i];
-        if (v_is_test_file(program->files[directive.file].path)) continue;
-        size_t j = i;
-        while (j && v_is_test_file(program->files[directives.data[j - 1].file].path)) {
-            directives.data[j] = directives.data[j - 1];
-            j--;
-        }
-        directives.data[j] = directive;
+    bool test[V_MAX_FILES];
+    for (uint16_t i = 0; i < program->file_count; i++) {
+        file_modules[i] = program->files[i].module;
+        test[i] = v_is_test_file(program->files[i].path);
     }
-    for (uint16_t i = 0; i < program->file_count; i++) file_modules[i] = program->files[i].module;
+    /* A test entry is loaded first, but its headers can use the module's declarations. */
+    memset(directive_lists, 0, sizeof(directive_lists));
+    cf_names_free(&directive_names);
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < directives.count; i++) {
+            VDirective *d = &directives.data[i];
+            if (test[d->file] != pass) continue;
+            uint16_t module = file_modules[d->file];
+            uint32_t scope = (uint32_t)d->kind << 16 | module;
+            if (cf_names_add(&directive_names, scope, d->text, i) == i) link_directive(module, i);
+        }
+    }
+    cf_names_free(&directive_names);
     for (size_t i = 0; i < bridges.count; i++) {
         uint16_t module = file_modules[bridges.data[i].file];
         if (!linked[module]) units[unit_count++] = module;
@@ -369,19 +391,10 @@ static void standard_headers(FILE *out) {
           "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);
 }
 
-static bool write_directives(FILE *out, uint16_t id, bool module) {
-    for (size_t i = 0; i < directives.count; i++) {
-        const VDirective *directive = &directives.data[i];
-        if ((module ? file_modules[directive->file] : directive->file) != id) continue;
-        if (module) {
-            size_t j = 0;
-            for (; j < i; j++) {
-                const VDirective *other = &directives.data[j];
-                if (file_modules[other->file] == id && other->kind == directive->kind &&
-                    !strcmp(other->text, directive->text)) break;
-            }
-            if (j < i) continue;
-        }
+static bool write_directives(FILE *out, uint16_t id) {
+    for (uint32_t link = directive_lists[id].head; link; ) {
+        const VDirective *directive = &directives.data[link - 1];
+        link = directive->next;
         switch (directive->kind) {
         case V_DEFINE: fprintf(out, "#define %s\n", directive->text); break;
         case V_SYSTEM_HEADER: fprintf(out, "#include <%s>\n", directive->text); break;
@@ -412,7 +425,7 @@ bool v_write_header_bridges(FILE *out, size_t unit) {
         fputs("#ifdef _WIN32\n#include <windows.h>\n#endif\n", out);
         break;
     }
-    if (!write_directives(out, module, true)) return false;
+    if (!write_directives(out, module)) return false;
     if (g_cf.fn_sig_count) {
         bool *used = calloc(g_cf.fn_sig_count + 1, sizeof(*used));
         if (!used) return false;
@@ -448,7 +461,7 @@ static bool write_c_layout(FILE *out, void *data) {
     const VCRecordProbe *probe = data;
     standard_headers(out);
     for (size_t i = 0; i < probe->file_count; i++)
-        if (!write_directives(out, probe->files[i], false)) return false;
+        if (!write_directives(out, probe->files[i])) return false;
     if (fputs("#include <stddef.h>\n"
               "#define CF_U32(x) ((x)&255), (((x)>>8)&255), (((x)>>16)&255), (((x)>>24)&255)\n", out) == EOF ||
         !cf_c_probe_begin(out)) return false;
@@ -497,7 +510,7 @@ static bool write_c_integer(FILE *out, void *data) {
     const VCIntegerProbe *probe = data;
     standard_headers(out);
     for (size_t i = 0; i < probe->count; i++)
-        if (!write_directives(out, probe->files[i], false)) return false;
+        if (!write_directives(out, probe->files[i])) return false;
     fprintf(out, "#define CFABRIC_V_PROBE_VALUE ((%.*s) | 0)\n", CF_STR_FMT(probe->name));
     if (!cf_c_probe_begin(out)) return false;
     for (unsigned shift = 0; shift < 64; shift += 8)
@@ -516,12 +529,10 @@ static bool read_c_integer(FILE *in, void *data) {
 }
 
 bool v_probe_c_integer(const uint16_t *files, size_t count, CfStr name, uint64_t *bits, bool *is_unsigned) {
-    for (size_t i = 0; i < directives.count; i++) {
-        for (size_t j = 0; j < count; j++) {
-            if (directives.data[i].file != files[j]) continue;
-            VCIntegerProbe probe = {files, count, name, bits, is_unsigned};
-            return cf_c_probe(&probe, write_c_integer, read_c_integer, v_compile_native_c);
-        }
+    for (size_t i = 0; i < count; i++) {
+        if (!directive_lists[files[i]].head) continue;
+        VCIntegerProbe probe = {files, count, name, bits, is_unsigned};
+        return cf_c_probe(&probe, write_c_integer, read_c_integer, v_compile_native_c);
     }
     return false;
 }
