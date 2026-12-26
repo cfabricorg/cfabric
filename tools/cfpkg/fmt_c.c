@@ -9,13 +9,13 @@
  * Whitespace decisions depend on syntactic roles, never on a rendered line. */
 typedef enum { END, WORD, NUMBER, LITERAL, COMMENT, DIRECTIVE, OP } Kind;
 typedef enum { NORMAL, PREFIX, POINTER, CALL, CONTROL, SIGNATURE, PROTOTYPE,
-               CAST, DECLARATOR, BLOCK, INITIALIZER, CASE, LABEL, TERNARY } Role;
+               CAST, DECLARATOR, MEMBER, ATTRIBUTE, ATTR_PROTO, BLOCK, INITIALIZER, CASE, LABEL, TERNARY } Role;
 typedef struct Token Token;
 struct Token {
     char *s;
     Kind kind;
     Role role;
-    int lines, aggregate, enumeration;
+    int lines, aggregate, enumeration, gap;
     Token *pair;
 };
 
@@ -106,6 +106,7 @@ static Token *lex(const char *src, char **arena) {
     v[0] = (Token){.s = ""};
     const char *p = src;
     while (*p) {
+        const char *before = p;
         int lines = 0;
         while (isspace((unsigned char)*p)) lines += *p++ == '\n';
         if (!*p) break;
@@ -115,7 +116,7 @@ static Token *lex(const char *src, char **arena) {
             if (!v) die("out of memory");
         }
         Token *t = &v[n++];
-        *t = (Token){.s = text, .lines = lines};
+        *t = (Token){.s = text, .gap = before != p, .lines = lines};
         const char *end = scan(p, &t->kind);
         memcpy(text, p, end - p);
         text += end - p;
@@ -158,7 +159,8 @@ static int type_word(Token *t) {
 }
 
 static int is_cast(Token *t) {
-    if (!t->pair || !type_word(t + 1)) return 0;
+    if (!t->pair || (!type_word(t + 1) &&
+        !((t + 1)->kind == WORD && is(t + 2, "*") && is(t + 3, ")")))) return 0;
     for (Token *a = t + 1; a < t->pair; a++)
         if (a->kind != WORD && a->kind != NUMBER && !one(a, "* [ ]")) return 0;
     return 1;
@@ -166,17 +168,24 @@ static int is_cast(Token *t) {
 
 static Role paren(Token *t, Token *base) {
     Token *p = t - 1;
+    if (is(p, "__attribute__")) return ATTRIBUTE;
+    if (one(p, "asm __asm__ volatile")) return CALL;
     if (one(p, "if for while switch sizeof _Alignof alignof typeof __typeof__ _Static_assert"))
         return CONTROL;
     if (is(t + 1, "*") && (type_word(p) || p->role == POINTER) &&
         t->pair && one(t->pair + 1, "( [")) return DECLARATOR;
     if (p->kind == WORD && !one(p, "return case goto")) {
-        if (t->pair && is(t->pair + 1, "{") && p > base) return SIGNATURE;
+        if (t->pair && is(t->pair + 1, "{")) return SIGNATURE;
         if (p > base && !is(p - 1, "return") &&
             ((p - 1)->kind == WORD || (p - 1)->role == POINTER) &&
-            t->pair && one(t->pair + 1, "; __attribute__")) return PROTOTYPE;
+            t->pair && one(t->pair + 1, "; __attribute__")) {
+            if (is(base, "__attribute__") && p > base + 1 &&
+                base[1].pair && !base[1].pair[1].lines) return ATTR_PROTO;
+            return PROTOTYPE;
+        }
         return CALL;
     }
+    if (p->role == MEMBER) return MEMBER;
     if (p->role == DECLARATOR || is(p, "]") || (is(p, ")") && p->role == NORMAL))
         return p->role == DECLARATOR ? DECLARATOR : CALL;
     return is_cast(t) ? CAST : NORMAL;
@@ -184,7 +193,8 @@ static Role paren(Token *t, Token *base) {
 
 static void classify(Token *v) {
     Token *base = v + 1;
-    int questions = 0, in_case = 0;
+    int questions = 0, in_case = 0, members = 0;
+    Token *attribute_end = NULL;
     for (Token *t = base; t->kind; t++) {
         Token *p = t - 1;
         if (t->kind == DIRECTIVE || t->kind == COMMENT) {
@@ -195,7 +205,9 @@ static void classify(Token *v) {
             t->role = CASE;
             in_case = 1;
         } else if (is(t, "(")) {
-            t->role = paren(t, base);
+            t->role = attribute_end && t < attribute_end ? ATTRIBUTE : paren(t, base);
+            if (t->role == ATTRIBUTE && is(p, "__attribute__")) attribute_end = t->pair;
+            if (members && t->role == DECLARATOR) t->role = MEMBER;
             if (t->pair) t->pair->role = t->role;
         } else if (is(t, "{")) {
             int init = is(p, "=") || p->role == CAST ||
@@ -210,7 +222,10 @@ static void classify(Token *v) {
                     if (a->role == SIGNATURE) t->aggregate = t->enumeration = 0;
                 }
                 t->pair->aggregate = t->aggregate;
+                members += t->aggregate;
             }
+        } else if (is(t, "}") && t->aggregate) {
+            members--;
         } else if (is(t, "?")) {
             t->role = TERNARY;
             questions++;
@@ -249,6 +264,7 @@ static int would_merge(Token *a, Token *b) {
 
 static int space(Token *t, const CStyle *s) {
     Token *p = t - 1;
+    if (one(t, ": ::") && one(p, ": ::")) return t->gap;
     if (would_merge(p, t)) return 1;
     if (t->kind == COMMENT || p->kind == COMMENT) return 1;
     if (one(t, ", ; ) ] ->") || one(p, "( [ . ->")) return 0;
@@ -261,10 +277,15 @@ static int space(Token *t, const CStyle *s) {
     if (t->role == INITIALIZER && is(t, "}")) return s->initializer_spaces;
     if (t->role == POINTER) return p->role != POINTER && s->pointer_left;
     if (p->role == POINTER) return s->pointer_right;
+    if (p->role == PREFIX && one(p, "+ -") && is(t, "(")) return s->unary_parens;
     if (p->role == PREFIX || (one(t, "++ --") && t->role != PREFIX)) return 0;
     if (is(p, ")") && p->role == CAST) return s->casts || is(t, "(");
     if (is(t, "(")) {
-        if (t->role == CALL) return !is(p, "__attribute__") && s->calls;
+        if (t->role == ATTRIBUTE) return 0;
+        if (t->role == MEMBER) return s->member_pointers;
+        if (t->role == ATTR_PROTO) return s->attributed_prototypes;
+        if (is(p, "*")) return s->multiply_parens;
+        if (t->role == CALL) return s->calls;
         if (t->role == CONTROL) return s->controls;
         if (t->role == SIGNATURE) return s->signatures;
         if (t->role == PROTOTYPE) return s->prototypes;
@@ -276,6 +297,46 @@ static int space(Token *t, const CStyle *s) {
 static void indent(FILE *out, int level, int width) {
     if (width) fprintf(out, "%*s", level * width, "");
     else while (level-- > 0) fputc('\t', out);
+}
+
+/* Keep the definition's name and parameter list intact. Whitespace between
+ * the name and '(' distinguishes an object macro from a function macro.
+ * Leave token pasting, stringification and spliced bodies opaque. */
+static void directive(FILE *out, const char *text, const CStyle *s) {
+    const char *p = text + 1;
+    p += strspn(p, " \t");
+    if (!s->macro_bodies || strncmp(p, "define", 6) || !strchr(" \t", p[6]) ||
+        !p[6] || strpbrk(p, "#\n\r")) {
+        fputs(text, out);
+        return;
+    }
+    p += 6;
+    p += strspn(p, " \t");
+    const char *name = p;
+    while (ident(*p)) p++;
+    if (*p == '(') {
+        const char *end = strchr(p, ')');
+        if (!end) {
+            fputs(text, out);
+            return;
+        }
+        p = end + 1;
+    }
+    fputs("#define ", out);
+    fwrite(name, 1, p - name, out);
+    char *arena;
+    Token *v = lex(p, &arena);
+    classify(v);
+    for (Token *t = v + 1; t->kind; t++) {
+        Token *prev = t - 1;
+        int pad = t == v + 1 || space(t, s);
+        if (s->preserve_macro_calls && is(t, "(") && prev->kind == WORD &&
+            !strpbrk(prev->s, "abcdefghijklmnopqrstuvwxyz")) pad = t->gap;
+        if (pad) fputc(' ', out);
+        fputs(t->s, out);
+    }
+    free(arena);
+    free(v);
 }
 
 void format_c(FILE *out, const char *src, const CStyle *s) {
@@ -293,6 +354,7 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
     classify(v);
     int level = 0, parens = 0, control = 0, enum_depth = 0;
     size_t column = 0;
+    int header_expr = 0;
     for (Token *t = v + 1; t->kind; t++) {
         Token *p = t - 1;
         int block = t->role == BLOCK;
@@ -301,6 +363,13 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
         int open = is(t, "{");
         if (close && enum_depth == level) enum_depth = 0;
         if (close && level > 0) level--;
+        /* Headers can contain statement fragments outside a function. Their
+         * parentheses may be part of a client macro convention. */
+        if (!level && s->preserve_header_expressions) {
+            if (one(t, "if for while switch") || (t->kind == WORD && is(t + 1, "=") &&
+                (!p->kind || p->kind == COMMENT || one(p, "; }")))) header_expr = 1;
+            if (one(t, "; { }")) header_expr = 0;
+        }
         int line = t->lines > 0;
         if (open && block) line = s->brace_line;
         if (is(p, "}") && p->role == BLOCK && one(t, "else while ; ,")) line = 0;
@@ -339,11 +408,13 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
             indent(out, depth, s->indent);
             column = depth * (s->indent ? s->indent : 8);
         } else if (p->kind && !(open && init && p->role == CAST) &&
-                   !(close && is(p, "{")) && space(t, s)) {
+                   !(close && is(p, "{")) &&
+                   (header_expr && is(t, "(") ? t->gap : space(t, s))) {
             fputc(' ', out);
             column++;
         }
-        fputs(t->s, out);
+        if (t->kind == DIRECTIVE) directive(out, t->s, s);
+        else fputs(t->s, out);
         const char *last = strrchr(t->s, '\n');
         column = last ? strlen(last + 1) : column + strlen(t->s);
         if (open) level++;

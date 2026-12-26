@@ -60,6 +60,13 @@ static const struct { const char *name; size_t offset; int max; } rules[] = {
     RULE("indent-labels", labels, 0),
     RULE("braces-on-new-line", brace_line, 0),
     RULE("spaces-in-initializers", initializer_spaces, 0),
+    RULE("preserve-header-expressions", preserve_header_expressions, 0),
+    RULE("preserve-macro-calls", preserve_macro_calls, 0),
+    RULE("space-after-sign-before-parens", unary_parens, 0),
+    RULE("space-around-member-declarators", member_pointers, 0),
+    RULE("space-before-attributed-prototypes", attributed_prototypes, 0),
+    RULE("format-macro-bodies", macro_bodies, 0),
+    RULE("space-after-multiply-before-parens", multiply_parens, 0),
     RULE("space-before-pointer", pointer_left, 0),
     RULE("space-after-pointer", pointer_right, 0),
 #undef RULE
@@ -116,12 +123,15 @@ FmtConfig fmt_config(const char *file, const char *style, const char *start) {
     Value *preset = get(c, "style");
     if (!preset) preset = get(cfg.settings, "style");
     if (!style) style = preset ? string(preset, "style") : "default";
-    cfg.c = (CStyle){.indent = 4, .controls = 1, .ternary_before = 1, .ternary_after = 1,
+    cfg.c = (CStyle){.indent = 4, .multiply_parens = 1, .controls = 1, .ternary_before = 1, .ternary_after = 1,
                      .cases = 1, .pointer_left = 1, .continuation = 1, .condition = 2};
     if (!strcmp(style, "radare2") || !strcmp(style, "r2")) {
         cfg.c.indent = cfg.c.cases = cfg.c.ternary_before = 0;
         cfg.c.calls = cfg.c.initializer_spaces = 1;
         cfg.c.width = 140;
+        cfg.c.preserve_header_expressions = cfg.c.preserve_macro_calls = cfg.c.unary_parens = 1;
+        cfg.c.member_pointers = cfg.c.attributed_prototypes = cfg.c.macro_bodies = 1;
+        cfg.c.multiply_parens = 0;
     } else if (strcmp(style, "default")) die("unknown C style '%s'", style);
     apply(&cfg.c, cfg.settings, 1);
     apply(&cfg.c, c, 0);

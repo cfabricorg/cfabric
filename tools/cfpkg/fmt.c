@@ -102,7 +102,10 @@ static void format_file(Options *o, char *path) {
     if (!out) die("cannot allocate output buffer");
     const char *lang = o->lang ? o->lang : detect(path);
     if (!strcmp(lang, "c")) {
-        format_c(out, src, &o->config.c);
+        CStyle style = o->config.c;
+        const char *ext = strrchr(path, '.');
+        if (!ext || strcmp(ext, ".h")) style.preserve_header_expressions = 0;
+        format_c(out, src, &style);
     } else {
         fwrite(src, 1, length, out);
         if (length && src[length - 1] != '\n') fputc('\n', out);

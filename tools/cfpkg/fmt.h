@@ -5,6 +5,8 @@
 typedef struct {
     int indent, calls, controls, signatures, prototypes, casts, ternary_before;
     int ternary_after, cases, labels, brace_line, initializer_spaces;
+    int preserve_header_expressions, preserve_macro_calls, unary_parens;
+    int member_pointers, attributed_prototypes, macro_bodies, multiply_parens;
     int pointer_left, pointer_right, continuation, condition, width;
 } CStyle;
 
