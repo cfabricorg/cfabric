@@ -256,10 +256,26 @@ static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
                    mpl_name(d, e->text, '@'), key);
 }
 
+/* A caller can offer a compiled pattern even through a forwarding
+ * subroutine. Each scan still checks the value and flags before use. */
+static void mpl_pattern_parameter(MplDynamic *d, MplExpr *pattern, bool fold) {
+    if (!d->in_sub || d->pattern_arg[d->sub_id] || pattern->kind != MPL_E_VAR) return;
+    MplSub *sub = &g_unit.prog->subs[d->sub_id];
+    for (unsigned j = 0; j < sub->nparams && sub->params[j].ptr[0] == '$'; j++) {
+        if (cf_str_eq(sub->params[j], pattern->text)) {
+            d->pattern_arg[d->sub_id] = j+1;
+            d->pattern_fold[d->sub_id] = fold;
+            return;
+        }
+    }
+}
+
 /* Keep @_ on the caller's stack. The comma expressions sequence each
  * actual once, including a receiver with side effects. */
 static const char *mpl_invoke(MplDynamic *d, MplExpr *e, unsigned id) {
     MplCode call = {0};
+    if (!e->a && d->pattern_arg[id] && d->pattern_arg[id] <= e->nargs)
+        mpl_pattern_parameter(d, e->args[d->pattern_arg[id]-1], d->pattern_fold[id]);
     unsigned k = d->serial++, n = e->nargs + (e->a != NULL);
     mpl_add(&d->body, mpl_fmt("V args%u[%u];\n", k, n ? n : 1));
     mpl_add(&call, "(");
@@ -969,19 +985,7 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     if (match->b) {
         unsigned id = d->serial++;
         d->runtime_regex = d->count_pattern = true;
-        /* A thread creator can prepare a scalar parameter before launch.
-         * The worker checks its actual value and flags before borrowing. */
-        if (d->in_sub && !d->pattern_arg[d->sub_id]) {
-            MplSub *sub = &g_unit.prog->subs[d->sub_id];
-            for (unsigned j = 0; j < sub->nparams; j++) {
-                if (sub->params[j].ptr[0] != '$') break;
-                if (cf_str_eq(sub->params[j], match->b->text)) {
-                    d->pattern_arg[d->sub_id] = j+1;
-                    d->pattern_fold[d->sub_id] = !!(match->num & MPL_RE_FOLD);
-                    break;
-                }
-            }
-        }
+        mpl_pattern_parameter(d, match->b, !!(match->num & MPL_RE_FOLD));
         mpl_add(&d->globals, mpl_fmt("static MPL_TLS CountPattern pattern%u;\n", id));
         mpl_add(&d->body, mpl_fmt("Query q={&pattern%u,%s,%d,0};", id,
                                    mpl_value(d, match->b), !!(match->num & MPL_RE_FOLD)));

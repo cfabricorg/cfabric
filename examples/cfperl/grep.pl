@@ -1,5 +1,6 @@
 #!/usr/bin/env perl
 use threads;
+use Thread::Queue;
 
 # Run from the repository root. All command strings are constant.
 my $usage = 'usage: grep.pl [-j N] [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
@@ -149,7 +150,7 @@ else {
 }
 
 # Keep the read/test loops simple so CFPerl can scan blocks and copy only
-# the selected lines. Each worker returns one string for its chunk of paths.
+# the selected lines. Each call returns one string for the selected paths.
 sub count_files {
     my ($pattern, @paths) = @_;
     my @out;
@@ -204,6 +205,22 @@ sub numbered_lines {
     return join("", @out);
 }
 
+# Claim a file only when ready. A single enqueue/dequeue keeps each
+# index paired with its path or output even with concurrent workers.
+sub search_files {
+    my ($pattern, $count, $numbers, $work, $done) = @_;
+    while (1) {
+        my ($i, $file) = $work->dequeue_nb(2);
+        if (!defined($i)) { last; }
+        my $output;
+        if ($count) { $output = count_files($pattern, $file); }
+        elsif ($numbers) { $output = numbered_lines($pattern, $file); }
+        else { $output = matching_lines($pattern, $file); }
+        if (length($output)) { $done->enqueue($i, $output); }
+    }
+    return 1;
+}
+
 my $found = 0;
 my $parallel = !$list && !$quiet && !$invert && !$fold && !$fixed;
 my @batch;
@@ -243,27 +260,28 @@ for my $file (@files) {
 
 if (scalar @batch) {
     if (!$jobs) { $jobs = 12; }
-    my $size = int((scalar @batch + $jobs - 1) / $jobs);
-    my @workers;
-    my @chunk;
+    if ($jobs > scalar @batch) { $jobs = scalar @batch; }
+    my $work = Thread::Queue->new();
+    my $done = Thread::Queue->new();
     my $i = 0;
     while ($i < scalar @batch) {
-        @chunk = ();
-        while ($i < scalar @batch && scalar @chunk < $size) {
-            push @chunk, $batch[$i++];
-        }
-        my $worker;
-        if ($count) { $worker = threads->create("count_files", $pattern, @chunk); }
-        elsif ($numbers) { $worker = threads->create("numbered_lines", $pattern, @chunk); }
-        else { $worker = threads->create("matching_lines", $pattern, @chunk); }
+        $work->enqueue($i, $batch[$i]);
+        $i++;
+    }
+    my @workers;
+    while (scalar @workers < $jobs) {
+        my $worker = threads->create("search_files", $pattern, $count, $numbers, $work, $done);
         push @workers, $worker;
     }
-    # Join in discovery order. Printing the list avoids another full copy.
-    my @results;
     for my $worker (@workers) {
-        my $output = $worker->join();
-        if (!defined($output)) { die "Search worker failed\n"; }
-        if (length($output)) { push @results, $output; $found = 1; }
+        if (!$worker->join()) { die "Search worker failed\n"; }
+    }
+    my @results;
+    while (1) {
+        my ($index, $value) = $done->dequeue_nb(2);
+        if (!defined($index)) { last; }
+        $results[$index] = $value;
+        $found = 1;
     }
     print @results;
 }
@@ -309,10 +327,10 @@ even if the pattern matches several times.
 =item B<-j> I<N>
 
 Use up to I<N> workers for plain matches, B<-n> or B<-c>. Set I<N> to 1
-through 32, or use 0 (the default) for up to 12 workers. The main thread
-buffers the results and prints them in file discovery order after all
-workers finish. B<-l>, B<-q>, B<-v>, B<-i> and B<-F>
-use the serial search loop.
+through 32, or use 0 (the default) for up to 12 workers. Workers take
+the next file from a shared queue as they finish. The main thread buffers
+the results and prints them in file discovery order after all workers finish.
+B<-l>, B<-q>, B<-v>, B<-i> and B<-F> use the serial search loop.
 
 =item B<-l>
 

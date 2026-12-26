@@ -1049,6 +1049,7 @@ typedef struct Item { Page page; struct Item *next; V value; Str str; } Item;
 typedef struct Queue {
     pthread_mutex_t lock;
     Item *head, *tail;
+    Page *retained;
     struct Queue *next;
 } Queue;
 static MPL_TLS Queue *queues;
@@ -1066,10 +1067,21 @@ static Queue *queue_ref(V v) {
 static V enqueue(V id, V *values, size_t n) {
     Queue *q = queue_ref(id);
     Item *first = 0, *last = 0;
+    Page *owned = 0;
     for (size_t i = 0; i < n; i++) {
         V v = values[i];
         if ((v & 3) == 2) { fprintf(stderr,"queues require scalar values\n"); exit(2); }
         Str *s = v && !(v & 1) ? (Str *)v : 0;
+        /* A standalone string can keep its backing page. Queue
+         * references flow only from parent to child, so the creator
+         * outlives every producer and consumer, including saved views. */
+        if (s && pages && pages != active && s == (Str *)(pages+1) && s->ptr == (char *)(s+1)) {
+            Page *page = pages;
+            pages = page->prev;
+            page->prev = owned;
+            owned = page;
+            s = 0;
+        }
         size_t len = s ? s->len : 0;
         if (len > (size_t)-1-sizeof(Item)) exit(1);
         Item *item = malloc(sizeof(Item)+len);
@@ -1088,6 +1100,12 @@ static V enqueue(V id, V *values, size_t n) {
     }
     if (first) {
         pthread_mutex_lock(&q->lock);
+        while (owned) {
+            Page *page = owned;
+            owned = page->prev;
+            page->prev = q->retained;
+            q->retained = page;
+        }
         if (q->tail) q->tail->next = first;
         else q->head = first;
         q->tail = last;
@@ -1118,6 +1136,12 @@ static void finish_queues(void) {
         Queue *q = queues;
         queues = q->next;
         pthread_mutex_destroy(&q->lock);
+        while (q->retained) {
+            Page *page = q->retained;
+            q->retained = page->prev;
+            page->prev = pages;
+            pages = page;
+        }
         while (q->head && !MPL_NO_FREE) {
             Item *item = q->head;
             q->head = item->next;
