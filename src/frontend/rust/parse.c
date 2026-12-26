@@ -5474,7 +5474,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             arg = macro_boundary(arg, ';', false);
         } else if (expr && pat == stop && repeating) {
             arg = macro_boundary(arg, *end, true);
-        } else if (pat == stop && repeating) {
+        } else if (token_tree || (pat == stop && repeating)) {
             if (macro_close(*arg)) {
                 arg = macro_boundary(arg + 1, macro_close(*arg), false);
                 if (arg >= end) return false;

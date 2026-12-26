@@ -1026,6 +1026,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($name:tt; $body:tt;) => { fn value() -> i32 $body }
+        }
+        def! { "x86"; { 42 }; }
+        fn main() -> i32 { value() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             (@CFG: $cfg:meta;) => { #[cfg($cfg)] fn f() -> i32 { 42 } }
         }
         def! { @CFG: any(false, true); }
