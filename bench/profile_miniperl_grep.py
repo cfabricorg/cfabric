@@ -23,7 +23,7 @@ def build(work, name, source):
 def variants(work):
     # Keep the actual CLI and file selection logic. Change one stage at a time.
     source = SCRIPT.read_text()
-    start = source.index("    while (my $text = <$fh>)")
+    start = source.index("    if ($count && !$list")
     end = source.index("    close $fh;", start)
     head = source[:start]
     tail = source[end:]

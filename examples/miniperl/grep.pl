@@ -86,20 +86,27 @@ for my $file (@files) {
     if (-B $file) { next; }
     open my $fh, "<", $file or die "Cannot open file\n";
     my $hits = 0;
-    my $line = 0;
-    while (my $text = <$fh>) {
-        $line++;
-        my $hit = $fixed ? index($text, $pattern) >= 0 : ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/);
-        if ($hit == $invert) { next; }
-        $found = 1;
-        if ($quiet) { exit 0; }
-        if ($list) { print $file, "\n"; last; }
-        $hits++;
-        if (!$count) {
-            print $file, ":";
-            if ($numbers) { print $line, ":"; }
-            chomp($text);
-            print $text, "\n";
+    if ($count && !$list && !$quiet && !$invert && !$fold && !$fixed) {
+        while (my $text = <$fh>) {
+            if ($text =~ /$pattern/) { $hits++; }
+        }
+        if ($hits) { $found = 1; }
+    } else {
+        my $line = 0;
+        while (my $text = <$fh>) {
+            if ($numbers) { $line++; }
+            my $hit = $fixed ? index($text, $pattern) >= 0 : ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/);
+            if ($hit == $invert) { next; }
+            $found = 1;
+            if ($quiet) { exit 0; }
+            if ($list) { print $file, "\n"; last; }
+            $hits++;
+            if (!$count) {
+                print $file, ":";
+                if ($numbers) { print $line, ":"; }
+                chomp($text);
+                print $text, "\n";
+            }
         }
     }
     close $fh;
