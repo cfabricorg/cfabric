@@ -1112,6 +1112,21 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
                        sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, both_some,
                                inner_eq, WIRE_NONE, 0), WIRE_NONE, 0);
     }
+    if (sw_is_struct(p, type) && p->structs[p->types[type].ref].equatable) {
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        uint16_t eq = sw_const(1);
+        for (int i = 0; i < sd->nfields; i++) {
+            int ft = sd->fields[i].type, n = sw_type_nvals(p, ft);
+            SwVal x = {.type = ft, .n = n}, y = x;
+            for (int j = 0; j < n; j++) {
+                x.w[j] = a.w[sd->field_off[i] + j];
+                y.w[j] = b.w[sd->field_off[i] + j];
+            }
+            uint16_t same = sw_equal_value_wire(p, ft, x, y, line);
+            eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, same, WIRE_NONE, 0);
+        }
+        return eq;
+    }
     if (sw_is_string(p, type))
         return sw_string_compare(p, a, b, "==", line).w[0];
     if (sw_is_array(p, type))

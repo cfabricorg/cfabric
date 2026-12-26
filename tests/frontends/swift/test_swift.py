@@ -152,6 +152,20 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_structs():
+    r = compiler("--lang=swift", "-e", """struct Name: Equatable { let label: String }
+struct Record: Equatable, Sendable { let name: Name; let count: Int? }
+let a = Record(name: Name(label: "ab"), count: nil)
+let b = Record(name: Name(label: "a" + "b"), count: nil)
+print(a == b)
+print(a != Record(name: b.name, count: 0))
+print(a == Record(name: Name(label: "ac"), count: nil))
+""")
+    assert r.returncode == 0 and r.stdout == "true\ntrue\nfalse\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "class Box {} struct Bad: Equatable { let box: Box }")
+    assert r.returncode != 0 and "cannot synthesize Equatable" in r.stderr, r.stderr
+
+
 def check_effects():
     r = compiler("--lang=swift", "-e", """class Inbox {
     func get(_ n: Int) async throws -> Int {
@@ -464,6 +478,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_continuations()
     check_dictionaries()
+    check_structs()
     check_effects()
     check_properties()
     check_maicore()

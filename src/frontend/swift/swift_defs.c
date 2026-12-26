@@ -17,13 +17,16 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         sw_next(&p->lex);
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
+        if (!strcmp(pname, "Equatable") && strcmp(kind, "struct"))
+            sw_die(pline, "Equatable synthesis requires a struct");
         SwProtocol *pr = sw_protocol_find(p, pname);
-        if (!pr && !strcmp(pname, "Sendable")) {
-            /* Marker only. This frontend does not check actor isolation. */
+        if (!pr && (!strcmp(pname, "Sendable") ||
+                    (!strcmp(kind, "struct") && !strcmp(pname, "Equatable")))) {
+            /* Sendable is a marker. Equatable is checked against stored fields. */
             if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
             int idx = p->protocol_count++;
             pr = &p->protocols[idx];
-            strcpy(pr->name, "Sendable");
+            strcpy(pr->name, pname);
             pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
         }
         if (!pr) {
@@ -225,6 +228,16 @@ void sw_enum_def(SwiftParser *p) {
 
 
 
+static int sw_equatable_field(SwiftParser *p, int type) {
+    while (sw_is_optional(p, type)) type = p->types[type].inner;
+    switch (p->types[type].kind) {
+    case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
+    case SW_T_UUID: case SW_T_ARRAY: return 1;
+    case SW_T_STRUCT: return p->structs[p->types[type].ref].equatable;
+    default: return 0;
+    }
+}
+
 void sw_struct_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
@@ -325,6 +338,13 @@ void sw_struct_def(SwiftParser *p) {
             sw_die(p->lex.t.line, "struct exceeds the flattened wire limit");
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
+    }
+    for (int i = 0; i < sd->nproto; i++) {
+        if (strcmp(p->protocols[sd->protos[i]].name, "Equatable")) continue;
+        for (int j = 0; j < sd->nfields; j++)
+            if (!sw_equatable_field(p, sd->fields[j].type))
+                sw_die(line, "cannot synthesize Equatable for field '%s'", sd->fields[j].name);
+        sd->equatable = 1;
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");

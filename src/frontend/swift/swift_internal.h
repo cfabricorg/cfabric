@@ -206,6 +206,7 @@ typedef struct {
     int type_id;
     int nfields;
     int is_tuple;
+    int equatable;
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
     SwField fields[SW_MAX_FIELDS];
