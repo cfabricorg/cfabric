@@ -684,22 +684,6 @@ static bool try_emit_ts_parallel_binrec(TsParser *p, uint32_t id) {
                        n_w, number_value(p, thresh).wire, 0);
     branch(p, OP_BRZ, ok, lbl_serial);
 
-    /* Expand D=6 levels into 64 independent sub-tasks, sorted ascending by offset
-     * (largest sub-problems first for LPT dynamic work-stealing). */
-    double offs[TS_PAR_BIN_TASKS];
-    for (int m = 0; m < TS_PAR_BIN_TASKS; m++) {
-        int bcnt = 0;
-        for (int bit = 0; bit < TS_PAR_BIN_DEPTH; bit++)
-            if (m & (1 << bit)) bcnt++;
-        offs[m] = (TS_PAR_BIN_DEPTH - bcnt) * step_a + bcnt * step_b;
-    }
-    for (int i = 1; i < TS_PAR_BIN_TASKS; i++) {
-        double v = offs[i];
-        int j = i - 1;
-        while (j >= 0 && offs[j] > v) { offs[j + 1] = offs[j]; j--; }
-        offs[j + 1] = v;
-    }
-
     uint32_t res_off = TS_PAR_BIN_TASKS * 8u;
     uint32_t ctx_size = TS_PAR_BIN_TASKS * 16u;
     uint32_t ctx_off = (core->local_mem_bytes + 15u) & ~15u;
@@ -707,9 +691,16 @@ static bool try_emit_ts_parallel_binrec(TsParser *p, uint32_t id) {
     uint16_t ctxp = emit(p, OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)ctx_off);
 
     uint16_t cur_n = read_slot(p, TY_F64, n_sl);
-    for (int k = 0; k < TS_PAR_BIN_TASKS; k++) {
-        uint16_t arg_k = op(p, OP_FSUB, FLAG_FLOAT, cur_n, number_value(p, offs[k]).wire);
-        ts_par_ctx_store(p, ctxp, (uint32_t)k * 8u, TY_F64, arg_k);
+    /* Paths with k larger steps share one offset and occur C(depth,k)
+     * times. Emit smallest offsets first for largest-first scheduling. */
+    double min_step = step_a < step_b ? step_a : step_b;
+    uint32_t task = 0, copies = 1;
+    for (int k = 0; k <= TS_PAR_BIN_DEPTH; k++) {
+        double offset = (TS_PAR_BIN_DEPTH - k) * min_step + k * max_step;
+        uint16_t arg = op(p, OP_FSUB, FLAG_FLOAT, cur_n, number_value(p, offset).wire);
+        for (uint32_t i = 0; i < copies; i++)
+            ts_par_ctx_store(p, ctxp, task++ * 8u, TY_F64, arg);
+        copies = copies * (TS_PAR_BIN_DEPTH - k) / (k + 1);
     }
 
     ts_emit_run_parallel(p, par_cid, TS_PAR_BIN_TASKS, ctxp,
