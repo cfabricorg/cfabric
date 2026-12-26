@@ -344,6 +344,37 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_zip_predicates():
+    r = compiler("--lang=swift", "-e", """struct Message: Equatable { let id: Int; let text: String }
+struct Chat {
+    var messages: [Message] {
+        didSet {
+            let common = zip(oldValue, messages).prefix { $0 == $1 }.count
+            dirty = common
+        }
+    }
+    var dirty = 0
+}
+let x = Message(id: 1, text: "hi")
+let y = Message(id: 2, text: "yes")
+let z = Message(id: 2, text: "no")
+var chat = Chat(messages: [x, y])
+chat.messages = [x, z]
+print(chat.dirty)
+chat.messages = [x, z, y]
+print(chat.dirty)
+chat.messages = [x]
+print(chat.dirty)
+chat.messages = []
+print(chat.dirty)
+print(zip([1, 2], [2, 4, 5]).allSatisfy { $0 < $1 })
+print(zip([1, 5], [2, 4]).allSatisfy { $0 < $1 })
+""")
+    assert r.returncode == 0 and r.stdout == "1\n2\n1\n0\ntrue\nfalse\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "print(zip([1], [1]).allSatisfy { $0 + $1 })")
+    assert r.returncode != 0 and "requires a Bool" in r.stderr, r.stderr
+
+
 def check_observers():
     r = compiler("--lang=swift", "-e", """struct Tracker {
     var count: Int {
@@ -748,6 +779,7 @@ def run_fast_tier(s2_cases):
     check_trimming()
     check_static_members()
     check_field_defaults()
+    check_zip_predicates()
     check_observers()
     check_structs()
     check_effects()

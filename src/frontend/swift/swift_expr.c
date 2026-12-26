@@ -1403,6 +1403,13 @@ SwVal sw_primary(SwiftParser *p) {
     int line = tok.line;
     if (tok.kind == SW_STR)
         return sw_string_literal_expr(p, tok);
+    if (sw_accept_sym(p, "$")) {
+        if (p->lex.t.kind != SW_INT || p->lex.t.value > 1)
+            sw_die(line, "expected $0 or $1 in a zip predicate");
+        SwVar *arg = sw_var(p, p->lex.t.value ? "$1" : "$0", line);
+        sw_next(&p->lex);
+        return sw_read_var(p, arg);
+    }
     if (tok.kind == SW_ID && p->imports_foundation && !strcmp(tok.text, "NSNotFound") &&
         !sw_find_var(p, tok.text)) {
         tok.kind = SW_INT;
@@ -1546,6 +1553,8 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        if (!strcmp(tok.text, "zip") && !sw_func(p, "zip") && !sw_find_var(p, "zip"))
+            return sw_zip_predicate(p, line);
         /* Immutable dictionary storage is already a snapshot for iteration. */
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
             SwVal values = sw_expr(p, 1);

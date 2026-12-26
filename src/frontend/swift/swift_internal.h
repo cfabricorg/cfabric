@@ -739,6 +739,7 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line);
 SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok);
 uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line);
 SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b, const char *op, int line);
+SwVal sw_zip_predicate(SwiftParser *p, int line);
 uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line);
 SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix, int suffix, int line);
 SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle, int line);

@@ -748,6 +748,67 @@ SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b,
 
 
 /* S11a: element-wise equality for optional [Int] comparisons. */
+/* Fuse the zip and predicate loops. The shorter collection limits the
+ * iteration, and a false predicate stops both consumers immediately. */
+SwVal sw_zip_predicate(SwiftParser *p, int line) {
+    SwVal input[2];
+    int elem[2];
+    sw_expect_sym(p, "(");
+    for (int j = 0; j < 2; j++) {
+        if (j) sw_expect_sym(p, ",");
+        input[j] = sw_expr(p, 1);
+        int type = input[j].type;
+        if (sw_is_array(p, type)) elem[j] = SW_TYPE_INT;
+        else if (type >= 0 && p->types[type].kind == SW_T_VALUE_ARRAY)
+            elem[j] = p->types[type].inner;
+        else sw_die(line, "zip requires two arrays");
+    }
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, ".");
+    int prefix = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "prefix");
+    if (!prefix && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "allSatisfy")))
+        sw_die(line, "expected prefix or allSatisfy after zip");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "{");
+    uint16_t a = input[0].w[1], b = input[1].w[1];
+    uint16_t shorter = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, a, b, WIRE_NONE, 0);
+    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, a, b, shorter, 0);
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, count, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    unsigned saved = p->var_count;
+    for (int j = 0; j < 2; j++) {
+        SwVal value = {.type = elem[j], .n = sw_type_nvals(p, elem[j])};
+        uint16_t pos = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(value.n), WIRE_NONE, 0);
+        uint16_t addr = sw_array_elem_addr(p, input[j].w[0], pos, line);
+        for (int k = 0; k < value.n; k++)
+            value.w[k] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*k);
+        sw_add_local(p, j ? "$1" : "$0", elem[j], value, line);
+    }
+    SwVal test = sw_expr(p, 1);
+    uint16_t keep = sw_bool_wire(p, test, "zip predicate", line);
+    p->var_count = saved;
+    sw_expect_sym(p, "}");
+    sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    uint16_t matched = sw_read_slot(index);
+    if (prefix) {
+        sw_expect_sym(p, ".");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "count"))
+            sw_die(line, "zip prefix requires .count");
+        sw_next(&p->lex);
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {matched}};
+    }
+    uint16_t all = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, matched, count, WIRE_NONE, 0);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {all}};
+}
+
 uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
     if (a.n != 2 || b.n != 2) sw_die(line, "malformed array value");
     unsigned res_slot = sw_new_slot(p->core);
