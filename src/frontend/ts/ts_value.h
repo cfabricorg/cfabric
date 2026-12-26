@@ -82,6 +82,16 @@ typedef struct {
     uint32_t words[];
 } CfTsBigInt;
 
+/* An immortal private buffer in the literal pool. A padded CfTsString
+ * containing the source follows this header, then the ASCII class map and
+ * compact transitions. A plain literal (width zero) needs only its source. */
+typedef struct {
+    CfTsAny box;
+    uint16_t width;
+    unsigned char initial, min_len, first_byte;
+    bool anchored, end, fold;
+} CfTsRegExp;
+
 typedef struct TsTable TsTable;
 typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
 
@@ -92,7 +102,7 @@ typedef CfTsAny *(*TsCallback)(CfTsAny *, CfTsAny *, CfTsAny *);
 typedef struct {
     CfTsAny value;
     CfTsCollection collection;
-    CfTsAny *events; /* private, owned by a buffered event source */
+    CfTsAny *events; /* private event data, closure captures or compiled regexp */
     CfTsAny *prototype; /* inherited data properties, excluded from own keys */
     TsCallback callback;
     TsTable *table;

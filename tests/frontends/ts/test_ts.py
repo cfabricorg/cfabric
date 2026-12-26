@@ -3656,6 +3656,56 @@ def test_native_batches():
         run(program=binary, stdout="54 4451 3\n")
 
 
+def test_compiled_regexp():
+    inline = r"""
+        function valid(s: string): boolean { return /^(ab|cd)+\d+$/i.test(s); }
+        function digits(s: string): boolean { return new RegExp("^\\d+$").test(s); }
+        function stored(s: string): boolean { const re = /ab+c/; return re.test(s); }
+    """
+    for arch in ("arm64", "x64"):
+        ir = subprocess.check_output(
+            [COMPILER, "--arch=" + arch, "--netlist", "--emit-only", "--lang=ts", "-e", inline],
+            stderr=subprocess.STDOUT, text=True, timeout=10)
+        assert ir.count("extern=__cf_ts_regexp_test") == 2, ir
+        assert ir.count("extern=__cf_ts_regexp_compiled") == 1, ir
+        assert ir.count("extern=__cf_ts_regexp_object_test") == 1, ir
+        assert "extern=__cf_ts_regexp_method" not in ir and "extern=__cf_ts_any_array" not in ir, ir
+    source = inline + r"""
+        console.log(valid("ABcd7"), valid("cd"), valid("ab3\n"), digits("123"), digits("a"));
+        console.log(stored("ab"), stored("xxabc"), stored("aba"), stored("abbbc"), /ab+c/.test(...["abc"]));
+        console.log(/foo/.test("afoot"), /^foo/.test("xfoo"), /foo$/.test("xfoo"), /^foo$/.test("foo\n"));
+        console.log(/^$/.test(""), /a*/.test(""), /a*$/.test("xx"), /^(ab)?$/.test("aba"));
+        console.log(/^a.b$/.test("a\0b"), /^.$/.test("\r"), /[^a-z]/.test("\0"), /\S/.test("\0"));
+        console.log(/a\/b/.test("a/b"), /a\$/.test("a$"), /\s+z/.test("\tz"), /\d+/.test(123));
+        console.log(/undefined/.test(), /null/.test(null), /true/.test(true), /ab/.test("a" + "b"));
+        const rx = /([a-z]+)(\d+)/i;
+        const copy = rx;
+        rx.lastIndex = 42;
+        console.log(copy.test("!Ab12"), rx.test("!"), rx.source, rx.flags, rx.lastIndex, rx.exec("!Ab12")[2]);
+        console.log("!Ab12".replace(rx, "$2"), "foo34".search(rx));
+        console.log(new RegExp("^a\\d+$","i").test("A2"), RegExp("a\\sb").test("a b"));
+        console.log(/a.+z/.test("a😃z"), /z+/.test("😃z"), /é/.test("é"), /a{2}/.test("aa"), /(?=a)a/.test("a"));
+        const g = /a/g, y = /b/y;
+        console.log(g.test("aa"), g.lastIndex, g.test("aa"), g.lastIndex, g.test("aa"), g.lastIndex);
+        y.lastIndex = 1;
+        console.log(y.test("ab"), y.lastIndex, y.test("ab"), y.lastIndex);
+        let times = 0;
+        function bump(): string { times++; return "yes"; }
+        console.log(/yes/.test(bump(), bump()), times);
+        try { const bad = /x/ii; } catch (e) { console.log(e.name); }
+    """
+    want = ("true false false true false\nfalse true false true true\ntrue false true false\ntrue true true false\n"
+            "true false true true\ntrue true true true\ntrue true true true\n"
+            "true false ([a-z]+)(\\d+) i 42 12\n!12 0\ntrue true\ntrue true true true true\n"
+            "true 1 true 2 false 0\ntrue 2 false 0\ntrue 2\nSyntaxError\n")
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=want, no_opt=no_opt)
+    with tempfile.TemporaryDirectory() as directory:
+        exe = Path(directory) / "compiled-regexp"
+        run("--exe", "--gc-functions", "--lang=ts", "-o", exe, "-e", source)
+        run(program=exe, stdout=want)
+
+
 def test_regexp():
     source = r"""
         function count(input: string): number {
@@ -5184,6 +5234,7 @@ if __name__ == "__main__":
         test_global_functions()
         test_nested_bindings()
         test_native_batches()
+        test_compiled_regexp()
         test_regexp()
         test_js_descriptors()
         test_callback_receivers()

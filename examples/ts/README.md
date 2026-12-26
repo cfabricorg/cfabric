@@ -62,12 +62,20 @@ path, which still requires supported operations and resolvable imports.
 
 ## Regular expressions
 
-RegExp literals and dynamic `new RegExp(pattern, flags)` use the system ICU
-regular expression library at run time. The compiler emits native calls with
-UTF-16 offsets. On macOS this uses the system libicucore. Linux targets need
-libicui18n. The supported flags are `gimsuy`. ICU syntax and Unicode behavior
-can differ from ECMAScript, especially for character classes and non-Unicode
-matches of surrogate pairs.
+The compiler specializes `.test()` for ASCII regex literals and constant
+`RegExp("pattern", "flags")` calls with no flags or just `i`. Plain searches
+use string operations. Patterns such as `/^(ab|cd)+\d+$/i` use the shared
+regexp compiler to build a finite-state machine at compile time. A direct
+`/pattern/.test(s)` can skip allocating a RegExp object. A stored RegExp
+keeps its own properties and reuses the compiled pattern across tests.
+
+Dynamic patterns, other flags, unsupported syntax and operations needing
+captures or offsets use the system ICU library. A compiled machine also
+falls back to ICU if it encounters non-ASCII input. Offsets count UTF-16
+code units. On macOS this uses libicucore. Linux targets need libicui18n.
+The supported flags are `gimsuy`. ICU syntax and Unicode behavior can differ
+from ECMAScript, especially for character classes and non-Unicode matches
+of surrogate pairs.
 
 Use `exec`, `test`, `match`, `search`, `split`, `replace` and `replaceAll`.
 Replacements can use capture references or a callback. Strings also support

@@ -74,7 +74,7 @@ static unsigned cf_ts_regex_flags(CfTsAny *re) {
     return re->tag == CF_TS_OBJECT ? ((TsAggregate *)re)->collection.regexp : 0;
 }
 
-CfTsAny *__cf_ts_regexp(CfTsString *source, CfTsString *flags) {
+static CfTsAny *cf_ts_regex_create(CfTsString *source, CfTsString *flags, CfTsRegExp *program) {
     unsigned bits = 1;
     for (size_t i = 0; i < flags->length; i++) {
         unsigned c = flags->text[i];
@@ -83,11 +83,14 @@ CfTsAny *__cf_ts_regexp(CfTsString *source, CfTsString *flags) {
         if (!flag || (bits & flag)) return cf_ts_regex_error("invalid regular expression flags");
         bits |= flag;
     }
-    void *re = cf_ts_regex_open(source, bits);
-    if (!re) return cf_ts_regex_error("invalid regular expression");
-    ts_re_close(re);
+    if (!program) {
+        void *re = cf_ts_regex_open(source, bits);
+        if (!re) return cf_ts_regex_error("invalid regular expression");
+        ts_re_close(re);
+    }
     CfTsAny *out = __cf_ts_any_object();
     ((TsAggregate *)out)->collection.regexp = bits;
+    if (program) ((TsAggregate *)out)->events = &program->box;
     cf_ts_hidden_field(out, "source", source->length ? __cf_ts_any_from_string(source) :
                        cf_ts_box_owned_string(cf_ts_node_text("(?:)")));
     cf_ts_hidden_field(out, "flags", __cf_ts_any_from_string(flags));
@@ -99,6 +102,14 @@ CfTsAny *__cf_ts_regexp(CfTsString *source, CfTsString *flags) {
     cf_ts_hidden_field(out, "sticky", __cf_ts_any_from_bool((bits & 64) != 0));
     cf_ts_hidden_field(out, "dotAll", __cf_ts_any_from_bool((bits & 32) != 0));
     return out;
+}
+
+CfTsAny *__cf_ts_regexp(CfTsString *source, CfTsString *flags) {
+    return cf_ts_regex_create(source, flags, 0);
+}
+
+CfTsAny *__cf_ts_regexp_compiled(CfTsRegExp *program, CfTsString *flags) {
+    return cf_ts_regex_create((CfTsString *)(program + 1), flags, program);
 }
 
 static CfTsAny *cf_ts_argument(CfTsAny *args, size_t i) {
@@ -137,6 +148,51 @@ static bool cf_ts_regex_find(void *re, const CfTsString *text, int from, unsigne
     return status <= 0 && (!(flags & 64) || *a == from);
 }
 
+/* The byte DFA is exact on ASCII. Restart at zero with ICU if a live
+ * transition would need Unicode semantics, preserving UTF-16 offsets. */
+bool __cf_ts_regexp_test(const CfTsString *text, const CfTsRegExp *program) {
+    const CfTsString *source = (const CfTsString *)(program + 1);
+    if (!program->width) {
+        if (!program->anchored && !program->end) return __cf_ts_string_includes(text, source);
+        size_t n = source->length - program->anchored - program->end;
+        if (n > text->length || (program->anchored && program->end && n != text->length)) return false;
+        size_t pos = program->anchored ? 0 : text->length - n;
+        return !memcmp(text->text + pos, source->text + program->anchored, n * sizeof(uint16_t));
+    }
+    if (text->length < program->min_len) return false;
+    size_t i = 0;
+    if (program->first_byte) {
+        while (text->text[i] != program->first_byte && text->text[i] < 128) {
+            if (program->anchored || ++i > text->length - program->min_len) return false;
+        }
+    }
+    const unsigned char *map = (const unsigned char *)source + cf_ts_string_bytes(source->length);
+    const unsigned char *next = map + 128;
+    unsigned state = program->initial;
+    for (; i < text->length && state; i++) {
+        if (state >= 128 && !program->end) return true;
+        unsigned c = text->text[i];
+        if (c >= 128) {
+            void *re = cf_ts_regex_open(source, program->fold ? 2 : 0);
+            if (!re) {
+                cf_ts_regex_error("invalid regular expression");
+                return false;
+            }
+            int status = 0;
+            ts_re_text(re, text->text, text->length, &status);
+            bool found = ts_re_find(re, 0, &status) && status <= 0;
+            ts_re_close(re);
+            return found;
+        }
+        state = next[(state & 127) * program->width + map[c]];
+    }
+    return state >= 128;
+}
+
+CfTsString *__cf_ts_regexp_subject(CfTsAny *arg) {
+    return arg->tag == CF_TS_STRING ? __cf_ts_string_retain(arg->as.string) : cf_ts_property_key(arg);
+}
+
 static CfTsAny *cf_ts_capture(void *re, const CfTsString *s, int group) {
     int status = 0;
     int a = ts_re_start(re, group, &status), b = ts_re_end(re, group, &status);
@@ -169,6 +225,9 @@ static CfTsAny *cf_ts_match_list(void *re, CfTsString *s, int index, bool args) 
 static CfTsAny *cf_ts_regex_exec(CfTsAny *object, CfTsString *text, bool test) {
     unsigned flags = cf_ts_regex_flags(object);
     if (!flags) return cf_ts_type_error("expected a RegExp receiver");
+    CfTsRegExp *program = (CfTsRegExp *)((TsAggregate *)object)->events;
+    if (test && program && program->box.tag == CF_TS_BUFFER)
+        return __cf_ts_any_from_bool(__cf_ts_regexp_test(text, program));
     void *re = cf_ts_regex_open(cf_ts_node_get(object, "source")->as.string, flags);
     if (!re) return cf_ts_regex_error("invalid regular expression");
     int status = 0, a = 0, b = 0;
@@ -181,6 +240,10 @@ static CfTsAny *cf_ts_regex_exec(CfTsAny *object, CfTsString *text, bool test) {
         ok ? cf_ts_match_list(re, text, a, false) : __cf_ts_any_empty(true);
     ts_re_close(re);
     return result;
+}
+
+CfTsAny *__cf_ts_regexp_object_test(CfTsString *text, CfTsAny *object) {
+    return cf_ts_regex_exec(object, text, true);
 }
 
 static void cf_ts_add_slice(CfTsAny *pieces, const CfTsString *s, int start, int end) {
@@ -304,7 +367,7 @@ static CfTsAny *cf_ts_regex_transform(CfTsString *s, CfTsString *op, CfTsAny *ar
 CfTsAny *__cf_ts_regexp_method(CfTsAny *self, CfTsString *op, CfTsAny *args) {
     CfTsAny *arg = cf_ts_argument(args, 0);
     if (cf_ts_node_equal(op, "exec") || cf_ts_node_equal(op, "test")) {
-        CfTsString *s = cf_ts_property_key(arg);
+        CfTsString *s = __cf_ts_regexp_subject(arg);
         CfTsAny *out = cf_ts_regex_exec(self, s, cf_ts_node_equal(op, "test"));
         __cf_ts_string_release(s);
         return out;

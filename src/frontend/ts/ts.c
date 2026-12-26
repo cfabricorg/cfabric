@@ -414,6 +414,7 @@ static void compile_program(const char *source, const char *path) {
     memset(namespace_body, 0, sizeof(namespace_body));
     memset(g_cf.str_pool, 0, g_cf.str_used); /* a literal is padded with zeros */
     bool_boxes_ready = false;
+    memset(regexp_offsets, 0, sizeof(regexp_offsets));
     fold_used = 0;
     g_cf.str_used = 0;
     field_count = class_count = module_count = method_count = default_count = type_param_count = 0;

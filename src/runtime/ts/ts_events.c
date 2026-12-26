@@ -13,7 +13,7 @@ void __cf_ts_events_init(CfTsAny *self) {
 static CfTsAny *cf_ts_events(CfTsAny *self) {
     cf_ts_core_expect_tag(self, CF_TS_OBJECT, "EventEmitter");
     TsAggregate *emitter = (TsAggregate *)self;
-    if (!emitter->events || emitter->callback) cf_ts_core_error("expected EventEmitter");
+    if (!emitter->events || emitter->callback || emitter->collection.regexp) cf_ts_core_error("expected EventEmitter");
     return emitter->events;
 }
 
