@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentExecutionScope.swift:16` declares a computed `static var directory: URL`. |
+| MaiCore | 147 | `too many types` at the 96-type limit when the sorted inputs reach `AgentGoal.swift`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -61,7 +61,9 @@ also rejects extensions on a known actor.
    recursive `JSONValue` model. The initializer in `PluginRegistry.swift`
    also uses default arguments. `AgentModels.swift:13` needs string-literal conversion
    to `ProviderID`. Other failures include failable initializers,
-   raw strings and generic static methods.
+   raw strings and generic static methods. The computed static getter in
+   `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
+   on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
    allow 32 structs, 32 enums, four actor types and 64 free or static
    functions per unit. MaiCore alone has over 190 top-level struct

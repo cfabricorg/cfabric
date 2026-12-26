@@ -726,6 +726,43 @@ print(w.take(k) ?? -1)
         assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
 
 
+def check_static_getters():
+    source = "struct S { static let base = 41; static var value: Int { base + 1 }; }; print(S.value)"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    for bad in ("struct S { static var value = 42 }", source.replace("S.value)", "S.value())"),
+                "struct S { static var x: Int { 1 }; static var x: Int { 2 } }",
+                "struct S { static let x = 1; static var x: Int { 2 } }"):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Scope {
+    @TaskLocal static var id = 1
+    static var current: Int { id }
+    static var next: Int { current + 1 }
+    static func read() -> Int { next }
+}
+enum Paths {
+    static var directory: URL { URL(fileURLWithPath: "/tmp", isDirectory: true) }
+}
+print(Scope.current)
+let changed = Scope.$id.withValue(41) { Scope.read() }
+print(changed)
+print(Scope.next)
+print(Paths.directory.path)
+"""
+    expected = "1\n42\n2\n/tmp\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "getters"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+
+
 def check_task_locals():
     if sys.platform != "darwin":
         return
@@ -2172,6 +2209,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_static_getters()
     check_task_locals()
     check_continuations()
     check_protocol_inheritance()

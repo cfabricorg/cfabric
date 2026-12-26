@@ -54,7 +54,10 @@ are marker conformances only. CFabric does not verify thread safety or actor
 isolation. Structs and enums can nest concrete structs and enums. Use a qualified
 name such as `Tools.View` outside the enclosing type. Static methods and
 initializers can use the short name inside it.
-Concrete enums, classes and structs support static functions and
+Concrete enums, classes and structs support static functions and read-only
+computed properties such as `static var next: Int { current + 1 }`. Each
+read evaluates the getter. Stored mutable static properties and setters
+are unsupported. The same types support
 `static let` constants with integer, Double, Boolean and plain string literals,
 string arrays and direct constructors such as `static let shared = Store()`.
 Typed array literals can contain constructors and sibling constants, including

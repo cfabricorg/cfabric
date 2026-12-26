@@ -243,12 +243,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         return sw_task_local_decl(p, owner, declare);
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+    if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
         if (declare) sw_declare_function(p, name);
         else {
             int saved = p->static_owner;
             p->static_owner = owner;
             sw_function(p, name);
+            (void)sw_accept_sym(p, ";");
             p->static_owner = saved;
         }
         return 1;
@@ -1489,9 +1490,16 @@ static void sw_resolve_functions(SwiftParser *p) {
         p->lex.t = sig.t;
         SwFunc *f = &p->funcs[i];
         unsigned nparams = 0;
-        p->inout_allowed = 1;
-        f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
-                                     sig.line, &f->nil_defaults, p->function_labels[i], 1);
+        p->inout_allowed = !f->is_getter;
+        if (f->is_getter) {
+            sw_expect_sym(p, ":");
+            f->ret_type = sw_parse_type(p);
+            if (sw_static_let(p, p->type_scope, strrchr(f->name, '.') + 1))
+                sw_die(sig.line, "duplicate static property '%s'", f->name);
+        } else {
+            f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
+                                         sig.line, &f->nil_defaults, p->function_labels[i], 1);
+        }
         for (unsigned j = 0; j < i; j++) {
             SwFunc *other = &p->funcs[j];
             if (strcmp(other->name, f->name) || other->nparams != (int)nparams) continue;
@@ -1501,8 +1509,8 @@ static void sw_resolve_functions(SwiftParser *p) {
             if (k == nparams) sw_die(sig.line, "duplicate function '%s'", f->name);
         }
         f->nparams = (int)nparams;
-        f->inout_mask = p->sig_inout_mask;
-        f->has_result = p->sig_has_result;
+        f->inout_mask = f->is_getter ? 0 : p->sig_inout_mask;
+        f->has_result = f->is_getter || p->sig_has_result;
         SwType scope = p->types[p->type_scope];
         SwStruct *owner = scope.kind == SW_T_STRUCT ? &p->structs[scope.ref] : NULL;
         if (owner && owner->equality_core == f->core) {
@@ -2484,7 +2492,9 @@ static SwToken sw_function_name(SwiftParser *p, const char *owner) {
 
 void sw_declare_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
-    sw_next(&p->lex);                       /* func */
+    int getter = owner && !strcmp(p->lex.t.text, "var");
+    sw_next(&p->lex);                       /* func or static var */
+    if (getter && p->lex.t.kind != SW_ID) sw_die(line, "expected a static property name");
     SwToken name = sw_function_name(p, owner);
     if ((!owner && sw_func(p, name.text)) || sw_generic(p, name.text))
         sw_die(line, "duplicate function '%s'", name.text);
@@ -2504,9 +2514,13 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->function_param_pos[p->func_count] = p->lex.pos;
     p->function_scopes[p->func_count++] = p->type_scope;
-    sw_expect_sym(p, "(");
-    while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+    f->is_getter = getter;
+    sw_expect_sym(p, getter ? ":" : "(");
+    while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))) {
+        if (getter && p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "=") || !strcmp(p->lex.t.text, "}")))
+            sw_die(line, "stored static var is unsupported");
         sw_next(&p->lex);
+    }
     sw_skip_block(p);
     (void)sw_accept_sym(p, ";");
 }
@@ -2605,7 +2619,7 @@ void sw_function(SwiftParser *p, const char *owner) {
         (void)sw_accept_sym(p, ";");
         return;
     }
-    /* Match each body by the position of its opening parameter list. */
+    /* Match each body by the position of its signature. */
     SwFunc *f = NULL;
     for (unsigned i = 0; i < p->func_count; i++)
         if (p->function_param_pos[i] == p->lex.pos) { f = &p->funcs[i]; break; }

@@ -330,7 +330,21 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
     return best;
 }
 
+static SwFunc *sw_static_callable(SwiftParser *p, const SwToken *member) {
+    if (!p->static_owner) return NULL;
+    char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
+    sw_type_display(p, p->static_owner, owner, sizeof(owner));
+    if (strlen(owner) + strlen(member->text) + 1 >= sizeof(qualified)) return NULL;
+    sw_static_name(qualified, sizeof(qualified), owner, member);
+    return sw_func(p, qualified);
+}
+
 static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
+    if (f->is_getter) {
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+            sw_die(line, "computed property '%s' is not callable", f->name);
+        return sw_call(p, f, NULL, 0, line);
+    }
     SwVal args[16];
     char labels[16][48];
     unsigned n = 0;
@@ -2129,15 +2143,7 @@ SwVal sw_primary(SwiftParser *p) {
             SwVar *local = sw_find_var(p, tok.text);
             if (local && local->type >= 0 && p->types[local->type].kind == SW_T_CALLBACK)
                 return sw_read_var(p, local);
-            SwFunc *f = NULL;
-            if (p->static_owner) {
-                char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
-                sw_type_display(p, p->static_owner, owner, sizeof(owner));
-                if (strlen(owner) + strlen(tok.text) + 1 < sizeof(qualified)) {
-                    sw_static_name(qualified, sizeof(qualified), owner, &tok);
-                    f = sw_func(p, qualified);
-                }
-            }
+            SwFunc *f = sw_static_callable(p, &tok);
             SwGeneric *g = f ? NULL : sw_generic(p, tok.text);
             if (g) {
                 SwVal args[64];
@@ -2155,6 +2161,8 @@ SwVal sw_primary(SwiftParser *p) {
             if (p->static_owner) {
                 SwStaticLet *item = sw_static_let(p, p->static_owner, tok.text);
                 if (item) return sw_static_value(p, item, line);
+                SwFunc *getter = sw_static_callable(p, &tok);
+                if (getter && getter->is_getter) return sw_named_call(p, getter, line);
             }
             SwVar *self = sw_find_var(p, "self");
             if (p->in_actor_method && self && sw_is_actor(p, self->type)) {
