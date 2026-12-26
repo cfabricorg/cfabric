@@ -214,6 +214,22 @@ void rs_lex_next(RsLexer *lex) {
             }
         } else {
             ch_val = (uint64_t)(unsigned char)lex_advance(lex);
+            if (ch_val >= 0x80) {
+                if (is_byte || ch_val < 0xc2 || ch_val > 0xf4)
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col, "invalid Unicode character literal");
+                unsigned extra = ch_val < 0xe0 ? 1 : ch_val < 0xf0 ? 2 : 3;
+                ch_val &= 0x3f >> extra;
+                for (unsigned i = 0; i < extra; i++) {
+                    unsigned char byte = (unsigned char)lex_peek(lex);
+                    if ((byte & 0xc0) != 0x80)
+                        cf_micro_diag_error_at(tok.span.line, tok.span.col, "invalid Unicode continuation byte");
+                    lex_advance(lex);
+                    ch_val = (ch_val << 6) | (byte & 0x3f);
+                }
+                if ((extra == 2 && ch_val < 0x800) || (extra == 3 && ch_val < 0x10000) ||
+                    ch_val > 0x10ffff || (ch_val >= 0xd800 && ch_val <= 0xdfff))
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col, "invalid Unicode scalar");
+            }
         }
         if (lex_peek(lex) != '\'') {
             cf_micro_diag_error_at(tok.span.line, tok.span.col,

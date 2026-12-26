@@ -993,12 +993,15 @@ def test_tier12_13_drop_labels_macros():
 def test_unicode_char_escapes():
     run_rs(r"""
         fn main() -> i32 {
+            assert_eq!('Σ' as u32, 0x3a3);
+            assert_eq!('€' as u32, 0x20ac);
+            assert_eq!('🦀' as u32, 0x1f980);
             assert_eq!('\u{1_f980}' as u32, 0x1f980);
             assert_eq!('\u{10ffff}' as u32, 0x10ffff);
             0
         }
     """)
-    for literal in [r"'\u{}'", r"'\u{D800}'", r"'\u{110000}'", r"b'\u{1}'"]:
+    for literal in ["b'Σ'", r"'\u{}'", r"'\u{D800}'", r"'\u{110000}'", r"b'\u{1}'"]:
         err = run_rs(f"fn main() -> i32 {{ {literal} as i32 }}", expect_fail=True)
         assert "Unicode" in err, err
 
