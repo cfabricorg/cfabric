@@ -1023,6 +1023,15 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($vis:vis $name:ident) => { $vis fn $name() -> i32 { 14 } };
+        }
+        def!(a);
+        def!(pub b);
+        def!(pub(crate) c);
+        fn main() -> i32 { a() + b() + c() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($name:ident ) => { 1 };
             (@impl $name:ident) => { 42 };
         }

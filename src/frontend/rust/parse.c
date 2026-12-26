@@ -5291,7 +5291,23 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         bool token_tree = mg_text_eq(kind, kind_len, "tt");
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
-        if (mg_text_eq(kind, kind_len, "ident")) {
+        bool visibility = mg_text_eq(kind, kind_len, "vis");
+        if (visibility) {
+            if ((size_t)(macro_ident_end(arg) - arg) == 3 && !memcmp(arg, "pub", 3)) {
+                arg += 3;
+                const char *open = macro_space(arg);
+                if (open < end && *open == '(') {
+                    const char *scope = macro_space(open + 1);
+                    size_t n = (size_t)(macro_ident_end(scope) - scope);
+                    if (mg_text_eq(scope, n, "crate") || mg_text_eq(scope, n, "self") ||
+                        mg_text_eq(scope, n, "super") || mg_text_eq(scope, n, "in")) {
+                        arg = macro_boundary(open + 1, ')', false);
+                        if (arg >= end) return false;
+                        arg++;
+                    }
+                }
+            }
+        } else if (mg_text_eq(kind, kind_len, "ident")) {
             if (macro_raw_id(arg)) arg += 2;
             if (arg >= end || (!isalpha((unsigned char)*arg) && *arg != '_')) return false;
             arg = macro_ident_end(arg);
@@ -5341,7 +5357,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         else if (*pat == ']' || *pat == '}' || *pat == ')')
             arg = macro_boundary(arg, *pat, false);
         else arg = macro_ident_end(arg);
-        if (arg > end || arg == value) return false;
+        if (arg > end || (!visibility && arg == value)) return false;
         const char *last = arg;
         /* Preserve punctuation jointness and whitespace between adjacent
          * tokens when forwarding a stream through $($token:tt)*. */
