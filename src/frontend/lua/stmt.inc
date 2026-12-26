@@ -328,7 +328,7 @@ static bool block(Parser *p) {
         if (take(p, ';'))
             continue;
         if (p->core && CF_DEBUG)
-            cf_debug_at(p->c.line, p->c.col);
+            cf_debug_location(g_cf.diagnostic_file, p->c.line);
         bool local = take(p, LOCAL);
         if (take(p, FUNCTION)) {
             declaration(p);
