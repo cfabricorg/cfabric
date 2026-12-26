@@ -19,6 +19,7 @@ static void reset_native_batches(void) {
 }
 
 static void save_native_batch(VParser *p, bool final) {
+    if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return;
     /* Each function has to fit in the remaining wire space before the next flush. */
     if (!g_cf.node_count || (!final && g_cf.node_count < MAX_NODES / 8)) return;
     if ((g_cf.cli_flags & CLI_GC_FUNCTIONS) && !(g_cf.cli_flags & CLI_HOSTED_OBJ)) return;

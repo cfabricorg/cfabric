@@ -22,6 +22,11 @@ static int directive_target(CfStr word) {
     if (cf_str_eq(word, CF_STR_LIT("darwin"))) word = CF_STR_LIT("macos");
     int selected = v_platform_match(word);
     if (selected >= 0) return selected;
+    if (cf_str_eq(word, CF_STR_LIT("wasm32"))) return g_cf.target_arch == ARCH_WASM;
+    if (cf_str_eq(word, CF_STR_LIT("rv32")) || cf_str_eq(word, CF_STR_LIT("riscv32")))
+        return g_cf.target_arch == ARCH_RV32;
+    if (cf_str_eq(word, CF_STR_LIT("rv64")) || cf_str_eq(word, CF_STR_LIT("riscv64")))
+        return g_cf.target_arch == ARCH_RV64;
     if (cf_str_eq(word, CF_STR_LIT("arm64")) || cf_str_eq(word, CF_STR_LIT("aarch64")))
         return g_cf.target_arch == ARCH_ARM64;
     if (cf_str_eq(word, CF_STR_LIT("amd64")) || cf_str_eq(word, CF_STR_LIT("x64")) ||

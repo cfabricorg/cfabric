@@ -72,6 +72,7 @@ const char *v_host_platform(void) {
 }
 
 const char *v_target_platform(void) {
+    if (g_cf.target_arch == ARCH_WASM) return "wasm32";
     if (g_cf.target_platform) return g_cf.target_platform;
     if (cf_target_dos32()) return "msdos";
     if (cf_target_windows()) return "windows";
@@ -112,10 +113,10 @@ static size_t arch_suffix(CfStr stem, int *arch) {
         {CF_STR_INIT("x86"), -1}, {CF_STR_INIT("i386"), -1}, {CF_STR_INIT("i486"), -1},
         {CF_STR_INIT("i586"), -1}, {CF_STR_INIT("i686"), -1}, {CF_STR_INIT("x32"), -1},
         {CF_STR_INIT("x86_32"), -1}, {CF_STR_INIT("ia-32"), -1}, {CF_STR_INIT("ia32"), -1},
-        {CF_STR_INIT("arm32"), -1}, {CF_STR_INIT("rv32"), -1}, {CF_STR_INIT("riscv32"), -1},
-        {CF_STR_INIT("rv64"), -1}, {CF_STR_INIT("riscv64"), -1}, {CF_STR_INIT("ppc"), -1},
+        {CF_STR_INIT("arm32"), -1}, {CF_STR_INIT("rv32"), ARCH_RV32}, {CF_STR_INIT("riscv32"), ARCH_RV32},
+        {CF_STR_INIT("rv64"), ARCH_RV64}, {CF_STR_INIT("riscv64"), ARCH_RV64}, {CF_STR_INIT("ppc"), -1},
         {CF_STR_INIT("ppc64"), -1}, {CF_STR_INIT("ppc64le"), -1}, {CF_STR_INIT("s390x"), -1},
-        {CF_STR_INIT("loongarch64"), -1}, {CF_STR_INIT("sparc64"), -1}, {CF_STR_INIT("wasm32"), -1},
+        {CF_STR_INIT("loongarch64"), -1}, {CF_STR_INIT("sparc64"), -1}, {CF_STR_INIT("wasm32"), ARCH_WASM},
     };
     for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
         size_t len = names[i].name.len;
@@ -212,7 +213,7 @@ static bool module_file(const char *name, bool builtin) {
     const char *required = platform_suffix(stem);
     if (!required) return true;
     const char *target = v_target_platform();
-    if (!strcmp(required, "nix")) return strcmp(target, "windows") != 0;
+    if (!strcmp(required, "nix")) return strcmp(target, "windows") != 0 && g_cf.target_arch != ARCH_WASM;
     if (!strcmp(required, "bsd")) return v_target_bsd();
     if (!strcmp(required, "darwin")) required = "macos";
     if (!strcmp(required, "android_outside_termux")) required = "android";

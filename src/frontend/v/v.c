@@ -831,7 +831,7 @@ static unsigned integer_width(VType type) {
     switch (type) {
     case VT_I8: case VT_BYTE: return 8;
     case VT_I16: case VT_U16: return 16;
-    case VT_INT: return cf_target_dos32() ? 32 : 64;
+    case VT_INT: return cf_target_ilp32() ? 32 : 64;
     case VT_I32: case VT_RUNE: case VT_U32: return 32;
     case VT_I64: case VT_USIZE: return 64;
     default: return 0;
@@ -1589,7 +1589,7 @@ static CType foreign_abi_type(VType type, int at) {
 
 static VValue normalize_register(VParser *p, VValue value) {
     VType type = underlying(value.type);
-    if (type == VT_I32 || (type == VT_INT && cf_target_dos32())) value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
+    if (type == VT_I32 || (type == VT_INT && cf_target_ilp32())) value.wire = op(p, OP_SXTW, value.wire, WIRE_NONE);
     if (type == VT_I8) value.wire = op(p, OP_SXTB, value.wire, WIRE_NONE);
     if (type == VT_I16) value.wire = op(p, OP_SXTH, value.wire, WIRE_NONE);
     if (type == VT_U16) value.wire = op(p, OP_UXTH, value.wire, WIRE_NONE);
@@ -1649,7 +1649,7 @@ static uint8_t field_memory(VType type) {
     switch (underlying(type)) {
     case VT_F32: return MEM_F32;
     case VT_F64: return MEM_F64;
-    case VT_INT: return cf_target_dos32() ? MEM_I32 : MEM_I64;
+    case VT_INT: return cf_target_ilp32() ? MEM_I32 : MEM_I64;
     case VT_I32: return MEM_I32;
     case VT_I8: return MEM_I8;
     case VT_I16: return MEM_I16;
@@ -1668,7 +1668,7 @@ static VValue record_at(VParser *p, VValue base, VType type, uint32_t offset) {
 /* builtin.string contains a byte pointer, an int length and an int
  * literal marker. Scalar string expressions still travel as pointers. */
 static uint32_t string_descriptor_size(void) {
-    return cf_target_dos32() ? 12 : 24;
+    return cf_target_ilp32() ? 12 : 24;
 }
 
 static uint32_t element_stride(VType element);
@@ -2850,8 +2850,8 @@ static void register_builtin_constants(void) {
         V_LIMIT(min_i16, VT_I16, INT16_MIN), V_LIMIT(max_i16, VT_I16, INT16_MAX),
         V_LIMIT(min_i32, VT_I32, INT32_MIN), V_LIMIT(max_i32, VT_I32, INT32_MAX),
         V_LIMIT(min_i64, VT_I64, INT64_MIN), V_LIMIT(max_i64, VT_I64, INT64_MAX),
-        V_LIMIT(min_int, VT_INT, cf_target_dos32() ? INT32_MIN : INT64_MIN),
-        V_LIMIT(max_int, VT_INT, cf_target_dos32() ? INT32_MAX : INT64_MAX),
+        V_LIMIT(min_int, VT_INT, cf_target_ilp32() ? INT32_MIN : INT64_MIN),
+        V_LIMIT(max_int, VT_INT, cf_target_ilp32() ? INT32_MAX : INT64_MAX),
         V_LIMIT(min_u8, VT_BYTE, 0), V_LIMIT(max_u8, VT_BYTE, UINT8_MAX),
         V_LIMIT(min_u16, VT_U16, 0), V_LIMIT(max_u16, VT_U16, UINT16_MAX),
         V_LIMIT(min_u32, VT_U32, 0), V_LIMIT(max_u32, VT_U32, UINT32_MAX),
@@ -6208,6 +6208,7 @@ static VValue print_value(VParser *p, VValue value, bool newline) {
     if (value.type == VT_ERROR) value = error_string(p, value, line(p));
     if (value.type == VT_RUNE) value = display_rune(p, value);
     if (narrow_integer(value.type)) value.type = VT_INT;
+    if (value.type == VT_INT && cf_target_ilp32()) value.type = VT_I32;
     if (value.type == VT_BOOL) value = bool_string(p, value);
     if (value.type == VT_STRING && newline) {
         native_call(p, "puts", VT_INT, &value, 1, 1);
@@ -15016,7 +15017,8 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("debug")))
         return v_has_define(flag, current_module(p) == V_BUILTIN_NAMESPACE);
     if (cf_str_eq(flag, CF_STR_LIT("freestanding"))) return cf_target_dos32();
-    if (cf_str_eq(flag, CF_STR_LIT("native"))) return true;
+    if (cf_str_eq(flag, CF_STR_LIT("native"))) return g_cf.target_arch != ARCH_WASM;
+    if (cf_str_eq(flag, CF_STR_LIT("wasm32"))) return g_cf.target_arch == ARCH_WASM;
     if (cf_str_eq(flag, CF_STR_LIT("glibc"))) {
 #ifdef __GLIBC__
         return !strcmp(platform, "linux");
@@ -15026,8 +15028,8 @@ static bool comptime_flag(VParser *p, VToken name) {
     }
     if (cf_str_eq(flag, CF_STR_LIT("sparc64"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("arm32"))) return g_cf.target_arch == ARCH_ARM32;
-    if (cf_str_eq(flag, CF_STR_LIT("rv32"))) return g_cf.target_arch == ARCH_RV32;
-    if (cf_str_eq(flag, CF_STR_LIT("rv64"))) return g_cf.target_arch == ARCH_RV64;
+    if (cf_str_eq(flag, CF_STR_LIT("rv32")) || cf_str_eq(flag, CF_STR_LIT("riscv32"))) return g_cf.target_arch == ARCH_RV32;
+    if (cf_str_eq(flag, CF_STR_LIT("rv64")) || cf_str_eq(flag, CF_STR_LIT("riscv64"))) return g_cf.target_arch == ARCH_RV64;
     if (cf_str_eq(flag, CF_STR_LIT("s390x"))) return g_cf.target_arch == ARCH_S390X;
     if (cf_str_eq(flag, CF_STR_LIT("js")) || cf_str_eq(flag, CF_STR_LIT("js_node")) ||
         cf_str_eq(flag, CF_STR_LIT("js_browser")) || cf_str_eq(flag, CF_STR_LIT("js_freestanding"))) return false;
@@ -15040,11 +15042,10 @@ static bool comptime_flag(VParser *p, VToken name) {
         cf_str_eq(flag, CF_STR_LIT("mingw")) || cf_str_eq(flag, CF_STR_LIT("mips64le")) ||
         cf_str_eq(flag, CF_STR_LIT("ppc64le")) || cf_str_eq(flag, CF_STR_LIT("loongarch64")) ||
         cf_str_eq(flag, CF_STR_LIT("tinyc")) || cf_str_eq(flag, CF_STR_LIT("msvc")) ||
-        cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc")) ||
-        cf_str_eq(flag, CF_STR_LIT("wasm32"))) return false;
-    if (cf_str_eq(flag, CF_STR_LIT("i386")) || cf_str_eq(flag, CF_STR_LIT("x32")))
-        return cf_target_dos32();
-    if (cf_str_eq(flag, CF_STR_LIT("x64"))) return !cf_target_dos32();
+        cf_str_eq(flag, CF_STR_LIT("clang")) || cf_str_eq(flag, CF_STR_LIT("gcc"))) return false;
+    if (cf_str_eq(flag, CF_STR_LIT("i386"))) return cf_target_dos32();
+    if (cf_str_eq(flag, CF_STR_LIT("x32"))) return cf_target_ilp32() || g_cf.target_arch == ARCH_WASM;
+    if (cf_str_eq(flag, CF_STR_LIT("x64"))) return !cf_target_ilp32() && g_cf.target_arch != ARCH_WASM;
     if (cf_str_eq(flag, CF_STR_LIT("little_endian"))) return true;
     if (cf_str_eq(flag, CF_STR_LIT("big_endian"))) return false;
     if (cf_str_eq(flag, CF_STR_LIT("amd64"))) return g_cf.target_arch == ARCH_X64;
@@ -15052,7 +15053,7 @@ static bool comptime_flag(VParser *p, VToken name) {
     if (cf_str_eq(flag, CF_STR_LIT("darwin"))) return !strcmp(platform, "macos") || !strcmp(platform, "ios");
     if (cf_str_eq(flag, CF_STR_LIT("bsd"))) return v_target_bsd();
     if (cf_str_eq(flag, CF_STR_LIT("posix")))
-        return strcmp(platform, "windows") != 0 && strcmp(platform, "msdos") != 0;
+        return g_cf.target_arch != ARCH_WASM && strcmp(platform, "windows") != 0 && strcmp(platform, "msdos") != 0;
     int selected = v_platform_match(flag);
     if (selected >= 0) return selected;
     const VConstant *value = unqualified_constant(p, name, v_find_import(&p->program->files[p->file], flag, true));
@@ -19001,10 +19002,11 @@ void v_compile_pipeline(const char *source, const char *path) {
     memset(function_heads, 0, sizeof(function_heads));
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
-    if (((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) && !cf_target_dos32()) ||
-        (g_cf.cli_flags & CLI_VERILOG) ||
-        ((g_cf.cli_flags & CLI_BARE_METAL) && !cf_target_dos32()))
-        cf_die(0, "V: the frontend requires a hosted ARM64 or x86-64 target, or i386-dos");
+    if ((g_cf.cli_flags & CLI_VERILOG) || (!cf_target_dos32() &&
+        ((g_cf.cli_flags & CLI_BARE_METAL) ||
+         (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
+          g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32 && g_cf.target_arch != ARCH_WASM))))
+        cf_die(0, "V: expected WebAssembly, hosted ARM64, x86-64, RV64, RV32 or i386-dos");
 
     v_free_program(&program);
     v_reset_header_bridges();

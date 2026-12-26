@@ -18,6 +18,7 @@ static void reset_batches(void) {
 }
 
 static void save_batch(bool final) {
+    if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return;
     if (!g_cf.node_count || (!final && g_cf.node_count < MAX_NODES / 3)) return;
     Node *nodes = malloc(g_cf.node_count * sizeof(*nodes));
     if (!nodes) ts_die(0, "cannot save function bodies");

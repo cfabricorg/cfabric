@@ -429,13 +429,14 @@ static void compile_program(const char *source, const char *path) {
     g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("TypeScript", path, source);
     bool native = (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64 ||
+                   g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_RV32 ||
                    g_cf.target_arch == ARCH_WASM) &&
                   !(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
     g_cf.console_only = cf_target_8086() || cf_target_cpm();
     bool freestanding = (cf_target_dos32() || g_cf.console_only) && (g_cf.cli_flags & CLI_BARE_METAL) &&
                  !(g_cf.cli_flags & (CLI_VERILOG | CLI_HOSTED));
     if (!native && !freestanding)
-        ts_die(0, "the experimental frontend requires an ARM64 or x86-64 native target "
+        ts_die(0, "expected WebAssembly, hosted ARM64, x86-64, RV64, RV32 "
                   "or the freestanding DOS or CP/M subset");
 
     static char canonical[PATH_MAX]; /* --size-report reads it after lowering */
