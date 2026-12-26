@@ -1722,6 +1722,22 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        mod api {
+            mod chain { pub fn chain() -> i32 { 42 } }
+            pub use self::chain::chain;
+        }
+        use api::chain;
+        fn main() -> i32 { chain() - 42 }
+    """)
+    error = run_rs("""
+        mod api {
+            mod chain { pub fn chain() -> i32 { 42 } }
+            pub use self::chain::chain;
+        }
+        fn main() -> i32 { api::chain::chain() - 42 }
+    """, expect_fail=True)
+    assert "private" in error, error
+    run_rs("""
         mod api { pub trait A {} pub trait B {} }
         use api::{A as _, B as _};
         fn main() -> i32 { 0 }

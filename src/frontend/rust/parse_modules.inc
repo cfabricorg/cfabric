@@ -1471,6 +1471,18 @@ static void mg_resolve_imports(RsModule *mod) {
             int rc = mg_lookup_path(use->module, use->segs, use->lens,
                                     use->seg_count, &target, error,
                                     sizeof(error));
+            if (rc < 0 && !use->is_glob) {
+                /* A private type-namespace item can coexist with a public
+                 * function. Retry only the terminal value name. */
+                RsMgResolved fn;
+                char value_error[192];
+                if (mg_lookup_path_kind(use->module, use->segs, use->lens, use->seg_count,
+                                        &fn, value_error, sizeof(value_error), true) == 1 &&
+                    fn.kind == RS_MG_ITEM_FN) {
+                    target = fn;
+                    rc = 1;
+                }
+            }
             if (rc <= 0 && !use->has_macro) (void)mg_import_macro(mod, use);
             if (rc <= 0 && use->has_macro) {
                 use->resolved = 1;
