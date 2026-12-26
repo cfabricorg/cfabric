@@ -1275,9 +1275,18 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     if (k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID &&
         k != SW_T_BOOL && k != SW_T_UINT64)
         sw_die(line, "unsupported dictionary key type");
-    if (sw_type_nvals(p, value) >= SW_MAX_WIRES || sw_type_has_param(p, value))
+    if (sw_type_has_param(p, value)) sw_die(line, "unsupported dictionary value type");
+    int type = sw_type_intern(p, SW_T_DICT, key, value);
+    /* A dictionary is always a base/count pair. Its payload stride is
+     * needed only after declarations, when forward references resolve. */
+    int leaf = value;
+    while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
+    if (sw_is_struct(p, leaf) && p->structs[p->types[leaf].ref].pending_layout) {
+        if (!p->pending_dict_line[type]) p->pending_dict_line[type] = line;
+    } else if (sw_type_nvals(p, value) >= SW_MAX_WIRES) {
         sw_die(line, "unsupported dictionary value type");
-    return sw_type_intern(p, SW_T_DICT, key, value);
+    }
+    return type;
 }
 
 static void dict_mutable(SwVal dict, int line) {

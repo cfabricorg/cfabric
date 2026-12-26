@@ -198,6 +198,29 @@ print(Set(noItems).isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
 
 
+def check_dictionary_layout():
+    source = """struct Record {
+    let run: Event
+    let name: String
+}
+final class History {
+    var entries: [Int: Record] = [:]
+}
+struct Event { let id: Int }
+let history = History()
+history.entries[1] = Record(run: Event(id: 42), name: "test")
+let record = history.entries[1]!
+print(record.run.id)
+print(record.name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\ntest\n", (r.stdout, r.stderr)
+    fields = "; ".join(f"let n{i}: Int" for i in range(32))
+    r = compiler("--lang=swift", "-e", "struct Large { " + fields +
+                 " }\nclass Table { var values: [Int: Large] = [:] }")
+    assert r.returncode != 0 and "unsupported dictionary value type" in r.stderr, r.stderr
+
+
 def check_dictionaries():
     r = compiler("--lang=swift", "-e", 'var d = ["a": "x"]; print(d); print(d.values); d.removeAll(); print(d)')
     assert r.returncode == 0 and r.stdout == '["a": "x"]\n["x"]\n[:]\n', (r.stdout, r.stderr)
@@ -1324,6 +1347,7 @@ def run_fast_tier(s2_cases):
     check_value_arrays()
     check_uuid_sets()
     check_string_sets()
+    check_dictionary_layout()
     check_dictionaries()
     check_json_encoder()
     check_trimming()

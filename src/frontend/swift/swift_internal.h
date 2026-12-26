@@ -462,6 +462,7 @@ typedef struct {
     int protocol_decl;      /* protocol declaration being parsed, or -1 */
     unsigned main_core;
     int type_count;
+    int pending_dict_line[SW_MAX_TYPES];
     SwType types[SW_MAX_TYPES];
     int struct_count;
     SwStruct structs[SW_MAX_STRUCTS];

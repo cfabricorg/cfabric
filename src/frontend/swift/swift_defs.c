@@ -1328,6 +1328,9 @@ void sw_resolve_protocols(SwiftParser *p) {
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
     }
+    for (int i = 0; i < p->type_count; i++)
+        if (p->pending_dict_line[i] && sw_type_nvals(p, p->types[i].inner) >= SW_MAX_WIRES)
+            sw_die(p->pending_dict_line[i], "unsupported dictionary value type");
     /* Resolve widths after layout, including Scope.current: Scope?. */
     for (int i = 0; i < p->nstatic_lets; i++) {
         SwStaticLet *item = &p->static_lets[i];
