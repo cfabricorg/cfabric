@@ -2497,18 +2497,28 @@ void sw_collect_extensions(SwiftParser *p) {
     p->lex = saved;
 }
 
-/* Empty collection defaults establish a two-word layout even when
- * nested key and value types are declared in another source file. */
-static int sw_defer_empty_collection(SwiftParser *p, SwSave *site, int actor) {
+/* Collection defaults have a known two-word layout. Actor fields live
+ * independently and can also defer optional tuple and array layouts. */
+static int sw_defer_reference_field(SwiftParser *p, SwSave *site, int actor) {
     SwLexer look = p->lex;
+    int tuple = !strcmp(look.t.text, "(");
+    if (tuple ? !actor : strcmp(look.t.text, "[")) return 0;
     int depth = 1;
     sw_next(&look);
     while (depth) {
-        if (look.t.kind == SW_EOF) sw_die(look.line, "unterminated collection type");
-        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "[")) depth++;
-        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "]")) depth--;
+        if (look.t.kind == SW_EOF) sw_die(look.line, "unterminated field type");
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, tuple ? "(" : "[")) depth++;
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, tuple ? ")" : "]")) depth--;
         sw_next(&look);
     }
+    if (actor && look.t.kind == SW_SYM && !strcmp(look.t.text, "?")) {
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && strcmp(look.t.text, ";") && strcmp(look.t.text, "}")) return 0;
+        *site = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        p->lex = look;
+        return 1;
+    }
+    if (tuple) return 0;
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
     sw_next(&look);
     if (look.t.kind != SW_SYM || strcmp(look.t.text, "[")) return 0;
@@ -2522,7 +2532,7 @@ static int sw_defer_empty_collection(SwiftParser *p, SwSave *site, int actor) {
     return 1;
 }
 
-static void sw_resolve_collections(SwiftParser *p, int owner, SwField *fields, SwSave *sites, int n) {
+static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, SwSave *sites, int n) {
     p->type_scope = owner;
     for (int i = 0; i < n; i++) {
         if (!sites[i].line) continue;
@@ -2530,6 +2540,19 @@ static void sw_resolve_collections(SwiftParser *p, int owner, SwField *fields, S
         p->lex.line = sites[i].line;
         p->lex.t = sites[i].t;
         int type = sw_parse_type(p);
+        if (sw_is_optional(p, type)) {
+            if (sw_optional_aggregate_leaf(p, type) >= 0)
+                sw_die(sites[i].line, "optional String/array fields in actors are not in the S11a subset");
+            if (sw_type_nvals(p, type) > SW_MAX_WIRES)
+                sw_die(sites[i].line, "actor field exceeds the wire limit");
+            fields[i].type = type;
+            if (fields[i].is_let) {
+                SwActor *ac = &p->actors[p->types[owner].ref];
+                ac->has_default[i] = 0;
+                if (!ac->has_init) sw_die(sites[i].line, "actor '%s' requires an explicit init", ac->name);
+            }
+            continue;
+        }
         sw_expect_sym(p, "=");
         sw_expect_sym(p, "[");
         int dict = sw_accept_sym(p, ":");
@@ -2540,16 +2563,16 @@ static void sw_resolve_collections(SwiftParser *p, int owner, SwField *fields, S
     }
 }
 
-void sw_resolve_reference_collections(SwiftParser *p) {
+void sw_resolve_reference_fields(SwiftParser *p) {
     SwLexer saved = p->lex;
     int outer = p->type_scope;
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
-        sw_resolve_collections(p, cd->type_id, cd->fields, cd->collection_types, cd->nfields);
+        sw_resolve_saved_fields(p, cd->type_id, cd->fields, cd->deferred_fields, cd->nfields);
     }
     for (int i = 0; i < p->actor_count; i++) {
         SwActor *ac = &p->actors[i];
-        sw_resolve_collections(p, ac->type_id, ac->fields, ac->collection_types, ac->nfields);
+        sw_resolve_saved_fields(p, ac->type_id, ac->fields, ac->deferred_fields, ac->nfields);
     }
     p->type_scope = outer;
     p->lex = saved;
@@ -2560,8 +2583,8 @@ void sw_resolve_reference_collections(SwiftParser *p) {
 static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
     int type = -1;
     if (sw_accept_sym(p, ":")) {
-        if ((ac || (cd && fi < SW_MAX_FIELDS)) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") &&
-            sw_defer_empty_collection(p, ac ? &ac->collection_types[fi] : &cd->collection_types[fi], ac != NULL)) {
+        if ((ac || (cd && fi < SW_MAX_FIELDS)) && p->lex.t.kind == SW_SYM &&
+            sw_defer_reference_field(p, ac ? &ac->deferred_fields[fi] : &cd->deferred_fields[fi], ac != NULL)) {
             if (ac) ac->has_default[fi] = 1;
             else cd->default_mask |= 1u << fi;
             return SW_TYPE_INVALID;
@@ -2690,7 +2713,7 @@ void sw_class_def(SwiftParser *p) {
             }
             if (cd->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
-            int fn = cd->collection_types[cd->nfields].line ? 2 : sw_type_nvals(p, ftype);
+            int fn = cd->deferred_fields[cd->nfields].line ? 2 : sw_type_nvals(p, ftype);
             if (fn > SW_MAX_WIRES || cd->total_nvals + fn > SW_MAX_WIRES)
                 sw_die(fline, "class '%s' exceeds the flattened field limit", cd->name);
             int fi = cd->nfields++;
