@@ -17,7 +17,7 @@ enum {
 
 typedef struct {
     char name[CF_IDENT_SIZE];
-    uint32_t value, index;
+    uint32_t value, index, fallback;
     uint16_t section, type;
     uint8_t storage, aux;
 } CoffSym;
@@ -135,9 +135,26 @@ static uint32_t add_section(CoffObject *obj, const char *name, uint8_t *data,
     return id;
 }
 
+/* A weak external names an alternate symbol via its auxiliary record.
+ * Undefined references default to absolute zero. Definitions keep a
+ * section-relative fallback in this object. */
+static uint32_t coff_binding(CoffObject *obj, const char *name, uint32_t value,
+                             uint16_t section, uint16_t type, bool local, bool weak) {
+    if (local || !weak) return add_symbol(obj, name, value, section, type, local ? 3 : 2, 0);
+    char alternate[48];
+    snprintf(alternate, sizeof(alternate), ".weak.%u", obj->symbol_count);
+    uint32_t fallback = add_symbol(obj, alternate, value, section ? section : UINT16_MAX, type, 3, 0);
+    uint32_t id = add_symbol(obj, name, 0, 0, type, 105, 1);
+    obj->symbols[id].fallback = fallback;
+    return id;
+}
+
 static uint32_t extern_symbol(CoffObject *obj, uint32_t *symbols, uint32_t id) {
-    if (symbols[id] == UINT32_MAX)
-        symbols[id] = add_symbol(obj, g_cf.externs[id].name, 0, 0, 0, 2, 0);
+    if (symbols[id] == UINT32_MAX) {
+        const ExternFn *ext = &g_cf.externs[id];
+        const char *name = ext->asm_label ? g_cf.str_pool + ext->asm_label - 1 : ext->name;
+        symbols[id] = coff_binding(obj, name, 0, 0, 0, false, ext->weak || ext->weak_undefined);
+    }
     return symbols[id];
 }
 
@@ -262,7 +279,12 @@ static void write_object(CoffObject *obj, const char *path) {
         bytes[16] = sym->storage;
         bytes[17] = sym->aux;
         fwrite(bytes, 1, sizeof(bytes), out);
-        if (sym->aux) {
+        if (sym->storage == 105) {
+            memset(bytes, 0, sizeof(bytes));
+            put32(bytes, obj->symbols[sym->fallback].index);
+            put32(bytes + 4, 3); /* IMAGE_WEAK_EXTERN_SEARCH_ALIAS */
+            fwrite(bytes, 1, sizeof(bytes), out);
+        } else if (sym->aux) {
             const CoffSection *section = &obj->sections[sym->section - 1];
             memset(bytes, 0, sizeof(bytes));
             put32(bytes, align_up(section->size, 4));
@@ -337,8 +359,8 @@ int cf_coff_x64_write(const char *path) {
         }
         char local[32];
         snprintf(local, sizeof(local), "__cf_s_%u", id);
-        core_symbols[id] = add_symbol(&obj, core->is_static ? local : core->name, offset,
-                                      (uint16_t)(section + 1), 0x20, core->is_static ? 3 : 2, 0);
+        core_symbols[id] = coff_binding(&obj, core->is_static ? local : core->name, offset,
+                                      (uint16_t)(section + 1), 0x20, core->is_static, core->weak);
     }
     free(defined);
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
@@ -357,8 +379,8 @@ int cf_coff_x64_write(const char *path) {
         char local[32];
         snprintf(local, sizeof(local), "__cf_g_%u", i);
         global_sections[i] = section;
-        add_symbol(&obj, var->is_static ? local : var->name, offset,
-                   (uint16_t)(section + 1), 0, var->is_static ? 3 : 2, 0);
+        coff_binding(&obj, var->is_static ? local : var->name, offset,
+                   (uint16_t)(section + 1), 0, var->is_static, var->weak);
     }
     qsort(globals, global_count, sizeof(*globals), compare_ranges);
     /* Unowned bytes can be referenced by compiler-generated data offsets.
