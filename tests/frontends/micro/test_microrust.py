@@ -2304,6 +2304,13 @@ def test_const_impl():
 
 
 def test_cfg_skip_and_extern_crate():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "main.rs")
+        with open(path, "w") as f:
+            f.write("#![rustc_preserve_ub_checks] fn main() -> i32 { if cfg!(ub_checks) { 1 } else { 0 } }")
+        for flags, expected in [([], 0), (["--cfg", "ub_checks"], 1)]:
+            result = subprocess.run([CF, *flags, path], capture_output=True, text=True)
+            assert result.returncode == expected and not result.stderr, result.stderr
     run_rs("""
         fn main() -> i32 {
             assert!(cfg!(all(true, not(any())),));

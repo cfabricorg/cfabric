@@ -3306,6 +3306,22 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (is_inner && mg_text_eq(id.text, id.text_len, "rustc_preserve_ub_checks") &&
+            s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
+            /* The graph is compiled as a unit. Folding cfg!(ub_checks)
+             * early is equivalent only if every crate has the same setting. */
+            int saved = s_parse_module_id;
+            int checks = rs_cfg_match("ub_checks", 9, NULL, 0, 0);
+            for (int i = 0; i < s_mg.crate_count; i++) {
+                s_parse_module_id = s_mg.crates[i].root_module;
+                if (rs_cfg_match("ub_checks", 9, NULL, 0, 0) != checks)
+                    cf_micro_diag_error_at(id.span.line, id.span.col,
+                                           "mixed ub_checks settings require deferred intrinsic evaluation");
+            }
+            s_parse_module_id = saved;
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         if (is_inner && mg_text_eq(id.text, id.text_len, "rustc_coherence_is_core")) {
             int crate = mg_module_crate(s_parse_module_id);
             if (s_parse_module_id != mg_crate_root_module(crate) || !s_mg.crates[crate].no_core)
