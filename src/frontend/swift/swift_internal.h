@@ -891,6 +891,7 @@ SwVal sw_unary(SwiftParser *p);
 void sw_emit_equalities(SwiftParser *p);
 void sw_emit_json_encoders(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
+SwVal sw_clock_now(SwiftParser *p, int line);
 SwVal sw_date_now(SwiftParser *p, int line);
 SwVal sw_date_init(SwiftParser *p, int line);
 SwVal sw_date_member(SwiftParser *p, SwVal date, const char *field, int line);

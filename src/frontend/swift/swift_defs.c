@@ -2510,6 +2510,12 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         inferred = SW_TYPE_BOOL;
         value = !strcmp(p->lex.t.text, "true");
         sw_next(&p->lex);
+    } else if (ac && cf_target_darwin() && p->lex.t.kind == SW_ID &&
+               !strcmp(p->lex.t.text, "ContinuousClock")) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "now");
+        inferred = sw_type_intern(p, SW_T_INSTANT, 0, 0);
     } else if (!ac && p->imports_foundation && p->lex.t.kind == SW_ID &&
                !strcmp(p->lex.t.text, "NSLock")) {
         inferred = sw_type_intern(p, SW_T_LOCK, 0, 0);

@@ -397,6 +397,20 @@ print(await Counter.shared.add(2))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_actor_clock():
+    if sys.platform != "darwin":
+        return
+    source = """actor Budget {
+    private let startedAt = ContinuousClock.now
+    var started: Bool { ContinuousClock.now >= startedAt }
+}
+let a = Budget()
+print(await a.started)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+
+
 def check_actor_struct_args():
     source = """struct Usage {
     var tokens: Int
@@ -3295,6 +3309,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_methods()
     check_actor_callbacks()
     check_shared_actor()
+    check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
     check_actor_defaults()

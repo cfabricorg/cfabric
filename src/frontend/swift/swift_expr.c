@@ -1775,7 +1775,7 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
 }
 
 /* Darwin CLOCK_MONOTONIC includes time asleep, unlike CLOCK_UPTIME_RAW. */
-static SwVal sw_clock_now(SwiftParser *p, int line) {
+SwVal sw_clock_now(SwiftParser *p, int line) {
     if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "ContinuousClock requires native macOS");
     uint16_t clock_id = sw_const(6); /* Darwin clockid_t CLOCK_MONOTONIC */
     CType type = {.base = TY_I32};

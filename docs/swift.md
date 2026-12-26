@@ -646,7 +646,9 @@ S2 additions:
   inheritance/protocol conformance,
   and construction beyond the instance bounds are diagnosed. Integer and
   Boolean literal defaults initialize each instance before its initializer
-  body runs. An actor with defaults for every field can omit `init`.
+  body runs. On native macOS, `ContinuousClock.now` defaults sample the
+  clock during instance initialization. An actor with defaults for every
+  field can omit `init`.
   Read-only computed properties run on the dispatcher when accessed with
   `await`. Native getters can return optional value structs. Stored fields
   accept `private(set)` and remain isolated.

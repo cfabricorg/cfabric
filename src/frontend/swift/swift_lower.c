@@ -1294,9 +1294,12 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)inst->method_labels[method_id]);
     if (!method_id) {
-        for (int i = 0; i < ac->nfields; i++)
-            if (ac->default_mask & (1u << i))
-                sw_write_slot(inst->state_slots[ac->field_off[i]], sw_const(ac->defaults[i]));
+        for (int i = 0; i < ac->nfields; i++) {
+            if (!(ac->default_mask & (1u << i))) continue;
+            uint16_t value = p->types[ac->fields[i].type].kind == SW_T_INSTANT
+                ? sw_clock_now(p, line).w[0] : sw_const(ac->defaults[i]);
+            sw_write_slot(inst->state_slots[ac->field_off[i]], value);
+        }
     }
     SwVal result = f ? sw_actor_body(p, ac, inst, f, line) : (SwVal){.n = 1, .w = {sw_const(0)}};
     if (!method_id && ac->deinit_body.line) {
