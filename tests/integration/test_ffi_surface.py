@@ -33,12 +33,19 @@ INTRINSICS = {"sqrt", "sqrtf", "fabs", "fabsf", "floor", "floorf", "abs",
               # GPU thread index: lowered by the GPU emitter, no host symbol.
               "__cf_tid"}
 
-# Symbols the *compiler* itself calls (pre-bound in cf_resolve_extern), never
-# declared in a source header the user can include: the auto-parallel runtime.
-RUNTIME_INTRINSICS = {"cf_run_parallel"}
+# Compiler-generated calls to the parallel and Rust runtimes have no public
+# libc header. Keep the list explicit so new libc bindings are still audited.
+RUNTIME_INTRINSICS = {
+    "cf_run_parallel", "cf_panic_register", "cf_panic_unregister",
+    "cf_rust_barrier", "cf_rust_env_collect", "cf_rust_env_strdup",
+    "cf_rust_vec_from_bytes", "cf_rust_guest_argc", "cf_rust_guest_arg",
+    "cf_rust_command_new", "cf_rust_command_arg", "cf_rust_command_run",
+    "cf_rust_fd_write", "cf_rust_collect_range", "cf_rust_fmt_f64",
+    "cf_rust_fmt_f32", "cf_rust_panic",
+}
 
 # Present only in the Darwin virtual headers.
-DARWIN_ONLY = {"__error", "fstatfs", "mach_absolute_time", "mach_timebase_info",
+DARWIN_ONLY = {"_NSGetEnviron", "__error", "fstatfs", "mach_absolute_time", "mach_timebase_info",
                "pthread_jit_write_protect_np", "statfs", "sys_icache_invalidate"}
 LINUX_ONLY = {"__errno_location", "clock_nanosleep", "explicit_bzero", "malloc_usable_size", "ptrace",
               "pthread_condattr_setclock", "syscall"}
@@ -95,7 +102,8 @@ def declared_functions():
 
 def prebound_names():
     runtime = os.path.join(ROOT, "src", "runtime.c")
-    return set(find_in(runtime, r'strcmp\(name, "([A-Za-z_]\w*)"\)'))
+    # Exclude dynamic framework lookups such as Swift's SecRandomCopyBytes.
+    return set(find_in(runtime, r'strcmp\(name, "([A-Za-z_]\w*)"\)\s*==\s*0\)\s*return'))
 
 
 def exercised_names():
@@ -145,7 +153,7 @@ def main():
     if sys.platform == "darwin":
         # Declared only on Darwin (the compiler picks platform values when it is
         # built), so including them elsewhere would make the probe fail.
-        probe_lines += ["#include <mach/mach_time.h>",
+        probe_lines += ["#include <crt_externs.h>", "#include <mach/mach_time.h>",
                         "#include <libkern/OSCacheControl.h>",
                         "#include <sys/mount.h>"]
     if sys.platform == "linux":

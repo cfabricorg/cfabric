@@ -839,12 +839,16 @@ static const VirtualDeclToken vdecl_stdio_tokens[] = {
     {0, TOK_LPAREN, 1, 43, 0}, {1703, TOK_KW_CONST, 5, 43, 0}, {1709, TOK_KW_CHAR, 4, 43, 0},
     {0, TOK_STAR, 1, 43, 0}, {0, TOK_COMMA, 1, 43, 0}, {1717, TOK_IDENT, 7, 43, 0},
     {0, TOK_RPAREN, 1, 43, 0}, {0, TOK_SEMI, 1, 43, 0},
-    {1727, TOK_KW_EXTERN, 6, 44, 0}, {1734, TOK_KW_VOID, 4, 44, 0}, {0, TOK_STAR, 1, 44, 0},
-    {1740, TOK_IDENT, 5, 44, 0}, {0, TOK_SEMI, 1, 44, 0},
-    {1747, TOK_KW_EXTERN, 6, 45, 0}, {1754, TOK_KW_VOID, 4, 45, 0}, {0, TOK_STAR, 1, 45, 0},
-    {1760, TOK_IDENT, 6, 45, 0}, {0, TOK_SEMI, 1, 45, 0},
-    {1768, TOK_KW_EXTERN, 6, 46, 0}, {1775, TOK_KW_VOID, 4, 46, 0}, {0, TOK_STAR, 1, 46, 0},
-    {1781, TOK_IDENT, 6, 46, 0}, {0, TOK_SEMI, 1, 46, 0},
+    {1727, TOK_VIRTUAL_EXTERN, 6, 44, 44}, {1734, TOK_IDENT, 4, 44, 0}, {0, TOK_STAR, 1, 44, 0},
+    {1740, TOK_IDENT, 6, 44, 0}, {0, TOK_LPAREN, 1, 44, 0}, {1747, TOK_KW_INT, 3, 44, 0},
+    {0, TOK_COMMA, 1, 44, 0}, {1752, TOK_KW_CONST, 5, 44, 0}, {1758, TOK_KW_CHAR, 4, 44, 0},
+    {0, TOK_STAR, 1, 44, 0}, {0, TOK_RPAREN, 1, 44, 0}, {0, TOK_SEMI, 1, 44, 0},
+    {1767, TOK_KW_EXTERN, 6, 45, 0}, {1774, TOK_KW_VOID, 4, 45, 0}, {0, TOK_STAR, 1, 45, 0},
+    {1780, TOK_IDENT, 5, 45, 0}, {0, TOK_SEMI, 1, 45, 0},
+    {1787, TOK_KW_EXTERN, 6, 46, 0}, {1794, TOK_KW_VOID, 4, 46, 0}, {0, TOK_STAR, 1, 46, 0},
+    {1800, TOK_IDENT, 6, 46, 0}, {0, TOK_SEMI, 1, 46, 0},
+    {1808, TOK_KW_EXTERN, 6, 47, 0}, {1815, TOK_KW_VOID, 4, 47, 0}, {0, TOK_STAR, 1, 47, 0},
+    {1821, TOK_IDENT, 6, 47, 0}, {0, TOK_SEMI, 1, 47, 0},
 };
 static const VirtualPrototype vdecl_stdio_prototypes[] = {
     {{TY_I32, 0}, {{TY_I8, 1}}, 2, 11, 1, 1},
@@ -890,10 +894,11 @@ static const VirtualPrototype vdecl_stdio_prototypes[] = {
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I8, 1}, {VTYPE_VA_LIST, 0}}, 2, 14, 3, 0},
     {{TY_I32, 0}, {{TY_VOID, 1}, {TY_I8, 1}, {VTYPE_VA_LIST, 0}}, 2, 14, 3, 0},
     {{TY_I32, 0}, {{TY_I8, 1}, {VTYPE_VA_LIST, 0}}, 2, 11, 2, 0},
+    {{VTYPE_FILE, 1}, {{TY_I32, 0}, {TY_I8, 1}}, 3, 12, 2, 0},
 };
 static const VirtualDeclBlock vdecl_stdio = {
     vdecl_stdio_tokens, vdecl_stdio_prototypes,
-    sizeof(vdecl_stdio_tokens) / sizeof(*vdecl_stdio_tokens), 47,
+    sizeof(vdecl_stdio_tokens) / sizeof(*vdecl_stdio_tokens), 48,
 };
 
 static const VirtualDeclToken vdecl_wchar_tokens[] = {
@@ -2004,6 +2009,17 @@ static const VirtualDeclBlock vdecl_sys_wait_types = {
     sizeof(vdecl_sys_wait_types_tokens) / sizeof(*vdecl_sys_wait_types_tokens), 2,
 };
 
+static const VirtualDeclToken vdecl_crt_externs_tokens[] = {
+    {0, TOK_KW_EXTERN, 6, 0, 0}, {7, TOK_KW_CHAR, 4, 0, 0}, {0, TOK_STAR, 1, 0, 0},
+    {0, TOK_STAR, 1, 0, 0}, {0, TOK_STAR, 1, 0, 0}, {15, TOK_IDENT, 13, 0, 0},
+    {0, TOK_LPAREN, 1, 0, 0}, {29, TOK_KW_VOID, 4, 0, 0}, {0, TOK_RPAREN, 1, 0, 0},
+    {0, TOK_SEMI, 1, 0, 0},
+};
+static const VirtualDeclBlock vdecl_crt_externs = {
+    vdecl_crt_externs_tokens, NULL,
+    sizeof(vdecl_crt_externs_tokens) / sizeof(*vdecl_crt_externs_tokens), 1,
+};
+
 static const VirtualDeclToken vdecl_spawn_types_tokens[] = {
     {0, TOK_KW_EXTERN, 6, 0, 0}, {7, TOK_KW_INT, 3, 0, 0}, {11, TOK_IDENT, 11, 0, 0},
     {0, TOK_LPAREN, 1, 0, 0}, {23, TOK_IDENT, 5, 0, 0}, {0, TOK_STAR, 1, 0, 0},
@@ -2071,18 +2087,24 @@ static const VirtualDeclToken vdecl_fcntl_tokens[] = {
     {0, TOK_STAR, 1, 0, 0}, {0, TOK_COMMA, 1, 0, 0}, {30, TOK_KW_INT, 3, 0, 0},
     {0, TOK_COMMA, 1, 0, 0}, {0, TOK_ELLIPSIS, 3, 0, 0}, {0, TOK_RPAREN, 1, 0, 0},
     {0, TOK_SEMI, 1, 0, 0},
-    {41, TOK_VIRTUAL_EXTERN, 6, 1, 2}, {48, TOK_KW_INT, 3, 1, 0}, {52, TOK_IDENT, 5, 1, 0},
-    {0, TOK_LPAREN, 1, 1, 0}, {58, TOK_KW_INT, 3, 1, 0}, {0, TOK_COMMA, 1, 1, 0},
-    {63, TOK_KW_INT, 3, 1, 0}, {0, TOK_COMMA, 1, 1, 0}, {0, TOK_ELLIPSIS, 3, 1, 0},
-    {0, TOK_RPAREN, 1, 1, 0}, {0, TOK_SEMI, 1, 1, 0},
+    {41, TOK_VIRTUAL_EXTERN, 6, 1, 2}, {48, TOK_KW_INT, 3, 1, 0}, {52, TOK_IDENT, 6, 1, 0},
+    {0, TOK_LPAREN, 1, 1, 0}, {59, TOK_KW_INT, 3, 1, 0}, {0, TOK_COMMA, 1, 1, 0},
+    {64, TOK_KW_CONST, 5, 1, 0}, {70, TOK_KW_CHAR, 4, 1, 0}, {0, TOK_STAR, 1, 1, 0},
+    {0, TOK_COMMA, 1, 1, 0}, {78, TOK_KW_INT, 3, 1, 0}, {0, TOK_COMMA, 1, 1, 0},
+    {0, TOK_ELLIPSIS, 3, 1, 0}, {0, TOK_RPAREN, 1, 1, 0}, {0, TOK_SEMI, 1, 1, 0},
+    {89, TOK_VIRTUAL_EXTERN, 6, 2, 3}, {96, TOK_KW_INT, 3, 2, 0}, {100, TOK_IDENT, 5, 2, 0},
+    {0, TOK_LPAREN, 1, 2, 0}, {106, TOK_KW_INT, 3, 2, 0}, {0, TOK_COMMA, 1, 2, 0},
+    {111, TOK_KW_INT, 3, 2, 0}, {0, TOK_COMMA, 1, 2, 0}, {0, TOK_ELLIPSIS, 3, 2, 0},
+    {0, TOK_RPAREN, 1, 2, 0}, {0, TOK_SEMI, 1, 2, 0},
 };
 static const VirtualPrototype vdecl_fcntl_prototypes[] = {
     {{TY_I32, 0}, {{TY_I8, 1}, {TY_I32, 0}}, 2, 13, 2, 1},
+    {{TY_I32, 0}, {{TY_I32, 0}, {TY_I8, 1}, {TY_I32, 0}}, 2, 15, 3, 1},
     {{TY_I32, 0}, {{TY_I32, 0}, {TY_I32, 0}}, 2, 11, 2, 1},
 };
 static const VirtualDeclBlock vdecl_fcntl = {
     vdecl_fcntl_tokens, vdecl_fcntl_prototypes,
-    sizeof(vdecl_fcntl_tokens) / sizeof(*vdecl_fcntl_tokens), 2,
+    sizeof(vdecl_fcntl_tokens) / sizeof(*vdecl_fcntl_tokens), 3,
 };
 
 static const VirtualDeclToken vdecl_sys_stat_types_tokens[] = {

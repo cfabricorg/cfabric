@@ -125,7 +125,7 @@ enum {
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
     VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
     VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT,
-    VH_COMPLEX, VH_COUNT
+    VH_COMPLEX, VH_CRT_EXTERNS, VH_COUNT
 };
 static uint8_t  s_vhdr_seen[VH_COUNT]; /* prevent duplicate virtual header injection */
 static void     emit_extra_math_decls(void);
@@ -1280,6 +1280,7 @@ static bool cf_pp_inject_windows_header(CfStr hdr) {
             DEFINE_MACRO("M_PI", "3.14159265358979323846");
             DEFINE_MACRO("M_E",  "2.71828182845904523536");
             DEFINE_MACRO("INFINITY", "__cf_float_infinity");
+            DEFINE_MACRO("HUGE_VAL", "((double)__cf_float_infinity)");
             DEFINE_MACRO("NAN", "__cf_float_nan");
             cf_pp_define_macro(CF_STR_LIT("isinf"), CF_STR_LIT("__builtin_isinf(x)"),
                          (CfStr[]){CF_STR_LIT("x")}, 1, false, true);
@@ -2131,6 +2132,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_MACRO("M_PI", "3.14159265358979323846");
             DEFINE_MACRO("M_E",  "2.71828182845904523536");
             DEFINE_MACRO("INFINITY", "__cf_float_infinity");
+            DEFINE_MACRO("HUGE_VAL", "((double)__cf_float_infinity)");
             DEFINE_MACRO("NAN", "__cf_float_nan");
             cf_pp_define_macro(CF_STR_LIT("isinf"), CF_STR_LIT("__builtin_isinf(x)"),
                          (CfStr[]){CF_STR_LIT("x")}, 1, false, true);
@@ -2253,6 +2255,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern int vsprintf(char *, const char *, va_list);\n"
                 "extern int vfprintf(void *, const char *, va_list);\n"
                 "extern int vprintf(const char *, va_list);\n"
+                "extern FILE *fdopen(int, const char *);\n"
                 "extern void *stdin;\n"
                 "extern void *stdout;\n"
                 "extern void *stderr;\n"
@@ -2867,6 +2870,13 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             EMIT_DECLS(vdecl_sys_wait_types, "extern pid_t wait(int *);\n"
                         "extern pid_t waitpid(pid_t, int *, int);\n");
         }
+#ifdef __APPLE__
+    } else if (cf_str_eq(hdr, CF_STR_LIT("crt_externs.h"))) {
+        if (!s_vhdr_seen[VH_CRT_EXTERNS]) {
+            s_vhdr_seen[VH_CRT_EXTERNS] = 1;
+            EMIT_DECLS(vdecl_crt_externs, "extern char ***_NSGetEnviron(void);\n");
+        }
+#endif
     } else if (cf_str_eq(hdr, CF_STR_LIT("spawn.h"))) {
         if (!s_vhdr_seen[VH_SPAWN]) {
             s_vhdr_seen[VH_SPAWN] = 1;
@@ -2902,6 +2912,9 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(O_NOCTTY);
 #ifdef O_NOFOLLOW
             DEFINE_HOST_INT(O_NOFOLLOW);
+#endif
+#ifdef O_DIRECTORY
+            DEFINE_HOST_INT(O_DIRECTORY);
 #endif
 #ifdef O_CLOEXEC
             DEFINE_HOST_INT(O_CLOEXEC);
@@ -2944,7 +2957,8 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
 #endif
             EMIT_DECLS(vdecl_fcntl,
                 "extern int open(const char *, int, ...);\n"
-                        "extern int fcntl(int, int, ...);\n");
+                "extern int openat(int, const char *, int, ...);\n"
+                "extern int fcntl(int, int, ...);\n");
         }
     } else if (cf_str_eq(hdr, CF_STR_LIT("sys/stat.h"))) {
         if (!s_vhdr_seen[10]) {
