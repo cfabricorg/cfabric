@@ -44,13 +44,7 @@ static Layout layout(const char *lang, CfPkgTomlValue *settings) {
     }
     if (settings) for (size_t i = 0; i < settings->as.table.count; i++) {
         CfPkgTomlEntry e = settings->as.table.entries[i];
-        if (!strcmp(e.key, "indent-width")) {
-            if (!l.braces || e.value->kind != CFPKG_TOML_INTEGER ||
-                e.value->as.integer < 0 || e.value->as.integer > 16)
-                die("fmt.%s.indent-width requires a brace language and 0..16", lang);
-            l.indent = (int)e.value->as.integer;
-            continue;
-        }
+        if (!strcmp(e.key, "indent") || !strcmp(e.key, "indent-width")) continue;
         if (e.value->kind != CFPKG_TOML_BOOL) die("fmt.%s.%s must be boolean", lang, e.key);
         if (!strcmp(e.key, "space-after-comma")) l.commas = e.value->as.boolean;
         else if (!strcmp(e.key, "space-around-assignment")) l.assignment = e.value->as.boolean;
@@ -88,8 +82,12 @@ static int opaque(const char *src, const char *lang) {
     return 0;
 }
 
-void format_language(FILE *out, const char *src, const char *lang, CfPkgTomlValue *settings) {
+void format_language(FILE *out, const char *src, const char *lang,
+                     CfPkgTomlValue *settings, int indent) {
     Layout l = layout(lang, settings);
+    if (indent >= 0 && !among(lang, "dynamo microfortran")) l.indent = indent;
+    size_t levels[256] = {0};
+    int nesting = 0;
     const char *p = src;
     int depth = 0, parens = 0, start = 1;
     if (opaque(src, lang)) {
@@ -111,6 +109,24 @@ void format_language(FILE *out, const char *src, const char *lang, CfPkgTomlValu
         int brace = l.braces && *p == '{' && !start && p > src && p[-1] == ')';
         if (start && l.indent >= 0 && !parens) {
             int n = depth - (*p == '}' && depth > 0);
+            if (!l.braces) {
+                /* Infer levels from the original leading columns. Retain
+                 * continuations and comments in indentation-sensitive code. */
+                if (!strncmp(p, l.comment, strlen(l.comment))) {
+                    fwrite(gap, 1, p - gap, out);
+                    n = 0;
+                } else {
+                    size_t column = 0;
+                    for (const char *q = gap; q < p; q++)
+                        column += *q == '\t' ? 8 - column % 8 : 1;
+                    while (nesting && column < levels[nesting]) nesting--;
+                    if (column > levels[nesting]) {
+                        if (nesting == 255) die("too many indentation levels");
+                        levels[++nesting] = column;
+                    }
+                    n = nesting;
+                }
+            }
             if (l.indent) fprintf(out, "%*s", n * l.indent, "");
             else while (n-- > 0) fputc('\t', out);
         } else if (brace || (assignment && !start)) fputc(' ', out);

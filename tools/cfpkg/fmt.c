@@ -23,7 +23,7 @@ static const struct { const char *name, *ext; } languages[] = {
 
 typedef struct {
     const char *lang;
-    int check, print, changed, external;
+    int check, print, changed, external, indent;
     Words files;
     FmtConfig config;
 } Options;
@@ -157,16 +157,20 @@ static void format_file(Options *o, char *path) {
         lang = package;
     CfPkgTomlValue *settings = language_settings(&o->config, lang);
     CfPkgTomlValue *cmd = cfpkg_toml_table_get(settings, "command");
+    int indent = fmt_indent(settings, fmt_indent(o->config.settings, -1));
+    if (o->indent >= 0) indent = o->indent;
     if (cmd) {
+        if (o->indent >= 0) die("--indent cannot override an external formatter");
         if (!o->external) die("fmt.%s.command requires --external for trusted projects", lang);
         filter(out, cmd, src, length);
     } else if (!strcmp(lang, "c")) {
         CStyle style = o->config.c;
+        if (indent >= 0) style.indent = indent;
         const char *ext = strrchr(path, '.');
         if (!ext || strcmp(ext, ".h")) style.preserve_header_expressions = 0;
         format_c(out, src, &style);
     } else {
-        format_language(out, src, lang, settings);
+        format_language(out, src, lang, settings, indent);
     }
     if (ferror(out) || fclose(out)) die("cannot format %s", path);
     if (o->print || (stream && !o->check)) {
@@ -185,7 +189,7 @@ static int compare_paths(const void *a, const void *b) {
 }
 
 int cfpkg_cmd_fmt(int argc, char **argv) {
-    Options o = {0};
+    Options o = {.indent = -1};
     Words paths = {0};
     int positional = 0, no_config = 0;
     char *config = NULL, *style = NULL;
@@ -198,6 +202,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
                  "  --external        Allow configured formatter commands (stdin to stdout)\n"
                  "  --no-config       Ignore project settings (requires a path or stdin)\n"
                  "  --config PATH     Read [fmt] settings from TOML\n"
+                 "  --indent tabs|N   Indent with tabs or N spaces (1..16)\n"
                  "  --style NAME      C preset (default or radare2)\n"
                  "  --check           List files needing changes and exit 1\n"
                  "  --stdout          Print a single formatted file\n"
@@ -215,6 +220,8 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
         else if (!strcmp(s, "--stdin")) push(&paths, "-");
         else if (!strcmp(s, "--no-config")) no_config = 1;
         else if (!strcmp(s, "--config") && i + 1 < argc) config = argv[++i];
+        else if (!strcmp(s, "--indent") && i + 1 < argc) o.indent = fmt_indent_arg(argv[++i]);
+        else if (!strncmp(s, "--indent=", 9)) o.indent = fmt_indent_arg(s + 9);
         else if (!strcmp(s, "--style") && i + 1 < argc) style = argv[++i];
         else if (!strcmp(s, "--lang") && i + 1 < argc) {
             o.lang = cfpkg_language_name(argv[++i]);

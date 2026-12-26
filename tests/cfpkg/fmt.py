@@ -112,6 +112,16 @@ space-after-comma = false
     assert run("--stdout", c) == "int main() {\n  return foo(1);\n}\n"
     assert run("--lang", "c", "-", src="int f(void);") == "int f (void);\n"
     assert "foo (1)" in run("--config", "cfabric.toml", "--stdout", c)
+    config.write_text('[fmt]\nindent = "tabs"\n[fmt.c]\nindent = 3\n')
+    assert run("--stdout", c) == "int main() {\n   return foo(1);\n}\n"
+    assert run("--indent", "tabs", "--stdout", c) == "int main() {\n\treturn foo(1);\n}\n"
+    assert run("--lang", "rust", "-", src="fn f(){\nx();\n}") == "fn f() {\n\tx();\n}\n"
+    code = "if a:\n    if b:\n        f()\n    g()\n"
+    assert run("--lang", "py", "-", src=code) == "if a:\n\tif b:\n\t\tf()\n\tg()\n"
+    assert run("--no-config", "--style", "radare2", "--indent=2", "--stdout", c) == (
+        "int main() {\n  return foo (1);\n}\n")
+    for value in ("0", "17", "-2", "none"):
+        run("--indent", value, c, status=1)
     config.write_text('[fmt.c]\nindent-width = -1\n')
     run(c, status=1)
     config.write_text("invalid TOML")

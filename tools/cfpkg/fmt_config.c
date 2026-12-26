@@ -43,9 +43,31 @@ static const char *string(Value *v, const char *key) {
     return v->as.string.data;
 }
 
+/* -1 preserves the language default, 0 selects tabs, positive values
+ * specify the number of spaces per indentation level. */
+int fmt_indent_arg(const char *arg) {
+    if (!strcmp(arg, "tabs")) return 0;
+    char *end;
+    long width = strtol(arg, &end, 10);
+    if (width < 1 || width > 16 || (*end && strcmp(end, " spaces")))
+        die("indent must be 'tabs' or 1..16 spaces");
+    return (int)width;
+}
+
+int fmt_indent(Value *table, int fallback) {
+    Value *v = get(table, "indent");
+    Value *width = get(table, "indent-width");
+    if (v && width) die("specify only one of indent and indent-width per table");
+    if (!v && !width) return fallback;
+    if (v && v->kind == CFPKG_TOML_STRING) return fmt_indent_arg(string(v, "indent"));
+    if (!v) v = width;
+    if (v->kind != CFPKG_TOML_INTEGER || v->as.integer < (width ? 0 : 1) || v->as.integer > 16)
+        die("indent must be 'tabs' or 1..16 spaces");
+    return (int)v->as.integer;
+}
+
 static const struct { const char *name; size_t offset; int max; } rules[] = {
 #define RULE(name, member, max) {name, offsetof(CStyle, member), max}
-    RULE("indent-width", indent, 16),
     RULE("continuation-indent", continuation, 8),
     RULE("condition-indent", condition, 8),
     RULE("column-limit", width, 4096),
@@ -77,6 +99,7 @@ static void apply(CStyle *style, Value *table, int global) {
     if (table->kind != CFPKG_TOML_TABLE) die("expected a formatter table");
     for (size_t i = 0; i < table->as.table.count; i++) {
         CfPkgTomlEntry e = table->as.table.entries[i];
+        if (!strcmp(e.key, "indent") || !strcmp(e.key, "indent-width")) continue;
         if (!strcmp(e.key, "style") || (!global && !strcmp(e.key, "command"))) continue;
         if (global && !strcmp(e.key, "exclude")) {
             if (e.value->kind != CFPKG_TOML_ARRAY) die("fmt.exclude must be an array");
