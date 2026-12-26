@@ -108,6 +108,7 @@ static void guard(Parser *p, int failed) {
     int passed = -1;
     for (;;) {
         int next = -1;
+        uint32_t first = g_cf.node_count;
         Value v = truth(p, expr(p, 3));
         while (take(p, AND)) {
             if (next < 0)
@@ -116,15 +117,16 @@ static void guard(Parser *p, int failed) {
             v = truth(p, expr(p, 3));
         }
         if (!take(p, OR)) {
-            if (next < 0) {
-                branch(p, OP_BRZ, v.w, failed);
-            } else {
-                if (passed < 0)
-                    passed = label(p);
-                branch(p, OP_BRNZ, v.w, passed);
-                mark(p, next);
-                jump(p, failed);
+            /* The final conjunction has no alternative. Its earlier false
+             * edges can target failure directly and success falls through. */
+            if (p->core && next >= 0) {
+                for (uint32_t i = first; i < g_cf.node_count; i++) {
+                    Node *n = &g_cf.nodes[i];
+                    if (n->op == OP_BRZ && n->imm == next)
+                        n->imm = failed;
+                }
             }
+            branch(p, OP_BRZ, v.w, failed);
             if (passed >= 0)
                 mark(p, passed);
             return;
@@ -243,10 +245,12 @@ static void loop(Parser *p, int t) {
         Local counter = {.k = kind, .slot = slot(p, kind)};
         write_local(p, &counter, bounded ? integer(p, 0) : first);
         Local *var = bind(p, s, NUM, 0);
+        bool latch = bounded && hi > 0 && !g_cf.cli_no_opt && !CF_DEBUG;
         mark(p, start);
         Value i = read_local(p, &counter);
         if (bounded) {
-            branch(p, OP_BRZ, cmp(p, CC_LT, i, integer(p, (int)hi)).w, done);
+            if (!latch)
+                branch(p, OP_BRZ, cmp(p, CC_LT, i, integer(p, (int)hi)).w, done);
             write_local(p, var, to_num(p, op(p, INT, OP_ADD, i.w, integer(p, 1).w)));
             if (unmodified(s)) {
                 var->index = counter.slot;
@@ -273,8 +277,12 @@ static void loop(Parser *p, int t) {
         /* Nested blocks can reload the counter slot. Keep it unchanged
          * until the final use of the current iteration's index. */
         Value delta = bounded ? integer(p, 1) : step;
-        write_local(p, &counter, op(p, kind, bounded ? OP_ADD : OP_FADD, read_local(p, &counter).w, delta.w));
-        jump(p, start);
+        Value next = op(p, kind, bounded ? OP_ADD : OP_FADD, read_local(p, &counter).w, delta.w);
+        write_local(p, &counter, next);
+        if (latch)
+            branch(p, OP_BRNZ, cmp(p, CC_LT, next, integer(p, (int)hi)).w, start);
+        else
+            jump(p, start);
     } else if (t == WHILE) {
         mark(p, start);
         guard(p, done);

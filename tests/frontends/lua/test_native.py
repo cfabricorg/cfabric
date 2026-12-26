@@ -35,6 +35,18 @@ CASES = {
         end
         print(a(10), b(10), a(10))
     """, "89\t178\t89\n"),
+    "loop_edges": ("""
+        local n = 0
+        for i = 1,0 do n = 999 end
+        for i = 1,1 do n = n+i end
+        for i = 1,3 do n = n+i end
+        for i = 1,9 do n = n+i end
+        for i = 1,20 do
+            if i > 2 and i < 5 and n > 0 then break end
+            n = n+i
+        end
+        print(n)
+    """, "55\n"),
     "short_circuit": ("""
         local count = 0
         local function tick()
