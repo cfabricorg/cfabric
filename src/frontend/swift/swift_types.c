@@ -88,6 +88,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "UInt64") || !strcmp(name, "UInt")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
+    if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
     for (int i = 0; i < p->enum_count; i++)
         if (!strcmp(p->enums[i].name, name)) return p->enums[i].type_id;
     for (int i = 0; i < p->struct_count; i++)
@@ -134,7 +135,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS) return 2;
     if (t->kind == SW_T_URL) return 3; /* path, byte count, directory flag */
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -517,6 +518,12 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_CHARACTER && v.type == SW_TYPE_STRING) {
+        if (!v.scalar_literal) sw_die(line, "Character requires a single Unicode scalar literal");
+        v.type = want;
+        v.string_literal = v.scalar_literal = 0;
+        return v;
+    }
     if (wt->kind == SW_T_STRUCT && sw_is_struct(p, v.type)) {
         SwStruct *from = &p->structs[p->types[v.type].ref], *to = &p->structs[wt->ref];
         if (from->is_tuple && to->is_tuple && from->nfields == to->nfields) {
@@ -783,10 +790,11 @@ int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, in
 
 
 int sw_set_type(SwiftParser *p, int elem, int line) {
-    if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_UUID &&
+    if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_CHARACTER &&
+                     p->types[elem].kind != SW_T_UUID &&
                      p->types[elem].kind != SW_T_URL &&
                      !(sw_is_struct(p, elem) && p->structs[p->types[elem].ref].hashable)))
-        sw_die(line, "Set requires String, UUID, URL or a Hashable struct");
+        sw_die(line, "Set requires String, Character, UUID, URL or a Hashable struct");
     return sw_type_intern(p, SW_T_SET, elem, elem);
 }
 
@@ -796,7 +804,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem == SW_TYPE_INT) return sw_type_intern(p, SW_T_ARRAY, elem, 0);
     if (elem >= 0) {
         switch (p->types[elem].kind) {
-        case SW_T_BOOL: case SW_T_STRING: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
+        case SW_T_BOOL: case SW_T_STRING: case SW_T_CHARACTER: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
         case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_ANY:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
@@ -1079,6 +1087,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
+    else if (ty->kind == SW_T_CHARACTER) snprintf(out, cap, "Character");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");

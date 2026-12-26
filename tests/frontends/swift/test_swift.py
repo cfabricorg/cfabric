@@ -1291,6 +1291,30 @@ print(Paths.directory.path)
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
+def check_characters():
+    source = """enum Prefix {
+    static let marker: Character = "💡"
+    static let prefixes: Set<Character> = ["/", "$", "💡"]
+    static func match(_ input: String) -> Bool {
+        guard let first = input.first, prefixes.contains(first) else { return false }
+        return true
+    }
+}
+print(Prefix.match("/ok"), Prefix.match("$ok"), Prefix.match("💡test"), Prefix.match(""), Prefix.match("x"))
+var text = "école"
+let ch = text.first
+text = "a"
+print(ch ?? "?", ch == nil)
+print(Prefix.marker == "💡")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true true false false\né false\ntrue\n", (r.stdout, r.stderr)
+    for invalid in ('let ch: Character = ""', 'let ch: Character = "ab"',
+                    'let s = "x"; let ch: Character = s', 'let bad: Set<Character> = ["two"]'):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_tuple_labels():
     source = """struct Tint {
     let n: Int
@@ -3132,6 +3156,7 @@ def run_fast_tier(s2_cases):
     check_function_capacity()
     check_type_capacity()
     check_static_getters()
+    check_characters()
     check_tuple_labels()
     check_callback_defaults()
     check_task_handles()

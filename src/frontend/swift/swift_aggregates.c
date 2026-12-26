@@ -521,6 +521,39 @@ void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
 
 /* Input has been validated by the lexer. Step by scalar widths to count
  * scalars or find the last complete prefix after bounded writes. */
+static uint16_t sw_utf8_next(uint16_t i, uint16_t lead) {
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    static const int thresholds[] = {0xc0, 0xe0, 0xf0};
+    for (int j = 0; j < 3; j++) {
+        uint16_t extra = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE,
+                                 lead, sw_const(thresholds[j]), WIRE_NONE, 0);
+        next = sw_node(OP_ADD, FLAG_PURE, 0, next, extra, WIRE_NONE, 0);
+    }
+    return next;
+}
+
+/* Snapshot the first scalar before a mutable source can be overwritten. */
+SwVal sw_string_first(SwiftParser *p, SwVal value, int line) {
+    int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    uint16_t present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                               value.w[1], sw_const(0), WIRE_NONE, 0);
+    unsigned count = sw_new_slot(p->core);
+    sw_write_slot(count, sw_const(0));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, present, WIRE_NONE, WIRE_NONE, done);
+    uint16_t lead = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), value.w[0], WIRE_NONE, WIRE_NONE, 0);
+    uint16_t width = sw_utf8_next(sw_const(0), lead);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, width, value.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(count, width);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    value.w[1] = sw_read_slot(count);
+    present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, value.w[1], sw_const(0), WIRE_NONE, 0);
+    SwVal copy = sw_materialize_field_payload(p, value, type, line);
+    return (SwVal){.type = optional, .n = 3, .w = {present, copy.w[0], copy.w[1]}};
+}
+
 uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line) {
     if (!p->has_utf8) return value.w[1];
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
@@ -533,13 +566,7 @@ uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line) {
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
     uint16_t lead = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
-    static const int thresholds[] = {0xc0, 0xe0, 0xf0};
-    for (int j = 0; j < 3; j++) {
-        uint16_t extra = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE,
-                                 lead, sw_const(thresholds[j]), WIRE_NONE, 0);
-        next = sw_node(OP_ADD, FLAG_PURE, 0, next, extra, WIRE_NONE, 0);
-    }
+    uint16_t next = sw_utf8_next(i, lead);
     uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, next, value.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, done);
     sw_write_slot(index, next);
@@ -660,6 +687,7 @@ SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int uns, int line) {
 
 
 SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
+    if (v.type >= 0 && p->types[v.type].kind == SW_T_CHARACTER) v.type = SW_TYPE_STRING;
     if (sw_is_string(p, v.type))
         return sw_convert(p, v, SW_TYPE_STRING, line);
     if (v.type == SW_TYPE_INT) {
@@ -1362,7 +1390,7 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
         uint16_t dir = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a.w[2], b.w[2], WIRE_NONE, 0);
         return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, same, dir, WIRE_NONE, 0);
     }
-    if (sw_is_string(p, type))
+    if (sw_is_string(p, type) || p->types[type].kind == SW_T_CHARACTER)
         return sw_string_compare(p, a, b, "==", line).w[0];
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY ||
         p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT)

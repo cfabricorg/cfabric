@@ -727,6 +727,9 @@ S2 additions:
   `\u{...}` scalar escapes. Dynamic concatenation clamps at a complete UTF-8
   boundary and constant overflow is diagnosed. `.utf8.count` counts bytes.
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
+  `.first` returns an optional `Character` holding a copy of the first scalar.
+  `Character` literals and `Set<Character>` elements support one Unicode scalar
+  per character. Extended grapheme clusters are unsupported.
   Equality compares bytes without Unicode normalization. Strings in tuples
   remain unsupported. S10a/S10b add stored String fields,
   enum payloads and protocol properties (see below). S7b adds string

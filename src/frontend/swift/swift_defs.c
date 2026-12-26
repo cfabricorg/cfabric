@@ -248,10 +248,11 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
     SwVal value = body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
-                       : sw_is_option_set(p, item->type) ? sw_typed_expr(p, item->type) : sw_postfix(p);
+                       : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET
+                           ? sw_typed_expr(p, item->type) : sw_postfix(p);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
         value = sw_convert(p, value, item->type, line);
-    if (value.string_literal && sw_is_struct(p, item->type))
+    if (value.string_literal && (sw_is_struct(p, item->type) || p->types[item->type].kind == SW_T_CHARACTER))
         value = sw_convert(p, value, item->type, line);
     if (value.type == SW_TYPE_EMPTY_ARRAY || sw_is_array(p, item->type)) {
         value = sw_convert(p, value, item->type, line);
@@ -382,7 +383,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             type = SW_TYPE_STRING;
             literal.kind = SW_STATIC_INIT;
             literal.value = p->nstatic_lets;
-        } else if (sw_is_struct(p, annotation) || (deferred.line && !deferred_array)) {
+        } else if (sw_is_struct(p, annotation) || (annotation >= 0 && p->types[annotation].kind == SW_T_CHARACTER) ||
+                   (deferred.line && !deferred_array)) {
             /* The initializer signature may appear after the constant. */
             literal.kind = SW_STATIC_INIT;
             literal.value = p->nstatic_lets;

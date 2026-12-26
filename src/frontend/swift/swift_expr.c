@@ -1505,7 +1505,8 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             dict.lv_var = NULL;
             return dict;
         }
-        if (context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY)
+        if (context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY ||
+                             p->types[context].kind == SW_T_SET))
             item = sw_convert(p, item, p->types[context].inner, line);
         if (item.type < 0) sw_die(line, "array element needs a concrete type");
         if (n && item.type != items[0].type) sw_die(line, "array elements have different types");
@@ -1804,6 +1805,8 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, "[")) return sw_array_literal(p, type);
     if (type >= 0 && sw_any_payload(p, type) && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                                         p->types[type].kind == SW_T_DICT))
@@ -1833,6 +1836,10 @@ SwVal sw_primary(SwiftParser *p) {
     if (tok.kind == SW_STR) {
         SwVal value = sw_string_literal_expr(p, tok);
         value.string_literal = !tok.interp;
+        if (!tok.interp && tok.value > 0 && tok.value <= 4) {
+            unsigned char lead = tok.text[0];
+            value.scalar_literal = tok.value == (lead < 128 ? 1 : lead < 224 ? 2 : lead < 240 ? 3 : 4);
+        }
         return value;
     }
     if (sw_accept_sym(p, "$")) {
@@ -2620,6 +2627,10 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (sw_is_string(p, v.type)) {
+            if (!strcmp(field, "first")) {
+                v = sw_string_first(p, v, line);
+                continue;
+            }
             int is_call = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
             if (!strcmp(field, "count")) {
                 if (is_call)
@@ -3091,6 +3102,13 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     int has_opt_operand = sw_is_optional(p, left.type) ||
                           sw_is_optional(p, right.type) ||
                           left.type == -1 || right.type == -1;
+    if (!has_opt_operand && left.type >= 0 && right.type >= 0 &&
+        (p->types[left.type].kind == SW_T_CHARACTER || p->types[right.type].kind == SW_T_CHARACTER)) {
+        int type = sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+        left = sw_convert(p, left, type, line);
+        right = sw_convert(p, right, type, line);
+        return sw_string_compare(p, left, right, op, line);
+    }
     if (!has_opt_operand &&
         (sw_is_string(p, left.type) || sw_is_string(p, right.type))) {
         if (!sw_is_string(p, left.type) || !sw_is_string(p, right.type))
