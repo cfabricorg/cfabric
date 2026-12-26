@@ -177,6 +177,29 @@ void rs_lex_next(RsLexer *lex) {
             case '0': ch_val = 0; break;
             case '\\': ch_val = '\\'; break;
             case '\'': ch_val = '\''; break;
+            case 'u': {
+                if (is_byte || lex_peek(lex) != '{')
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col, "invalid Unicode escape");
+                lex_advance(lex);
+                unsigned digits = 0;
+                while (lex_peek(lex) != '}') {
+                    char ch = lex_peek(lex);
+                    if (ch == '_' && digits) {
+                        lex_advance(lex);
+                        continue;
+                    }
+                    int d = rs_hex_val(ch);
+                    if (d < 0 || digits == 6)
+                        cf_micro_diag_error_at(tok.span.line, tok.span.col, "invalid Unicode escape");
+                    ch_val = ch_val * 16 + (unsigned)d;
+                    digits++;
+                    lex_advance(lex);
+                }
+                if (!digits || ch_val > 0x10ffff || (ch_val >= 0xd800 && ch_val <= 0xdfff))
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col, "invalid Unicode scalar");
+                lex_advance(lex);
+                break;
+            }
             case 'x': {
                 int h1 = rs_hex_val(lex_advance(lex));
                 int h2 = rs_hex_val(lex_advance(lex));
