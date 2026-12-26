@@ -42,8 +42,12 @@ links = ["math"]
 """)
     run("build", "--dry-run")
     assert not Path("target").exists()
-    run("build")
+    run("build", "-j4")
+    assert not run("build", "--explain").stderr
     run("run", expected=42)
+    Path("src/nested/value.h").write_text("#define VALUE 123\n")
+    result = run("run", "--explain", "-j", "2", expected=123)
+    assert "add.c" in result.stderr and "-c demo.c" not in result.stderr
 
 
 if __name__ == "__main__":

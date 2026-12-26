@@ -1,3 +1,4 @@
+#define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "graph.h"
 #include "util.h"
@@ -113,32 +114,156 @@ void parent_dir(char *path) {
     free(dir);
 }
 
+#include "sha256.h"
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* GCC and Clang escape spaces and wrap long -MMD dependency lines. Stop
+ * after the first logical line in case the user also passed -MP. */
+static int headers(Action *a, Words *files) {
+    char error[256], *text;
+    size_t n;
+    if (cfpkg_read_file(a->depfile, &text, &n, error, sizeof(error))) return 0;
+    char *p = strchr(text, ':');
+    if (!p) { free(text); return 0; }
+    p++;
+    while (*p && *p != '\n') {
+        if (*p == ' ' || *p == '\t') { p++; continue; }
+        if (*p == '\\' && p[1] == '\n') { p += 2; continue; }
+        char *start = p, *dst = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
+            if (*p == '\\' && p[1] == '\n') break;
+            if ((*p == '\\' && p[1]) || (*p == '$' && p[1] == '$')) p++;
+            *dst++ = *p++;
+        }
+        push(files, fmt("%.*s", (int)(dst - start), start));
+    }
+    free(text);
+    return files->n != 0;
+}
+
+static int file_key(CfPkgSha256 *hash, char *path) {
+    struct stat s;
+    if (stat(path, &s) || !S_ISREG(s.st_mode)) return 0;
+    cfpkg_sha256_update(hash, path, strlen(path) + 1);
+    cfpkg_sha256_update(hash, &s.st_size, sizeof(s.st_size));
+    cfpkg_sha256_update(hash, &s.st_ino, sizeof(s.st_ino));
+#ifdef __APPLE__
+    cfpkg_sha256_update(hash, &s.st_mtimespec, sizeof(s.st_mtimespec));
+#else
+    cfpkg_sha256_update(hash, &s.st_mtim, sizeof(s.st_mtim));
+#endif
+    return 1;
+}
+
+static char *fingerprint(Action *a, char key[65]) {
+    CfPkgSha256 hash;
+    unsigned char digest[32];
+    cfpkg_sha256_init(&hash);
+    for (size_t i = 0; i < a->args.n; i++)
+        cfpkg_sha256_update(&hash, a->args.v[i], strlen(a->args.v[i]) + 1);
+    for (size_t i = 0; i < a->outputs.n; i++)
+        if (!file_key(&hash, a->outputs.v[i])) return a->outputs.v[i];
+    for (size_t i = 0; i < a->inputs.n; i++)
+        if (!file_key(&hash, a->inputs.v[i])) return a->inputs.v[i];
+    if (a->depfile) {
+        Words deps = {0};
+        if (!headers(a, &deps)) return a->depfile;
+        for (size_t i = 0; i < deps.n; i++)
+            if (!file_key(&hash, deps.v[i])) return deps.v[i];
+        for (size_t i = 0; i < deps.n; i++) free(deps.v[i]);
+        free(deps.v);
+    }
+    cfpkg_sha256_final(&hash, digest);
+    cfpkg_sha256_hex(digest, key);
+    return NULL;
+}
+
+static char *reason(Action *a) {
+    if (!a->outputs.n) return "phony task";
+    for (size_t i = 0; i < a->count; i++)
+        if (a->edges[i]->changed) return a->edges[i]->name;
+    char key[65], error[256], *old;
+    size_t length;
+    char *missing = fingerprint(a, key);
+    if (missing) return fmt("missing %s", missing);
+    if (cfpkg_read_file(a->stamp, &old, &length, error, sizeof(error))) return "no fingerprint";
+    int match = length == 64 && !memcmp(key, old, 64);
+    free(old);
+    return match ? NULL : "command, input, header or output changed";
+}
+
+static int finish(Action *a) {
+    if (!a->outputs.n) return 0;
+    char key[65], error[256];
+    char *missing = fingerprint(a, key);
+    if (missing) {
+        fprintf(stderr, "cfpkg: missing file after %s: %s\n", a->name, missing);
+        return 1;
+    }
+    if (cfpkg_write_file(a->stamp, key, 64, error, sizeof(error))) {
+        fprintf(stderr, "cfpkg: %s\n", error);
+        return 1;
+    }
+    return 0;
+}
+
+static void launch(Plan *p, Action *a) {
+    if (!a->args.n) { a->done = 1; return; }
+    if (a->outputs.n) a->stamp = fmt("%s.fp", a->outputs.v[0]);
+    char *why = reason(a);
+    if (!why) { a->done = 1; return; }
+    if (p->explain) fprintf(stderr, "Rebuilding %s: %s\n", a->name, why);
+    a->changed = 1;
+    for (size_t i = 0; i < a->args.n; i++)
+        fprintf(stderr, "%s%s", i ? " " : "", a->args.v[i]);
+    fputc('\n', stderr);
+    if (p->dry) { a->done = 1; return; }
+    for (size_t i = 0; i < a->outputs.n; i++) parent_dir(a->outputs.v[i]);
+    if (a->stamp) unlink(a->stamp);
+    if (a->archive) unlink(a->outputs.v[0]);
+    a->pid = fork();
+    if (!a->pid) {
+        execvp(a->args.v[0], a->args.v);
+        perror(a->args.v[0]);
+        _exit(127);
+    }
+}
+
 int execute(Plan *p) {
+    int running = 0, rc = 0;
     size_t remaining = 0;
     for (size_t i = 0; i < p->count; i++) remaining += p->nodes[i]->selected;
-    while (remaining) {
-        for (size_t i = 0; i < p->count; i++) {
+    while ((!rc && remaining) || running) {
+        for (size_t i = 0; !rc && i < p->count && running < p->jobs; i++) {
             Action *a = p->nodes[i];
-            if (!a->selected || a->done) continue;
+            if (!a->selected || a->done || a->pid) continue;
             size_t j = 0;
             while (j < a->count && a->edges[j]->done) j++;
             if (j != a->count) continue;
-            if (a->args.n) {
-                for (j = 0; j < a->args.n; j++)
-                    fprintf(stderr, "%s%s", j ? " " : "", a->args.v[j]);
-                fputc('\n', stderr);
-                if (!p->dry) {
-                    for (j = 0; j < a->outputs.n; j++) parent_dir(a->outputs.v[j]);
-                    int rc = cfpkg_run_process(a->args.v);
-                    if (rc) return rc;
-                    for (j = 0; j < a->outputs.n; j++)
-                        if (!cfpkg_is_regular_file(a->outputs.v[j]))
-                            die("missing output '%s'", a->outputs.v[j]);
-                }
-            }
+            launch(p, a);
+            if (a->pid < 0) { perror("fork"); rc = 1; }
+            else if (a->pid) running++;
+            else remaining--;
+        }
+        if (!running) continue;
+        int status;
+        pid_t pid;
+        do pid = wait(&status); while (pid < 0 && errno == EINTR);
+        if (pid < 0) die("wait: %s", strerror(errno));
+        for (size_t i = 0; i < p->count; i++) {
+            Action *a = p->nodes[i];
+            if (a->pid != pid || a->done) continue;
             a->done = 1;
+            running--;
             remaining--;
+            int result = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            if (!result) result = finish(a);
+            if (!rc) rc = result;
+            break;
         }
     }
-    return 0;
+    return rc;
 }

@@ -19,7 +19,7 @@ struct Action {
     size_t count;
     int visiting, selected, done, changed;
     pid_t pid;
-    char *depfile;
+    char *depfile, *stamp;
     int archive;
 };
 

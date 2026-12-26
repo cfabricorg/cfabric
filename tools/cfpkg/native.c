@@ -275,6 +275,14 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         else if (same(s,"--target") && i+1 < argc) target = label(argv[++i]);
         else if (same(s,"--bin") && i+1 < argc) bin = label(argv[++i]);
         else if (same(s,"--lib")) only_lib = 1;
+        else if (same(s,"--explain")) plan.explain = 1;
+        else if (!strncmp(s,"-j",2) || same(s,"--jobs")) {
+            char *n = s[1] == 'j' && s[2] ? s+2 : i+1 < argc ? argv[++i] : "";
+            char *end;
+            long jobs = strtol(n, &end, 10);
+            if (*end || jobs < 1 || jobs > 1024) die("expected 1 to 1024 jobs");
+            plan.jobs = (int)jobs;
+        }
         else if (same(s,"--dry-run")) plan.dry = 1;
         else if (same(s,"--help") || same(s,"-h")) return -1;
         else die("unknown or incomplete option '%s'", s);
