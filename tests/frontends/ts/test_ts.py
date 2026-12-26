@@ -3599,6 +3599,11 @@ def test_views_dates():
 
 def test_global_functions():
     run("--lang=ts", "-e", """
+        const finite = isFinite;
+        console.log(finite("42"), isFinite(null), isFinite(true), Number.isFinite("42"));
+        console.log(isFinite(), isFinite(NaN), isFinite(Infinity), isFinite(-Infinity));
+    """, stdout="true true true false\nfalse false false false\n")
+    run("--lang=ts", "-e", """
         console.log(String(123), Boolean(1), isNaN("x"), parseInt("0xf"), parseFloat("4.25px"));
         console.log(String.fromCharCode(65,66), btoa("abc"), atob("YWJj"), new Array(3).join("-"));
         console.log(Math.floor(-2.2), Math.abs(-5), Array.isArray(new Array(2)));

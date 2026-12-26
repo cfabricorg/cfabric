@@ -132,6 +132,10 @@ static CfTsAny *cf_ts_global_call(CfTsAny *name, CfTsAny *self, CfTsAny *args) {
         }
         return __cf_ts_any_from_number(x);
     }
+    if (cf_ts_node_equal(op, "isFinite")) {
+        double x = __cf_ts_number(arg);
+        return __cf_ts_any_from_bool(x >= -1.7976931348623157e308 && x <= 1.7976931348623157e308);
+    }
     if (cf_ts_node_equal(op, "isNaN")) {
         double x = __cf_ts_number(arg);
         return __cf_ts_any_from_bool(x != x);

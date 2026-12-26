@@ -1,6 +1,6 @@
 static bool intrinsic_name(CfStr name) {
     static const char *const names[] = {
-        "String", "Boolean", "Symbol", "isNaN", "parseInt", "parseFloat", "atob", "btoa",
+        "String", "Boolean", "Symbol", "isNaN", "isFinite", "parseInt", "parseFloat", "atob", "btoa",
         "Array", "Reflect", "Function", "Uint8Array", "ArrayBuffer", "DataView", "Date"
     };
     for (unsigned i = 0; i < sizeof(names)/sizeof(*names); i++)
@@ -15,7 +15,7 @@ static TsValue intrinsic_value(TsParser *p, CfStr name) {
 
 static bool known_global(CfStr name) {
     static const char *const names[] = {
-        "Array", "Object", "JSON", "Math", "RegExp", "Number", "BigInt", "Buffer", "Promise",
+        "NaN", "Infinity", "Array", "Object", "JSON", "Math", "RegExp", "Number", "BigInt", "Buffer", "Promise",
         "process", "exports", "require", "module", "queueMicrotask", "Date", "ArrayBuffer",
         "Uint8Array", "DataView", "async"
     };

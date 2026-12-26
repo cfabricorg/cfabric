@@ -310,6 +310,8 @@ static TsValue operand(TsParser *p, uint8_t expected) {
         TsToken name = name_token(p);
         const TsBinding *binding = find_binding(p->file, name.text);
         if (!binding && !find_local(p, name.text)) {
+            if (cf_str_eq(name.text, CF_STR_LIT("NaN"))) return number_value(p, NAN);
+            if (cf_str_eq(name.text, CF_STR_LIT("Infinity"))) return number_value(p, INFINITY);
             if (process_name(name.text)) {
                 TsValue key = ascii_literal(p, name.text);
                 return call_builtin(p, CF_STR_LIT("__cf_ts_process_global"), TS_TYPE_ANY, &key, 1);
