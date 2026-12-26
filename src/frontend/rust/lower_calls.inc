@@ -2,12 +2,17 @@
  * scalar ABI slots. A hidden first argument points at caller-owned storage
  * for multiword results, including recursive calls. */
 static bool indirect_result(Lower *l, Type t) {
-    /* Niche enums return as the bare payload word (their ABI is
-     * the payload pointer itself, e.g. Option<&T> as &T). */
+    /* Single-word niche enums return as the bare payload word
+     * (their ABI is the payload pointer itself, e.g.
+     * Option<&T> as &T). Multi-word payloads stay indirect. */
     if (t.kind == RS_TY_ENUM && t.id >= 0 &&
-        (size_t)t.id < l->mod->enum_count &&
-        enum_niche_info(l->mod, &l->mod->enums[t.id], NULL, NULL, NULL))
-        return false;
+        (size_t)t.id < l->mod->enum_count) {
+        Type pt9;
+        if (enum_niche_info(l->mod, &l->mod->enums[t.id],
+                            NULL, NULL, &pt9) &&
+            layout(l, pt9).size == 8)
+            return false;
+    }
     return pair(t) || record(l, t);
 }
 
