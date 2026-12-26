@@ -240,6 +240,7 @@ typedef struct {
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;
     SwSave method_signatures[SW_MAX_METHODS];
+    char method_labels[SW_MAX_METHODS][16][48];
     int field_off[SW_MAX_STRUCT_FIELDS];
     SwField fields[SW_MAX_STRUCT_FIELDS];
     int nmethods;

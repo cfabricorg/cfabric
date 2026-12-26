@@ -19,13 +19,14 @@ int sw_precedence(const char *op) {
 
 
 
-void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n,
-                               int line) {
+static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
+                            int line, char labels[16][48]) {
     unsigned n = 0;
     sw_expect_sym(p, "(");
     if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
         for (;;) {
-            if (n == 64) sw_die(line, "too many arguments");
+            if (n == 64 || (labels && n == 16)) sw_die(line, "too many arguments");
+            if (labels) strcpy(labels[n], "_");
             SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
             if (p->lex.t.kind == SW_ID) {
                 sw_next(&p->lex);
@@ -33,7 +34,7 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     p->lex.pos = save.pos;
                     p->lex.line = save.line;
                     p->lex.t = save.t;
-                }
+                } else if (labels) snprintf(labels[n], 48, "%s", save.t.text);
             }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "&")) {
                 int aline = p->lex.t.line;
@@ -68,6 +69,10 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n,
 }
 
 
+
+void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n, int line) {
+    sw_labeled_args(p, args, out_n, line, NULL);
+}
 
 static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
     SwFunc *init = cd->has_init ? &cd->init : NULL;
@@ -252,17 +257,60 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
 
 
 
+/* Arguments have already been evaluated once. Prefer exact matches to
+ * optional promotion or a call that needs trailing defaults. */
+static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
+                                SwVal *args, unsigned n, char labels[16][48], int line) {
+    SwFunc *best = NULL;
+    int score = 0, tied = 0, candidates = 0;
+    for (int i = 0; i < sd->nmethods; i++) {
+        SwFunc *m = &sd->methods[i];
+        if (strcmp(first->name, m->name)) continue;
+        candidates++;
+        if (n > (unsigned)m->nparams || n + m->nil_defaults < (unsigned)m->nparams) continue;
+        int cost = m->nparams - (int)n;
+        unsigned j = 0;
+        for (; j < n; j++) {
+            if (strcmp(labels[j], sd->method_labels[i][j])) break;
+            int want = m->ptypes[j], have = args[j].type;
+            if (want == have) continue;
+            if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
+                cost++;
+            else if (sw_is_array(p, want) && sw_is_array(p, have)) continue;
+            else if (p->types[want].kind == SW_T_SET &&
+                     (have == SW_TYPE_EMPTY_ARRAY || (args[j].array_literal && have >= 0 &&
+                      p->types[have].inner == p->types[want].inner))) cost++;
+            else break;
+        }
+        if (j != n) continue;
+        if (!best || cost < score) {
+            best = m;
+            score = cost;
+            tied = 0;
+        } else if (cost == score) tied = 1;
+    }
+    if (candidates == 1) return first;
+    if (!best || tied) sw_die(line, "%s overload for '%s.%s'",
+                               tied ? "ambiguous" : "no matching", sd->name, first->name);
+    return best;
+}
+
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
                                    SwFunc *m, SwVal self, int line) {
     int self_n = sw_type_nvals(p, type_id);
     if (self.n != self_n)
         sw_die(line, "malformed %s self value", type_name);
+    SwVal args[64];
+    unsigned nargs = 0;
+    if (!m->is_getter && !m->is_generic && sw_is_struct(p, type_id)) {
+        char labels[16][48];
+        sw_labeled_args(p, args, &nargs, line, labels);
+        m = sw_select_method(p, &p->structs[p->types[type_id].ref], m, args, nargs, labels, line);
+        nargs = sw_fill_defaults(p, m, args, nargs, line);
+    } else if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_mutating && p->in_value_method && !p->in_mutating_method)
         sw_die(line, "mutating method '%s.%s' cannot be called from a non-mutating method",
                type_name, m->name);
-    SwVal args[64];
-    unsigned nargs = 0;
-    if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_generic)
         m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
                                    line);

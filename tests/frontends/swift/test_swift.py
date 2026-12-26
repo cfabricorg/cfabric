@@ -558,6 +558,36 @@ print(y == y)
     assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_method_overloads():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Workspace {
+    let count: Int
+    func remaining(keeping id: UUID? = nil) -> Int { id == nil ? 0 : 1 }
+    func remaining(keeping ids: Set<UUID>) -> Int { ids.count }
+    func remaining(removing ids: Set<UUID>) -> Int { count - ids.count }
+}
+let ws = Workspace(count: 5)
+let id = UUID()
+let ids = Set([id, UUID()])
+print(ws.remaining())
+print(ws.remaining(keeping: nil))
+print(ws.remaining(keeping: id))
+print(ws.remaining(keeping: ids))
+print(ws.remaining(removing: ids))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n0\n1\n2\n3\n", (r.stdout, r.stderr)
+    for invalid, message in (
+        (source.replace("removing ids", "keeping ids"), "duplicate method"),
+        (source + "print(ws.remaining(keeping: 1))", "no matching overload"),
+        (source + "print(ws.remaining(other: ids))", "no matching overload"),
+    ):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and message in r.stderr, r.stderr
+
+
 def check_discardable_result():
     source = """struct Workspace {
     private(set) var selected: Int
@@ -1192,6 +1222,7 @@ def run_fast_tier(s2_cases):
     check_memberwise_defaults()
     check_field_defaults()
     check_custom_equality()
+    check_method_overloads()
     check_discardable_result()
     check_private_setters()
     check_struct_getters()

@@ -730,7 +730,9 @@ void sw_struct_def(SwiftParser *p) {
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
             if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 1)) continue;
-            if (sw_struct_method_index(sd, mname) >= 0)
+            int previous = sw_struct_method_index(sd, mname);
+            if (previous >= 0 && (sd->methods[previous].is_getter || sd->methods[previous].is_generic ||
+                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
                 sw_die(mline, "duplicate method '%s'", mname);
             if (sd->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in struct '%s'", sd->name);
@@ -848,7 +850,7 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
-                              unsigned *out_nparams, int *out_ret, int line, unsigned *defaults) {
+                              unsigned *out_nparams, int *out_ret, int line, unsigned *defaults, char labels[16][48]) {
     unsigned nil_defaults = 0;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         sw_die(p->lex.t.line,
@@ -879,6 +881,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        "functions in the S6d subset");
         }
         if (nparams == 16) sw_die(line, "too many parameters");
+        if (labels) snprintf(labels[nparams], 48, "%s", first.text);
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
         ptypes[nparams] = sw_parse_type(p);
         if (is_inout) {
@@ -903,11 +906,11 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     }
     sw_expect_sym(p, ")");
     int effects = 0;
-    if (defaults && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
+    if (defaults && !labels && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
         effects |= SW_ASYNC;
         sw_next(&p->lex);
     }
-    if (defaults && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+    if (defaults && !labels && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
         effects |= SW_THROWS;
         sw_next(&p->lex);
     }
@@ -935,7 +938,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
 
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
-    return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL);
+    return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL);
 }
 
 
@@ -1134,8 +1137,21 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             m->ret_type = sw_parse_type(p);
         } else {
             unsigned nparams = 0;
-            m->flat_arity = sw_parse_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type, sig.line);
+            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
+                                         sig.line, &m->nil_defaults, sd->method_labels[i]);
             m->nparams = (int)nparams;
+            m->has_result = p->sig_has_result;
+            for (int j = 0; j < i; j++) {
+                SwFunc *other = &sd->methods[j];
+                if (strcmp(other->name, m->name) || other->nparams != m->nparams) continue;
+                unsigned k = 0;
+                while (k < nparams && m->ptypes[k] == other->ptypes[k] &&
+                       !strcmp(sd->method_labels[i][k], sd->method_labels[j][k])) k++;
+                if (k == nparams) sw_die(sig.line, "duplicate method '%s'", m->name);
+            }
+            m->body_pos = p->lex.pos;
+            m->body_line = p->lex.line;
+            m->body_tok = p->lex.t;
         }
         sw_expect_sym(p, "{");
     }
@@ -1158,7 +1174,7 @@ static void sw_resolve_functions(SwiftParser *p) {
         unsigned nparams = 0;
         p->inout_allowed = 1;
         f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
-                                     sig.line, &f->nil_defaults);
+                                     sig.line, &f->nil_defaults, NULL);
         f->nparams = (int)nparams;
         f->inout_mask = p->sig_inout_mask;
         f->has_result = p->sig_has_result;
@@ -1575,7 +1591,7 @@ void sw_class_def(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             unsigned defaults;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults);
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults, NULL);
             if (flat + 1 > MAX_CALL_ARGS)
                 sw_die(iline, "too many flattened parameters in init of '%s'", cd->name);
             if (ret_type != 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))
@@ -1611,7 +1627,7 @@ void sw_class_def(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             unsigned defaults;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults);
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults, NULL);
             if (flat + 1 > MAX_CALL_ARGS)
                 sw_die(mline, "too many flattened parameters in method '%s'", mname);
             SwFunc *m = &cd->methods[cd->nmethods++];
@@ -2287,7 +2303,7 @@ void sw_class_functions(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             unsigned defaults;
-            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults);
+            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults, NULL);
             sw_check_callable_sig(&cd->init, ptypes, nparams, ret_type, iline);
             sw_emit_class_callable(p, cd, &cd->init, params, ptypes, nparams, iline, -1);
             (void)sw_accept_sym(p, ";");
@@ -2310,7 +2326,7 @@ void sw_class_functions(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             unsigned defaults;
-            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults);
+            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults, NULL);
             m->has_result = p->sig_has_result;
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline, -1);
@@ -2335,8 +2351,14 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     if (gen_idx >= 0)
         snprintf(core->name, sizeof(core->name), "__generic_%s_%s_%d",
                  type_name, f->name, gen_idx);
-    else
-        snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
+    else {
+        SwStruct *sd = sw_is_struct(p, type_id) ? &p->structs[p->types[type_id].ref] : NULL;
+        int first = sd ? sw_struct_method_index(sd, f->name) : -1;
+        if (first >= 0 && &sd->methods[first] != f)
+            snprintf(core->name, sizeof(core->name), "%s_%s_%u", type_name, f->name, f->core);
+        else
+            snprintf(core->name, sizeof(core->name), "%s_%s", type_name, f->name);
+    }
     core->is_defined = true;
     core->is_static = true;
     core->ret_type = (CType){.base = TY_I64};
@@ -2500,23 +2522,20 @@ void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
             if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 0)) continue;
             int mi = sw_struct_method_index(sd, mname);
-            if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
+            if (mi >= 0 && !sd->methods[mi].is_generic) {
+                while (mi < sd->nmethods && sd->method_signatures[mi].pos != p->lex.pos) mi++;
+            }
+            if (mi < 0 || mi == sd->nmethods) sw_die(mline, "undeclared method '%s'", mname);
             SwFunc *m = &sd->methods[mi];
             if (m->is_generic) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            m->has_result = p->sig_has_result;
-            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
-            if (is_mutating != m->is_mutating)
-                sw_die(mline, "method '%s' mutating flag changed between passes", mname);
-            sw_emit_value_callable(p, sd->name, sd->type_id, m, params, ptypes,
-                                   nparams, mline, -1);
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            sw_emit_value_callable(p, sd->name, sd->type_id, m, m->pnames, m->ptypes,
+                                   m->nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
         } else {
             sw_die(p->lex.t.line, "expected a field or func in struct '%s'", sd->name);

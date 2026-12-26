@@ -120,6 +120,11 @@ separate external and local names. Calls must select a unique signature
 after accounting for omitted defaults. Type-only overloads and arbitrary
 statements in initializers are unsupported.
 
+Concrete instance methods on structs can overload by argument labels
+and parameter types. Direct calls support exact matches, promotion to
+optional parameters and trailing `nil` defaults. Generic overloads and
+overload selection through protocol requirements are unsupported.
+
 A concrete struct can define `static func ==` with two operands of its own
 type and a `Bool` result. Equality comparisons also use this implementation
 inside arrays, optionals and other equatable structs.
