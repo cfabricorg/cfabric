@@ -2454,6 +2454,7 @@ def test_cfg_skip_and_extern_crate():
         fn main() -> i32 { 0 }
     """)
     run_rs("fn main() -> i32 { if 1.25e+0_2_f64 == 125.0 { 0 } else { 1 } }")
+    run_rs("fn main() -> i32 { let n = 6. / 2.; assert!(n == 3.); for _i in 0..2 {} 0 }")
     run_rs("const TINY: f128 = 3.36210314311209350626267781732175260e-4932_f128; fn main() -> i32 { 0 }")
     err = run_rs("const N: f128 = 1.0_f128; fn main() -> i32 { N as i32 }", expect_fail=True)
     assert "binary128 lowering" in err, err

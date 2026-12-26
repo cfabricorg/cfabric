@@ -343,7 +343,11 @@ void rs_lex_next(RsLexer *lex) {
                 break;
             }
         }
-        if (base == 10 && lex_peek(lex) == '.' && isdigit((unsigned char)lex_peek_at(lex, 1))) {
+        /* A trailing dot belongs to the float unless it starts a range
+         * or introduces a field or method name. */
+        unsigned char after_dot = (unsigned char)lex_peek_at(lex, 1);
+        if (base == 10 && lex_peek(lex) == '.' && after_dot != '.' &&
+            after_dot != '_' && !isalpha(after_dot) && after_dot < 128) {
             is_float = true;
             lex_advance(lex);
             while (isdigit((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') lex_advance(lex);
