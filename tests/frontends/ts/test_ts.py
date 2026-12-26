@@ -3597,6 +3597,14 @@ def test_views_dates():
                 "1969-12-31T23:59:59.999Z 86400123 true\n")
 
 
+def test_mixed_comparisons():
+    run("--lang=ts", "-e", """
+        const a: any = [1], b: any = 2, c: any = [3, 4], text: any = "10";
+        console.log(a < b, b < c, c < b, b < text, Number(a), isFinite(c));
+        console.log(["10"] < ["2"], [] >= 0, [null] < 1);
+    """, stdout="true false false true 1 false\ntrue true true\n")
+
+
 def test_array_text():
     run("--lang=ts", "-e", """
         const a:any = [1];
@@ -5302,6 +5310,7 @@ if __name__ == "__main__":
         test_js_file_modules()
         test_dynamic_classes()
         test_views_dates()
+        test_mixed_comparisons()
         test_array_text()
         test_global_functions()
         test_nested_bindings()

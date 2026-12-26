@@ -197,6 +197,12 @@ CfTsString *__cf_ts_bigint_text(const CfTsAny *value, double radix) {
     return s;
 }
 
+CfTsString *__cf_ts_value_text(CfTsAny *value);
+
+static bool cf_ts_needs_primitive(const CfTsAny *value) {
+    return value->tag == CF_TS_ARRAY || value->tag == CF_TS_OBJECT || value->tag == CF_TS_BUFFER;
+}
+
 double __cf_ts_number(const CfTsAny *value) {
     const CfTsBigInt *b;
     CfTsString *digits;
@@ -215,8 +221,14 @@ double __cf_ts_number(const CfTsAny *value) {
         __cf_ts_string_release(s);
         return result;
     }
-    if (value->tag == CF_TS_OBJECT || value->tag == CF_TS_ARRAY || value->tag == CF_TS_BUFFER)
-        cf_ts_core_error("Number requires a primitive value");
+    if (cf_ts_needs_primitive(value)) {
+        CfTsString *text = __cf_ts_value_text((CfTsAny *)value);
+        if (!text) return 0.0 / 0.0;
+        CfTsAny *primitive = cf_ts_box_owned_string(text);
+        result = __cf_ts_number(primitive);
+        __cf_ts_any_release(primitive);
+        return result;
+    }
     if (value->tag != CF_TS_BIGINT) return cf_ts_core_numeric(value);
     b = (const CfTsBigInt *)value;
     if (!b->length) return 0;
@@ -382,16 +394,29 @@ double __cf_ts_numeric_compare(const CfTsAny *left, const CfTsAny *right) {
         b = right->as.number;
         return a == b ? 0.0 : a - b;
     }
+    /* Array and ordinary object conversions can turn both operands into
+     * strings. Choose lexical ordering only after those conversions. */
+    bool first = cf_ts_needs_primitive(left);
+    if (first || cf_ts_needs_primitive(right)) {
+        const CfTsAny *value = first ? left : right;
+        CfTsString *text = __cf_ts_value_text((CfTsAny *)value);
+        if (!text) return 0.0 / 0.0;
+        CfTsAny *primitive = cf_ts_box_owned_string(text);
+        double order = first ? __cf_ts_numeric_compare(primitive, right)
+                             : __cf_ts_numeric_compare(left, primitive);
+        __cf_ts_any_release(primitive);
+        return order;
+    }
     if (left->tag == CF_TS_STRING && right->tag == CF_TS_STRING)
         return __cf_ts_string_compare(left->as.string, right->as.string);
     if (left->tag == CF_TS_BIGINT && right->tag == CF_TS_BIGINT)
         return bi_compare((const CfTsBigInt *)left, (const CfTsBigInt *)right);
     if (left->tag == CF_TS_BIGINT)
-        return bi_compare_number((const CfTsBigInt *)left, __cf_ts_any_expect_number(right));
+        return bi_compare_number((const CfTsBigInt *)left, __cf_ts_number(right));
     if (right->tag == CF_TS_BIGINT)
-        return -bi_compare_number((const CfTsBigInt *)right, __cf_ts_any_expect_number(left));
-    a = __cf_ts_any_expect_number(left);
-    b = __cf_ts_any_expect_number(right);
+        return -bi_compare_number((const CfTsBigInt *)right, __cf_ts_number(left));
+    a = __cf_ts_number(left);
+    b = __cf_ts_number(right);
     return a == b ? 0.0 : a - b;
 }
 
