@@ -507,6 +507,10 @@ typedef struct {
     SwStruct *structs;
     SwInitializer *initializers;
     int initializer_count;
+    int module_alias_count;
+    SwLexer module_alias_rhs[SW_MAX_MODULE_ALIASES];
+    char module_alias_names[SW_MAX_MODULE_ALIASES][48];
+    int module_alias_types[SW_MAX_MODULE_ALIASES];
     int enum_count;
     SwEnum *enums;
     int class_count;
@@ -906,7 +910,7 @@ void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g, const char *name, in
 void sw_declare_generic_method(SwiftParser *p, SwFunc *m, const char *name, int owner_kind, int owner_index, int method_index, int is_mutating, int line);
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto, const char *kind, const char *name, int line);
 int sw_methods_find(SwFunc *methods, int nmethods, const char *name);
-void sw_parse_typealias(SwiftParser *p, int *naliases, char names[SW_MAX_TYPEALIASES][48], int types[SW_MAX_TYPEALIASES], int owner_line);
+void sw_parse_typealias(SwiftParser *p, int *naliases, char names[][48], int *types, int limit);
 void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm, const char *mname, int is_mutating, int line);
 void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt, SwGenMethod *gm, int line);
 void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt);

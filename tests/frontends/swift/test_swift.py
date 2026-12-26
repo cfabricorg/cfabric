@@ -609,6 +609,22 @@ print(Set(noItems).isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
 
 
+def check_module_aliases():
+    source = """public typealias Count = Int
+typealias Size = Count
+typealias Row = Box<Size>
+struct Box<T> { let value: T }
+let row: Row = Box<Int>(value: 42)
+print(row.value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    for invalid in ("typealias A = Missing", "typealias A = Int; typealias A = Bool",
+                    "typealias A = Missing<Int>", "typealias A = A"):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_function_references():
     if sys.platform != "darwin":
         return
@@ -2834,6 +2850,7 @@ def run_fast_tier(s2_cases):
     check_file_urls()
     check_uuid_sets()
     check_string_sets()
+    check_module_aliases()
     check_function_references()
     check_class_signatures()
     check_dictionary_layout()

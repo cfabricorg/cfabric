@@ -1205,7 +1205,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             sw_die(gt->line, "unterminated generic type '%s'", gt->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &gt->naliases, gt->alias_names,
-                               gt->alias_types, gt->line);
+                               gt->alias_types, SW_MAX_TYPEALIASES);
             continue;
         }
         if (gt->kind == 2) {

@@ -73,8 +73,7 @@ int sw_methods_find(SwFunc *methods, int nmethods, const char *name) {
 
 
 void sw_parse_typealias(SwiftParser *p, int *naliases,
-                               char names[SW_MAX_TYPEALIASES][48],
-                               int types[SW_MAX_TYPEALIASES], int owner_line) {
+                        char names[][48], int *types, int limit) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* typealias */
     if (p->lex.t.kind != SW_ID)
@@ -82,18 +81,42 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
     char aname[48];
     snprintf(aname, sizeof(aname), "%s", p->lex.t.text);
     sw_next(&p->lex);
+    sw_expect_sym(p, "=");
+    if (!naliases) {
+        (void)sw_parse_type(p);
+        (void)sw_accept_sym(p, ";");
+        return;
+    }
     for (int i = 0; i < *naliases; i++)
         if (!strcmp(names[i], aname))
             sw_die(line, "duplicate typealias '%s'", aname);
-    if (*naliases == SW_MAX_TYPEALIASES)
+    if (*naliases == limit)
         sw_die(line, "too many typealiases");
-    sw_expect_sym(p, "=");
-    int at = sw_parse_type(p);
-    int idx = (*naliases)++;
-    snprintf(names[idx], sizeof(names[0]), "%s", aname);
-    types[idx] = at;
+    int idx = *naliases;
+    if (naliases == &p->module_alias_count && p->lex.t.kind == SW_ID &&
+        sw_named_type(p, p->lex.t.text) < 0 && !sw_gen_type_find(p, p->lex.t.text) &&
+        strcmp(p->lex.t.text, "Set") && strcmp(p->lex.t.text, "CheckedContinuation") &&
+        strcmp(p->lex.t.text, "ContinuousClock")) {
+        /* The target may be a generic declared in a later source file. */
+        p->module_alias_rhs[idx] = p->lex;
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, "<")) {
+            int depth = 1;
+            while (depth) {
+                if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated type arguments");
+                if (sw_accept_sym(p, "<")) depth++;
+                else if (sw_accept_sym(p, ">")) depth--;
+                else sw_next(&p->lex);
+            }
+        }
+        while (sw_accept_sym(p, "?") || sw_accept_sym(p, "!") || sw_accept_sym(p, "??")) {}
+        types[idx] = -1;
+    } else {
+        types[idx] = sw_parse_type(p);
+    }
     (void)sw_accept_sym(p, ";");
-    (void)owner_line;
+    (*naliases)++;
+    snprintf(names[idx], sizeof(names[0]), "%s", aname);
 }
 
 
@@ -532,7 +555,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &en->naliases, en->alias_names,
-                               en->alias_types, line);
+                               en->alias_types, SW_MAX_TYPEALIASES);
             continue;
         }
         int is_mutating = 0;
@@ -1213,7 +1236,7 @@ void sw_struct_def(SwiftParser *p) {
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &sd->naliases, sd->alias_names,
-                               sd->alias_types, line);
+                               sd->alias_types, SW_MAX_TYPEALIASES);
             continue;
         }
         if (sw_declare_struct_method(p, sd)) continue;
@@ -2372,7 +2395,7 @@ void sw_class_def(SwiftParser *p) {
             sw_die(line, "unterminated class '%s'", cd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &cd->naliases, cd->alias_names,
-                               cd->alias_types, line);
+                               cd->alias_types, SW_MAX_TYPEALIASES);
             continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -2689,6 +2712,11 @@ int sw_native_decl(SwiftParser *p, int declare) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
+    }
+    if (!main_line && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+        sw_parse_typealias(p, declare ? &p->module_alias_count : NULL,
+                           p->module_alias_names, p->module_alias_types, SW_MAX_MODULE_ALIASES);
+        return 1;
     }
     if (main_line) {
         /* Leave the type itself to the ordinary declaration and body passes. */

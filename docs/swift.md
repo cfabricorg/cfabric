@@ -318,6 +318,13 @@ encoded byte into the 16,384-word field arena. Actor handlers allocate directly 
 a separate field arena of the same size. Neither arena reclaims space. Unsupported field encodings fail at compile time.
 Decoding and the Foundation binary ABI are unsupported.
 
+## Module type aliases
+
+Top-level `typealias` declarations can name concrete types, including
+specializations such as `typealias Row = Box<Int>`. A named target declared
+later is resolved after the declaration scan. Signatures parsed before that
+resolution still require the target to be known. Generic aliases are unsupported.
+
 ## Function references on macOS
 
 Named, noncapturing free functions of type `() -> Bool` or `() -> Int`

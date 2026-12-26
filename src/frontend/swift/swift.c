@@ -97,6 +97,13 @@ void swift_compile_pipeline(const char *source, const char *path) {
 
     for (int i = 0; i < p.gen_type_count; i++)
         sw_resolve_generic_fields(&p, &p.gen_types[i]);
+    SwLexer end = p.lex;
+    for (int i = 0; i < p.module_alias_count; i++) {
+        if (p.module_alias_types[i] >= 0) continue;
+        p.lex = p.module_alias_rhs[i];
+        p.module_alias_types[i] = sw_parse_type(&p);
+    }
+    p.lex = end;
     sw_collect_extensions(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];

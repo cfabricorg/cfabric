@@ -94,6 +94,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
     for (int i = 0; i < p->actor_count; i++)
         if (!strcmp(p->actors[i].name, name)) return p->actors[i].type_id;
+    for (int i = 0; i < p->module_alias_count; i++)
+        if (!strcmp(p->module_alias_names[i], name)) return p->module_alias_types[i];
     return -1;
 }
 
