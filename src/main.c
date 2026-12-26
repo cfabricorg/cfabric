@@ -4470,6 +4470,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    cf_safe_check_output(out_path);
     if (link_jobs != 0 && !link_mode) {
         /* --jobs means "compile these TUs concurrently"; without --link there
          * is exactly one TU, so accepting it would silently do nothing. */
@@ -4596,7 +4597,6 @@ int main(int argc, char **argv) {
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
     }
     const char *source = input_arg;
-    cf_safe_check_output(out_path);
     if (lang == CF_LANG_V && !(g_cf.cli_flags & CLI_INLINE_CODE)) {
         source = NULL; /* The V loader owns its files and accepts directories. */
     } else if (!(g_cf.cli_flags & CLI_INLINE_CODE) && !vala_input_count) {

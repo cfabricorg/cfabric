@@ -41,6 +41,17 @@ int main(int argc, char **argv) {
     for target, machine, interp_want, reloc_type in cases:
         check_target(target, machine, interp_want, reloc_type, source)
         check_debug_target(target)
+    with tempfile.TemporaryDirectory() as td:
+        asm = os.path.join(td, "labels.s")
+        obj = os.path.join(td, "labels.o")
+        with open(asm, "w") as stream:
+            stream.write(".text\n.globl first_entry\nfirst_entry: nop\n"
+                         ".globl next_entry\nnext_entry: ret\n")
+        subprocess.run([CF, "--target=aarch64-linux", "--gc-functions", "-c",
+                        "-o", obj, asm], check=True)
+        with open(obj, "rb") as stream:
+            raw = stream.read()
+        assert b"first_entry\0" in raw and b"next_entry\0" in raw
     check_x64_object()
     check_x64_many_fixups()
     check_rv64_object()

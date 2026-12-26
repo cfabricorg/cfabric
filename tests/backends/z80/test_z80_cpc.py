@@ -125,6 +125,12 @@ def reference(vram):
 def main():
     assert os.path.exists(CFABRIC), f"build cfabric first: {CFABRIC}"
     with tempfile.TemporaryDirectory() as td:
+        for ext, size in (("rom", 20000), ("sna", 35000), ("dsk", 50000)):
+            path = os.path.join(td, "oversize." + ext)
+            src = '#include <stdio.h>\nint main(void){puts("' + "a" * size + '");return 0;}'
+            r = subprocess.run([CFABRIC, "--arch=z80", "-o", path, "-"],
+                               input=src, text=True, capture_output=True)
+            assert r.returncode == 1 and not os.path.exists(path), (ext, r.stderr)
         runner = os.path.join(td, "z80_bdos_run")
         subprocess.check_call(["cc", "-O2", "-std=c99", RUNNER_C, "-o", runner])
 

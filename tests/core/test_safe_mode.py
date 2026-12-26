@@ -194,6 +194,26 @@ for path in ("../outside/evil.h", str(OUT / "evil.h"), "hidden.rs", "h.h"):
     check("V embed " + path, r.returncode == 0 if path == "h.h" else
           r.returncode != 0 and "--safe" in r.stderr, r.stderr)
 
+graph = w("graph.txt", f"crate app {OUT / 'hidden.rs'}\n")
+r = run(["--safe", "--emit-only", "--crate-graph", graph, SRC / "plain.rs"])
+check("Rust crate graph respects source roots", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+(SRC / "app").mkdir()
+(SRC / "helpers").mkdir()
+java = w("app/Main.java", "package app; import helpers.Offset; public class Main {"
+         "public static void main(String[] args){System.out.println(Offset.value());}}")
+w("helpers/Offset.java", "package helpers; public class Offset {public static int value(){return 5;}}")
+r = run(["--safe", "--emit-only", java])
+check("Java package discovery respects input directory", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+r = run(["--safe", "--safe-root", SRC, "--emit-only", java])
+check("Java package root admitted explicitly", r.returncode == 0, r.stderr)
+(OUT / "extra.dyn").write_text("END\n")
+deck = w("main.dyn", 'INCLUDE "../outside/extra.dyn"\n')
+r = run(["--safe", "--emit-only", deck])
+check("Dynamo INCLUDE respects roots", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+pkg = w("pkg.v", "#pkgconfig glib-2.0 --cflags\nfn main() {}\n")
+r = run(["--safe", "--emit-only", pkg])
+check("V package metadata blocked", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+
 # --- host tools are never spawned -------------------------------------------
 shim = TMP / "shim"
 shim.mkdir()

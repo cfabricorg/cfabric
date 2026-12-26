@@ -9,6 +9,9 @@ installed, and are reported as skipped otherwise.
     make test-windows
 """
 import os
+import re
+import struct
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -122,6 +125,69 @@ def check_gc(td):
     return ran
 
 
+def check_objects(td):
+    root = Path(td)
+
+    def build(target, name, source, *flags):
+        src = root / (name + ".c")
+        src.write_text(source)
+        path = root / name
+        p = run([CFABRIC, "--target=" + target + "-windows", *flags, "-o", path, src])
+        assert p.returncode == 0, p.stderr
+        return path
+
+    source = """
+int f(int) __asm__("real_fn");
+extern int optional(void) __attribute__((weak));
+int value;
+int *p = &value;
+int value = 7;
+int (*ref)(void) = optional;
+char flag = 1;
+int b(int x) {return f(x);}
+int c(int x) {return b(x);}
+"""
+    obj = build("x86_64", "split.obj", source, "-c", "--gc-functions")
+    p = run([LLVM_READOBJ, "--sections", "--symbols", "--relocations", obj])
+    assert p.returncode == 0, p.stderr
+    names = re.findall(r"Name: (\.(?:text|data)\$\d+) \(", p.stdout)
+    assert len(set(names)) == len(names) >= 6, p.stdout
+    assert "real_fn" in p.stdout and "WeakExternal" in p.stdout
+    assert all(int(n) % 4 == 0 for n in re.findall(r"RawDataSize: (\d+)", p.stdout))
+    assert p.stdout.rfind("StorageClass: Static") < p.stdout.find("StorageClass: External")
+    value = re.search(r"Name: value\s+Value: 0\s+Section: (\.data\$\d+)", p.stdout)
+    assert value and "IMAGE_REL_AMD64_ADDR64 " + value[1] in p.stdout, p.stdout
+
+    def entry(path):
+        image = path.read_bytes()
+        pe = struct.unpack_from("<I", image, 60)[0]
+        rva = struct.unpack_from("<I", image, pe + 40)[0]
+        text = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
+        base, _, raw = struct.unpack_from("<III", image, text + 12)
+        return image[raw + rva - base:][:32]
+
+    pointers = "int g=4; int *p[600]={" + ",".join(["&g"] * 600) + "};"
+    arm = build("aarch64", "pages.dll", pointers, "-shared")
+    words = struct.unpack("<8I", entry(arm))
+    assert words[:3] == (0x7100043F, 0x54000081, 0xF81F0FFE)
+    assert words[4:7] == (0xF84107FE, 0x52800020, 0xD65F03C0)
+    rel = run([LLVM_READOBJ, "--coff-basereloc", arm])
+    sites = [int(s, 16) for s in re.findall(r"Type: DIR64\s+Address: (0x\w+)", rel.stdout)]
+    assert len(set(sites)) == 600 and len({s >> 12 for s in sites}) == 2, rel.stderr
+    x64 = build("x86_64", "init.dll", "int g=4; int *p=&g;", "-shared")
+    assert entry(x64).startswith(bytes.fromhex("83 fa 01 0f 85"))
+
+    weak, strong = root / "weak.c", root / "strong.c"
+    weak.write_text("int g __attribute__((weak))=7;")
+    strong.write_text("int g=42;")
+    for inputs in ((weak, strong), (strong, weak)):
+        dll = root / "link.dll"
+        p = run([CFABRIC, "--target=x86_64-windows", "--link", "-shared", *inputs, "-o", dll])
+        assert p.returncode == 0, p.stderr
+        assert run([LLVM_READOBJ, "--coff-exports", dll]).stdout.count("Name: g\n") == 1
+    print("  [PASS] split COFF symbols, DLL entries, multi-page relocations and weak exports")
+
+
 def main():
     if not os.path.exists(CFABRIC):
         print("SKIP: cfabric is not built")
@@ -131,6 +197,7 @@ def main():
         return 0
 
     td = tempfile.mkdtemp(prefix="cf-windows-")
+    check_objects(td)
     failures = 0
     executed = 0
 
@@ -349,10 +416,12 @@ def main():
         hostsrc = os.path.join(td, "tlshost.c")
         hostexe = os.path.join(td, "tlshost.exe")
         with open(dllsrc, "w") as f:
-            f.write("__thread int lt = 5;\nint bump(void) { return ++lt; }\n")
+            f.write("_Alignas(64) _Thread_local int lt = 5;\nint bump(void) { return ++lt; }\n")
         p = run([CFABRIC, "--target=x86_64-windows", "-shared", "-o", dll, dllsrc])
         if p.returncode != 0:
             raise AssertionError(p.stderr)
+        info = run([LLVM_READOBJ, "--coff-exports", "--coff-tls-directory", dll])
+        assert "Name: lt" not in info.stdout and "IMAGE_SCN_ALIGN_64BYTES" in info.stdout
         with open(hostsrc, "w") as f:
             f.write(
                 'extern void *LoadLibraryA(const char *);\n'
@@ -361,6 +430,7 @@ def main():
                 'int main(void) {\n'
                 '    void *h = LoadLibraryA("cfwin_tls.dll");\n'
                 '    if (!h) return 1;\n'
+                '    if (GetProcAddress(h, "lt")) return 3;\n'
                 '    int (*fn)(void) = (int (*)(void))GetProcAddress(h, "bump");\n'
                 '    if (!fn) return 2;\n'
                 '    printf("dlltls=%d %d\\n", fn(), fn());\n'

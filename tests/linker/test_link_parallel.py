@@ -167,8 +167,7 @@ def main():
         else:
             print("  [PASS] data-slice overflow falls back and runs")
 
-        # Relocation-slot overflow: 600 extern call sites in one TU, more than
-        # one result slot records.  Must fall back and produce the output.
+        # A TU with more than 512 relocations should still link in parallel.
         many = os.path.join(td, "many.c")
         lines = ["#include <stdio.h>", "int many(void) {"]
         lines += ['    printf("%d\\n", %d);' % (k, k) for k in range(600)]
@@ -184,12 +183,11 @@ def main():
             print("  [FAIL] relocation overflow: rc=%d lines=%d err=%r"
                   % (r.returncode, len(r.stdout.split()), r.stderr.strip()[-300:]))
             fails += 1
-        elif "[par] fallback" not in r.stderr:
-            print("  [FAIL] relocation overflow did not fall back: %s"
-                  % r.stderr.strip()[-300:])
+        elif "[par] linked" not in r.stderr or "[par] fallback" in r.stderr:
+            print("  [FAIL] many relocations forced fallback: %s" % r.stderr.strip()[-300:])
             fails += 1
         else:
-            print("  [PASS] relocation-slot overflow falls back and runs")
+            print("  [PASS] parallel link handles 600 extern calls in one TU")
 
         # Function pointers stored in a global table in another TU.  The table
         # is initialised through OP_CORE_ADDR, so a worker that emits it before

@@ -44,6 +44,7 @@ def compile_image(td, arch, ext, src, flags=()):
     args = [CFABRIC, f"--arch={arch}", *flags, str(source), "-o", str(path)]
     subprocess.run(args, check=True, cwd=td)
     if ext == "exe":
+        assert path.stat().st_size % 512 == 0
         (check_mz16 if arch == "8086" else check_mz)(path)
     return path.read_bytes()
 
@@ -94,12 +95,17 @@ def main():
             assert piped.read_bytes() == image
             header = 32 if ext == "exe" else 0
             code = bytes.fromhex(" ".join(instructions))
-            assert image[header:] == code + TEXT, image.hex()
+            payload = code + TEXT
+            if header:
+                assert len(image) == 512
+                payload = payload.ljust(480, b"\0")
+            assert image[header:] == payload, image.hex()
             print(f"{arch:9} .{ext}  {len(instructions)} instructions  "
-                  f"{len(code)} code + {len(TEXT)} text + {header} header = {len(image)} bytes")
+                  f"{len(code)} code + {len(TEXT)} text + {header} header + {len(payload) - len(code) - len(TEXT)} padding = {len(image)} bytes")
             verify(arch, image, TEXT[:-1], 0)
             end = compile_image(td, arch, ext, "int main(void) {return 7;}", flags=flags)
-            assert end[header:] == bytes.fromhex("210700c9" if arch == "z80" else "b8074ccd21")
+            expected = bytes.fromhex("210700c9" if arch == "z80" else "b8074ccd21")
+            assert end[header:] == (expected.ljust(480, b"\0") if header else expected)
             dynamic = compile_image(td, arch, ext, DYNAMIC, flags=flags)
             verify(arch, dynamic, b"hi $\r\nhi $\r\n!", 8)
             dollar = compile_image(td, arch, ext, HELLO.replace("Hello, world!", "$5"), flags=flags)
@@ -116,8 +122,20 @@ def main():
         bss = 'volatile int x[2048]; int main(void) {return x[2047] == 0 ? 42 : 1;}'
         for arch, ext in [("i386-dos", "exe"), ("8086", "com"), ("8086", "exe")]:
             image = compile_image(td, arch, ext, bss)
-            assert len(image) < 1024
+            assert len(image) <= 1024
             verify(arch, image, b"", 42)
+        frame = """volatile char global[40000];
+int main(void) {
+    volatile char local[30000];
+    global[39999] = 42;
+    for (int i = 0; i < 30000; ++i) local[i] = 1;
+    return global[39999];
+}"""
+        verify("i386-dos", compile_image(td, "i386-dos", "exe", frame), b"", 42)
+        for ext in ("com", "exe"):
+            r = subprocess.run([CFABRIC, "--arch=8086", "-o", td / ("frame." + ext), "-"],
+                               input=frame, text=True, capture_output=True)
+            assert r.returncode == 1 and "stack" in r.stderr, r.stderr
         preload = '#pragma cf dos preload "DATA.BIN"\nint main(void){return *(volatile char *)0x4a0;}'
         image = compile_image(td, "i386-dos", "exe", preload)
         assert b"DATA.BIN" in image and b"\xcd\x10" not in image

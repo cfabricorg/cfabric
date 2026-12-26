@@ -7,6 +7,7 @@ non-existent directory, checks the executable, its ad-hoc signature, and runs
 it.  It also checks direct object output and --gc-functions symbol pruning.
 """
 import os
+from pathlib import Path
 import platform
 import shutil
 import struct
@@ -81,6 +82,32 @@ def check_x64_gc(td):
     assert r.returncode != 0 and "--link does not support --gc-functions" in r.stderr, r
 
 
+def check_imports(td):
+    root = Path(td)
+    exe = root / "imports"
+    src = root / "imports.c"
+    src.write_text("""
+extern int optind;
+int *volatile saved = &optind + 1;
+extern int missing(void) __attribute__((weak));
+int (*volatile ptr)(void) = missing;
+int main(void) { return saved != &optind + 1 || ptr != 0; }
+""")
+    p = run([CF, "--target=aarch64-macos", "--exe", "-o", exe, src])
+    assert p.returncode == 0, p.stderr
+    assert struct.unpack_from("<I", exe.read_bytes(), 24)[0] & 0x10000
+    assert run([exe]).returncode == 0
+    a, b = root / "a.c", root / "b.c"
+    a.write_text("int __attribute__((weak)) f(void){return 1;}")
+    b.write_text("int f(void){return 2;}")
+    src.write_text("int f(void); int main(void){return f()-2;}")
+    for inputs in ((a, b), (b, a)):
+        p = run([CF, "--target=aarch64-macos", "--link", *inputs, src, "-o", exe])
+        assert p.returncode == 0 and run([exe]).returncode == 0, p.stderr
+    assert run([CF, "--target=aarch64-freebsd", "--link", a, src]).returncode == 1
+    print("[PASS] Mach-O imported pointer addends, weak imports and strong definitions")
+
+
 def main():
     if not os.path.exists(CF):
         print("[SKIP] cfabric not built")
@@ -92,6 +119,9 @@ def main():
     if sys.platform != "darwin" or platform.machine() != "arm64":
         print("[SKIP] self-contained Mach-O arm64 tests require macOS arm64")
         return 0
+
+    with tempfile.TemporaryDirectory() as td:
+        check_imports(td)
 
     source = r'''
 #include <stdio.h>

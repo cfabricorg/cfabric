@@ -132,6 +132,10 @@ def main():
         assert "IMAGE_FILE_MACHINE_ARM64" in r.stdout
         assert "IMAGE_REL_ARM64_BRANCH26" in r.stdout
         assert "Name: main" in r.stdout and "Name: printf" in r.stdout
+        bss = build(td, "aarch64-windows", ["-c"],
+                    "static int cells[20]; int next(void){return ++cells[0];}", "bss.obj", env)
+        r = run([READOBJ, "--sections", "--symbols", bss])
+        assert r.returncode == 0 and "Section: .bss (4)" in r.stdout, r.stdout
         multi = os.path.join(td, "arm64multi.exe")
         a = os.path.join(td, "arm64_lib.c")
         b = os.path.join(td, "arm64_main.c")
@@ -181,6 +185,9 @@ def main():
         with open(b, "w") as f: f.write(other)
         r = run([CF, "--target=i386-windows", "--link", "-o", xmulti, a, b], env=env)
         assert r.returncode == 0, r.stderr
+        r = run([CF, "--target=i386-windows", "--link", "--gc-functions", "-o", xmulti, a, b], env=env)
+        assert r.returncode == 0, r.stderr
+        assert "IMAGE_FILE_MACHINE_I386" in run([READOBJ, "--file-headers", xmulti]).stdout
         tls_src = ('#include <stdio.h>\n'
                    '__thread int t = 5;\n'
                    'static _Thread_local int z;\n'

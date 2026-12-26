@@ -336,8 +336,9 @@ static void parse_alignment_spec(DeclAttributes *attrs, bool standard) {
                                                     : cf_parse_const_expr();
     expect_tok(TOK_RPAREN, "')' after alignment");
     if (standard && value == 0) return;
-    if (value < 1 || value > 16 || (value & (value - 1)))
-        cf_die((int)cur_line(), "alignment must be a power of two from 1 to 16");
+    int limit = cf_target_windows() && g_cf.target_arch == ARCH_X64 ? 128 : 16;
+    if (value < 1 || value > limit || (value & (value - 1)))
+        cf_die((int)cur_line(), "alignment must be a power of two from 1 to %d", limit);
     if (value > attrs->alignment) attrs->alignment = (uint8_t)value;
 }
 
@@ -441,7 +442,8 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                 attrs->packed = true;
             } else if (cf_str_eq(name, CF_STR_LIT("visibility")) && attrs) {
                 attrs->visibility = cf_merge_visibility(attrs->visibility, parse_visibility());
-            } else if (cf_str_eq(name, CF_STR_LIT("weak")) && (g_cf.cli_flags & CLI_HOSTED_OBJ)) {
+            } else if (cf_str_eq(name, CF_STR_LIT("weak")) &&
+                       ((g_cf.cli_flags & CLI_HOSTED_OBJ) || (cf_target_windows() && cf_link_active()))) {
                 if (attrs) attrs->weak = true;
             } else if (cf_str_eq(name, CF_STR_LIT("noinline"))) {
                 if (attrs) attrs->no_inline = true;

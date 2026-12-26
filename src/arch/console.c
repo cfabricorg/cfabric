@@ -188,10 +188,14 @@ void cf_write_console_program(const char *path) {
     FILE *f = fopen(path, "wb");
     if (!f) cf_die(0, "cannot open '%s': %s", path, strerror(errno));
     bool ok = true;
+    uint8_t zeros[512] = {0};
+    uint32_t padding = 0;
     if (cf_target_dos32() || g_cf.i8086_exe) {
-        /* Reserve a stack after the last loaded paragraph, outside the file. */
-        ok = cf_write_mz_header(f, g_cf.jit_len, 32, (g_cf.jit_len + 15) / 16, 512);
+        padding = (512u - (32u + g_cf.jit_len) % 512u) % 512u;
+        uint32_t module = g_cf.jit_len + padding;
+        ok = cf_write_mz_header(f, module, 32, module / 16, 512);
     }
     if (ok) ok = fwrite(g_cf.jit_buf, 1, g_cf.jit_len, f) == g_cf.jit_len;
+    if (ok && padding) ok = fwrite(zeros, 1, padding, f) == padding;
     if (fclose(f) != 0 || !ok) cf_die(0, "failed writing '%s'", path);
 }

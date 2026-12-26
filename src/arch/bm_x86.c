@@ -215,7 +215,9 @@ void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t c
     uint32_t data_base = (str_base + str_len + 15u) & ~15u;
     if (data_base < after_info && data_base + data_used > DOS_INFO) data_base = after_info;
     uint32_t image_end = stored ? data_base + stored : str_base + str_len;
+    image_end = ((image_end + 32u + 511u) & ~511u) - 32u;
     uint32_t free_off = (data_base + data_used + 15u) & ~15u;
+    if (free_off < image_end) free_off = image_end;
     if (free_off < after_info) free_off = after_info;
     uint32_t stack_base = free_off + (preload ? 0x10000u : 0);
     if (g_cf.dos_stack_bytes > 0x90000u) cf_die(0, "dos32: stack too large");
@@ -238,7 +240,6 @@ void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t c
         init_addr = zero_off;
     }
 
-    image_end = ((image_end + 32u + 511u) & ~511u) - 32u;
     uint8_t *image = calloc(1, image_end);
     if (!image) cf_die(0, "dos32: out of memory for image");
     memcpy(image, stub, stub_len);

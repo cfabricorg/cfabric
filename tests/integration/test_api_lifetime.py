@@ -116,6 +116,28 @@ def test_limits():
         assert link('int x;', defs=[bad]) == -1 and b'definition 1' in lib.cf_last_error()
 
 
+def test_parallel_setting():
+    source = b"""
+    void work(int *out, int n, int base) {
+        for (int y = 0; y < n; y++) {
+            int acc = 0;
+            for (int x = 0; x < 4000; x++) acc += (y * x + base) & 31;
+            out[y] = acc;
+        }
+    }
+    """
+    sizes = []
+    for jobs in (0, 4, 0):
+        lib.cf_set_parallel_threads(jobs)
+        assert lib.cf_compile(source) == 0, lib.cf_last_error()
+        sizes.append(lib.cf_code_bytes())
+        work = c.CFUNCTYPE(None, c.POINTER(c.c_int), c.c_int, c.c_int)(lib.cf_get_fn(b'work'))
+        out = (c.c_int * 64)()
+        work(out, len(out), 7)
+        assert out[0] == 28000 and out[1] == 62000
+    assert sizes[0] == sizes[2] and sizes[1] != sizes[0], sizes
+
+
 def test_sessions():
     from concurrent.futures import ThreadPoolExecutor
     assert lib.cf_compile(b'int legacy(void){return 3;}') == 0
@@ -200,5 +222,6 @@ if __name__ == '__main__':
     test_linked_data()
     test_options()
     test_limits()
+    test_parallel_setting()
     test_sessions()
     test_diagnostics()

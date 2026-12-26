@@ -115,6 +115,27 @@ def main():
         assert "__bss_start" in syms, syms
         boot(tools, path("k.elf"))
 
+        # Narrow REL fields at the very end of a section must retain their
+        # implicit addends. Both absolute symbols lie at misleading addresses.
+        with open(path("fields.asm"), "w") as out:
+            out.write("section .text\nglobal _start\nextern zero\n_start:\n"
+                      "dw zero+0x1234\ndb zero+0x56\n")
+        r = run([tools["nasm"], "-f", "elf32", "fields.asm", "-o", "fields.o"], cwd=td)
+        assert r.returncode == 0, r.stderr
+        args = [CF, "--linker=cfabric", "--arch=i686", "--defsym=zero=0",
+                "--defsym=inside=0x100000", "-o", path("fields.elf"), path("fields.o")]
+        r = run(args)
+        assert r.returncode == 0, r.stderr
+        syms = run([readelf, "-s", path("fields.elf")]).stdout
+        for symbol in ("zero", "inside"):
+            assert any("ABS" in line and line.rstrip().endswith(" " + symbol)
+                       for line in syms.splitlines()), syms
+        with open(path("fields.elf"), "rb") as image:
+            image.seek(0x1000)
+            assert image.read(3) == b"\x34\x12\x56"
+        r = run(args[:3] + ["--defsym=big=0x100000000", "--entry=big"] + args[3:])
+        assert r.returncode != 0 and "32 bits" in r.stderr, r.stderr
+
         # 2. Archive member link: a.o through liba.a.
         r = run([ar, "rcs", path("liba.a"), path("a.o")])
         assert r.returncode == 0, r.stderr
