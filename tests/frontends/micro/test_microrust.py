@@ -992,6 +992,16 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def { ($n:ident) => (pub fn $n() -> i32 { 42 }); }
+        macro_rules! inc { ($n:ident) => { $n += 1 }; }
+        mod outer { pub mod inner { def!(answer); } }
+        fn main() -> i32 {
+            let mut n = 0;
+            inc!(n);
+            outer::inner::answer() - n - 41
+        }
+    """)
+    run_rs("""
         macro_rules! def {
             ($($name:ident: add($v:expr);)*) => (
                 $( fn $name() -> i32 { $v } )*

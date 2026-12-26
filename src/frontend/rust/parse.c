@@ -5168,7 +5168,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         if (out) out[0] = '\0';
         bool did_expand = false;
         const char *p = cur_src;
-        size_t brace_depth = 0;
+        size_t brace_depth = 0, module_depth = 0;
+        bool module_name = false, module_body = false;
     while (*p) {
         if (p[0] == '/' && p[1] == '/') {
             const char *cs = p;
@@ -5277,6 +5278,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             const char *is = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t il = (size_t)(p - is);
+            if (brace_depth == module_depth) {
+                module_body = module_name;
+                module_name = il == 3 && !memcmp(is, "mod", 3);
+            }
             const char *open = p;
             if (*open == '!') {
                 open++;
@@ -5313,9 +5318,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                     macro_render(&out, &olen, &ocap, r->body,
                                  r->body + r->body_len, &bindings, NULL);
-                    /* At file scope the semicolon terminates the macro call,
+                    /* At module scope the semicolon terminates the macro call,
                      * not the generated item. Keep statement terminators. */
-                    if (!brace_depth && close != '}') {
+                    if (brace_depth == module_depth && close != '}') {
                         const char *end = p;
                         while (isspace((unsigned char)*end)) end++;
                         if (*end == ';') p = end + 1;
@@ -5327,8 +5332,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             mb_grow_copy(&out, &olen, &ocap, original, (size_t)(p - original));
             continue;
         }
-        if (*p == '{') brace_depth++;
-        else if (*p == '}' && brace_depth) brace_depth--;
+        if (*p == '{') {
+            if (module_body && brace_depth == module_depth) module_depth++;
+            brace_depth++;
+        } else if (*p == '}' && brace_depth) {
+            if (brace_depth == module_depth) module_depth--;
+            brace_depth--;
+        }
+        if (!isspace((unsigned char)*p)) module_name = module_body = false;
         mb_grow_copy(&out, &olen, &ocap, p, 1);
         p++;
     }
