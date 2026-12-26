@@ -651,9 +651,9 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
 
 
 SwVal sw_literal_value(SwiftParser *p, const SwToken *tok, int line) {
-    if (!tok->closing) return sw_string_value(p, tok->text, (int)tok->value, line);
-    SwLexer literal = {.src = p->lex.src, .pos = tok->raw_pos, .line = tok->line + 1};
-    char buf[SW_MAX_MULTILINE + 1];
+    if (tok->value <= SW_MAX_STRING) return sw_string_value(p, tok->text, (int)tok->value, line);
+    SwLexer literal = {.src = p->lex.src, .pos = tok->raw_pos, .line = tok->line + !!tok->closing};
+    char buf[SW_MAX_LONG_STRING + 1];
     int len;
     sw_lex_string_chunk(&literal, tok->closing, buf, &len);
     return sw_string_value(p, buf, len, line);
@@ -666,7 +666,7 @@ SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
     }
     p->lex.pos = tok.raw_pos;
     p->lex.line = tok.line + !!tok.closing;
-    char buf[SW_MAX_MULTILINE + 1];
+    char buf[SW_MAX_LONG_STRING + 1];
     int len;
     int more = sw_lex_string_chunk(&p->lex, tok.closing, buf, &len);
     SwVal acc = sw_string_value(p, buf, len, tok.line);

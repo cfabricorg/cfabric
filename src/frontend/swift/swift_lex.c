@@ -79,7 +79,7 @@ static int sw_closing(const char *src, int pos, int line) {
  * interpolations can use the normal expression parser. */
 int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
     const char *s = l->src;
-    int cap = closing ? SW_MAX_MULTILINE : SW_MAX_STRING;
+    int cap = SW_MAX_LONG_STRING;
     int indent = closing, n = 0;
     while (indent && (s[indent - 1] == ' ' || s[indent - 1] == '\t')) indent--;
     if (closing && (!indent || s[indent - 1] != '\n'))
@@ -147,10 +147,8 @@ append:
 }
 
 static void sw_scan_literal(SwLexer *l, SwToken *t) {
-    char buf[SW_MAX_MULTILINE + 1];
+    char buf[SW_MAX_LONG_STRING + 1];
     if (sw_triple(l->src + l->pos)) {
-        /* The declaration pass visits literals before storage is allocated. */
-        if (l->string_limit) *l->string_limit = SW_MAX_MULTILINE;
         l->pos += 3;
         if (l->src[l->pos] == '\r') l->pos++;
         if (l->src[l->pos] != '\n')
@@ -164,7 +162,13 @@ static void sw_scan_literal(SwLexer *l, SwToken *t) {
     t->raw_pos = l->pos;
     t->kind = SW_STR;
     int len;
-    while (sw_lex_string_chunk(l, t->closing, t->closing ? buf : t->text, &len)) {
+    int literal_bytes = 0;
+    for (;;) {
+        int more = sw_lex_string_chunk(l, t->closing, buf, &len);
+        literal_bytes += len;
+        if (literal_bytes > SW_MAX_LONG_STRING)
+            sw_die(t->line, "literal chunks exceed the %d-byte limit", SW_MAX_LONG_STRING);
+        if (!more) break;
         t->interp = 1;
         int depth = 1;
         while (depth) {
@@ -181,6 +185,11 @@ static void sw_scan_literal(SwLexer *l, SwToken *t) {
             l->pos++;
         }
     }
+    /* The declaration pass visits literals before storage is allocated.
+     * Keep small constants inline, replay long ones from raw_pos on use. */
+    if (l->string_limit && (t->closing || literal_bytes > SW_MAX_STRING))
+        *l->string_limit = SW_MAX_LONG_STRING;
+    if (!t->interp && len <= SW_MAX_STRING) memcpy(t->text, buf, len + 1);
     t->value = len;
 }
 

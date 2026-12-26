@@ -519,6 +519,16 @@ print(nan > 0.1)
         assert r.returncode != 0, bad
 
 
+def check_long_strings():
+    prefix = "abc" * 40
+    source = ('enum Note { static let message = "' + prefix + '" }\n'
+              'let offset = 123\nprint("' + prefix + r'\(offset)\(Note.message)")')
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == prefix + "123" + prefix + "\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", 'enum E: String { case value = "' + prefix + '" }')
+    assert r.returncode != 0 and "enum raw value exceeds" in r.stderr, r.stderr
+
+
 def check_multiline_strings():
     source = r'''enum Prompts {
     static let template = """
@@ -1568,6 +1578,7 @@ def run_fast_tier(s2_cases):
     check_unicode_strings()
     check_static_overloads()
     check_double_arithmetic()
+    check_long_strings()
     check_multiline_strings()
     check_json_encoder()
     check_trimming()
@@ -1871,8 +1882,8 @@ def run_fast_tier(s2_cases):
         ("print(\"\\u{}\")", "empty Unicode escape"),
         ("let s = \"\\q\"; print(1)", "unknown escape"),
         ("let s = \"abc\nprint(1)", "unterminated string literal"),
-        ("let s = \"" + "a" * 65 + "\"; print(1)",
-         "string literal exceeds the 64-character limit"),
+        ("let s = \"" + "a" * 1025 + "\"; print(1)",
+         "string literal exceeds the 1024-character limit"),
         ("let s = \"a\" * \"b\"; print(1)",
          "operator '*' is not supported for String"),
         ("let s = \"a\" + 1; print(1)",
