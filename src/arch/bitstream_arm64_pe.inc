@@ -131,6 +131,11 @@ static void arm_pe_padded(FILE *f, const uint8_t *data, uint32_t size, uint32_t 
     cf_write_zeros(f, raw_size - size);
 }
 
+static int arm_pe_compare_rva(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
 static int arm_pe_export_cmp(const void *a, const void *b) {
     return strcmp(((const ArmPeExport *)a)->name, ((const ArmPeExport *)b)->name);
 }
@@ -308,24 +313,46 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     uint32_t tls_size = has_tls ? arm_pe_align(tls_dir_off + 40u, 16u) : 0u;
 
     /* ---- Base relocations for absolute data pointers -------------------- */
-    uint32_t nrel = 0;
-    for (uint32_t ri = 0; ri < obj->sections[M_DATA].header.nreloc; ri++) {
-        struct relocation_info r = obj->sections[M_DATA].relocs[ri];
-        if (r.r_type == ARM64_RELOC_UNSIGNED) nrel++;
-    }
     uint8_t *reloc_buf = NULL;
     uint32_t reloc_size = 0;
-    if (dll && nrel) {
-        reloc_size = 8u + arm_pe_align(nrel * 2u, 4u);
-        reloc_buf = calloc(1, reloc_size);
-        if (!reloc_buf) cf_die(0, "cannot allocate ARM64 base relocations");
-    }
 
     /* ---- Section RVAs and VAs ------------------------------------------ */
     uint32_t text_rva = ARM_PE_SECTION;
     uint32_t rdata_rva = arm_pe_align(text_rva + text_size, ARM_PE_SECTION);
     uint32_t data_rva = arm_pe_align(rdata_rva + rdata_size, ARM_PE_SECTION);
     uint32_t tls_rva = has_tls ? arm_pe_align(data_rva + data_total, ARM_PE_SECTION) : 0u;
+    if (dll && obj->sections[M_DATA].header.nreloc) {
+        MachSection *sec = &obj->sections[M_DATA];
+        uint32_t *sites = calloc(sec->header.nreloc, sizeof(*sites));
+        if (!sites) cf_die(0, "cannot allocate ARM64 relocation sites");
+        uint32_t count = 0;
+        for (uint32_t i = 0; i < sec->header.nreloc; i++) {
+            struct relocation_info r = sec->relocs[i];
+            if (r.r_type != ARM64_RELOC_UNSIGNED) continue;
+            uint32_t off = (uint32_t)r.r_address;
+            if (off > data_size || data_size - off < 8)
+                cf_die(0, "ARM64 base relocation outside data");
+            sites[count++] = data_rva + off;
+        }
+        qsort(sites, count, sizeof(*sites), arm_pe_compare_rva);
+        /* At most one page header, DIR64 entry and padding per site. */
+        if (count > UINT32_MAX / 12) cf_die(0, "too many ARM64 base relocations");
+        reloc_buf = calloc(count ? count : 1, 12);
+        if (!reloc_buf) cf_die(0, "cannot allocate ARM64 base relocations");
+        for (uint32_t i = 0; i < count;) {
+            uint32_t page = sites[i] & ~4095u;
+            uint32_t start = reloc_size;
+            arm_pe_put32(reloc_buf + start, page);
+            reloc_size += 8;
+            do {
+                arm_pe_put16(reloc_buf + reloc_size, 0xa000u | (sites[i++] & 4095u));
+                reloc_size += 2;
+            } while (i < count && (sites[i] & ~4095u) == page);
+            reloc_size = arm_pe_align(reloc_size, 4);
+            arm_pe_put32(reloc_buf + start + 4, reloc_size - start);
+        }
+        free(sites);
+    }
     uint32_t reloc_rva = arm_pe_align(has_tls ? tls_rva + tls_size : data_rva + data_total,
                                       ARM_PE_SECTION);
     uint32_t image_end = has_tls ? tls_rva + tls_size : data_rva + data_total;
@@ -379,7 +406,6 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
     }
 
     /* ---- Apply relocations --------------------------------------------- */
-    uint32_t rel_next = 0;
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         MachSection *sec = &obj->sections[si];
         if (si == M_BSS || si == M_TLV || si == M_TLS) continue;
@@ -433,9 +459,6 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
                 }
                 uint64_t val = S + field + (uint64_t)addend;
                 mx_put64(loc, val);
-                if (reloc_size && rel_next < nrel)
-                    arm_pe_put16(reloc_buf + 8u + rel_next * 2u,
-                                 (uint16_t)((10u << 12) | ((data_rva + addr) & 0xfffu))), rel_next++;
                 break;
             }
             case ARM64_RELOC_BRANCH26: {
@@ -572,11 +595,6 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
             memcpy(rdata + ename_off[i], exports[i].name, strlen(exports[i].name) + 1);
         }
     }
-    if (reloc_buf) {
-        arm_pe_put32(reloc_buf, data_rva);
-        arm_pe_put32(reloc_buf + 4, reloc_size);
-    }
-
     /* ---- PE headers ----------------------------------------------------- */
     uint32_t text_raw = arm_pe_align(text_size, ARM_PE_FILE_ALIGN);
     uint32_t rdata_raw = arm_pe_align(rdata_size, ARM_PE_FILE_ALIGN);
