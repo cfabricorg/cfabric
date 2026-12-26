@@ -104,6 +104,34 @@ print(child.count)
         assert r.returncode != 0 and message in r.stderr, r.stderr
 
 
+def check_value_arrays():
+    r = compiler("--lang=swift", "-e", """struct Chat: Equatable { let messages: [Message] }
+struct Message: Equatable { let title: String; let id: Int }
+let a = Message(title: "x", id: 2)
+let b = Message(title: "y", id: 7)
+let chat = Chat(messages: [a, b])
+print(chat.messages[1].title)
+print(chat == Chat(messages: [a, b]))
+print(chat != Chat(messages: [b, a]))
+for msg in chat.messages { print(msg.id) }
+let empty = Chat(messages: [])
+print(empty.messages.isEmpty)
+print(empty.messages == [])
+var text = "first"
+let names: [String] = [text, "second"]
+text = "changed"
+print(names[0])
+print(names.count)
+let flags: [Bool] = [true, false]
+print(flags[1])
+var xs: [Int] = []
+xs.append(3)
+print(xs)
+print(xs != [])
+""")
+    assert r.returncode == 0 and r.stdout == "y\ntrue\ntrue\n2\n7\ntrue\ntrue\nfirst\n2\nfalse\n[3]\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_dictionaries():
     r = compiler("--lang=swift", "-e", 'var d = ["a": "x"]; print(d); print(d.values); d.removeAll(); print(d)')
     assert r.returncode == 0 and r.stdout == '["a": "x"]\n["x"]\n[:]\n', (r.stdout, r.stderr)
@@ -629,6 +657,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_continuations()
     check_protocol_inheritance()
+    check_value_arrays()
     check_dictionaries()
     check_json_encoder()
     check_trimming()
@@ -820,10 +849,8 @@ def run_fast_tier(s2_cases):
          "array method 'append' requires an array variable"),
         ("struct S { var a: [Int]; func f() { self.a.append(1) } }; print(1)",
          "mutating self in struct/enum methods requires 'mutating'"),
-        ("var a: [Int] = []; print(1)",
-         "empty array literals are not in the S6a subset"),
-        ("var a: [Bool] = [true]; print(1)",
-         "array element type must be Int"),
+        ("let a = []; print(1)", "cannot infer"),
+        ("var a: [Bool] = [true, 2]; print(1)", "array elements have different types"),
         ("struct S { var a: [Int] }; var s = S(a: [1]); "
          "func f(_ a: inout [Int]) {}; f(&s.a); print(1)",
          "'&' requires an array variable"),

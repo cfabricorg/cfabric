@@ -959,7 +959,8 @@ void sw_for(SwiftParser *p) {
     }
     int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
     int data = iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA;
-    if (sw_is_array(p, iter.type) || values || data) {
+    int typed = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUE_ARRAY;
+    if (sw_is_array(p, iter.type) || values || data || typed) {
         if (iter.n != 2) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
         sw_write_slot(idx_slot, sw_const(0));
@@ -977,10 +978,10 @@ void sw_for(SwiftParser *p) {
                 (int32_t)end_label);
         unsigned before_bind = p->var_count;
         if (strcmp(name, "_")) {
-            int type = values ? p->types[iter.type].inner : SW_TYPE_INT;
+            int type = (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
             int offset = values ? sw_type_nvals(p, p->types[iter.type].ref) : 0;
             SwVal item = {.type = type, .n = sw_type_nvals(p, type)};
-            uint16_t position = values ? sw_node(OP_MUL, FLAG_PURE, 0, idx,
+            uint16_t position = (values || typed) ? sw_node(OP_MUL, FLAG_PURE, 0, idx,
                 sw_const(offset + item.n), WIRE_NONE, 0) : idx;
             uint16_t addr = sw_array_elem_addr(p, iter.w[0], position, line);
             for (int j = 0; j < item.n; j++)
@@ -1283,6 +1284,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
             if (sw_is_array(p, declared) && sw_is_array(p, value.type))
                 declared = value.type;
         } else {
+            if (value.type == SW_TYPE_EMPTY_ARRAY)
+                sw_die(line, "cannot infer element type of empty array");
             if (value.type < 0)
                 sw_die(line, "cannot infer the type of 'nil'/'.none'/'.some(nil)'");
             if (pat.nodes[root].kind == 1 && !sw_is_struct(p, value.type))

@@ -27,7 +27,10 @@ Run these from the repository root. Each file also runs with Apple Swift.
 
 Pass consecutive Swift paths in declaration order, for example
 `./cfabric -o app Index.swift main.swift`. The driver reads up to 256 files
-(4 MiB combined) into one compilation unit. Types must precede their uses.
+(4 MiB combined) into one compilation unit. A struct field can refer to
+a later named type directly, as an optional or as an array element. Declare
+dependencies before the first use that needs the complete layout, such as a
+function parameter. Recursive value layouts are rejected.
 Diagnostics identify the original path and line. Use `--` before program
 arguments that end in `.swift`. This mode shares a single visibility scope
 and entry point. It does not produce a Swift module for Apple tools.
@@ -35,7 +38,11 @@ and entry point. It does not produce a Swift module for Apple tools.
 The frontend accepts `public`, `internal`, `private` and `fileprivate` access
 modifiers and `final class` declarations. `Sendable` and `@unchecked Sendable`
 are marker conformances only. CFabric does not verify thread safety or actor
-isolation. Static enum functions use qualified calls such as `Index.get(1)`.
+isolation. Concrete enums, classes and structs support static functions and
+`static let` constants with integer, Boolean and plain string literals.
+Use qualified calls such as `Index.get(1)`. Static methods can reference
+sibling members directly or through `Self`. Static constants are excluded
+from instance layout and encoding.
 A guard can bind optionals and must have a single return in its else block.
 Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
 The `UInt64` subset includes `min`, `max`, unsigned division, remainder,
@@ -44,7 +51,8 @@ to the nonnegative signed 64-bit range before applying unary minus.
 Integer ranges support `contains`, and ternary expressions evaluate only the
 selected arm.
 
-To compare the unmodified MaiCore list index resolver with Apple Swift
+To compare the MaiCore list index resolver and selected chat and signal
+declarations with Apple Swift
 and collect the first diagnostic for each Swift file, run the opt-in check
 from the repository root with a trusted pmai checkout.
 
@@ -125,6 +133,9 @@ indefinitely. The implementation uses CFabric's object arena and does not
 provide Apple's task scheduler, arbitrary thrown errors or Swift ABI interop.
 
 ## macOS frameworks and C calls
+
+With `import Foundation`, ASCII strings support `trimmingCharacters(in:)`
+with `.whitespaces`, `.newlines` or `.whitespacesAndNewlines`.
 
 The [dice example](../examples/swift/dice.swift) uses the same source with
 CFabric and Apple Swift. Run these commands from the repository root on macOS.
@@ -325,6 +336,10 @@ S2 additions:
   default field values and construction beyond the instance bounds are
   diagnosed. There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
+- Arrays of `String`, `Bool`, `UInt64`, `UUID` and concrete struct values use
+  immutable storage in the field arena. They support indexing, `count`,
+  `isEmpty`, iteration, printing and equality for equatable elements.
+  A typed empty array can use `[]`. Only integer arrays support mutation.
 - arrays (S6a/S6b/S6c/S6d/S6e/S6f): bounded `[Int]` values, array literals such as
   `[1, 2, 3]`, explicit `[Int]` annotations, `.count`, dynamic subscript reads
   and writes (`a[i]`, `a[i] = value`), and value-semantics copies

@@ -70,7 +70,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_DATA) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_DATA || t->kind == SW_T_VALUE_ARRAY) return 2;
     return 1;
 }
 
@@ -400,6 +400,14 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         sw_die(line, "'&' is only supported for 'inout [Int]' parameters of "
                "free functions in the S6d subset");
     SwType *wt = &p->types[want];
+    if (v.type == SW_TYPE_EMPTY_ARRAY) {
+        if (wt->kind != SW_T_ARRAY && wt->kind != SW_T_VALUE_ARRAY)
+            sw_die(line, "empty array needs an array type");
+        v.type = want;
+        if (wt->kind == SW_T_ARRAY)
+            v.w[0] = sw_glob_addr(sw_array_alloc_site(p, 1, "empty array", line));
+        return v;
+    }
     if (v.type == SW_TYPE_EMPTY_DICT) {
         if (wt->kind != SW_T_DICT) sw_die(line, "empty dictionary needs a dictionary type");
         v.type = want;
@@ -626,6 +634,22 @@ int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
 
 
 
+/* Mutable Int arrays use the original capacity-aware storage. Other
+ * elements use an immutable arena snapshot with a fixed word stride. */
+int sw_array_type(SwiftParser *p, int elem, int line) {
+    if (elem == SW_TYPE_INT) return sw_type_intern(p, SW_T_ARRAY, elem, 0);
+    if (elem >= 0) {
+        switch (p->types[elem].kind) {
+        case SW_T_BOOL: case SW_T_STRING: case SW_T_UUID: case SW_T_UINT64:
+        case SW_T_STRUCT:
+            return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
+        default: break;
+        }
+    }
+    sw_die(line, "unsupported array element type");
+    return -1;
+}
+
 int sw_parse_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
@@ -642,9 +666,7 @@ int sw_parse_type(SwiftParser *p) {
             if ((p->generic_decl >= 0 || p->generic_type_decl >= 0) &&
                 sw_is_param(p, elem))
                 sw_die(line, "array of a generic type parameter is not in the S8a subset");
-            if (elem != SW_TYPE_INT)
-                sw_die(line, "array element type must be Int in the S6a subset");
-            t = sw_type_intern(p, SW_T_ARRAY, elem, 0);
+            t = sw_array_type(p, elem, line);
         }
     } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         sw_next(&p->lex);

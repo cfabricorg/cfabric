@@ -59,6 +59,7 @@
 #define SW_TYPE_DOT_NONE  (-4)
 #define SW_TYPE_VOID      (-5)
 #define SW_TYPE_EMPTY_DICT (-6)
+#define SW_TYPE_EMPTY_ARRAY (-7)
 #define SW_MAX_NESTING 64
 
 #endif /* CF_SWIFT_LIMITS_H */

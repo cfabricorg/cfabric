@@ -766,14 +766,19 @@ uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i,
                             a.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    uint16_t a_addr = sw_array_elem_addr(p, a.w[0], i, line);
-    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], i, line);
-    uint16_t av = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr,
-                          WIRE_NONE, WIRE_NONE, 0);
-    uint16_t bv = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), b_addr,
-                          WIRE_NONE, WIRE_NONE, 0);
-    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, av, bv,
-                          WIRE_NONE, 0);
+    int elem = sw_is_array(p, a.type) ? SW_TYPE_INT : p->types[a.type].inner;
+    if (sw_is_struct(p, elem) && !p->structs[p->types[elem].ref].equatable)
+        sw_die(line, "array comparison requires Equatable elements");
+    int stride = sw_type_nvals(p, elem);
+    uint16_t pos = stride == 1 ? i : sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
+    uint16_t a_addr = sw_array_elem_addr(p, a.w[0], pos, line);
+    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], pos, line);
+    SwVal av = {.type = elem, .n = stride}, bv = av;
+    for (int j = 0; j < stride; j++) {
+        av.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr, WIRE_NONE, WIRE_NONE, 8*j);
+        bv.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), b_addr, WIRE_NONE, WIRE_NONE, 8*j);
+    }
+    uint16_t eq = sw_equal_value_wire(p, elem, av, bv, line);
     sw_node(OP_BRZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)differ);
     sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
                                   WIRE_NONE, 0));
@@ -1167,7 +1172,7 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     }
     if (sw_is_string(p, type))
         return sw_string_compare(p, a, b, "==", line).w[0];
-    if (sw_is_array(p, type))
+    if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY)
         return sw_array_equal_wire(p, a, b, line);
     int n = sw_type_nvals(p, type);
     if (a.n != n || b.n != n)

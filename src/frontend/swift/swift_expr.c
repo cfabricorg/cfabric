@@ -1078,8 +1078,11 @@ SwVal sw_array_literal(SwiftParser *p) {
         empty.w[0] = empty.w[1] = sw_const(0);
         return empty;
     }
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))
-        sw_die(line, "empty array literals are not in the S6a subset");
+    if (sw_accept_sym(p, "]")) {
+        SwVal empty = {.type = SW_TYPE_EMPTY_ARRAY, .n = 2};
+        empty.w[0] = empty.w[1] = sw_const(0);
+        return empty;
+    }
     SwVal items[SW_MAX_ARRAY];
     int n = 0;
     for (;;) {
@@ -1107,10 +1110,22 @@ SwVal sw_array_literal(SwiftParser *p) {
             dict.lv_var = NULL;
             return dict;
         }
-        items[n++] = sw_convert(p, item, SW_TYPE_INT, line);
+        if (item.type < 0) sw_die(line, "array element needs a concrete type");
+        if (n && item.type != items[0].type) sw_die(line, "array elements have different types");
+        items[n++] = sw_copy_aggregate_field(p, item, item.type, line);
         if (!sw_accept_sym(p, ",")) break;
     }
     sw_expect_sym(p, "]");
+    if (items[0].type != SW_TYPE_INT) {
+        int type = sw_array_type(p, items[0].type, line);
+        int stride = sw_type_nvals(p, items[0].type);
+        uint16_t base = sw_field_arena_alloc_words(p, sw_const(n * stride), line);
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < stride; j++)
+                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, items[i].w[j],
+                        (i * stride + j) * 8);
+        return (SwVal){.type = type, .n = 2, .w = {base, sw_const(n)}};
+    }
     int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, n);
     uint32_t off = sw_array_alloc_site(p, n, "array literal", line);
     uint16_t base = sw_glob_addr(off);
@@ -1775,6 +1790,25 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_dict_access(p, v, key, NULL, line);
                 continue;
             }
+            if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY) {
+                sw_next(&p->lex);
+                SwVal index = sw_expr(p, 1);
+                sw_expect_sym(p, "]");
+                uint16_t i = sw_int_wire(p, index, "array subscript", line);
+                uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, v.w[1], WIRE_NONE, 0);
+                uint32_t ok = cf_new_label(line);
+                sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+                sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+                int elem = p->types[v.type].inner;
+                SwVal out = {.type = elem, .n = sw_type_nvals(p, elem)};
+                uint16_t pos = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(out.n), WIRE_NONE, 0);
+                uint16_t addr = sw_array_elem_addr(p, v.w[0], pos, line);
+                for (int j = 0; j < out.n; j++)
+                    out.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+                v = out;
+                continue;
+            }
             if (!sw_is_array(p, v.type))
                 sw_die(line, "subscript requires an array value");
             if (v.n != 2) sw_die(line, "malformed array value");
@@ -1853,7 +1887,13 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "count")) {
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "isEmpty")) {
+            uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.w[1], sw_const(0), WIRE_NONE, 0);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA ||
+                            p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
             continue;
         }
@@ -2357,6 +2397,16 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         return r;
     }
     int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
+    if (is_eq && left.type == SW_TYPE_EMPTY_ARRAY && right.type >= 0)
+        left = sw_convert(p, left, right.type, line);
+    if (is_eq && right.type == SW_TYPE_EMPTY_ARRAY && left.type >= 0)
+        right = sw_convert(p, right, left.type, line);
+    if (is_eq && sw_is_array(p, left.type) && sw_is_array(p, right.type)) {
+        uint16_t same = sw_array_equal_wire(p, left, right, line);
+        if (!strcmp(op, "!="))
+            same = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, same, WIRE_NONE, WIRE_NONE, 0);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {same}};
+    }
     int has_opt = sw_is_optional(p, left.type) || sw_is_optional(p, right.type) ||
                   left.type == -1 || right.type == -1;
     if (has_opt) {
@@ -2399,7 +2449,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         sw_die(line, "invalid comparison between optional and non-optional");
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
-        (p->types[left.type].kind == SW_T_UUID ||
+        (p->types[left.type].kind == SW_T_UUID || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
          (sw_is_struct(p, left.type) && p->structs[p->types[left.type].ref].equatable))) {
         SwVal result = {.type = SW_TYPE_BOOL, .n = 1};
         uint16_t eq = sw_equal_value_wire(p, left.type, left, right, line);
