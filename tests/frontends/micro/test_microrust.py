@@ -1347,6 +1347,16 @@ def test_tier22_i128_u128():
 def test_modules_and_use():
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in {
+            "main.rs": "#[macro_use] mod defs; mod sub; fn main() -> i32 { val!() + sub::f() - 42 }",
+            "defs.rs": "macro_rules! val { () => { 21 }; }",
+            "sub.rs": "pub fn f() -> i32 { val!() }",
+        }.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in {
             "main.rs": "mod outer; fn main() -> i32 { outer::value() - 42 }",
             "outer.rs": '#[path = "alt.rs"] mod inner; pub fn value() -> i32 { inner::get() }',
             "alt.rs": "pub fn get() -> i32 { 42 }",

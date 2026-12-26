@@ -64,6 +64,7 @@ typedef struct {
     const char *source;
     int parent;
     int crate;
+    RsMacroScope macros;
     int parsed;
 } RsMgModule;
 
@@ -329,7 +330,7 @@ static void mskip_braces(RsLexer *lex);
 static void mskip_to_semi(RsLexer *lex);
 static void mskip_item(RsLexer *lex);
 
-static int mskip_attributes(RsLexer *lex, RsTok *path) {
+static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use) {
     int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
@@ -357,6 +358,8 @@ static int mskip_attributes(RsLexer *lex, RsTok *path) {
                 toks[count++] = *mcur(lex);
             madv(lex);
         }
+        if (macro_use && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "macro_use"))
+            *macro_use = true;
         if (path && count && mg_text_eq(toks[0].text, toks[0].text_len, "path")) {
             if (count != 3 || toks[1].kind != RS_TOK_EQ || toks[2].kind != RS_TOK_STR)
                 cf_micro_diag_error_at(toks[0].span.line, toks[0].span.col,
@@ -673,9 +676,8 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
             cf_micro_diag_error_at(name.span.line, name.span.col,
                                    "cannot open module file '%s'", candidate);
         if (path.text) child_dir = mg_path_dirname(&mod->arena, candidate);
-        const char *expanded = expand_macro_rules(source, &mod->arena);
         int child = mg_new_module(mod, module, parent->crate, name.text,
-                                  name.text_len, child_dir, candidate, expanded,
+                                  name.text_len, child_dir, candidate, source,
                                   name.span.line, name.span.col);
         mg_add_decl(mod, module, name.text, name.text_len, RS_MG_ITEM_MODULE,
                     vis, name.span.line, name.span.col, child);
@@ -739,6 +741,9 @@ static const char *s_mg_diag_source = NULL;
 
 static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = &s_mg.modules[module_id];
+    if (module->parent >= 0)
+        module->macros = s_mg.modules[module->parent].macros;
+    module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
     if (module->path && module->source) {
@@ -750,7 +755,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     rs_lex_init(&lex, module->source);
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
-        int attr_enabled = mskip_attributes(&lex, &path);
+        bool macro_use = false;
+        int attr_enabled = mskip_attributes(&lex, &path, &macro_use);
         unsigned vis = mparse_visibility(&lex, module_id);
         mextern_prefix(&lex);
         (void)munsafe_fn(&lex);
@@ -845,7 +851,27 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         if (tok.kind == RS_TOK_MOD) {
             madv(&lex);
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "module name");
+            int child = s_mg.module_count;
             mg_scan_handle_mod(mod, &lex, module_id, vis, name, path);
+            if (macro_use && s_mg.modules[child].macros.count > module->macros.count) {
+                module->macros = s_mg.modules[child].macros;
+                /* Re-expand only the unscanned suffix. Existing token spans
+                 * still point to the arena-owned original prefix. */
+                size_t pos = mcur(&lex)->span.pos;
+                const char *suffix = expand_macro_rules(module->source + pos, &mod->arena,
+                                                        &module->macros);
+                if (suffix != module->source + pos) {
+                    char *joined = rs_alloc(&mod->arena, pos + strlen(suffix) + 1);
+                    memcpy(joined, module->source, pos);
+                    strcpy(joined + pos, suffix);
+                    module->source = lex.src = s_mg_diag_source = joined;
+                    cf_micro_diag_set_source("rust", module->path, joined);
+                    lex.pos = pos;
+                    lex.line = mcur(&lex)->span.line;
+                    lex.col = mcur(&lex)->span.col;
+                    madv(&lex);
+                }
+            }
             continue;
         }
         if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "extern")) {
@@ -857,7 +883,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 madv(&lex);
                 mexpect_tok(&lex, RS_TOK_LBRACE, "extern block");
                 while (!mmatch(&lex, RS_TOK_RBRACE)) {
-                    int enabled = mskip_attributes(&lex, NULL);
+                    int enabled = mskip_attributes(&lex, NULL, NULL);
                     unsigned access = mparse_visibility(&lex, module_id);
                     (void)mforeign_safe(&lex);
                     mexpect_tok(&lex, RS_TOK_FN, "foreign function");
@@ -1227,9 +1253,8 @@ static void mg_build_single(RsModule *mod, const char *source,
     crate->name = mg_arena_copy(&mod->arena, "main", 4);
     crate->name_len = 4;
     crate->deps_mask = 0;
-    const char *expanded = expand_macro_rules(source ? source : "", &mod->arena);
     char *dir = mg_path_dirname(&mod->arena, path);
-    int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, expanded, 1, 1);
+    int root = mg_new_module(mod, -1, 0, "main", 4, dir, path, source ? source : "", 1, 1);
     crate->root_module = root;
     s_mg.root_crate = 0;
     s_mg.root_module = root;
@@ -1364,11 +1389,10 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
         if (!ok)
             cf_micro_diag_error_at(1, 1, "cannot open crate source '%s'",
                                    crates[i].path);
-        const char *expanded = expand_macro_rules(source, &mod->arena);
         char *dir = mg_path_dirname(&mod->arena, crates[i].path);
         int root = mg_new_module(mod, -1, i, crates[i].name,
                                  strlen(crates[i].name), dir, crates[i].path,
-                                 expanded, 1, 1);
+                                 source, 1, 1);
         s_mg.crates[i].root_module = root;
     }
     if (root_name[0]) {

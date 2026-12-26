@@ -7,7 +7,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *expand_macro_rules(const char *src, RsArena *arena);
+typedef struct {
+    const char *name;
+    size_t name_len;
+    const char *pattern;
+    const char *pattern_end;
+    const char *body;
+    size_t body_len;
+} RsMacroRule;
+
+typedef struct {
+    RsMacroRule *rules;
+    size_t count;
+} RsMacroScope;
+
+static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope);
 #include "parse_cfg.inc"
 #include "parse_modules.inc"
 
@@ -3254,6 +3268,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 12 && memcmp(id.text, "track_caller", 12) == 0) ||
             (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
             (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
+            (id.text_len == 9 && memcmp(id.text, "macro_use", 9) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0) ||
             (id.text_len == 4 && memcmp(id.text, "path", 4) == 0) ||
             (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0) ||
@@ -4934,15 +4949,6 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
     }
 }
 
-typedef struct {
-    const char *name;
-    size_t name_len;
-    const char *pattern;
-    const char *pattern_end;
-    const char *body;
-    size_t body_len;
-} RsMacroRule;
-
 static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
     if (*len + n + 1 > *cap) {
         size_t ncap = (*cap ? *cap * 2 : 1024);
@@ -5187,11 +5193,12 @@ static const char *macro_decl_name(const char *p) {
     return isalpha((unsigned char)*p) || *p == '_' ? p : NULL;
 }
 
-static const char *expand_macro_rules(const char *src, RsArena *arena) {
-    if (!strstr(src, "macro")) return src;
-    RsMacroRule *rules = NULL;
-    size_t rule_capacity = 0;
-    size_t rule_count = 0;
+static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope) {
+    if (!strstr(src, "macro") && (!scope->count || !strchr(src, '!'))) return src;
+    /* Inherited rules are immutable. Allocate a private table on first write. */
+    RsMacroRule *rules = scope->rules;
+    size_t rule_count = scope->count;
+    size_t rule_capacity = rule_count;
 
     char *out = NULL;
     size_t olen = 0, ocap = 0;
@@ -5239,7 +5246,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         if (p[0] == '#' && p[1] == '[') {
             RsLexer attrs;
             rs_lex_init(&attrs, p);
-            enabled = mskip_attributes(&attrs, NULL);
+            enabled = mskip_attributes(&attrs, NULL, NULL);
             p += mcur(&attrs)->span.pos;
         }
         const char *decl = macro_decl_name(p);
@@ -5385,6 +5392,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
     if (!did_expand) break;
     }
     free(out);
+    scope->rules = rules;
+    scope->count = rule_count;
     return cur_src;
 }
 
