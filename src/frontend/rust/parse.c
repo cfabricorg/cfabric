@@ -1556,7 +1556,23 @@ static void resolve_builtin_macro(RsParser *p) {
     }
 }
 
+static void parse_qualified_name(RsParser *p, MgPath *path);
+
 static RsExpr *parse_primary(RsParser *p) {
+    if (cur(p)->kind == RS_TOK_LT) {
+        RsSpan span = cur(p)->span;
+        advance(p);
+        MgPath path;
+        parse_qualified_name(p, &path);
+        expect(p, RS_TOK_GT);
+        expect(p, RS_TOK_COLONCOLON);
+        RsTok member = expect(p, RS_TOK_ID);
+        if (path.count >= RS_MG_MAX_PATH)
+            cf_micro_diag_error_at(span.line, span.col, "qualified type path too long");
+        path.segs[path.count] = member.text;
+        path.lens[path.count++] = member.text_len;
+        return finish_path_expr(p, &path, span);
+    }
     if (cur(p)->kind == RS_TOK_ID) resolve_builtin_macro(p);
     RsTok tok = *cur(p);
     bool is_move_closure = false;

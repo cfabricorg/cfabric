@@ -2390,6 +2390,14 @@ def test_const_impl():
         fn main() -> i32 { assert!(crate::cfg!(all())); assert!(!crate::cfg!(any())); 0 }
     """)
     run_rs("""
+        struct Number { value: i32 }
+        impl Number {
+            const STEP: i32 = 2;
+            fn answer() -> i32 { 40 + <Self>::STEP }
+        }
+        fn main() -> i32 { <Number>::answer() - 42 }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
