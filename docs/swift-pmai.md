@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentContextTools.swift:339` uses `[ToolDefinition]` before its declaration in `Tooling.swift`. |
+| MaiCore | 147 | `AgentContextTools.swift:556` declares a nested `ContextView` struct inside an enum. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -53,8 +53,9 @@ also rejects extensions on a known actor.
    at `AgentContextTools.swift:283` now matches Apple Swift with a reduced
    five-field model, including sibling constants, concatenated strings and
    `Set(toolNames)`. The declaration pass now accepts the typed closure
-   at line 321. The array declaration at line 339 still blocks compilation
-   before CFabric can check the closure's schema edits. The initializer in `PluginRegistry.swift` also uses
+   at line 321 and the `[ToolDefinition]` array at line 339. The nested
+   struct at line 556 blocks the full build before CFabric can check
+   the closure's schema edits. The initializer in `PluginRegistry.swift` also uses
    default arguments. `AgentModels.swift:13` needs string-literal conversion
    to `ProviderID`. Other failures include failable initializers, nested
    declarations in enums, raw strings and generic static methods.

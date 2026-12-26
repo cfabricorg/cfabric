@@ -578,6 +578,48 @@ print(MaiContextTools.other)
     r = compiler("--lang=swift", "-e", "enum Token { static let names = [missing] }")
     assert r.returncode != 0 and "expected a static String" in r.stderr, r.stderr
 
+def check_static_arrays():
+    with tempfile.TemporaryDirectory() as tmp:
+        tools = Path(tmp) / "Tools.swift"
+        model = Path(tmp) / "Item.swift"
+        main = Path(tmp) / "main.swift"
+        tools.write_text("""enum Tools {
+    static let single = Item(name: "second", args: [])
+    static let all: [Item] = [
+        Item(name: "first", args: ["a", "b",]),
+        single,
+    ]
+    static let empty: [Item] = []
+    static let nums: [Int] = [41, 42,]
+}
+""")
+        model.write_text("""struct Item {
+    let name: String
+    let args: [String]
+}
+""")
+        main.write_text("""print(Tools.all.count)
+print(Tools.all[0].name)
+print(Tools.all[0].args.count)
+print(Tools.all[1].name)
+print(Tools.empty.count)
+var nums = Tools.nums
+nums[0] = 9
+print(Tools.nums[0])
+""")
+        expected = "2\nfirst\n2\nsecond\n0\n41\n"
+        for files in ((tools, model, main), (model, tools, main)):
+            r = compiler(*files)
+            assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+        exe = Path(tmp) / "arrays"
+        r = compiler("-o", exe, tools, model, main)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in ("[Unknown] = []", "[Int] = [true]", "[Bool] = [1]", "[Int] = [1,"):
+        r = compiler("--lang=swift", "-e", "enum Bad { static let list: " + bad + " }")
+        assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_static_constructors():
     source = """enum Tools {
     static let id = "context"
@@ -1741,6 +1783,7 @@ def run_fast_tier(s2_cases):
     check_static_overloads()
     check_static_names()
     check_static_strings()
+    check_static_arrays()
     check_static_constructors()
     check_double_arithmetic()
     check_long_strings()

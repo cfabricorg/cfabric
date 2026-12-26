@@ -221,6 +221,10 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
     SwVal value = body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : sw_primary(p);
+    if (value.type == SW_TYPE_EMPTY_ARRAY || sw_is_array(p, item->type)) {
+        value = sw_convert(p, value, item->type, line);
+        value.type = item->type; /* [Int] literals carry their own capacity. */
+    }
     if (value.type != item->type || value.n != n)
         sw_die(line, "static let initializer type mismatch");
     for (int i = 0; i < n; i++)
@@ -256,13 +260,20 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     sw_next(&p->lex);
     int annotation = -1;
     SwToken deferred = {0};
+    int deferred_array = 0;
     if (sw_accept_sym(p, ":")) {
         /* A named result type may be declared in a later file. */
         SwLexer look = p->lex;
-        if (look.t.kind == SW_ID) sw_next(&look);
-        if (p->lex.t.kind == SW_ID && look.t.kind == SW_SYM && !strcmp(look.t.text, "=") &&
-            (!strcmp(p->lex.t.text, "Self") || sw_named_type(p, p->lex.t.text) < 0)) {
-            deferred = p->lex.t;
+        int array = look.t.kind == SW_SYM && !strcmp(look.t.text, "[");
+        if (array) sw_next(&look);
+        SwToken element = look.t;
+        if (element.kind == SW_ID) sw_next(&look);
+        if (array && look.t.kind == SW_SYM && !strcmp(look.t.text, "]")) sw_next(&look);
+        else if (array) element.kind = SW_EOF;
+        if (element.kind == SW_ID && look.t.kind == SW_SYM && !strcmp(look.t.text, "=") &&
+            (!strcmp(element.text, "Self") || sw_named_type(p, element.text) < 0)) {
+            deferred = element;
+            deferred_array = array;
             p->lex = look;
         } else {
             annotation = sw_parse_type(p);
@@ -272,12 +283,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     int minus = sw_accept_sym(p, "-");
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
-    if (!minus && literal.kind == SW_SYM && !strcmp(literal.text, "[")) {
+    int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
+    if (!minus && array && !deferred.line && annotation < 0) {
         type = sw_array_type(p, SW_TYPE_STRING, literal.line);
         literal.kind = SW_STATIC_STRINGS;
         literal.value = owner;
         literal.raw_pos = p->lex.pos;
-        if (!sw_static_strings(p, owner, NULL) && annotation < 0)
+        if (!sw_static_strings(p, owner, NULL))
             sw_die(literal.line, "empty static array requires a type");
     } else if (literal.kind == SW_DOUBLE) {
         type = SW_TYPE_DOUBLE;
@@ -294,7 +306,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         literal.value = !strcmp(literal.text, "true");
     } else {
         int closure = literal.kind == SW_SYM && !strcmp(literal.text, "{");
-        if (minus || (!closure && literal.kind != SW_ID))
+        if (minus || (!array && !closure && literal.kind != SW_ID))
             sw_die(literal.line, "expected a literal, call or immediate closure in static let");
         if (closure && annotation < 0 && !deferred.line)
             sw_die(literal.line, "static closure initializer requires a result type");
@@ -305,23 +317,28 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             (void)sw_accept_sym(p, ";");
             return 1;
         }
-        /* Defer the call until the other files have supplied their types. */
+        /* Parse initializer expressions after all files have supplied their types. */
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
         if (deferred.line) strcpy(literal.text, deferred.text);
         type = annotation >= 0 ? annotation : !strcmp(literal.text, "Self") ? owner :
                sw_named_type(p, literal.text);
-        if (closure) sw_skip_block(p);
-        else sw_next(&p->lex);
-        sw_expect_sym(p, "(");
+        if (deferred_array && type >= 0) type = sw_array_type(p, type, literal.line);
+        if (!array) {
+            if (closure) sw_skip_block(p);
+            else sw_next(&p->lex);
+        }
+        const char *open = array ? "[" : "(";
+        const char *close = array ? "]" : ")";
+        sw_expect_sym(p, open);
         if (closure && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")))
             sw_die(literal.line, "static initializer closure takes no arguments");
         int depth = 1;
         while (depth) {
             if (p->lex.t.kind == SW_EOF) sw_die(literal.line, "unterminated static initializer");
             if (p->lex.t.kind == SW_SYM) {
-                if (!strcmp(p->lex.t.text, "(")) depth++;
-                if (!strcmp(p->lex.t.text, ")")) depth--;
+                if (!strcmp(p->lex.t.text, open)) depth++;
+                if (!strcmp(p->lex.t.text, close)) depth--;
             }
             if (depth) sw_next(&p->lex);
         }
@@ -348,6 +365,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         item->literal = literal;
         if (literal.kind == SW_STATIC_INIT) {
             if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
+            item->deferred_array = deferred_array;
             item->init_core = g_cf.core_count++;
         }
     }
@@ -1574,8 +1592,10 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->nstatic_lets; i++) {
         SwStaticLet *item = &p->static_lets[i];
-        if (item->init_core && item->type < 0)
-            item->type = sw_type_lookup(p, item->literal.text, item->literal.line);
+        if (item->init_core && item->type < 0) {
+            int type = sw_type_lookup(p, item->literal.text, item->literal.line);
+            item->type = item->deferred_array ? sw_array_type(p, type, item->literal.line) : type;
+        }
     }
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);

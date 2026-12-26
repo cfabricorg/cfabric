@@ -1343,7 +1343,7 @@ SwVal sw_array_literal(SwiftParser *p) {
         if (item.type < 0) sw_die(line, "array element needs a concrete type");
         if (n && item.type != items[0].type) sw_die(line, "array elements have different types");
         items[n++] = sw_copy_aggregate_field(p, item, item.type, line);
-        if (!sw_accept_sym(p, ",")) break;
+        if (!sw_accept_sym(p, ",") || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))) break;
     }
     sw_expect_sym(p, "]");
     if (items[0].type != SW_TYPE_INT) {

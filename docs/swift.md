@@ -54,6 +54,8 @@ are marker conformances only. CFabric does not verify thread safety or actor
 isolation. Concrete enums, classes and structs support static functions and
 `static let` constants with integer, Double, Boolean and plain string literals,
 string arrays and direct constructors such as `static let shared = Store()`.
+Typed array literals can contain constructors and sibling constants, including
+arrays of structs declared in later files. Trailing commas are accepted.
 An explicit result type also allows function calls and immediately invoked
 zero-argument closures such as `static let answer: Int = { return 42 }()`.
 These initializers and constructors run on first access and share one cached value
