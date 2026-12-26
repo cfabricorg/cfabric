@@ -2095,12 +2095,57 @@ static void mo_put32be(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
 }
-static char *mo_name(const char *name) {
-    if (!strncmp(name, "cf.", 3) || !strncmp(name, ".L", 2)) return x64strdup(name);
+typedef struct {
+    char *name;
+    uint32_t off;
+    uint8_t type, sect;
+} MoSymbol;
+
+typedef struct {
+    MoSymbol *data;
+    uint32_t count, capacity;
+    CfNames undefined;
+} MoSymbols;
+
+static uint32_t mo_symbol(MoSymbols *table, const char *name, bool literal,
+                          uint8_t type, uint8_t sect, uint32_t off) {
     char buf[CF_IDENT_SIZE + 4];
-    /* A leading underscore in a C identifier is part of the name. */
-    snprintf(buf, sizeof(buf), "_%s", name);
-    return x64strdup(buf);
+    if (!literal && strncmp(name, "cf.", 3) && strncmp(name, ".L", 2)) {
+        snprintf(buf, sizeof(buf), "_%s", name);
+        name = buf;
+    }
+    if (!sect) {
+        uint32_t id = cf_names_find(&table->undefined, 0, cf_str_cstr(name));
+        if (id != UINT32_MAX) return id;
+    }
+    table->data = x64grow(table->data, &table->capacity, table->count + 1, sizeof(MoSymbol));
+    uint32_t id = table->count++;
+    table->data[id] = (MoSymbol){x64strdup(name), off, type, sect};
+    if (!sect) cf_names_add(&table->undefined, 0, table->data[id].name, id);
+    return id;
+}
+
+typedef struct {
+    uint32_t space, off, original;
+} MoAddress;
+
+static int mo_compare_address(const void *ap, const void *bp) {
+    const MoAddress *a = ap, *b = bp;
+    if (a->space != b->space) return a->space < b->space ? -1 : 1;
+    if (a->off != b->off) return a->off < b->off ? -1 : 1;
+    /* Upper bound should select the first definition among aliases. */
+    return (a->original < b->original) - (a->original > b->original);
+}
+
+static uint32_t mo_owner(const MoAddress *order, uint32_t n, uint32_t space, uint32_t off) {
+    uint32_t lo = 0, hi = n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        const MoAddress *a = &order[mid];
+        if (a->space < space || (a->space == space && a->off <= off)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo && order[lo - 1].space == space ? order[lo - 1].original : UINT32_MAX;
 }
 
 static void mo_section_header(uint8_t *p, const char *sect, const char *seg,
@@ -2160,45 +2205,20 @@ int cf_x64_write_macho_object(const char *path) {
     x64_index_symbols(&agg, false);
     /* Symbol table: statics/locals first, then external definitions, then
      * undefined imports. */
-    uint32_t maxsyms = agg.nsym + agg.nref + agg.nptr + 8;
-    struct { char *name; uint8_t type, sect; uint16_t desc; uint64_t value; uint32_t orig; uint8_t is_static, space; uint32_t off; } *sym =
-        calloc(maxsyms, sizeof(*sym));
-    if (!sym) cf_die(0, "out of memory");
-    uint32_t nsym = 0;
+    MoSymbols table = {0};
     uint32_t *agg_sym_idx = calloc(agg.nsym ? agg.nsym : 1, sizeof(*agg_sym_idx));
-    if (!agg_sym_idx) cf_die(0, "out of memory");
+    MoAddress *order = calloc(agg.nsym ? agg.nsym : 1, sizeof(*order));
+    if (!agg_sym_idx || !order) cf_die(0, "out of memory");
     for (uint32_t pass = 0; pass < 2; pass++) {
         for (uint32_t i = 0; i < agg.nsym; i++) {
-            if (agg.sym[i].is_static != (pass == 0)) continue;
-            agg_sym_idx[i] = nsym;
-            sym[nsym].name = mo_name(agg.sym[i].name);
-            sym[nsym].type = (uint8_t)(0x0e | (agg.sym[i].is_static ? 0 : 0x01));
-            sym[nsym].sect = agg.sym[i].is_code ? 1 : 3;
-            sym[nsym].off = agg.sym[i].offset;
-            sym[nsym].space = agg.sym[i].is_code ? 0 : 1;
-            sym[nsym].is_static = agg.sym[i].is_static;
-            nsym++;
+            const X64Sym *s = &agg.sym[i];
+            if (s->is_static != (pass == 0)) continue;
+            agg_sym_idx[i] = mo_symbol(&table, s->name, false, s->is_static ? 0x0e : 0x0f,
+                                        s->is_code ? 1 : 3, s->offset);
+            order[i] = (MoAddress){s->is_code ? 0u : 1u, s->offset, i};
         }
     }
-    #define MO_UNDEF(ref_) ({ \
-        char *_mn = (ref_)->literal ? x64strdup((ref_)->name) : mo_name((ref_)->name); uint32_t _id = UINT32_MAX; \
-        for (uint32_t _i = 0; _i < nsym; _i++) \
-            if (sym[_i].sect == 0 && sym[_i].name && !strcmp(sym[_i].name, _mn)) { _id = _i; break; } \
-        if (_id == UINT32_MAX) { \
-            _id = nsym++; sym[_id].name = _mn; sym[_id].type = 0x01; sym[_id].sect = 0; \
-        } else free(_mn); \
-        _id; })
-
-    /* Find a defined symbol for an offset in a space (0 code, 1 data). */
-    #define MO_SYM_FOR(space_, off_) ({ \
-        uint32_t _best = UINT32_MAX; uint32_t _bo = 0; bool _have = false; \
-        for (uint32_t _i = 0; _i < agg.nsym; _i++) { \
-            if ((agg.sym[_i].is_code ? 0u : 1u) != (uint32_t)(space_)) continue; \
-            if (agg.sym[_i].offset <= (off_) && (!_have || agg.sym[_i].offset > _bo)) { \
-                _have = true; _bo = agg.sym[_i].offset; _best = agg_sym_idx[_i]; \
-            } \
-        } \
-        _best; })
+    qsort(order, agg.nsym, sizeof(*order), mo_compare_address);
 
     /* Local relocations use the target address in the original object.
      * The linker adjusts it by the change in each section's address. */
@@ -2232,20 +2252,18 @@ int cf_x64_write_macho_object(const char *path) {
                 rel.type = 1; /* SIGNED */
             } else {
                 code[r->off + 1] = 0x8b;
-                rel.sym = MO_UNDEF(r);
+                rel.sym = mo_symbol(&table, r->name, r->literal, 1, 0, 0);
                 rel.type = 3; /* GOT_LOAD */
             }
         } else if (r->space == 2) {
             rel.ext = 0; rel.sym = 2; /* __const section */
             rel.type = 1;
         } else {
-            uint32_t sid = MO_SYM_FOR(r->space, r->target);
+            uint32_t sid = mo_owner(order, agg.nsym, r->space, r->target);
             if (sid != UINT32_MAX) {
-                rel.sym = sid; rel.type = 1;
+                rel.sym = agg_sym_idx[sid]; rel.type = 1;
                 /* addend is encoded in the instruction displacement */
-                uint32_t owner_off = 0;
-                for (uint32_t k = 0; k < agg.nsym; k++)
-                    if (agg_sym_idx[k] == sid) { owner_off = agg.sym[k].offset; break; }
+                uint32_t owner_off = agg.sym[sid].offset;
                 x64put32(code + r->off + 3, r->target - owner_off);
             } else {
                 rel.ext = 0; rel.sym = r->space == 0 ? 1 : 3;
@@ -2263,16 +2281,14 @@ int cf_x64_write_macho_object(const char *path) {
         MoRel rel = {p->off, 0, 0, 3, 1, 0};
         if (p->space == 3) {
             int sid = x64_lookup(&agg, p->name);
-            rel.sym = sid >= 0 ? agg_sym_idx[sid] : MO_UNDEF(p);
+            rel.sym = sid >= 0 ? agg_sym_idx[sid] : mo_symbol(&table, p->name, p->literal, 1, 0, 0);
         } else if (p->space == 2) {
             rel.ext = 0; rel.sym = 2;
         } else {
-            uint32_t sid = MO_SYM_FOR(p->space, p->target);
+            uint32_t sid = mo_owner(order, agg.nsym, p->space, p->target);
             if (sid != UINT32_MAX) {
-                rel.sym = sid;
-                uint32_t owner_off = 0;
-                for (uint32_t k = 0; k < agg.nsym; k++)
-                    if (agg_sym_idx[k] == sid) { owner_off = agg.sym[k].offset; break; }
+                rel.sym = agg_sym_idx[sid];
+                uint32_t owner_off = agg.sym[sid].offset;
                 x64put64(data + p->off, (uint64_t)(p->target - owner_off) + (uint64_t)p->addend);
             } else {
                 rel.ext = 0; rel.sym = p->space == 0 ? 1 : 3;
@@ -2283,8 +2299,11 @@ int cf_x64_write_macho_object(const char *path) {
         drel = x64grow(drel, &cdr, ndr + 1, sizeof(*drel));
         drel[ndr++] = rel;
     }
-    #undef MO_UNDEF
-    #undef MO_SYM_FOR
+    free(order);
+    free(agg_sym_idx);
+    cf_names_free(&table.undefined);
+    MoSymbol *sym = table.data;
+    uint32_t nsym = table.count;
 
     /* Section layout inside the object. */
     uint32_t first = 32 + 72 + 4 * 80 + 24 + 24 + 80;
@@ -2308,15 +2327,7 @@ int cf_x64_write_macho_object(const char *path) {
     off = symoff + nsym * 16;
     uint32_t stroff = off;
     uint32_t strsize = 1;
-    char **sym_nm = calloc(nsym ? nsym : 1, sizeof(*sym_nm));
-    uint32_t *strx = calloc(nsym ? nsym : 1, sizeof(*strx));
-    if (!sym_nm || !strx) cf_die(0, "out of memory");
-    for (uint32_t i = 0; i < nsym; i++) {
-        const char *nm = sym[i].name ? sym[i].name : "";
-        strx[i] = strsize;
-        strsize += (uint32_t)strlen(nm) + 1;
-        (void)sym_nm;
-    }
+    for (uint32_t i = 0; i < nsym; i++) strsize += (uint32_t)strlen(sym[i].name) + 1;
     uint32_t total = x64align(stroff + strsize, 8);
     uint8_t *file = calloc(1, total);
     if (!file) cf_die(0, "out of memory");
@@ -2376,7 +2387,7 @@ int cf_x64_write_macho_object(const char *path) {
         const char *nm = sym[i].name ? sym[i].name : "";
         size_t n = strlen(nm) + 1;
         memcpy(strp + spos, nm, n);
-        x64put32(file + symoff + i * 16, strx[i]);
+        x64put32(file + symoff + i * 16, spos);
         uint8_t *p = file + symoff + i * 16;
         uint8_t type = sym[i].type;
         uint64_t val = 0;
@@ -2384,7 +2395,7 @@ int cf_x64_write_macho_object(const char *path) {
             val = sec_addr[sym[i].sect - 1] + sym[i].off;
         p[4] = type;
         p[5] = sym[i].sect;
-        x64put16(p + 6, sym[i].desc);
+        x64put16(p + 6, 0);
         x64put64(p + 8, val);
         spos += (uint32_t)n;
     }
@@ -2393,7 +2404,7 @@ int cf_x64_write_macho_object(const char *path) {
     if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
     free(file); free(code); free(data); free(trel); free(drel);
     for (uint32_t i = 0; i < nsym; i++) free(sym[i].name);
-    free(sym); free(agg_sym_idx); free(sym_nm); free(strx);
+    free(sym);
     x64_free_agg(&agg);
     return ok ? 0 : 1;
 }
