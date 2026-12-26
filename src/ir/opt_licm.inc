@@ -798,6 +798,7 @@ static bool pass_licm(IPCore *core) {
             n->op == OP_ASR_IMM || n->op == OP_LSR_IMM || n->op == OP_DSP_ADD_SHL ||
             n->op == OP_ITOF || n->op == OP_UTOF || n->op == OP_FABS ||
             n->op == OP_FNEG || n->op == OP_AND || n->op == OP_OR ||
+            n->op == OP_AND_IMM || vw_is_ext(n->op) ||
             n->op == OP_XOR || n->op == OP_SHL || n->op == OP_LSR || n->op == OP_ASR) {
             uint8_t l0_op = 0, l0_fl = 0, l1_op = 0, l1_fl = 0;
             int32_t l0_imm = 0, l1_imm = 0;

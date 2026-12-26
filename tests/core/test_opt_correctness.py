@@ -14,6 +14,20 @@ import time
 CFABRIC = os.path.abspath("./cfabric")
 
 TESTS = {
+    "invariant_mask_and_extension": r"""
+#include <stdio.h>
+long filter(long *a, long len, long flags) {
+    long total = 0;
+    for (long i = 0; i < len; i++)
+        total += (a[i] ^ (flags & 7)) + (signed char)flags + (unsigned short)i;
+    return total;
+}
+int main(void) {
+    long a[] = {7, 42, 4, 3, 5, 6, 8};
+    printf("%ld %ld %ld\n", filter(a, 0, 0), filter(a, 7, -2), filter(a, 5, 253));
+    return 0;
+}
+""",
     "known_bits": r"""
 #include <stdio.h>
 int probe(unsigned long x) {
