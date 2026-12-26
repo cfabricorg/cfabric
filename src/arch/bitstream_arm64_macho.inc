@@ -222,6 +222,7 @@ static void macho_global_begin(void *ctx, const GlobalVar *var, bool initialized
     MachObject *obj = ctx;
     unsigned id = (unsigned)(var - g_cf.globals);
     char local[32];
+    char initname[CF_IDENT_SIZE + 32];
     const char *prefix;
     const char *name = object_global_name(id, local, &prefix);
     unsigned section = initialized ? M_DATA : M_BSS;
@@ -249,7 +250,6 @@ static void macho_global_begin(void *ctx, const GlobalVar *var, bool initialized
             return;
         }
         MachSection *tlv = &obj->sections[M_TLV];
-        char initname[CF_IDENT_SIZE + 32];
         macho_align(tlv, 8);
         macho_define(obj, prefix, name, M_TLV, (uint32_t)tlv->header.size,
                      !var->is_static, var->weak, var->visibility);
