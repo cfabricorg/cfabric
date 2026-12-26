@@ -5,6 +5,7 @@
  * must match byte for byte.  Kept to the integer C subset the ARM32
  * backend supports so far. */
 
+#include <stdarg.h>
 int putchar(int c);
 
 static void print_hex(unsigned v) {
@@ -171,6 +172,14 @@ static void print_f64(double v) {
 }
 
 static double fp_add(double a, double b) { return a + b; }
+static double fp_varargs(int count, ...) {
+    va_list ap;
+    va_start(ap, count);
+    double sum = 0;
+    for (int i = 0; i < count; ++i) sum = sum * 2 + va_arg(ap, double);
+    va_end(ap);
+    return sum;
+}
 static float fp_mul32(float a, float b) { return a * b; }
 
 static void fp_tests(void) {
@@ -180,6 +189,12 @@ static void fp_tests(void) {
     print_f64(a / b);
     print_f64(a - b);
     print_f64(fp_add(a, b));
+    /* Skip a1, use three register pairs and spill the last double. */
+    print_f64(fp_varargs(4, a, b, 3.5f, -4.25));
+    long long wide = -5000000000LL;
+    print_f64((double)wide);
+    print_f64((double)(float)wide);
+    print_hex((unsigned)(30 / (wide + 5000000006LL)));
     print_f64((double)fp_mul32(1.5f, 2.25f));
     print_f64((double)(int)3.75);
     print_f64((double)(unsigned)3.75);

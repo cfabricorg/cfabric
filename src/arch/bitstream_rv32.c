@@ -66,7 +66,7 @@ typedef struct {
 
 typedef struct {
     uint16_t wire;
-    uint8_t  wide;
+    uint8_t  wide; /* integer-register pair, including variadic doubles */
     uint8_t  fp;
     uint8_t  f32;
 } Rv32Arg;
@@ -507,13 +507,14 @@ static uint32_t flush_args(const IPCore *core) {
     uint8_t  regno[MAX_CALL_ARGS];
     uint32_t stkoff[MAX_CALL_ARGS];
     uint32_t reg = 0, stack_off = 0, fp_reg = 0;
+    bool needs_fp_scratch = false;
 
     for (uint32_t k = 0; k < argc; k++) {
         to_stack[k] = 0;
         to_fp[k] = 0;
         regno[k] = 0;
         stkoff[k] = 0;
-        if (s_args[k].fp) {
+        if (s_args[k].fp && !s_args[k].wide) {
             if (fp_reg < 8u) {
                 to_fp[k] = 1;
                 regno[k] = (uint8_t)fp_reg++;
@@ -532,6 +533,7 @@ static uint32_t flush_args(const IPCore *core) {
         if (reg + need <= 8u) {
             regno[k] = (uint8_t)reg;
             reg += need;
+            if (s_args[k].fp) needs_fp_scratch = true;
         } else {
             to_stack[k] = 1;
             if (s_args[k].wide && (stack_off & 4u)) stack_off += 4u;
@@ -539,7 +541,10 @@ static uint32_t flush_args(const IPCore *core) {
             stack_off += need * 4u;
         }
     }
-    uint32_t total = (stack_off + 15u) & ~15u;
+    /* ILP32D passes variadic doubles in an aligned GPR pair. RV32 has
+     * no fmv.x.d, so transfer through an aligned slot above stacked args. */
+    uint32_t scratch = (stack_off + 7u) & ~7u;
+    uint32_t total = ((needs_fp_scratch ? scratch + 8u : stack_off) + 15u) & ~15u;
     if (total > 0u) add_imm32(RV_SP, RV_SP, -(int32_t)total, RV_T0);
 
     /* Stack arguments first: register arguments are loaded afterwards and
@@ -548,8 +553,9 @@ static uint32_t flush_args(const IPCore *core) {
         if (!to_stack[k]) continue;
         if (s_args[k].fp) {
             fp_load_wire(core, RV_FT0, s_args[k].wire, s_args[k].f32 != 0);
-            if (s_args[k].f32) fp_fsw(RV_FT0, RV_SP, (int32_t)stkoff[k]);
-            else               fp_fsd(RV_FT0, RV_SP, (int32_t)stkoff[k]);
+            if (s_args[k].f32 && s_args[k].wide) fp_cvt_d_s(RV_FT0, RV_FT0);
+            if (s_args[k].f32 && !s_args[k].wide) fp_fsw(RV_FT0, RV_SP, (int32_t)stkoff[k]);
+            else fp_fsd(RV_FT0, RV_SP, (int32_t)stkoff[k]);
             continue;
         }
         load_wire(core, RV_T0, s_args[k].wire);
@@ -566,7 +572,13 @@ static uint32_t flush_args(const IPCore *core) {
         if (to_fp[k]) {
             fp_load_wire(core, regno[k] + RV_FA0, s_args[k].wire, s_args[k].f32 != 0);
         } else if (!to_stack[k]) {
-            if (s_args[k].wide) {
+            if (s_args[k].fp) {
+                fp_load_wire(core, RV_FT0, s_args[k].wire, s_args[k].f32 != 0);
+                if (s_args[k].f32) fp_cvt_d_s(RV_FT0, RV_FT0);
+                fp_fsd(RV_FT0, RV_SP, (int32_t)scratch);
+                rv_lw(RV_A0 + regno[k], RV_SP, (int32_t)scratch);
+                rv_lw(RV_A0 + regno[k] + 1u, RV_SP, (int32_t)scratch + 4);
+            } else if (s_args[k].wide) {
                 load_wire(core, RV_A0 + regno[k], s_args[k].wire);
                 rv_lw(RV_A0 + (uint32_t)regno[k] + 1u, RV_A0 + regno[k], 4);
                 rv_lw(RV_A0 + regno[k], RV_A0 + regno[k], 0);
@@ -1638,11 +1650,9 @@ static void emit_core(IPCore *core) {
             break;
         case OP_ARG: {
             bool fp = (n->flags & FLAG_FLOAT) != 0;
-            if (fp && n->next != 0xFFFFu)
-                cf_die(0, "RV32: variadic floating-point arguments are not supported yet");
             if (s_argc < MAX_CALL_ARGS)
                 s_args[s_argc++] = (Rv32Arg){ n->in0,
-                                             (uint8_t)(!fp && n->imm == 8),
+                                             (uint8_t)(fp ? n->next != UINT16_MAX : n->imm == 8),
                                              (uint8_t)fp,
                                              (uint8_t)(fp && (n->flags & FLAG_F32)) };
             break;
