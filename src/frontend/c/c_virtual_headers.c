@@ -2583,6 +2583,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(X_OK);
             DEFINE_HOST_INT(_SC_NPROCESSORS_ONLN);
             DEFINE_HOST_INT(_SC_PAGESIZE);
+            DEFINE_HOST_INT(_SC_OPEN_MAX);
             EMIT_DECLS(vdecl_unistd,
                 "extern ssize_t read(int, void *, size_t);\n"
                 "extern ssize_t write(int, const void *, size_t);\n"
@@ -2626,6 +2627,8 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern int seteuid(uid_t);\n"
                 "extern int setgid(gid_t);\n"
                 "extern int setegid(gid_t);\n"
+                "extern int setpgid(pid_t, pid_t);\n"
+                "extern int tcsetpgrp(int, pid_t);\n"
                 "extern pid_t setsid(void);\n"
                 /* Used by the parallel --link workers. */
                 "extern int fork(void);\n"
@@ -2633,6 +2636,7 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern int execl(const char *, const char *, ...);\n"
                 "extern int execlp(const char *, const char *, ...);\n"
                 "extern int execv(const char *, char *const *);\n"
+                "extern int execve(const char *, char *const *, char *const *);\n"
                 "extern int execvp(const char *, char *const *);\n"
                 "extern void _exit(int);\n"
                 "extern pid_t getppid(void);\n"
@@ -2718,6 +2722,9 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(SIGALRM);
             DEFINE_HOST_INT(SIGCHLD);
             DEFINE_HOST_INT(SIGCONT);
+#ifdef NSIG
+            DEFINE_HOST_INT(NSIG);
+#endif
             DEFINE_HOST_INT(SIGSTOP);
             DEFINE_HOST_INT(SIGTSTP);
             DEFINE_HOST_INT(SIGTTIN);
@@ -2893,6 +2900,9 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(F_SETFL);
             DEFINE_HOST_INT(F_GETFD);
             DEFINE_HOST_INT(F_SETFD);
+#ifdef F_DUPFD_CLOEXEC
+            DEFINE_HOST_INT(F_DUPFD_CLOEXEC);
+#endif
             DEFINE_HOST_INT(FD_CLOEXEC);
             DEFINE_HOST_INT(F_GETLK);
             DEFINE_HOST_INT(F_SETLK);
