@@ -1016,6 +1016,12 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             e->struct_id = -1;
             break;
         }
+        if (recv->type == RS_TY_ARRAY && !e->u.method_call.args.count &&
+            e->u.method_call.name_len == 3 && !memcmp(e->u.method_call.name, "len", 3)) {
+            e->type = RS_TY_USIZE;
+            e->struct_id = -1;
+            break;
+        }
         if (recv->type == RS_TY_ARRAY &&
             e->u.method_call.args.count == 0 &&
             ((e->u.method_call.name_len == 8 &&

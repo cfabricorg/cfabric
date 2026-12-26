@@ -2411,6 +2411,15 @@ def test_const_impl():
         fn main() -> i32 { { use crate::values::n; } n() }
     """, expect_fail=True)
     run_rs("""
+        fn main() -> i32 {
+            let a: [i32; 3] = [10, 12, 20];
+            assert_eq!(a.len(), 3usize);
+            let mut n = 0;
+            for x in a { n += x; }
+            n - 42
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

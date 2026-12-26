@@ -230,6 +230,9 @@ static Value method(Lower *l, const RsExpr *e) {
     for (size_t i = 0; i < list->count; i++) args[i] = expression(l, list->items[i]);
     if (a.type.kind == RS_TY_PTR)
         return value(a.type, indexed(l, a.w, element(l, a.type), args[0].w));
+    if (a.type.kind == RS_TY_ARRAY && !list->count &&
+        named(e->u.method_call.name, e->u.method_call.name_len, "len"))
+        return value(expr_type(e), num(a.type.len));
     if (a.type.kind == RS_TY_ARRAY && list->count == 0 &&
         (named(e->u.method_call.name, e->u.method_call.name_len, "as_slice") ||
          named(e->u.method_call.name, e->u.method_call.name_len, "as_slice_mut")))
