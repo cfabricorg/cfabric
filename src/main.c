@@ -3011,7 +3011,7 @@ static int run_link(char **inputs, int n_inputs, int argc, char **argv, int prog
             fprintf(stderr, "cfabric: Windows supports x86-64, ARM64 and IA-32\n");
             return 1;
         }
-    } else if (g_cf.target_arch != HOST_ARCH ||
+    } else if (g_cf.target_os != HOST_OS || g_cf.target_arch != HOST_ARCH ||
                (HOST_ARCH != ARCH_ARM64 && HOST_ARCH != ARCH_X64 && HOST_ARCH != ARCH_RV64)) {
         fprintf(stderr, "cfabric: --link requires a native ARM64, x86-64 or RV64 target\n");
         return 1;
