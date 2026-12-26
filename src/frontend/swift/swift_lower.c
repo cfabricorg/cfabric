@@ -218,7 +218,7 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
             sw_write_slot(borrowed[k]->slots[1], count);
         }
     } else {
-        r.n = 1;
+        r.n = nret;
         r.w[0] = call;
     }
     return r;

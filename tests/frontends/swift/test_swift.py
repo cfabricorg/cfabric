@@ -443,6 +443,19 @@ print(a.active)
 
 
 def check_initializer_labels():
+    r = compiler("--lang=swift", "-e", """struct Marker: Equatable {
+    init() {}
+    init(from value: Int) {}
+}
+func makeMarker() -> Marker {
+    print(42)
+    return Marker(from: 1)
+}
+let marker = makeMarker()
+print(marker == Marker())
+""")
+    assert r.returncode == 0 and r.stdout == "42\ntrue\n", (r.stdout, r.stderr)
+
     r = compiler("--lang=swift", "-e", """struct Entry {
     let count: Int
     init(from names: Set<String>) { self.count = names.count }

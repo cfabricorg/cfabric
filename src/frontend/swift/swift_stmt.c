@@ -106,7 +106,11 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
     memset(&v, 0, sizeof(v));
     if (has_value) {
         v = sw_convert(p, value, p->cur_ret_type, line);
-        if (v.n != 1) sw_die(line, "scalar return has the wrong shape");
+        /* Empty structs have no payload, but OP_RET takes one wire. */
+        if (!nret && !v.n && sw_is_struct(p, v.type))
+            v.w[0] = sw_const(0);
+        else if (v.n != 1)
+            sw_die(line, "scalar return has the wrong shape");
     } else {
         v.type = p->cur_ret_type;
         v.n = 1;
