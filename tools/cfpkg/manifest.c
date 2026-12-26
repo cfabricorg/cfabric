@@ -993,6 +993,38 @@ static int validate_features(Ctx *ctx, const CfPkgTomlValue *root,
         char label[128];
         snprintf(label, sizeof(label), "features.%.*s", (int)fe->key_len,
                  fe->key);
+        if (manifest->use_cc && fe->value->kind == CFPKG_TOML_TABLE) {
+            /* Metadata lists both kinds of native feature edges. */
+            CfPkgFeature *feature = &manifest->features[i];
+            const char *fields[] = {"enables", "requires"};
+            for (size_t k = 0; k < 2; k++) {
+                const CfPkgTomlValue *v = cfpkg_toml_table_get(fe->value, fields[k]);
+                if (!v) continue;
+                if (v->kind != CFPKG_TOML_ARRAY) {
+                    fail(ctx, v->line, v->column, "%s.%s must be an array", label, fields[k]);
+                    return 0;
+                }
+                for (size_t j = 0; j < v->as.array.count; j++) {
+                    const CfPkgTomlValue *item = v->as.array.items[j];
+                    char *name = take_string(ctx, item, label);
+                    if (!name) return 0;
+                    if (!cfpkg_manifest_find_feature(manifest, name)) {
+                        fail(ctx, item->line, item->column, "unknown feature '%s' in %s", name, label);
+                        free(name);
+                        return 0;
+                    }
+                    char **next = realloc(feature->members, (feature->member_count + 1) * sizeof(*next));
+                    if (!next) {
+                        free(name);
+                        fail(ctx, 1, 1, "out of memory");
+                        return 0;
+                    }
+                    feature->members = next;
+                    feature->members[feature->member_count++] = name;
+                }
+            }
+            continue;
+        }
         if (!extract_string_array(ctx, fe->value, label,
                                   &manifest->features[i].members,
                                   &manifest->features[i].member_count))

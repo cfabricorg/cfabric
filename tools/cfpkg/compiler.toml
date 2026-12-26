@@ -10,11 +10,28 @@ defines = ["CF_RT_HTTP=${CF_RT_HTTP}"]
 
 [group.core]
 sources = ["src/policy.c", "src/runtime.c", "src/util.c", "src/link_api.c", "src/rt_core.c",
-           "src/pkgconfig/*.c", "src/frontend/**/*.c", "src/micro/micro_*.c", "src/link/*.c",
+           "src/pkgconfig/*.c", "src/frontend/*.c", "src/link/*.c",
            "src/ir/*.c", "src/runtime/pyhost/pyhost_core.c", "src/arch/*.c", "src/gpu/*.c",
-           "src/fpga/*.c", "src/binopt/*.c", "third_party/wren/src/vm/*.c",
-           "third_party/wren/src/optional/*.c"]
+           "src/fpga/*.c", "src/binopt/*.c"]
 exclude = ["src/frontend/ts/ts_json.c"]
+
+[group.core.feature-sources]
+c = ["src/frontend/c/*.c"]
+fab = ["src/frontend/fab/*.c"]
+vala = ["src/frontend/vala/*.c"]
+v = ["src/frontend/v/*.c"]
+ts = ["src/frontend/ts/*.c"]
+lua = ["src/frontend/lua/*.c"]
+tforth = ["src/frontend/tforth/*.c"]
+lisp = ["src/frontend/lisp/*.c"]
+swift = ["src/frontend/swift/*.c"]
+rust = ["src/frontend/rust/*.c"]
+python = ["src/frontend/python/*.c"]
+holyc = ["src/frontend/holyc/*.c"]
+miniperl = ["src/frontend/miniperl/*.c"]
+checked-c = ["src/frontend/c/c_checked.c", "src/ir/checked.c"]
+legacy-micro = ["src/micro/micro_*.c", "src/frontend/wrenvm/wrenvm.c",
+                "third_party/wren/src/vm/*.c", "third_party/wren/src/optional/*.c"]
 
 [platform.linux]
 defines = ["_GNU_SOURCE"]

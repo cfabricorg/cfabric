@@ -7,6 +7,24 @@ language = "c"
 kind = "bin"
 toolchain = "cc"
 
+[features]
+default = ["c", "fab", "vala", "v", "ts", "lua", "tforth", "lisp", "swift", "rust", "python", "holyc", "miniperl", "checked-c", "legacy-micro"]
+c = { macro = "CF_FRONTEND_C" }
+fab = { macro = "CF_FRONTEND_FAB", requires = ["c"] }
+vala = { macro = "CF_FRONTEND_VALA" }
+v = { macro = "CF_FRONTEND_V" }
+ts = { macro = "CF_FRONTEND_TS" }
+lua = { macro = "CF_FRONTEND_LUA" }
+tforth = { macro = "CF_FRONTEND_TYPED_FORTH", requires = ["c"] }
+lisp = { macro = "CF_FRONTEND_LISP", requires = ["c"] }
+swift = { macro = "CF_FRONTEND_SWIFT", requires = ["c"] }
+rust = { macro = "CF_FRONTEND_RUST" }
+python = { macro = "CF_FRONTEND_PYTHON" }
+holyc = { macro = "CF_FRONTEND_HOLYC" }
+miniperl = { macro = "CF_FRONTEND_MINIPERL" }
+checked-c = { macro = "CF_FRONTEND_CHECKED_C", requires = ["c"] }
+legacy-micro = { macro = "CF_LEGACY_MICRO", requires = ["c"] }
+
 [[bin]]
 name = "cfabric"
 path = "src/main.c"

@@ -202,7 +202,10 @@ static void select_features(Words requested, Words disabled, int defaults, int a
             die("invalid feature name '%s'", name);
         Words members;
         if (e.value->kind == CFPKG_TOML_TABLE) {
-            keys(e.value, " enables flags ldflags libs includes defines pkg-config ");
+            keys(e.value, " enables requires macro flags ldflags libs includes defines pkg-config ");
+            Words required = list(e.value, "requires");
+            each (j, required) require_feature(required.v[j]);
+            free(required.v);
             members = list(e.value, "enables");
         } else {
             members = list(features, name);
@@ -218,6 +221,13 @@ static void select_features(Words requested, Words disabled, int defaults, int a
         Table *entry = get(features, enabled.v[i]);
         Words members = entry->kind == CFPKG_TOML_TABLE ? list(entry, "enables")
                                                         : list(features, enabled.v[i]);
+        Words required = list(entry, "requires");
+        each (j, required) {
+            if (contains(disabled, required.v[j]))
+                die("feature '%s' requires '%s'", enabled.v[i], required.v[j]);
+            if (!contains(enabled, required.v[j])) push(&enabled, required.v[j]);
+        }
+        free(required.v);
         each (j, members) {
             char *name = members.v[j];
             if (!contains(disabled, name) && !contains(enabled, name)) push(&enabled, name);
@@ -233,7 +243,18 @@ static void select_features(Words requested, Words disabled, int defaults, int a
             *p = *p == '-' ? '_' : toupper((unsigned char)*p);
         if (contains(macros, macro)) die("ambiguous feature macro %s", macro);
         push(&macros, macro);
-        if (!contains(enabled, e.key)) continue;
+        int active = contains(enabled, e.key);
+        char *toggle = value(e.value, "macro", NULL);
+        if (toggle) {
+            if (!*toggle || isdigit((unsigned char)*toggle) ||
+                strspn(toggle, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+                    strlen(toggle))
+                die("invalid feature macro '%s'", toggle);
+            if (contains(macros, toggle)) die("ambiguous feature macro %s", toggle);
+            push(&macros, toggle);
+            push(&feature_flags, fmt("-D%s=%d", toggle, active));
+        }
+        if (!active) continue;
         push(&feature_flags, fmt("-D%s=1", macro));
         if (e.value->kind == CFPKG_TOML_TABLE)
             options(e.value, &feature_flags, &feature_ld, &feature_packages);
@@ -543,6 +564,20 @@ static void artifact(Table *t, char *kind) {
             if (!contains(enabled, feature)) continue;
         }
         Words extra = paths(group, "sources");
+        Table *optional = get(group, "feature-sources");
+        if (optional) {
+            if (optional->kind != CFPKG_TOML_TABLE) die("expected a feature-sources table");
+            int selected = 0;
+            for (size_t j = 0; j < optional->as.table.count; j++) {
+                char *key = optional->as.table.entries[j].key;
+                require_feature(key);
+                int active = contains(enabled, key);
+                selected |= active;
+                // Disabled entries also filter files matched by a broader glob.
+                extend(active ? &extra : &exclude, paths(optional, key));
+            }
+            if (!selected) die("group '%s' requires at least one source feature", groups.v[g]);
+        }
         each (j, extra)
             if (!contains(sources, extra.v[j])) push(&sources, extra.v[j]);
         extend(&exclude, paths(group, "exclude"));

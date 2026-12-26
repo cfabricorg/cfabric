@@ -206,9 +206,41 @@ int main(void) {
     assert "unknown feature" in run("build", expected=1).stderr
 
 
+def test_frontends():
+    # A separate target directory guarantees that dry runs list every action.
+    for entry in ("src", "tools", "include", "third_party", "cfabric.toml"):
+        Path(entry).symlink_to(ROOT / entry)
+
+    def plan(*options):
+        return run("build", "--bin", "cfabric", "--dry-run", *options).stderr
+
+    default = plan()
+    assert default == plan("--all-features")
+    assert "-DCF_FRONTEND_TYPED_FORTH=1" in default
+    assert "src/frontend/c/c_checked.c" in default and "src/ir/checked.c" in default
+    assert "third_party/wren/" in default and "src/micro/micro_" in default
+    assert "src/frontend/ts/ts_json.c" not in default
+
+    lua = plan("-nf", "lua")
+    assert "-DCF_FRONTEND_LUA=1" in lua and "-DCF_FRONTEND_C=0" in lua
+    assert "src/frontend/lua/" in lua and "src/frontend/c/" not in lua
+    assert "-DCF_LEGACY_MICRO=0" in lua and "src/micro/micro_" not in lua
+    assert "src/ir/checked.c" not in lua and "src/frontend/wrenvm/" not in lua
+    assert "-DCF_FRONTEND_C=1" in plan("-nf", "swift")
+    assert "-DCF_FRONTEND_CHECKED_C=0" in plan("--no-features", "checked-c")
+    assert "requires 'c'" in run("b", "-nf", "fab", "--no-features", "c",
+                                "--dry-run", expected=1).stderr
+    assert "at least one" in run("b", "-n", "--dry-run", expected=1).stderr
+    features = json.loads(run("metadata").stdout)["packages"][0]["features"]
+    assert features["swift"] == ["c"] and "lua" in features["default"]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="cfpkg native ") as tmp:
         os.chdir(tmp)
         test_native()
         test_features()
+    with tempfile.TemporaryDirectory(prefix="cfpkg frontends ") as tmp:
+        os.chdir(tmp)
+        test_frontends()
     print("ok - native build graph")
