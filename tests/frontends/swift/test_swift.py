@@ -726,6 +726,24 @@ print(names.remove("abc") ?? "nil", names.count, old.contains("abc"))
         assert r.returncode != 0 and "Set mutation requires" in r.stderr, r.stderr
 
 
+def check_wide_actor():
+    fields = "".join(f"    var f{i} = {i}\n" for i in range(64))
+    source = "actor Wide {\n" + fields + """    func tick() -> Int {
+        f63 += 1
+        self.f32 = self.f32 + 2
+        return f0 + f32 + f63
+    }
+}
+let left = Wide()
+let right = Wide()
+print(await left.tick(), await left.tick(), await right.tick())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "98 101 98\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "actor Wide {\n" + fields + "var extra = 1 }")
+    assert r.returncode != 0 and "too many fields" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3664,6 +3682,7 @@ def run_fast_tier(s2_cases):
     check_nested_actor_types()
     check_deferred_reference_collections()
     check_set_mutations()
+    check_wide_actor()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

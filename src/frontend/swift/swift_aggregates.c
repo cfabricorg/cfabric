@@ -234,9 +234,7 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
 /* Typed arrays are immutable snapshots. Publish a new base/count pair
  * only after copying the original prefix and materializing the new item. */
 SwVal sw_value_array_append(SwiftParser *p, SwVal v, int line) {
-    int actor = p->in_actor_method && v.lv_var && sw_is_actor(p, v.lv_var->type) &&
-                !strcmp(v.lv_var->name, "self");
-    if (!actor && (!sw_lv_direct_local(p, v) || !v.lv_var->is_var))
+    if (!sw_lv_direct_local(p, v) || !v.lv_var->is_var)
         sw_die(line, "append requires a mutable local or isolated array field");
     int elem = p->types[v.type].inner;
     sw_expect_sym(p, "(");
@@ -1629,8 +1627,7 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
 }
 
 SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) {
-    if (!set.lv_var || !set.lv_var->is_var ||
-        (!sw_lv_direct_local(p, set) && !sw_is_actor(p, set.lv_var->type)))
+    if (!sw_lv_direct_local(p, set) || !set.lv_var->is_var)
         sw_die(line, "Set mutation requires a mutable local or isolated field");
     SwVal nil = {.type = SW_TYPE_NIL};
     return sw_table_access(p, set, key, insert ? &key : &nil, line);

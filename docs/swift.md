@@ -616,8 +616,9 @@ S2 additions:
   get no cleanup. This lifetime follows CFabric's fixed construction sites
   and can outlast the final Swift reference. Each construction site gets its own
   hardware instance (up to four per actor declaration and eight total).
-  A unit can declare 32 actor types. Actor
-  values carry the instance id, aliases (`let b = a`) share that instance, and
+  A unit can declare 32 actor types with up to 64 fields per actor.
+  Each field has its own slots, so reading a member only loads that field.
+  Actor values carry the instance id, aliases (`let b = a`) share that instance, and
   each instance has a dedicated mailbox and flattened state slots in the shared
   `__actor_dispatch` FSMD. The dispatcher scans ready mailboxes from a rotating
   cursor (the same round-robin policy as `cfrt_actor_next`), executes the

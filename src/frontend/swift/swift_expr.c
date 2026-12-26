@@ -1198,7 +1198,7 @@ static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
 
 static void sw_actor_publish_shared(SwiftParser *p, SwActor *ac, int id, int line) {
     for (int i = 0; i < ac->nfields; i++) {
-        if (!(ac->nonisolated_mask & (1u << i))) continue;
+        if (!ac->nonisolated[i]) continue;
         SwType type = p->types[ac->fields[i].type];
         SwVal args[16];
         uint16_t ref;
@@ -1226,18 +1226,11 @@ SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
     if (!p->in_actor_method || !self || strcmp(self->name, "self") || !sw_is_actor(p, self->type))
         sw_die(line, "isolated actor fields require self");
     SwActor *ac = &p->actors[p->types[self->type].ref];
-    if (fi < 0 || fi >= ac->nfields || (ac->nonisolated_mask & (1u << fi)))
+    if (fi < 0 || fi >= ac->nfields || ac->nonisolated[fi])
         sw_die(line, "expected an isolated actor field");
-    int type = ac->fields[fi].type;
-    SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
-    for (int j = 0; j < field.n; j++)
-        field.w[j] = sw_read_slot(self->slots[ac->field_off[fi] + j]);
-    if (!ac->fields[fi].is_let && (p->types[type].kind == SW_T_SET ||
-                                   p->types[type].kind == SW_T_VALUE_ARRAY ||
-                                   p->types[type].kind == SW_T_DICT)) {
-        field.lv_var = self;
-        field.lv_off = ac->field_off[fi];
-    }
+    SwVar *state = &ac->inst[p->actor_self_id].state[fi];
+    SwVal field = sw_read_var(p, state);
+    if (!state->is_var) field.lv_var = NULL;
     return field;
 }
 
@@ -2406,7 +2399,7 @@ SwVal sw_primary(SwiftParser *p) {
                 SwActor *ac = &p->actors[p->types[self->type].ref];
                 int fi = sw_actor_field_index(ac, tok.text);
                 if (fi >= 0) {
-                    if (ac->nonisolated_mask & (1u << fi))
+                    if (ac->nonisolated[fi])
                         return sw_actor_shared_value(p, ac, fi, sw_const(p->actor_self_id), line);
                     return sw_actor_isolated_field(p, self, fi, line);
                 }
@@ -2886,7 +2879,7 @@ SwVal sw_postfix(SwiftParser *p) {
             SwActor *ac = &p->actors[p->types[v.type].ref];
             int fi = sw_actor_field_index(ac, field);
             if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
-                if (ac->nonisolated_mask & (1u << fi)) {
+                if (ac->nonisolated[fi]) {
                     int self = p->in_actor_method && v.lv_var && !strcmp(v.lv_var->name, "self");
                     if (!self && v.n != 1) sw_die(line, "malformed actor handle");
                     uint16_t id = self ? sw_const(p->actor_self_id) : v.w[0];

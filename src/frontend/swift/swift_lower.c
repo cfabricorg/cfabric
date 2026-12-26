@@ -1212,10 +1212,22 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
                 inst->initialized_slot = sw_new_slot(c);
                 sw_write_slot(inst->initialized_slot, sw_const(0));
             }
-            for (int j = 0; j < ac->total_nvals; j++) {
-                unsigned slot = sw_new_slot(c);
-                inst->state_slots[j] = (int)slot;
-                sw_write_slot(slot, sw_const(0));
+            /* A handle is one word regardless of the amount of isolated
+             * state. Only the field being accessed needs a SwVal. */
+            inst->handle_slot = sw_new_slot(c);
+            sw_write_slot(inst->handle_slot, sw_const(k));
+            for (int i = 0; i < ac->nfields; i++) {
+                if (ac->nonisolated[i]) continue;
+                SwVar *field = &inst->state[i];
+                field->type = ac->fields[i].type;
+                field->is_var = !ac->fields[i].is_let;
+                field->n = sw_type_nvals(p, field->type);
+                if (field->n > SW_MAX_WIRES)
+                    sw_die(0, "actor field '%s.%s' exceeds the wire limit", ac->name, ac->fields[i].name);
+                for (int j = 0; j < field->n; j++) {
+                    field->slots[j] = sw_new_slot(c);
+                    sw_write_slot(field->slots[j], sw_const(0));
+                }
             }
         }
     }
@@ -1303,10 +1315,8 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     memset(selfv, 0, sizeof(*selfv));
     snprintf(selfv->name, sizeof(selfv->name), "self");
     selfv->type = ac->type_id;
-    selfv->is_var = 1;
-    selfv->n = ac->total_nvals;
-    for (int j = 0; j < ac->total_nvals; j++)
-        selfv->slots[j] = (unsigned)inst->state_slots[j];
+    selfv->n = 1;
+    selfv->slots[0] = inst->handle_slot;
     int nparams = f ? f->nparams : 0;
     int words = 0;
     for (int i = 0; i < nparams; i++) {
@@ -1344,14 +1354,14 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
             (int32_t)inst->method_labels[method_id]);
     if (!method_id) {
         for (int i = 0; i < ac->nfields; i++) {
-            if (!(ac->default_mask & (1u << i)) || (ac->nonisolated_mask & (1u << i))) continue;
+            if (!ac->has_default[i] || ac->nonisolated[i]) continue;
             if (p->types[ac->fields[i].type].kind == SW_T_SET ||
                 p->types[ac->fields[i].type].kind == SW_T_VALUE_ARRAY ||
                 p->types[ac->fields[i].type].kind == SW_T_DICT)
-                sw_write_slot(inst->state_slots[ac->field_off[i] + 1], sw_const(0));
+                sw_write_slot(inst->state[i].slots[1], sw_const(0));
             uint16_t value = p->types[ac->fields[i].type].kind == SW_T_INSTANT
                 ? sw_clock_now(p, line).w[0] : sw_const(ac->defaults[i]);
-            sw_write_slot(inst->state_slots[ac->field_off[i]], value);
+            sw_write_slot(inst->state[i].slots[0], value);
         }
     }
     SwVal result = f ? sw_actor_body(p, ac, inst, f, line) : (SwVal){.n = 1, .w = {sw_const(0)}};

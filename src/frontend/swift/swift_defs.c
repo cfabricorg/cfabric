@@ -2560,9 +2560,9 @@ void sw_resolve_reference_collections(SwiftParser *p) {
 static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
     int type = -1;
     if (sw_accept_sym(p, ":")) {
-        if ((ac || cd) && fi < SW_MAX_FIELDS && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") &&
+        if ((ac || (cd && fi < SW_MAX_FIELDS)) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[") &&
             sw_defer_empty_collection(p, ac ? &ac->collection_types[fi] : &cd->collection_types[fi], ac != NULL)) {
-            if (ac) ac->default_mask |= 1u << fi;
+            if (ac) ac->has_default[fi] = 1;
             else cd->default_mask |= 1u << fi;
             return SW_TYPE_INVALID;
         }
@@ -2576,14 +2576,14 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     if (ac && type >= 0 && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                             p->types[type].kind == SW_T_SET) && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, "]");
-        ac->default_mask |= 1u << fi;
+        ac->has_default[fi] = 1;
         return type;
     }
     if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
         if (cd) cd->default_mask |= 1u << fi;
-        if (ac) ac->default_mask |= 1u << fi;
+        if (ac) ac->has_default[fi] = 1;
         return type;
     }
     int inferred;
@@ -2616,7 +2616,7 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     }
     if (type >= 0 && type != inferred) sw_die(line, "%s field initializer type mismatch", ac ? "actor" : "class");
     if (ac) {
-        ac->default_mask |= 1u << fi;
+        ac->has_default[fi] = 1;
         ac->defaults[fi] = value;
     } else if (cd) {
         cd->default_mask |= 1u << fi;
@@ -2842,8 +2842,8 @@ static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line, int chil
     char name[64];
     snprintf(name, sizeof(name), "__swift_actor_shared_%d_%d", ac->type_id, fi);
     ac->shared_off[fi] = sw_global_alloc(p, name, 8 * SW_MAX_ACTOR_INSTANCES, 8, (CType){.base = TY_I64});
-    ac->nonisolated_mask |= 1u << fi;
-    ac->default_mask |= 1u << fi;
+    ac->nonisolated[fi] = 1;
+    ac->has_default[fi] = 1;
     return type;
 }
 
@@ -2953,7 +2953,7 @@ void sw_actor_def(SwiftParser *p) {
             char fname[48];
             snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (ac->nfields == SW_MAX_FIELDS)
+            if (ac->nfields == SW_MAX_ACTOR_FIELDS)
                 sw_die(fline, "too many fields in actor '%s'", ac->name);
             if (sw_actor_field_index(ac, fname) >= 0 || sw_actor_method_index(ac, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
@@ -2964,7 +2964,7 @@ void sw_actor_def(SwiftParser *p) {
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");
-                if (ac->default_mask & (1u << ac->nfields))
+                if (ac->has_default[ac->nfields])
                     sw_die(fline, "computed property cannot have an initializer");
                 if (ac->nmethods == SW_MAX_METHODS)
                     sw_die(fline, "too many methods in actor '%s'", ac->name);
@@ -2984,15 +2984,10 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "string fields are not in the S7a subset");
             if (sw_optional_aggregate_leaf(p, ftype) >= 0)
                 sw_die(fline, "optional String/array fields in actors are not in the S11a subset");
-            int fn = shared ? 0 : ac->collection_types[ac->nfields].line ? 2 : sw_type_nvals(p, ftype);
-            if (fn > SW_MAX_WIRES || ac->total_nvals + fn > SW_MAX_WIRES)
-                sw_die(fline, "actor '%s' exceeds the flattened field limit", ac->name);
             int fi = ac->nfields++;
             snprintf(ac->fields[fi].name, sizeof(ac->fields[fi].name), "%s", fname);
             ac->fields[fi].type = ftype;
             ac->fields[fi].is_let = is_let;
-            ac->field_off[fi] = ac->total_nvals;
-            ac->total_nvals += fn;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
@@ -3075,8 +3070,9 @@ void sw_actor_def(SwiftParser *p) {
         (ac->init.default_mask != (1u << ac->init.nparams) - 1 ||
          p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
         sw_die(line, "static actor instances require a nonthrowing zero-argument init");
-    if (!ac->has_init && ac->default_mask != (1u << ac->nfields) - 1)
-        sw_die(line, "actor '%s' requires an explicit init", ac->name);
+    for (int i = 0; !ac->has_init && i < ac->nfields; i++)
+        if (!ac->has_default[i])
+            sw_die(line, "actor '%s' requires an explicit init", ac->name);
 }
 
 

@@ -1596,9 +1596,9 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "actor '%s' has no field '%s'",
                                    ac->name, path[i]);
-                        if (ac->nonisolated_mask & (1u << fi))
+                        if (ac->nonisolated[fi])
                             sw_die(path_line, "cannot assign to nonisolated let '%s'", path[i]);
-                        off += ac->field_off[fi];
+                        v = &ac->inst[p->actor_self_id].state[fi];
                         cur_type = ac->fields[fi].type;
                     } else if (sw_is_struct(p, cur_type)) {
                         SwStruct *sd = &p->structs[p->types[cur_type].ref];
