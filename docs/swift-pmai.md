@@ -53,7 +53,9 @@ also rejects extensions on a known actor.
    at `AgentContextTools.swift:283` now matches Apple Swift with a reduced
    five-field model, including sibling constants, concatenated strings and
    `Set(toolNames)`. The declaration pass now accepts the typed closure
-   at line 321 and the `[ToolDefinition]` array at line 339. The nested
+   at line 321 and the `[ToolDefinition]` array at line 339. The probe
+   compares the unchanged array against Apple Swift with reduced models
+   and stand-ins for `recallDefinition` and `messagesParameter`. The nested
    struct at line 556 blocks the full build before CFabric can check
    the closure's schema edits. The initializer in `PluginRegistry.swift` also uses
    default arguments. `AgentModels.swift:13` needs string-literal conversion

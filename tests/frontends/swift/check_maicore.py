@@ -104,6 +104,59 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
+def compare_definitions(sources, tmp):
+    source = (sources / "AgentContextTools.swift").read_text()
+    start = source.index("public enum MaiContextTools")
+    names_end = source.index("  public static let toolNames", start)
+    definitions = source.index("  public static let definitions: [ToolDefinition]", names_end)
+    end = source.index("\n  ]", definitions) + 4
+    # Keep the array unchanged. Stand in for the recall schema and helper,
+    # then declare the element types after their use as in the full build.
+    main = tmp / "main.swift"
+    main.write_text(source[start:names_end] + """  static func messagesParameter(required: Bool, suffix: String? = nil) -> ToolParameterDef {
+    return ToolParameterDef(name: "messages", type: "string", description: suffix ?? "", required: required)
+  }
+  static let recallDefinition = ToolDefinition(
+    name: recallName, description: "", parameters: [],
+    annotations: ToolAnnotations(readOnly: true, idempotent: true, openWorld: false, approval: .automatic))
+""" + source[definitions:end] + """
+}
+public struct ToolDefinition: Sendable {
+    let name: String
+    let description: String
+    let parameters: [ToolParameterDef]
+    let annotations: ToolAnnotations
+}
+public struct ToolParameterDef: Sendable {
+    let name: String
+    let type: String
+    let description: String
+    let required: Bool
+}
+public struct ToolAnnotations: Sendable {
+    let readOnly: Bool
+    var destructive: Bool = false
+    let idempotent: Bool
+    let openWorld: Bool
+    let approval: Approval
+}
+public enum Approval: Sendable { case automatic, confirm }
+for item in MaiContextTools.definitions {
+    print(item.name)
+    print(item.description)
+    print(item.parameters.count)
+    for parameter in item.parameters {
+        print(parameter.name)
+        print(parameter.required)
+    }
+}
+""")
+    reference, result = compare_output(main, tmp, "definitions")
+    if not reference or result != reference:
+        raise SystemExit(f"MaiContextTools.definitions mismatch: expected {reference!r}, got {result!r}")
+    print("MaiContextTools.definitions with reduced models matched swiftc", flush=True)
+
+
 def compare_titles(sources, tmp):
     source = (sources / "AgentChat.swift").read_text()
     constants = source.index("  public static let placeholderTitle")
@@ -243,6 +296,7 @@ def main():
         compare_titles(core, tmp)
         compare_enums(core, tmp)
         compare_group(core, tmp)
+        compare_definitions(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
