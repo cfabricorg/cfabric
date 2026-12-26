@@ -66,6 +66,10 @@ static int operator_char(char c) {
 
 /* Avoid interpreting embedded text whose delimiters require a language parser. */
 static int opaque(const char *src, const char *lang) {
+    /* An interpolation can contain another literal with the outer delimiter.
+     * The flat scanner cannot establish the enclosing string's end safely. */
+    if (among(lang, "microjs ts v") && strstr(src, "${")) return 1;
+    if (!strcmp(lang, "swift") && strstr(src, "\\(")) return 1;
     if (among(lang, "cfperl ruby microphp") && strstr(src, "<<")) return 1;
     if (among(lang, "lua microlua") && (strstr(src, "[[") || strstr(src, "[="))) return 1;
     if (among(lang, "swift rust microcpp") && (strstr(src, "#\"") || strstr(src, "R\""))) return 1;
@@ -133,6 +137,11 @@ void format_language(FILE *out, const char *src, const char *lang,
         } else if (l.block_comments && !strncmp(p, "/*", 2)) {
             const char *close = strstr(p + 2, "*/");
             end = close ? close + 2 : p + strlen(p);
+        } else if ((*p == '"' && p > src && p[-1] == 'r' && !strcmp(lang, "rust")) ||
+                   (*p == '`' && !strcmp(lang, "microgo"))) {
+            /* A trailing backslash does not escape a raw string delimiter. */
+            const char *close = strchr(p + 1, *p);
+            end = close ? close + 1 : p + strlen(p);
         } else if (strchr("\"'\x60", *p) && !(isalpha((unsigned char)p[1]) &&
                    *p == '\'' && !strcmp(lang, "rust") && p[2] != '\'')) {
             end = quoted(p);
