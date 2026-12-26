@@ -3079,6 +3079,22 @@ def test_commonjs_placeholders():
 def test_commonjs():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        (root / "helper.js").write_text("""
+            module.exports = helper
+            helper.sync = sync
+            function helper() { return 7 }
+            function sync() { return 42 }
+        """)
+        src = root / "main.js"
+        src.write_text("""
+            var core
+            if (true) { core = require('./helper') }
+            console.log(core(), core.sync())
+        """)
+        run("--lang=ts", src, stdout="7 42\n")
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
         pkg = root / "node_modules" / "counter"
         pkg.mkdir(parents=True)
         (pkg / "package.json").write_text(json.dumps({

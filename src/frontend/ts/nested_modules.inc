@@ -46,9 +46,9 @@ static void load_nested_modules(TsParser *p) {
         uint32_t previous = file_order_count;
         g_cf.diagnostic_file = files[p->file].path;
         edge->module = load_module(p, edge->spec, edge->line, edge->dynamic ? TS_ES_IMPORT : TS_REQUIRE);
-        /* A literal import can be awaited at top level. Run the new
-         * dependency group before its importer, in registration order. */
-        if (edge->dynamic && previous < file_order_count) {
+        /* A top-level conditional require can observe properties assigned
+         * during initialization, just like an awaited literal import. */
+        if (previous < file_order_count) {
             uint32_t pos = 0, group[TS_MAX_FILES];
             while (pos < previous && file_order[pos] != edge->importer) pos++;
             uint32_t count = file_order_count - previous;
