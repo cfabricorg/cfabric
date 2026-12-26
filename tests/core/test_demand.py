@@ -106,8 +106,37 @@ def test_outputs():
     assert "core=write" not in dead
 
 
+def test_specialization():
+    # The discarded-result calls share a clone. Its branches still print.
+    _, ir = compare(r"""#include <stdio.h>
+static int change(int a, int b) {
+    if (a) puts("yes");
+    else puts("no");
+    return b * 73;
+}
+int main(int argc, char **argv){
+    change(0,argc*13);
+    change(1,argc*47);
+    printf("%d\n",change(1, argc+1));
+    return 0;
+}
+""", "no\nyes\nyes\n146\n")
+    assert ir.count("core=change__demand_") == 2, ir
+    assert ir.count("IP Core: change__demand_") == 1, ir
+    assert "val=73" in ir and "val=13" not in ir and "val=47" not in ir
+    _, ir = compare(PAIR + """
+var second = Pair(x: 0, y: 0)
+print(write(&second, 3))
+print(second.y)
+""", "26\n57\n51\n", "swift")
+    original, clone = ir.split("=== IP Core: write__demand_")
+    assert original.count("MUL ") == 2 and clone.count("MUL ") == 1, ir
+    assert "val=13" in clone and "val=17" not in clone and "val=19" not in clone
+
+
 if __name__ == "__main__":
     test_slots()
     test_calls()
     test_outputs()
+    test_specialization()
     print("Demand tests passed")

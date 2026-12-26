@@ -2434,7 +2434,7 @@ void cf_opt_netlist(void) {
      * wastes more time than these four counters cost. */
     enum { P_CAS, P_SROA, P_TAIL, P_IFC, P_IDIOM, P_DIV, P_DSP, P_DCE,
            P_INLINE, P_LICM, P_PEEL, P_HOIST, P_OUTLINE, P_CFG, P_NULL, P_RANGE,
-           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_DEMAND, P_COUNT };
+           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_DEMAND, P_SPECIALIZE, P_COUNT };
     static int64_t pass_ns[P_COUNT];
     static const char *pass_names[P_COUNT];
     bool trace = cf_safe_getenv("CF_OPT_TRACE") != NULL;
@@ -2467,6 +2467,7 @@ void cf_opt_netlist(void) {
     OPT_NAME(P_TAILCALL, "sibling_tail"); OPT_NAME(P_CSCAN, "callsite_scan");
     OPT_NAME(P_PAIR, "pair_const_stores");
     OPT_NAME(P_DEMAND, "demand");
+    OPT_NAME(P_SPECIALIZE, "specialize");
 
     cf_opt_validate_parallel();
     cf_opt_validate_unrolled();
@@ -2632,7 +2633,9 @@ void cf_opt_netlist(void) {
         if (!any_inlined) break;
     }
 
-    OPT_PASS(P_DEMAND, pass_demand());
+    bool demand_stable = false;
+    OPT_PASS(P_DEMAND, demand_stable = pass_demand());
+    if (demand_stable) OPT_PASS(P_SPECIALIZE, pass_specialize());
 
     /* Prune statically-linked helpers unreachable from any root. A single
      * callsite-count pass keeps a helper that is called only by another dead

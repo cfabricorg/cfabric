@@ -72,7 +72,8 @@ static bool demand_slots(IPCore *core, uint64_t *incoming) {
 
 typedef struct {
     uint64_t incoming[CF_PARAM_WORDS];
-    uint64_t outputs;
+    uint64_t outputs, variant_mask;
+    int variant;
     bool local, removable;
 } CoreDemand;
 
@@ -161,7 +162,7 @@ static bool demand_call(uint32_t start, uint32_t i) {
     return changed;
 }
 
-static void pass_demand(void) {
+static bool pass_demand(void) {
     bool whole = !g_cf.object_ir_batched && !cf_target_gpu() &&
         !(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_GPU_RUN | CLI_GPU_DUMP)) &&
         g_cf.target_arch != ARCH_WASM;
@@ -231,7 +232,109 @@ static void pass_demand(void) {
                 changed = true;
             }
         }
-        if (!changed) break;
+        if (!changed) {
+            invalidate_callsite_counts();
+            return true;
+        }
     }
     invalidate_callsite_counts();
+    return false;
+}
+
+/* Split a small private body only if the narrower call can actually discard
+ * work. Keep the ABI, give the clone independent slots and labels, and run
+ * the same demand analysis again on both partitions of the call sites. */
+static int demand_clone(uint32_t id, uint64_t mask, unsigned budget) {
+    const IPCore *src = &g_cf.cores[id];
+    uint32_t span = src->end_node - src->start_node;
+    if (span > 192 || span > budget || g_cf.node_count + span >= MAX_NODES ||
+        g_cf.core_count >= MAX_CORES || src->dynamic_stack || src->cold_start ||
+        src->par_unrolled || src->no_inline || src->local_mem_bytes) return -1;
+    bool useful = false;
+    unsigned labels = 0;
+    for (uint32_t i = src->start_node; i < src->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (cf_op_is_inline_asm(n->op) || n->op == OP_SWITCH_TBL || n->op == OP_LABEL_ADDR ||
+            n->op == OP_JMP_IND || n->op == OP_CORE_TAIL || n->op == OP_RET_ADDR ||
+            (n->op == OP_CORE_CALL && (uint32_t)n->imm == id)) return -1;
+        if (n->op == OP_LABEL) labels++;
+        if (n->op == OP_MEM_ST && demand_word(n) != UINT64_MAX && !(demand_word(n) & mask))
+            useful = true;
+        if (!mask && n->op == OP_RET && !n->aux && n->in0 != WIRE_NONE &&
+            !(n->flags & FLAG_FLOAT) && s_dsp_uses[n->in0] == 1) {
+            unsigned op = g_cf.nodes[n->in0].op;
+            if (op >= OP_ADD && op <= OP_CMP_IMM) useful = true;
+        }
+    }
+    if (!useful || g_cf.label_count + labels >= cf_label_limit()) return -1;
+
+    uint32_t index = g_cf.core_count;
+    IPCore *dst = &g_cf.cores[index];
+    char name[CF_IDENT_SIZE];
+    snprintf(name, sizeof(name), "%.*s__demand_%u", CF_IDENT_SIZE - 24, src->name, index);
+    for (uint32_t i = 0; i < index; i++)
+        if (!strcmp(g_cf.cores[i].name, name)) return -1;
+
+    cf_reset_core(dst);
+    while (dst->slot_capacity < src->num_locals) cf_grow_core_slots(dst);
+    FlopSlot *slots = dst->slots;
+    uint16_t capacity = dst->slot_capacity;
+    *dst = *src;
+    dst->slots = slots;
+    dst->slot_capacity = capacity;
+    if (src->num_locals) memcpy(slots, src->slots, src->num_locals * sizeof(*slots));
+    strcpy(dst->name, name);
+    dst->start_node = g_cf.node_count;
+    uint32_t delta = dst->start_node - src->start_node;
+    for (uint32_t i = src->start_node; i < src->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->op == OP_LABEL && !(n->flags & FLAG_DEAD))
+            s_lbl_remap[n->imm] = (int32_t)cf_new_label(0);
+    }
+    for (uint32_t i = src->start_node; i < src->end_node; i++) {
+        Node n = g_cf.nodes[i];
+        if (n.flags & FLAG_DEAD) demand_drop(&n);
+        if (n.op == OP_LABEL || is_opt_branch(n.op)) n.imm = s_lbl_remap[n.imm];
+        if (n.in0 != WIRE_NONE) n.in0 += delta;
+        if (n.in1 != WIRE_NONE) n.in1 += delta;
+        if (n.in2 != WIRE_NONE) n.in2 += delta;
+        g_cf.nodes[g_cf.node_count++] = n;
+    }
+    dst->end_node = g_cf.node_count;
+    g_cf.core_count++;
+    return (int)index;
+}
+
+/* At most one extra version per original body. Reuse it for every caller
+ * needing exactly that set of outputs. Never specialize a clone again. */
+static void pass_specialize(void) {
+    if (CF_DEBUG || g_cf_pgo_gen_path[0] || g_cf_pgo_use_path[0]) return;
+    unsigned budget = 2048, copies = 0;
+    uint32_t original = g_cf.core_count;
+    for (uint32_t c = 0; c < original; c++) {
+        const IPCore *f = &g_cf.cores[c];
+        if (!cf_core_has_body(f) || f->has_checked_memory) continue;
+        for (uint32_t i = f->start_node; i < f->end_node; i++) {
+            Node *n = &g_cf.nodes[i];
+            if (n->op != OP_CORE_CALL || n->flags & FLAG_DEAD || n->next ||
+                n->in2 != WIRE_NONE || (uint32_t)n->imm >= original) continue;
+            CoreDemand *d = &s_demand[n->imm];
+            uint64_t mask = s_call_outputs[i];
+            if (!d->local || mask == d->outputs || (!mask && d->removable)) continue;
+            if (!d->variant && budget && copies < 32) {
+                int id = demand_clone((uint32_t)n->imm, mask, budget);
+                if (id < 0) {
+                    d->variant = -1;
+                    continue;
+                }
+                d->variant = id;
+                d->variant_mask = mask;
+                budget -= g_cf.cores[id].end_node - g_cf.cores[id].start_node;
+                copies++;
+            }
+            if (d->variant > 0 && d->variant_mask == mask) n->imm = d->variant;
+        }
+    }
+    if (copies) pass_demand();
 }
