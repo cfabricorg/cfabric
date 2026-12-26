@@ -204,7 +204,13 @@ static void select_features(Words requested, Words disabled, int defaults, int a
             die("invalid feature name '%s'", name);
         Words members;
         if (e.value->kind == CFPKG_TOML_TABLE) {
-            keys(e.value, " enables requires macro flags ldflags libs includes defines pkg-config ");
+            keys(e.value, " enables requires conflicts description category macro flags "
+                          "ldflags libs includes defines pkg-config ");
+            value(e.value, "description", NULL);
+            value(e.value, "category", NULL);
+            Words conflicts = list(e.value, "conflicts");
+            each (j, conflicts) require_feature(conflicts.v[j]);
+            free(conflicts.v);
             Words required = list(e.value, "requires");
             each (j, required) require_feature(required.v[j]);
             free(required.v);
@@ -257,6 +263,11 @@ static void select_features(Words requested, Words disabled, int defaults, int a
             push(&feature_flags, fmt("-D%s=%d", toggle, active));
         }
         if (!active) continue;
+        Words conflicts = list(e.value, "conflicts");
+        each (j, conflicts)
+            if (contains(enabled, conflicts.v[j]))
+                die("feature '%s' conflicts with '%s'", e.key, conflicts.v[j]);
+        free(conflicts.v);
         push(&feature_flags, fmt("-D%s=1", macro));
         if (e.value->kind == CFPKG_TOML_TABLE)
             options(e.value, &feature_flags, &feature_ld, &feature_packages);

@@ -994,46 +994,44 @@ static int validate_features(Ctx *ctx, const CfPkgTomlValue *root,
         char label[128];
         snprintf(label, sizeof(label), "features.%.*s", (int)fe->key_len,
                  fe->key);
-        if (manifest->use_cc && fe->value->kind == CFPKG_TOML_TABLE) {
-            /* Metadata lists both kinds of native feature edges. */
-            CfPkgFeature *feature = &manifest->features[i];
-            const char *fields[] = {"enables", "requires"};
-            for (size_t k = 0; k < 2; k++) {
-                const CfPkgTomlValue *v = cfpkg_toml_table_get(fe->value, fields[k]);
-                if (!v) continue;
-                if (v->kind != CFPKG_TOML_ARRAY) {
-                    fail(ctx, v->line, v->column, "%s.%s must be an array", label, fields[k]);
+        CfPkgFeature *feature = &manifest->features[i];
+        const CfPkgTomlValue *members = fe->value;
+        if (fe->value->kind == CFPKG_TOML_TABLE) {
+            members = NULL;
+            for (size_t k = 0; k < fe->value->as.table.count; k++) {
+                CfPkgTomlEntry *field = &fe->value->as.table.entries[k];
+                const char *key = field->key;
+                if (!strcmp(key, "enables")) {
+                    members = field->value;
+                } else if (!strcmp(key, "description") || !strcmp(key, "category")) {
+                    char *text = take_string(ctx, field->value, key);
+                    if (!text) return 0;
+                    if (!strcmp(key, "description")) feature->description = text;
+                    else feature->category = text;
+                } else if (!strcmp(key, "requires") || !strcmp(key, "conflicts")) {
+                    int hard = !strcmp(key, "requires");
+                    char ***names = hard ? &feature->requires : &feature->conflicts;
+                    size_t *n = hard ? &feature->require_count : &feature->conflict_count;
+                    if (!extract_string_array(ctx, field->value, key, names, n)) return 0;
+                    for (size_t j = 0; j < *n; j++) {
+                        if (cfpkg_manifest_find_feature(manifest, (*names)[j])) continue;
+                        fail(ctx, field->line, field->column, "unknown feature '%s' in %s.%s",
+                             (*names)[j], label, key);
+                        return 0;
+                    }
+                } else if (!manifest->use_cc) {
+                    fail(ctx, field->line, field->column, "unknown key '%s.%s'", label, key);
                     return 0;
                 }
-                for (size_t j = 0; j < v->as.array.count; j++) {
-                    const CfPkgTomlValue *item = v->as.array.items[j];
-                    char *name = take_string(ctx, item, label);
-                    if (!name) return 0;
-                    if (!cfpkg_manifest_find_feature(manifest, name)) {
-                        fail(ctx, item->line, item->column, "unknown feature '%s' in %s", name, label);
-                        free(name);
-                        return 0;
-                    }
-                    char **next = realloc(feature->members, (feature->member_count + 1) * sizeof(*next));
-                    if (!next) {
-                        free(name);
-                        fail(ctx, 1, 1, "out of memory");
-                        return 0;
-                    }
-                    feature->members = next;
-                    feature->members[feature->member_count++] = name;
-                }
             }
-            continue;
         }
-        if (!extract_string_array(ctx, fe->value, label,
-                                  &manifest->features[i].members,
-                                  &manifest->features[i].member_count))
+        if (!members) continue;
+        if (!extract_string_array(ctx, members, label, &feature->members, &feature->member_count))
             return 0;
-        for (size_t j = 0; j < manifest->features[i].member_count; j++) {
-            const char *member = manifest->features[i].members[j];
+        for (size_t j = 0; j < feature->member_count; j++) {
+            const char *member = feature->members[j];
             size_t mlen = strlen(member);
-            const CfPkgTomlValue *item = fe->value->as.array.items[j];
+            const CfPkgTomlValue *item = members->as.array.items[j];
             if (mlen >= 4 && !memcmp(member, "dep:", 4)) {
                 const char *dep_name = member + 4;
                 const CfPkgDependency *dep =
@@ -1516,7 +1514,14 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     }
     free(manifest->dev_dependencies);
     for (size_t i = 0; i < manifest->feature_count; i++) {
-        free(manifest->features[i].name);
+        CfPkgFeature *feature = &manifest->features[i];
+        free(feature->name);
+        free(feature->description);
+        free(feature->category);
+        for (size_t j = 0; j < feature->require_count; j++) free(feature->requires[j]);
+        for (size_t j = 0; j < feature->conflict_count; j++) free(feature->conflicts[j]);
+        free(feature->requires);
+        free(feature->conflicts);
         for (size_t j = 0; j < manifest->features[i].member_count; j++)
             free(manifest->features[i].members[j]);
         free(manifest->features[i].members);

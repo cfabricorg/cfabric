@@ -25,6 +25,9 @@ typedef struct {
     char *name;
     char **members;
     size_t member_count;
+    char *description, *category;
+    char **requires, **conflicts;
+    size_t require_count, conflict_count;
 } CfPkgFeature;
 
 typedef struct {

@@ -1045,7 +1045,7 @@ static int add_activation_feature(PackageActivation *out, const char *name) {
     return 0;
 }
 
-static int resolve_package_activation(const CfPkgManifest *manifest,
+static int expand_package_activation(const CfPkgManifest *manifest,
                                       const char *const *seeds,
                                       size_t seed_count,
                                       int include_default,
@@ -1089,6 +1089,8 @@ static int resolve_package_activation(const CfPkgManifest *manifest,
         const CfPkgFeature *feature = &manifest->features[idx];
         for (size_t j = 0; j < feature->member_count && !st.failed; j++)
             act_handle_member(&st, feature->members[j]);
+        for (size_t j = 0; j < feature->require_count && !st.failed; j++)
+            act_handle_member(&st, feature->requires[j]);
     }
     if (st.failed) return -1;
     out->feature_count = 0;
@@ -1117,6 +1119,27 @@ static int resolve_package_activation(const CfPkgManifest *manifest,
             continue;
         out->active_optional[out->active_optional_count++] =
             manifest->dependencies[i].name;
+    }
+    return 0;
+}
+
+static int resolve_package_activation(const CfPkgManifest *manifest,
+                                      const char *const *seeds, size_t seed_count,
+                                      int include_default, int include_all,
+                                      PackageActivation *out, char *error, size_t error_size) {
+    if (expand_package_activation(manifest, seeds, seed_count, include_default, include_all,
+                                  out, error, error_size)) return -1;
+    for (size_t i = 0; i < out->feature_count; i++) {
+        const CfPkgFeature *f = cfpkg_manifest_find_feature(manifest, out->features[i]);
+        if (!f) continue;
+        for (size_t j = 0; j < f->conflict_count; j++) {
+            for (size_t k = 0; k < out->feature_count; k++) {
+                if (strcmp(f->conflicts[j], out->features[k])) continue;
+                snprintf(error, error_size, "feature '%s' conflicts with '%s'",
+                         f->name, f->conflicts[j]);
+                return -1;
+            }
+        }
     }
     return 0;
 }
@@ -1208,7 +1231,8 @@ static int graph_add_node(LoadedPackage *pkg, const char *root_abs,
             effective_request.include_all = 1;
         }
         char activation_error[256];
-        if (resolve_package_activation(
+        /* Discovery visits mutually exclusive features together. */
+        if ((include_all_optional ? expand_package_activation : resolve_package_activation)(
                 manifest, effective_request.requested,
                 effective_request.requested_count,
                 effective_request.include_default,
@@ -6499,9 +6523,12 @@ static int metadata_emit_package(CmdText *out, const MetaPkg *pkg,
             snprintf(error, error_size, "out of memory");
             return -1;
         }
-        for (size_t j = 0; j < m->features[i].member_count; j++) {
+        const CfPkgFeature *f = &m->features[i];
+        for (size_t j = 0; j < f->member_count + f->require_count; j++) {
+            const char *member = j < f->member_count ? f->members[j]
+                                                     : f->requires[j - f->member_count];
             if ((j && cmd_text_append(out, ", ") != 0) ||
-                json_quote(out, m->features[i].members[j]) != 0) {
+                json_quote(out, member) != 0) {
                 snprintf(error, error_size, "out of memory");
                 return -1;
             }
