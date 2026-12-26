@@ -318,6 +318,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
     for (;;) {
         bool optional = take(p, TS_OPTIONAL);
         chain |= optional;
+        call_type_arguments(p);
         if (take(p, '(')) {
             syntax_list(p, ')');
             target = false;

@@ -320,6 +320,7 @@ static TsValue operand(TsParser *p, uint8_t expected) {
     if (take(p, TS_NEW)) return construct_instance(p, local, expected);
     if (tok.kind == TS_NAME) {
         TsToken name = name_token(p);
+        call_type_arguments(p);
         const TsBinding *binding = find_binding(p->file, name.text);
         if (!binding && !find_local(p, name.text)) {
             if (cf_str_eq(name.text, CF_STR_LIT("NaN"))) return number_value(p, NAN);

@@ -1381,6 +1381,16 @@ def test_scalar_objects():
 
 
 def test_classes():
+    explicit = """
+        function first<T>(value: T): T { return value; }
+        class Echo { pick<T>(v: T): T { return v; } }
+        const obj = new Echo();
+        const value = first<Array<number>>([42]);
+        console.log(obj.pick<number>(value[0]), first<string>("ok"), 1 < 2 && 3 > (2));
+    """
+    run("--parse-only", "--lang=ts", "-e", explicit)
+    run("--lang=ts", "-e", explicit, stdout="42 ok true\n")
+    run("--parse-only", "--lang=ts", "-e", 'load<typeof import("./a.js")>();')
     source = """
         class Box<T> {
             constructor(public value: T) {}

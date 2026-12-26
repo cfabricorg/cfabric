@@ -32,6 +32,7 @@ static bool generic_parameters_ahead(TsLexer *lex) {
     unsigned depth = 1;
     advance(lex);
     while (lex->token.kind) {
+        if (lex->token.kind == ';' || lex->token.kind == TS_AND || lex->token.kind == TS_OR) return false;
         if (lex->token.kind == '<') depth++;
         if (lex->token.kind == '>' || lex->token.kind == TS_SHR || lex->token.kind == TS_USHR) {
             unsigned count = lex->token.text.len;
@@ -53,6 +54,12 @@ static void erased_type_arguments(TsParser *p) {
     close_type_arguments(p);
     p->depth--;
     p->syntax_only = saved;
+}
+
+static void call_type_arguments(TsParser *p) {
+    if (p->lex.token.kind != '<') return;
+    TsLexer look = p->lex;
+    if (generic_parameters_ahead(&look)) erased_type_arguments(p);
 }
 
 /* Type parameters are lexical. Keep their source names for lowering the
@@ -116,7 +123,11 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
     if (!native_spec && take(p, TS_THIS)) return TS_TYPE_ANY;
     if (!native_spec && take(p, TS_TYPEOF)) {
-        if (!take(p, TS_THIS)) name_token(p);
+        if (take(p, TS_IMPORT)) {
+            expect(p, '(', "'(' after typeof import");
+            expect(p, TS_STRING, "module path in import type");
+            expect(p, ')', "')' after import type");
+        } else if (!take(p, TS_THIS)) name_token(p);
         while (take(p, '.')) name_token(p);
         return TS_TYPE_ANY;
     }

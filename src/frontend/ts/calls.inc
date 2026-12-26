@@ -427,6 +427,7 @@ static TsValue member_access(TsParser *p, TsValue value, bool assign, int prefix
             if (name.kind != TS_NAME && !name_start(*name.text.ptr))
                 ts_die(name.line, "expected a property name after '.'");
             advance(&p->lex);
+            call_type_arguments(p);
             if (take(p, '(')) {
                 value = call_method(p, value, name);
                 continue;
@@ -1085,6 +1086,7 @@ static TsValue class_reference(TsParser *p, uint32_t owner) {
         if (id >= 0) {
             p->lex = look;
             advance(&p->lex);
+            call_type_arguments(p);
             if (take(p, '(')) return call_arguments(p, key, OP_CORE_CALL, id, NULL);
             return function_value(p, id);
         }
