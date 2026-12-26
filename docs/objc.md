@@ -1,0 +1,95 @@
+# Objective-C on macOS
+
+CFabric supports two compilers for Objective-C. The default uses the host
+Clang and Apple SDK for ordinary source files. The experimental native mode
+extends CFabric's C parser and emits typed calls to the Apple runtime.
+Both can produce Mach-O objects for the system linker.
+
+## Run a file
+
+```sh
+./cfabric examples/objc/hello.m
+./cfabric --objc-compiler=cfabric examples/objc/hello.m
+./cfabric --lang=objc --objc-compiler=cfabric -e 'int main(void) { @autoreleasepool { return [@"abc" length] != 3; } }'
+```
+
+The first command builds and runs a temporary executable. The other two
+use the JIT. Native mode requires a build with the C frontend enabled.
+To select the default explicitly, pass `--objc-compiler=clang`.
+
+The CLI recognizes `.objc` directly. MicroMATLAB also uses `.m`, so the
+driver checks the first 4 KiB of a regular file for C or Objective-C syntax.
+Use `--lang=objc` or `--lang=matlab` for ambiguous single-source inputs.
+Use extensions to select each language in a mixed build.
+
+## Link Swift, Objective-C and C
+
+```sh
+./cfabric -o /tmp/mixed examples/objc/main.swift examples/objc/bridge.m examples/objc/adjust.c
+/tmp/mixed
+```
+
+The [Swift entry point](../examples/objc/main.swift) prints 4 for the UTF-16
+length of `A😀é`. It calls [decimalLength](../examples/objc/bridge.m) through
+`@_extern(c)`. The bridge calls [adjust](../examples/objc/adjust.c) to divide
+123456 by ten, then counts the five digits in the resulting NSNumber's
+description. Add `--objc-compiler=cfabric` to compile all three files with
+CFabric. The system linker still produces the executable.
+
+Swift sources form one compilation unit in command-line order. C and
+Objective-C sources compile separately. Use the same signed 64-bit C ABI
+on both sides of `@_extern(c)` (`long` on macOS and Swift `Int`).
+
+```sh
+./cfabric -c examples/objc/bridge.m -o /tmp/bridge.o
+./cfabric -o /tmp/mixed examples/objc/main.swift /tmp/bridge.o examples/objc/adjust.c
+```
+
+The driver adds Foundation and libobjc for Objective-C sources and mixed
+Swift links on macOS. For C with prebuilt Objective-C objects, pass
+`-framework Foundation -lobjc` explicitly. Add other frameworks as needed.
+Use a separate Clang invocation for special compilation flags such as
+`-fobjc-arc`. The built-in static linker does not import these Mach-O files.
+
+## Native subset
+
+The C parser handles C declarations and expressions. Objective-C support
+includes `id`, `Class`, `SEL`, `nil`, `NSInteger`, `NSUInteger`, nested
+messages, UTF-8 string literals, zero- and one-argument selectors, and
+`@autoreleasepool`. Pool cleanup covers fallthrough, return, break and
+continue. Labels and goto inside pools are rejected.
+
+The Foundation import uses built-in declarations. The shared
+[method table](../src/frontend/objc/abi.h) supplies the ABI for each
+supported selector. The compiler rejects unknown selectors. It does not
+check the dynamic class of an instance receiver.
+
+| Receiver | Supported messages |
+| --- | --- |
+| NSString class | `alloc`, `stringWithUTF8String:` |
+| NSString instance | `length`, `UTF8String`, `substringFromIndex:`, `stringByAppendingString:` |
+| NSNumber class | `numberWithLong:`, `numberWithDouble:` |
+| NSNumber instance | `longValue`, `doubleValue` |
+| Objects | `description`, `retain`, `release`, `autorelease` |
+
+Native string literals create autoreleased strings. Use a pool and avoid
+embedded NULs in these literals. Use Clang for full headers, custom classes,
+protocols, properties, blocks, ARC and arbitrary message signatures.
+
+Swift supports `import Foundation`, `NSString(string:)` and `.length` on
+macOS. It keeps UTF-8 bytes in Swift storage and creates a temporary
+NSString for the message send. It does not expose a persistent Objective-C
+object pointer or import user-defined interfaces. Use C wrappers for other
+APIs.
+
+## Packages and tests
+
+```sh
+./cfpkg new --lang objc demo
+./cfpkg new --lang objc --lib bridge
+make test-objc
+```
+
+Native C and Swift executables can depend on Objective-C library packages.
+Objective-C executables can use C and Objective-C library packages.
+The mixed package check performs a temporary link to verify external symbols.

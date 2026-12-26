@@ -355,8 +355,10 @@ a literal from 0 through 8 and the destination must be a mutable 64-bit
 `Int`. The compiler copies that word to stack storage and back, preserving
 bytes outside the requested range. The sample checks the return status and
 discards values 252 through 255 so each die face has 42 possible byte values.
-General SDK module imports, Swift overlays and Objective-C dispatch remain
-unsupported.
+On macOS, `NSString(string: text).length` uses Objective-C dispatch and
+returns the UTF-16 code unit count. See [Objective-C](objc.md) for mixed
+Swift, C and Objective-C programs. General SDK module imports, Swift
+overlays and arbitrary Objective-C method calls remain unsupported.
 
 For a separate C implementation, CFabric also accepts Apple's experimental
 `@_extern(c) func add(_ x: Int, _ y: Int) -> Int` syntax. Use an exact C
