@@ -650,6 +650,10 @@ S2 additions:
   Read-only computed properties run on the dispatcher when accessed with
   `await`. Native getters can return optional value structs. Stored fields
   accept `private(set)` and remain isolated.
+  Native actor initializers and methods accept structs containing supported
+  value fields. Queued calls copy arguments at send time. An explicit
+  immutable snapshot avoids depending on when Swift schedules a child task
+  that captures a mutable variable.
   Native blocking calls can pass strings and named callbacks
   (including optional callbacks), and return strings or tagged async and
   throwing results. Only blocking calls read extra reply words after their

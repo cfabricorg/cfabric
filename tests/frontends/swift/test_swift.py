@@ -397,6 +397,39 @@ print(await Counter.shared.add(2))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_actor_struct_args():
+    source = """struct Usage {
+    var tokens: Int
+    var extra: Int?
+    var estimated: Bool
+}
+actor Budget {
+    var total = 0
+    init(_ initial: Usage) { self.total = initial.tokens }
+    func record(_ usage: Usage) -> Int {
+        self.total = self.total + usage.tokens + (usage.extra ?? 0)
+        return total
+    }
+}
+let budget = Budget(Usage(tokens: 1, extra: nil, estimated: false))
+var amount = Usage(tokens: 4, extra: 2, estimated: true)
+let snapshot = amount
+async let pending = budget.record(snapshot)
+amount.tokens = 9
+print(await pending)
+print(await budget.record(amount))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n18\n", (r.stdout, r.stderr)
+    bad = """final class Ref { var x = 1 }
+struct Invalid { let ref: Ref }
+actor A { func f(_ input: Invalid) -> Int { return 1 } }
+let a = A()
+print(await a.f(Invalid(ref: Ref())))"""
+    r = compiler("--lang=swift", "-e", bad)
+    assert r.returncode != 0 and "unsupported actor struct argument payload" in r.stderr, r.stderr
+
+
 def check_actor_getters():
     source = """struct Usage {
     let count: Int
@@ -3262,6 +3295,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_methods()
     check_actor_callbacks()
     check_shared_actor()
+    check_actor_struct_args()
     check_actor_getters()
     check_actor_defaults()
     check_actor_deinit()

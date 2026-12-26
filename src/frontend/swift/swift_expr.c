@@ -1136,6 +1136,8 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                ac->name, expected, nargs);
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
+        if (sw_is_struct(p, f->ptypes[i]) && !actor_value_type(p, f->ptypes[i]))
+            sw_die(line, "unsupported actor struct argument payload");
         SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
         /* A queued call can outlive a mutable String's current contents. */
         a = sw_copy_aggregate_field(p, a, f->ptypes[i], line);

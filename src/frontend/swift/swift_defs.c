@@ -2652,10 +2652,13 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
         if (!(g_cf.cli_flags & CLI_VERILOG)) {
             int type = f->ptypes[i];
             if (p->types[type].kind == SW_T_URL || type == SW_TYPE_STRING) continue;
+            /* Struct fields may still refer to later declarations. Validate
+             * their payloads when the call is lowered after layout. */
+            if (sw_is_struct(p, type)) continue;
             if (sw_is_optional(p, type)) type = p->types[type].inner;
             if (p->types[type].kind == SW_T_CALLBACK) continue;
         }
-        sw_die(line, "actor '%s' %s parameters must be Int or native URLs, strings or callbacks", ac->name, kind);
+        sw_die(line, "actor '%s' %s parameters must be Int or native structs, URLs, strings or callbacks", ac->name, kind);
     }
     if (f == &ac->init || f->ret_type == SW_TYPE_INT) return;
     if (!(g_cf.cli_flags & CLI_VERILOG)) {
