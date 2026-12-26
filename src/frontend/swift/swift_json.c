@@ -21,6 +21,7 @@ static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *ch
         return 2 + longest * 6;
     }
     case SW_T_INT: return 20;
+    case SW_T_DATE: return 32;
     case SW_T_UUID: return 38;
     case SW_T_BOOL: return 5;
     case SW_T_STRUCT: {
@@ -102,7 +103,58 @@ static void json_string(SwiftParser *p, SwVal *data, SwVal v, int line) {
     json_text(p, data, "\"", line);
 }
 
-static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
+/* The default strategy writes reference seconds as a JSON number.
+ * 17 significant digits round-trip a finite binary64 value. */
+static void json_date(SwiftParser *p, SwVal *data, SwVal v, unsigned success, int line) {
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "encoding Date requires native macOS");
+    uint16_t buf = sw_stack_buffer(p, 32);
+    CType params[] = {{.base = TY_I8, .ptr_depth = 1}, {.base = TY_U64},
+                      {.base = TY_I8, .ptr_depth = 1}};
+    int id = sw_extern_id(p, "snprintf", (CType){.base = TY_I32}, 3, params);
+    g_cf.externs[id].is_variadic = 1;
+    uint16_t fmt = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                           cf_store_literal("%.17g", sizeof("%.17g")));
+    uint16_t args[] = {buf, sw_const(32), fmt, sw_double_bits(p, v.w[0], 1)};
+    for (int i = 0; i < 4; i++) {
+        uint16_t arg = sw_node(OP_ARG, i == 3 ? FLAG_FLOAT : 0, i, args[i], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[arg].next = i == 3 ? 0 : UINT16_MAX;
+    }
+    uint16_t len = sw_node(OP_EXTERN_CALL, 0, 4, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+    g_cf.nodes[len].next = 1;
+    p->core->has_calls = true;
+
+    uint16_t mask = sw_const(0x7ff0000000000000LL);
+    uint16_t exp = sw_node(OP_AND, FLAG_PURE, 0, v.w[0], mask, WIRE_NONE, 0);
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, exp, mask, WIRE_NONE, 0);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, len, sw_const(32), WIRE_NONE, 0);
+    uint16_t positive = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT, len, sw_const(0), WIRE_NONE, 0);
+    valid = sw_node(OP_AND, FLAG_PURE, 0, valid, fits, WIRE_NONE, 0);
+    valid = sw_node(OP_AND, FLAG_PURE, 0, valid, positive, WIRE_NONE, 0);
+    sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
+    len = sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(0), valid, 0);
+
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, len, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_node(OP_ADD, FLAG_PURE, 0, buf, i, WIRE_NONE, 0);
+    uint16_t ch = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), src, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, dst, i, line), WIRE_NONE, ch, 0);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    data->w[1] = sw_node(OP_ADD, FLAG_PURE, 0, data->w[1], len, WIRE_NONE, 0);
+}
+
+static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, int line) {
+    if (p->types[v.type].kind == SW_T_DATE) {
+        json_date(p, data, v, success, line);
+        return;
+    }
     SwType t = p->types[v.type];
     if (t.kind == SW_T_OPTIONAL) {
         unsigned pos = sw_new_slot(p->core);
@@ -111,7 +163,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
         SwVal payload = {.type = t.inner, .n = v.n - 1};
         for (int j = 0; j < payload.n; j++) payload.w[j] = v.w[j + 1];
         uint16_t start = data->w[1];
-        json_write(p, data, payload, line);
+        json_write(p, data, payload, success, line);
         sw_write_slot(pos, data->w[1]);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
@@ -163,7 +215,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
             }
             SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
             for (int j = 0; j < field.n; j++) field.w[j] = v.w[offset + j];
-            json_write(p, data, field, line);
+            json_write(p, data, field, success, line);
             if (omit_nil) {
                 sw_write_slot(pos, data->w[1]);
                 sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
@@ -215,8 +267,10 @@ SwVal sw_json_encode(SwiftParser *p, int line) {
     SwVal data = {.type = type, .n = 2};
     data.w[0] = sw_field_arena_alloc_words(p, capacity, line);
     data.w[1] = sw_const(0);
-    json_write(p, &data, value, line);
+    unsigned success = sw_new_slot(p->core);
+    sw_write_slot(success, sw_const(1));
+    json_write(p, &data, value, success, line);
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
-    SwVal out = {.type = result, .n = 3, .w = {sw_const(1), data.w[0], data.w[1]}};
+    SwVal out = {.type = result, .n = 3, .w = {sw_read_slot(success), data.w[0], data.w[1]}};
     return sw_effect_result(p, out, p->try_mode, line);
 }

@@ -68,6 +68,9 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_FILE_HANDLE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URL"))
         return sw_type_intern(p, SW_T_URL, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "Date"))
+        return sw_type_intern(p, SW_T_DATE, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSString"))
@@ -488,7 +491,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         uint16_t fp = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
         return (SwVal){.type = want, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
     }
-    if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal) {
+    if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal > 0) {
         v.type = want;
         return v;
     }
@@ -957,6 +960,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
+    else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");

@@ -109,16 +109,16 @@ def compare_record(sources, tmp):
     start = source.index("  public func record<Value: Encodable>")
     end = source.index("{", start) + 1
     # Keep the real signature, including the nil defaults before value.
-    # Preserve the nested generic entry, substituting a fixed integer timestamp.
+    # Preserve the nested generic entry, substituting a fixed Date.
     entry_start = source.index("  private struct Entry<Value: Encodable>", end)
     entry_end = source.index("\n  }", entry_start) + 4
-    entry = source[entry_start:entry_end].replace("timestamp: Date", "timestamp: Int")
+    entry = source[entry_start:entry_end]
     main = tmp / "main.swift"
     main.write_text("""import Foundation
 public struct AgentEventContext: Encodable, Sendable { let id: Int }
 public actor AgentDebugLog {
 """ + source[start:end] + """
-    let entry = Entry(timestamp: 0, kind: kind, context: context,
+    let entry = Entry(timestamp: Date(timeIntervalSince1970: 1700000000.25), kind: kind, context: context,
                       provider: provider, attempt: attempt, value: value)
     let bytes = try! JSONEncoder().encode(entry)
     FileHandle.standardOutput.write(bytes)
@@ -135,7 +135,7 @@ await log.record("model", context: AgentEventContext(id: 1), value: Payload(n: 1
     reference, result = compare_output(main, tmp, "record")
     if len(reference) != 3 or list(map(json.loads, result)) != list(map(json.loads, reference)):
         raise SystemExit(f"AgentDebugLog.record mismatch: expected {reference!r}, got {result!r}")
-    print("AgentDebugLog.record and nested Entry with a fixed integer timestamp matched swiftc", flush=True)
+    print("AgentDebugLog.record and nested Entry with a fixed Date matched swiftc", flush=True)
 
 
 def compare_definitions(sources, tmp):

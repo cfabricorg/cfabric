@@ -164,6 +164,7 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
         SwVal args[16];
         return sw_make_class(p, &p->classes[p->types[type].ref], args, 0, line);
     }
+    if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
     if (sw_is_string(p, type))
@@ -982,7 +983,7 @@ uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
 static int actor_value_type(SwiftParser *p, int type) {
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_UINT64: return 1;
-    case SW_T_STRING: case SW_T_URL: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
+    case SW_T_STRING: case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
     case SW_T_OPTIONAL: return actor_value_type(p, p->types[type].inner);
     case SW_T_STRUCT: {
         SwStruct *sd = &p->structs[p->types[type].ref];
@@ -1912,6 +1913,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_clock_now(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date"))
+            return sw_date_init(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             /* Only the default configuration is supported. Encoding is
@@ -2396,6 +2399,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_handle_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE) {
+            v = sw_date_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
             v = sw_url_member(p, v, field, line);
             continue;
@@ -2819,6 +2826,7 @@ SwVal sw_unary(SwiftParser *p) {
         memset(&r, 0, sizeof(r));
         r.type = SW_TYPE_INT;
         r.n = 1;
+        r.integer_literal = -value.integer_literal;
         r.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, zero, w, WIRE_NONE, 0);
         sw_nest_leave(p);
         return r;
@@ -3001,6 +3009,12 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                    !strcmp(op, "/") || !strcmp(op, "%");
     int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
                    !strcmp(op, ">") || !strcmp(op, ">=");
+    if ((left.type >= 0 && p->types[left.type].kind == SW_T_DATE) ||
+        (right.type >= 0 && p->types[right.type].kind == SW_T_DATE)) {
+        if (left.type != right.type || (!is_order && !is_eq))
+            sw_die(line, "expected a comparison between Dates");
+        left.type = right.type = SW_TYPE_DOUBLE;
+    }
     int left_time = left.type >= 0 && p->types[left.type].kind == SW_T_INSTANT;
     int right_time = right.type >= 0 && p->types[right.type].kind == SW_T_INSTANT;
     if (left_time || right_time) {

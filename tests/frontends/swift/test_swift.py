@@ -414,6 +414,47 @@ print(await pending)
         assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_dates():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Stamp: Equatable { let date: Date }
+let epoch = Date(timeIntervalSince1970: 0)
+let ref = Date(timeIntervalSinceReferenceDate: 0)
+let interval: TimeInterval = 1.25
+let d = ref.addingTimeInterval(interval)
+print(epoch < ref)
+print(d.timeIntervalSince(ref) == interval)
+print(d.timeIntervalSince1970 == 978307201.25)
+print(epoch.timeIntervalSinceReferenceDate == -978307200)
+print(Stamp(date: d) == Stamp(date: Date(timeIntervalSince1970: 978307201.25)))
+print(Date() > ref)
+print(Date.now.timeIntervalSince1970 > 1700000000)
+print(epoch.timeIntervalSinceNow < 0)
+"""
+    encode = r"""import Foundation
+let epoch = Date(timeIntervalSince1970: 0)
+let d = Date(timeIntervalSinceReferenceDate: 1.25)
+let e = JSONEncoder()
+FileHandle.standardOutput.write(try! e.encode(epoch))
+FileHandle.standardOutput.write(Data("\n".utf8))
+FileHandle.standardOutput.write(try! e.encode(d))
+FileHandle.standardOutput.write(Data("\n".utf8))
+"""
+    for code, expected in ((source, "true\n" * 8), (encode, "-978307200\n1.25\n")):
+        r = compiler("--lang=swift", "-e", code)
+        assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "dates"
+            r = compiler("-o", exe, "--lang=swift", "-e", code)
+            assert r.returncode == 0, r.stderr
+            assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in ("Date(0)", "Date(timeIntervalSince1970: true)", "Date() == 0",
+                "Date().timeIntervalSince(1)", "Date().addingTimeInterval(Date())"):
+        r = compiler("--lang=swift", "-e", "import Foundation\nlet bad = " + bad)
+        assert r.returncode != 0, bad
+
+
 def check_file_urls():
     if sys.platform != "darwin":
         return
@@ -2127,6 +2168,7 @@ def run_fast_tier(s2_cases):
     check_actor_deinit()
     check_throwing_actor_init()
     check_actor_urls()
+    check_dates()
     check_file_urls()
     check_uuid_sets()
     check_string_sets()

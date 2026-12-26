@@ -63,7 +63,7 @@ typedef struct {
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING, SW_T_REGEX,
-    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_URL, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES,
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_DATE, SW_T_URL, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES,
     SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_JSON_ENCODER, SW_T_DATA, SW_T_NSSTRING, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_DOUBLE
 } SwTKind;
 
@@ -322,7 +322,7 @@ typedef struct {
     uint16_t lv_base;       /* memory lvalue base pointer wire */
     int lv_byte_off;        /* byte offset from lv_base */
     int observer_owner, observer_field;
-    int integer_literal;
+    int integer_literal; /* 0 for expressions, +1 or -1 for literal sign */
     int array_literal;
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
@@ -843,6 +843,9 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);
 SwVal sw_unary(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
+SwVal sw_date_now(SwiftParser *p, int line);
+SwVal sw_date_init(SwiftParser *p, int line);
+SwVal sw_date_member(SwiftParser *p, SwVal date, const char *field, int line);
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right, int line);
 SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op, int prec, int line);
 SwVal sw_expr(SwiftParser *p, int minprec);
