@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentInlineSummary.swift:6` uses digit separators in `4_096`. |
+| MaiCore | 147 | `AgentInlineSummary.swift:42` reaches the 64-function limit. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 

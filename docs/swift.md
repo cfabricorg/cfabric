@@ -71,6 +71,9 @@ Use qualified calls such as `Index.get(1)`. Static methods can reference
 sibling members directly or through `Self`. Static constants are excluded
 from instance layout and encoding.
 A guard can bind optionals and must have a single return in its else block.
+Integer literals accept decimal, binary (`0b`), octal (`0o`) and hexadecimal
+(`0x`) digits up to `Int.max`. Integer and decimal `Double` literals accept
+underscore separators, including in the fraction and exponent.
 Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
 The `UInt64` subset includes `min`, `max`, unsigned division, remainder,
 comparisons and decimal printing. Numeric literal syntax is still limited

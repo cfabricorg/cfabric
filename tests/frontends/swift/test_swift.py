@@ -1089,6 +1089,25 @@ print(Tools.base.value)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_numeric_literals():
+    source = """enum Policy {
+    private static let maximumBytes = 4_096
+    static func limit() -> Int { maximumBytes }
+}
+print(Policy.limit(), 0o600, 0x0a, 0b10_11)
+print(0x7fff_ffff_ffff_ffff, 1__2, 1_)
+print(1_2.3_4e1_0 == 123400000000.0)
+print(0xFF_FF == 65_535)
+"""
+    expected = "4096 384 10 11\n9223372036854775807 12 1\ntrue\ntrue\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for bad in ("0x", "0b_1", "0o8", "0b102", "0xGG", "1e_1", "1.2e+_1",
+                "9_223_372_036_854_775_808", "0x8000_0000_0000_0000"):
+        r = compiler("--lang=swift", "-e", "print(" + bad + ")")
+        assert r.returncode != 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_double_arithmetic():
     source = """enum Policy {
     static let minimumShare = 0.3
@@ -2295,6 +2314,7 @@ def run_fast_tier(s2_cases):
     check_static_strings()
     check_static_arrays()
     check_static_constructors()
+    check_numeric_literals()
     check_double_arithmetic()
     check_long_strings()
     check_long_strings()

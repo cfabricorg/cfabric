@@ -381,6 +381,73 @@ static void sw_lex_regex(SwLexer *l, int extended) {
     }
 }
 
+static int sw_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return 16;
+}
+
+/* Swift allows repeated and trailing underscores after a first digit.
+ * Each fraction and exponent must also start with a digit. */
+static void sw_lex_number(SwLexer *l) {
+    SwToken *t = &l->t;
+    const char *s = l->src;
+    int start = l->pos, base = 10;
+    if (s[start] == '0') {
+        char prefix = s[start + 1];
+        if (prefix == 'x') base = 16;
+        if (prefix == 'o') base = 8;
+        if (prefix == 'b') base = 2;
+    }
+    if (base != 10) {
+        l->pos += 2;
+        if (sw_digit(s[l->pos]) >= base)
+            sw_die(t->line, "expected a base-%d digit after integer prefix", base);
+    }
+    int overflow = 0, n = 0;
+    int64_t value = 0;
+    while (sw_digit(s[l->pos]) < base || s[l->pos] == '_') {
+        char c = s[l->pos++];
+        if (c == '_') continue;
+        int d = sw_digit(c);
+        if (value > (INT64_MAX - d) / base) overflow = 1;
+        else value = value * base + d;
+        if (n < 63) t->text[n++] = c;
+    }
+    int fraction = s[l->pos] == '.' && sw_digit(s[l->pos + 1]) < 10;
+    if (!l->directive && base == 10 && (fraction || s[l->pos] == 'e' || s[l->pos] == 'E')) {
+        if (fraction) {
+            l->pos++;
+            while (sw_digit(s[l->pos]) < 10 || s[l->pos] == '_') l->pos++;
+        }
+        if (s[l->pos] == 'e' || s[l->pos] == 'E') {
+            l->pos++;
+            if (s[l->pos] == '+' || s[l->pos] == '-') l->pos++;
+            if (sw_digit(s[l->pos]) >= 10) sw_die(t->line, "invalid Double exponent");
+            while (sw_digit(s[l->pos]) < 10 || s[l->pos] == '_') l->pos++;
+        }
+        if (sw_is_id(s[l->pos])) sw_die(t->line, "invalid Double literal");
+        char *digits = malloc((size_t)(l->pos - start) + 1);
+        if (!digits) sw_die(t->line, "cannot allocate Double literal");
+        n = 0;
+        for (int i = start; i < l->pos; i++)
+            if (s[i] != '_') digits[n++] = s[i];
+        digits[n] = 0;
+        double number = strtod(digits, NULL);
+        free(digits);
+        if (number > DBL_MAX) sw_die(t->line, "Double literal out of range");
+        memcpy(&t->value, &number, sizeof(number));
+        t->kind = SW_DOUBLE;
+        return;
+    }
+    if (sw_is_id(s[l->pos])) sw_die(t->line, "invalid digit in base-%d integer literal", base);
+    if (overflow) sw_die(t->line, "integer literal is too large");
+    t->text[n] = 0;
+    t->value = value;
+    t->kind = SW_INT;
+}
+
 void sw_next(SwLexer *l) {
     SwToken *t = &l->t;
     int operand = t->kind == SW_SYM && t->text[1] == 0 && strchr("(=,:", t->text[0]);
@@ -424,36 +491,7 @@ void sw_next(SwLexer *l) {
         return;
     }
     if (c >= '0' && c <= '9') {
-        int start = l->pos;
-        long long value = 0;
-        int overflow = 0;
-        int n = 0;
-        while (l->src[l->pos] >= '0' && l->src[l->pos] <= '9') {
-            int d = l->src[l->pos] - '0';
-            if (value > 922337203685477580LL ||
-                (value == 922337203685477580LL && d > 7))
-                overflow = 1;
-            else
-                value = value * 10 + d;
-            if (n < 63) t->text[n++] = l->src[l->pos];
-            l->pos++;
-        }
-        const char *s = l->src;
-        int fraction = s[l->pos] == '.' && s[l->pos + 1] >= '0' && s[l->pos + 1] <= '9';
-        if (!l->directive && (fraction || s[l->pos] == 'e' || s[l->pos] == 'E')) {
-            char *end;
-            double number = strtod(s + start, &end);
-            if (*end == 'e' || *end == 'E') sw_die(t->line, "invalid Double exponent");
-            if (number > DBL_MAX) sw_die(t->line, "Double literal out of range");
-            l->pos = (int)(end - s);
-            memcpy(&t->value, &number, sizeof(number));
-            t->kind = SW_DOUBLE;
-            return;
-        }
-        if (overflow) sw_die(t->line, "integer literal is too large");
-        t->text[n] = 0;
-        t->value = value;
-        t->kind = SW_INT;
+        sw_lex_number(l);
         return;
     }
     if (c == '"') {
