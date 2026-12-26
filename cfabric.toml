@@ -9,21 +9,21 @@ toolchain = "cc"
 
 [features]
 default = ["c", "fab", "vala", "v", "ts", "lua", "tforth", "lisp", "swift", "rust", "python", "holyc", "miniperl", "checked-c", "legacy-micro"]
-c = { macro = "CF_FRONTEND_C" }
-fab = { macro = "CF_FRONTEND_FAB", requires = ["c"] }
-vala = { macro = "CF_FRONTEND_VALA" }
-v = { macro = "CF_FRONTEND_V" }
-ts = { macro = "CF_FRONTEND_TS" }
-lua = { macro = "CF_FRONTEND_LUA" }
-tforth = { macro = "CF_FRONTEND_TYPED_FORTH", requires = ["c"] }
-lisp = { macro = "CF_FRONTEND_LISP", requires = ["c"] }
-swift = { macro = "CF_FRONTEND_SWIFT", requires = ["c"] }
-rust = { macro = "CF_FRONTEND_RUST" }
-python = { macro = "CF_FRONTEND_PYTHON" }
-holyc = { macro = "CF_FRONTEND_HOLYC" }
-miniperl = { macro = "CF_FRONTEND_MINIPERL" }
-checked-c = { macro = "CF_FRONTEND_CHECKED_C", requires = ["c"] }
-legacy-micro = { macro = "CF_LEGACY_MICRO", requires = ["c"] }
+c = { description = "C frontend", category = "frontend", macro = "CF_FRONTEND_C" }
+fab = { description = "Fab frontend", category = "frontend", macro = "CF_FRONTEND_FAB", requires = ["c"] }
+vala = { description = "Vala frontend", category = "frontend", macro = "CF_FRONTEND_VALA" }
+v = { description = "V frontend", category = "frontend", macro = "CF_FRONTEND_V" }
+ts = { description = "TypeScript frontend", category = "frontend", macro = "CF_FRONTEND_TS" }
+lua = { description = "Lua frontend", category = "frontend", macro = "CF_FRONTEND_LUA" }
+tforth = { description = "Typed Forth frontend", category = "frontend", macro = "CF_FRONTEND_TYPED_FORTH", requires = ["c"] }
+lisp = { description = "Lisp frontend", category = "frontend", macro = "CF_FRONTEND_LISP", requires = ["c"] }
+swift = { description = "Swift frontend", category = "frontend", macro = "CF_FRONTEND_SWIFT", requires = ["c"] }
+rust = { description = "Rust frontend", category = "frontend", macro = "CF_FRONTEND_RUST" }
+python = { description = "Python frontend", category = "frontend", macro = "CF_FRONTEND_PYTHON" }
+holyc = { description = "HolyC frontend", category = "frontend", macro = "CF_FRONTEND_HOLYC" }
+miniperl = { description = "MiniPerl frontend", category = "frontend", macro = "CF_FRONTEND_MINIPERL" }
+checked-c = { description = "Checked C frontend", category = "frontend", macro = "CF_FRONTEND_CHECKED_C", requires = ["c"] }
+legacy-micro = { description = "Legacy micro runtime", category = "runtime", macro = "CF_LEGACY_MICRO", requires = ["c"] }
 
 [[bin]]
 name = "cfabric"
