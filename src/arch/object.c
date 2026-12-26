@@ -40,30 +40,36 @@ bool cf_object_write_globals(void *ctx, const CfObjectGlobals *writer) {
     const GlobalInit *inits = cf_global_initializers(&count);
     const GlobalInit **ordered = malloc((count ? count : 1) * sizeof(*ordered));
     if (!ordered) cf_die(0, "cannot sort global initializers");
-    for (uint32_t i = 0; i < count; i++) ordered[i] = &inits[i];
-    qsort(ordered, count, sizeof(ordered[0]), compare_init_word);
-    /* A later designator (or range override) can replace an earlier pointer
-     * initializer at the same bytes; keep only the effective one so the
-     * object writer emits a single pointer/relocation there. */
-    uint32_t kept = 0;
+    bool sorted = true;
     for (uint32_t i = 0; i < count; i++) {
-        const GlobalInit *cur = ordered[i];
-        bool shadowed = false;
-        if (cur->sym_kind != INIT_VALUE && cur->sym_kind != INIT_MASKED_BYTE) {
-            uint32_t cur_idx = (uint32_t)(cur - inits);
-            uint32_t width = cf_mem_width(cur->mem_kind);
-            for (uint32_t j = i + 1; j < count; j++) {
-                const GlobalInit *later = ordered[j];
-                if ((uint32_t)(later - inits) <= cur_idx) continue;
-                uint32_t lw = cf_mem_width(later->mem_kind);
-                if (later->data_off <= cur->data_off &&
-                    later->data_off + lw >= cur->data_off + width) {
-                    shadowed = true;
-                    break;
-                }
-            }
+        ordered[i] = &inits[i];
+        if (i && inits[i - 1].data_off / 8 > inits[i].data_off / 8) sorted = false;
+    }
+    if (!sorted) qsort(ordered, count, sizeof(*ordered), compare_init_word);
+
+    /* Walk each word backwards. For each byte remember the furthest end
+     * of a single later write covering it. Adjacent partial writes must
+     * not count as one override of a pointer. */
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < count; ) {
+        uint32_t first = i, word = ordered[i]->data_off / 8;
+        do { i++; } while (i < count && ordered[i]->data_off / 8 == word);
+        if (i == first + 1) {
+            ordered[kept++] = ordered[first];
+            continue;
         }
-        if (!shadowed) ordered[kept++] = cur;
+        uint8_t end_at[8] = {0};
+        for (uint32_t j = i; j > first; ) {
+            const GlobalInit *init = ordered[--j];
+            unsigned start = init->data_off % 8;
+            unsigned end = start + cf_mem_width(init->mem_kind);
+            if (init->sym_kind != INIT_VALUE && init->sym_kind != INIT_MASKED_BYTE &&
+                end_at[start] >= end) ordered[j] = NULL;
+            for (unsigned b = start; b < end && b < 8; b++)
+                if (end_at[b] < end) end_at[b] = (uint8_t)end;
+        }
+        for (uint32_t j = first; j < i; j++)
+            if (ordered[j]) ordered[kept++] = ordered[j];
     }
     count = kept;
 
