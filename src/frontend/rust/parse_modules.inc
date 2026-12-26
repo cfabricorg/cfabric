@@ -925,9 +925,6 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "extern")) {
             madv(&lex);
             if (mcur(&lex)->kind == RS_TOK_STR) {
-                RsTok abi = *mcur(&lex);
-                if (!mg_text_eq(abi.text, abi.text_len, "C"))
-                    cf_micro_diag_error_at(abi.span.line, abi.span.col, "unsupported foreign ABI");
                 madv(&lex);
                 mexpect_tok(&lex, RS_TOK_LBRACE, "extern block");
                 while (!mmatch(&lex, RS_TOK_RBRACE)) {

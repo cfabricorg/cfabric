@@ -4792,6 +4792,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
             memcmp(cur(p)->text, "extern", 6) == 0) {
             advance(p);
+            RsTok abi = *cur(p);
             if (match(p, RS_TOK_STR)) {
                 expect(p, RS_TOK_LBRACE);
                 while (!match(p, RS_TOK_RBRACE)) {
@@ -4812,6 +4813,16 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                                                     name.text_len, &opaque.name_len);
                         push_struct(p->mod, opaque);
                         continue;
+                    }
+                    /* Opaque types have no calling convention. Validate
+                     * the ABI for each active function before lowering. */
+                    if (!mg_text_eq(abi.text, abi.text_len, "C")) {
+                        expect(p, RS_TOK_FN);
+                        RsTok name = expect(p, RS_TOK_ID);
+                        cf_micro_diag_error_at(abi.span.line, abi.span.col,
+                                               "unsupported foreign ABI '%.*s' for '%.*s'",
+                                               (int)abi.text_len, abi.text,
+                                               (int)name.text_len, name.text);
                     }
                     parse_fn_with_prefix(p, foreign_attrs, false, true, NULL, 0);
                     p->mod->fns[p->mod->fn_count - 1].is_unsafe = !safe;

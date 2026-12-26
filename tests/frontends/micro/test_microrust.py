@@ -1812,6 +1812,16 @@ def test_env_macro():
 
 def test_opaque_types():
     run_rs("""
+        unsafe extern "Rust" {
+            type Handle;
+            #[cfg(any())] fn unused();
+        }
+        fn identity(h: *mut Handle) -> *mut Handle { h }
+        fn main() -> i32 { 0 }
+    """)
+    error = run_rs('unsafe extern "Rust" { fn active(); } fn main() {}', expect_fail=True)
+    assert "unsupported foreign ABI 'Rust' for 'active'" in error, error
+    run_rs("""
         unsafe extern "C" { type Handle; }
         fn identity(h: *mut Handle) -> *mut Handle { h }
         fn main() -> i32 { 0 }
