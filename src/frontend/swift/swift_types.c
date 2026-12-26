@@ -59,6 +59,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (sw_nested_name(p, name, scoped)) name = scoped;
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
+    if (p->imports_foundation && !strcmp(name, "JSONEncoder"))
+        return sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Data"))
         return sw_type_intern(p, SW_T_DATA, 0, 0);
     if (p->imports_foundation && !strcmp(name, "FileHandle"))
@@ -945,6 +947,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
     else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
+    else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
     else if (ty->kind == SW_T_FILE_HANDLE) snprintf(out, cap, "FileHandle");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");

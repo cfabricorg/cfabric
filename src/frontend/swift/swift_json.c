@@ -202,12 +202,6 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
 
 SwVal sw_json_encode(SwiftParser *p, int line) {
     sw_expect_sym(p, "(");
-    sw_expect_sym(p, ")");
-    sw_expect_sym(p, ".");
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "encode"))
-        sw_die(line, "expected JSONEncoder().encode");
-    sw_next(&p->lex);
-    sw_expect_sym(p, "(");
     SwVal value = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     if (value.type < 0) sw_die(line, "expected an encodable value");

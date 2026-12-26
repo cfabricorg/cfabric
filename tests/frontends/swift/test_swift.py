@@ -879,6 +879,27 @@ print("éA19".wholeMatch(of: /[0-9]+/) == nil)
 def check_json_encoder():
     if sys.platform != "darwin":
         return
+    stored = """import Foundation
+struct Log { let encoder: JSONEncoder = JSONEncoder() }
+struct Entry: Encodable { let value: Int }
+let log = Log()
+let first = try log.encoder.encode(Entry(value: 42))
+let second = try log.encoder.encode(Entry(value: 13))
+try FileHandle.standardOutput.write(contentsOf: first)
+try FileHandle.standardOutput.write(contentsOf: second)
+"""
+    expected = '{"value":42}{"value":13}'
+    r = compiler("--lang=swift", "-e", stored)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "encoder"
+        r = compiler("-o", exe, "--lang=swift", "-e", stored)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    r = compiler("--lang=swift", "-e", stored.replace("try log.encoder", "log.encoder"))
+    assert r.returncode > 0 and "requires try" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", stored + "print(log.encoder.outputFormatting)")
+    assert r.returncode > 0 and "unsupported JSONEncoder member" in r.stderr, r.stderr
     keyed = """import Foundation
 struct Chat: Encodable {
     let title: String

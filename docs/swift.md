@@ -231,6 +231,9 @@ keys support `stringValue` and return `nil` for `intValue`.
 
 With `import Foundation`, `try JSONEncoder().encode(value)` produces immutable
 `Data` for supported `Encodable` and `Codable` structs and string enums.
+A default `JSONEncoder()` can also be stored in a variable or struct
+field and reused with `try encoder.encode(value)`. Configuration properties
+such as `dateEncodingStrategy` and `outputFormatting` are unsupported.
 Synthesized encoding omits nil optional fields. A nil top-level optional
 encodes as JSON `null`. A custom `encode(to:)` can create a keyed container
 using `CodingKeys.self` and write stored fields once each. For nil fields,

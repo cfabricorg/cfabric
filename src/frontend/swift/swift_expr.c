@@ -1830,8 +1830,13 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_clock_now(p, line);
         }
-        if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder"))
-            return sw_json_encode(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder") && sw_accept_sym(p, "(")) {
+            sw_expect_sym(p, ")");
+            /* Only the default configuration is supported. Encoding is
+             * specialized at the call site for the argument's type. */
+            return (SwVal){.type = sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0),
+                           .n = 1, .w = {sw_const(0)}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "FileHandle") && !sw_find_var(p, tok.text))
             return sw_file_handle(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
@@ -2276,6 +2281,11 @@ SwVal sw_postfix(SwiftParser *p) {
                             p->types[v.type].kind == SW_T_SET ||
                             p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_ENCODER) {
+            if (strcmp(field, "encode")) sw_die(line, "unsupported JSONEncoder member '%s'", field);
+            v = sw_json_encode(p, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_HANDLE) {

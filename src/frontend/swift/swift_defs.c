@@ -667,6 +667,11 @@ static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
     return -1;
 }
 
+static int sw_default_constructible(SwiftParser *p, int type) {
+    return sw_is_class(p, type) || p->types[type].kind == SW_T_UUID ||
+           p->types[type].kind == SW_T_JSON_ENCODER;
+}
+
 void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     if (sd->laying_out) sw_die(sd->decl_line, "recursive value layout for '%s'", sd->name);
     int outer = p->type_scope;
@@ -688,8 +693,8 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
         }
         SwToken *def = &sd->defaults[i];
         if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
-            strcmp(def->text, "false") && !sw_is_class(p, type) && p->types[type].kind != SW_T_UUID)
-            sw_die(def->line, "constructor default requires a class or UUID");
+            strcmp(def->text, "false") && !sw_default_constructible(p, type))
+            sw_die(def->line, "constructor default requires a class, UUID or JSONEncoder");
         int leaf = type;
         while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
         if (p->types[leaf].kind == SW_T_VALUE_ARRAY)
@@ -753,8 +758,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (inferred < 0) sw_die(token.line, "unresolved static field default");
     } else if (token.kind == SW_ID) {
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, sd, i);
-        if (parameter && !sw_is_class(p, inferred) && p->types[inferred].kind != SW_T_UUID)
-            sw_die(token.line, "constructor default requires a class or UUID");
+        if (parameter && !sw_default_constructible(p, inferred))
+            sw_die(token.line, "constructor default requires a class, UUID or JSONEncoder");
         if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
