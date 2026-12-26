@@ -29,7 +29,7 @@ enum {
 typedef struct {
     uint32_t off;        /* code offset in merged code */
     uint8_t  kind;
-    uint8_t  is_var;
+    uint8_t  is_var, weak;
     uint32_t target;     /* resolved code/data/string offset or import index */
     int64_t  addend;
     char    *name;       /* external symbol name when applicable */
@@ -40,7 +40,7 @@ typedef struct {
     uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern */
     uint8_t  width;
     uint8_t  init_kind;
-    uint8_t  is_var;
+    uint8_t  is_var, weak;
     uint32_t target;     /* init id or resolved offset or import index */
     int64_t  addend;
     char    *name;
@@ -199,7 +199,7 @@ static void xd_pointer(void *ctx, const GlobalInit *init) {
     xd_need(d, d->cursor + width);
     d->ptrs = xgrow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
     d->ptrs[d->nptr++] = (X86PtrRec){d->cursor, 0, (uint8_t)width,
-                                     (uint8_t)init->sym_kind, 0, init->sym_id,
+                                     (uint8_t)init->sym_kind, 0, 0, init->sym_id,
                                      init->val, NULL};
     d->cursor += width;
 }
@@ -285,6 +285,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
             const ExternFn *ef = &g_cf.externs[target];
             rec.kind = kind == CF_X86_FIX_EXTERN_REL32 ? XF_IMG_REL_EXT : XF_IMG_ABS_EXT;
             rec.name = xg_strdup(xg_extern_name(ef));
+            rec.weak = ef->weak || ef->weak_undefined;
             rec.is_var = ef->is_var ? 1 : 0;
             break;
         }
@@ -328,6 +329,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
             const ExternFn *ef = &g_cf.externs[id];
             rec.space = 3;
             rec.name = xg_strdup(xg_extern_name(ef));
+            rec.weak = ef->weak || ef->weak_undefined;
             rec.is_var = ef->is_var ? 1 : 0;
             break;
         }
@@ -1054,6 +1056,24 @@ static const char *xg_coff_name(const char *name, char *buf, size_t cap) {
     return buf;
 }
 
+static uint32_t xg_coff_undef(X86CoffSym *syms, uint32_t first, uint32_t *count,
+                              const char *name, bool weak) {
+    char buf[CF_IDENT_SIZE + 8];
+    name = xg_coff_name(name, buf, sizeof(buf));
+    for (uint32_t i = first; i < *count; i++)
+        if (syms[i].name && !syms[i].section && !strcmp(syms[i].name, name)) return i;
+    if (weak) {
+        /* Use an absolute zero fallback for an unresolved weak external. */
+        char alternate[48];
+        snprintf(alternate, sizeof(alternate), ".weak.%u", *count);
+        syms[(*count)++] = (X86CoffSym){xg_strdup(alternate), 0, UINT16_MAX, 0, 3, 0};
+    }
+    uint32_t id = *count;
+    syms[id] = (X86CoffSym){xg_strdup(name), 0, 0, 0, weak ? 105 : 2, weak};
+    *count += weak ? 2 : 1;
+    return id;
+}
+
 int cf_coff_x86_write(const char *path) {
     X86Agg agg;
     if (xg_single_agg(&agg)) { xg_free(&agg); return 1; }
@@ -1065,7 +1085,7 @@ int cf_coff_x86_write(const char *path) {
 
     /* Symbol table: section symbols + one per snapshot symbol + undefined
      * extern names. */
-    uint32_t maxsyms = secs * 2 + agg.nsym + agg.nfix + agg.nptr + 8;
+    uint32_t maxsyms = secs * 2 + agg.nsym + 3 * (agg.nfix + agg.nptr) + 8;
     X86CoffSym *syms = calloc(maxsyms, sizeof(*syms));
     if (!syms) cf_die(0, "out of memory");
     uint32_t nsyms = 0;
@@ -1091,25 +1111,7 @@ int cf_coff_x86_write(const char *path) {
         syms[nsyms].storage = agg.sym[i].is_static ? 3 : 2;
         nsyms++;
     }
-    /* Undefined external symbols. */
-    uint32_t max_undef = agg.nfix + agg.nptr + 8;
-    char **undef_names = calloc(max_undef, sizeof(*undef_names));
-    uint32_t *undef_idx = calloc(max_undef, sizeof(*undef_idx));
-    uint32_t nundef = 0;
-    if (!undef_names || !undef_idx) cf_die(0, "out of memory");
-    #define XG_UNDEF(name_) ({ \
-        const char *_nm = (name_); uint32_t _idx = UINT32_MAX; \
-        for (uint32_t _i = 0; _i < nundef; _i++) \
-            if (!strcmp(undef_names[_i], _nm)) { _idx = _i; break; } \
-        if (_idx == UINT32_MAX) { \
-            _idx = nundef++; undef_names[_idx] = xg_strdup(_nm); \
-            char _buf[CF_IDENT_SIZE + 8]; \
-            syms[nsyms].name = xg_strdup(xg_coff_name(_nm, _buf, sizeof(_buf))); \
-            syms[nsyms].storage = 2; \
-            undef_idx[_idx] = nsyms++; \
-        } \
-        undef_idx[_idx]; \
-    })
+    uint32_t first_undef = nsyms;
 
     /* Helper: find a defined symbol covering offset in a space (0 code,1 data,2 string). */
     #define XG_SYM_FOR(space_, off_, addend_) ({ \
@@ -1169,12 +1171,12 @@ int cf_coff_x86_write(const char *path) {
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         } else if (f->kind == XF_IMG_REL_EXT) {
             int sid = xg_lookup(&agg, f->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : XG_UNDEF(f->name);
+            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak);
             xg_put32(agg.code + f->off, (uint32_t)-4);
             XG_REL_ADD(0, f->off, symidx, 0x0014);
         } else if (f->kind == XF_IMG_ABS_EXT) {
             int sid = xg_lookup(&agg, f->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : XG_UNDEF(f->name);
+            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak);
             xg_put32(agg.code + f->off, 0);
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         }
@@ -1185,7 +1187,7 @@ int cf_coff_x86_write(const char *path) {
         uint32_t symidx, addend = 0;
         if (p->space == 3) {
             int sid = xg_lookup(&agg, p->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : XG_UNDEF(p->name);
+            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, p->name, p->weak);
         } else {
             uint32_t best = 0; bool have = false;
             if (p->space != 2)
@@ -1198,7 +1200,6 @@ int cf_coff_x86_write(const char *path) {
         xg_put32(agg.data + p->off, addend);
         XG_REL_ADD(2, p->off, symidx, 0x0006);
     }
-    #undef XG_UNDEF
     #undef XG_SYM_FOR
     #undef XG_REL_ADD
 
@@ -1270,7 +1271,10 @@ int cf_coff_x86_write(const char *path) {
         X86CoffSym *s = &syms[i];
         uint8_t *p = symtab + i * 18u;
         if (!s->name) {
-            memset(p, 0, 18);
+            if (i && syms[i - 1].storage == 105) {
+                xg_put32(p, i - 2); /* fallback precedes the weak symbol */
+                xg_put32(p + 4, 3); /* IMAGE_WEAK_EXTERN_SEARCH_ALIAS */
+            }
             continue;
         }
         const char *nm = s->name;
@@ -1303,8 +1307,6 @@ int cf_coff_x86_write(const char *path) {
     free(file); free(strtab); free(name_off);
     for (uint32_t i = 0; i < nsyms; i++) free(syms[i].name);
     free(syms); free(agg_sym_idx);
-    for (uint32_t i = 0; i < nundef; i++) free(undef_names[i]);
-    free(undef_names); free(undef_idx);
     for (int i = 0; i < 4; i++) free(rels[i]);
     xg_free(&agg);
     return ok ? 0 : 1;

@@ -158,6 +158,11 @@ int c(int x) {return b(x);}
     value = re.search(r"Name: value\s+Value: 0\s+Section: (\.data\$\d+)", p.stdout)
     assert value and "IMAGE_REL_AMD64_ADDR64 " + value[1] in p.stdout, p.stdout
 
+    i386 = build("i386", "weak.obj", source, "-c")
+    symbols = run([LLVM_READOBJ, "--symbols", i386]).stdout
+    assert re.search(r"Name: _optional\s+Value: 0[^}]*StorageClass: WeakExternal", symbols), symbols
+    assert "Search: Alias" in symbols and "Section: IMAGE_SYM_ABSOLUTE" in symbols
+
     def entry(path):
         image = path.read_bytes()
         pe = struct.unpack_from("<I", image, 60)[0]
