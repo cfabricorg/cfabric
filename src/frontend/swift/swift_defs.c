@@ -159,18 +159,20 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     return 1;
 }
 
-void sw_enum_def(SwiftParser *p) {
+static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    if (owner) sw_static_name(ename, owner->name, &p->lex.t);
+    else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
     if (sw_enum_find(p, ename) || sw_struct_find(p, ename) ||
         sw_class_find(p, ename) || sw_protocol_find(p, ename) ||
         sw_actor_find(p, ename) || sw_gen_type_find(p, ename))
         sw_die(line, "duplicate type '%s'", ename);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        if (owner) sw_die(line, "nested generic enums are unsupported");
         sw_declare_generic_type(p, 2, ename, line);
         return;
     }
@@ -188,6 +190,8 @@ void sw_enum_def(SwiftParser *p) {
         if (!en->string_raw || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
     }
+    if (owner && en->coding_key && !strcmp(strchr(ename, '.') + 1, "CodingKeys"))
+        owner->coding_keys = en->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
@@ -321,6 +325,10 @@ void sw_enum_def(SwiftParser *p) {
 }
 
 
+
+void sw_enum_def(SwiftParser *p) {
+    sw_enum_def_in(p, NULL);
+}
 
 static int sw_derivable_field(SwiftParser *p, int type, int coding) {
     while (sw_is_optional(p, type)) type = p->types[type].inner;
@@ -600,6 +608,10 @@ void sw_struct_def(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_def_in(p, sd);
+            continue;
+        }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -897,13 +909,29 @@ static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_str
 
 static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
+    if (sd->codable && sd->coding_keys) {
+        SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+        for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
+        for (int k = 0; k < keys->ncases; k++) {
+            int i = 0;
+            while (i < sd->nfields && strcmp(keys->cases[k].name, sd->fields[i].name)) i++;
+            if (i == sd->nfields) sw_die(line, "unknown coding key '%s'", keys->cases[k].name);
+            sd->key_index[i] = k;
+        }
+    }
     for (int i = 0; i < sd->nproto; i++) {
         const char *name = p->protocols[sd->protos[i]].name;
         int coding = !strcmp(name, "Codable");
         if (!coding && strcmp(name, "Equatable")) continue;
-        for (int j = 0; j < sd->nfields; j++)
+        for (int j = 0; j < sd->nfields; j++) {
+            if (coding && sd->coding_keys && sd->key_index[j] < 0) {
+                if (sd->defaults[j].kind == SW_EOF && !sw_is_optional(p, sd->fields[j].type))
+                    sw_die(line, "missing coding key for field '%s'", sd->fields[j].name);
+                continue;
+            }
             if (!sw_derivable_field(p, sd->fields[j].type, coding))
                 sw_die(line, "cannot synthesize %s for field '%s'", name, sd->fields[j].name);
+        }
     }
 }
 
@@ -2121,6 +2149,8 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
 
 
 
+static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner);
+
 void sw_struct_functions(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
@@ -2140,6 +2170,10 @@ void sw_struct_functions(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         if (sw_static_member(p, sd->type_id, sd->name, 0)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_functions_in(p, sd);
+            continue;
+        }
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -2212,11 +2246,16 @@ void sw_struct_functions(SwiftParser *p) {
 
 
 void sw_enum_functions(SwiftParser *p) {
+    sw_enum_functions_in(p, NULL);
+}
+
+static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
+    if (owner) sw_static_name(ename, owner->name, &p->lex.t);
+    else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
     SwEnum *en = sw_enum_find(p, ename);
     if (!en) sw_die(line, "undeclared enum '%s'", ename);
     sw_next(&p->lex);

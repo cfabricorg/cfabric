@@ -1743,6 +1743,15 @@ SwVal sw_primary(SwiftParser *p) {
                 if (strlen(tok.text) + strlen(member.text) + 1 < 48) {
                     char qualified[48];
                     sw_static_name(qualified, tok.text, &member);
+                    SwEnum *nested = sw_enum_find(p, qualified);
+                    if (nested) {
+                        if (nested->string_raw && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                            return sw_raw_enum_init(p, nested, line);
+                        sw_expect_sym(p, ".");
+                        int ci = sw_enum_case_index(p, nested, p->lex.t.text, line);
+                        sw_next(&p->lex);
+                        return sw_enum_value(p, nested, ci, line);
+                    }
                     SwFunc *method = sw_func(p, qualified);
                     if (method) {
                         SwVal args[64];

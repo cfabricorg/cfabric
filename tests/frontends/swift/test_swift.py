@@ -405,6 +405,35 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_coding_keys():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Row: Codable {
+    var ignored = 7
+    let name: String
+    let age: Int
+    enum CodingKeys: String, CodingKey { case name = "user_name", age }
+}
+struct Other {
+    enum CodingKeys: String, CodingKey { case name = "id" }
+}
+print(Row.CodingKeys.name.stringValue)
+print(Other.CodingKeys.name.stringValue)
+print(Row.CodingKeys(stringValue: "user_name") == Row.CodingKeys.name)
+print(Row.CodingKeys.age.intValue == nil)
+let bytes = try JSONEncoder().encode(Row(name: "Pat", age: 30))
+for byte in bytes { print(byte) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert lines[:4] == ["user_name", "id", "true", "true"], lines
+    assert json.loads(bytes(map(int, lines[4:]))) == {"user_name": "Pat", "age": 30}
+    r = compiler("--lang=swift", "-e", source.replace('user_name", age', 'user_name"'))
+    assert r.returncode != 0 and "missing coding key" in r.stderr, r.stderr
+
+
 def check_string_enums():
     source = """enum Detail: String, Codable, Sendable {
     case automatic = "auto", low, high
@@ -870,6 +899,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_coding_keys()
     check_string_enums()
     check_zip_predicates()
     check_observers()

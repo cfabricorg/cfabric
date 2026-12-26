@@ -227,6 +227,7 @@ typedef struct {
         SwToken defaults[SW_MAX_STRUCT_FIELDS];
     } initializer;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
+    int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;
     int field_off[SW_MAX_STRUCT_FIELDS];

@@ -22,9 +22,18 @@ static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *ch
     case SW_T_STRUCT: {
         SwStruct *sd = &p->structs[t.ref];
         if (!sd->codable) sw_die(line, "JSONEncoder requires a Codable struct");
-        int size = 2;
+        int size = 2, emitted = 0;
         for (int i = 0; i < sd->nfields; i++) {
-            size += (i != 0) + 3 + (int)strlen(sd->fields[i].name);
+            if (sd->coding_keys && sd->key_index[i] < 0) continue;
+            size += (emitted++ != 0) + 3;
+            if (sd->coding_keys) {
+                SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+                SwEnumCase *key = &keys->cases[sd->key_index[i]];
+                for (int j = 0; j < key->raw_len; j++) {
+                    unsigned char c = key->raw[j];
+                    size += (c < 32 || c == '"' || c == 92) ? 6 : 1;
+                }
+            } else size += (int)strlen(sd->fields[i].name);
             size += json_capacity(p, sd->fields[i].type, words + sd->field_off[i], chars, line);
             if (size > SW_ARENA_WORDS) sw_die(line, "JSON object exceeds the Swift arena");
         }
@@ -94,10 +103,20 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
         json_text(p, data, "{", line);
+        int emitted = 0;
         for (int i = 0; i < sd->nfields; i++) {
-            char key[64];
-            snprintf(key, sizeof(key), "%s\"%s\":", i ? "," : "", sd->fields[i].name);
-            json_text(p, data, key, line);
+            if (sd->coding_keys && sd->key_index[i] < 0) continue;
+            if (emitted++) json_text(p, data, ",", line);
+            if (sd->coding_keys) {
+                SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+                SwEnumCase *key = &keys->cases[sd->key_index[i]];
+                json_string(p, data, sw_string_value(p, key->raw, key->raw_len, line), line);
+                json_text(p, data, ":", line);
+            } else {
+                char key[64];
+                snprintf(key, sizeof(key), "\"%s\":", sd->fields[i].name);
+                json_text(p, data, key, line);
+            }
             int ft = sd->fields[i].type;
             SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
             for (int j = 0; j < field.n; j++) field.w[j] = v.w[sd->field_off[i] + j];
