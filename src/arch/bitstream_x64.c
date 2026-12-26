@@ -535,8 +535,7 @@ static void x_object_addr(int dst, enum CfObjectTarget kind, uint32_t target) {
  * `symbol +/- const` folds early-boot code relies on: a RIP-relative
  * lea would yield the physical address when running unpaged. */
 static void x_object_abs64(int dst, enum CfObjectTarget kind, uint32_t target, int64_t addend) {
-    rex(true, dst, 0, 0);
-    eb((uint8_t)(0xB8u + (dst & 7)));
+    x_movabs_opcode(dst);
     cf_object_add_ref_ex(s_off, kind, target, (unsigned)dst, addend);
     e64(0);
 }

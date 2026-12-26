@@ -233,6 +233,11 @@ typedef struct {
     bool     is_mem;        /* constraint resolved to a memory operand */
     bool     is_imm;        /* constraint resolved to an immediate operand */
     bool     imm_regvalued; /* "i" operand staged in a register (address value) */
+    bool     sym_mem;       /* input "m" operand with symbolic address: encode
+                               RIP-relative by name instead of staging the
+                               address into a register (required inside
+                               .altinstr_replacement copies, where the staged
+                               register's value does not survive relocation) */
     int      flag_cc;       /* "=@cc<cond>" flag output: condition index, or -1 */
     int      tie;           /* matching constraint "N": share operand N's register, -1 = none */
     CfStr    name;          /* [name] from the constraint, if any */
@@ -902,6 +907,34 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
                     out->has_disp = true;
                 }
                 return true;
+            }
+            if (nd && !rip_suffix && (nd->op == OP_CORE_ADDR || nd->op == OP_GLOB_ADDR)) {
+                /* Symbolic "i" operand printed with %c: GCC substitutes the
+                 * symbol name, so `call %c[func]` is a direct call.  Keeping
+                 * the staged register makes it register-indirect through a
+                 * caller-saved register that an earlier call in the same
+                 * template clobbers (run_on_irqstack: call irq_enter_rcu
+                 * before call %c[__func] -- the kernel jumped through
+                 * irq_enter_rcu's leftover RAX instead of __common_interrupt). */
+                const char *nm = NULL;
+                if (nd->op == OP_CORE_ADDR) {
+                    if (!nd->aux && nd->imm >= 0 && nd->imm < (int32_t)g_cf.core_count)
+                        nm = g_cf.cores[nd->imm].name;
+                    else if (nd->aux == 1 && nd->imm >= 0 && nd->imm < (int32_t)g_cf.extern_count)
+                        nm = g_cf.externs[nd->imm].name;
+                } else {
+                    int32_t gi = cf_global_at_offset((uint32_t)nd->imm);
+                    if (gi >= 0) nm = g_cf.globals[gi].name;
+                }
+                if (nm && nm[0]) {
+                    out->kind = X86A_LABEL;
+                    out->sym = cf_str_cstr(nm);
+                    out->rip_rel = false;
+                    out->abs_disp = false;
+                    out->has_disp = false;
+                    out->has_index = false;
+                    return true;
+                }
             }
             if (rip_suffix) {
                 out->kind = X86A_MEM;
@@ -1682,6 +1715,65 @@ static bool asm_parse_label_expr(CfStr text, AsmLabelExpr *out) {
     return !t.len;
 }
 
+/* Resolve an address wire to a symbolic name (global/core/extern) when it
+ * denotes a link-time constant address, chasing copies, flop reads and
+ * constant offsets.  Returns NULL for runtime addresses; on success
+ * *off_out receives the constant byte offset added to the symbol. */
+static const char *asm_sym_name_for_wire(uint16_t wire, int32_t *off_out) {
+    const Node *nd = NULL;
+    int64_t off = 0;
+    for (unsigned guard = 0; guard < 16 && wire != WIRE_NONE; guard++) {
+        nd = &g_cf.nodes[wire];
+        if (nd->op == OP_COPY) { wire = nd->in0; continue; }
+        if (nd->op == OP_FFLOP_RD) {
+            uint16_t defw = WIRE_NONE;
+            for (uint32_t wi = wire; wi-- > 0;) {
+                if (g_cf.nodes[wi].op == OP_FFLOP_WR && g_cf.nodes[wi].imm == nd->imm) {
+                    defw = g_cf.nodes[wi].in0;
+                    break;
+                }
+            }
+            if (defw == WIRE_NONE) return NULL;
+            wire = defw;
+            continue;
+        }
+        if (nd->op == OP_ADD) {
+            /* symbol + const (either order); a runtime index term loses */
+            uint16_t w0 = nd->in0, w1 = nd->in1;
+            while (w0 != WIRE_NONE && g_cf.nodes[w0].op == OP_COPY) w0 = g_cf.nodes[w0].in0;
+            while (w1 != WIRE_NONE && g_cf.nodes[w1].op == OP_COPY) w1 = g_cf.nodes[w1].in0;
+            if (w0 == WIRE_NONE || w1 == WIRE_NONE) return NULL;
+            const Node *cn = &g_cf.nodes[w1];
+            const Node *sn = &g_cf.nodes[w0];
+            if (cn->op == OP_CONST && sn->op != OP_CONST) {
+                off += g_cf.consts[cn->imm];
+                wire = w0;
+                continue;
+            }
+            if (sn->op == OP_CONST && cn->op != OP_CONST) {
+                off += g_cf.consts[sn->imm];
+                wire = w1;
+                continue;
+            }
+            return NULL;
+        }
+        break;
+    }
+    if (!nd) return NULL;
+    const char *nm = NULL;
+    if (nd->op == OP_GLOB_ADDR) {
+        int32_t gi = cf_global_at_offset((uint32_t)nd->imm);
+        if (gi >= 0) nm = g_cf.globals[gi].name;
+    } else if (nd->op == OP_CORE_ADDR) {
+        if (!nd->aux && nd->imm >= 0 && nd->imm < (int32_t)g_cf.core_count)
+            nm = g_cf.cores[nd->imm].name;
+        else if (nd->aux == 1 && nd->imm >= 0 && nd->imm < (int32_t)g_cf.extern_count)
+            nm = g_cf.externs[nd->imm].name;
+    }
+    if (nm) *off_out = (int32_t)off;
+    return nm;
+}
+
 static void synth_x64_asm(CfStr text, bool is_volatile) {
     s_asm_goto_count = 0;
     /* Strip C-style comments (CC_SET emits an output-condition comment
@@ -1961,6 +2053,33 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         op->arg.kind = op->is_mem ? X86A_MEM : X86A_REG;
         op->arg.reg = op->reg;
         op->arg.size = dsize;
+        /* Object mode only: the JIT resolves PC32_SYM relocs for defined
+         * globals incorrectly, and in-place execution does not need the
+         * rip-relative form (staging is correct there). */
+        if (op->is_mem && !op->output && (g_cf.cli_flags & CLI_HOSTED_OBJ)) {
+            int32_t soff = 0;
+            const char *nm = asm_sym_name_for_wire(op->addr_wire, &soff);
+            if (nm && nm[0]) {
+                op->sym_mem = true;
+                op->arg.rip_rel = true;
+                op->arg.sym = cf_str_cstr(nm);
+                op->arg.imm = soff;
+                op->arg.has_disp = soff != 0;
+                op->arg.has_index = false;
+            }
+        } else if (op->is_mem && op->output && (g_cf.cli_flags & CLI_HOSTED_OBJ) &&
+                   op->target.kind == LV_MEM && op->target.idx_wire == WIRE_NONE) {
+            int32_t soff = 0;
+            const char *nm = asm_sym_name_for_wire(op->target.addr_wire, &soff);
+            if (nm && nm[0]) {
+                op->sym_mem = true;
+                op->arg.rip_rel = true;
+                op->arg.sym = cf_str_cstr(nm);
+                op->arg.imm = soff + op->target.offset;
+                op->arg.has_disp = op->arg.imm != 0;
+                op->arg.has_index = false;
+            }
+        }
     }
     for (unsigned i = 0; i < count; i++) {
         X86AsmOperand *op = &ops[i];
@@ -1968,9 +2087,23 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         op->reg = ops[op->tie].reg;
         if (op->reg == 0xFF)
             cf_die((int)cur_line(), "assembly matching constraint operand has no register");
-        op->arg.kind = X86A_REG;
-        op->arg.reg = op->reg;
-        op->arg.size = ops[op->tie].arg.size;
+        if (op->is_mem || ops[op->tie].arg.kind == X86A_MEM) {
+            /* Tied memory operand (used parenthesized): keep the memory
+             * form -- register base (or RIP-relative symbol) of the tied
+             * operand -- instead of forcing a register operand. */
+            op->arg = ops[op->tie].arg;
+            op->arg.reg = op->reg;
+            op->arg.size = ops[op->tie].arg.size;
+            if (ops[op->tie].sym_mem) {
+                op->sym_mem = true;
+                op->arg.rip_rel = true;
+                op->arg.sym = ops[op->tie].arg.sym;
+            }
+        } else {
+            op->arg.kind = X86A_REG;
+            op->arg.reg = op->reg;
+            op->arg.size = ops[op->tie].arg.size;
+        }
     }
 
     /* Materialize output target addresses into frame temps before the
@@ -1998,7 +2131,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         staged[i] = WIRE_NONE;
         X86AsmOperand *op = &ops[i];
         uint16_t val;
-        if (op->is_imm) continue;
+        if (op->is_imm || op->sym_mem) continue;
         if (op->output && op->is_mem) val = synth_lvalue_address(op->target);
         else if (op->output && !op->also_input) continue;
         else if (!op->output && op->is_mem) val = op->addr_wire;
@@ -2016,6 +2149,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
     }
     for (unsigned i = 0; i < count; i++) {
         X86AsmOperand *op = &ops[i];
+        if (op->sym_mem) continue;
         if (op->output || op->is_imm) {
             if (op->output && op->is_mem)
                 emit_node(OP_X86_ASM_STAGE, 0, 0, staged[i], WIRE_NONE, WIRE_NONE, op->reg);
@@ -3030,7 +3164,8 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
                 tr.sym_kind = 0xFF;
                 tr.sym_id = asm_intern_sym(a->sym);
                 tr.target_stream = -2;
-                tr.addend = a->imm;
+                /* RIP-relative disp32 is relative to the end of the field. */
+                tr.addend = a->imm - 4;
                 STREAM_RELOC(&streams[cur_stream], tr);
             }
         }
@@ -3081,7 +3216,9 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
             memset(s->buf.data + pp->insert_off, pp->fill, count_pad);
             s->buf.len += count_pad;
             for (unsigned i = 0; i < nocc; i++)
-                if (occs[i].stream == pp->stream && occs[i].off > pp->insert_off)
+                if (occs[i].stream == pp->stream &&
+                    (occs[i].off > pp->insert_off ||
+                     (occs[i].off == pp->insert_off && occs[i].seq > pp->seq)))
                     occs[i].off += count_pad;
             for (unsigned i = 0; i < s->nreloc; i++)
                 if (s->relocs[i].off >= pp->insert_off) s->relocs[i].off += count_pad;
@@ -3126,7 +3263,8 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
                 tr.sym_kind = 0xFF;
                 tr.sym_id = asm_intern_sym(pr->name);
                 tr.target_stream = -2;
-                tr.addend = pr->ladd2;
+                /* Branch disp32 is relative to the end of the field. */
+                tr.addend = pr->ladd2 - (pr->is_branch ? 4 : 0);
                 STREAM_RELOC(&streams[pr->stream], tr);
                 continue;
             }

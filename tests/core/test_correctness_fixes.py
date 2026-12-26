@@ -2438,6 +2438,255 @@ def main():
                           % (ok_push, ok_iret))
                     fails += 1
 
+        # --- asm branch to an external symbol: PC32 addend must be -4 ---
+        # An inline-asm `call extfunc` (the ALTERNATIVE popcnt shape) emits
+        # a PC32 reloc against the external symbol; without the -4 the
+        # linked call lands 4 bytes into the callee (__sw_hweight64).
+        if shutil.which("readelf"):
+            src = r"""
+                extern unsigned long extfunc(unsigned long);
+                __attribute__((used)) unsigned long f(unsigned long w) {
+                    unsigned long out;
+                    __asm__ volatile ("call extfunc" : "=a" (out) : "D" (w) : "rcx", "r11", "memory");
+                    return out;
+                }
+            """
+            path = os.path.join(td, "asmext.c")
+            obj = os.path.join(td, "asmext.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] asmext: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                rel = run(["readelf", "-r", obj], cwd=td).stdout
+                mm = re.search(r"R_X86_64_PC32\s+\S+\s+extfunc\s+-\s*(\d+)", rel)
+                if not mm or int(mm.group(1)) != 4:
+                    print("  [FAIL] asmext: extfunc PC32 addend=%r want=-4"
+                          % (mm.group(0) if mm else None,))
+                    fails += 1
+
+        # --- %c[func] in asm: direct call, not register-indirect ---
+        # GCC substitutes the symbol for a symbolic "i" operand printed
+        # with %c, so `call %c[fn]` is a direct call.  cfabric staged the
+        # address in RAX and encoded `call *%rax`; in run_on_irqstack the
+        # template calls irq_enter_rcu first, clobbering RAX, so the kernel
+        # jumped through irq_enter_rcu's leftover return value instead of
+        # __common_interrupt (RIP=&memblock_memory garbage).
+        if shutil.which("readelf"):
+            src = r"""
+                extern void extfunc(void);
+                extern void clobber(void);
+                __attribute__((used)) void g(void) {
+                    __asm__ volatile ("call clobber\n\tcall %c[fn]"
+                                      :: [fn] "i" (extfunc)
+                                      : "rax", "rcx", "rdx", "rsi", "rdi",
+                                        "r8", "r9", "r10", "r11", "memory");
+                }
+            """
+            path = os.path.join(td, "callc.c")
+            obj = os.path.join(td, "callc.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] callc: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                dis = run(["objdump", "-d", obj], cwd=td).stdout if shutil.which("objdump") else ""
+                rel = run(["readelf", "-r", obj], cwd=td).stdout
+                mm = re.search(r"R_X86_64_PC32\s+\S+\s+extfunc\s+-\s*(\d+)", rel)
+                ind = re.search(r"call\s+\*%r(a|b|c|d)", dis)
+                # extfunc must be called directly (PC32 -4) and never via a register
+                if not mm or int(mm.group(1)) != 4 or ind:
+                    print("  [FAIL] callc: pc32=%r indirect=%r want direct -4 only"
+                          % (mm.group(0) if mm else None,
+                             ind.group(0) if ind else None))
+                    fails += 1
+
+        # --- __cleanup__: guard unlocks must run on every exit path ---
+        # The attribute was parsed and dropped, so guard(mutex) locks were
+        # never released (kernel deadlocked in ioapic_mutex at setup).
+        for cname, csrc, cwant in [
+            (
+                "cleanup_attr",
+                r"""
+                    #include <stdio.h>
+                    static int depth;
+                    struct G { int *state; };
+                    static void dec(int *p) { (void)p; depth--; }
+                    static inline void decg(struct G *g) { if (g->state) *(g->state) -= 100; depth--; }
+                    __attribute__((noinline)) int f(int x) {
+                        struct G g __attribute__((cleanup(decg))) = { &x };
+                        depth++;
+                        if (x) return 1;
+                        return 2;
+                    }
+                    int main(void) {
+                        { int v __attribute__((cleanup(dec))) = 0; (void)v; depth++; }
+                        printf("after-block=%d\n", depth);
+                        int r1 = f(5);
+                        printf("r1=%d depth=%d\n", r1, depth);
+                        int r2 = f(0);
+                        printf("r2=%d depth=%d\n", r2, depth);
+                        return 0;
+                    }
+                """,
+                "after-block=0\nr1=1 depth=0\nr2=2 depth=0\n",
+            ),
+        ]:
+            path = os.path.join(td, cname + ".c")
+            open(path, "w").write(csrc)
+            got = run([CF, path], cwd=td)
+            checked += 1
+            if got.returncode != 0 or got.stdout != cwant:
+                print("  [FAIL] %s: rc=%d out=%r want=%r err=%r"
+                      % (cname, got.returncode, got.stdout, cwant,
+                         (got.stderr or "")[:160]))
+                fails += 1
+
+        # --- symbolic "m" operands: RIP-relative in object code ---
+        # A "m" operand over a global used to be staged into a register
+        # (%rax) -- fine in place, but wrong inside copied replacement
+        # sections (.altinstr_replacement), where the staged register is
+        # garbage (alt_reloc_selftest's lea called into .data).  Object
+        # output must encode disp32(%rip) with a PC32 reloc instead.
+        if shutil.which("readelf") and shutil.which("objdump"):
+            src = r"""
+                static int cell;
+                __attribute__((used)) void g(void) {
+                    __asm__ volatile ("movl $42, %[out]" : [out] "=m" (cell) : : "memory");
+                }
+            """
+            path = os.path.join(td, "symm.c")
+            obj = os.path.join(td, "symm.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            dis = run(["objdump", "-d", obj], cwd=td).stdout if got.returncode == 0 else ""
+            rel = run(["readelf", "-r", obj], cwd=td).stdout if got.returncode == 0 else ""
+            if got.returncode != 0 or "(%rip)" not in dis or "cell" not in rel:
+                print("  [FAIL] symm: rc=%d riprel=%s cellreloc=%s err=%r"
+                      % (got.returncode, "(%rip)" in dis, "cell" in rel,
+                         (got.stderr or "")[:160]))
+                fails += 1
+
+        # --- _Generic controlling expression: full speculative rollback ---
+        # synth_generic_lv synthesizes the controlling expression to learn
+        # its type and then rewinds node_count.  Rewinding only the nodes
+        # left s_var_wire[] pointing at a discarded FFLOP_RD id, which the
+        # next emit_node reused -- after a branch (cache invalidated, so a
+        # fresh RD was cached), the selected association's re-read of the
+        # controlling variable yielded an unrelated CONST 0 node.  In the
+        # kernel this folded slab_folio(slab) to NULL inside
+        # __folio_set_slab (page_type load/store through address 0x30).
+        for gname, gsrc, gwant in [
+            (
+                "generic_after_branch",
+                r"""
+                    #include <stdio.h>
+                    struct A { unsigned long x; unsigned int t; };
+                    struct B { unsigned long x; unsigned int t; };
+                    #define toB(f) (_Generic((f), const struct A *: (const struct B *)f, struct A *: (struct B *)f))
+                    static struct B buf;
+                    static struct A *geta(void) { return (struct A *)&buf; }
+                    __attribute__((noinline)) unsigned int f(void) {
+                        struct A *a = geta();
+                        if (!a) return 0;
+                        struct B *b = toB(a);
+                        b->t = 0xf5000000u;
+                        return a->t;
+                    }
+                    int main(void) { printf("%lx\n", (unsigned long)f()); return 0; }
+                """,
+                "f5000000\n",
+            ),
+            (
+                "generic_set_slab",
+                r"""
+                    #include <stdio.h>
+                    struct folio { unsigned long f0; unsigned long c; char pad[16]; unsigned long fr; unsigned long ctr; unsigned int page_type; unsigned int x; };
+                    struct slab { unsigned long f0; unsigned long c; char pad[16]; unsigned long fr; unsigned long ctr; unsigned int page_type; unsigned int x; };
+                    #define folio_slab(f) (_Generic((f), const struct folio *: (const struct slab *)f, struct folio *: (struct slab *)f))
+                    static __attribute__((always_inline)) inline int folio_test_slab(const struct folio *folio) { return (folio->page_type >> 24) == 0xf5; }
+                    static __attribute__((always_inline)) inline void __folio_set_slab(struct folio *folio) {
+                        if (folio_test_slab(folio)) return;
+                        folio->page_type = (unsigned int)0xf5 << 24;
+                    }
+                    extern struct folio *alloc_a(unsigned long f, unsigned int o);
+                    static struct folio buf;
+                    struct folio *alloc_a(unsigned long f, unsigned int o) { (void)f; (void)o; return &buf; }
+                    static __attribute__((always_inline)) inline struct slab *alloc_slab_page(unsigned long flags, unsigned int order) {
+                        struct folio *folio = alloc_a(flags, order);
+                        if (!folio) return 0;
+                        struct slab *slab = folio_slab(folio);
+                        __folio_set_slab(folio);
+                        if (folio->c & 2) slab->ctr |= 1;
+                        return slab;
+                    }
+                    __attribute__((noinline)) struct slab *f(void) {
+                        struct slab *slab = alloc_slab_page(0xcc0, 0);
+                        if (!slab) { slab = alloc_slab_page(0xcc0, 0); if (!slab) return 0; }
+                        slab->ctr = 5;
+                        return slab;
+                    }
+                    int main(void) { struct slab *s = f(); printf("%lx %lu\n", (unsigned long)s->page_type, s->ctr); return 0; }
+                """,
+                "f5000000 5\n",
+            ),
+        ]:
+            path = os.path.join(td, gname + ".c")
+            open(path, "w").write(gsrc)
+            got = run([CF, path], cwd=td)
+            checked += 1
+            if got.returncode != 0 or got.stdout != gwant:
+                print("  [FAIL] %s: rc=%d out=%r want=%r err=%r"
+                      % (gname, got.returncode, got.stdout, gwant,
+                         (got.stderr or "")[:160]))
+                fails += 1
+
+        # --- __aligned(N) for N > 255 must not truncate to 0 ---
+        # parse_alignment_spec stored the value through a (uint8_t) cast,
+        # so __aligned(256) silently became alignment 0: struct
+        # pool_workqueue (trailing __aligned(1 << WORK_STRUCT_PWQ_SHIFT))
+        # got sizeof 288 instead of 512, slab objects were not 256-aligned,
+        # and the kernel died at init_pwq's BUG_ON(pwq & 0xff).
+        for aname, asrc, awant in [
+            (
+                "aligned256_struct",
+                r"""
+                    #include <stdio.h>
+                    #include <stdint.h>
+                    struct S { char a; char b; } __attribute__((aligned(256)));
+                    struct T { char a; } __attribute__((aligned(1 << 8)));
+                    struct U { long x; } __attribute__((aligned(64)));
+                    static struct S arr[2];
+                    int main(void) {
+                        printf("%zu %zu %zu %zu\n", sizeof(struct S), _Alignof(struct S),
+                               sizeof(struct T), sizeof(struct U));
+                        printf("%ld %ld\n", (long)((char *)&arr[1] - (char *)&arr[0]),
+                               (long)((uintptr_t)&arr[0] & 255));
+                        return 0;
+                    }
+                """,
+                "256 256 256 64\n256 0\n",
+            ),
+        ]:
+            path = os.path.join(td, aname + ".c")
+            open(path, "w").write(asrc)
+            got = run([CF, path], cwd=td)
+            checked += 1
+            if got.returncode != 0 or got.stdout != awant:
+                print("  [FAIL] %s: rc=%d out=%r want=%r err=%r"
+                      % (aname, got.returncode, got.stdout, awant,
+                         (got.stderr or "")[:160]))
+                fails += 1
+
         # --- prel32 fs-asm fixups and numeric-label addends ---
         if shutil.which("readelf"):
             prel_src = r"""

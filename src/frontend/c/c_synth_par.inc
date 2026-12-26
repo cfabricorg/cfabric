@@ -730,8 +730,10 @@ static bool try_synth_parallel_for(uint32_t body_pos, uint32_t body_end,
     if (!ps->ctx_size) ps->ctx_size = 8;
 
     /* ---- Call site: ctx on the caller's stack ---- */
-    uint32_t ctx_off = (s_cur_core->local_mem_bytes + 15u) & ~15u;
-    s_cur_core->local_mem_bytes = ctx_off + ps->ctx_size;
+    uint32_t ctx_off = (s_cur_core->local_mem_cursor + 15u) & ~15u;
+    s_cur_core->local_mem_cursor = ctx_off + ps->ctx_size;
+    if (s_cur_core->local_mem_cursor > s_cur_core->local_mem_bytes)
+        s_cur_core->local_mem_bytes = s_cur_core->local_mem_cursor;
     uint16_t ctxp = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                               (int32_t)ctx_off);
 
@@ -897,7 +899,7 @@ static bool try_synth_unroll_for(uint32_t body_pos, uint32_t body_end,
         uint16_t saved_nloc = s_cur_core->num_locals;
         uint16_t saved_nif  = s_cur_core->num_int_flops;
         uint16_t saved_nff  = s_cur_core->num_fp_flops;
-        uint32_t saved_lmem = s_cur_core->local_mem_bytes;
+        uint32_t saved_lmem = s_cur_core->local_mem_cursor;
 
         uint16_t base = read_flop(iv_slot);
         uint16_t ivk  = (k == 0) ? base
@@ -908,7 +910,7 @@ static bool try_synth_unroll_for(uint32_t body_pos, uint32_t body_end,
         synth_stmt();
 
         /* release per-lane block locals so the next lane starts clean */
-        if (s_cur_core->local_mem_bytes == saved_lmem) {
+        if (s_cur_core->local_mem_cursor == saved_lmem) {
             for (uint16_t q = saved_nloc; q < s_cur_core->num_locals; q++) {
                 s_var_wire[q]  = WIRE_NONE;
                 s_var_dirty[q] = 0;
@@ -948,7 +950,7 @@ static bool try_synth_unroll_for(uint32_t body_pos, uint32_t body_end,
         uint16_t saved_nloc = s_cur_core->num_locals;
         uint16_t saved_nif  = s_cur_core->num_int_flops;
         uint16_t saved_nff  = s_cur_core->num_fp_flops;
-        uint32_t saved_lmem = s_cur_core->local_mem_bytes;
+        uint32_t saved_lmem = s_cur_core->local_mem_cursor;
         (void)saved_nloc; (void)saved_nif; (void)saved_nff; (void)saved_lmem;
         cf_token_pos = body_pos;
         synth_stmt();
@@ -1027,6 +1029,7 @@ static void synth_parallel_sites(void) {
         core->num_int_flops   = 0;
         core->num_fp_flops    = 0;
         core->local_mem_bytes = 0;
+        core->local_mem_cursor = 0;
         s_local_count    = 0;
         s_scope_next     = 0;
         s_scope_current  = 0;
@@ -1141,7 +1144,8 @@ static void synth_parallel_sites(void) {
         flush_and_invalidate_flops();
         emit_node(OP_RET, FLAG_PURE, 0, emit_const_int(0), WIRE_NONE, WIRE_NONE, 0);
 
-        core->local_mem_bytes = (core->local_mem_bytes + 15u) & ~15u;
+        core->local_mem_cursor = (core->local_mem_cursor + 15u) & ~15u;
+        if (core->local_mem_cursor > core->local_mem_bytes) core->local_mem_bytes = core->local_mem_cursor;
         core->end_node = g_cf.node_count;
     }
 }

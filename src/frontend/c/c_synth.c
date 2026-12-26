@@ -37,6 +37,7 @@ typedef struct {
     int16_t  asm_reg;      /* register asm("...") physical register, or -1 */
     uint8_t  on_stack;     /* 1 if &local taken, local array, or struct */
     uint8_t  is_vla;       /* 1 for `T a[n]`: the slot holds a run-time pointer */
+    uint32_t cleanup_fn;   /* __cleanup__(fn): string-pool offset + 1, or 0 */
 } LocalVar;
 
 typedef struct {
@@ -462,6 +463,7 @@ static LocalVar *push_local(CfStr name) {
     s_local_scope[id] = s_scope_current;
     s_locals[id].asm_reg = -1;
     s_locals[id].global_idx = -1;
+    s_locals[id].cleanup_fn = 0;
     return &s_locals[id];
 }
 
@@ -3009,6 +3011,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_cur_core->num_int_flops   = 0;
         s_cur_core->num_fp_flops    = 0;
         s_cur_core->local_mem_bytes = 0;
+        s_cur_core->local_mem_cursor = 0;
 
         if (fb->body_tok == UINT32_MAX) {
             /* File-scope asm text core: emit the encoded bytes verbatim. */
@@ -3100,10 +3103,12 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
                  * are safe and identical to pass-by-value semantics. */
                 uint32_t al = cf_type_align(pty);
                 uint32_t sz = cf_type_size(pty);
-                s_cur_core->local_mem_bytes = (s_cur_core->local_mem_bytes + al - 1) & ~(al - 1);
+                s_cur_core->local_mem_cursor = (s_cur_core->local_mem_cursor + al - 1) & ~(al - 1);
                 lv->on_stack  = 1;
-                lv->stack_off = s_cur_core->local_mem_bytes;
-                s_cur_core->local_mem_bytes += sz;
+                lv->stack_off = s_cur_core->local_mem_cursor;
+                s_cur_core->local_mem_cursor += sz;
+                if (s_cur_core->local_mem_cursor > s_cur_core->local_mem_bytes)
+                    s_cur_core->local_mem_bytes = s_cur_core->local_mem_cursor;
                 uint16_t pw = emit_node(OP_FFLOP_RD, FLAG_PURE | type_wire_flags(pty),
                                         0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot);
                 uint16_t sa = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,

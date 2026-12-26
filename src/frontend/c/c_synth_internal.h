@@ -11,7 +11,7 @@ typedef enum {
 
 typedef struct {
     uint32_t alignment;
-    uint8_t declspec_alignment;  /* MSVC: also aligns a struct defined after it */
+    uint32_t declspec_alignment;  /* MSVC: also aligns a struct defined after it */
     uint8_t visibility;
     bool packed;
     bool no_inline;
@@ -26,6 +26,7 @@ typedef struct {
     uint32_t section;   /* __attribute__((section("..."))): string-pool offset + 1, or 0 */
     uint32_t alias_target; /* __attribute__((alias("..."))): target name offset + 1, or 0 */
     int32_t  asm_reg;   /* register asm("...") label: physical register + 1, or 0 */
+    uint32_t cleanup_fn; /* __cleanup__(fn): string-pool offset + 1, or 0 */
 } DeclAttributes;
 
 /* Interfaces shared by the declaration parser and expression/body lowering. */

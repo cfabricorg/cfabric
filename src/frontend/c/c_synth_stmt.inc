@@ -371,6 +371,7 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
     g_cf.const_count = saved_consts;
     g_cf.label_count = saved_labels > s_user_lbl_highwater ? saved_labels : s_user_lbl_highwater;
     s_cur_core->local_mem_bytes = 0;
+    s_cur_core->local_mem_cursor = 0;
     if (s_cur_core) s_cur_core->num_locals = saved_locals;
     memcpy(s_var_wire, save_vw, sizeof(save_vw));
     memcpy(s_var_dirty, save_vd, sizeof(save_vd));
@@ -561,6 +562,8 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
     uint32_t saved_end = s_inline_end_lbl;
     uint16_t saved_result = s_inline_result_slot;
     CType saved_ret = s_inline_ret_type;
+    uint32_t saved_mem = s_cur_core ? s_cur_core->local_mem_cursor : 0;
+    uint32_t saved_objs = cf_local_object_snapshot();
 
     /* Hide caller bindings while the callee body synthesizes: its
      * namespace is its own (a caller local named `cpuid` must not shadow
@@ -701,6 +704,10 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
     s_inline_end_lbl = saved_end;
     s_inline_result_slot = saved_result;
     s_inline_ret_type = saved_ret;
+    if (s_cur_core) {
+        s_cur_core->local_mem_cursor = saved_mem;
+        cf_local_object_restore(s_cur_core, saved_objs);
+    }
     s_user_lbl_count = saved_lbl_count;
     s_user_lbl_base = saved_lbl_base;
     for (uint32_t ei = saved_esc; ei < s_escaped_count; ei++)
@@ -951,12 +958,14 @@ static void synth_stmt_value(ExprVal *value) {
             } else {
                 cf_token_pos++;
             }
+            emit_cleanup_calls(0);
             flush_and_invalidate_flops();
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)s_inline_end_lbl);
             return;
         }
         if (peek_kind() == TOK_SEMI) {
             cf_token_pos++;
+            emit_cleanup_calls(0);
             flush_and_invalidate_flops();
             objc_drain_pools(0);
             emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
@@ -983,6 +992,7 @@ static void synth_stmt_value(ExprVal *value) {
         ExprVal rv = synth_expr();
         expect_tok(TOK_SEMI, "';' after return");
         uint16_t rw = convert_value(rv.wire, rv.type, s_cur_core->ret_type);
+        emit_cleanup_calls(0);
         flush_and_invalidate_flops();
         objc_drain_pools(0);
         emit_node(OP_RET, type_wire_flags(s_cur_core->ret_type), ty_is_quad(s_cur_core->ret_type) ? ARG_QUAD : 0,
@@ -1364,10 +1374,10 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t saved_nloc = s_cur_core->num_locals;
                     uint16_t saved_nif  = s_cur_core->num_int_flops;
                     uint16_t saved_nff  = s_cur_core->num_fp_flops;
-                    uint32_t saved_lmem = s_cur_core->local_mem_bytes;
+                    uint32_t saved_lmem = s_cur_core->local_mem_cursor;
 
                     for (int64_t t = 0; t < trips; t++) {
-                        if (t > 0 && s_cur_core->local_mem_bytes == saved_lmem) {
+                        if (t > 0 && s_cur_core->local_mem_cursor == saved_lmem) {
                             for (uint16_t s = saved_nloc; s < s_cur_core->num_locals; s++) {
                                 s_var_wire[s]  = WIRE_NONE;
                                 s_var_dirty[s] = 0;
@@ -1470,10 +1480,10 @@ static void synth_stmt_value(ExprVal *value) {
                     uint16_t saved_nloc = s_cur_core->num_locals;
                     uint16_t saved_nif  = s_cur_core->num_int_flops;
                     uint16_t saved_nff  = s_cur_core->num_fp_flops;
-                    uint32_t saved_lmem = s_cur_core->local_mem_bytes;
+                    uint32_t saved_lmem = s_cur_core->local_mem_cursor;
 
                     for (int u = 0; u < uf; u++) {
-                        if (u > 0 && s_cur_core->local_mem_bytes == saved_lmem) {
+                        if (u > 0 && s_cur_core->local_mem_cursor == saved_lmem) {
                             /* Reuse block-local Flip-Flop slots across unrolled copies (0 extra regs!) */
                             for (uint16_t s = saved_nloc; s < s_cur_core->num_locals; s++) {
                                 s_var_wire[s]  = WIRE_NONE;

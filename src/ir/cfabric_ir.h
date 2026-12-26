@@ -1087,7 +1087,8 @@ typedef struct {
     FnNullability nullability;
     uint32_t section;       /* ELF section name: string-pool offset + 1, or 0 */
     uint32_t alignment;     /* requested entry alignment (aligned attr), or 0 */
-    uint32_t local_mem_bytes;  /* Stack bytes for &local, local arrays & structs */
+    uint32_t local_mem_bytes;  /* Stack frame high-water mark (frame size) */
+    uint32_t local_mem_cursor; /* Bump cursor for stack-slot reuse at scope exit */
     bool     dynamic_stack;
     uint32_t jit_offset;       /* Byte offset of prologue in jit_buf */
     uint32_t body_offset;      /* Byte offset right after prologue for tail-call */
@@ -1982,6 +1983,8 @@ void     cf_reset_ir(void);
 void     cf_reset_core(IPCore *core);
 void     cf_core_origin(IPCore *core, const char *file, uint32_t line, const char *fmt, ...);
 void     cf_record_local_object(IPCore *core, uint32_t off, uint32_t size);
+uint32_t cf_local_object_snapshot(void);
+void     cf_local_object_restore(IPCore *core, uint32_t snap);
 uint32_t cf_reserve_param_types(uint8_t count);
 uint16_t cf_append_fn_sig(FnSig sig, int line);
 uint32_t cf_save_body_params(const CfStr *names, uint8_t count);

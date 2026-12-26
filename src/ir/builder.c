@@ -572,6 +572,22 @@ void cf_record_local_object(IPCore *core, uint32_t off, uint32_t size) {
     core->local_obj_count++;
 }
 
+/* Snapshot/restore for scope-exit stack-slot reuse: truncating
+ * local_mem_bytes without truncating the recorded extents leaves
+ * overlapping [off, off+size) ranges that break SROA's disjointness
+ * assumption (miscompiles/crashes).  Valid only at the pool tail, which
+ * holds throughout single-core synth (blocks and synth-inlining nest). */
+uint32_t cf_local_object_snapshot(void) { return s_local_object_count; }
+
+void cf_local_object_restore(IPCore *core, uint32_t snap) {
+    if (!core || snap > s_local_object_count) return;
+    if (core->local_obj_count && core->local_obj_offset + core->local_obj_count != s_local_object_count)
+        return; /* extent not at pool tail: leave it (whole-frame fallback) */
+    s_local_object_count = snap;
+    g_cf.local_object_count = snap;
+    core->local_obj_count = core->local_obj_offset <= snap ? snap - core->local_obj_offset : 0;
+}
+
 uint32_t cf_reserve_param_types(uint8_t count) {
     uint32_t offset = s_param_type_count;
     if (count > UINT32_MAX - offset) cf_die(0, "function parameter table overflow");

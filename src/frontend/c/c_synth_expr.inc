@@ -3928,9 +3928,11 @@ static CF_NOINLINE ExprVal finish_call_by_name(CfStr name, uint32_t line, uint32
              * (e.g. f(g()) where both take/return a struct by value). */
             uint32_t al = cf_type_align(cal->ret_type);
             uint32_t sz = cf_type_size(cal->ret_type);
-            s_cur_core->local_mem_bytes = (s_cur_core->local_mem_bytes + al - 1) & ~(al - 1);
-            int32_t off = (int32_t)s_cur_core->local_mem_bytes;
-            s_cur_core->local_mem_bytes += sz;
+            s_cur_core->local_mem_cursor = (s_cur_core->local_mem_cursor + al - 1) & ~(al - 1);
+            int32_t off = (int32_t)s_cur_core->local_mem_cursor;
+            s_cur_core->local_mem_cursor += sz;
+            if (s_cur_core->local_mem_cursor > s_cur_core->local_mem_bytes)
+                s_cur_core->local_mem_bytes = s_cur_core->local_mem_cursor;
             cf_record_local_object(s_cur_core, (uint32_t)off, sz);
             uint16_t dst = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                                      WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
@@ -4061,7 +4063,8 @@ static CType synth_unevaluated_operand_type(void) {
     uint32_t saved_consts  = g_cf.const_count;
     uint32_t saved_labels  = g_cf.label_count;
     uint16_t saved_locals  = s_cur_core->num_locals;
-    uint32_t saved_storage = s_cur_core->local_mem_bytes;
+    uint32_t saved_storage = s_cur_core->local_mem_cursor;
+    uint32_t saved_objs = cf_local_object_snapshot();
     uint32_t saved_vars = save_var_cache();
     CType ty;
     uint16_t operand = peek_kind();
@@ -4093,7 +4096,8 @@ static CType synth_unevaluated_operand_type(void) {
     g_cf.const_count = saved_consts;
     g_cf.label_count = saved_labels > s_user_lbl_highwater ? saved_labels : s_user_lbl_highwater;
     s_cur_core->num_locals = saved_locals;
-    s_cur_core->local_mem_bytes = saved_storage;
+    s_cur_core->local_mem_cursor = saved_storage;
+    cf_local_object_restore(s_cur_core, saved_objs);
     s_cur_core = core;
     restore_var_cache(saved_vars);
     return ty;
@@ -4113,14 +4117,16 @@ CType cf_synth_auto_type_operand(void) {
     uint32_t saved_consts  = g_cf.const_count;
     uint32_t saved_labels  = g_cf.label_count;
     uint16_t saved_locals  = s_cur_core->num_locals;
-    uint32_t saved_storage = s_cur_core->local_mem_bytes;
+    uint32_t saved_storage = s_cur_core->local_mem_cursor;
+    uint32_t saved_objs = cf_local_object_snapshot();
     uint32_t saved_vars = save_var_cache();
     CType ty = synth_assign().type;
     g_cf.node_count  = saved_nodes;
     g_cf.const_count = saved_consts;
     g_cf.label_count = saved_labels > s_user_lbl_highwater ? saved_labels : s_user_lbl_highwater;
     s_cur_core->num_locals = saved_locals;
-    s_cur_core->local_mem_bytes = saved_storage;
+    s_cur_core->local_mem_cursor = saved_storage;
+    cf_local_object_restore(s_cur_core, saved_objs);
     s_cur_core = core;
     restore_var_cache(saved_vars);
     return ty;
@@ -4171,9 +4177,33 @@ static ExprVal synth_generic_lv(LVal *out_lv) {
     uint32_t line = cur_line();
     cf_token_pos++; /* _Generic */
     expect_tok(TOK_LPAREN, "'(' after _Generic");
-    uint32_t saved_nodes = g_cf.node_count;
+    /* The controlling expression is not evaluated: roll back EVERYTHING
+     * its speculative synthesis allocated, exactly like the sizeof helper.
+     * Restoring only node_count left s_var_wire[] pointing at the discarded
+     * FFLOP_RD node id, which the next emit_node() reused -- so after a
+     * branch (cache invalidated, hence a fresh RD) the selected association's
+     * re-read of the controlling variable silently yielded whatever node
+     * landed on that id next (a CONST 0 for slab_folio(slab), dereferenced
+     * as a NULL base in __folio_set_slab). */
+    IPCore *spec_core = s_cur_core;
+    uint32_t saved_nodes   = g_cf.node_count;
+    uint32_t saved_consts  = g_cf.const_count;
+    uint32_t saved_labels  = g_cf.label_count;
+    uint16_t saved_locals  = spec_core ? spec_core->num_locals : 0;
+    uint32_t saved_storage = spec_core ? spec_core->local_mem_cursor : 0;
+    uint32_t saved_objs = cf_local_object_snapshot();
+    uint32_t saved_vars    = save_var_cache();
     ExprVal ctrl = synth_assign();
-    g_cf.node_count = saved_nodes; /* controlling expression is not evaluated */
+    g_cf.node_count  = saved_nodes; /* controlling expression is not evaluated */
+    g_cf.const_count = saved_consts;
+    g_cf.label_count = saved_labels > s_user_lbl_highwater ? saved_labels : s_user_lbl_highwater;
+    if (spec_core) {
+        spec_core->num_locals = saved_locals;
+        spec_core->local_mem_cursor = saved_storage;
+        cf_local_object_restore(spec_core, saved_objs);
+    }
+    s_cur_core = spec_core;
+    restore_var_cache(saved_vars);
     CType ctype = ctrl.type;
     if (ctype.is_array) {
         ctype.is_array = 0;
@@ -4207,7 +4237,18 @@ static ExprVal synth_generic_lv(LVal *out_lv) {
     if (chosen < 0) cf_die((int)line, "_Generic: no matching type and no default");
     uint32_t end_pos = cf_token_pos;
     if (out_lv) {
-        uint32_t saved_nodes = g_cf.node_count;
+        /* Same full rollback as the controlling expression when the lvalue
+         * fast path is discarded below (bare-cast fallthrough reparse):
+         * synth_operand_lvalue may cache FFLOP_RD wires for discarded
+         * nodes, which must not survive the rewind. */
+        IPCore *lv_core = s_cur_core;
+        uint32_t saved_nodes   = g_cf.node_count;
+        uint32_t saved_consts  = g_cf.const_count;
+        uint32_t saved_labels  = g_cf.label_count;
+        uint16_t saved_locals  = lv_core ? lv_core->num_locals : 0;
+        uint32_t saved_storage = lv_core ? lv_core->local_mem_cursor : 0;
+    uint32_t saved_objs = cf_local_object_snapshot();
+        uint32_t saved_vars    = save_var_cache();
         cf_token_pos = (uint32_t)chosen;
         *out_lv = synth_operand_lvalue();
         if (out_lv->kind != LV_NONE) {
@@ -4233,10 +4274,22 @@ static ExprVal synth_generic_lv(LVal *out_lv) {
             }
             if (!cast_bare) {
                 cf_token_pos = end_pos;
+                /* Keep the emitted nodes and their variable-cache entries;
+                 * just drop the snapshot slot. */
+                s_var_snapshot_count = saved_vars;
                 return lval_to_rval(*out_lv);
             }
         }
-        g_cf.node_count = saved_nodes;
+        g_cf.node_count  = saved_nodes;
+        g_cf.const_count = saved_consts;
+        g_cf.label_count = saved_labels > s_user_lbl_highwater ? saved_labels : s_user_lbl_highwater;
+        if (lv_core) {
+            lv_core->num_locals = saved_locals;
+            lv_core->local_mem_cursor = saved_storage;
+            cf_local_object_restore(lv_core, saved_objs);
+        }
+        s_cur_core = lv_core;
+        restore_var_cache(saved_vars);
         out_lv->kind = LV_NONE;
     }
     cf_token_pos = (uint32_t)chosen;
@@ -5126,10 +5179,12 @@ static ExprVal synth_cond_tail(ExprVal first) {
             CType    st    = ty_is_struct(tv.type) ? tv.type : fv.type;
             uint32_t al    = cf_type_align(st);
             uint32_t bytes = cf_type_size(st);
-            s_cur_core->local_mem_bytes = (s_cur_core->local_mem_bytes + al - 1) & ~(al - 1);
+            s_cur_core->local_mem_cursor = (s_cur_core->local_mem_cursor + al - 1) & ~(al - 1);
             uint16_t tmp = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
-                                     WIRE_NONE, (int32_t)s_cur_core->local_mem_bytes);
-            s_cur_core->local_mem_bytes += bytes;
+                                     WIRE_NONE, (int32_t)s_cur_core->local_mem_cursor);
+            s_cur_core->local_mem_cursor += bytes;
+            if (s_cur_core->local_mem_cursor > s_cur_core->local_mem_bytes)
+                s_cur_core->local_mem_bytes = s_cur_core->local_mem_cursor;
             cf_record_local_object(s_cur_core, (uint32_t)g_cf.nodes[tmp].imm, bytes);
 
             uint32_t lbl_else = alloc_label();

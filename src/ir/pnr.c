@@ -1920,6 +1920,11 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                     if (s_call_pref[end_use] > s_call_pref[i] &&
                         !pnr_reg_callee_saved(core, target_arch, preg))
                         continue;
+                    /* Extending the dying input's register to end_use must
+                     * not cross a homed slot live over [i, end_use]. */
+                    if (!pnr_reg_free_for_slot(core, preg, i, end_use,
+                                               slot_first, slot_last, slot_used))
+                        continue;
                     if (i >= main_end) {
                         uint32_t orig = s_cold_origin[i];
                         bool clash = false;
@@ -1960,6 +1965,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 for (int q = 0; q < n_active_fp_comb; q++)
                     if (active_fp_comb[q] == cand + 1u) { pr = q; break; }
                 if (pr < 0 || fp_free_at[pr] > (int32_t)i) continue;
+                if (!pnr_reg_free_for_slot(core, cand, i, end_use, slot_first, slot_last, slot_used) ||
+                    !pnr_reg_free_for_slot(core, (uint8_t)(cand + 1u), i, end_use, slot_first, slot_last, slot_used))
+                    continue;
                 if (i >= main_end) {
                     uint32_t orig = s_cold_origin[i];
                     bool clash = false;
@@ -1980,6 +1988,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             for (int r = 0; r < n_active_fp_comb; r++) {
                 if (fp_free_at[r] <= (int32_t)i) {
                     uint8_t cand = active_fp_comb[r];
+                    if (!pnr_reg_free_for_slot(core, cand, i, end_use, slot_first, slot_last, slot_used))
+                        continue;
                     if (i >= main_end) {
                         uint32_t orig = s_cold_origin[i];
                         bool clash = false;
@@ -2004,6 +2014,12 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                     end_use >= arm_tail_arg_start) continue;
                 if (int_free_at[r] <= (int32_t)i) {
                     uint8_t cand = active_int_comb[r];
+                    /* A slot's home register must stay untouched while the
+                     * slot is live: readers reload it assuming the emitter
+                     * left it in place, so a wire assigned here may not
+                     * overlap any homed slot's live range. */
+                    if (!pnr_reg_free_for_slot(core, cand, i, end_use, slot_first, slot_last, slot_used))
+                        continue;
                     if (i >= main_end) {
                         uint32_t orig = s_cold_origin[i];
                         bool clash = false;
@@ -2041,6 +2057,8 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 if ((on->flags & FLAG_DEAD) || on->reg != c_arr[r] || cf_wire_is_vec(core, on)) continue;
                 if (f_arr[r] <= best_end || s_last_use[ow] >= main_end) continue;
                 if (g_cf_node_heat[ow] > g_cf_node_heat[i]) continue;
+                if (!pnr_reg_free_for_slot(core, c_arr[r], i, end_use,
+                                           slot_first, slot_last, slot_used)) continue;
                 /* Ensure no other live node between ow and i shares c_arr[r] */
                 bool shared = false;
                 for (uint32_t m = (uint32_t)ow + 1; m < i; m++) {

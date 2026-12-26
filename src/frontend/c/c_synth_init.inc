@@ -341,9 +341,10 @@ static uint32_t reserve_local_storage(CType type, uint8_t requested) {
     /* Block copies and zero-fills move whole words (and 64-bit objects move
      * doublewords), so even a char array must start at a word boundary. */
     if (align < 4) align = 4;
-    uint32_t off = (s_cur_core->local_mem_bytes + align - 1) & ~(align - 1);
+    uint32_t off = (s_cur_core->local_mem_cursor + align - 1) & ~(align - 1);
     uint32_t size = cf_type_size(type);
-    s_cur_core->local_mem_bytes = off + size;
+    s_cur_core->local_mem_cursor = off + size;
+    if (off + size > s_cur_core->local_mem_bytes) s_cur_core->local_mem_bytes = off + size;
     cf_record_local_object(s_cur_core, off, size);
     return off;
 }
@@ -472,7 +473,7 @@ static void add_vla_local_var(CfStr name, CType ty, uint16_t count, uint8_t alig
     emit_mem_store(lv, address);
 }
 
-static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment) {
+static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment, bool need_addr) {
     /* `T a[] = {...}` / `char a[] = "..."`: the declarator has no length, so
      * take it from the initializer before deciding how much stack to reserve. */
     if (has_init && ty.is_array && ty.array_len == 0) {
@@ -488,7 +489,7 @@ static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment
     /* In analysis, leave room for expression temporaries in large functions.
      * Stack locals need no scalar slots and no machine code will be emitted. */
     bool spill = g_cf.analysis_only && s_cur_core->num_locals >= MAX_LOCALS / 2;
-    bool stack_needed = spill || alignment || ty.is_array || ty_is_struct(ty) ||
+    bool stack_needed = spill || alignment || need_addr || ty.is_array || ty_is_struct(ty) ||
                         atomic_object(ty) || cf_volatile_qualified(ty) || ty_is_quad(ty) ||
                         ty_is_wide_int(ty) || is_escaped_name(name);
     if (stack_needed) {
@@ -773,6 +774,7 @@ static void synth_local_decl(void) {
             memset(lv, 0, sizeof(*lv));
             lv->type        = ty;
             lv->global_idx  = (int16_t)gi;
+            lv->cleanup_fn  = attrs.cleanup_fn;
             gv->type = ty;
             gv->byte_size = has_init ? parse_glob_init_into(gv->data_off, &ty, true) : cf_type_size(ty);
             lv->type = gv->type = ty;
@@ -780,14 +782,19 @@ static void synth_local_decl(void) {
                 cf_die((int)cur_line(), "global data arena overflow");
             g_cf.data_used += gv->byte_size;
         } else if (vla) {
+            if (attrs.cleanup_fn)
+                cf_die((int)cur_line(), "__cleanup__ on a variable-length array is not supported");
             if (has_init)
                 cf_die((int)cur_line(), "a variable-length array cannot be initialized");
             add_vla_local_var(name, ty, vla_count, attrs.alignment);
         } else {
-            add_local_var(name, ty, has_init, attrs.alignment);
-            if (attrs.asm_reg) {
+            add_local_var(name, ty, has_init, attrs.alignment, attrs.cleanup_fn != 0);
+            {
                 int li = cf_synth_find_local(name);
-                if (li >= 0) s_locals[li].asm_reg = (int16_t)(attrs.asm_reg - 1);
+                if (li >= 0) {
+                    if (attrs.asm_reg) s_locals[li].asm_reg = (int16_t)(attrs.asm_reg - 1);
+                    if (attrs.cleanup_fn) s_locals[li].cleanup_fn = attrs.cleanup_fn;
+                }
             }
         }
         if (peek_kind() == TOK_COMMA) { cf_token_pos++; continue; }
@@ -796,9 +803,44 @@ static void synth_local_decl(void) {
     expect_tok(TOK_SEMI, "';' after declaration");
 }
 
+/* Emit __cleanup__(fn) calls for locals[from_local..s_local_count) in
+ * reverse declaration order: fn(&var) for each, as GCC does at scope exit.
+ * Globals/statics never scope-exit, so they are skipped.  Until now the
+ * attribute was parsed and dropped, which left every guard() lock held
+ * forever (ioapic_mutex deadlocked the kernel in setup_IO_APIC). */
+static void emit_cleanup_calls(uint32_t from_local) {
+    for (uint32_t li = s_local_count; li-- > from_local;) {
+        LocalVar *lv = &s_locals[li];
+        if (!lv->cleanup_fn || lv->global_idx >= 0) continue;
+        const char *fnname = g_cf.str_pool + lv->cleanup_fn - 1;
+        CfStr fname = cf_str_cstr(fnname);
+        int cid = cf_synth_find_symbol(SYM_CORE, fname);
+        int eid = cid < 0 ? cf_synth_find_symbol(SYM_EXTERN, fname) : -1;
+        if (cid < 0 && eid < 0)
+            cf_die((int)cur_line(), "__cleanup__ function '%s' not found", fnname);
+        if (!lv->on_stack)
+            cf_die((int)cur_line(), "__cleanup__ on a register local is not supported");
+        flush_and_invalidate_flops();
+        uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                                  WIRE_NONE, (int32_t)lv->stack_off);
+        uint16_t an = emit_node(OP_ARG, FLAG_PURE, 0, addr, WIRE_NONE, WIRE_NONE, 0);
+        g_cf.nodes[an].next = UINT16_MAX;
+        if (cid >= 0)
+            emit_node(OP_CORE_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, cid);
+        else
+            emit_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, eid);
+        flush_and_invalidate_flops();
+    }
+}
+
 static void synth_block_in_scope(ExprVal *value, bool same_scope) {
     expect_tok(TOK_LBRACE, "'{'");
     uint32_t prev_locals = s_local_count;
+    /* Stack slots are a bump allocator: reclaim this block's at exit or
+     * frames grow without bound across scopes/inlines (kernel thread
+     * stacks overflowed into neighbouring stacks at 0xb08 frames). */
+    uint32_t saved_mem = s_cur_core ? s_cur_core->local_mem_cursor : 0;
+    uint32_t saved_objs = cf_local_object_snapshot();
     uint32_t prev_scope = s_scope_current;
     uint32_t prev_type_scope = cf_synth_scope_enter();
     if (!same_scope) s_scope_current = ++s_scope_next;
@@ -823,7 +865,12 @@ static void synth_block_in_scope(ExprVal *value, bool same_scope) {
         }
     }
     expect_tok(TOK_RBRACE, "'}'");
+    emit_cleanup_calls(prev_locals);
     flush_dirty_flops();
+    if (s_cur_core) {
+        s_cur_core->local_mem_cursor = saved_mem;
+        cf_local_object_restore(s_cur_core, saved_objs);
+    }
     s_local_count = prev_locals;
     s_scope_current = prev_scope;
     cf_synth_scope_leave(prev_type_scope);

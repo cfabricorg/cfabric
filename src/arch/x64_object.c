@@ -2338,6 +2338,16 @@ int cf_x64_write_elf_object(const char *path) {
              * (values patched after chunk placement below). */
             for (uint32_t li = 0; li < g_cf.asm_label_sym_count; li++) {
                 CfAsmLabelSym *ls = &g_cf.asm_label_syms[li];
+                /* Skip label symbols whose chunk was never emitted (a
+                 * speculative parse recorded the label but its chunk was
+                 * rolled back): its value would be chunk_base(0)+off in
+                 * .text, and by-name reloc resolution would bind references
+                 * to this duplicate instead of the real definition
+                 * (int3_selftest_ip in alternative.o). */
+                bool emitted = false;
+                for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++)
+                    if (g_cf.asmsec_emitted[ei].chunk == ls->chunk) { emitted = true; break; }
+                if (!emitted) continue;
                 const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[ls->chunk];
                 uint32_t secidx;
                 if (ch->name_off) {
@@ -2398,7 +2408,13 @@ int cf_x64_write_elf_object(const char *path) {
         const CfAsmSecEmitted *em = &g_cf.asmsec_emitted[ei];
         const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[em->chunk];
         if (!ch->name_off) {
-            chunk_base[em->chunk] = em->core >= 0
+            /* Custom-section cores: base is the in-section offset.  Plain
+             * .text cores: the JIT offset already is the .text offset --
+             * using the core-relative delta here drops core_jit_offset
+             * from every LABEL reloc addend targeting such a chunk
+             * (.altinstructions entries for do_sync_core pointed into
+             * native_save_fl instead of the jmp they patch). */
+            chunk_base[em->chunk] = (em->core >= 0 && obj.core_custom[em->core])
                 ? obj.core_secoff[em->core] + (em->jit_off - g_cf.cores[em->core].jit_offset)
                 : em->jit_off;
             continue;

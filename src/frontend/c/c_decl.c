@@ -372,7 +372,7 @@ static void parse_alignment_spec(DeclAttributes *attrs, bool standard) {
     int limit = 1 << 20;
     if (value < 1 || value > limit || (value & (value - 1)))
         cf_die((int)cur_line(), "alignment must be a power of two from 1 to %d", limit);
-    if (value > attrs->alignment) attrs->alignment = (uint8_t)value;
+    if (value > (int64_t)attrs->alignment) attrs->alignment = (uint32_t)value;
 }
 
 static void parse_nonnull(DeclAttributes *attrs) {
@@ -469,7 +469,20 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                 !memcmp(name.ptr + name.len - 2, "__", 2))
                 name = cf_str(name.ptr + 2, name.len - 4);
             cf_token_pos++;
-            if (cf_str_eq(name, CF_STR_LIT("aligned")) && attrs) {
+            if (cf_str_eq(name, CF_STR_LIT("cleanup")) && attrs) {
+                expect_tok(TOK_LPAREN, "'(' after cleanup");
+                if (peek_kind() != TOK_IDENT)
+                    cf_die((int)cur_line(), "cleanup attribute expects a function name");
+                CfStr cfn = tok_name(cur_tok());
+                cf_token_pos++;
+                expect_tok(TOK_RPAREN, "')' after cleanup function");
+                if (cfn.len >= 128)
+                    cf_die((int)cur_line(), "cleanup function name too long");
+                char tmp[128];
+                memcpy(tmp, cfn.ptr, cfn.len);
+                tmp[cfn.len] = 0;
+                attrs->cleanup_fn = cf_store_literal(tmp, cfn.len + 1) + 1;
+            } else if (cf_str_eq(name, CF_STR_LIT("aligned")) && attrs) {
                 parse_alignment_spec(attrs, false);
             } else if (cf_str_eq(name, CF_STR_LIT("packed")) && attrs) {
                 attrs->packed = true;
@@ -601,6 +614,7 @@ bool cf_is_type_start(uint32_t pos) {
 static void merge_declarator_attrs(DeclAttributes *dst, const DeclAttributes *src) {
     if (src->section) dst->section = src->section;
     if (src->alias_target) dst->alias_target = src->alias_target;
+    if (src->cleanup_fn && !dst->cleanup_fn) dst->cleanup_fn = src->cleanup_fn;
     if (src->alignment > dst->alignment) dst->alignment = src->alignment;
     if (src->declspec_alignment) dst->declspec_alignment = src->declspec_alignment;
     if (src->visibility) dst->visibility = src->visibility;
