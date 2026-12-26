@@ -3115,6 +3115,28 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         return r;
     }
     int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
+    int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
+                   !strcmp(op, ">") || !strcmp(op, ">=");
+    if (is_eq || is_order) {
+        if (left.integer_literal && sw_is_struct(p, right.type))
+            left = sw_convert(p, left, right.type, line);
+        if (right.integer_literal && sw_is_struct(p, left.type))
+            right = sw_convert(p, right, left.type, line);
+    }
+    if (is_order && left.type == right.type && sw_is_struct(p, left.type)) {
+        SwStruct *sd = &p->structs[p->types[left.type].ref];
+        if (!sd->less_core) sw_die(line, "ordering requires static func <");
+        int reverse = !strcmp(op, ">") || !strcmp(op, "<=");
+        SwVal args[] = {reverse ? right : left, reverse ? left : right};
+        uint16_t flat[MAX_CALL_ARGS];
+        if (2 * left.n > MAX_CALL_ARGS) sw_die(line, "too many comparison arguments");
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < left.n; j++) flat[i * left.n + j] = args[i].w[j];
+        SwVal result = sw_call_flat(p, sd->less_core, flat, 2 * left.n, SW_TYPE_BOOL, NULL, 0, line);
+        if (op[1] == '=') result.w[0] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0,
+                                               result.w[0], WIRE_NONE, WIRE_NONE, 0);
+        return result;
+    }
     if (is_eq && left.type == SW_TYPE_EMPTY_DICT && right.type >= 0)
         left = sw_convert(p, left, right.type, line);
     if (is_eq && right.type == SW_TYPE_EMPTY_DICT && left.type >= 0)
@@ -3188,8 +3210,6 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     int is_arith = !strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, "*") ||
                    !strcmp(op, "/") || !strcmp(op, "%");
-    int is_order = !strcmp(op, "<") || !strcmp(op, "<=") ||
-                   !strcmp(op, ">") || !strcmp(op, ">=");
     if ((left.type >= 0 && p->types[left.type].kind == SW_T_DATE) ||
         (right.type >= 0 && p->types[right.type].kind == SW_T_DATE)) {
         if (left.type != right.type || (!is_order && !is_eq))

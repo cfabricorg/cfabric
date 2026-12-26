@@ -249,7 +249,8 @@ typedef struct {
     int hashable, option_set;
     SwInitializer *raw_init;
     SwFunc *description_getter;
-    unsigned equality_core;
+    unsigned equality_core, less_core;
+    SwInitializer *integer_literal_init;
     int pending_layout, laying_out;
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers, *string_literal_init;

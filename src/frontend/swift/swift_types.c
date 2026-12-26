@@ -524,6 +524,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         return (SwVal){.type = want, .n = 3,
                        .w = {sw_const(v.type), v.w[0], v.n == 2 ? v.w[1] : sw_const(0)}};
     }
+    if (wt->kind == SW_T_STRUCT && v.type == SW_TYPE_INT && v.integer_literal) {
+        SwInitializer *init = p->structs[wt->ref].integer_literal_init;
+        if (init) return sw_call_flat(p, init->core, v.w, v.n, want, NULL, 0, line);
+    }
     if (wt->kind == SW_T_STRUCT && v.type == SW_TYPE_STRING && v.string_literal) {
         SwInitializer *init = p->structs[wt->ref].string_literal_init;
         if (init) return sw_call_flat(p, init->core, v.w, v.n, want, NULL, 0, line);

@@ -23,6 +23,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             sw_die(pline, "only @unchecked Sendable is supported");
         int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
                       (!strcmp(kind, "struct") && (!strcmp(pname, "ExpressibleByStringLiteral") ||
+                       !strcmp(pname, "ExpressibleByIntegerLiteral") || !strcmp(pname, "Comparable") ||
                        !strcmp(pname, "RawRepresentable") || !strcmp(pname, "Hashable") ||
                        !strcmp(pname, "CustomStringConvertible") || !strcmp(pname, "OptionSet")));
         SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
@@ -1692,8 +1693,8 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
             if (sd->option_set) {
                 if (raw != SW_TYPE_INT && p->types[raw].kind != SW_T_UINT64)
                     sw_die(line, "OptionSet requires an integer rawValue");
-            } else if (raw != SW_TYPE_STRING)
-                sw_die(line, "RawRepresentable requires a stored rawValue: String");
+            } else if (raw != SW_TYPE_STRING && raw != SW_TYPE_INT)
+                sw_die(line, "RawRepresentable requires a stored rawValue: String or Int");
             for (SwInitializer *init = sd->initializers; init; init = init->next)
                 if (init->nparams == 1 && !strcmp(init->labels[0], "rawValue") &&
                     init->types[0] == raw) sd->raw_init = init;
@@ -1801,11 +1802,12 @@ static void sw_resolve_functions(SwiftParser *p) {
         f->has_result = f->is_getter || p->sig_has_result;
         SwType scope = p->types[p->type_scope];
         SwStruct *owner = scope.kind == SW_T_STRUCT ? &p->structs[scope.ref] : NULL;
-        if (owner && owner->equality_core == f->core) {
+        if (owner && (owner->equality_core == f->core || owner->less_core == f->core)) {
             if (nparams != 2 || f->ptypes[0] != owner->type_id || f->ptypes[1] != owner->type_id ||
                 f->ret_type != SW_TYPE_BOOL || f->nil_defaults || f->inout_mask)
-                sw_die(sig.line, "static == requires two operands of type '%s' and a Bool result", owner->name);
-            owner->equatable = 1;
+                sw_die(sig.line, "static %s requires two operands of type '%s' and a Bool result",
+                       owner->less_core == f->core ? "<" : "==", owner->name);
+            if (owner->equality_core == f->core) owner->equatable = 1;
         }
         /* Reuse the resolved signature and resume at the body in pass 2. */
         p->function_signatures[i] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
@@ -1949,6 +1951,18 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
         for (int j = 0; j < sd->nproto; j++) {
             const char *name = p->protocols[sd->protos[j]].name;
+            if (!strcmp(name, "Comparable")) {
+                if (!sd->less_core) sw_die(sd->decl_line, "Comparable requires static func <");
+                sd->equatable = 1;
+            }
+            if (!strcmp(name, "ExpressibleByIntegerLiteral")) {
+                for (SwInitializer *init = sd->initializers; init; init = init->next)
+                    if (init->nparams == 1 && !strcmp(init->labels[0], "integerLiteral") &&
+                        init->types[0] == SW_TYPE_INT)
+                        sd->integer_literal_init = init;
+                if (!sd->integer_literal_init)
+                    sw_die(sd->decl_line, "'%s' requires init(integerLiteral: Int)", sd->name);
+            }
             if (!strcmp(name, "ExpressibleByStringLiteral")) {
                 for (SwInitializer *init = sd->initializers; init; init = init->next)
                     if (init->nparams == 1 && !strcmp(init->labels[0], "stringLiteral") &&
@@ -2838,7 +2852,8 @@ void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken
 static SwToken sw_function_name(SwiftParser *p, const char *owner) {
     SwToken name = p->lex.t;
     if (name.kind != SW_ID && !(owner && p->types[p->type_scope].kind == SW_T_STRUCT &&
-        !strcmp(owner, sw_scope_name(p)) && name.kind == SW_SYM && !strcmp(name.text, "==")))
+        !strcmp(owner, sw_scope_name(p)) && name.kind == SW_SYM &&
+        (!strcmp(name.text, "==") || !strcmp(name.text, "<"))))
         sw_die(name.line, "expected a function name");
     if (owner) sw_static_name(name.text, sizeof(name.text), owner, &p->lex.t);
     return name;
@@ -2864,7 +2879,11 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     snprintf(f->name, sizeof(f->name), "%s", name.text);
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
     f->core = g_cf.core_count++;
-    if (name.kind == SW_SYM) p->structs[p->types[p->type_scope].ref].equality_core = f->core;
+    if (name.kind == SW_SYM) {
+        SwStruct *sd = &p->structs[p->types[p->type_scope].ref];
+        if (!strcmp(strrchr(name.text, '.') + 1, "<")) sd->less_core = f->core;
+        else sd->equality_core = f->core;
+    }
     p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->function_param_pos[p->func_count] = p->lex.pos;
     p->function_scopes[p->func_count++] = p->type_scope;

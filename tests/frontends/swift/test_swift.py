@@ -676,6 +676,33 @@ print(Set(noItems).isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
 
 
+def check_integer_wrapper():
+    source = r"""public struct AgentPID: RawRepresentable, Hashable, Codable, Sendable, Comparable,
+  CustomStringConvertible, ExpressibleByIntegerLiteral
+{
+  public let rawValue: Int
+
+  public init(rawValue: Int) { self.rawValue = rawValue }
+  public init(_ rawValue: Int) { self.init(rawValue: rawValue) }
+  public init(integerLiteral value: Int) { self.init(rawValue: value) }
+  public var description: String { "#\(rawValue)" }
+
+  public static func < (lhs: AgentPID, rhs: AgentPID) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+let a: AgentPID = 4
+let b = AgentPID(7)
+print(a,b)
+print(a < b, a <= 4, a > b, 7 >= b, b == 7)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "#4 #7\ntrue true false true true\n", (r.stdout, r.stderr)
+    for invalid in (source.replace("rhs: AgentPID", "rhs: Int"),
+                    source.replace("integerLiteral value", "other value"),
+                    source.replace("let a: AgentPID = 4", "let n = 4; let a: AgentPID = n")):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_module_aliases():
     source = """public typealias Count = Int
 typealias Size = Count
@@ -2966,6 +2993,7 @@ def run_fast_tier(s2_cases):
     check_file_urls()
     check_uuid_sets()
     check_string_sets()
+    check_integer_wrapper()
     check_module_aliases()
     check_function_references()
     check_class_signatures()

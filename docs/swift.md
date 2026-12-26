@@ -207,9 +207,9 @@ Concrete structs conforming to `ExpressibleByStringLiteral` can implement
 binding, a static constant or a function argument. Interpolated strings and
 values already bound as `String` do not receive this conversion.
 
-A `RawRepresentable` struct can wrap a single stored `rawValue: String`
+A `RawRepresentable` struct can wrap a single stored `rawValue` of type `String` or `Int`
 and supply a nonfailable `init(rawValue:)`. Default JSON encoding for
-these wrappers emits the string itself. A `CustomStringConvertible`
+these wrappers emits the raw value. A `CustomStringConvertible`
 struct can supply a computed `description: String` for printing and
 interpolation. `Hashable` structs support equality and linear collection
 lookup. General hashing APIs are unsupported.
@@ -233,6 +233,10 @@ Concrete instance methods on structs can overload by argument labels
 and parameter types. Direct calls support exact matches, promotion to
 optional parameters and trailing `nil` defaults. Generic overloads and
 overload selection through protocol requirements are unsupported.
+
+A `Comparable` struct can implement `static func <` to supply all four
+ordering comparisons. `ExpressibleByIntegerLiteral` uses an
+`init(integerLiteral: Int)` initializer for contextual integer literals.
 
 A concrete struct can define `static func ==` with two operands of its own
 type and a `Bool` result. Equality comparisons also use this implementation
