@@ -47,7 +47,7 @@ done:
     opts = ["--lang", "c", "--style", "radare2", "-"]
     assert run(*opts, src=src) == expected
     assert run(*opts, src=expected) == expected
-    unchanged = r'''typedef int(*callback_t)(int a);
+    unchanged = r'''typedef int (*callback_t)(int a);
 struct Ops {
 	void (*init) (void *ctx);
 	ut32 flags : 4;
@@ -61,6 +61,14 @@ static int f(int x) {
 }
 '''
     assert run(*opts, src=unchanged) == unchanged
+    callbacks = """typedef void (*SdbHeapFini)(void *data);
+typedef void *(*alloc_fn)(int);
+int apply(int (*call)(int), int x) {
+	return (*call) (x);
+}
+"""
+    assert run(*opts, src=callbacks) == callbacks
+    assert run(*opts, src=callbacks.replace(" (*", "(*").replace(")(", ") (")) == callbacks
     code = '#define DOUBLE(x) ((x)*2)\nint f(int *p,int n){return DOUBLE(*p)+ +n - -n;}\n'
     result = run(*opts, src=code)
     subprocess.run(["cc", "-std=c99", "-x", "c", "-fsyntax-only", "-"], text=True,

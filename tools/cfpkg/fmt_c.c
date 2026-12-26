@@ -350,7 +350,8 @@ static int space(Token *t, const CStyle *s) {
         if (t->role == CONTROL || t->role == CONDITION) return s->controls;
         if (t->role == SIGNATURE) return s->signatures;
         if (t->role == PROTOTYPE) return s->prototypes;
-        if (t->role == DECLARATOR) return 0;
+        /* Separate the return type from (*name), but keep (*name)(args) tight. */
+        if (t->role == DECLARATOR) return p->role != DECLARATOR;
     }
     return 1;
 }
