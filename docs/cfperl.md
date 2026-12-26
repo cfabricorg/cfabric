@@ -105,11 +105,18 @@ while (<STDIN>) {
 }
 ```
 
-Literal searches use `strstr`. Anchored literals such as `/^warn:/`, `/log$/`
-and `/^OK$/` use direct string comparisons. On hosted builds with the C frontend, CFPerl
-compiles more complex patterns to byte-based deterministic automata. Identical
-patterns share a matcher. No pattern parsing, backtracking or allocation is
-needed in the matching loop. The shared compiler in `src/frontend/re_dfa.h`
+Literal searches use `strstr` or `memmem`. Anchored literals such as `/^warn:/`,
+`/\.c$/` and `/^OK$/` use direct comparisons. On hosted builds with the C
+frontend, CFPerl compiles more complex patterns to byte-based deterministic
+automata. The compiler computes minimum match lengths and checks for a
+required first byte before scanning. For unanchored constant searches it
+can emit precomputed transition offsets or pack short fixed alternatives
+such as `/(return|break|continue)[ ;]/` into one Shift-And word. Use
+`--density` to retain compact byte tables.
+
+Identical patterns share a matcher for each subject representation. No
+pattern parsing, backtracking or allocation is needed in the matching
+loop. The shared compiler in `src/frontend/re_dfa.h`
 supports groups, alternatives, `.` (except newline), ranges, negated classes,
 `\d`, `\w`, `\s` and their inverses, and `*`, `+`, `?`. Use outer `^` and `$`
 anchors around grouped alternatives. CFPerl accepts a final newline before

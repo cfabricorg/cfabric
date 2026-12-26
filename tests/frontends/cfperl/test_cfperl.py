@@ -554,6 +554,14 @@ def check(tmp):
         print "c" if "aabbbc123" =~ /(ab+c|xyz)\d+/ && "xxy" !~ /(ab+c|xyz)\d+/;
         print "d" if "" =~ /(a|b)*/ && "x" =~ /b?/;
     """, "abcd")
+    run("regex_alternatives", r"""
+        print "a" if "rebreak;" =~ /(return|break|continue)[ ;]/;
+        print "b" if "atereturn" !~ /(return|break|continue)[ ;]/;
+        print "c" if "aAaB2" =~ /(aab|xyz)\d/i && "aab" !~ /(aab|xyz)\d/i;
+        print "d" if "xhello" =~ /(hello|world)/ && "aa" !~ /(ab|bc)/;
+        print "e" if "1234567890123456" =~ /(abcdefghijklmnop|1234567890123456)/;
+        print "f" if "12345678901234567" =~ /(abcdefghijklmnop|12345678901234567)/;
+    """, "abcdef")
     run("regex_accept", r"""
         my $pat = "([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])";
         print "a" if "ab" =~ /([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])/;

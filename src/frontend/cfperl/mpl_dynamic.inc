@@ -99,6 +99,38 @@ static void mpl_offset_match(MplCode *code, const CfReDfa *re, bool span) {
                           n, rows, re->width, span ? "p<end" : "*p"));
 }
 
+/* Independent fixed alternatives fit in one Shift-And word. Walk the
+ * position graph, duplicating shared tails (e.g. the class in (a|b)[xy]).
+ * Branching tails and loops stay on the DFA path. */
+static bool mpl_shift_and(MplCode *code, CfStr pattern, bool fold, bool span) {
+    const unsigned char *p = (const unsigned char *)pattern.ptr;
+    CfReParser r = {.p = p, .end = p + pattern.len, .fold = fold};
+    CfReSequence seq = cf_re_choices(&r, 0, false);
+    if (r.error || r.p != r.end || !(seq.first & (seq.first-1))) return false;
+    unsigned masks[256] = {0}, starts = 0, ends = 0, bit = 1;
+    for (uint64_t left = seq.first; left; left &= left-1) {
+        starts |= bit;
+        uint64_t atom = left & -left;
+        while (atom) {
+            if (!bit) return false;
+            uint64_t next = r.follow[__builtin_ctzll(atom)];
+            if (next && (next <= atom || (next & (next-1)) || (seq.last & atom))) return false;
+            for (unsigned c = 1; c < 256; c++)
+                if (r.bytes[c] & atom) masks[c] |= bit;
+            if (!next) ends |= bit;
+            atom = next;
+            bit <<= 1;
+        }
+    }
+    char *table = mpl_alloc(256*12+1), *at = table;
+    for (unsigned c = 0; c < 256; c++) at += sprintf(at, "%uu,", masks[c]);
+    mpl_add(code, mpl_fmt("static const unsigned mask[256]={%s};unsigned s=0;"
+                          "while(%s){s=((s<<1)|%uu)&mask[(unsigned char)*p];"
+                          "if(s&%uu)return 1;p++;}return 0;}\n",
+                          table, span ? "p<end" : "*p", starts, ends));
+    return true;
+}
+
 /* Generate one matcher per pattern, flag set and subject representation. */
 static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     bool fold = e->num & MPL_RE_FOLD;
@@ -130,9 +162,12 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
             mpl_add(code, mpl_fmt("p=memchr(p,%u,end-p-%u);if(!p)return 0;", re.first_byte, re.min_len-1));
         else mpl_add(code, mpl_fmt("p=strchr(p,%u);if(!p)return 0;", re.first_byte));
     }
+    bool search = !re.anchored && !re.end && !(g_cf.cli_flags & CLI_DENSITY);
+    if (search && memchr(e->text.ptr, '|', e->text.len) && mpl_shift_and(code, e->text, fold, span))
+        return m->id;
     mpl_add(code, mpl_fmt("const unsigned char *map=(const unsigned char *)%s;",
                           mpl_quoted(cf_str((const char *)re.classes, 256))));
-    if (!re.anchored && !re.end && !(g_cf.cli_flags & CLI_DENSITY) && re.width * re.count <= 4096) {
+    if (search && re.width * re.count <= 4096) {
         mpl_offset_match(code, &re, span);
         return m->id;
     }
