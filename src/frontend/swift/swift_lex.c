@@ -138,7 +138,7 @@ int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
             l->pos++;
         }
 append:
-        if (n == cap) sw_die(l->line, "string literal exceeds the %d-character limit", cap);
+        if (n == cap) sw_die(l->line, "string literal exceeds the %d-byte limit", cap);
         out[n++] = ch;
     }
     out[n] = 0;
@@ -146,8 +146,9 @@ append:
     return interp;
 }
 
-static void sw_scan_literal(SwLexer *l, SwToken *t) {
-    char buf[SW_MAX_LONG_STRING + 1];
+/* Nested strings occur only inside interpolations. The outer token is
+ * replayed from source in that case, so all levels can share scratch. */
+static void sw_scan_literal_inner(SwLexer *l, SwToken *t, char *buf) {
     if (sw_triple(l->src + l->pos)) {
         l->pos += 3;
         if (l->src[l->pos] == '\r') l->pos++;
@@ -176,7 +177,7 @@ static void sw_scan_literal(SwLexer *l, SwToken *t) {
             if (!ch) sw_die(l->line, "unterminated string literal");
             if (ch == '"') {
                 SwToken nested = {.line = l->line};
-                sw_scan_literal(l, &nested);
+                sw_scan_literal_inner(l, &nested, buf);
                 continue;
             }
             if (ch == '\n') l->line++;
@@ -187,10 +188,17 @@ static void sw_scan_literal(SwLexer *l, SwToken *t) {
     }
     /* The declaration pass visits literals before storage is allocated.
      * Keep small constants inline, replay long ones from raw_pos on use. */
-    if (l->string_limit && (t->closing || literal_bytes > SW_MAX_STRING))
-        *l->string_limit = SW_MAX_LONG_STRING;
+    if (l->string_limit && (t->closing || literal_bytes > SW_MAX_STRING)) {
+        int limit = literal_bytes > SW_MEDIUM_STRING ? SW_MAX_LONG_STRING : SW_MEDIUM_STRING;
+        if (*l->string_limit < limit) *l->string_limit = limit;
+    }
     if (!t->interp && len <= SW_MAX_STRING) memcpy(t->text, buf, len + 1);
     t->value = len;
+}
+
+static void sw_scan_literal(SwLexer *l, SwToken *t) {
+    char buf[SW_MAX_LONG_STRING + 1];
+    sw_scan_literal_inner(l, t, buf);
 }
 
 /* Precompute jumps so all passes and saved body offsets see the same source. */

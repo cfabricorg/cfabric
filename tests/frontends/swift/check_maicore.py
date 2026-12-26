@@ -104,6 +104,31 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
+def compare_goal_prompt(sources, tmp):
+    source = (sources / "AgentGoal.swift").read_text()
+    start = source.index('    return """', source.index("public enum AgentGoalPrompt"))
+    end = source.index('\n    """', start) + len('\n    """')
+    main = tmp / "main.swift"
+    main.write_text("""struct Goal {
+    let objective: String
+    let iterations: Int
+    let summary: String
+    let evidence: String
+    let nextStep: String
+}
+func depthGuidance(_ effort: String, reviewing: Bool) -> String { effort }
+func prompt(_ goal: Goal, _ effort: String, _ delegation: String, _ checks: String) -> String {
+""" + source[start:end] + """
+}
+let goal = Goal(objective: "Test 雪", iterations: 3, summary: "ok", evidence: "42", nextStep: "done")
+print(prompt(goal, "high", "sample", "end"))
+""")
+    reference, result = compare_output(main, tmp, "goal")
+    if result != reference or len("\n".join(reference).encode()) <= 1024:
+        raise SystemExit("AgentGoalPrompt multiline interpolation mismatch or short fixture")
+    print("AgentGoalPrompt coordinator template with reduced inputs matched swiftc", flush=True)
+
+
 def compare_record(sources, tmp):
     source = (sources / "AgentDebugLog.swift").read_text()
     start = source.index("  public func record<Value: Encodable>")
@@ -332,6 +357,7 @@ def main():
         compare_group(core, tmp)
         compare_definitions(core, tmp)
         compare_record(core, tmp)
+        compare_goal_prompt(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 

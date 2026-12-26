@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentGoal.swift:61` exceeds the 1,024-byte limit on literal chunks in an interpolated multiline string. |
+| MaiCore | 147 | `AgentInlineSummary.swift:6` uses digit separators in `4_096`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -69,8 +69,10 @@ also rejects extensions on a known actor.
    64 free or static functions per unit. MaiCore alone has over 190 top-level struct
    declarations in the source before conditional compilation. The REPL
    also needs growing collections, long strings and managed lifetimes for
-   history, callbacks and tasks. Four MaiCore files already hit the
-   1,024-byte literal limit as their first error.
+   history, callbacks and tasks. The probe compares the original multiline
+   coordinator template from `AgentGoal.swift` with Apple Swift using a
+   reduced goal model and fixed inputs. The largest string capacity is
+   now 8,192 UTF-8 bytes.
 4. **Support the host APIs and package dependencies.** Startup reads
    `CommandLine.arguments` and `ProcessInfo.processInfo.environment`.
    Absolute file URLs support path access, appending components and

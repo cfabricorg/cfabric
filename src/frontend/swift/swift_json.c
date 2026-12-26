@@ -133,20 +133,8 @@ static void json_date(SwiftParser *p, SwVal *data, SwVal v, unsigned success, in
     sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
     len = sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(0), valid, 0);
 
-    unsigned index = sw_new_slot(p->core);
-    sw_write_slot(index, sw_const(0));
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
-    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    uint16_t i = sw_read_slot(index);
-    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, len, WIRE_NONE, 0);
-    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_node(OP_ADD, FLAG_PURE, 0, buf, i, WIRE_NONE, 0);
-    uint16_t ch = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), src, WIRE_NONE, WIRE_NONE, 0);
-    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, dst, i, line), WIRE_NONE, ch, 0);
-    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_unpack_bytes(p, dst, buf, len, line);
     data->w[1] = sw_node(OP_ADD, FLAG_PURE, 0, data->w[1], len, WIRE_NONE, 0);
 }
 

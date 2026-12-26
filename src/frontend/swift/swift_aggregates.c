@@ -468,15 +468,38 @@ uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
 
 
 
-/* One character per 64-bit word, like the bounded array representation. */
+void sw_unpack_bytes(SwiftParser *p, uint16_t dst, uint16_t buf, uint16_t len, int line) {
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, len, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_node(OP_ADD, FLAG_PURE, 0, buf, i, WIRE_NONE, 0);
+    uint16_t ch = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), src, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_array_elem_addr(p, dst, i, line), WIRE_NONE, ch, 0);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+}
+
+/* One byte per 64-bit word, like the bounded array representation. */
 SwVal sw_string_value(SwiftParser *p, const char *text, int len,
                              int line) {
     uint32_t off = sw_string_alloc_site(p, len, "string literal", line);
     uint16_t base = sw_glob_addr(off);
-    uint8_t aux = sw_mem_aux_i64();
-    for (int i = 0; i < len; i++)
-        sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
-                sw_const((unsigned char)text[i]), i * 8);
+    /* The native literal pool holds packed bytes in both JIT and AOT.
+     * Expand them with a loop instead of emitting a store per byte. */
+    if (len > SW_MAX_STRING && !(g_cf.cli_flags & CLI_VERILOG)) {
+        uint32_t literal = cf_store_literal(text, len);
+        uint16_t src = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, literal);
+        sw_unpack_bytes(p, base, src, sw_const(len), line);
+    } else {
+        for (int i = 0; i < len; i++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE,
+                    sw_const((unsigned char)text[i]), i * 8);
+    }
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = SW_TYPE_STRING;
@@ -527,7 +550,7 @@ uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line) {
     return sw_read_slot(bytes ? index : count);
 }
 
-/* Concatenation clamps to the physical 64-byte storage; a constant
+/* Concatenation clamps to the selected string capacity; a constant
  * overflow is diagnosed instead. */
 SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
     if (a.n != 2 || b.n != 2) sw_die(line, "malformed String value");

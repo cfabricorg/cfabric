@@ -858,6 +858,7 @@ SwVal sw_expr(SwiftParser *p, int minprec);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
 void sw_block(SwiftParser *p);
 void sw_function_block(SwiftParser *p, int has_result);
+void sw_unpack_bytes(SwiftParser *p, uint16_t dst, uint16_t buf, uint16_t len, int line);
 void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int line);
 int sw_array_const_count(uint16_t count, long long *out);
 void sw_array_copy_count(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int capacity, int line);

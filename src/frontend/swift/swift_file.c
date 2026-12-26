@@ -18,7 +18,7 @@ static void require_valid(uint16_t valid, int line) {
 /* Swift String and Data carry one byte per word. POSIX expects contiguous
  * bytes. Only file names are NUL terminated, and must not contain NULs. */
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
-    int limit = path ? p->string_limit : SW_MAX_LONG_STRING;
+    int limit = path ? p->string_limit : SW_MAX_FILE_WRITE;
     require_valid(compare(CC_LE, value.w[1], sw_const(limit)), line);
     uint16_t buf = sw_stack_buffer(p, limit + path);
     unsigned index = sw_new_slot(p->core);

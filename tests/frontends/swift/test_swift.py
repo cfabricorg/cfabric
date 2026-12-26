@@ -1133,6 +1133,25 @@ def check_long_strings():
     assert r.returncode != 0 and "enum raw value exceeds" in r.stderr, r.stderr
 
 
+def check_long_strings():
+    prefix = "雪" * 400
+    suffix = "x" * 1000
+    full = "a" * 8192
+    source = ('let n = 17\nlet prompt = """\n  ' + prefix + '\\(n)\n  ' + suffix +
+              '\n  """\nprint(prompt)\nprint("' + full + '")\n')
+    expected = prefix + "17\n" + suffix + "\n" + full + "\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, r.stderr
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "long"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    bad = 'print("' + "a" * 4096 + '\\(1)' + "b" * 4097 + '")'
+    r = compiler("--lang=swift", "-e", bad)
+    assert r.returncode != 0 and "literal chunks exceed" in r.stderr, r.stderr
+
+
 def check_multiline_strings():
     source = r'''enum Prompts {
     static let template = """
@@ -1162,7 +1181,7 @@ print("""
         ('"""\n x\n  """', "insufficient indentation"),
         ('"""\nx"""', "closing delimiter"),
         ('"""\nx', "unterminated multiline"),
-        ('"""\n' + 'x' * 1025 + '\n"""', "exceeds"),
+        ('"""\n' + 'x' * 8193 + '\n"""', "exceeds"),
     ]:
         r = compiler("--lang=swift", "-e", "print(" + literal + ")")
         assert r.returncode != 0 and reason in r.stderr, r.stderr
@@ -2278,6 +2297,7 @@ def run_fast_tier(s2_cases):
     check_static_constructors()
     check_double_arithmetic()
     check_long_strings()
+    check_long_strings()
     check_multiline_strings()
     check_json_encoder()
     check_trimming()
@@ -2585,8 +2605,8 @@ def run_fast_tier(s2_cases):
         ("print(\"\\u{}\")", "empty Unicode escape"),
         ("let s = \"\\q\"; print(1)", "unknown escape"),
         ("let s = \"abc\nprint(1)", "unterminated string literal"),
-        ("let s = \"" + "a" * 1025 + "\"; print(1)",
-         "string literal exceeds the 1024-character limit"),
+        ("let s = \"" + "a" * 8193 + "\"; print(1)",
+         "string literal exceeds the 8192-byte limit"),
         ("let s = \"a\" * \"b\"; print(1)",
          "operator '*' is not supported for String"),
         ("let s = \"a\" + 1; print(1)",

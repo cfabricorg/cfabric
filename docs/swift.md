@@ -612,7 +612,11 @@ S2 additions:
   bindings, value-semantics copies and reassignment; `+` concatenation;
   lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
   `.isEmpty`, `.hasPrefix(...)` and `.hasSuffix(...)`. A string value is a
-  pointer plus a byte count over at most 64 one-byte words. Literals support
+  pointer plus a byte count, with one byte per word. The default capacity is
+  64 bytes. A multiline literal or a longer literal selects 1,024 bytes for
+  the compilation unit. More than 1,024 literal bytes in one string selects
+  8,192 bytes. Interpolated expressions share that capacity with the literal
+  chunks. Literals support
   `\u{...}` scalar escapes. Dynamic concatenation clamps at a complete UTF-8
   boundary and constant overflow is diagnosed. `.utf8.count` counts bytes.
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
@@ -643,7 +647,7 @@ S2 additions:
   S7e adds `.contains(_:)`, ASCII `.uppercased()` and `.lowercased()`,
   `.replacingOccurrences(of:with:)` (left-to-right non-overlapping replacement;
   an empty pattern leaves the source unchanged), and string `+=`. All are
-  bounded memory loops and clamp results to 64 characters; case conversion only
+  bounded memory loops and clamp results to the selected capacity. Case conversion only
   transforms ASCII `a`–`z` / `A`–`Z`. `replacingOccurrences` mirrors the
   Foundation method rather than the Swift standard library, so its tests are
   native/RTL instead of `swiftc`-oracle cases. S9a adds String parameters and
