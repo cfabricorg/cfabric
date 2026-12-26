@@ -308,6 +308,18 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
 
 
 
+/* Match supplied arguments once, in source order. A missing label may
+ * skip a default before a required parameter. */
+static int sw_match_labels(SwFunc *f, char expected[16][48], char labels[16][48],
+                           unsigned n, int positions[16]) {
+    unsigned used = 0;
+    for (int i = 0; i < f->nparams; i++) {
+        if (used < n && !strcmp(labels[used], expected[i])) positions[used++] = i;
+        else if (!(f->default_mask & (1u << i))) return 0;
+    }
+    return used == n;
+}
+
 /* Arguments have already been evaluated once. Prefer exact matches to
  * optional promotion or a call that needs trailing defaults. */
 static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
@@ -320,12 +332,12 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
         if (m->is_getter || strcmp(first->name, m->name)) continue;
         char (*expected)[48] = sd ? sd->method_labels[i] : p->function_labels[i];
         candidates++;
-        if (n > (unsigned)m->nparams || n + m->nil_defaults < (unsigned)m->nparams) continue;
+        int positions[16];
+        if (!sw_match_labels(m, expected, labels, n, positions)) continue;
         int cost = m->nparams - (int)n;
         unsigned j = 0;
         for (; j < n; j++) {
-            if (strcmp(labels[j], expected[j])) break;
-            int want = m->ptypes[j], have = args[j].type;
+            int want = m->ptypes[positions[j]], have = args[j].type;
             if (want == have) continue;
             if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
                 cost++;
@@ -370,6 +382,16 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     unsigned n = 0;
     sw_labeled_args(p, args, &n, line, labels);
     if (strchr(f->name, '.')) f = sw_select_method(p, NULL, f, args, n, labels, line);
+    if (f->default_mask && n < (unsigned)f->nparams) {
+        int positions[16];
+        if (!sw_match_labels(f, p->function_labels[f - p->funcs], labels, n, positions))
+            sw_die(line, "missing or mislabeled argument to '%s'", f->name);
+        for (int i = f->nparams - 1; i >= 0; i--) {
+            if (n && positions[n - 1] == i) args[i] = args[--n];
+            else args[i] = sw_default_argument(p, f->ptypes[i], line);
+        }
+        n = f->nparams;
+    }
     return sw_call(p, f, args, n, line);
 }
 

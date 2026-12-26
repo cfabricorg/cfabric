@@ -1349,9 +1349,24 @@ void sw_skip_block(SwiftParser *p) {
 
 
 
+/* Braces inside a parameter default belong to the signature. */
+static void sw_skip_parameters(SwiftParser *p) {
+    sw_expect_sym(p, "(");
+    int depth = 1;
+    while (depth) {
+        if (p->lex.t.kind == SW_EOF) sw_die(p->lex.t.line, "unterminated parameter list");
+        if (sw_accept_sym(p, "(")) depth++;
+        else if (sw_accept_sym(p, ")")) depth--;
+        else sw_next(&p->lex);
+    }
+}
+
 void sw_skip_definition(SwiftParser *p) {
+    int function = !strcmp(p->lex.t.text, "func");
     sw_next(&p->lex);                       /* keyword */
     if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+    if (function && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+        sw_skip_parameters(p);
     while (p->lex.t.kind != SW_EOF &&
            !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
         sw_next(&p->lex);
@@ -1366,7 +1381,7 @@ void sw_skip_definition(SwiftParser *p) {
 static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line, unsigned *defaults,
                               char labels[16][48], int allow_effects) {
-    unsigned nil_defaults = 0;
+    unsigned default_mask = 0;
     SwGeneric *actor = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
     if (actor && actor->owner_kind != SW_GENERIC_ACTOR) actor = NULL;
     if (actor) labels = actor->actor_labels;
@@ -1426,13 +1441,29 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             inout_mask |= 1u << nparams;
         }
         if ((defaults || actor) && sw_accept_sym(p, "=")) {
-            if (is_inout || !sw_is_optional(p, ptypes[nparams]) ||
-                p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "nil"))
-                sw_die(line, "only nil defaults on optional parameters are supported");
-            sw_next(&p->lex);
+            SwType param = p->types[ptypes[nparams]];
+            if (!is_inout && param.kind == SW_T_OPTIONAL &&
+                p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+                sw_next(&p->lex);
+            } else if (defaults && allow_effects && labels && param.kind == SW_T_CALLBACK &&
+                       !param.ref && p->types[param.inner].kind == SW_T_EFFECT_RESULT &&
+                       p->types[param.inner].ref == SW_ASYNC &&
+                       p->types[p->types[param.inner].inner].kind == SW_T_UNIT &&
+                       cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
+                SwLexer body = p->lex;
+                sw_expect_sym(p, "{");
+                sw_expect_sym(p, "}");
+                if (!p->empty_callback_core) {
+                    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
+                    p->empty_callback_core = g_cf.core_count++;
+                    p->lex = body;
+                    sw_emit_free_function_body(p, "__swift_noop", "__swift_noop",
+                        p->empty_callback_core, NULL, NULL, 0, param.inner, 0, 0, 0, line, NULL);
+                }
+            } else sw_die(line, "unsupported parameter default");
             if (actor) actor->actor_nil_defaults |= 1u << nparams;
-            else nil_defaults++;
-        } else if (nil_defaults) {
+            else default_mask |= 1u << nparams;
+        } else if (default_mask && !(allow_effects && labels)) {
             sw_die(line, "default parameters must be trailing");
         }
         nparams++;
@@ -1466,7 +1497,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     *out_nparams = nparams;
     *out_ret = ret_type;
     p->sig_inout_mask = inout_mask;
-    if (defaults) *defaults = nil_defaults;
+    if (defaults) *defaults = default_mask;
     return flat;
 }
 
@@ -1770,7 +1801,7 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             unsigned nparams = 0;
             p->inout_allowed = m->is_mutating ? 0 : 2;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         sig.line, &m->nil_defaults, sd->method_labels[i], 0);
+                                         sig.line, &m->default_mask, sd->method_labels[i], 0);
             p->inout_allowed = 0;
             m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;
@@ -1816,7 +1847,7 @@ static void sw_resolve_functions(SwiftParser *p) {
                 sw_die(sig.line, "duplicate static property '%s'", f->name);
         } else {
             f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
-                                         sig.line, &f->nil_defaults, p->function_labels[i], 1);
+                                         sig.line, &f->default_mask, p->function_labels[i], 1);
         }
         for (unsigned j = 0; j < i; j++) {
             SwFunc *other = &p->funcs[j];
@@ -1833,7 +1864,7 @@ static void sw_resolve_functions(SwiftParser *p) {
         SwStruct *owner = scope.kind == SW_T_STRUCT ? &p->structs[scope.ref] : NULL;
         if (owner && (owner->equality_core == f->core || owner->less_core == f->core)) {
             if (nparams != 2 || f->ptypes[0] != owner->type_id || f->ptypes[1] != owner->type_id ||
-                f->ret_type != SW_TYPE_BOOL || f->nil_defaults || f->inout_mask)
+                f->ret_type != SW_TYPE_BOOL || f->default_mask || f->inout_mask)
                 sw_die(sig.line, "static %s requires two operands of type '%s' and a Bool result",
                        owner->less_core == f->core ? "<" : "==", owner->name);
             if (owner->equality_core == f->core) owner->equatable = 1;
@@ -1942,7 +1973,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         p->lex.t = m->body_tok;
         unsigned nparams = 0;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                     m->body_line, &m->nil_defaults, NULL, 1);
+                                     m->body_line, &m->default_mask, NULL, 1);
         m->nparams = (int)nparams;
         m->has_result = p->sig_has_result;
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
@@ -2946,7 +2977,8 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     p->function_param_pos[p->func_count] = p->lex.pos;
     p->function_scopes[p->func_count++] = p->type_scope;
     f->is_getter = getter;
-    sw_expect_sym(p, getter ? ":" : "(");
+    if (getter) sw_expect_sym(p, ":");
+    else sw_skip_parameters(p);
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{"))) {
         if (getter && p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "=") || !strcmp(p->lex.t.text, "}")))
             sw_die(line, "stored static var is unsupported");

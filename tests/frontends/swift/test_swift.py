@@ -1291,6 +1291,29 @@ print(Paths.directory.path)
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
+def check_callback_defaults():
+    if sys.platform != "darwin":
+        return
+    source = """enum Commands {
+    static func run(_ pid: Int, limit: Int? = nil, onAdmitted: @escaping @Sendable () async -> Void = {}, count: Int) async -> Int {
+        await onAdmitted()
+        return pid + (limit ?? count)
+    }
+}
+func announce() async { print(7) }
+print(await Commands.run(1, count: 2))
+print(await Commands.run(2, onAdmitted: announce, count: 4))
+print(await Commands.run(3, limit: 6, count: 8))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n7\n6\n9\n", (r.stdout, r.stderr)
+    for invalid in (source.replace("1, count: 2", "1"),
+                    source.replace("1, count: 2", "1, wrong: 2"),
+                    source.replace("= {}", "= { print(1) }")):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_task_handles():
     if sys.platform != "darwin":
         return
@@ -3070,6 +3093,7 @@ def run_fast_tier(s2_cases):
     check_function_capacity()
     check_type_capacity()
     check_static_getters()
+    check_callback_defaults()
     check_task_handles()
     check_task_locals()
     check_continuations()

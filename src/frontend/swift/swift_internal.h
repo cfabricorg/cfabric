@@ -126,7 +126,7 @@ typedef struct {
     unsigned core;
     int is_extern;
     int is_getter;
-    unsigned nil_defaults;
+    unsigned default_mask;
     int nparams;
     char pnames[16][48];
     int ptypes[16];
@@ -470,6 +470,7 @@ typedef struct {
     char function_labels[SW_MAX_FUNCS][16][48];
     int function_scopes[SW_MAX_FUNCS];
     unsigned func_count;
+    unsigned empty_callback_core;
     SwGeneric generics[SW_MAX_GENERICS];
     int generic_count;
     /* S8a: monomorphized generic function instances, memoized by
@@ -777,6 +778,7 @@ void sw_print_text(SwiftParser *p, const char *text);
 void sw_emit_putchar(SwiftParser *p, uint16_t value);
 void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
+SwVal sw_default_argument(SwiftParser *p, int type, int line);
 unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count, int line);
 SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs, int line);
 void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line, int *types);

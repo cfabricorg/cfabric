@@ -993,12 +993,19 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 
 
 
+SwVal sw_default_argument(SwiftParser *p, int type, int line) {
+    if (p->types[type].kind == SW_T_CALLBACK) {
+        uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
+                                   WIRE_NONE, WIRE_NONE, p->empty_callback_core);
+        return (SwVal){.type = type, .n = 1, .w = {address}};
+    }
+    return sw_optional_none(p, type, line);
+}
+
 unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count, int line) {
-    if (count + f->nil_defaults >= (unsigned)f->nparams) {
-        while (count < (unsigned)f->nparams) {
-            args[count] = sw_optional_none(p, f->ptypes[count], line);
-            count++;
-        }
+    while (count < (unsigned)f->nparams && (f->default_mask & (1u << count))) {
+        args[count] = sw_default_argument(p, f->ptypes[count], line);
+        count++;
     }
     return count;
 }

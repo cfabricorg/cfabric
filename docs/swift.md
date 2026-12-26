@@ -343,6 +343,10 @@ Scalar callbacks support optional invocation. Parameters may use `@escaping`
 and `@Sendable`.
 The frontend does not check actor isolation or support captured environments.
 
+Free and static functions may default a zero-argument `async -> Void`
+callback to `{}`. Argument labels let callers omit this or a `nil` default
+before a required parameter.
+
 ## Task handles on macOS
 
 `Task { try await work(input) }` executes one expression inline and stores
