@@ -1025,6 +1025,16 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        #[rustc_builtin_macro]
+        #[macro_export]
+        macro_rules! assert_eq { ($($args:tt)*) => { compile_error!("placeholder") } }
+        mod checks {
+            use crate::assert_eq;
+            pub fn verify() { assert_eq!(42, 42); }
+        }
+        fn main() -> i32 { checks::verify(); 0 }
+    """)
+    run_rs("""
         mod api { pub fn answer() -> i32 { 42 } }
         macro_rules! def {
             ($( $tokens:tt )*) => { $( $tokens )* }

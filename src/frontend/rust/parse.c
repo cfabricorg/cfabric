@@ -15,7 +15,7 @@ typedef struct {
     const char *pattern_end;
     const char *body;
     size_t body_len;
-    bool exported, reexport;
+    bool exported, reexport, builtin;
     int owner, def_crate;
     unsigned visibility;
 } RsMacroRule;
@@ -5779,15 +5779,13 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
          * leave them on the next item or register a disabled macro. */
         const char *start = p;
         int enabled = 1;
-        bool exported = false;
+        bool exported = false, builtin = false;
         if (p[0] == '#' && p[1] == '[') {
             RsLexer attrs;
             rs_lex_init(&attrs, p);
-            bool builtin = false;
             enabled = mskip_attributes(&attrs, NULL, NULL, &builtin, &exported);
             /* Upstream declares compiler-provided macros with placeholder
              * bodies. They must not replace the frontend implementations. */
-            if (builtin) enabled = 0;
             p += mcur(&attrs)->span.pos;
             /* A disabled item macro must disappear before its output can
              * introduce any declarations, including multiple items. */
@@ -5845,6 +5843,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                 RsMacroRule r;
                 memset(&r, 0, sizeof(r));
                 r.exported = exported;
+                r.builtin = builtin;
                 if (decl) {
                     r.owner = scope->module;
                     r.def_crate = mg_module_crate(scope->module);
@@ -5976,6 +5975,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
             if (*p == '!' && macro_close(*open)) {
                 bool name_known = false;
                 for (size_t ri = 0; ri < candidate_count; ri++) {
+                    if (candidates[ri].builtin) continue;
                     if (owner >= 0 && (!candidates[ri].reexport || candidates[ri].owner != owner ||
                             !mg_visible(candidates[ri].visibility, owner, scope->module))) continue;
                     if (candidates[ri].name_len == il && memcmp(candidates[ri].name, is, il) == 0) {
@@ -5990,6 +5990,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                     MacroRow bindings;
                     const RsMacroRule *r = NULL;
                     for (size_t ri = 0; ri < candidate_count && *end == close; ri++) {
+                        if (candidates[ri].builtin) continue;
                         if (owner >= 0 && (!candidates[ri].reexport || candidates[ri].owner != owner ||
                             !mg_visible(candidates[ri].visibility, owner, scope->module))) continue;
                         const char *arg = p;
