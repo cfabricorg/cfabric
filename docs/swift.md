@@ -83,10 +83,11 @@ structs.
 
 `Codable` declarations check stored field types. With `import Foundation`,
 `try JSONEncoder().encode(value)` produces immutable `Data` for structs with
-`UUID`, `Int`, `Bool` and nested encodable struct fields. Read `data.count`
+`UUID`, `Int`, `Bool`, ASCII `String` and nested encodable struct fields. Read `data.count`
 or iterate over the bytes with `for byte in data`. CFabric stores each byte
 in a word of the shared 512-word object arena and reserves the maximum size
-of the encoded value. Unsupported field encodings fail at compile time.
+of the encoded value, allowing six bytes per input character for JSON escapes.
+Unsupported field encodings fail at compile time.
 Decoding, custom coding keys and the Foundation binary ABI are unsupported.
 
 ## Async functions and checked continuations
@@ -472,9 +473,9 @@ S2 additions:
   Associated types are substituted from the conformer's alias when a
   constrained generic is instantiated, and conformer validation checks alias
   presence, alias protocol constraints, method signatures and property types.
-  Only protocols declared in the source can be used as constraints (Swift
-  standard-library protocols such as `Equatable` are not available), protocols
-  with associated types cannot be used as existential types, `where` clauses
+  Use source-declared protocols as generic constraints. Derived struct
+  conformances have limited support as described above. Protocols with
+  associated types cannot be used as existential types. `where` clauses
   support `T: P` bounds and same-type equalities (`T.Assoc == Type`,
   `T == U`), and multi-protocol associatedtype constraints remain outside the
   slice.
@@ -542,7 +543,7 @@ S2 additions:
   the generic requirement and implementation signatures, constraints and
   equalities after associated-type specialization. Generic methods on actors,
   generic methods over protocols with associated-type existential values, and
-  standard-library protocols (`Equatable`, `Comparable`, etc.) remain outside
+  general standard-library protocol constraints remain outside
   this slice.
 - tuples: `(Int, Int)` types, `(a, b)` literals, `.0`/`.1` field access and
   assignment, tuple parameters and returns, declaration destructuring

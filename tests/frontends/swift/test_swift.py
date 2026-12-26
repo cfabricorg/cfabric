@@ -8,6 +8,7 @@ on (tools/oracle.py checks that comparison); this test keeps the frontend
 itself covered without requiring swiftc.
 """
 import argparse
+import json
 import os
 import shutil
 import signal
@@ -155,6 +156,16 @@ print(job ?? -1)
 def check_json_encoder():
     if sys.platform != "darwin":
         return
+    strings = r"""import Foundation
+struct Row: Codable { let title: String; let text: String }
+let item = Row(title: "hello", text: "a\n\t\"b\\c\0!")
+let data = try JSONEncoder().encode(item)
+for byte in data { print(byte) }
+"""
+    r = compiler("--lang=swift", "-e", strings)
+    assert r.returncode == 0, r.stderr
+    decoded = json.loads(bytes(map(int, r.stdout.splitlines())))
+    assert decoded == {"title": "hello", "text": 'a\n\t"b\\c\0!'}, decoded
     source = """import Foundation
 struct Flags: Codable { let active: Bool; let hidden: Bool }
 struct Entry: Codable { let flags: Flags; let delta: Int }
