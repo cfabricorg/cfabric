@@ -85,7 +85,8 @@ static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
          * of every application. Keep core-only source trees independent. */
         if (!strcmp(names[i], "std")) {
             static const struct { const char *name, *dir; } support[] = {
-                {"libc", "libc"}, {"unwind", "unwind"}, {"cfg_if", "cfg-if"}
+                {"libc", "libc"}, {"unwind", "unwind"}, {"cfg_if", "cfg-if"},
+                {"std_detect", "std_detect"}
             };
             int have_libc = 0;
             for (size_t j = 0; j < sizeof(support) / sizeof(support[0]); j++) {
@@ -108,6 +109,10 @@ static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
                 if (!strcmp(support[j].name, "libc")) have_libc = 1;
                 else if (have_libc && !strcmp(support[j].name, "unwind"))
                     text_append(buf, "dep unwind libc\n");
+                else if (!strcmp(support[j].name, "std_detect")) {
+                    text_append(buf, "dep std_detect alloc\n");
+                    if (have_libc) text_append(buf, "dep std_detect libc\n");
+                }
             }
         }
         text_append(buf, "crate %s %s\n", names[i], path);

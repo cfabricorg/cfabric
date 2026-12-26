@@ -38,11 +38,12 @@ fn main() -> i32 {
         print(f"ok - {source}")
         print(f"ok - {libm}")
         for name, body in {
-            "alloc": "",
+            "alloc": "pub fn add() -> i32 { 0 }",
+            "std_detect": "pub fn code() -> i32 { libc::value() + alloc::add() }",
             "cfg-if": "#[macro_export] macro_rules! result { () => { 1 } }",
             "libc": "pub fn value() -> i32 { 40 }",
             "unwind": "extern crate libc; pub fn code() -> i32 { libc::value() + 1 }",
-            "std": "extern crate unwind as unw; pub fn answer() -> i32 { unw::code() + cfg_if::result!() }",
+            "std": "extern crate unwind as unw; pub fn answer() -> i32 { unw::code() + cfg_if::result!() + std_detect::code() - 40 }",
         }.items():
             directory = lib / name / "src"
             directory.mkdir(parents=True)
