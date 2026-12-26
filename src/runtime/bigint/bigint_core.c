@@ -8,6 +8,7 @@
 
 typedef struct {
     uint32_t length, negative;
+    uint32_t hash, next;
     uint32_t words[];
 } CfBigInt;
 
@@ -25,6 +26,23 @@ static void bi_drop(CfBigInt *b) { free(b); }
 
 static CfBigInt **bi_table;
 static size_t bi_used, bi_capacity;
+/* Intern normalized integers so dictionaries and sets can continue to
+ * compare one-word keys directly. Bucket links are one-based indices. */
+static uint32_t *bi_buckets;
+
+static uint32_t bi_hash(const CfBigInt *b) {
+    uint32_t hash = 2166136261u ^ b->negative;
+    for (uint32_t i = 0; i < b->length; i++)
+        hash = (hash ^ b->words[i]) * 16777619u;
+    return hash;
+}
+
+static void bi_link(uint32_t index) {
+    CfBigInt *b = bi_table[index];
+    uint32_t slot = b->hash & (bi_capacity - 1);
+    b->next = bi_buckets[slot];
+    bi_buckets[slot] = index + 1;
+}
 
 static int bi_handle(long long x) {
     return ((uint64_t)x >> 32) == 0x80000000u;
@@ -49,6 +67,18 @@ static long long bi_pack(CfBigInt *b) {
             }
         }
     }
+    b->hash = bi_hash(b);
+    if (bi_capacity) {
+        uint32_t link = bi_buckets[b->hash & (bi_capacity - 1)];
+        while (link) {
+            CfBigInt *other = bi_table[link - 1];
+            if (other->hash == b->hash && !bi_compare(other, b)) {
+                bi_drop(b);
+                return (long long)(0x8000000000000000ull + (link - 1));
+            }
+            link = other->next;
+        }
+    }
     if (bi_used == bi_capacity) {
         if (bi_capacity >= 0x10000000u) abort();
         bi_capacity = bi_capacity ? bi_capacity * 2 : 32;
@@ -57,8 +87,14 @@ static long long bi_pack(CfBigInt *b) {
         if (bi_used) memcpy(table, bi_table, bi_used * sizeof(CfBigInt *));
         free(bi_table);
         bi_table = table;
+        free(bi_buckets);
+        bi_buckets = malloc(bi_capacity * sizeof(uint32_t));
+        if (!bi_buckets) abort();
+        memset(bi_buckets, 0, bi_capacity * sizeof(uint32_t));
+        for (uint32_t i = 0; i < bi_used; i++) bi_link(i);
     }
     bi_table[bi_used] = b;
+    bi_link(bi_used);
     return (long long)(0x8000000000000000ull + bi_used++);
 }
 
@@ -66,6 +102,8 @@ long long cfrt_bigint_clear(void) {
     while (bi_used) bi_drop(bi_table[--bi_used]);
     free(bi_table);
     bi_table = 0;
+    free(bi_buckets);
+    bi_buckets = 0;
     bi_capacity = 0;
     return 0;
 }

@@ -12,6 +12,17 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_dict", """
+d = {}
+x = 9223372036854775807
+d[-x] = 42
+a = 2 ** 80
+for i in range(100):
+    d[a + i] = i
+print(d[-x], d[1 << 80], d[1208925819614629174706275])
+d[2**80] = 101
+print(d[a], len(d), -x in d)
+"""),
     ("bi_nonfinite", """
 import math
 try:
