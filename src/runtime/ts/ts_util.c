@@ -174,3 +174,15 @@ CfTsString *__cf_ts_style_text(CfTsString *style, CfTsString *text) {
     out->text[4] = out->text[n+9] = 'm';
     return out;
 }
+
+/* UTF-8 conversion replaces isolated surrogates and preserves embedded NUL. */
+CfTsString *__cf_ts_usv_string(CfTsAny *value) {
+    CfTsString *text = __cf_ts_value_text(value);
+    if (!text) return 0;
+    size_t n;
+    char *bytes = cf_ts_encode_utf8(text, &n);
+    __cf_ts_string_release(text);
+    CfTsString *out = cf_ts_decode_utf8((unsigned char *)bytes, n);
+    free(bytes);
+    return out;
+}

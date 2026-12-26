@@ -5021,6 +5021,10 @@ def test_node_url():
 
 
 def test_node_util():
+    run("--lang=ts", "-e", r"""
+        import {toUSVString} from "node:util";
+        console.log(toUSVString("\ud800a\udc00🚀"), toUSVString(42), toUSVString("a\0b").length);
+    """, stdout="�a�🚀 42 3\n")
     run("--lang=ts", "-e", """
         import {parseArgs} from "node:util";
         async function parse() { return parseArgs({options: {}, args: ["--bogus"]}); }
