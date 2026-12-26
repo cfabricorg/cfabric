@@ -460,7 +460,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
-    if (wt->kind == SW_T_SET && v.array_literal) return sw_string_set(p, v, line);
+    if (wt->kind == SW_T_SET && v.array_literal) return sw_make_set(p, want, v, line);
     if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal) {
         v.type = want;
         return v;
@@ -667,6 +667,12 @@ int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
 
 
 
+int sw_set_type(SwiftParser *p, int elem, int line) {
+    if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_UUID))
+        sw_die(line, "only Set<String> and Set<UUID> are supported");
+    return sw_type_intern(p, SW_T_SET, elem, elem);
+}
+
 /* Mutable Int arrays use the original capacity-aware storage. Other
  * elements use an immutable arena snapshot with a fixed word stride. */
 int sw_array_type(SwiftParser *p, int elem, int line) {
@@ -830,10 +836,8 @@ int sw_parse_type(SwiftParser *p) {
         }
         if (!resolved && !strcmp(name, "Set")) {
             sw_expect_sym(p, "<");
-            if (sw_parse_type(p) != SW_TYPE_STRING)
-                sw_die(line, "only Set<String> is supported");
+            t = sw_set_type(p, sw_parse_type(p), line);
             sw_expect_sym(p, ">");
-            t = sw_type_intern(p, SW_T_SET, SW_TYPE_STRING, SW_TYPE_STRING);
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "CheckedContinuation") && cf_target_darwin()) {

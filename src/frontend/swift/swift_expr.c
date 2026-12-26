@@ -1674,9 +1674,9 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "zip") && !sw_func(p, "zip") && !sw_find_var(p, "zip"))
             return sw_zip_predicate(p, line);
         if (!strcmp(tok.text, "Set") && !sw_find_var(p, "Set") && !sw_func(p, "Set")) {
-            int typed = sw_accept_sym(p, "<");
-            if (typed) {
-                if (sw_parse_type(p) != SW_TYPE_STRING) sw_die(line, "only Set<String> is supported");
+            int type = -1;
+            if (sw_accept_sym(p, "<")) {
+                type = sw_set_type(p, sw_parse_type(p), line);
                 sw_expect_sym(p, ">");
             }
             sw_expect_sym(p, "(");
@@ -1685,9 +1685,7 @@ SwVal sw_primary(SwiftParser *p) {
                 array = sw_expr(p, 1);
                 sw_expect_sym(p, ")");
             }
-            if (!typed && array.type == SW_TYPE_EMPTY_ARRAY)
-                sw_die(line, "cannot infer Set element type");
-            return sw_string_set(p, array, line);
+            return sw_make_set(p, type, array, line);
         }
         /* Immutable dictionary storage is already a snapshot for iteration. */
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {

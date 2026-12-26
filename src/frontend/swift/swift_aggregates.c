@@ -1344,16 +1344,20 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
     return old;
 }
 
-/* Compact unique string descriptors into one fresh block. Value arrays
- * already own immutable snapshots of the strings. */
-SwVal sw_string_set(SwiftParser *p, SwVal array, int line) {
-    int type = sw_type_intern(p, SW_T_SET, SW_TYPE_STRING, SW_TYPE_STRING);
-    if (array.type == SW_TYPE_EMPTY_ARRAY)
+/* Compact unique keys into one fresh block. Value arrays already own
+ * immutable snapshots of their elements. */
+SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
+    if (array.type == SW_TYPE_EMPTY_ARRAY) {
+        if (type < 0) sw_die(line, "cannot infer Set element type");
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
-    if (array.type < 0 || p->types[array.type].kind != SW_T_VALUE_ARRAY ||
-        p->types[array.type].inner != SW_TYPE_STRING)
-        sw_die(line, "Set<String> requires a string array");
-    uint16_t words = dict_offset(array.w[1], 2);
+    }
+    if (array.type < 0 || p->types[array.type].kind != SW_T_VALUE_ARRAY)
+        sw_die(line, "Set requires an array of supported elements");
+    int elem = p->types[array.type].inner;
+    if (type < 0) type = sw_set_type(p, elem, line);
+    if (p->types[type].inner != elem) sw_die(line, "Set element type mismatch");
+    int stride = sw_type_nvals(p, elem);
+    uint16_t words = dict_offset(array.w[1], stride);
     words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), array.w[1], 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
@@ -1364,16 +1368,16 @@ SwVal sw_string_set(SwiftParser *p, SwVal array, int line) {
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_array_elem_addr(p, array.w[0], dict_offset(i, 2), line);
-    SwVal key = {.type = SW_TYPE_STRING, .n = 2};
-    for (int j = 0; j < 2; j++)
+    uint16_t src = sw_array_elem_addr(p, array.w[0], dict_offset(i, stride), line);
+    SwVal key = {.type = elem, .n = stride};
+    for (int j = 0; j < stride; j++)
         key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
     uint16_t n = sw_read_slot(count);
     SwVal set = {.type = type, .n = 2, .w = {base, n}};
     uint16_t found = sw_dict_access(p, set, key, NULL, line).w[0];
     sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
-    uint16_t dst = sw_array_elem_addr(p, base, dict_offset(n, 2), line);
-    for (int j = 0; j < 2; j++)
+    uint16_t dst = sw_array_elem_addr(p, base, dict_offset(n, stride), line);
+    for (int j = 0; j < stride; j++)
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, key.w[j], j*8);
     sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);

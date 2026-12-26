@@ -137,6 +137,30 @@ print(xs != [])
     assert r.returncode == 0 and r.stdout == "y\ntrue\ntrue\n2\n7\ntrue\ntrue\nfirst\n2\nfalse\n[3]\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_uuid_sets():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Workspace: Equatable {
+    public private(set) var modifiedChatIDs: Set<UUID>
+    public private(set) var removedChatIDs: Set<UUID>
+}
+let first = UUID()
+let second = UUID()
+let ids = [first, second, first]
+let ws = Workspace(modifiedChatIDs: Set(ids), removedChatIDs: [])
+print(ws.modifiedChatIDs.count)
+print(ws.modifiedChatIDs.contains(first))
+print(ws.modifiedChatIDs.contains(UUID()))
+print(ws.removedChatIDs == Set<UUID>())
+print(ws == Workspace(modifiedChatIDs: [second, first], removedChatIDs: []))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\ntrue\nfalse\ntrue\ntrue\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Set(ids)", 'Set<UUID>(["wrong"])'))
+    assert r.returncode != 0 and "Set element type mismatch" in r.stderr, r.stderr
+
+
 def check_string_sets():
     r = compiler("--lang=swift", "-e", """struct Chat {
     struct Listing {
@@ -1098,6 +1122,7 @@ def run_fast_tier(s2_cases):
     check_continuations()
     check_protocol_inheritance()
     check_value_arrays()
+    check_uuid_sets()
     check_string_sets()
     check_dictionaries()
     check_json_encoder()
