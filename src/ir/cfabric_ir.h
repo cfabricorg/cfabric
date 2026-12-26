@@ -1544,7 +1544,9 @@ static inline bool cf_computed_goto_ok(void) {
 static inline bool cf_jit_preinit_scalars(void) {
     if (g_cf.cli_flags & (CLI_HOSTED | CLI_BARE_METAL | CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP))
         return false;
-    return g_cf.target_arch == HOST_ARCH;
+    /* Windows --link also uses the in-memory linker. Cross-target images
+     * need their initializer core even when the host ISA matches. */
+    return g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS;
 }
 
 /* Emission order can differ from core IDs after batching. */
