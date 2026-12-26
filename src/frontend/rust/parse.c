@@ -5069,6 +5069,38 @@ typedef struct MacroRow {
     MacroBinding bindings[16];
 } MacroRow;
 
+/* Rust exposes outer line documentation as #[doc = "..."] to matchers. */
+static bool macro_doc_line(RsArena *arena, const char **pattern, const char *stop,
+                           const char **cursor, MacroRow *row) {
+    const char *p = *pattern;
+    if (*p != '#' || row->count == 16) return false;
+    p = macro_space(p + 1);
+    if (*p != '[') return false;
+    p = macro_space(p + 1);
+    if (*p != '$') return false;
+    const char *name = ++p;
+    p = macro_ident_end(p);
+    size_t n = (size_t)(p - name);
+    if (!n || strncmp(p, ":meta", 5)) return false;
+    p = macro_space(p + 5);
+    if (p >= stop || *p != ']') return false;
+    const char *start = *cursor + 3;
+    const char *end = start + strcspn(start, "\r\n");
+    char *value = rs_alloc(arena, 2 * (size_t)(end - start) + 10);
+    char *out = value;
+    memcpy(out, "doc = \"", 7);
+    out += 7;
+    for (const char *q = start; q < end; q++) {
+        if (*q == '"' || *q == '\\') *out++ = '\\';
+        *out++ = *q;
+    }
+    *out++ = '"';
+    row->bindings[row->count++] = (MacroBinding){name, value, n, (size_t)(out - value)};
+    *cursor = end;
+    *pattern = p + 1;
+    return true;
+}
+
 /* Captures form a tree. Each iteration can read its enclosing bindings,
  * but nested repetitions must stay local to their own iteration. */
 static bool macro_match(RsArena *arena, const char *pat, const char *stop,
@@ -5133,6 +5165,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             continue;
         }
         if (arg == end) return false;
+        if (!strncmp(arg, "///", 3) && arg[3] != '/' &&
+            macro_doc_line(arena, &pat, stop, &arg, row)) continue;
         if (*pat != '$') {
             const char *next = macro_ident_end(pat);
             if (next == pat) next++;
