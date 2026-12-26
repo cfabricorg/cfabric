@@ -1532,6 +1532,20 @@ def test_env_macro():
 
 def test_cfg_skip_and_extern_crate():
     run_rs("""
+        const unsafe fn answer() -> i32 { 42 }
+        unsafe fn wrapper() -> i32 { answer() }
+        fn main() -> i32 {
+            let mut x = 0;
+            unsafe { x = wrapper(); }
+            x - 42
+        }
+    """)
+    err = run_rs("""
+        unsafe fn hidden() -> i32 { 0 }
+        fn main() -> i32 { unsafe { hidden(); } hidden() }
+    """, expect_fail=True)
+    assert "requires an unsafe block" in err, err
+    run_rs("""
         #[cfg(feature = "wide")]
         const WIDE: f128 = 3.141592653589793238462643383279502884197169_f128;
         fn main() -> i32 { 0 }

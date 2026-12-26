@@ -387,6 +387,7 @@ typedef enum {
 struct RsStmt {
     unsigned binding; /* assignment target */
     RsStmtKind kind;
+    bool unsafe_block;
     RsSpan span;
     const char *label;
     size_t label_len;
@@ -486,6 +487,7 @@ typedef struct RsFn {
     const char *ret_type_param;
     size_t ret_type_param_len;
     bool is_public;
+    bool is_unsafe;
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;

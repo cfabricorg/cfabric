@@ -2653,6 +2653,7 @@ static void skip_parser_if_stmt(RsParser *p) {
 }
 
 static void skip_disabled_top_item(RsParser *p) {
+    (void)munsafe_fn(&p->lex);
     RsTokKind kind = cur(p)->kind;
     if (kind == RS_TOK_MOD) {
         advance(p);
@@ -2678,7 +2679,7 @@ static void skip_disabled_top_item(RsParser *p) {
     }
     if (kind == RS_TOK_CONST) {
         advance(p);
-        if (cur(p)->kind == RS_TOK_FN) {
+        if (cur(p)->kind == RS_TOK_FN || munsafe_fn(&p->lex)) {
             advance(p);
             skip_parser_item_tail(p);
         } else {
@@ -3057,6 +3058,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             memcmp(tok.text, "unsafe", 6) == 0) {
             advance(p);
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_BLOCK, tok.span);
+            s->unsafe_block = true;
             parse_block(p, &s->u.block_s);
             rs_block_push(&p->mod->arena, blk, s);
             continue;
@@ -4121,7 +4123,7 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
         if (cur(p)->kind == RS_TOK_CONST) {
             RsTok ctok = *cur(p);
             advance(p);
-            if (cur(p)->kind == RS_TOK_FN) {
+            if (cur(p)->kind == RS_TOK_FN || mg_text_eq(cur(p)->text, cur(p)->text_len, "unsafe")) {
                 parse_fn_with_prefix(p, attrs, is_public, tname_ptr, tname_len);
                 continue;
             }
@@ -4294,6 +4296,7 @@ static void resolve_trait_bound(RsTok token, const char **out,
 
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
                                  const char *prefix, size_t prefix_len) {
+    bool is_unsafe = munsafe_fn(&p->lex);
     RsTok fn_tok = expect(p, RS_TOK_FN);
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
@@ -4541,6 +4544,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
 
     RsFn fn;
     memset(&fn, 0, sizeof(fn));
+    fn.is_unsafe = is_unsafe;
     if (prefix && prefix_len > 0) {
         size_t full_len = prefix_len + 2 + name.text_len;
         char *mangled = (char *)rs_alloc(&p->mod->arena, full_len + 1);
@@ -4762,7 +4766,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         }
         if (cur(p)->kind == RS_TOK_CONST) {
             advance(p);
-            if (cur(p)->kind == RS_TOK_FN) {
+            if (cur(p)->kind == RS_TOK_FN || mg_text_eq(cur(p)->text, cur(p)->text_len, "unsafe")) {
                 parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
                 continue;
             }

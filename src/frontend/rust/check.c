@@ -18,6 +18,7 @@ typedef struct {
 typedef struct {
     RsModule *mod;
     const RsFn *fn;
+    bool unsafe_context;
     RsSym syms[256];
     size_t sym_count;
 } RsCheckCtx;
@@ -1396,6 +1397,9 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->elem_type = sd->elem_type;
         e->elem_struct_id = sd->elem_struct_id;
     }
+    if (e->callee && e->callee->is_unsafe && !ctx->unsafe_context)
+        cf_micro_diag_error_at(e->span.line, e->span.col,
+                               "call to unsafe function requires an unsafe block");
 }
 
 static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
@@ -1561,9 +1565,13 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
     case RS_STMT_LOOP:
         check_block(ctx, &s->u.loop_s.body);
         break;
-    case RS_STMT_BLOCK:
+    case RS_STMT_BLOCK: {
+        bool saved = ctx->unsafe_context;
+        ctx->unsafe_context |= s->unsafe_block;
         check_block(ctx, &s->u.block_s);
+        ctx->unsafe_context = saved;
         break;
+    }
     case RS_STMT_BREAK:
     case RS_STMT_CONTINUE:
         break;
@@ -1641,6 +1649,7 @@ void rs_check_module(RsModule *mod) {
         memset(&ctx, 0, sizeof(ctx));
         ctx.mod = mod;
         ctx.fn = fn;
+        ctx.unsafe_context = fn->is_unsafe;
         for (size_t j = 0; j < fn->param_count; j++) {
             const RsParam *p = &fn->params[j];
             bool can_mut = p->is_mut;

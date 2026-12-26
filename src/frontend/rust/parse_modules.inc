@@ -371,6 +371,16 @@ static int mskip_attributes(RsLexer *lex, RsTok *path) {
     return enabled;
 }
 
+static bool munsafe_fn(RsLexer *lex) {
+    if (mcur(lex)->kind != RS_TOK_ID ||
+        !mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return false;
+    RsLexer next = *lex;
+    madv(&next);
+    if (mcur(&next)->kind != RS_TOK_FN) return false;
+    *lex = next;
+    return true;
+}
+
 static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
     if (kind == RS_TOK_MOD) {
         madv(lex);
@@ -396,7 +406,7 @@ static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
     }
     if (kind == RS_TOK_CONST) {
         madv(lex);
-        if (mcur(lex)->kind == RS_TOK_FN) {
+        if (mcur(lex)->kind == RS_TOK_FN || munsafe_fn(lex)) {
             madv(lex);
             mskip_item(lex);
         } else {
@@ -718,6 +728,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         RsTok path = {0};
         int attr_enabled = mskip_attributes(&lex, &path);
         unsigned vis = mparse_visibility(&lex, module_id);
+        (void)munsafe_fn(&lex);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
             mskip_disabled_item(&lex, tok.kind);
@@ -763,7 +774,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         }
         if (tok.kind == RS_TOK_CONST) {
             madv(&lex);
-            if (mcur(&lex)->kind == RS_TOK_FN) {
+            if (mcur(&lex)->kind == RS_TOK_FN || munsafe_fn(&lex)) {
                 madv(&lex);
                 RsTok name = mexpect_tok(&lex, RS_TOK_ID, "function name");
                 mg_add_decl(mod, module_id, name.text, name.text_len,
