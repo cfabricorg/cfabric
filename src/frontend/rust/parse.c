@@ -5561,6 +5561,22 @@ static void macro_render(char **out, size_t *len, size_t *cap,
                          const char *p, const char *end,
                          const MacroRow *row) {
     while (p < end) {
+        if (p + 1 < end && *p == '/' && (p[1] == '/' || p[1] == '*')) {
+            const char *q = p + 2;
+            if (p[1] == '/') {
+                while (q < end && *q != '\n') q++;
+            } else {
+                size_t depth = 1;
+                while (q < end && depth) {
+                    if (q + 1 < end && q[0] == '/' && q[1] == '*') { depth++; q += 2; }
+                    else if (q + 1 < end && q[0] == '*' && q[1] == '/') { depth--; q += 2; }
+                    else q++;
+                }
+            }
+            mb_grow_copy(out, len, cap, p, (size_t)(q - p));
+            p = q;
+            continue;
+        }
         if (*p != '$') {
             mb_grow_copy(out, len, cap, p++, 1);
             continue;

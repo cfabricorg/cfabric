@@ -1026,6 +1026,18 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($($tokens:tt)*) => {
+                // Expanding $($tokens)* here would break the comment.
+                $($tokens)*
+            }
+        }
+        def! { fn answer() -> i32 {
+            42
+        } }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($a:expr, $b:expr) => { fn value() -> i32 { $b } }
         }
         def! { size_of::<Result<(), Pair<T, U>>>(), 42 }
