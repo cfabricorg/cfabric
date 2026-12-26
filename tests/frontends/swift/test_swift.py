@@ -1239,6 +1239,38 @@ print(Entry(times: 4).count)
         assert r.returncode != 0 and error in r.stderr, (source, r.stderr)
 
 
+def check_enum_nested_types():
+    source = """enum Tools {
+    case start
+    static func make(_ n: Int) -> View { return View(value: n) }
+    static let first = View(value: 41)
+    struct View {
+        let value: Int
+        func next() -> Int { return value + 1 }
+    }
+    enum Status: String { case ready }
+}
+enum Other {
+    struct View { let text: String }
+}
+extension Tools {
+    static func read(_ view: View) -> Int { return view.next() }
+}
+let v: Tools.View = Tools.make(12)
+print(v.value)
+print(Tools.read(Tools.first))
+print(Tools.View(value: 3).next())
+print(Other.View(text: "other").text)
+print(Tools.Status.ready.rawValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "12\n42\n4\nother\nready\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "let wrong: View = v")
+    assert r.returncode > 0 and "unknown type 'View'" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "enum E { struct V {} enum V {} }")
+    assert r.returncode > 0 and "duplicate type 'E.V'" in r.stderr, r.stderr
+
+
 def check_nested_structs():
     source = """struct Chat {
     struct Listing {
@@ -1806,6 +1838,7 @@ def run_fast_tier(s2_cases):
     check_private_setters()
     check_struct_getters()
     check_initializer_labels()
+    check_enum_nested_types()
     check_nested_structs()
     check_coding_keys()
     check_string_enums()

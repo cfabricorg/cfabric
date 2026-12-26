@@ -408,12 +408,13 @@ static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
 
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension);
 
-static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
+void sw_enum_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    if (owner) sw_static_name(ename, sizeof(ename), owner->name, &p->lex.t);
+    const char *owner = sw_scope_name(p);
+    if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
     else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
     if (sw_enum_find(p, ename) || sw_struct_find(p, ename) ||
         sw_class_find(p, ename) || sw_protocol_find(p, ename) ||
@@ -440,17 +441,28 @@ static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
         if (!en->string_raw || sw_accept_sym(p, ","))
             sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
     }
-    if (owner && en->coding_key && !strcmp(strrchr(ename, '.') + 1, "CodingKeys"))
-        owner->coding_keys = en->type_id;
+    if (owner && p->types[p->type_scope].kind == SW_T_STRUCT && en->coding_key &&
+        !strcmp(strrchr(ename, '.') + 1, "CodingKeys"))
+        p->structs[p->types[p->type_scope].ref].coding_keys = en->type_id;
     sw_enum_members(p, en, line, 0);
 }
 
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension) {
+    int outer = p->type_scope;
+    p->type_scope = en->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
+            sw_struct_def(p);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_def(p);
+            continue;
+        }
         if (sw_static_member(p, en->type_id, en->name, 1)) continue;
         if (sw_enum_getter(p, en, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -581,13 +593,9 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    p->type_scope = outer;
 }
 
-
-
-void sw_enum_def(SwiftParser *p) {
-    sw_enum_def_in(p, NULL);
-}
 
 static int sw_derivable_field(SwiftParser *p, int type, int coding) {
     while (sw_is_optional(p, type)) type = p->types[type].inner;
@@ -649,8 +657,8 @@ static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
 
 void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     if (sd->laying_out) sw_die(sd->decl_line, "recursive value layout for '%s'", sd->name);
-    SwStruct *outer = p->struct_scope;
-    p->struct_scope = sd;
+    int outer = p->type_scope;
+    p->type_scope = sd->type_id;
     sd->laying_out = 1;
     sd->total_nvals = 0;
     for (int i = 0; i < sd->nfields; i++) {
@@ -683,7 +691,7 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
             sw_die(sd->decl_line, "too many flattened parameters in method '%s'", m->name);
     }
     sd->pending_layout = sd->laying_out = 0;
-    p->struct_scope = outer;
+    p->type_scope = outer;
 }
 
 /* A constructor default is evaluated for each omitted argument. Record
@@ -751,8 +759,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
  * are known. A parameter need not share a name or type with a stored field. */
 static void sw_resolve_initializer(SwiftParser *p, SwStruct *sd, SwInitializer *init) {
     SwLexer saved = p->lex;
-    SwStruct *outer = p->struct_scope;
-    p->struct_scope = sd;
+    int outer = p->type_scope;
+    p->type_scope = sd->type_id;
     SwSave sig = init->signature;
     p->lex.pos = sig.pos;
     p->lex.line = sig.line;
@@ -789,7 +797,7 @@ static void sw_resolve_initializer(SwiftParser *p, SwStruct *sd, SwInitializer *
     }
     init->body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->lex = saved;
-    p->struct_scope = outer;
+    p->type_scope = outer;
 }
 
 /* Initialization writes directly into the result, without running didSet. */
@@ -957,8 +965,8 @@ void sw_struct_def(SwiftParser *p) {
     sw_next(&p->lex);                       /* struct */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
     char sname[48];
-    SwStruct *outer = p->struct_scope;
-    if (outer) sw_static_name(sname, sizeof(sname), outer->name, &p->lex.t);
+    int outer = p->type_scope;
+    if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
     else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
     if (sw_struct_find(p, sname) || sw_enum_find(p, sname) ||
         sw_class_find(p, sname) || sw_protocol_find(p, sname) ||
@@ -979,7 +987,7 @@ void sw_struct_def(SwiftParser *p) {
     p->struct_count++;
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, sd->protos, &sd->nproto, "struct", sd->name, line);
-    p->struct_scope = sd;
+    p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         int private_set = sw_struct_access(p);
@@ -989,7 +997,7 @@ void sw_struct_def(SwiftParser *p) {
         }
         if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
-            sw_enum_def_in(p, sd);
+            sw_enum_def(p);
             continue;
         }
         if (p->lex.t.kind == SW_EOF)
@@ -1073,7 +1081,7 @@ void sw_struct_def(SwiftParser *p) {
     sd->pending_layout = 1;
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
-    p->struct_scope = outer;
+    p->type_scope = outer;
 }
 
 
@@ -1399,8 +1407,8 @@ static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
  * contributed their types, before checking protocol requirements. */
 static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
     SwLexer saved = p->lex;
-    SwStruct *outer = p->struct_scope;
-    p->struct_scope = sd;
+    int outer = p->type_scope;
+    p->type_scope = sd->type_id;
     for (int i = 0; i < sd->nmethods; i++) {
         SwSave sig = sd->method_signatures[i];
         if (!sig.line) continue;
@@ -1431,18 +1439,18 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
         }
         sw_expect_sym(p, "{");
     }
-    p->struct_scope = outer;
+    p->type_scope = outer;
     p->lex = saved;
 }
 
 static void sw_resolve_functions(SwiftParser *p) {
     SwLexer saved = p->lex;
-    SwStruct *outer = p->struct_scope;
+    int outer = p->type_scope;
     int inout = p->inout_allowed;
     for (unsigned i = 0; i < p->func_count; i++) {
         SwSave sig = p->function_signatures[i];
         if (!sig.line) continue; /* Imported functions already have signatures. */
-        p->struct_scope = p->function_scopes[i];
+        p->type_scope = p->function_scopes[i];
         p->lex.pos = sig.pos;
         p->lex.line = sig.line;
         p->lex.t = sig.t;
@@ -1462,7 +1470,8 @@ static void sw_resolve_functions(SwiftParser *p) {
         f->nparams = (int)nparams;
         f->inout_mask = p->sig_inout_mask;
         f->has_result = p->sig_has_result;
-        SwStruct *owner = p->struct_scope;
+        SwType scope = p->types[p->type_scope];
+        SwStruct *owner = scope.kind == SW_T_STRUCT ? &p->structs[scope.ref] : NULL;
         if (owner && owner->equality_core == f->core) {
             if (nparams != 2 || f->ptypes[0] != owner->type_id || f->ptypes[1] != owner->type_id ||
                 f->ret_type != SW_TYPE_BOOL || f->nil_defaults || f->inout_mask)
@@ -1474,7 +1483,7 @@ static void sw_resolve_functions(SwiftParser *p) {
         sw_expect_sym(p, "{");
     }
     p->inout_allowed = inout;
-    p->struct_scope = outer;
+    p->type_scope = outer;
     p->lex = saved;
 }
 
@@ -1593,7 +1602,10 @@ void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->nstatic_lets; i++) {
         SwStaticLet *item = &p->static_lets[i];
         if (item->init_core && item->type < 0) {
+            int outer = p->type_scope;
+            p->type_scope = item->owner;
             int type = sw_type_lookup(p, item->literal.text, item->literal.line);
+            p->type_scope = outer;
             item->type = item->deferred_array ? sw_array_type(p, type, item->literal.line) : type;
         }
     }
@@ -1846,8 +1858,8 @@ static void sw_declare_extension(SwiftParser *p) {
     }
     SwStruct *sd = sw_struct_find(p, pname);
     if (sd) {
-        SwStruct *outer = p->struct_scope;
-        p->struct_scope = sd;
+        int outer = p->type_scope;
+        p->type_scope = sd->type_id;
         sw_expect_sym(p, "{");
         while (!sw_accept_sym(p, "}")) {
             sw_access_modifier(p);
@@ -1855,7 +1867,7 @@ static void sw_declare_extension(SwiftParser *p) {
             if (sw_declare_struct_method(p, sd)) continue;
             sw_die(p->lex.t.line, "expected a method in struct extension");
         }
-        p->struct_scope = outer;
+        p->type_scope = outer;
         return;
     }
     SwProtocol *pr = sw_protocol_find(p, pname);
@@ -2381,8 +2393,8 @@ void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken
 
 static SwToken sw_function_name(SwiftParser *p, const char *owner) {
     SwToken name = p->lex.t;
-    if (name.kind != SW_ID && !(owner && p->struct_scope &&
-        !strcmp(owner, p->struct_scope->name) && name.kind == SW_SYM && !strcmp(name.text, "==")))
+    if (name.kind != SW_ID && !(owner && p->types[p->type_scope].kind == SW_T_STRUCT &&
+        !strcmp(owner, sw_scope_name(p)) && name.kind == SW_SYM && !strcmp(name.text, "==")))
         sw_die(name.line, "expected a function name");
     if (owner) sw_static_name(name.text, sizeof(name.text), owner, &p->lex.t);
     return name;
@@ -2406,10 +2418,10 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     snprintf(f->name, sizeof(f->name), "%s", name.text);
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
     f->core = g_cf.core_count++;
-    if (name.kind == SW_SYM) p->struct_scope->equality_core = f->core;
+    if (name.kind == SW_SYM) p->structs[p->types[p->type_scope].ref].equality_core = f->core;
     p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->function_param_pos[p->func_count] = p->lex.pos;
-    p->function_scopes[p->func_count++] = p->struct_scope;
+    p->function_scopes[p->func_count++] = p->type_scope;
     sw_expect_sym(p, "(");
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
         sw_next(&p->lex);
@@ -2928,16 +2940,13 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
 }
 
 
-
-static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner);
-
 void sw_struct_functions(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
     char sname[48];
-    SwStruct *outer = p->struct_scope;
-    if (outer) sw_static_name(sname, sizeof(sname), outer->name, &p->lex.t);
+    int outer = p->type_scope;
+    if (outer) sw_static_name(sname, sizeof(sname), sw_scope_name(p), &p->lex.t);
     else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
     SwStruct *sd = sw_struct_find(p, sname);
     if (!sd) sw_die(line, "undeclared struct '%s'", sname);
@@ -2949,7 +2958,7 @@ void sw_struct_functions(SwiftParser *p) {
     }
     int field_index = 0;
     SwInitializer *init = sd->initializers;
-    p->struct_scope = sd;
+    p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         (void)sw_struct_access(p);
@@ -2959,7 +2968,7 @@ void sw_struct_functions(SwiftParser *p) {
         }
         if (sw_static_member(p, sd->type_id, sd->name, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
-            sw_enum_functions_in(p, sd);
+            sw_enum_functions(p);
             continue;
         }
         if (p->lex.t.kind == SW_EOF)
@@ -3039,21 +3048,18 @@ void sw_struct_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
-    p->struct_scope = outer;
+    p->type_scope = outer;
 }
 
 
 
 void sw_enum_functions(SwiftParser *p) {
-    sw_enum_functions_in(p, NULL);
-}
-
-static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    if (owner) sw_static_name(ename, sizeof(ename), owner->name, &p->lex.t);
+    const char *owner = sw_scope_name(p);
+    if (owner) sw_static_name(ename, sizeof(ename), owner, &p->lex.t);
     else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
     SwEnum *en = sw_enum_find(p, ename);
     if (!en) sw_die(line, "undeclared enum '%s'", ename);
@@ -3063,11 +3069,21 @@ static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
                !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
             sw_next(&p->lex);
     }
+    int outer = p->type_scope;
+    p->type_scope = en->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
+            sw_struct_functions(p);
+            continue;
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
+            sw_enum_functions(p);
+            continue;
+        }
         if (sw_static_member(p, en->type_id, en->name, 0)) continue;
         if (sw_enum_getter(p, en, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -3081,6 +3097,8 @@ static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
             sw_next(&p->lex);
             while (p->lex.t.kind != SW_EOF &&
                    !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
+                                                !strcmp(p->lex.t.text, "struct") ||
+                                                !strcmp(p->lex.t.text, "enum") ||
                                                 !strcmp(p->lex.t.text, "var") ||
                                                 !strcmp(p->lex.t.text, "static") ||
                                                 !strcmp(p->lex.t.text, "func") ||
@@ -3126,5 +3144,6 @@ static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    p->type_scope = outer;
 }
 

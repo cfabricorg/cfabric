@@ -18,10 +18,17 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 
 
 
+const char *sw_scope_name(SwiftParser *p) {
+    SwType scope = p->types[p->type_scope];
+    if (scope.kind == SW_T_STRUCT) return p->structs[scope.ref].name;
+    if (scope.kind == SW_T_ENUM) return p->enums[scope.ref].name;
+    return NULL;
+}
+
 /* Resolve a nested type from the innermost lexical owner outwards. */
 static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
-    if (!p->struct_scope) return 0;
-    const char *scope = p->struct_scope->name;
+    const char *scope = sw_scope_name(p);
+    if (!scope) return 0;
     int len = (int)strlen(scope);
     while (len > 0) {
         if (snprintf(out, 48, "%.*s.%s", len, scope, name) < 48 &&
@@ -35,7 +42,8 @@ static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
     char nested[48];
     if (sw_nested_name(p, name, nested)) snprintf(name, cap, "%s", nested);
-    while (sw_struct_find(p, name) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+    while ((sw_struct_find(p, name) || sw_enum_find(p, name)) &&
+           p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID || snprintf(nested, sizeof(nested), "%s.%s", name, look.t.text) >= 48 ||
@@ -993,7 +1001,7 @@ SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi) {
         out.observer_field = fi;
     }
     for (int j = 0; j < out.n; j++) out.w[j] = v.w[offset + j];
-    if (sd->private_set[fi] && p->struct_scope != sd) return out;
+    if (sd->private_set[fi] && p->type_scope != sd->type_id) return out;
     if (v.lv_var) {
         out.lv_var = v.lv_var;
         out.lv_off = v.lv_off + offset;

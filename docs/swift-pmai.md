@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentContextTools.swift:556` declares a nested `ContextView` struct inside an enum. |
+| MaiCore | 147 | `AgentConversationContext.swift:16` uses `[String: JSONValue]?` before the declaration of `JSONValue`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -55,12 +55,12 @@ also rejects extensions on a known actor.
    `Set(toolNames)`. The declaration pass now accepts the typed closure
    at line 321 and the `[ToolDefinition]` array at line 339. The probe
    compares the unchanged array against Apple Swift with reduced models
-   and stand-ins for `recallDefinition` and `messagesParameter`. The nested
-   struct at line 556 blocks the full build before CFabric can check
-   the closure's schema edits. The initializer in `PluginRegistry.swift` also uses
+   and stand-ins for `recallDefinition` and `messagesParameter`. The declaration
+   pass also accepts the nested struct and enum at lines 556 and 672.
+   Later declarations still block checking the closure's schema edits. The initializer in `PluginRegistry.swift` also uses
    default arguments. `AgentModels.swift:13` needs string-literal conversion
-   to `ProviderID`. Other failures include failable initializers, nested
-   declarations in enums, raw strings and generic static methods.
+   to `ProviderID`. Other failures include failable initializers,
+   raw strings and generic static methods.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
    allow 32 structs, 32 enums, four actor types and 64 free or static
    functions per unit. MaiCore alone has over 190 top-level struct

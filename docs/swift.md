@@ -51,7 +51,10 @@ as other functions. Mixing this form with top-level statements is an error.
 The frontend accepts `public`, `internal`, `private` and `fileprivate` access
 modifiers and `final class` declarations. `Sendable` and `@unchecked Sendable`
 are marker conformances only. CFabric does not verify thread safety or actor
-isolation. Concrete enums, classes and structs support static functions and
+isolation. Structs and enums can nest concrete structs and enums. Use a qualified
+name such as `Tools.View` outside the enclosing type. Static methods and
+initializers can use the short name inside it.
+Concrete enums, classes and structs support static functions and
 `static let` constants with integer, Double, Boolean and plain string literals,
 string arrays and direct constructors such as `static let shared = Store()`.
 Typed array literals can contain constructors and sibling constants, including
