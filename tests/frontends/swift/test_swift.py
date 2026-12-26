@@ -794,6 +794,13 @@ switch Job().state { case .active: print(42); default: print(0) }
         assert r.returncode > 0 and message in r.stderr, r.stderr
 
 
+def check_struct_capacity():
+    models = "".join(f"struct M{i} {{ let n: Int; init(_ n: Int) {{ self.n = n }} }}\n"
+                     for i in range(300))
+    r = compiler("--lang=swift", "-e", models + "print(M299(42).n)")
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+
+
 def check_function_capacity():
     methods = "".join(f"static func value{i}() -> Int {{ {i} }}\n" for i in range(600))
     source = "enum Tools {\n" + methods + "}\nprint(Tools.value599())"
@@ -2401,6 +2408,7 @@ print(x != y)
 def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_defaults()
+    check_struct_capacity()
     check_function_capacity()
     check_type_capacity()
     check_static_getters()

@@ -1097,6 +1097,7 @@ void sw_struct_def(SwiftParser *p) {
             SwInitializer **tail = &sd->initializers;
             while (*tail) tail = &(*tail)->next;
             SwInitializer *init = &p->initializers[p->initializer_count++];
+            memset(init, 0, sizeof(*init));
             *tail = init;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many struct initializers");
             init->core = g_cf.core_count++;

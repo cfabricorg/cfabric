@@ -7,7 +7,13 @@ void swift_compile_pipeline(const char *source, const char *path) {
     /* The fixed tables are several MiB. Keep them off the host stack and
      * reset them for each compilation, as with the shared IR state. */
     static SwiftParser p;
+    /* Struct records contain large method tables. Clear each record at
+     * allocation so small programs touch only the pages they use. */
+    static SwStruct structs[SW_MAX_STRUCTS];
+    static SwInitializer initializers[SW_MAX_STRUCTS];
     memset(&p, 0, sizeof(p));
+    p.structs = structs;
+    p.initializers = initializers;
     p.generic_decl = -1;
     p.gen_active_generic = -1;
     p.generic_type_decl = -1;

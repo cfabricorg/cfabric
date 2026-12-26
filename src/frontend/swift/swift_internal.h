@@ -492,8 +492,8 @@ typedef struct {
     int pending_dict_line[SW_MAX_TYPES];
     SwType types[SW_MAX_TYPES];
     int struct_count;
-    SwStruct structs[SW_MAX_STRUCTS];
-    SwInitializer initializers[SW_MAX_STRUCTS];
+    SwStruct *structs;
+    SwInitializer *initializers;
     int initializer_count;
     int enum_count;
     SwEnum enums[SW_MAX_ENUMS];

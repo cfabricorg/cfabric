@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:41` exceeds the 32-struct limit at `ProviderDescriptor`. |
+| MaiCore | 147 | `AgentModels.swift:116` declares `JSONValue`, a recursive enum with custom `Codable` methods. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -67,8 +67,8 @@ also rejects extensions on a known actor.
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
-   allow 1,024 interned types, 32 structs, 32 enums, four actor types and
-   1,024 free or static functions per unit. MaiCore alone has over 190 top-level struct
+   allow 1,024 interned types, 512 structs, 32 enums, four actor types and
+   1,024 free or static functions per unit. MaiCore alone has over 250 struct
    declarations in the source before conditional compilation. The REPL
    also needs growing collections, long strings and managed lifetimes for
    history, callbacks and tasks. The probe compares the original multiline
