@@ -49,10 +49,25 @@ def compare_output(main, tmp, label):
     outputs = []
     for compiler in ("swiftc", COMPILER):
         exe = tmp / (label + "-" + Path(compiler).name)
-        flags = ["-swift-version", "6", "-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        flags = ["-swift-version", "6", "-package-name", "MaiCore", "-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
         subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
         outputs.append(subprocess.check_output([exe], text=True, timeout=10).splitlines())
     return outputs
+
+
+def compare_planning_prompts(sources, tmp):
+    prompts = (sources / "AgentPrompts.swift").read_text()
+    start = prompts.index("  private static let planningResearchInstructions")
+    stop = prompts.index("  public static let defaultInstructions", start)
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\nstruct SystemPrompt {\n" + prompts[start:stop] + """}
+print(SystemPrompt.planningInstructions)
+print(SystemPrompt.previousPlanningInstructions)
+""")
+    reference, result = compare_output(main, tmp, "planning-prompts")
+    if result != reference:
+        raise SystemExit("Planning prompts differ from swiftc")
+    print("SystemPrompt planning instructions and previous version matched swiftc", flush=True)
 
 
 def compare_bridge(sources, tmp):
@@ -529,6 +544,7 @@ def main():
         compare_provider_models(core, tmp)
         compare_json_payloads(core, tmp)
         compare_run_limits(core, tmp)
+        compare_planning_prompts(core, tmp)
         compare_bridge(core, tmp)
         compare_command_host(core, tmp)
         compare_tool_names(core, tmp)

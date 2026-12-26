@@ -248,8 +248,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
     SwVal value = body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
-                       : p->types[item->type].kind == SW_T_SET ? sw_postfix(p)
-                       : sw_is_option_set(p, item->type) ? sw_typed_expr(p, item->type) : sw_primary(p);
+                       : sw_is_option_set(p, item->type) ? sw_typed_expr(p, item->type) : sw_postfix(p);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
         value = sw_convert(p, value, item->type, line);
     if (value.string_literal && sw_is_struct(p, item->type))
@@ -350,8 +349,12 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus)
             type = annotation;
         if (minus) literal.value = -literal.value;
-    } else if (!minus && literal.kind == SW_STR && !literal.interp) {
-        if (sw_is_struct(p, annotation) || (deferred.line && !deferred_array)) {
+    } else if (!minus && literal.kind == SW_STR) {
+        if (literal.interp) {
+            type = SW_TYPE_STRING;
+            literal.kind = SW_STATIC_INIT;
+            literal.value = p->nstatic_lets;
+        } else if (sw_is_struct(p, annotation) || (deferred.line && !deferred_array)) {
             /* The initializer signature may appear after the constant. */
             literal.kind = SW_STATIC_INIT;
             literal.value = p->nstatic_lets;
@@ -376,17 +379,21 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                sw_named_type(p, literal.text);
         if (deferred_array && type >= 0) type = sw_array_type(p, type, literal.line);
         SwStaticLet *source = !array && !closure ? sw_static_let(p, owner, literal.text) : NULL;
-        int union_chain = source && source->type >= 0 && p->types[source->type].kind == SW_T_SET;
-        if (union_chain && annotation < 0) type = source->type;
+        const char *method = NULL;
+        if (source && source->type >= 0) {
+            if (p->types[source->type].kind == SW_T_SET) method = "union";
+            if (source->type == SW_TYPE_STRING) method = "replacingOccurrences";
+            if (method && annotation < 0) type = source->type;
+        }
         if (!array) {
             if (closure) sw_skip_block(p);
             else sw_next(&p->lex);
         }
         const char *open = array ? "[" : "(";
         const char *close = array ? "]" : ")";
-        if (union_chain) {
+        if (method) {
             sw_expect_sym(p, ".");
-            sw_expect_word(p, "union");
+            sw_expect_word(p, method);
         }
         sw_expect_sym(p, open);
         if (closure && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")))
@@ -398,13 +405,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
                 if (!strcmp(p->lex.t.text, open)) depth++;
                 if (!strcmp(p->lex.t.text, close)) depth--;
             }
-            if (!depth && union_chain) {
+            if (!depth && method) {
                 SwLexer look = p->lex;
                 sw_next(&look);
                 if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
                     p->lex = look;
                     sw_next(&p->lex);
-                    sw_expect_word(p, "union");
+                    sw_expect_word(p, method);
                     sw_expect_sym(p, "(");
                     depth = 1;
                     continue;
