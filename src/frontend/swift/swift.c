@@ -18,6 +18,8 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.path = path;
     cf_micro_diag_set_source("swift", path, source);
     /* cap_cores is initialized to -1 below; cap_emitted starts zeroed. */
+    SwSkip skips[256];
+    sw_conditions(&p.lex, skips, 256);
     sw_next(&p.lex);
 
     cf_reset_ir();

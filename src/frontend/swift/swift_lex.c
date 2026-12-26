@@ -141,6 +141,114 @@ int sw_skip_string(const char *src, int *pos, int *line, int *interp,
 
 
 
+/* Precompute jumps so all passes and saved body offsets see the same source. */
+static int sw_cond_accept(SwLexer *l, const char *text) {
+    if (l->t.kind != SW_SYM || strcmp(l->t.text, text)) return 0;
+    sw_next(l);
+    return 1;
+}
+
+static int sw_condition(SwLexer *l, int depth, int precedence) {
+    if (depth >= SW_MAX_NESTING) sw_die(l->line, "conditional expression too deep");
+    int value;
+    if (sw_cond_accept(l, "!")) {
+        value = !sw_condition(l, depth + 1, 3);
+    } else if (sw_cond_accept(l, "(")) {
+        value = sw_condition(l, depth + 1, 1);
+        if (!sw_cond_accept(l, ")")) sw_die(l->line, "expected ')' in condition");
+    } else {
+        if (l->t.kind != SW_ID) sw_die(l->line, "expected Swift compilation condition");
+        int os = !strcmp(l->t.text, "os");
+        int module = !strcmp(l->t.text, "canImport");
+        value = !strcmp(l->t.text, "true");
+        sw_next(l);
+        if (os || module) {
+            if (!sw_cond_accept(l, "(") || l->t.kind != SW_ID)
+                sw_die(l->line, "expected name in compilation condition");
+            const char *name = l->t.text;
+            if (os)
+                value = (!strcmp(name, "macOS") && cf_target_darwin()) ||
+                        (!strcmp(name, "Windows") && cf_target_windows()) ||
+                        (!strcmp(name, "Linux") && g_cf.target_os == CF_OS_LINUX);
+            else
+                value = !strcmp(name, "Swift") || (cf_target_darwin() &&
+                        (!strcmp(name, "Foundation") || !strcmp(name, "Security")));
+            sw_next(l);
+            if (!sw_cond_accept(l, ")")) sw_die(l->line, "expected ')' after name");
+        }
+    }
+    while (l->t.kind == SW_SYM) {
+        int op = !strcmp(l->t.text, "&&") ? 2 : !strcmp(l->t.text, "||") ? 1 : 0;
+        if (op < precedence) break;
+        sw_next(l);
+        int rhs = sw_condition(l, depth + 1, op + 1);
+        value = op == 2 ? value && rhs : value || rhs;
+    }
+    return value;
+}
+
+void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
+    if (!strchr(l->src, '#')) return;
+    struct { int parent, taken, seen_else, line; } stack[SW_MAX_NESTING];
+    int depth = 0, active = 1, line = 1;
+    l->skips = skips;
+    for (const char *s = l->src; *s; line++) {
+        const char *end = s + strcspn(s, "\n");
+        const char *next = end + (*end == '\n');
+        const char *hash = s + strspn(s, " \t\r");
+        const char *word = hash + (*hash == '#');
+        int start = *hash == '#' && !strncmp(word, "if", 2) && !sw_is_id(word[2]);
+        int elif = *hash == '#' && !strncmp(word, "elseif", 6) && !sw_is_id(word[6]);
+        int otherwise = *hash == '#' && !strncmp(word, "else", 4) && !sw_is_id(word[4]);
+        int finish = *hash == '#' && !strncmp(word, "endif", 5) && !sw_is_id(word[5]);
+        if (start || elif || otherwise || finish) {
+            if (active) {
+                if (l->nskips == capacity) sw_die(line, "too many conditional branches");
+                skips[l->nskips++].start = (int)(hash - l->src);
+            }
+            if (start) {
+                if (depth == SW_MAX_NESTING) sw_die(line, "too many nested #if directives");
+                stack[depth].parent = active;
+                stack[depth].line = line;
+                stack[depth].taken = stack[depth].seen_else = 0;
+                depth++;
+            } else if (!depth || (!finish && stack[depth - 1].seen_else)) {
+                sw_die(line, "unexpected conditional directive");
+            }
+            int i = depth - 1;
+            const char *expr = word + (start ? 2 : elif ? 6 : otherwise ? 4 : 5);
+            char buf[512];
+            size_t len = (size_t)(end - expr);
+            if (len >= sizeof(buf)) sw_die(line, "conditional directive too long");
+            memcpy(buf, expr, len);
+            buf[len] = 0;
+            SwLexer test = {.src = buf, .line = line};
+            sw_next(&test);
+            if (finish) {
+                active = stack[i].parent;
+                depth--;
+            } else if (otherwise) {
+                stack[i].seen_else = 1;
+                active = stack[i].parent && !stack[i].taken;
+            } else if (stack[i].parent && !stack[i].taken) {
+                active = sw_condition(&test, 0, 1);
+                stack[i].taken = active;
+            } else {
+                active = 0;
+                s = next;
+                continue;
+            }
+            if (test.t.kind != SW_EOF) sw_die(line, "unexpected text in conditional directive");
+            if (active) {
+                skips[l->nskips - 1].end = (int)(next - l->src);
+                skips[l->nskips - 1].next_line = line + 1;
+            }
+        }
+        s = next;
+    }
+    if (depth) sw_die(stack[depth - 1].line, "unterminated #if");
+}
+
 void sw_next(SwLexer *l) {
     SwToken *t = &l->t;
     memset(t, 0, sizeof(*t));
@@ -149,6 +257,15 @@ void sw_next(SwLexer *l) {
                l->src[l->pos] == '\r' || l->src[l->pos] == '\n') {
             if (l->src[l->pos] == '\n') l->line++;
             l->pos++;
+        }
+        if (l->src[l->pos] == '#') {
+            int i = 0;
+            while (i < l->nskips && l->skips[i].start != l->pos) i++;
+            if (i < l->nskips) {
+                l->pos = l->skips[i].end;
+                l->line = l->skips[i].next_line;
+                continue;
+            }
         }
         if (l->src[l->pos] == '/' && l->src[l->pos + 1] == '/') {
             while (l->src[l->pos] && l->src[l->pos] != '\n') l->pos++;

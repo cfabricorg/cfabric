@@ -37,6 +37,12 @@ as the maximum signed 64-bit integer. These bindings and the built-in
 `String.replacingOccurrences(of:with:)` need no framework link step.
 Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
 
+Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.
+Conditions support `os(macOS)`, `os(Linux)`, `os(Windows)`, `canImport`,
+boolean literals, parentheses, `!`, `&&` and `||`. Undefined flags are false.
+`canImport` checks CFabric's built-in modules (Swift plus Foundation and
+Security on macOS). It does not probe the installed SDK.
+
 The Swift frontend recognizes one Security binding,
 `SecRandomCopyBytes(kSecRandomDefault, count, &variable)`. The count must be
 a literal from 0 through 8 and the destination must be a mutable 64-bit

@@ -29,6 +29,12 @@ typedef struct {
 
 
 typedef struct {
+    int start, end, next_line;
+} SwSkip;
+
+typedef struct {
+    const SwSkip *skips;
+    int nskips;
     const char *src;
     int pos, line;
     SwToken t;
@@ -585,6 +591,7 @@ int sw_is_id(char c);
 void sw_lex_string_chunk(SwLexer *l, SwToken *t);
 int sw_skip_string(const char *src, int *pos, int *line, int *interp, char *out, int cap);
 void sw_next(SwLexer *l);
+void sw_conditions(SwLexer *l, SwSkip *skips, int capacity);
 void sw_expect_sym(SwiftParser *p, const char *text);
 int sw_accept_sym(SwiftParser *p, const char *text);
 void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line);

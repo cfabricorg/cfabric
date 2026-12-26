@@ -29,6 +29,32 @@ def compiler(*args):
                           timeout=180)
 
 
+def check_conditions():
+    source = """#if canImport(FoundationNetworking)
+import FoundationNetworking
+#elseif canImport(Swift) && (!os(Windows) || os(Windows))
+func answer() -> Int {
+    #if os(macOS) && canImport(Foundation)
+    return 42
+    #elseif os(Linux) || os(Windows)
+    return 7
+    #else
+    return 0
+    #endif
+}
+#else
+import Missing
+#endif
+print(answer())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    expected = 42 if sys.platform == "darwin" else 7 if sys.platform in ("linux", "win32") else 0
+    assert r.returncode == 0 and r.stdout == f"{expected}\n", (r.stdout, r.stderr)
+    for invalid in ("#if false", "#else", "#if true\n#else\n#else\n#endif", "#if os(\n#endif"):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, (invalid, r.stderr)
+
+
 def check_c_calls():
     for decl in ("func f(_ x: String) -> Int", "func f() -> Bool",
                  "func f() -> Int { return 1 }", "func f() -> Int; f(1)"):
@@ -74,6 +100,7 @@ def check_c_calls():
 
 
 def run_fast_tier(s2_cases):
+    check_conditions()
     check_c_calls()
     generics_ops_source = fixture_path("generics_ops").read_text()
     strings_replace_source = fixture_path("strings_replace").read_text()
