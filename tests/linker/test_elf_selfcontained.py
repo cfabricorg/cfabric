@@ -245,7 +245,10 @@ def check_mips_object(td, target, endian):
     assert subprocess.check_output(args + ["--print-target"], text=True).strip() == "target=" + target
     src, obj = os.path.join(td, "m.c"), os.path.join(td, "m.o")
     with open(src, "w") as f:
-        f.write("int g[2]={0x12345678,42}; int *p=&g[1]; int main(void){return *p;}")
+        # Two ILP32 pointers share a word. Only the overridden entry loses
+        # its first relocation, even with the designators out of order.
+        f.write("int g[2]={0x12345678,42}; int *p[2]={[1]=&g[1],[0]=&g[1],[1]=&g[0]};"
+                "int main(void){return *p[0];}")
     subprocess.check_call(args + ["-c", "-o", obj, src])
     raw = open(obj, "rb").read()
     assert struct.unpack_from(endian + "HH", raw, 16) == (1, 8)
@@ -254,9 +257,9 @@ def check_mips_object(td, target, endian):
     headers = [struct.unpack_from(endian + "10I", raw, shoff + i*size) for i in range(count)]
     names = raw[headers[strings][4]:]
     sections = {names[h[0]:].split(b"\0", 1)[0]: raw[h[4]:h[4]+h[5]] for h in headers}
-    assert struct.unpack_from(endian + "3I", sections[b".data"]) == (0x12345678, 42, 4)
-    offset, info = struct.unpack_from(endian + "II", sections[b".rel.data"])
-    assert offset == 8 and info & 255 == 2  # R_MIPS_32
+    assert struct.unpack_from(endian + "4I", sections[b".data"]) == (0x12345678, 42, 4, 0)
+    relocs = list(struct.iter_unpack(endian + "II", sections[b".rel.data"]))
+    assert [(off, info & 255) for off, info in relocs] == [(8, 2), (12, 2)]  # R_MIPS_32
     off, hi, lo_off, lo = struct.unpack_from(endian + "4I", sections[b".rel.text.main"])
     assert (hi & 255, lo & 255, lo_off - off) == (5, 6, 4)
     assert struct.unpack_from(endian + "I", sections[b".text.main"], off)[0] >> 26 == 15  # lui
