@@ -2,16 +2,30 @@
 
 
 
+static void sw_expect_word(SwiftParser *p, const char *word);
+
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
                                 const char *kind, const char *name, int line) {
     for (;;) {
+        int unchecked = sw_accept_sym(p, "@");
+        if (unchecked) sw_expect_word(p, "unchecked");
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected a protocol name after ':'");
         char pname[48];
         int pline = p->lex.t.line;
         snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (unchecked && strcmp(pname, "Sendable"))
+            sw_die(pline, "only @unchecked Sendable is supported");
         SwProtocol *pr = sw_protocol_find(p, pname);
+        if (!pr && !strcmp(pname, "Sendable")) {
+            /* Marker only. This frontend does not check actor isolation. */
+            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
+            int idx = p->protocol_count++;
+            pr = &p->protocols[idx];
+            strcpy(pr->name, "Sendable");
+            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+        }
         if (!pr) {
             if (!strcmp(kind, "class") &&
                 (sw_class_find(p, pname) || sw_struct_find(p, pname) ||
@@ -942,7 +956,7 @@ static void sw_expect_word(SwiftParser *p, const char *word) {
     sw_next(&p->lex);
 }
 
-/* The single-file frontend has one visibility domain. */
+/* A compilation unit has one visibility domain. */
 void sw_access_modifier(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) return;
     const char *word = p->lex.t.text;
@@ -957,6 +971,11 @@ void sw_access_modifier(SwiftParser *p) {
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
     sw_access_modifier(p);
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "class")) p->lex = look;
+    }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "import")) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)

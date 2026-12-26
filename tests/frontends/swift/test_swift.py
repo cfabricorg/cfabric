@@ -99,6 +99,15 @@ print((-1..<1).contains(-1))
 print((0..<0).contains(0))""")
     assert r.returncode == 0 and r.stdout == 'false\ntrue\ntrue\nfalse\n', (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """public final class Box: @unchecked Sendable {
+    private var n: Int
+    public init(_ n: Int) { self.n = n }
+    public func get() -> Int { return self.n }
+}
+struct Message: Sendable { let value: Int }
+print(Box(Message(value: 42).value).get())""")
+    assert r.returncode == 0 and r.stdout == '42\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)

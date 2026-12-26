@@ -22,6 +22,15 @@ Diagnostics identify the original path and line. Use `--` before program
 arguments that end in `.swift`. This mode shares a single visibility scope
 and entry point. It does not produce a Swift module for Apple tools.
 
+The frontend accepts `public`, `internal`, `private` and `fileprivate` access
+modifiers and `final class` declarations. `Sendable` and `@unchecked Sendable`
+are marker conformances only. CFabric does not verify thread safety or actor
+isolation. Static enum functions use qualified calls such as `Index.get(1)`.
+A guard can bind optionals and must have a single return in its else block.
+Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
+Integer ranges support `contains`, and ternary expressions evaluate only the
+selected arm.
+
 ## macOS frameworks and C calls
 
 The [dice example](../examples/swift/dice.swift) uses the same source with
