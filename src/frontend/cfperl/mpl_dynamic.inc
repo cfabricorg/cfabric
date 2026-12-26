@@ -83,6 +83,22 @@ static void mpl_literal_match(MplCode *code, CfReLiteral lit, bool span) {
     }
 }
 
+/* Unanchored searches always restart, so they cannot reach state zero.
+ * Precompute row offsets for hot scans. Every live offset is below
+ * 128 * 256, leaving bit 15 for terminal acceptance. */
+static void mpl_offset_match(MplCode *code, const CfReDfa *re, bool span) {
+    unsigned n = re->width * re->count;
+    char *rows = mpl_alloc(6*n+1), *p = rows;
+    for (unsigned i = 0; i < n; i++) {
+        unsigned s = re->next[i];
+        p += sprintf(p, "%u,", s >= 128 ? 32768 : s * re->width);
+    }
+    mpl_add(code, mpl_fmt("static const unsigned short step[%u]={%s};"
+                          "unsigned s=%u;while(s<32768 && %s){"
+                          "s=step[s+map[(unsigned char)*p]];p++;}return s>=32768;}\n",
+                          n, rows, re->width, span ? "p<end" : "*p"));
+}
+
 /* Generate one matcher per pattern, flag set and subject representation. */
 static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     bool fold = e->num & MPL_RE_FOLD;
@@ -102,6 +118,10 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     CfReDfa re;
     const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
     if (error) mpl_die(e->line, "invalid regex: %s", error);
+    if (!re.end && re.initial >= 128) {
+        mpl_add(code, "return 1;}\n");
+        return m->id;
+    }
     if (span && re.min_len) mpl_add(code, mpl_fmt("if(end-p<%u)return 0;", re.min_len));
     if (re.first_byte) {
         if (re.anchored)
@@ -110,12 +130,16 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
             mpl_add(code, mpl_fmt("p=memchr(p,%u,end-p-%u);if(!p)return 0;", re.first_byte, re.min_len-1));
         else mpl_add(code, mpl_fmt("p=strchr(p,%u);if(!p)return 0;", re.first_byte));
     }
+    mpl_add(code, mpl_fmt("const unsigned char *map=(const unsigned char *)%s;",
+                          mpl_quoted(cf_str((const char *)re.classes, 256))));
+    if (!re.anchored && !re.end && !(g_cf.cli_flags & CLI_DENSITY) && re.width * re.count <= 4096) {
+        mpl_offset_match(code, &re, span);
+        return m->id;
+    }
     mpl_add(code, mpl_fmt("unsigned s=%u;"
-                          "const unsigned char *map=(const unsigned char *)%s;"
                           "const unsigned char *step=(const unsigned char *)%s;"
                           "while(s){unsigned c=%s;",
                           re.initial,
-                          mpl_quoted(cf_str((const char *)re.classes, 256)),
                           mpl_quoted(cf_str((const char *)re.next, re.width * re.count)),
                           span ? "p==end?0:(unsigned char)*p" : "(unsigned char)*p"));
     if (re.end) mpl_add(code, mpl_fmt("if(s>=128 && (!c || (c==10 && %s)))return 1;",

@@ -473,6 +473,12 @@ def check(tmp):
         print $n;
     """)
     streams(first, "\na\n" + "x" * 80000 + "aab\nxab", "2", "")
+    run("regex_offsets", r"""
+        print "a" if "xxabcdefghijklmnopZ" =~ /abcdefghijklmnop[A-Z]+/;
+        print "b" if "xxabcdefghijklmnoZ" !~ /abcdefghijklmnop[A-Z]+/;
+        print "c" if "aabbbc123" =~ /(ab+c|xyz)\d+/ && "xxy" !~ /(ab+c|xyz)\d+/;
+        print "d" if "" =~ /(a|b)*/ && "x" =~ /b?/;
+    """, "abcd")
     run("regex_accept", r"""
         my $pat = "([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])";
         print "a" if "ab" =~ /([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])/;
