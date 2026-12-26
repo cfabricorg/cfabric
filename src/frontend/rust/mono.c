@@ -14231,7 +14231,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-            const RsFn *tpl = &ctx->mod->fns[fidx];
+            /* Inference and substitution can grow mod->fns. Keep the
+             * template metadata stable until the instance is complete. */
+            const RsFn template_fn = ctx->mod->fns[fidx];
+            const RsFn *tpl = &template_fn;
 
 
 
@@ -15196,7 +15199,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
                     inst.source = tpl->source;
-                    inst.template_fidx = (int)(tpl - ctx->mod->fns);
+                    inst.template_fidx = fidx;
                     inst.template_arg_count = tpl->type_param_count < 8 ? tpl->type_param_count : 8;
                     for (size_t k9 = 0; k9 < inst.template_arg_count; k9++) {
                         inst.template_args[k9] = tp_types[k9];
@@ -15369,7 +15372,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    int tpl_idx9 = (int)(tpl - ctx->mod->fns);
                     rs_subst_generic_type(ctx->mod, &inst.ret_type,
 
 
@@ -15386,9 +15388,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    /* Substitution may instantiate generic impls,
-                     * reallocating mod->fns: re-derive tpl. */
-                    tpl = &ctx->mod->fns[tpl_idx9];
                     rs_clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
 
 
@@ -17036,7 +17035,10 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                const RsFn *tpl = &ctx->mod->fns[fidx];
+                /* Inference and substitution can grow mod->fns. Keep the
+                 * template metadata stable until the instance is complete. */
+                const RsFn template_fn = ctx->mod->fns[fidx];
+                const RsFn *tpl = &template_fn;
 
 
 
@@ -18096,7 +18098,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    int tpl_idx9 = (int)(tpl - ctx->mod->fns);
                     rs_subst_generic_type(ctx->mod, &inst.ret_type,
 
 
@@ -18113,9 +18114,6 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                    /* Substitution may instantiate generic impls,
-                     * reallocating mod->fns: re-derive tpl. */
-                    tpl = &ctx->mod->fns[tpl_idx9];
                     rs_clone_block(&ctx->mod->arena, &tpl->body, &inst.body);
 
 
@@ -18195,7 +18193,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                      * re-specialize placeholders mono could not infer
                      * (e.g. map<U> bound only by the expected return
                      * type at the call site). */
-                    inst.template_fidx = (int)(tpl - ctx->mod->fns);
+                    inst.template_fidx = fidx;
                     inst.template_arg_count = tpl->type_param_count;
                     for (size_t k9 = 0; k9 < tpl->type_param_count && k9 < 8; k9++) {
                         inst.template_args[k9] = tp_types[k9];
