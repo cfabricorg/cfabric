@@ -1,4 +1,5 @@
-/* Launch one command and write its elapsed seconds and peak RSS in MiB.
+/* Launch one command and write its elapsed seconds, peak RSS in MiB,
+ * and user and system CPU seconds (summed across the child's threads).
  * A small parent matters on Linux, where a child can inherit the Python
  * benchmark runner's resident size as its initial high-water mark. */
 #include <errno.h>
@@ -39,7 +40,9 @@ int main(int argc, char **argv) {
         perror(argv[1]);
         return 2;
     }
-    fprintf(metrics, "%.9f %.9f\n", seconds, mib);
+    double user = usage.ru_utime.tv_sec + usage.ru_utime.tv_usec * 1e-6;
+    double system = usage.ru_stime.tv_sec + usage.ru_stime.tv_usec * 1e-6;
+    fprintf(metrics, "%.9f %.9f %.9f %.9f\n", seconds, mib, user, system);
     if (fclose(metrics)) return 2;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }

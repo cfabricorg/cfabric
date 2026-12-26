@@ -167,8 +167,8 @@ From the repository root, try the following commands.
 perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 ```
 
-The script uses standard Perl `use threads;` for counts and plain matches. Both
-runtimes run the same code.
+The script uses the standard Perl modules `threads` and `Thread::Queue`
+for counts and plain matches. Both runtimes run the same code.
 
 On Linux and macOS, a `readdir` loop can use the directory entry's file
 type for an immediate `-l $path` test and the following `-d _` or `-f _`
@@ -195,6 +195,15 @@ thread. CFPerl waits for remaining workers on normal exit.
 When a worker returns a large string on its own arena page, the parent
 can take ownership of that page at join time. By default, joining frees
 the remaining worker pages.
+
+With `use Thread::Queue;`, a queue created by `Thread::Queue->new(...)`
+can be passed to workers. The supported subset takes scalar values in
+the constructor and `enqueue(...)`. Use `$q->dequeue_nb()` to retrieve
+one item or `my ($i, $value) = $q->dequeue_nb(2);` for a batch. The
+literal count must match the number of scalar destinations. Each batch
+is atomic. Missing items are `undef`. The creating thread owns the queue
+until its children finish. Queue entries retain the bytes they carry
+after the producer exits.
 
 When a worker scans blocks using a scalar pattern argument, the parent
 can compile that argument before launching the first worker. Workers
@@ -232,19 +241,23 @@ same input buffer. A NUL after that probe is ordinary data and does not
 truncate a line. A handle already used for other reads keeps its stdio
 buffer and position.
 
-For unanchored literal searches, CFPerl checks the first and last bytes at
-16 offsets at once with ARM64 NEON or x86-64 SSE2, then verifies each
-candidate with a full string comparison. The portable little-endian
-path checks eight offsets. Both loads stay inside the input span.
-The same bounded search powers `index`. For
-scalar regexes with a required literal, the scanner searches entire blocks
-for that literal and verifies each candidate line with the full matcher.
-For alternatives such as `(if|while)` it can check two byte pairs in
-parallel when every branch requires one of the pairs. The SIMD path
-also checks up to four literal prefixes such as `(TODO|FIXME|HACK|XXX)`.
-It verifies each candidate with the full regex before emitting the line.
-If the first eight candidates fall within 1 KiB, the scanner switches
-to ordinary matching for the rest of that block.
+For unanchored literal searches, CFPerl uses estimated byte frequencies
+to choose two probe positions. ARM64 NEON and x86-64 SSE2 check 64
+positions per iteration and identify the first matching lane only on a
+hit. Shorter spans use 16 positions or a scalar tail. The portable
+little-endian path checks eight positions. Both loads stay inside the
+input span. Each candidate gets a full comparison. Anchored literals
+probe a newline next to the first or last byte and handle the first and
+last records separately. `index` uses the same bounded search with the
+first and last bytes.
+
+For scalar regexes with a required literal, the scanner searches entire
+blocks for that literal and verifies each candidate line with the full
+matcher. Dense keys can trigger record-by-record matching. Alternatives
+such as `(if|while)` can use two pairs when every branch requires one of
+them. The SIMD path can check up to four mandatory prefixes such as
+`(TODO|FIXME|HACK|XXX)`. It resumes vector scanning when the DFA returns
+to its initial state.
 Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A worker allocates a transition
@@ -254,12 +267,12 @@ A newline resets matching. Patterns
 that can consume a newline and inverted matches use the record-by-record
 matcher.
 
-For plain searches, `-n` and `-c`, `grep.pl` assigns chunks of files to up to 12
-workers by default. Each returns a string. The main thread prints the
-list once in file discovery order. This buffers the output until all
-workers finish, so memory use grows with the size of the results.
+For plain searches, `-n` and `-c`, up to 12 workers by default take
+files from a queue. Workers return each nonempty result with its file
+index. The main thread prints the results in discovery order after all
+workers finish. Memory use grows with the size of the buffered output.
 For numbered lines the scanner counts line breaks in skipped ranges
-eight bytes at a time and formats the line number only on a match.
+64 bytes at a time on SIMD targets and formats the line number only on a hit.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep, git grep and bgrep if available on `PATH`.
@@ -287,8 +300,14 @@ to measure each child process. The timer excludes the launcher build
 and startup.
 The reported MiB are the median of the individual peak resident set sizes
 for that search. This includes worker threads and buffered results.
+User and system milliseconds sum CPU time across the child's threads.
+CPU utilization is the median of each run's CPU time divided by wall
+time, with 100% representing one fully occupied core. Use `--compare-simd`
+to compare the default and [scalar](architecture.md#scalar-code-generation)
+builds alongside ripgrep and bgrep.
 
 ```sh
+python3 bench/benchmark_cfperl_grep.py --compare-simd --memory --runs 30
 python3 bench/benchmark_cfperl_grep.py --native --complex --memory --runs 30
 python3 bench/benchmark_cfperl_grep.py --native --complex --memory --lines --runs 30
 python3 bench/benchmark_cfperl_grep.py --native --complex --memory --numbers --runs 30

@@ -155,6 +155,8 @@ def main():
                       help="compare only ripgrep, bgrep and native grep.pl")
     mode.add_argument("--compare-flags", action="store_true",
                       help="compare grep.pl with --syscalls, --no-free and both flags")
+    mode.add_argument("--compare-simd", action="store_true",
+                      help="compare default and --no-simd grep.pl with ripgrep and bgrep")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--lines", dest="output", action="store_const", const="lines",
                         help="time printing matching lines")
@@ -164,7 +166,7 @@ def main():
     parser.add_argument("--complex", action="store_true",
                         help="include code navigation, refactoring and more complex regex searches")
     parser.add_argument("--memory", action="store_true",
-                        help="report median peak RSS per process in MiB alongside elapsed time")
+                        help="report peak RSS in MiB and user/system CPU time alongside elapsed time")
     parser.add_argument("--runs", type=int, default=5, help="timed runs after one warmup")
     args = parser.parse_args()
     lines = args.output != "count"
@@ -182,6 +184,10 @@ def main():
                            cwd=work, check=True)
             prefix = ["./measure-rss", "metrics"]
         builds = flag_builds(work) if args.compare_flags else None
+        if args.compare_simd:
+            subprocess.run([ROOT / "cfabric", "--exe", "--no-simd", "-o", "scalar", SCRIPT],
+                           check=True, cwd=work, env=ENV)
+            builds = {"default": "./cfgrep", "no-simd": "./scalar"}
         if args.native:
             builds = {"CFPerl": "./cfgrep"}
         patterns = PATTERNS.copy()
@@ -193,7 +199,7 @@ def main():
             cmds = commands(work, args.single, pattern, args.output, builds)
             names = [name for name, cmd in cmds.items() if cmd[0].startswith("./") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
-            peaks = {name: [] for name in names}
+            resources = {name: [] for name in names}
             expected = None
             rng = random.Random(42)
             for trial in range(args.runs + 1):
@@ -207,7 +213,7 @@ def main():
                     if status not in (0, 1):
                         child.check_returncode()
                     if args.memory:
-                        elapsed, peak = map(float, (work / "metrics").read_text().split())
+                        elapsed, peak, user, system = map(float, (work / "metrics").read_text().split())
                     result = sorted(data.splitlines(keepends=True)) if lines else counts(data, args.single)
                     # grep -c can print zero counts and exit 1 for a successful no-match search.
                     if status == 1 and (result if lines else any(result.values())):
@@ -222,7 +228,8 @@ def main():
                     if trial:
                         timings[name].append(elapsed * 1000)
                         if args.memory:
-                            peaks[name].append(peak)
+                            cpu = 100 * (user + system) / elapsed if elapsed else 0
+                            resources[name].append((peak, user * 1000, system * 1000, cpu))
             matches = (f"{len(expected)} lines" if lines else
                        f"{sum(expected.values())} lines in {len(expected)} files")
             print(f"{label} ({args.output}) /{pattern}/  {matches}, median of {args.runs} runs")
@@ -230,8 +237,10 @@ def main():
             for name, ms in medians.items():
                 speed = f"  {medians['rg'] / ms:5.2f}x rg" if "rg" in medians else ""
                 if args.memory:
-                    speed += f"  {statistics.median(peaks[name]):7.2f} MiB peak RSS"
-                if args.compare_flags and name in builds and name != "default":
+                    rss, user, system, cpu = map(statistics.median, zip(*resources[name]))
+                    speed += (f"  {rss:7.2f} MiB peak RSS  {user:7.2f} ms user"
+                              f"  {system:7.2f} ms system  {cpu:5.0f}% CPU")
+                if (args.compare_flags or args.compare_simd) and name in builds and name != "default":
                     speed += f"  {ms / medians['default'] - 1:+6.1%} time vs default"
                 print(f"  {name:16} {ms:8.2f} ms{speed}")
 
