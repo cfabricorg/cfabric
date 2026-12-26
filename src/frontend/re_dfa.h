@@ -211,7 +211,54 @@ typedef struct {
     uint32_t mask[256], starts, ends;
     unsigned key_len;
     unsigned char key[8];
+    unsigned pairs;
+    uint64_t first[2], second[2];
 } CfReShift;
+
+/* Find two byte pairs covering every possible start. Walk only the
+ * deterministic prefix of each branch, stopping at an optional tail.
+ * For example malloc|calloc|realloc|free shares "oc" on three paths. */
+static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReSequence seq) {
+    unsigned branches = __builtin_popcountll(seq.first);
+    if (seq.min_len < 2 || branches < 2 || branches > 4) return;
+    /* Two branches need just their first pair. For more branches try
+     * up to eight pairs per path to find shared substrings. */
+    unsigned limit = branches == 2 ? 1 : 8;
+    unsigned pair[32], paths[32], n = 0, path = 1;
+    for (uint64_t left = seq.first; left; left &= left-1, path <<= 1) {
+        uint64_t bit = left & -left;
+        unsigned prev = 0;
+        for (unsigned i = 0; i <= limit && bit && !(bit & (bit-1)); i++) {
+            unsigned c = 0;
+            while (c < 256 && !(r->bytes[c] & bit)) c++;
+            if (c == 256 || c == 10) break;
+            unsigned other = c+1;
+            while (other < 256 && !(r->bytes[other] & bit)) other++;
+            if (other != 256) break;
+            if (i) {
+                unsigned key = (prev << 8) | c, k = 0;
+                while (k < n && pair[k] != key) k++;
+                if (k == n) { pair[n] = key; paths[n++] = 0; }
+                paths[k] |= path;
+            }
+            if (seq.last & bit) break;
+            prev = c;
+            bit = r->follow[__builtin_ctzll(bit)];
+        }
+    }
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned j = n; j-- > 0;) {
+            if ((paths[i] | paths[j]) != path-1) continue;
+            uint64_t ones = 0x0101010101010101ULL;
+            out->first[0] = ones * (pair[i] >> 8);
+            out->second[0] = ones * (pair[i] & 255);
+            out->first[1] = ones * (pair[j] >> 8);
+            out->second[1] = ones * (pair[j] & 255);
+            out->pairs = 1;
+            return;
+        }
+    }
+}
 
 /* Find a literal present in every match. Adjacent positions in the
  * source need not be adjacent in the input, e.g. a+b or a(x)?b.
@@ -292,10 +339,13 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     if (shift) {
         shift->starts = 0;
         shift->key_len = 0;
+        shift->pairs = 0;
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && !d->anchored && seq.required)
             cf_re_required_key(shift, &r, seq);
+        if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2)
+            cf_re_prefix_pairs(shift, &r, seq);
     }
     if (!seq.min_len && !d->end) {
         d->initial = 128;

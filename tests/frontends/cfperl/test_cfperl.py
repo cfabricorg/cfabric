@@ -727,6 +727,11 @@ def check(tmp):
                     "ab.*d", "ab(cd)?", "ab|cd", r"ab\n", "a(bc)+d"):
         hits = [line for line in records.splitlines(True) if re.search(pattern, line)]
         streams(collect, records, "|".join(["first", "second", *hits]), "", args=[pattern])
+    branches = "malloc (\ncalloc(\nrealloc(\nfree(\nloc\nfr\nma\nab\nac\nx\nxy\nx\0ab\ny\n"
+    for pattern in ("(malloc|calloc|realloc|free) *[(]", "(ab|xy)", "(ab|x)y?", "(ab|ac|xy)",
+                    "(ab|xy)+$", "(a(b|c)|xy)", "(ab?|xy)q?", "(ab|xy)?", "(ab|xy|zz|cd|ac)"):
+        hits = [line for line in branches.splitlines(True) if re.search(pattern, line)]
+        streams(collect, branches, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""
         my @hits;
         while (<STDIN>) { if (/ok/) { push @hits, $_; } }

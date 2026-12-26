@@ -213,6 +213,8 @@ eight possible offsets at once and verifies each candidate with a full
 string comparison. The same bounded search powers `index`. For unanchored
 scalar regexes with a required literal, the scanner searches entire blocks
 for that literal and verifies each candidate line with the full matcher.
+For alternatives such as `(if|while)` it can check two byte pairs at
+eight offsets at once when every branch requires one of the pairs.
 Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A newline resets matching. Patterns

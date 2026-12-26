@@ -737,15 +737,37 @@ static V count_shift(const char *p, const char *end, const uint32_t *mask,
     }
     return hits;
 }
-/* Search complete blocks for a mandatory literal, then give the DFA
- * the entire candidate record. No key contains a record separator. */
+/* Check two prefix groups at eight possible starts in parallel. */
+static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
+    uint64_t a = plan->first[0], b = plan->second[0];
+    uint64_t c = plan->first[1], d = plan->second[1];
+    uint64_t ones = 0x0101010101010101ULL;
+    while (end-p >= 9) {
+        uint64_t x, y;
+        memcpy(&x, p, 8);
+        memcpy(&y, p+1, 8);
+        uint64_t u = ((x^a) | (y^b));
+        uint64_t v = ((x^c) | (y^d));
+        uint64_t hits = (((u-ones) & ~u) | ((v-ones) & ~v)) & 0x8080808080808080ULL;
+        if (hits) return p+(__builtin_ctzll(hits)>>3);
+        p += 8;
+    }
+    while (end-p >= 2) {
+        unsigned x = (unsigned char)p[0], y = (unsigned char)p[1];
+        if (!(((x^a) | (y^b)) & 255) || !(((x^c) | (y^d)) & 255)) return p;
+        p++;
+    }
+    return 0;
+}
+/* Search complete blocks for mandatory bytes, then verify the candidate
+ * record with the full matcher. No key contains a record separator. */
 static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end, Collector *out) {
     V hits = 0;
     size_t len = plan->key_len;
     while (p < end) {
-        const char *hit = find_bytes(p, end-p, (const char *)plan->key, len);
+        const char *hit = plan->pairs ? find_pair(plan, p, end) : find_bytes(p, end-p, (const char *)plan->key, len);
         if (!hit) break;
-        const char *nl = memchr(hit+len, 10, end-hit-len);
+        const char *nl = memchr(hit, 10, end-hit);
         const char *next = nl ? nl+1 : end;
         while (hit > p && hit[-1] != 10) hit--;
         if (match_span(cache, hit, next)) {
@@ -767,7 +789,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     CfReLiteral *lit = &cache->lit;
     if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len, out);
-    if (!invert && !cache->literal && shift->key_len >= 2)
+    if (!invert && !cache->literal && (shift->key_len >= 2 || (MPL_WORD_SEARCH && shift->pairs)))
         return count_candidates(cache, shift, p, end, out);
     /* LF must reset the state. Explicit LF requires record bounds. */
     if (!invert && !cache->literal && shift->starts && !shift->mask[10])
