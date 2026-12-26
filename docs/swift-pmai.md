@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentRuntime.swift:11` initializes `let indexedSources = IndexedSources()`. |
+| MaiCore | 147 | `AgentRuntime.swift:61` declares `var delegationTemplate: String?`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -56,14 +56,21 @@ Sendable classes and optional enum replies. Each actor instance has its
 own shared reference. Queued arguments are copied at send time, so a
 mutable capture can differ from Swift's scheduled child task.
 
-The declaration pass reaches both dictionaries at the start of
-`AgentRuntime`. A reduced registry test installs, queries and removes a
-provider through a protocol declared after the actor. The next field
-constructs another actor. `IndexedSources` is declared in a later file
-and its initializer defaults `capacity` to 32,000,000. CFabric currently
-reserves mailboxes for static and top-level construction sites. Nested
-construction needs a separate mailbox per child and an initialization
-order that avoids blocking the dispatcher while it waits on itself.
+The declaration pass now reaches the first optional string in
+`AgentRuntime`. It records the child actor constructor, nested types,
+empty dictionaries, optional array and tuple caches, and the
+`InternetAccessPolicy()` default. Resolution of forward references and
+checking the actual `IndexedSources` initializer still depend on completing
+the declaration pass.
+
+Reduced native tests cover a registry with a later protocol declaration,
+nested classes and structs, and independent struct defaults. For a field
+like `let indexedSources = IndexedSources()`, the caller initializes each
+child before sending the parent initializer. The test uses the same
+32,000,000 capacity default as MaiCore. Children count toward the limits
+of four instances per type and eight overall. The dispatcher loads fields
+individually and supports up to 64 fields per actor within its storage
+limits. Calls between actors remain unsupported.
 
 The declaration pass accepts the `Task<AgentResult, Error>` field in
 `AgentProcessTools.Launch`. Supported task expressions run immediately.
@@ -141,8 +148,8 @@ union of current, renamed and legacy tool names against Apple Swift.
    Absolute file URLs support path access, appending components and
    extracting the last component or parent. The `[URL: String]` and
    `Set<URL>` fields in `AgentInstructionsContext` now parse, including
-   their empty defaults. MaiCore still needs set insertion, relative
-   paths, `standardizedFileURL`, `FileManager` and JSON decoding.
+   their empty defaults. Mutable local sets and isolated set fields support
+   insertion and removal. MaiCore still needs relative paths, `standardizedFileURL`, `FileManager` and JSON decoding.
    CFabric accepts the throwing actor initializer signature and the
    `deinit` block that closes the log at dispatcher shutdown. The full
    body still depends on `FileManager` and other Foundation types.
