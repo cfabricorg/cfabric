@@ -2033,7 +2033,7 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     if (cf_target_windows()) return;
     if ((self_contained_macho_exe() || self_contained_macho_x64_exe() ||
          self_contained_elf_arm64_exe() || self_contained_elf_x64_exe() ||
-         self_contained_elf_rv64_exe()) &&
+         self_contained_elf_rv64_exe() || self_contained_elf32_exe()) &&
         !(g_cf.par_threads > 0 && !g_cf.par_unroll)) return;
     if (g_cf.par_threads > 0 && !g_cf.par_unroll) return;
     if (!(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input, output)) return;
