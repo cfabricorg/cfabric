@@ -743,10 +743,32 @@ void sw_struct_def(SwiftParser *p) {
         char fname[48];
         snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        int ftype = sw_struct_field_type(p, sd, sd->nfields, 1, 0);
+        int property_line = p->lex.t.line;
+        int ftype = sw_struct_field_type(p, sd, sd->nfields, 1, NULL);
+        int mi = sw_struct_method_index(sd, fname);
+        if (mi >= 0 && sd->methods[mi].is_getter)
+            sw_die(property_line, "duplicate property '%s'", fname);
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 sw_die(p->lex.t.line, "duplicate field '%s'", fname);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind != SW_ID || strcmp(look.t.text, "didSet")) {
+                if (is_let || sd->defaults[sd->nfields].kind != SW_EOF)
+                    sw_die(property_line, "computed property requires var without an initializer");
+                if (ftype < 0) sw_die(property_line, "unknown type '%s'", sd->deferred[sd->nfields].name);
+                if (mi >= 0) sw_die(property_line, "duplicate member '%s'", fname);
+                if (sd->nmethods == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
+                    sw_die(property_line, "too many struct methods");
+                SwFunc *getter = &sd->methods[sd->nmethods++];
+                sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
+                getter->is_getter = 1;
+                sw_skip_block(p);
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
+        }
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
@@ -2267,7 +2289,19 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     p->in_value_method = 1;
     p->in_mutating_method = f->is_mutating;
     p->mut_self_n = f->is_mutating ? self_n : 0;
-    sw_function_block(p, f->has_result);
+    if (f->is_getter) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        int explicit_get = look.t.kind == SW_ID && !strcmp(look.t.text, "get");
+        if (explicit_get) {
+            sw_expect_sym(p, "{");
+            sw_expect_word(p, "get");
+        }
+        sw_function_block(p, 1);
+        if (explicit_get) sw_expect_sym(p, "}");
+    } else {
+        sw_function_block(p, f->has_result);
+    }
     p->in_value_method = saved_val;
     sw_emit_return(p, 0, (SwVal){0}, line);
     p->in_mutating_method = saved_mut;
@@ -2347,8 +2381,18 @@ void sw_struct_functions(SwiftParser *p) {
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
+            int mi = sw_struct_method_index(sd, p->lex.t.text);
             sw_next(&p->lex);
-            (void)sw_struct_field_type(p, sd, field_index, 0, 0);
+            if (mi >= 0 && sd->methods[mi].is_getter) {
+                int property_line = p->lex.t.line;
+                sw_expect_sym(p, ":");
+                (void)sw_parse_type(p);
+                sw_emit_value_callable(p, sd->name, sd->type_id, &sd->methods[mi],
+                                       NULL, NULL, 0, property_line, -1);
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
+            (void)sw_struct_field_type(p, sd, field_index, 0, NULL);
             sw_did_set(p, sd, field_index++, 0);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {

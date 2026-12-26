@@ -118,6 +118,10 @@ separate external and local names. Calls must select a unique signature
 after accounting for omitted defaults. Type-only overloads and arbitrary
 statements in initializers are unsupported.
 
+Structs support read-only computed properties with an implicit getter or
+an explicit `get` block. Getters can read stored fields and other getters.
+They take no space in the stored layout or memberwise initializer.
+
 A stored `var` can have a `didSet` observer. Direct assignments and compound
 updates pass the pre-write field value as `oldValue` or the explicit observer
 parameter. Initializing a field leaves the observer untouched. Struct methods

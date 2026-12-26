@@ -490,6 +490,33 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_struct_getters():
+    source = """struct Chat {
+    var messages: [String]
+    var historyMessageCount: Int { messages.count }
+    var isEmpty: Bool { get { return historyMessageCount == 0 } }
+    let title: String
+    var displayTitle: String {
+        let name = self.title
+        return name.isEmpty ? "New chat" : name
+    }
+}
+var chat = Chat(messages: ["hello", "world"], title: "")
+print(chat.historyMessageCount)
+print(chat.displayTitle)
+print(chat.isEmpty)
+chat.messages = []
+print(chat.isEmpty)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\nNew chat\nfalse\ntrue\n", (r.stdout, r.stderr)
+    for invalid in (source.replace("var isEmpty", "let isEmpty"),
+                    source.replace("print(chat.isEmpty)", "print(chat.isEmpty())"),
+                    source + "chat.historyMessageCount = 1"):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_initializer_labels():
     r = compiler("--lang=swift", "-e", """struct Marker: Equatable {
     init() {}
@@ -1054,6 +1081,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_struct_getters()
     check_initializer_labels()
     check_nested_structs()
     check_coding_keys()

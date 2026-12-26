@@ -262,7 +262,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
                type_name, m->name);
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
+    if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_generic)
         m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
                                    line);
@@ -1933,6 +1933,10 @@ SwVal sw_primary(SwiftParser *p) {
                         if (sd->fields[i].is_let) field.lv_var = NULL;
                         return field;
                     }
+                int mi = sw_struct_method_index(sd, tok.text);
+                if (mi >= 0 && sd->methods[mi].is_getter)
+                    return sw_value_call_method(p, self->type, sd->name, &sd->methods[mi],
+                                                sw_read_var(p, self), line);
             }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
@@ -2394,6 +2398,12 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         int mi = sw_struct_method_index(sd, field);
+        if (mi >= 0 && sd->methods[mi].is_getter) {
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                sw_die(line, "computed property '%s' is not callable", field);
+            v = sw_value_call_method(p, v.type, sd->name, &sd->methods[mi], v, line);
+            continue;
+        }
         if (mi >= 0 && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "<") && sd->methods[mi].is_generic)
             sw_die(line, "explicit generic arguments are not in the S8b subset");
