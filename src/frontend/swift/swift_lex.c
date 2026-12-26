@@ -425,12 +425,12 @@ static void sw_lex_number(SwLexer *l) {
             sw_die(t->line, "expected a base-%d digit after integer prefix", base);
     }
     int overflow = 0, n = 0;
-    int64_t value = 0;
+    uint64_t value = 0;
     while (sw_digit(s[l->pos]) < base || s[l->pos] == '_') {
         char c = s[l->pos++];
         if (c == '_') continue;
         int d = sw_digit(c);
-        if (value > (INT64_MAX - d) / base) overflow = 1;
+        if (value > (UINT64_MAX - d) / base) overflow = 1;
         else value = value * base + d;
         if (n < 63) t->text[n++] = c;
     }
@@ -463,8 +463,8 @@ static void sw_lex_number(SwLexer *l) {
     if (sw_is_id(s[l->pos])) sw_die(t->line, "invalid digit in base-%d integer literal", base);
     if (overflow) sw_die(t->line, "integer literal is too large");
     t->text[n] = 0;
-    t->value = value;
-    t->kind = SW_INT;
+    memcpy(&t->value, &value, sizeof(value));
+    t->kind = value > INT64_MAX ? SW_UINT : SW_INT;
 }
 
 void sw_next(SwLexer *l) {

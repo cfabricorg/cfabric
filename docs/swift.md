@@ -80,6 +80,7 @@ Integer literals accept decimal, binary (`0b`), octal (`0o`) and hexadecimal
 underscore separators, including in the fraction and exponent.
 Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
 The frontend uses the same 64-bit representation for `UInt` and `UInt64`.
+Typed unsigned literals accept the full range through `0xffff_ffff_ffff_ffff`.
 Integer shifts (`<<`, `>>`) reverse direction for negative counts. Shifting
 by 64 or more drops all original bits, preserving the sign for signed
 right shifts. The `UInt64` subset includes `min`, `max`, unsigned division, remainder,

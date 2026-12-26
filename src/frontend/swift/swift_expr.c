@@ -1872,11 +1872,11 @@ SwVal sw_primary(SwiftParser *p) {
         sw_next(&p->lex);
         return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_const(tok.value)}};
     }
-    if (tok.kind == SW_INT) {
+    if (tok.kind == SW_INT || tok.kind == SW_UINT) {
         sw_next(&p->lex);
         SwVal v;
         memset(&v, 0, sizeof(v));
-        v.type = 0;
+        v.type = tok.kind == SW_UINT ? sw_type_intern(p, SW_T_UINT64, 0, 0) : SW_TYPE_INT;
         v.n = 1;
         v.integer_literal = 1;
         v.w[0] = sw_const(tok.value);

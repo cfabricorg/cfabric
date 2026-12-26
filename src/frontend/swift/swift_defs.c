@@ -374,6 +374,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     } else if (literal.kind == SW_DOUBLE) {
         type = SW_TYPE_DOUBLE;
         if (minus) literal.value ^= INT64_MIN;
+    } else if (literal.kind == SW_UINT) {
+        if (minus || annotation < 0 || p->types[annotation].kind != SW_T_UINT64)
+            sw_die(literal.line, "integer literal is too large for Int");
+        type = annotation;
     } else if (literal.kind == SW_INT) {
         if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus)
             type = annotation;
@@ -928,7 +932,9 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     int inferred = -1;
     if (token.kind == SW_DOUBLE) {
         inferred = SW_TYPE_DOUBLE;
-    } else if (token.kind == SW_INT) {
+    } else if (token.kind == SW_INT || token.kind == SW_UINT) {
+        if (token.kind == SW_UINT && (type < 0 || p->types[type].kind != SW_T_UINT64))
+            sw_die(token.line, "integer literal is too large for Int");
         inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
     } else if (token.kind == SW_STR && !token.interp) {
         inferred = SW_TYPE_STRING;
@@ -2493,7 +2499,9 @@ static int sw_class_field_type(SwiftParser *p, SwClass *cd, int fi, int line) {
     }
     int inferred;
     int64_t value = 0;
-    if (p->lex.t.kind == SW_INT) {
+    if (p->lex.t.kind == SW_INT || p->lex.t.kind == SW_UINT) {
+        if (p->lex.t.kind == SW_UINT && (type < 0 || p->types[type].kind != SW_T_UINT64))
+            sw_die(p->lex.t.line, "integer literal is too large for Int");
         inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
         value = p->lex.t.value;
         sw_next(&p->lex);

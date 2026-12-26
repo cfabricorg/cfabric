@@ -1291,6 +1291,24 @@ print(Paths.directory.path)
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
+def check_unsigned_literals():
+    source = """struct Seeds {
+    static let high: UInt64 = 0xCBF2_9CE4_8422_2325
+    let low: UInt64 = 0x8422_2325_CBF2_9CE4
+}
+func seed(_ n: UInt64) -> UInt64 { return n }
+let limit: UInt64 = 18_446_744_073_709_551_615
+print(Seeds.high, Seeds().low, limit, seed(0x8000000000000000))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    expected = "14695981039346656037 9521211207457086692 18446744073709551615 9223372036854775808\n"
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for bad in ("let x: UInt64 = 18446744073709551616", "let x: UInt64 = 0x10000000000000000",
+                "let x: Int = 0x8000000000000000", "let x = 9223372036854775808"):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_static_generics():
     decl = """enum Search {
     static let offset = 2
@@ -3179,6 +3197,7 @@ def run_fast_tier(s2_cases):
     check_function_capacity()
     check_type_capacity()
     check_static_getters()
+    check_unsigned_literals()
     check_static_generics()
     check_characters()
     check_tuple_labels()

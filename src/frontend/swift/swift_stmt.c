@@ -1275,6 +1275,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
             if (sw_is_array(p, declared) && sw_is_array(p, value.type))
                 declared = value.type;
         } else {
+            if (value.integer_literal && value.type >= 0 && p->types[value.type].kind == SW_T_UINT64)
+                sw_die(line, "integer literal is too large for Int");
             if (value.type == SW_TYPE_EMPTY_ARRAY)
                 sw_die(line, "cannot infer element type of empty array");
             if (value.type < 0)
