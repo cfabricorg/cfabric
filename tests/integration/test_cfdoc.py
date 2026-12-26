@@ -47,6 +47,33 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(m["analysis"] == "failed" for m in json.loads(run("query", "modules", app)))
     rows = json.loads(run("--deps", "--format", "json", app))
     assert any(s["name"] == "py_quote" and "fixed fee" in s["comment"] for s in rows)
+    (app / "Model.ts").write_text("""export class Model extends Parent implements Printable {
+  private state?: Map<string, number>;
+  constructor(
+    private readonly profile: Profile = readProfile(),
+    readonly mode: string = "fast",
+  ) { this.state = new Map(); }
+  /** Format a value. */
+  static format<T>(
+    value: T,
+    settings: { convert: (v: T) => string },
+  ): string {
+    return settings.convert(value);
+  }
+  protected reset(): void {}
+}
+export class Sibling {
+  reset(): void {}
+}
+""")
+    methods = json.loads(run("query", "methods", "Model", app))
+    assert [s["name"] for s in methods] == ["constructor", "format", "reset"]
+    assert methods[0]["signature"].endswith('readonly mode: string = "fast",\n  )')
+    assert "private readonly profile: Profile = readProfile()" in methods[0]["signature"]
+    assert methods[1]["signature"].endswith("): string")
+    assert methods[1]["comment"] == "Format a value."
+    fields = [s for s in json.loads(run("--format", "json", app)) if s["kind"] == "property"]
+    assert [(s["name"], s["owner"]) for s in fields] == [("state", "Model")]
     theme = root / "theme.css"
     theme.write_text(":root { --accent: red }")
     run("--deps", "--css", theme, "-o", out, app)
@@ -56,6 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert set(re.findall("href='#([^']+)'", html)) <= set(re.findall("id='([^']+)'", html))
     run("--deps", "--format", "markdown", "-o", out, app)
     assert "Spec.quote" in (out / "index.md").read_text()
+    assert "constructor(\n        private readonly profile" in (out / "index.md").read_text()
     run("--deps", "--format", "info", "-o", out, app)
     assert "Node: Module 1" in (out / "index.info").read_text()
     run("--format", "invalid", app, ok=False)

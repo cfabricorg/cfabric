@@ -101,17 +101,73 @@ static char *identifier(char *p) {
     return p;
 }
 
+/* Collect a signature across physical lines. Stop before the implementation,
+ * keeping nested function types, defaults and object-shaped parameters. */
+static char *ts_signature(char *line, const char *rest, unsigned *continuation) {
+    size_t len = strlen(line);
+    if (len > 16384) return strdup(line);
+    char sig[16386];
+    memcpy(sig, line, len + 1);
+    int parens = 0, brackets = 0, braces = 0;
+    char quote = 0, last = 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = sig[i];
+        if (quote) {
+            if (c == '\\' && i + 1 < len)
+                i++;
+            else if (c == quote)
+                quote = 0;
+        } else if (c == '/' && sig[i + 1] == '/') {
+            len = i;
+            sig[i] = 0;
+        } else if (c == '"' || c == '\'' || c == '`')
+            quote = c;
+        else if (c == '(')
+            parens++;
+        else if (c == ')')
+            parens--;
+        else if (c == '[')
+            brackets++;
+        else if (c == ']')
+            brackets--;
+        else if (c == '{' && (parens || brackets || braces || last == ':'))
+            braces++;
+        else if (c == '}' && braces)
+            braces--;
+        else if (!parens && !brackets && !braces && (c == '{' || c == ';' || c == '}')) {
+            sig[i] = 0;
+            break;
+        }
+        if (i < len && !isspace((unsigned char)c)) last = c;
+        if (i + 1 >= len && (parens > 0 || brackets > 0 || braces > 0 || last == ':') && rest && *rest) {
+            size_t n = strcspn(rest, "\n");
+            if (len + n + 1 > 16384) break;
+            i = len;
+            sig[len++] = '\n';
+            memcpy(sig + len, rest, n);
+            len += n;
+            sig[len] = 0;
+            rest += n;
+            if (*rest) rest++;
+            (*continuation)++;
+        }
+    }
+    return strdup(trim(sig));
+}
+
 /* A deliberately limited declaration outline, never used for resolution. */
-static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, const char *owner) {
+static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, const char *owner,
+                    const char *rest, unsigned *continuation) {
     bool py = lang == CF_LANG_PYTHON;
     bool ts = lang == CF_LANG_TS || lang == CF_LANG_JS;
     bool rust = lang == CF_LANG_RUST || lang == CF_LANG_V;
     if (!py && !ts && !rust) return;
     char *p = line;
-    const char *mods[] = {"export ", "default ", "public ",   "private ", "static ",
-                          "async ",  "pub ",     "abstract ", NULL};
+    const char *mods[] = {"export ", "default ",  "public ",   "private ",  "protected ", "static ", "async ",
+                          "pub ",    "abstract ", "readonly ", "override ", "declare ",   NULL};
     for (int i = 0; mods[i]; i++)
         if (!strncmp(p, mods[i], strlen(mods[i]))) p = trim(p + strlen(mods[i]));
+    if (ts && *owner && (!strncmp(p, "get ", 4) || !strncmp(p, "set ", 4))) p = trim(p + 4);
     const char *kind = NULL;
     if (rust && !strncmp(p, "struct ", 7)) {
         kind = "struct";
@@ -141,16 +197,22 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
     char *end = identifier(p);
     if (end == p) return;
     char *after = end;
+    if (ts && (*after == '?' || *after == '!')) after++;
     while (isspace((unsigned char)*after))
         after++;
-    if (!strcmp(kind, "method") && *after != '(') return;
+    if (!strcmp(kind, "method") && *after != '(') {
+        if (ts && (*after == ':' || *after == '='))
+            kind = "property";
+        else if (!ts || *after != '<')
+            return;
+    }
     char *name = strndup(p, end - p);
     Symbol *s = add(tail, kind, name, owner, n);
     free(name);
-    s->signature = strndup(line, strcspn(line, "{;"));
+    s->signature = ts ? ts_signature(line, rest, continuation) : strndup(line, strcspn(line, "{;"));
     if (ts && !*owner && (!strcmp(kind, "interface") || !strcmp(kind, "class"))) {
         char *body = strchr(after, '{');
-        if (body) outline(&s->next, lang, trim(body + 1), n, s->name);
+        if (body) outline(&s->next, lang, trim(body + 1), n, s->name, rest, continuation);
     }
 }
 
@@ -260,7 +322,7 @@ static void c_outline(Symbol **tail, char *line, const char *rest, unsigned n, b
 
 static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
     char *copy = strdup(m->source), *cursor = copy, *comment = NULL;
-    unsigned n = 0;
+    unsigned n = 0, continuation = 0;
     const char *owner = "";
     int depth = 0;
     bool block = false;
@@ -272,6 +334,8 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
         if (cursor) *cursor++ = 0;
         n++;
         char *p = trim(line);
+        bool in_signature = continuation != 0;
+        if (in_signature) continuation--;
         if (block || !strncmp(p, "//", 2) || !strncmp(p, "/*", 2) || (lang == CF_LANG_PYTHON && *p == '#')) {
             if (!block) {
                 block = p[1] == '*';
@@ -309,7 +373,8 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
         if (lang != CF_LANG_C) {
             while (*tail)
                 tail = &(*tail)->next;
-            if (depth == 0 || (*owner && depth == 1)) outline(tail, lang, p, n, owner);
+            if (!in_signature && (depth == 0 || (*owner && depth == 1)))
+                outline(tail, lang, p, n, owner, cursor, &continuation);
             current = *tail;
             if (lang == CF_LANG_TS || lang == CF_LANG_JS || lang == CF_LANG_RUST || lang == CF_LANG_V) {
                 for (char *q = p; *q; q++)
