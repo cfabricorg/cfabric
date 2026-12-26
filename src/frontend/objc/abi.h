@@ -14,6 +14,8 @@ typedef struct {
 
 static inline const CfObjcMethod *cf_objc_method(const char *selector, const char *cls) {
     static const CfObjcMethod methods[] = {
+        {"alloc", "NSString", '@', ""},
+        {"initWithBytes:length:encoding:", NULL, '@', "*QQ"},
         {"stringWithUTF8String:", "NSString", '@', "*"},
         {"numberWithLong:", "NSNumber", '@', "q"},
         {"numberWithDouble:", "NSNumber", '@', "d"},

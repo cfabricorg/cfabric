@@ -3026,7 +3026,7 @@ static int write_hosted(const char *input, const char *output, bool object,
             } else
 #endif
             {
-                char *args[13];
+                char *args[16];
                 int n = 0;
                 args[n++] = "cc";
                 if (par_rt_path[0]) args[n++] = "-O2";
@@ -3034,6 +3034,17 @@ static int write_hosted(const char *input, const char *output, bool object,
                 args[n++] = "-pie";
 #endif
                 args[n++] = object_path;
+#ifdef __APPLE__
+                if (host_lang == CF_LANG_SWIFT) {
+                    for (unsigned i = 0; i < g_cf.extern_count; i++) {
+                        if (strcmp(g_cf.externs[i].name, "objc_msgSend")) continue;
+                        args[n++] = "-lobjc";
+                        args[n++] = "-framework";
+                        args[n++] = "Foundation";
+                        break;
+                    }
+                }
+#endif
                 if (par_rt_path[0]) args[n++] = par_rt_path;
                 if (core_object[0]) args[n++] = core_object;
                 args[n++] = "-o";

@@ -69,6 +69,8 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "NSString"))
+        return sw_type_intern(p, SW_T_NSSTRING, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSLock"))
         return sw_type_intern(p, SW_T_LOCK, 0, 0);
     if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
@@ -116,7 +118,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_URL || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_URL || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -954,6 +956,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");
     else if (ty->kind == SW_T_DURATION) snprintf(out, cap, "Duration");
+    else if (ty->kind == SW_T_NSSTRING) snprintf(out, cap, "NSString");
     else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "NSLock");
     else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");
     else if (ty->kind == SW_T_OPTIONAL) {

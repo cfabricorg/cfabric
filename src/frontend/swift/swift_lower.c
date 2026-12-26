@@ -612,7 +612,12 @@ int sw_extern_id(SwiftParser *p, const char *name, CType ret,
 uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret,
                                const uint16_t *args, uint8_t nparams,
                                const CType *ptypes, int line) {
-    int eid = sw_extern_id(p, name, ret, nparams, ptypes);
+    (void)line;
+    return sw_call_import(p, sw_extern_id(p, name, ret, nparams, ptypes), args);
+}
+
+uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args) {
+    uint8_t nparams = g_cf.externs[eid].num_params;
     for (uint8_t i = 0; i < nparams; i++) {
         uint16_t an = sw_node(OP_ARG, 0, i, args[i], WIRE_NONE,
                               WIRE_NONE, 8);
@@ -622,7 +627,6 @@ uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret,
                             WIRE_NONE, WIRE_NONE, eid);
     g_cf.nodes[call].next = 0;
     p->core->has_calls = true;
-    (void)line;
     return call;
 }
 

@@ -70,3 +70,13 @@ OBJC
 [ "$("$dir/pool")" = 5 ]
 "$cf" --objc-compiler=cfabric -DEXPECTED=5 "$dir/main.m"
 "$cf" --lang=objc --objc-compiler=cfabric -e 'int main(void) { @autoreleasepool { return [@"abc" length] != 3; } }'
+cat > "$dir/string.swift" <<'SWIFT'
+import Foundation
+let s = NSString(string: "A😀é")
+print(s.length)
+print(NSString(string: "").length)
+SWIFT
+expected=$(printf '4\n0')
+[ "$("$cf" "$dir/string.swift")" = "$expected" ]
+"$cf" -o "$dir/string" "$dir/string.swift"
+[ "$("$dir/string")" = "$expected" ]

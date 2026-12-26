@@ -1,4 +1,5 @@
 #include "swift_internal.h"
+#include "swift_objc.inc"
 
 
 
@@ -1857,6 +1858,17 @@ SwVal sw_primary(SwiftParser *p) {
             sw_expect_sym(p, ")");
             return sw_make_uuid(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "NSString") && sw_accept_sym(p, "(")) {
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "string"))
+                sw_die(line, "expected NSString(string:)");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            SwVal text = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (!sw_is_string(p, text.type)) sw_die(line, "NSString requires a String");
+            return (SwVal){.type = sw_type_intern(p, SW_T_NSSTRING, 0, 0),
+                           .n = 2, .w = {text.w[0], text.w[1]}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "NSLock") &&
             p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             sw_expect_sym(p, "(");
@@ -2314,6 +2326,11 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
             v = sw_dict_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_NSSTRING) {
+            if (strcmp(field, "length")) sw_die(line, "unsupported NSString member '%s'", field);
+            v = sw_nsstring_length(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK) {

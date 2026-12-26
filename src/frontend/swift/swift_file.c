@@ -17,7 +17,7 @@ static void require_valid(uint16_t valid, int line) {
 
 /* Swift String and Data carry one byte per word. POSIX expects contiguous
  * bytes. Only file names are NUL terminated, and must not contain NULs. */
-static uint16_t packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
+uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
     int limit = path ? p->string_limit : SW_MAX_LONG_STRING;
     require_valid(compare(CC_LE, value.w[1], sw_const(limit)), line);
     uint16_t buf = sw_stack_buffer(p, limit + path);
@@ -84,7 +84,7 @@ SwVal sw_file_handle(SwiftParser *p, int line) {
     if (url.type < 0 || p->types[url.type].kind != SW_T_URL) sw_die(line, "expected a file URL");
     uint16_t slot = sw_alloc_words(p, 1, "FileHandle", line);
     /* Darwin O_WRONLY | O_CLOEXEC. Open an existing file without truncation. */
-    uint16_t args[] = {packed_bytes(p, url, 1, line), sw_const(0x1000001)};
+    uint16_t args[] = {sw_packed_bytes(p, url, 1, line), sw_const(0x1000001)};
     CType params[] = {pointer_type, fd_type};
     uint16_t fd = sw_extern_call(p, "open", fd_type, args, 2, params, line);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, fd, 0);
@@ -94,7 +94,7 @@ SwVal sw_file_handle(SwiftParser *p, int line) {
 /* A short write advances the buffer. Zero progress and errors terminate
  * the loop, leaving the success flag clear. */
 static uint16_t write_data(SwiftParser *p, uint16_t fd, SwVal data, int line) {
-    uint16_t buf = packed_bytes(p, data, 0, line);
+    uint16_t buf = sw_packed_bytes(p, data, 0, line);
     unsigned offset = sw_new_slot(p->core);
     sw_write_slot(offset, sw_const(0));
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
