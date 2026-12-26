@@ -3404,6 +3404,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             mg_text_eq(id.text, id.text_len, "unstable") ||
             mg_text_eq(id.text, id.text_len, "rustc_const_stable") ||
             mg_text_eq(id.text, id.text_len, "rustc_const_unstable") ||
+            mg_text_eq(id.text, id.text_len, "rustc_allow_const_fn_unstable") ||
             (id.text_len == 3 && memcmp(id.text, "doc", 3) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
             (id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||
