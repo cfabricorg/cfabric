@@ -114,3 +114,55 @@ bool __cf_ts_emit(CfTsAny *self, CfTsAny *name, CfTsAny *args) {
     __cf_ts_any_release(snapshot);
     return count != 0;
 }
+
+/* The two listeners share a promise, without a back-reference to the
+ * emitter. Whichever fires first removes the other registration. */
+static void cf_ts_drain_jobs(void);
+static CfTsAny *cf_ts_argument(CfTsAny *args, size_t i);
+
+static CfTsAny *cf_ts_complete_event(CfTsAny *promise, CfTsAny *self, CfTsAny *value, bool rejected) {
+    TsPromise *p = (TsPromise *)promise;
+    if (!p->pump) return __cf_ts_any_empty(false);
+    p->pump = 0;
+    p->rejected = rejected;
+    __cf_ts_any_release(p->result);
+    p->result = __cf_ts_any_retain(value);
+    CfTsAny *list = cf_ts_events(self);
+    for (size_t i = list->as.collection->length; i; i--) {
+        CfTsAny *fn = cf_ts_at(cf_ts_at(list, i-1), 1);
+        if (((TsAggregate *)fn)->events == promise) cf_ts_event_remove(list, i-1);
+    }
+    return __cf_ts_any_empty(false);
+}
+
+static CfTsAny *cf_ts_event_success(CfTsAny *promise, CfTsAny *self, CfTsAny *args) {
+    return cf_ts_complete_event(promise, self, args, false);
+}
+
+static CfTsAny *cf_ts_event_failure(CfTsAny *promise, CfTsAny *self, CfTsAny *args) {
+    return cf_ts_complete_event(promise, self, cf_ts_argument(args, 0), true);
+}
+
+static CfTsAny *cf_ts_event_once(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
+    CfTsAny *emitter = cf_ts_argument(args, 0), *name = cf_ts_argument(args, 1);
+    if (emitter->tag != CF_TS_OBJECT || !((TsAggregate *)emitter)->events ||
+        ((TsAggregate *)emitter)->events->tag != CF_TS_ARRAY || ((TsAggregate *)emitter)->callback ||
+        name->tag != CF_TS_STRING) return cf_ts_type_error("expected EventEmitter and event name");
+    /* An event can arrive before await or from a queued job. No background
+     * event loop exists, so report an unsettled wait if jobs run out. */
+    CfTsAny *error = cf_ts_native_error("Error", "event did not fire during native execution");
+    CfTsAny *promise = __cf_ts_promise(error, true);
+    __cf_ts_any_release(error);
+    ((TsPromise *)promise)->pump = cf_ts_drain_jobs;
+    CfTsAny *fn = __cf_ts_closure(cf_ts_event_success, promise);
+    __cf_ts_any_release(__cf_ts_listen(emitter, name, fn, 1));
+    __cf_ts_any_release(fn);
+    if (!cf_ts_node_equal(name->as.string, "error")) {
+        CfTsAny *key = cf_ts_box_owned_string(cf_ts_node_text("error"));
+        fn = __cf_ts_closure(cf_ts_event_failure, promise);
+        __cf_ts_any_release(__cf_ts_listen(emitter, key, fn, 1));
+        __cf_ts_any_release(fn);
+        __cf_ts_any_release(key);
+    }
+    return promise;
+}

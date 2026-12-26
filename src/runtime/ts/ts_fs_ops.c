@@ -320,6 +320,14 @@ static CfTsAny *cf_ts_fs_module, *cf_ts_fsp_module, *cf_ts_path_module, *cf_ts_s
 static CfTsAny *cf_ts_readline_interface(CfTsAny *method, CfTsAny *self, CfTsAny *args);
 
 CfTsAny *__cf_ts_node_namespace(const CfTsString *name) {
+    if (cf_ts_node_equal(name, "node:events")) {
+        static CfTsAny *module;
+        if (!module) {
+            module = __cf_ts_any_object();
+            cf_ts_builtin_method(module, "once", cf_ts_event_once);
+        }
+        return __cf_ts_any_retain(module);
+    }
     if (cf_ts_node_equal(name, "node:readline")) {
         static CfTsAny *module;
         if (!module) {

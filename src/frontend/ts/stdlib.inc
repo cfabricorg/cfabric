@@ -41,7 +41,7 @@ static const TsBuiltinModule stdlib_modules[] = {
     {"node:readline", "readline", readline_methods, 1, parse_readline_call},
     {"node:stream", "stream", stream_methods, 1, parse_stream_call},
     {"node:fs/promises", "fs/promises", fsp_methods, sizeof(fsp_methods) / sizeof(*fsp_methods), parse_fsp_call},
-    {"node:events", "events", NULL, 0, NULL},
+    {"node:events", "events", event_exports, 1, parse_event_call},
     {"node:crypto", "crypto", crypto_methods, sizeof(crypto_methods) / sizeof(*crypto_methods), parse_crypto_call},
     {"node:util", "util", util_methods, sizeof(util_methods) / sizeof(*util_methods), parse_util_call},
     {"node:buffer", "buffer", buffer_exports, sizeof(buffer_exports) / sizeof(*buffer_exports), parse_buffer_export},
@@ -66,7 +66,7 @@ static uint32_t load_builtin(TsParser *p, CfStr spec, int line) {
         uint32_t parent = p->file, id = file_count++;
         files[id] = (TsFile){.path = module->name};
         p->file = id;
-        if (!module->lower) register_event_class(p, line);
+        if (module->lower == parse_event_call) register_event_class(p, line);
         else bind_name(p, (TsToken){CF_STR_LIT("default"), TS_DEFAULT, line}, TS_NAMESPACE, id, true);
         if (module->lower == parse_fs_call) register_dirent_class(p, line);
         if (module->lower == parse_path_call)

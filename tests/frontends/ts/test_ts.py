@@ -2982,6 +2982,19 @@ def test_packages():
 
 def test_settled_promises():
     run("--lang=ts", "-e", """
+        import {once, EventEmitter} from "node:events";
+        const bus = new EventEmitter();
+        const ready = once(bus, "ready");
+        bus.emit("ready", "ok", 42);
+        console.log((await ready).join(" "), bus.listenerCount("error"));
+        const wait = once(bus, "drain");
+        bus.emit("error", new Error("failed"));
+        try { await wait; } catch (e) { console.log(e.message, bus.listenerCount("drain")); }
+        const queued = once(bus, "error");
+        queueMicrotask(() => bus.emit("error", 7));
+        console.log((await queued)[0]);
+    """, stdout="ok 42 0\nfailed 0\n7\n")
+    run("--lang=ts", "-e", """
         async function collect() {
             let sum = 0;
             for await (const x of [Promise.resolve(2), 3]) sum += x;

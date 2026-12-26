@@ -108,10 +108,12 @@ typedef struct {
     TsTable *table;
 } TsAggregate;
 
+typedef void (*TsPromisePump)(void);
 typedef struct {
     CfTsAny value;
     CfTsAny *result;
     bool rejected;
+    TsPromisePump pump;
 } TsPromise;
 
 CfTsString *cf_ts_new_string(size_t length);

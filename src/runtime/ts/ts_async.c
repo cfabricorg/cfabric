@@ -54,6 +54,7 @@ CfTsAny *__cf_ts_promise_all(CfTsAny *iterable) {
 CfTsAny *__cf_ts_promise_chain(CfTsAny *promise, CfTsString *op, CfTsAny *args) {
     if (promise->tag != CF_TS_PROMISE) return cf_ts_type_error("expected a promise");
     TsPromise *p = (TsPromise *)promise;
+    if (p->pump) p->pump();
     bool caught = cf_ts_node_equal(op, "catch");
     bool cleanup = cf_ts_node_equal(op, "finally");
     CfTsAny *fn = cf_ts_argument(args, p->rejected && !caught && !cleanup ? 1 : 0);

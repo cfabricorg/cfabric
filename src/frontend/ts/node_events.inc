@@ -1,5 +1,11 @@
 /* Both the default export and EventEmitter refer to the same built-in
  * class. Inherited methods and class fields can share the dynamic path. */
+static const char *const event_exports[] = {"once"};
+
+static TsValue parse_event_call(TsParser *p, uint32_t method, int line) {
+    return node_member(p, "node:events", event_exports[method], line);
+}
+
 static uint32_t emitter_class;
 static bool is_emitter_class(uint32_t id);
 static void register_event_class(TsParser *p, int line);
