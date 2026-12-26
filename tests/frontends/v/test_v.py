@@ -364,6 +364,20 @@ fn main() {
     mut f := 0.0
     for _ in 0 .. 10 { f += 0.1 }
     assert f < 1.0
+    mut counter := 0
+    mut total := 0
+    for counter < 19 {
+        total += counter & 7
+        counter++
+    }
+    assert counter == 19 && total == 59
+    for counter < 19 { counter++ }
+    assert counter == 19
+    for counter < 40 {
+        if counter == 23 { break }
+        counter++
+    }
+    assert counter == 23
     println(sum)
 }
 """

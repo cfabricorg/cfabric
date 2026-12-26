@@ -12,6 +12,73 @@ static CF_SCRATCH(uint8_t, s_glob_ldepth, MAX_NODES);
 /* Range-add scratch for the loop-depth sweep (see pass_hoist_global_addrs). */
 static CF_SCRATCH(int32_t, s_glob_diff, MAX_NODES + 1);
 
+/* A top-tested loop with a known first iteration can test the updated
+ * counter on its back edge. Only accept one straight-line body and an
+ * immediately following exit. The caller has counted direct label uses
+ * and ruled out indirect entry. */
+static bool rotate_counted_loop(uint32_t start, uint32_t hdr, uint32_t end, uint32_t *budget) {
+    Node *nodes = g_cf.nodes;
+    uint32_t rd = hdr + 1;
+    while (rd < end && (nodes[rd].flags & FLAG_DEAD)) rd++;
+    if (rd == end || nodes[rd].op != OP_FFLOP_RD) return false;
+    uint32_t test = rd + 1;
+    while (test < end && (nodes[test].flags & FLAG_DEAD)) test++;
+    if (test == end || nodes[test].op != OP_BR_CMP_IMM || nodes[test].in0 != rd ||
+        (nodes[test].aux != CC_GE && nodes[test].aux != CC_HS) ||
+        nodes[test].next > 4095 || nodes[test].next == 0) return false;
+
+    int slot = nodes[rd].imm;
+    bool enters = false;
+    for (uint32_t j = hdr; j > start && hdr - j < 32;) {
+        Node *n = &nodes[--j];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_LABEL || is_opt_branch(n->op) || n->op == OP_RET ||
+            n->op == OP_CORE_TAIL) break;
+        if (n->op != OP_FFLOP_WR || n->imm != slot) continue;
+        const Node *value = &nodes[n->in0];
+        if (value->op == OP_CONST)
+            enters = (uint64_t)g_cf.consts[value->imm] < nodes[test].next;
+        break;
+    }
+    if (!enters) return false;
+
+    uint16_t update = WIRE_NONE;
+    uint32_t back = test + 1;
+    for (; back < end && back - test <= 64; back++) {
+        const Node *n = &nodes[back];
+        if (n->flags & FLAG_DEAD) continue;
+        if (n->op == OP_JMP) break;
+        if (is_opt_branch(n->op) || n->op == OP_LABEL || n->op == OP_RET ||
+            n->op == OP_CORE_TAIL || cf_op_is_inline_asm(n->op)) return false;
+        if (n->op == OP_FFLOP_WR && n->imm == slot) {
+            if (update != WIRE_NONE) return false;
+            update = n->in0;
+            if (nodes[update].op != OP_ADD_IMM || nodes[update].imm != 1 ||
+                nodes[update].in0 != rd) return false;
+        }
+    }
+    if (back == end || back - test > 64 || nodes[back].op != OP_JMP || nodes[back].imm != nodes[hdr].imm ||
+        update == WIRE_NONE) return false;
+    uint32_t exit = back + 1;
+    while (exit < end && (nodes[exit].flags & FLAG_DEAD)) exit++;
+    if (exit == end || nodes[exit].op != OP_LABEL || nodes[exit].imm != nodes[test].imm)
+        return false;
+    /* The old header read on the final failed test disappears. */
+    if (end - exit > *budget) return false;
+    *budget -= end - exit;
+    for (uint32_t j = exit; j < end; j++) {
+        const Node *n = &nodes[j];
+        if (!(n->flags & FLAG_DEAD) && (n->in0 == rd || n->in1 == rd || n->in2 == rd))
+            return false;
+    }
+    nodes[back] = nodes[test];
+    nodes[back].aux = invert_cc(nodes[test].aux);
+    nodes[back].in0 = update;
+    nodes[back].imm = nodes[hdr].imm;
+    nodes[test].flags |= FLAG_DEAD;
+    return true;
+}
+
 /* ============================================================================
  * Pass: General 4x Runtime Inner-Loop Unrolling (pass_loop_unroll)
  *
@@ -28,6 +95,10 @@ static bool pass_loop_unroll(IPCore *core) {
     if (end <= start) return false;
     if (end - start + 256 >= INLINE_BUF_CAP) return false;
 
+    bool rotate = !CF_DEBUG && !(g_cf.cli_flags & CLI_DENSITY) &&
+                  (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
+    bool rotated = false;
+    uint32_t budget = 2 * (end - start); /* Bound total live-out scanning. */
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if (!(n->flags & FLAG_DEAD) && n->op == OP_LABEL) {
@@ -37,6 +108,7 @@ static bool pass_loop_unroll(IPCore *core) {
     }
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
+        if (n->op == OP_SWITCH_TBL || n->op == OP_JMP_IND) rotate = false;
         if (!(n->flags & FLAG_DEAD) && is_opt_branch(n->op)) {
             s_opt_lbl_uses[n->imm]++;
         }
@@ -50,6 +122,7 @@ static bool pass_loop_unroll(IPCore *core) {
         if (n.flags & FLAG_DEAD) { s_caller_map[i] = WIRE_NONE; continue; }
 
         if (n.op == OP_LABEL && s_opt_lbl_uses[n.imm] == 1 && out_cnt + 180 < INLINE_BUF_CAP) {
+            if (rotate && budget) rotated |= rotate_counted_loop(start, i, end, &budget);
             uint32_t hdr_lbl = (uint32_t)n.imm;
             uint32_t back = 0;
             uint32_t live_cnt = 0;
@@ -256,8 +329,7 @@ static bool pass_loop_unroll(IPCore *core) {
         rewrite_node(out_cnt++, n, i);
     }
 
-    if (!did_any) return false;
-    if (g_cf.node_count + out_cnt >= MAX_NODES) return false;
+    if (!did_any || g_cf.node_count + out_cnt >= MAX_NODES) return rotated;
     uint32_t new_start = g_cf.node_count;
     if (CF_DEBUG) commit_debug_lines(new_start, out_cnt);
     for (uint32_t k = 0; k < out_cnt; k++) {
