@@ -573,3 +573,9 @@ Node. It runs the CLI on three inputs and checks the package's four
 examples and sixteen tests. A small Tape adapter enforces the assertion
 counts and strict equality checks in the original JavaScript test files.
 The runner uses local sources and installs no dependencies.
+
+Use `--env-replace /path/to/node_modules/@pnpm/config.env-replace` to
+include the original TypeScript spec from version 1.1.0. The runner
+prepends a synchronous Jest adapter, compiles the reference with `tsc`
+and runs it with Node. The eight cases cover regular expression captures,
+escaped placeholders, fallback values and missing-variable exceptions.

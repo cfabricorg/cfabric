@@ -38,12 +38,12 @@ def run(*args, cwd):
     return result.stdout
 
 
-def compare(work, source, reference, cases):
+def compare(work, source, reference, cases, reference_source=None):
     exe = work / "native"
     run(COMPILER, "--lang=ts", "--exe", "-o", exe, source, cwd=work)
     matched = []
     for args in cases:
-        expected = run(*reference, source, *args, cwd=work)
+        expected = run(*reference, reference_source or source, *args, cwd=work)
         if not expected:
             raise RuntimeError(f"No reference output from {source} {args}")
         for command in [(COMPILER, "--lang=ts", source), (exe,)]:
@@ -94,19 +94,71 @@ def stable(work, package):
     print(f"{manifest['name']} passed {total} tests and {len(examples)} examples")
 
 
+# Only the synchronous Jest methods used in the original spec.
+JEST = """
+const test: any = (name: string, fn: any) => {
+    fn();
+    console.log("ok", name);
+};
+test.each = (rows: string[][]) => (name: string, fn: any) => {
+    for (const row of rows) {
+        fn(row[0], row[1]);
+        console.log("ok", row[0]);
+    }
+};
+function expect(actual: any): any {
+    return {
+        toEqual: (expected: string) => {
+            if (actual !== expected) throw new Error("expected " + expected + ", got " + actual);
+        },
+        toThrow: (expected: string) => {
+            try { actual(); } catch (e) {
+                if (e.message.includes(expected)) return;
+                throw e;
+            }
+            throw new Error("expected an exception");
+        }
+    };
+}
+"""
+
+
+def env_replace(work, package):
+    manifest = json.loads((package / "package.json").read_text())
+    if (manifest["name"], manifest["version"]) != ("@pnpm/config.env-replace", "1.1.0"):
+        raise ValueError("Expected @pnpm/config.env-replace 1.1.0")
+    src = work / "env-replace.spec.ts"
+    src.write_text(JEST + (package / src.name).read_text())
+    shutil.copyfile(package / "env-replace.ts", work / "env-replace.ts")
+    # Keep tsc independent of ambient @types from the parent checkout.
+    (work / "types").mkdir()
+    (work / "env.d.ts").write_text(
+        "declare namespace NodeJS { interface ProcessEnv { [key: string]: string | undefined; } }")
+    run("tsc", "--module", "commonjs", "--target", "es2020", "--typeRoots", "types",
+        "--outDir", "compiled", src, "env.d.ts", cwd=work)
+    js = work / "compiled/env-replace.spec.js"
+    output, = compare(work, src, ["node"], [()], reference_source=js)
+    if sum(line.startswith(b"ok ") for line in output.splitlines()) != 8:
+        raise RuntimeError("Expected all eight environment substitution tests")
+    print(f"{manifest['name']} passed 8 tests")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--utfmt", type=Path, help="utfmt checkout with ts/main.ts")
     parser.add_argument("--stable", type=Path, help="fast-json-stable-stringify 2.1.0 package")
+    parser.add_argument("--env-replace", type=Path, help="@pnpm/config.env-replace 1.1.0 package")
     args = parser.parse_args()
     if not any(vars(args).values()):
-        parser.error("select an upstream checkout with --utfmt or --stable")
+        parser.error("select at least one upstream checkout")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp).resolve()
         if args.utfmt:
             utfmt(work, args.utfmt.resolve())
         if args.stable:
             stable(work, args.stable.resolve())
+        if args.env_replace:
+            env_replace(work, args.env_replace.resolve())
 
 
 if __name__ == "__main__":
