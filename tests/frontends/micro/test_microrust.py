@@ -1024,6 +1024,12 @@ def test_slice_rest():
 
 
 def test_decl_macros():
+    args = ", ".join(f"$arg{i}:expr" for i in range(40))
+    values = ", ".join(str(i) for i in range(40))
+    run_rs(f"""
+        macro_rules! many {{ ({args}) => {{ $arg3 + $arg39 }} }}
+        fn main() -> i32 {{ many!({values}) - 42 }}
+    """)
     run_rs("""
         macro_rules! def {
             ($name:tt; $body:tt;) => { fn value() -> i32 $body }

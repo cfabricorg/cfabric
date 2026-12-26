@@ -5208,8 +5208,22 @@ typedef struct MacroRow {
     const char *crate_name;
     size_t index;
     size_t count;
-    MacroBinding bindings[16];
+    int capacity;
+    MacroBinding *bindings;
 } MacroRow;
+
+static void macro_bind(RsArena *arena, MacroRow *row, MacroBinding binding) {
+    if (row->count == (size_t)row->capacity) {
+        if (!row->capacity) {
+            row->capacity = 1;
+            row->bindings = rs_alloc(arena, sizeof(binding));
+        } else {
+            row->bindings = mg_grow(arena, row->bindings, &row->capacity,
+                                    sizeof(binding), 1, 1);
+        }
+    }
+    row->bindings[row->count++] = binding;
+}
 
 static char *macro_write_doc(char *out, const char *start, const char *end) {
     memcpy(out, "doc = \"", 7);
@@ -5226,7 +5240,7 @@ static char *macro_write_doc(char *out, const char *start, const char *end) {
 static bool macro_doc_line(RsArena *arena, const char **pattern, const char *stop,
                            const char **cursor, MacroRow *row) {
     const char *p = *pattern;
-    if (*p != '#' || row->count == 16) return false;
+    if (*p != '#') return false;
     p = macro_space(p + 1);
     if (*p != '[') return false;
     p = macro_space(p + 1);
@@ -5254,7 +5268,7 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     char *out = value;
     out = macro_write_doc(out, start, end);
     if (literal) value += 6; /* omit the doc = prefix */
-    row->bindings[row->count++] = (MacroBinding){name, value, n, (size_t)(out - value), false};
+    macro_bind(arena, row, (MacroBinding){name, value, n, (size_t)(out - value), false});
     *cursor = end;
     *pattern = p + 1;
     return true;
@@ -5381,7 +5395,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         pat = macro_ident_end(pat);
         size_t len = (size_t)(pat - name);
         pat = macro_space(pat);
-        if (!len || *pat != ':' || row->count == 16) return false;
+        if (!len || *pat != ':') return false;
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
@@ -5403,7 +5417,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             doc[1] = '[';
             char *finish = macro_write_doc(doc + 2, line, arg);
             *finish++ = ']';
-            row->bindings[row->count++] = (MacroBinding){name, doc, len, (size_t)(finish - doc), true};
+            macro_bind(arena, row, (MacroBinding){name, doc, len, (size_t)(finish - doc), true});
             continue;
         }
         if (mg_text_eq(kind, kind_len, "meta") && ((pat == stop && repeating) || *pat == ',' || *pat == ';')) {
@@ -5510,7 +5524,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
          * tokens when forwarding a stream through $($token:tt)*. */
         if (token_tree && repeating) last = macro_space(arg);
         else while (last > value && isspace((unsigned char)last[-1])) last--;
-        row->bindings[row->count++] = (MacroBinding){name, value, len, (size_t)(last - value), token_tree};
+        macro_bind(arena, row, (MacroBinding){name, value, len, (size_t)(last - value), token_tree});
     }
 }
 
