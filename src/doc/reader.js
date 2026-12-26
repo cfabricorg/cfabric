@@ -88,20 +88,33 @@ function* referenceLines(text, name, declaration, python, field = false) {
     }
 }
 
-function references(symbol, declaration) {
+function sourceActions(source) {
+    const actions = document.createElement('span');
+    actions.className = 'source-actions';
+    source.replaceWith(actions);
+    actions.append(source);
+    return actions;
+}
+
+function references(symbol, declaration, controls) {
     const member = memberKinds.has(symbol.kind);
     const name = member ? symbol.name.split('.').pop() : symbol.name;
     const field = symbol.kind === 'field' || symbol.kind === 'property';
-    const panel = document.createElement('details');
+    const panel = document.createElement('div');
     panel.className = 'references';
-    const summary = label('summary', 'References');
-    summary.setAttribute('aria-label', 'References to ' + symbol.name);
-    panel.append(summary);
+    panel.hidden = true;
+    const toggle = label('button', 'References');
+    toggle.className = 'reference-toggle';
+    toggle.setAttribute('aria-label', 'References to ' + symbol.name);
+    toggle.setAttribute('aria-expanded', 'false');
+    controls.append(toggle);
     const origin = declaration.querySelector('a').hash.slice(1).split('L');
-    panel.ontoggle = async () => {
-        if (!panel.open) return;
-        panel.ontoggle = null;
-        summary.textContent = 'Finding references…';
+    toggle.onclick = async () => {
+        panel.hidden = !panel.hidden;
+        toggle.setAttribute('aria-expanded', String(!panel.hidden));
+        if (panel.hidden || panel.childElementCount) return;
+        const status = label('p', 'Finding references…');
+        panel.append(status);
         const hits = [];
         for (const [section, file] of bySection) {
             if (!panel.isConnected) return;
@@ -109,7 +122,7 @@ function references(symbol, declaration) {
                 try {
                     await load(+section.dataset.part);
                 } catch {
-                    summary.textContent = 'Cannot search references. Check the offline part files.';
+                    status.textContent = 'Cannot search references. Check the offline part files.';
                     return;
                 }
             }
@@ -117,8 +130,8 @@ function references(symbol, declaration) {
             for (const hit of referenceLines(sourceText(section), name, skip, file.name.endsWith('.py'), field))
                 hits.push({...hit, file});
         }
-        summary.textContent = 'References (' + hits.length + ')';
-        panel.append(label('p', 'Source lines matching this name. Unrelated symbols with the same name may appear.'));
+        toggle.textContent = 'References (' + hits.length + ')';
+        status.textContent = 'Source lines matching this name. Unrelated symbols with the same name may appear.';
         const more = label('button', 'Show more');
         let offset = 0;
         function page() {
@@ -150,7 +163,7 @@ function readClass(file, type, target) {
     markSymbol(title, type.kind);
     const line = declaration.querySelector('a').cloneNode(true);
     line.textContent = 'Source · ' + line.textContent;
-    line.className = 'source-link';
+    const controls = sourceActions(line);
     const code = label('code', declaration.querySelector('code').textContent);
     // Resolve local types even when other packages reuse the same name.
     const nearby = new Map();
@@ -159,7 +172,7 @@ function readClass(file, type, target) {
             nearby.set(s.name, nearby.has(s.name) ? null : s.id);
     }
     highlight(code, type.id, nearby);
-    heading.append(crumb, line, label('small', type.kind), title, code);
+    heading.append(crumb, controls, label('small', type.kind), title, code);
     const intro = declaration.querySelector('p');
     if (intro) heading.append(intro.cloneNode(true));
 
@@ -224,10 +237,10 @@ function readClass(file, type, target) {
             source.title = 'View source for ' + name;
             const signature = label('code', sig.replace(/\n  /g, '\n'));
             highlight(signature, type.id, nearby, name.split('.').pop());
-            row.append(anchor, signature, source);
+            row.append(anchor, signature, sourceActions(source));
             const comment = article.querySelector('p');
             if (comment) row.append(comment.cloneNode(true));
-            row.append(references(s, article));
+            row.append(references(s, article, source.parentNode));
             rows.push({row, category, entry: s, text: (sig + ' ' + (comment?.textContent || '')).toLowerCase()});
             block.append(row);
         }
@@ -249,7 +262,7 @@ function readClass(file, type, target) {
         if (members.length && bar.getBoundingClientRect().top <= 0) body.scrollIntoView();
     }
     search.oninput = () => select(focus);
-    reader.replaceChildren(heading, references(type, declaration));
+    reader.replaceChildren(heading, references(type, declaration, controls));
     if (members.length) reader.append(bar, body);
     else if (type.kind !== 'enum') reader.append(label('p', 'No members indexed for this declaration. Open the source to inspect it.'));
     reader.hidden = false;

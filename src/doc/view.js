@@ -236,7 +236,7 @@ function openActions(word, items, from) {
             const source = article.querySelector('a');
             links.append(ref('View documentation', symbol.id), ref('Go to definition', source.hash.slice(1)),
                 ref('Open file', file.id));
-            item.append(signature, links, references(symbol, article));
+            item.append(signature, links, references(symbol, article, links));
         };
         item.open = choices.length === 1;
     }
@@ -387,7 +387,10 @@ async function show(section, line) {
     for (const entry of file.symbols) {
         const article = document.getElementById(entry.id);
         if (entry.kind === 'function') {
-            if (!article.querySelector('.references')) article.append(references(entry, article));
+            if (!article.querySelector('.references')) {
+                const controls = sourceActions(article.querySelector('a'));
+                article.append(references(entry, article, controls));
+            }
             continue;
         }
         if (!typeKinds.has(entry.kind) && !memberKinds.has(entry.kind)) continue;
