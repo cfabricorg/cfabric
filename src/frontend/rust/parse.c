@@ -5230,12 +5230,17 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
+        bool lifetime = mg_text_eq(kind, (size_t)(pat - kind), "lifetime");
         bool type_path = mg_text_eq(kind, (size_t)(pat - kind), "ty") ||
                          mg_text_eq(kind, (size_t)(pat - kind), "path");
         bool token_tree = mg_text_eq(kind, (size_t)(pat - kind), "tt");
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
-        if (type_path && pat == stop && repeating) {
+        if (lifetime) {
+            if (*arg != '\'' || arg + 1 >= end ||
+                (!isalpha((unsigned char)arg[1]) && arg[1] != '_')) return false;
+            arg = macro_ident_end(arg + 1);
+        } else if (type_path && pat == stop && repeating) {
             arg = macro_type_end(arg, end);
         } else if (pat == stop && repeating) {
             if (macro_close(*arg)) {

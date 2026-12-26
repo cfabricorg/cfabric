@@ -1022,6 +1022,15 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def {
+            ($name:ident<$lt:lifetime>) => {
+                fn $name<$lt>(v: &$lt [i32]) -> i32 { v[0] }
+            };
+        }
+        def!(first<'a>);
+        fn main() -> i32 { let x: [i32; 1] = [42]; first(&x) - 42 }
+    """)
+    run_rs("""
         macro_rules! text { (#[doc = $line:literal]) => { $line }; }
         fn main() -> i32 {
             let line = text!(
