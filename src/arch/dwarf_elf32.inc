@@ -72,10 +72,3 @@ static uint32_t dwarf32_layout(Debug32 *d, Elf32Shdr *sh, uint32_t symtab, uint3
     }
     return offset + buf->len;
 }
-
-static void dwarf32_write(Debug32 *d, FILE *out) {
-    fwrite(d->data.p, 1, d->data.len, out);
-    cf_dwarf_free(&d->dw);
-    free(d->data.p);
-    free(d);
-}

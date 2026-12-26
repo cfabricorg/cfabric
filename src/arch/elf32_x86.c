@@ -260,6 +260,8 @@ static Grec *grec_at(uint32_t off) {
 
 static int core_symbol(uint32_t id) { return s_core_sym[id]; }
 #include "dwarf_elf32.inc"
+typedef Elf32Rel Elf32TextRel;
+#include "elf32_sections.inc"
 
 static int global_symbol(uint32_t id) {
     id = cf_global_definition(id);
@@ -288,67 +290,22 @@ bool cf_elf32_x86_write(FILE *out) {
      * every string literal resolves to address 0. */
     sym_add(0, 0, 0, 0, STB_LOCAL_, 0, 0);
 
-    /* 0. Section indices are assigned before anything refers to them: one
-     * executable section per function, then .data, .bss and .rodata. */
-    {
-        uint32_t bodies = 0;
-        for (uint32_t c = 0; c < core_count; c++)
-            if (cf_core_has_body(&g_cf.cores[c])) bodies++;
-        s_sec_data = (uint16_t)(1 + bodies);
-        s_sec_bss  = (uint16_t)(s_sec_data + 1);
-    }
-
-    /* 1. Stream globals into the .data and .bss images. */
-    CfObjectGlobals writer = { g_begin, g_zeros, g_bytes, g_pointer, g_end, g_static_bss };
-    if (!cf_object_write_globals(NULL, &writer)) return false;
-
-    /* 2. One executable section per function, so the linker's --gc-sections
-     * can drop unreferenced code.  Sections are slices of the single text
-     * blob: they are contiguous and therefore never overlap. */
-    typedef struct {
-        uint32_t name, offset, size, sym;
-        Elf32Rel *rels;
-        uint32_t nrel, cap;
-    } FSec;
-    uint32_t *fidx = malloc((core_count ? core_count : 1) * sizeof(*fidx));
-    uint16_t *sec_of_core = calloc(core_count ? core_count : 1, sizeof(*sec_of_core));
-    FSec *fsec = calloc(core_count ? core_count : 1, sizeof(*fsec));
-    if (!fidx || !sec_of_core || !fsec) cf_die(0, "ELF32 object: out of memory");
-    uint32_t nfunc = 0;
-    for (uint32_t c = 0; c < core_count; c++)
-        if (cf_core_has_body(&g_cf.cores[c]) && g_cf.cores[c].jit_offset < g_cf.jit_len) fidx[nfunc++] = c;
-    /* Sort by code offset so each section slice is contiguous. */
-    for (uint32_t a = 1; a < nfunc; a++) {
-        uint32_t v = fidx[a], b = a;
-        while (b && g_cf.cores[fidx[b - 1]].jit_offset > g_cf.cores[v].jit_offset) {
-            fidx[b] = fidx[b - 1];
-            b--;
-        }
-        fidx[b] = v;
-    }
+    Buf shstr = {0};
+    uint32_t nfunc;
+    FSec *fsec = elf32_text_sections(&shstr, &nfunc);
     const uint16_t sec_func0 = 1;
     const uint16_t sec_data  = (uint16_t)(sec_func0 + nfunc);
     const uint16_t sec_bss   = (uint16_t)(sec_data + 1);
     const uint16_t sec_ro    = (uint16_t)(sec_data + 2);
     uint16_t next_sec = (uint16_t)(sec_ro + 1);
 
-    Buf shstr = {0};
-    buf_bytes(&shstr, "", 1);
-    for (uint32_t i = 0; i < nfunc; i++) {
-        IPCore *core = &g_cf.cores[fidx[i]];
-        const IPCore *next = NULL;
-        for (uint32_t j = 0; j < nfunc; j++)
-            if (g_cf.cores[fidx[j]].jit_offset > core->jit_offset &&
-                (!next || g_cf.cores[fidx[j]].jit_offset < next->jit_offset))
-                next = &g_cf.cores[fidx[j]];
-        fsec[i].offset = core->jit_offset;
-        fsec[i].size   = (next ? next->jit_offset : g_cf.jit_len) - core->jit_offset;
-        core_symbol_name(fidx[i], s_cur_name, sizeof(s_cur_name));
-        char secname[CF_IDENT_SIZE + 16];
-        snprintf(secname, sizeof(secname), ".text.%s", s_cur_name);
-        fsec[i].name = str_intern(&shstr, secname);
-        fsec[i].sym  = -1;
-        sec_of_core[fidx[i]] = (uint16_t)(sec_func0 + i);
+    s_sec_data = sec_data;
+    s_sec_bss = sec_bss;
+    CfObjectGlobals writer = { g_begin, g_zeros, g_bytes, g_pointer, g_end, g_static_bss };
+    if (!cf_object_write_globals(NULL, &writer)) {
+        free(fsec);
+        free(shstr.p);
+        return false;
     }
 
     /* 3. Section symbols (locals come first). */
@@ -362,15 +319,14 @@ bool cf_elf32_x86_write(FILE *out) {
      * objects, then global functions, global objects. */
     for (int pass = 0; pass < 2; pass++) {
         for (uint32_t i = 0; i < nfunc; i++) {
-            IPCore *core = &g_cf.cores[fidx[i]];
+            IPCore *core = &g_cf.cores[fsec[i].core];
             bool local = core->is_static || core->is_asm;
             if ((pass == 0) != local) continue;
-            core_symbol_name(fidx[i], s_cur_name, sizeof(s_cur_name));
+            core_symbol_name(fsec[i].core, s_cur_name, sizeof(s_cur_name));
             uint32_t name = str_intern(&s_strtab, s_cur_name);
             uint8_t bind = core->weak ? STB_WEAK_ : (local ? STB_LOCAL_ : STB_GLOBAL_);
-            s_core_sym[fidx[i]] = sym_add(name, sec_of_core[fidx[i]], 0, fsec[i].size,
+            s_core_sym[fsec[i].core] = sym_add(name, (uint16_t)(sec_func0 + i), 0, fsec[i].size,
                                           bind, STT_FUNC, (uint8_t)core->visibility);
-            fsec[i].sym = s_core_sym[fidx[i]];
         }
         for (uint32_t i = 0; i < global_count; i++) {
             GlobalVar *var = &g_cf.globals[i];
@@ -402,6 +358,7 @@ bool cf_elf32_x86_write(FILE *out) {
     uint8_t *text = malloc(g_cf.jit_len ? g_cf.jit_len : 1u);
     if (!text) cf_die(0, "ELF32 object: out of memory");
     memcpy(text, g_cf.jit_buf, g_cf.jit_len);
+    uint32_t owner_idx = 0;
     uint32_t nfix = cf_x86_fixup_count();
     for (uint32_t f = 0; f < nfix; f++) {
         uint32_t off, kind, target;
@@ -448,10 +405,7 @@ bool cf_elf32_x86_write(FILE *out) {
         if (off + 4u > g_cf.jit_len) cf_die(0, "ELF32 object: fixup at %u outside text (%u)", off, g_cf.jit_len);
         put_addend(text + off, addend);
         /* Find the section that owns this instruction. */
-        uint32_t owner_idx = 0;
-        for (uint32_t i = 0; i < nfunc; i++)
-            if (off >= fsec[i].offset && off < fsec[i].offset + fsec[i].size) { owner_idx = i; break; }
-        FSec *fs = &fsec[owner_idx];
+        FSec *fs = elf32_fixup_section(fsec, nfunc, &owner_idx, off);
         if (fs->nrel == fs->cap) {
             uint32_t cap = fs->cap ? fs->cap * 2 : 16;
             Elf32Rel *p = realloc(fs->rels, (size_t)cap * sizeof(*p));
@@ -505,20 +459,7 @@ bool cf_elf32_x86_write(FILE *out) {
     uint32_t sn_str  = str_intern(&shstr, ".strtab");
     uint32_t sn_shstr = str_intern(&shstr, ".shstrtab");
     uint32_t sn_note = str_intern(&shstr, ".note.GNU-stack");
-    uint32_t *rel_name = calloc(nfunc ? nfunc : 1, sizeof(uint32_t));
-    uint16_t *rel_sec  = calloc(nfunc ? nfunc : 1, sizeof(uint16_t));
-    if (!rel_name || !rel_sec) cf_die(0, "ELF32 object: out of memory");
-    for (uint32_t i = 0; i < nfunc; i++) {
-        rel_sec[i] = 0;
-        if (!fsec[i].nrel) continue;
-        IPCore *core = &g_cf.cores[fidx[i]];
-        core_symbol_name(fidx[i], s_cur_name, sizeof(s_cur_name));
-        char secname[CF_IDENT_SIZE + 16];
-        snprintf(secname, sizeof(secname), ".rel.text.%s", s_cur_name);
-        rel_name[i] = str_intern(&shstr, secname);
-        rel_sec[i] = next_sec++;
-        (void)core;
-    }
+    elf32_reloc_sections(fsec, nfunc, &shstr, &next_sec);
     uint16_t sn_symtab_sec = next_sec++;
     uint16_t sn_strtab_sec = next_sec++;
     uint16_t sn_shstr_sec  = next_sec++;
@@ -531,14 +472,7 @@ bool cf_elf32_x86_write(FILE *out) {
      * rels, rodata, symtab, strtab, shstrtab, section headers. */
     uint32_t off = sizeof(Elf32Ehdr);
     uint32_t o_text = off;    off += (uint32_t)g_cf.jit_len; off = (off + 3) & ~3u;
-    uint32_t *o_rel = calloc(nfunc ? nfunc : 1, sizeof(uint32_t));
-    if (!o_rel) cf_die(0, "ELF32 object: out of memory");
-    for (uint32_t i = 0; i < nfunc; i++) {
-        o_rel[i] = 0;
-        if (!fsec[i].nrel) continue;
-        o_rel[i] = off;
-        off += fsec[i].nrel * (uint32_t)sizeof(Elf32Rel);
-    }
+    off = elf32_reloc_offsets(fsec, nfunc, off);
     uint32_t o_data = off;    off += s_data.len; off = (off + 3) & ~3u;
     uint32_t o_reldata = off; off += s_data_rel_count * (uint32_t)sizeof(Elf32Rel);
     uint32_t o_rodata = off;  off += g_cf.str_used;
@@ -559,8 +493,8 @@ bool cf_elf32_x86_write(FILE *out) {
     sh[sec_bss]  = (Elf32Shdr){ sn_bss, SHT_NOBITS, SHF_ALLOC_W, 0, o_bss, s_bss_len, 0, 0, 16, 0 };
     sh[sec_ro]   = (Elf32Shdr){ sn_ro, SHT_PROGBITS, SHF_ALLOC, 0, o_rodata, g_cf.str_used, 0, 0, 1, 0 };
     for (uint32_t i = 0; i < nfunc; i++) {
-        if (!rel_sec[i]) continue;
-        sh[rel_sec[i]] = (Elf32Shdr){ rel_name[i], SHT_REL_, 0, 0, o_rel[i],
+        if (!fsec[i].rel_sec) continue;
+        sh[fsec[i].rel_sec] = (Elf32Shdr){ fsec[i].rel_name, SHT_REL_, 0, 0, fsec[i].rel_off,
                                       fsec[i].nrel * (uint32_t)sizeof(Elf32Rel),
                                       sn_symtab_sec, (uint32_t)(sec_func0 + i), 4,
                                       (uint32_t)sizeof(Elf32Rel) };
@@ -591,15 +525,15 @@ bool cf_elf32_x86_write(FILE *out) {
     eh.e_shnum = (uint16_t)nsec;
     eh.e_shstrndx = sn_shstr_sec;
 
-    if (fwrite(&eh, 1, sizeof(eh), out) != sizeof(eh)) return false;
-    if (fwrite(text, 1, g_cf.jit_len, out) != g_cf.jit_len) return false;
-    cf_write_zeros(out, o_text + g_cf.jit_len < o_rel[0] ? 0 : 0);
+    bool ok = false;
+    if (fwrite(&eh, 1, sizeof(eh), out) != sizeof(eh)) goto done;
+    if (fwrite(text, 1, g_cf.jit_len, out) != g_cf.jit_len) goto done;
     {
         /* Pad to the first relocation block, then write each in order. */
         uint32_t pos = o_text + g_cf.jit_len;
         for (uint32_t i = 0; i < nfunc; i++) {
             if (!fsec[i].nrel) continue;
-            if (o_rel[i] > pos) { cf_write_zeros(out, o_rel[i] - pos); pos = o_rel[i]; }
+            if (fsec[i].rel_off > pos) { cf_write_zeros(out, fsec[i].rel_off - pos); pos = fsec[i].rel_off; }
             fwrite(fsec[i].rels, sizeof(Elf32Rel), fsec[i].nrel, out);
             pos += fsec[i].nrel * (uint32_t)sizeof(Elf32Rel);
         }
@@ -622,8 +556,12 @@ bool cf_elf32_x86_write(FILE *out) {
         fwrite(shstr.p, 1, shstr.len, out);
         pos += shstr.len;
         if (shoff > pos) cf_write_zeros(out, shoff - pos);
-        if (debug) dwarf32_write(debug, out);
+        if (debug) fwrite(debug->data.p, 1, debug->data.len, out);
     }
     fwrite(sh, sizeof(Elf32Shdr), nsec, out);
-    return !ferror(out);
+    ok = !ferror(out);
+done:
+    elf32_free_sections(fsec, nfunc, &shstr, sh, debug);
+    free(text);
+    return ok;
 }
