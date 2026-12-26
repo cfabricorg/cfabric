@@ -244,6 +244,15 @@ static size_t parse_type_arg_list(RsParser *p, RsTypeKind out_types[4],
     return count;
 }
 
+static size_t fill_type_defaults(const RsTypeParam *params, size_t count,
+                                 RsTypeKind *args, int *ids, size_t supplied) {
+    while (supplied < count && params[supplied].default_type != RS_TY_INFER) {
+        args[supplied] = params[supplied].default_type;
+        ids[supplied++] = -1;
+    }
+    return supplied;
+}
+
 static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
                                       const RsTypeKind *args, const int *arg_sids,
                                       const size_t *const_args,
@@ -767,7 +776,9 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             RsTypeKind args[4];
             int arg_sids[4];
             size_t const_args[4] = {0};
-            size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
+            size_t ac = cur(p)->kind == RS_TOK_LT ? parse_type_arg_list(p, args, arg_sids, const_args) : 0;
+            const RsStructDef *def = &p->mod->structs[sid];
+            ac = fill_type_defaults(def->type_params, def->type_param_count, args, arg_sids, ac);
             sid = instantiate_generic_struct(p->mod, sid, args, arg_sids, const_args, ac, id.span);
         } else if (cur(p)->kind == RS_TOK_LT) {
             /* Lifetimes do not participate in the instantiated type identity. */
@@ -798,7 +809,9 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         if (p->mod->enums[eid].type_param_count > 0 || (forward && cur(p)->kind == RS_TOK_LT)) {
             RsTypeKind args[4];
             int arg_sids[4];
-            size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
+            size_t ac = cur(p)->kind == RS_TOK_LT ? parse_type_arg_list(p, args, arg_sids, NULL) : 0;
+            const RsEnumDef *def = &p->mod->enums[eid];
+            ac = fill_type_defaults(def->type_params, def->type_param_count, args, arg_sids, ac);
             if (reserve_enum)
                 p->mod->enums[eid].type_param_count = ac;
             eid = instantiate_generic_enum(p->mod, eid, args, arg_sids, ac, id.span);
@@ -3898,7 +3911,7 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
                 int adepth = 0;
                 while (cur(p)->kind != RS_TOK_EOF) {
                     if (adepth == 0 &&
-                        (cur(p)->kind == RS_TOK_COMMA ||
+                        (cur(p)->kind == RS_TOK_EQ || cur(p)->kind == RS_TOK_COMMA ||
                          cur(p)->kind == RS_TOK_GT ||
                          cur(p)->kind == RS_TOK_SHR))
                         break;
@@ -3940,7 +3953,7 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
                 int adepth = 0;
                 while (cur(p)->kind != RS_TOK_EOF) {
                     if (adepth == 0 &&
-                        (cur(p)->kind == RS_TOK_COMMA ||
+                        (cur(p)->kind == RS_TOK_EQ || cur(p)->kind == RS_TOK_COMMA ||
                          cur(p)->kind == RS_TOK_GT ||
                          cur(p)->kind == RS_TOK_SHR))
                         break;
@@ -3959,6 +3972,14 @@ static size_t parse_type_param_list(RsParser *p, RsTypeParam out[4]) {
                     advance(p);
                 }
             }
+        }
+        if (!out[count].is_const && match(p, RS_TOK_EQ)) {
+            RsTok type = expect(p, RS_TOK_ID);
+            out[count].default_type = rs_parse_type_name(type.text, type.text_len);
+            if (out[count].default_type == RS_TY_INFER)
+                cf_micro_diag_error_at(type.span.line, type.span.col, "expected scalar default type");
+        } else if (count && out[count - 1].default_type != RS_TY_INFER) {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col, "missing trailing type default");
         }
         count++;
         if (!match(p, RS_TOK_COMMA)) break;
@@ -5006,7 +5027,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
                     advance(p);
                 }
             }
-            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false };
+            tps[tp_count++] = (RsTypeParam){ tp.text, tp.text_len, tb, tb_len, false, RS_TY_INFER };
             if (!match(p, RS_TOK_COMMA)) break;
         }
         expect(p, RS_TOK_GT);
@@ -5646,7 +5667,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&opt, 0, sizeof(opt));
         opt.name = "Option";
         opt.name_len = 6;
-        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false };
+        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, RS_TY_INFER };
         opt.type_param_count = 1;
         opt.has_any_payload = true;
         opt.variant_count = 2;
@@ -5663,8 +5684,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&res, 0, sizeof(res));
         res.name = "Result";
         res.name_len = 6;
-        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false };
-        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0, false };
+        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, RS_TY_INFER };
+        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0, false, RS_TY_INFER };
         res.type_param_count = 2;
         res.has_any_payload = true;
         res.variant_count = 2;

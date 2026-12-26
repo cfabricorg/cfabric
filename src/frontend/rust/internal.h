@@ -483,6 +483,7 @@ typedef struct {
     const char *trait_bound;
     size_t trait_bound_len;
     bool is_const;
+    RsTypeKind default_type;
 } RsTypeParam;
 
 typedef struct {

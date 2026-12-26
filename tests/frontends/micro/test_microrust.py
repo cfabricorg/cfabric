@@ -2502,6 +2502,17 @@ def test_const_impl():
     """, expect_fail=True)
     assert "core::fmt::Arguments" in err, err
     run_rs("""
+        struct Enumeration<T = u64> { value: T }
+        fn read(x: Enumeration) -> u64 { x.value }
+        fn other(x: Enumeration<i32>) -> i32 { x.value }
+        fn main() -> i32 {
+            let a = Enumeration::<u64> { value: 40u64 };
+            let b = Enumeration::<i32> { value: 2 };
+            read(a) as i32 + other(b) - 42
+        }
+    """)
+    run_rs("struct Bad<T = i32, U> { value: U } fn main() {}", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
