@@ -5114,11 +5114,13 @@ static int run_cli(int argc, char **argv) {
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
 #endif
 
-    /* Only JIT programs bind the TS runtime by address. Freestanding
-     * images cannot call into the compiler's slab. */
-    bool native_jit = !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
-                      g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS;
-    bool ts_jit = rt_lang == CF_LANG_TS && native_jit;
+    bool jit_output = !special_output && !(g_cf.cli_flags & CLI_HOSTED);
+    bool native_jit = jit_output && g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS;
+    /* ARM64 and x64 also resolve externs when emitting a netlist without
+     * running it. Hosted and freestanding images bind their own runtime. */
+    bool ts_jit = rt_lang == CF_LANG_TS && (native_jit ||
+                  (jit_output && (g_cf.cli_flags & CLI_EMIT_ONLY) &&
+                   (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64)));
     if (ts_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
     bool py_jit = (rt_lang == CF_LANG_PYTHON || rt_lang == CF_LANG_MICROPYTHON) && native_jit;
     if (py_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
