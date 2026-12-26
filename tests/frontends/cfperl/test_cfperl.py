@@ -396,7 +396,8 @@ def check(tmp):
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
-    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line", "count_lf", "job_pattern"):
+    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line", "count_lf",
+                   "job_pattern", "print_queued", "flush_lines"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
     for args, lines, status in [
@@ -457,7 +458,7 @@ def check(tmp):
     # unterminated record must not run into the following file's prefix.
     ordered = Path(tmp) / "ordered"
     ordered.mkdir()
-    for i in range(9):
+    for i in range(53):
         write(ordered, f"file{i}", "miss\n" if i % 3 == 0 else f"hit hit\nmiss\nhit {i}")
     (ordered / "binary").write_bytes(b"hit\0\n")
     paths = subprocess.check_output([search, "--no-ignore", "--files"], cwd=ordered, text=True).splitlines()
@@ -482,6 +483,22 @@ def check(tmp):
                            text=True, capture_output=True, timeout=10)
         assert (r.returncode, r.stdout == expected, r.stderr) == (0, True, ""), flags
         count += 1
+
+    # Fill more than one queue, wrap the window, and cross the limit
+    # with a single record. Check ordering, embedded NULs and the last LF.
+    for name in ("large-a", "large-b"):
+        write(ordered, name, "\n".join(dense * 2) + "\0end")
+    for flags in ([], ["-n"]):
+        baseline = subprocess.check_output([search, "--no-ignore", "-j", "1", *flags, "hit"],
+                                           cwd=ordered, timeout=10)
+        r = subprocess.run([search, "--no-ignore", "-j", "2", *flags, "hit"], cwd=ordered,
+                           capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout == baseline, r.stderr) == (0, True, b""), flags
+        count += 1
+    r = subprocess.run([search, "--no-ignore", "-j", "2", "["], cwd=ordered,
+                       capture_output=True, timeout=10)
+    assert r.returncode != 0 and b"invalid regex" in r.stderr, r.stderr
+    count += 1
 
     # Retained worker arenas must still deliver each joined string to the caller.
     retained = Path(tmp) / "grep-retained"
@@ -783,6 +800,13 @@ def check(tmp):
         while (my $x = $q->dequeue()) { push @saved, $x; }
         print @saved, $q->dequeue();
     """, "ablast")
+    run("thread_dequeue_limit", r"""
+        use threads;
+        use Thread::Queue;
+        my $q = Thread::Queue->new("x");
+        $q->limit() = 1;
+        my ($a, $b) = $q->dequeue(2);
+    """, "", want_code=2)
     run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
     run("thread_append", r"""
         use threads;
@@ -1013,6 +1037,31 @@ def check(tmp):
     """)
     data = write(tmp, "printed.txt", "hit\nmiss\nhit\0again\nmiss")
     streams(printed, "", ">1:hit\n>3:hit\0again\n4/9\n9hit\n10hit\0again\n", "", args=[data])
+
+    # The threshold belongs to the Perl program. Exact fills, crossings
+    # and the last partial chunk must be distinct observable messages.
+    chunked = write(tmp, "chunked.pl", r"""
+        use threads;
+        use Thread::Queue;
+        my $sink = Thread::Queue->new();
+        my $prefix = ":";
+        for my $file (@ARGV) {
+            my $buf = "";
+            open INPUT, "<", $file or die "open";
+            while (my $s = <INPUT>) {
+                if ($s =~ /x/) {
+                    chomp($s);
+                    $buf .= $prefix . $s . "\n";
+                    if (length($buf) >= 6) { $sink->enqueue($buf); $buf = ""; }
+                }
+            }
+            close INPUT;
+            if (length($buf)) { $sink->enqueue($buf); }
+        }
+        while (my $item = $sink->dequeue_nb()) { print "|", $item; }
+    """)
+    data = write(tmp, "chunked.txt", "x\nx\nmiss\nx\nxx\nxxxxxxx\nx")
+    streams(chunked, "", "|:x\n:x\n|:x\n:xx\n|:xxxxxxx\n|:x\n", "", args=[data])
 
     # Reuse a single scalar-pattern site across fast paths and fallbacks.
     # The 32nd mask bit is usable, while the 33rd requires the DFA.

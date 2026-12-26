@@ -648,6 +648,8 @@ typedef struct {
     Str *prefix;
     LineNumber *number;
     int printing;
+    V sink;
+    size_t limit;
 } LineBuffer;
 /* A print loop never exposes its result. Reuse one block across files and
  * bypass it entirely for an oversized record already in the input buffer. */
@@ -656,6 +658,14 @@ static void print_bytes(const char *p, size_t n) {
     if (n && fwrite(p, 1, n, stdout) != n) exit(1);
 }
 static void flush_lines(LineBuffer *b) {
+    if (!b->len) return;
+) "#ifdef MPL_QUEUES\n" MPL_C(
+    if (b->limit) {
+        Str s = {b->data, b->len};
+        V v = (V)&s;
+        enqueue(b->sink, &v, 1);
+    } else
+) "#endif\n" MPL_C(
     print_bytes(b->data, b->len);
     b->len = 0;
 }
@@ -691,8 +701,24 @@ static void format_line(void *state, const char *p, size_t n) {
     size_t max = (size_t)-1 - header - width;
     if (b->len > max) exit(1);
     if (prefix->len >= max-b->len || n > max-b->len-prefix->len-1) exit(1);
-    size_t need = b->len+prefix->len+n+width+1;
-    if (need > b->cap && b->printing) {
+    size_t need = b->len+prefix->len+n+width+(!n || p[n-1] != 10);
+) "#ifdef MPL_QUEUES\n" MPL_C(
+    Item *message = 0;
+    if (b->limit && need >= b->limit) {
+        /* Write the crossing record straight into its final message. Only
+         * earlier records need to be copied out of the reusable block. */
+        if (need > (size_t)-1-sizeof(Item)) exit(1);
+        message = malloc(sizeof(Item)+need);
+        if (!message) exit(1);
+        message->next = 0;
+        message->value = (V)&message->str;
+        message->str.ptr = (char *)(message+1);
+        message->str.len = need;
+        if (b->len) memcpy(message+1, b->data, b->len);
+        b->data = (char *)(message+1);
+    } else
+) "#endif\n" MPL_C(
+    if (need > b->cap && (b->printing || b->limit)) {
         need -= b->len;
         flush_lines(b);
         if (!print_block) print_block = take(65536);
@@ -731,6 +757,13 @@ static void format_line(void *state, const char *p, size_t n) {
         dest[n] = 10;
         b->len++;
     }
+) "#ifdef MPL_QUEUES\n" MPL_C(
+    if (message) {
+        queue_send(queue_ref(b->sink), message, message, 1, 0);
+        b->data = print_block;
+        b->len = 0;
+    }
+) "#endif\n" MPL_C(
 }
 static V finish_buffer(LineBuffer *b) {
     if (!b->page) return view("", 0);
@@ -1097,7 +1130,7 @@ typedef struct Item { Page page; struct Item *next; V value; Str str; } Item;
 typedef struct Queue {
     pthread_mutex_t lock;
     pthread_cond_t changed;
-    size_t count, waiters;
+    size_t count, waiters, request;
     V limit;
     void *owner;
     Item *head, *tail;
@@ -1117,7 +1150,9 @@ static Queue *queue_ref(V v) {
     if ((v & 7) != 6) { fprintf(stderr,"expected a Thread::Queue object\n"); exit(2); }
     return (Queue *)(v-6);
 }
-static void queue_wait(Queue *q) {
+static void queue_wait(Queue *q, size_t n) {
+    if (!q->waiters) q->request = n;
+    else if (q->request != n) q->request = 0;
     q->waiters++;
     if (pthread_cond_wait(&q->changed, &q->lock)) exit(2);
     q->waiters--;
@@ -1142,7 +1177,7 @@ static void queue_send(Queue *q, Item *first, Item *last, size_t n, Page *owned)
     pthread_mutex_lock(&q->lock);
     /* A batch admitted below the limit enters atomically, even when it
      * crosses the limit. Waiting never holds up a consumer. */
-    while (q->limit > 1 && q->count >= (size_t)(q->limit >> 1)) queue_wait(q);
+    while (q->limit > 1 && q->count >= (size_t)(q->limit >> 1)) queue_wait(q, 0);
     while (owned) {
         Page *page = owned;
         owned = page->prev;
@@ -1153,7 +1188,12 @@ static void queue_send(Queue *q, Item *first, Item *last, size_t n, Page *owned)
     else q->head = first;
     q->tail = last;
     q->count += n;
-    queue_unlock(q);
+    /* A single job can satisfy one of several identical readers. Avoid
+     * waking the entire pool on each handoff. Mixed waits need a broadcast. */
+    if (q->waiters && q->request == n) {
+        pthread_cond_signal(&q->changed);
+        pthread_mutex_unlock(&q->lock);
+    } else queue_unlock(q);
 }
 static V enqueue(V id, V *values, size_t n) {
     Queue *q = queue_ref(id);
@@ -1199,7 +1239,14 @@ static V enqueue(V id, V *values, size_t n) {
 static Item *queue_pop(V id, size_t n, int wait) {
     Queue *q = queue_ref(id);
     pthread_mutex_lock(&q->lock);
-    while (wait && !q->head) queue_wait(q);
+    while (wait) {
+        if (q->limit > 1 && n > (size_t)(q->limit >> 1)) {
+            fprintf(stderr, "dequeue count exceeds queue limit\n");
+            exit(2);
+        }
+        if (q->count >= n) break;
+        queue_wait(q, n);
+    }
     Item *first = q->head, *last = 0;
     while (n && q->head) {
         last = q->head;
@@ -1209,7 +1256,8 @@ static Item *queue_pop(V id, size_t n, int wait) {
     }
     if (!q->head) q->tail = 0;
     if (last) last->next = 0;
-    queue_unlock(q);
+    if (q->limit > 1) queue_unlock(q);
+    else pthread_mutex_unlock(&q->lock);
     return first;
 }
 static V dequeue(V id, V *dest, size_t n, int wait) {

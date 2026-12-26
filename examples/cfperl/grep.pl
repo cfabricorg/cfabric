@@ -168,28 +168,32 @@ sub count_files {
 }
 
 sub matching_lines {
-    my ($pattern, @paths) = @_;
-    my @out;
+    my ($pattern, $sink, @paths) = @_;
     for my $file (@paths) {
         my $prefix = $file . ":";
+        my $buf = "";
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         while (my $text = <INPUT>) {
             if ($text =~ /$pattern/) {
                 chomp($text);
-                push @out, $prefix, $text, "\n";
+                $buf .= $prefix . $text . "\n";
+                if (length($buf) >= 65536) {
+                    $sink->enqueue($buf);
+                    $buf = "";
+                }
             }
         }
         close INPUT;
+        if (length($buf)) { $sink->enqueue($buf); }
     }
-    return join("", @out);
 }
 
 sub numbered_lines {
-    my ($pattern, @paths) = @_;
-    my @out;
+    my ($pattern, $sink, @paths) = @_;
     for my $file (@paths) {
         my $prefix = $file . ":";
+        my $buf = "";
         open INPUT, "<", $file or die "Cannot open file\n";
         if (-B INPUT) { close INPUT; next; }
         my $line = 0;
@@ -197,12 +201,16 @@ sub numbered_lines {
             $line++;
             if ($text =~ /$pattern/) {
                 chomp($text);
-                push @out, $prefix, $line, ":", $text, "\n";
+                $buf .= $prefix . $line . ":" . $text . "\n";
+                if (length($buf) >= 65536) {
+                    $sink->enqueue($buf);
+                    $buf = "";
+                }
             }
         }
         close INPUT;
+        if (length($buf)) { $sink->enqueue($buf); }
     }
-    return join("", @out);
 }
 
 sub print_lines {
@@ -245,18 +253,21 @@ sub print_numbered {
     return $hits;
 }
 
-# Claim a file only when ready. A single enqueue/dequeue keeps each
-# index paired with its path or output even with concurrent workers.
+# Claim a file and its destination together. Count results are small and
+# can share one queue. For text, send an end marker even for skipped files.
 sub search_files {
     my ($pattern, $count, $numbers, $work, $done) = @_;
     while (1) {
-        my ($i, $file) = $work->dequeue_nb(2);
-        if (!defined($i)) { last; }
-        my $output;
-        if ($count) { $output = count_files($pattern, $file); }
-        elsif ($numbers) { $output = numbered_lines($pattern, $file); }
-        else { $output = matching_lines($pattern, $file); }
-        if (length($output)) { $done->enqueue($i, $output); }
+        my ($dest, $file) = $work->dequeue(2);
+        if (!defined($dest)) { last; }
+        if ($count) {
+            my $output = count_files($pattern, $file);
+            if (length($output)) { $done->enqueue($dest, $output); }
+        } else {
+            if ($numbers) { numbered_lines($pattern, $dest, $file); }
+            else { matching_lines($pattern, $dest, $file); }
+            $dest->enqueue(undef);
+        }
     }
     return 1;
 }
@@ -310,29 +321,78 @@ if (scalar @batch) {
     }
     my $work = Thread::Queue->new();
     my $done = Thread::Queue->new();
+    # Reuse a small window of reply queues. Only recycle a slot after
+    # consuming its end marker, so a slow first file bounds later output.
+    my @streams;
+    my $window = 8 * $jobs;
     my $i = 0;
-    while ($i < scalar @batch) {
-        $work->enqueue($i, $batch[$i]);
+    while ($i < scalar @batch && ($count || $i < $window)) {
+        if ($count) { $work->enqueue($i, $batch[$i]); }
+        else {
+            my $stream = Thread::Queue->new();
+            $stream->limit() = 32;
+            push @streams, $stream;
+            $work->enqueue($stream, $batch[$i]);
+        }
         $i++;
     }
     my @workers;
     while (scalar @workers < $jobs) {
-        my $worker = threads->create("search_files", $pattern, $count, $numbers, $work, $done);
+        my $worker = threads->create("run_worker", $pattern, $count, $numbers, $work, $done);
         push @workers, $worker;
     }
+    if (!$count) {
+        my $slot = 0;
+        for my $file (@batch) {
+            my $stream = $streams[$slot];
+            while (my $chunk = $stream->dequeue()) {
+                print $chunk;
+                $found = 1;
+            }
+            if ($i < scalar @batch) {
+                $work->enqueue($stream, $batch[$i]);
+                $i++;
+            }
+            $slot++;
+            if ($slot == $window) { $slot = 0; }
+        }
+    }
+    for my $worker (@workers) { $work->enqueue(undef, undef); }
     for my $worker (@workers) {
         if (!$worker->join()) { die "Search worker failed\n"; }
     }
-    my @results;
-    while (1) {
-        my ($index, $value) = $done->dequeue_nb(2);
-        if (!defined($index)) { last; }
-        $results[$index] = $value;
-        $found = 1;
+    if ($count) {
+        my @results;
+        while (1) {
+            my ($index, $value) = $done->dequeue_nb(2);
+            if (!defined($index)) { last; }
+            $results[$index] = $value;
+            $found = 1;
+        }
+        print @results;
     }
-    print @results;
 }
 exit ($found ? 0 : 1);
+
+# CFPerl fatal errors exit the process. Stock Perl unwinds just the
+# worker, which would leave the reader waiting for its end marker.
+=begin cfabric
+
+sub run_worker {
+    my ($pattern, $count, $numbers, $work, $done) = @_;
+    return search_files($pattern, $count, $numbers, $work, $done);
+}
+__END__
+
+=end cfabric
+
+=cut
+
+sub run_worker {
+    my $ok = eval { search_files(@_) };
+    if (!$ok) { warn $@; exit 255; }
+    return $ok;
+}
 
 =head1 NAME
 
@@ -375,9 +435,12 @@ even if the pattern matches several times.
 
 Use up to I<N> workers for plain matches, B<-n> or B<-c>. Set I<N> to 1
 through 32, or use 0 (the default) for up to 12 workers. Workers take
-the next file from a shared queue as they finish. With one worker plain
-and numbered searches print directly. Otherwise the main thread buffers
-the results and prints them in file discovery order after all workers finish.
+the next file from a shared queue as they finish. Plain and numbered searches
+print directly with one worker. With multiple workers the main thread drains
+chunks in file discovery order while the workers search. The window holds
+up to eight files per worker with up to 32 queued chunks per file.
+A chunk ends at the first complete line reaching 64 KiB or at end of file.
+Counts are printed after all workers finish.
 B<-l>, B<-q>, B<-v>, B<-i> and B<-F> use the serial search loop.
 
 =item B<-l>

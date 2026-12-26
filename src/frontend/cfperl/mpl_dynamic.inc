@@ -896,7 +896,55 @@ typedef struct {
     MplExpr *read, *match, *counter, *array;
     bool topic, printing;
     MplExpr *prefix, *number;
+    MplExpr *chunk, *sink;
+    unsigned threshold;
 } MplCount;
+
+static bool mpl_chunk_length(MplExpr *e, CfStr var) {
+    return e->kind == MPL_E_CALL && MPL_IS(e->text, "length") && e->nargs == 1 &&
+           e->args[0]->kind == MPL_E_VAR && cf_str_eq(e->args[0]->text, var);
+}
+
+static MplExpr *mpl_chunk_send(MplStmt *s, CfStr var) {
+    if (!s || s->kind != MPL_S_EXPR) return NULL;
+    MplExpr *e = s->e;
+    if (e->kind != MPL_E_METHOD || !MPL_IS(e->text, "enqueue") || e->nargs != 1 ||
+        e->a->kind != MPL_E_VAR || e->a->text.ptr[0] != '$' ||
+        e->args[0]->kind != MPL_E_VAR || !cf_str_eq(e->args[0]->text, var)) return NULL;
+    return e->a;
+}
+
+/* Recognize a private scalar appended to once per match, sent and reset
+ * at a byte threshold. Keep each complete record in one queue message. */
+static bool mpl_chunk_body(MplStmt *block, MplCount *loop, MplExpr **parts, unsigned n) {
+    if (!g_unit.prog->queues || block->body[1]->kind != MPL_S_EXPR) return false;
+    MplExpr *append = block->body[1]->e;
+    if (append->kind != MPL_E_ASSIGN || !MPL_IS(append->text, ".=") ||
+        append->a->kind != MPL_E_VAR || append->a->text.ptr[0] != '$') return false;
+    CfStr var = append->a->text;
+    MplStmt *guard = block->body[2];
+    if (guard->kind != MPL_S_IF || guard->nels || guard->nbody != 1 ||
+        guard->e->kind != MPL_E_OP || !MPL_IS(guard->e->text, ">=") ||
+        !mpl_chunk_length(guard->e->a, var) || guard->e->b->kind != MPL_E_NUM ||
+        guard->e->b->num <= 0 || guard->e->b->num > 65536) return false;
+    MplStmt *flush = guard->body[0];
+    if (flush->kind != MPL_S_BLOCK || flush->nbody != 2 || flush->body[1]->kind != MPL_S_EXPR) return false;
+    MplExpr *sink = mpl_chunk_send(flush->body[0], var), *reset = flush->body[1]->e;
+    if (!sink || reset->kind != MPL_E_ASSIGN || !MPL_IS(reset->text, "=") ||
+        reset->a->kind != MPL_E_VAR || !cf_str_eq(reset->a->text, var) ||
+        reset->b->kind != MPL_E_STR || reset->b->text.len) return false;
+    MplExpr *expr = append->b;
+    while (--n) {
+        if (expr->kind != MPL_E_OP || !MPL_IS(expr->text, ".")) return false;
+        parts[n] = expr->b;
+        expr = expr->a;
+    }
+    parts[0] = expr;
+    loop->sink = sink;
+    loop->chunk = append->a;
+    loop->threshold = guard->e->b->num;
+    return true;
+}
 
 /* Fuse a regex test followed by an increment, a record push or a private
  * formatted join or print. Reject aliases, computed destinations and other effects. */
@@ -940,6 +988,7 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
         unsigned n = number ? 5 : 3;
         MplExpr *parts[5], *counter = NULL;
         bool printing = block->body[1]->kind == MPL_S_PRINT;
+        *loop = (MplCount){.read=read, .match=match, .number=number, .printing=printing};
         if (printing) {
             /* The parser splits a print list into one statement per operand. */
             if (block->nbody != n+1 && block->nbody != n+2) return false;
@@ -959,6 +1008,12 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
                     (number && cf_str_eq(counter->text, number->text)) ||
                     (match->b && cf_str_eq(counter->text, match->b->text))) return false;
             }
+        } else if (block->nbody == 3) {
+            if (!mpl_chunk_body(block, loop, parts, n)) return false;
+            CfStr var = loop->chunk->text, sink = loop->sink->text;
+            if (cf_str_eq(var, sink) || cf_str_eq(var, subject) || cf_str_eq(sink, subject) ||
+                cf_str_eq(var, parts[0]->text) || (match->b && cf_str_eq(var, match->b->text)) ||
+                (number && (cf_str_eq(number->text, var) || cf_str_eq(number->text, sink)))) return false;
         } else {
             if (block->nbody != 2 || block->body[1]->kind != MPL_S_EXPR) return false;
             MplExpr *push = block->body[1]->e;
@@ -973,8 +1028,8 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
                        (match->b && cf_str_eq(number->text, match->b->text)) ||
                        parts[1]->kind != MPL_E_VAR || !cf_str_eq(parts[1]->text, number->text) ||
                        parts[2]->kind != MPL_E_STR || !MPL_IS(parts[2]->text, ":"))) return false;
-        *loop = (MplCount){.read=read, .match=match, .prefix=parts[0], .number=number,
-                           .printing=printing, .counter=counter};
+        loop->prefix = parts[0];
+        loop->counter = counter;
         return true;
     }
     if (number || !body || body->kind != MPL_S_EXPR) return false;
@@ -1003,6 +1058,8 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     if (loop.prefix) {
         d->format_lines = true;
         if (loop.printing) mpl_add(&d->body, "LineBuffer result={0};result.printing=1;");
+        else if (loop.sink) mpl_add(&d->body, mpl_fmt("LineBuffer result={0};result.sink=%s;result.limit=%u;",
+                                                      mpl_value(d, loop.sink), loop.threshold));
         else d->buffered = true;
         if (loop.number) mpl_add(&d->body, "LineNumber line={0};result.number=&line;");
         mpl_add(&d->body, mpl_fmt("result.prefix=bytes(%s);Collector out={&result,format_line,%s};",
@@ -1028,7 +1085,7 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     }
     mpl_add(&d->body, mpl_fmt("%scount_lines(%s,%s,%d,%s);", probe ? "int skip=" : "",
                                source, scan, !!(match->num & MPL_RE_NEGATE), dest));
-    if (loop.printing) mpl_add(&d->body, "flush_lines(&result);");
+    if (loop.printing || loop.sink) mpl_add(&d->body, "flush_lines(&result);");
     if (fd) mpl_add(&d->body, mpl_fmt("close(%s);", fd));
     if (probe) mpl_add(&d->body, "if(skip)continue;");
     if (loop.number) mpl_add(&d->body, mpl_fmt("%s=numeric(line.value);", mpl_value(d, loop.number)));
@@ -1039,7 +1096,7 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
 /* Consume the entire lifetime of a read-only handle or leave stdio intact.
  * The only permitted guard is 'if (-B HANDLE) { close HANDLE; next; }'.
  * No intervening code may observe the descriptor, its position or the buffer. */
-static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, bool global) {
+static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, bool global, MplStmt *prev) {
     MplStmt *open = stmts[0];
     CfStr handle = open->handle;
     if (count < 3 || !MPL_IS(open->text, "<") || MPL_IS(handle, "STDIN") ||
@@ -1070,6 +1127,18 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
     if (init && !loop.number && (!loop.counter || init->nnames != 1 || !init->decl_my || !init->e || init->e->kind != MPL_E_NUM ||
                  !cf_str_eq(init->text, loop.counter->text))) return 0;
 
+    if (loop.sink) {
+        /* Prove the whole buffer lifetime, including the final partial send. */
+        CfStr var = loop.chunk->text;
+        if (global || !prev || prev->kind != MPL_S_DECL || !prev->decl_my || prev->nnames != 1 ||
+            !cf_str_eq(prev->text, var) || !prev->e || prev->e->kind != MPL_E_STR || prev->e->text.len ||
+            open->e->kind != MPL_E_VAR || cf_str_eq(open->e->text, var) ||
+            cf_str_eq(handle, var) || count != i+3) return 0;
+        MplStmt *tail = stmts[i+2];
+        if (tail->kind != MPL_S_IF || tail->nels || !mpl_chunk_length(tail->e, var)) return 0;
+        MplExpr *sink = mpl_chunk_send(mpl_single_statement(tail), var);
+        if (!sink || !cf_str_eq(sink->text, loop.sink->text)) return 0;
+    }
     d->count_files = true;
     const char *fd = mpl_fmt("fd%u", d->serial++);
     mpl_add(&d->body, mpl_fmt("int %s=open(cstr(%s),O_RDONLY);\n", fd, mpl_value(d, open->e)));
@@ -1080,7 +1149,7 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
         mpl_initialize(d, init->text, init->e);
     }
     mpl_emit_count(d, loop, fd, probe);
-    return i+2;
+    return i+2+(loop.sink != NULL);
 }
 
 /* Keep a bounded induction variable in a machine word. Only a single
@@ -1181,13 +1250,14 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         MplExpr *e = s->e;
         switch (s->kind) {
         case MPL_S_DECL:
-            if (g_unit.prog->queues && e && e->kind == MPL_E_METHOD && MPL_IS(e->text, "dequeue_nb") &&
+            if (g_unit.prog->queues && e && e->kind == MPL_E_METHOD &&
+                (MPL_IS(e->text, "dequeue_nb") || MPL_IS(e->text, "dequeue")) &&
                 e->nargs == 1 && e->args[0]->kind == MPL_E_NUM && e->args[0]->num == s->nnames) {
                 unsigned k = d->serial++;
-                mpl_add(out, mpl_fmt("V batch%u[%u];dequeue(%s,batch%u,%u,0);\n",
-                                     k, s->nnames, mpl_value(d, e->a), k, s->nnames));
+                mpl_add(out, mpl_fmt("V batch%u[%u];dequeue(%s,batch%u,%u,%d);\n",
+                                     k, s->nnames, mpl_value(d, e->a), k, s->nnames, MPL_IS(e->text, "dequeue")));
                 for (unsigned j = 0; j < s->nnames; j++) {
-                    if (s->names[j].ptr[0] != '$') mpl_die(s->line, "dequeue_nb expects scalar destinations");
+                    if (s->names[j].ptr[0] != '$') mpl_die(s->line, "dequeue expects scalar destinations");
                     mpl_declare(d, s->names[j], global);
                     mpl_add(out, mpl_fmt("%s=batch%u[%u];\n", mpl_name(d, s->names[j], '$'), k, j));
                 }
@@ -1242,7 +1312,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             if (loop && mpl_print_queue(d, s)) break;
             /* Keep interactive print loops on getline. A block read can
              * otherwise wait for more input before emitting a response. */
-            if (loop && mpl_count_loop(d, s, NULL, &scan) && !scan.printing) {
+            if (loop && mpl_count_loop(d, s, NULL, &scan) && !scan.printing && !scan.sink) {
                 mpl_emit_count(d, scan, NULL, false);
                 break;
             }
@@ -1327,7 +1397,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             mpl_add(out, mpl_fmt("closedir(%s.stream);\n", mpl_dyn_stream(s->handle)));
             break;
         case MPL_S_OPEN: {
-            unsigned consumed = mpl_count_file(d, stmts+i, count-i, global);
+            unsigned consumed = mpl_count_file(d, stmts+i, count-i, global, i ? stmts[i-1] : NULL);
             if (consumed) {
                 i += consumed-1;
                 break;
@@ -1454,11 +1524,14 @@ static void mpl_dynamic_program(MplProgram *p) {
     }
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
     if (d.collect_lines) mpl_add(&code, mpl_collect_lines);
+    if (p->queues) {
+        mpl_add(&code, "#define MPL_QUEUES 1\n");
+        mpl_add(&code, mpl_queues);
+    }
     if (d.format_lines) mpl_add(&code, mpl_format_lines);
     if (p->threads || d.count_pattern) mpl_add(&code, "static MPL_TLS void *inherited_pattern;\n");
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
     if (p->threads) {
-        if (p->queues) mpl_add(&code, mpl_queues);
         mpl_add(&code, p->queues ? "#define MPL_FINISH_QUEUES() finish_queues()\n" :
                                    "#define MPL_FINISH_QUEUES() ((void)0)\n");
         mpl_add(&code, mpl_threads);

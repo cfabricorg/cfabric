@@ -205,7 +205,9 @@ is atomic. Missing items are `undef`. The creating thread owns the queue
 until its children finish. Queue entries retain the bytes they carry
 after the producer exits.
 
-Use `$q->dequeue()` to wait for one item. Set `$q->limit() = 2;` to make
+Use `$q->dequeue()` to wait for one item or `my ($i, $value) = $q->dequeue(2);`
+to wait for a complete batch. The requested batch size must fit the
+queue limit when one is set. Set `$q->limit() = 2;` to make
 producers wait when two or more items are pending. A batch that starts
 below the limit enters together. A zero limit removes the bound.
 A queue can carry another queue created by the same thread, so a worker
@@ -277,10 +279,22 @@ A newline resets matching. Patterns
 that can consume a newline and inverted matches use the record-by-record
 matcher.
 
-For plain searches, `-n` and `-c`, up to 12 workers by default take
-files from a queue. Workers return each nonempty result with its file
-index. The main thread prints the results in discovery order after all
-workers finish. Memory use grows with the size of the buffered output.
+For plain searches and `-n`, a single worker can print directly. The
+scanner recognizes `chomp($s); print $prefix, $s, "\n";` with an optional
+hit increment. It reuses a 64 KiB output block across files and writes
+oversized records from the input buffer. It flushes a partial block at
+the end of each file. Interactive input keeps its ordinary line reads.
+
+Parallel searches use up to 12 workers by default. The main thread
+consumes chunks in file discovery order while the workers scan. A fixed
+window of eight files per worker limits how far producers can run ahead.
+Each file queue holds up to 32 chunks. The scanner can fuse a private
+scalar append with a length check, enqueue and reset, as in
+`matching_lines` in [grep.pl](../examples/cfperl/grep.pl). A chunk ends
+with the record that reaches 64 KiB, so very long records can exceed
+that size. This bounds queued output for a given maximum record size.
+Waiting for earlier files can reduce parallelism on dense searches.
+Count mode (`-c`) stores only per-file results and prints them after joining.
 For numbered lines the scanner counts line breaks in skipped ranges
 64 bytes at a time on SIMD targets and formats the line number only on a hit.
 
