@@ -835,9 +835,10 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 mskip_item(&lex);
             } else {
                 RsTok name = mexpect_tok(&lex, RS_TOK_ID, "constant name");
-                mg_add_decl(mod, module_id, name.text, name.text_len,
-                            RS_MG_ITEM_CONST, vis, name.span.line,
-                            name.span.col, -1);
+                if (!mg_text_eq(name.text, name.text_len, "_"))
+                    mg_add_decl(mod, module_id, name.text, name.text_len,
+                                RS_MG_ITEM_CONST, vis, name.span.line,
+                                name.span.col, -1);
                 mskip_to_semi(&lex);
             }
             continue;

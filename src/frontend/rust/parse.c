@@ -4844,9 +4844,11 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             RsExpr *cval = parse_expr(p);
             expect(p, RS_TOK_SEMI);
             size_t cmlen = 0;
-            const char *cmangled = mg_mangle_decl(p->mod, s_parse_module_id,
-                                                  cname.text, cname.text_len,
-                                                  &cmlen);
+            /* Unnamed constants still participate in checking and folding. */
+            const char *cmangled = "";
+            if (!mg_text_eq(cname.text, cname.text_len, "_"))
+                cmangled = mg_mangle_decl(p->mod, s_parse_module_id, cname.text,
+                                          cname.text_len, &cmlen);
             push_const(p->mod, (RsConstDef){
                 .name = cmangled, .name_len = cmlen,
                 .type = cty, .struct_id = csid, .value = cval, .span = cname.span

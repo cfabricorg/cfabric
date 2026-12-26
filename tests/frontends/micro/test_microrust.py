@@ -1658,6 +1658,9 @@ def test_union():
 
 
 def test_const_impl():
+    run_rs("const _: i32 = 1; const _: i32 = 2; fn main() -> i32 { 0 }")
+    run_rs("const _: i32 = 1; fn main() -> i32 { _ }", expect_fail=True)
+    run_rs("const _: i32 = missing(); fn main() -> i32 { 0 }", expect_fail=True)
     run_rs("""
         #[cfg(feature = "off")]
         pub unsafe trait Cast<T, const N: usize = { 1 << 2 }> where T: Copy {}
