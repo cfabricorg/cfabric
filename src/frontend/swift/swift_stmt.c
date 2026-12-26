@@ -574,8 +574,6 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
             if (fi != ec->nfields)
                 sw_die(ln, "case '%s' expects %d associated value(s)", ec->name, ec->nfields);
             sp->nodes[id].child_count = fi;
-        } else if (ec->nfields > 0) {
-            sw_die(ln, "case '%s' needs associated value bindings", ec->name);
         }
         return id;
     }
@@ -705,11 +703,12 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
         SwEnumCase *ec = &en->cases[n->case_idx];
         if (value.n != 1 + en->payload_nvals)
             sw_die(n->line, "malformed payload enum value in switch");
-        if (n->child_count != ec->nfields)
+        if (n->child_count && n->child_count != ec->nfields)
             sw_die(n->line, "enum payload pattern arity mismatch");
         uint16_t cond = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
                                 sw_const(ec->value), WIRE_NONE, 0);
-        for (int fi = 0; fi < ec->nfields; fi++) {
+        /* A bare case pattern tests only the tag. */
+        for (int fi = 0; fi < n->child_count; fi++) {
             int ft = ec->field_types[fi];
             int fn = sw_type_nvals(p, ft);
             SwVal fv;

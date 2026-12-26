@@ -104,6 +104,36 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
+def compare_run_limits(sources, tmp):
+    source = (sources / "AgentModels.swift").read_text()
+    limits = source.index("public struct AgentRunLimits:")
+    cases = source.index("public enum AgentRunInterruption:")
+    methods = source.index("  public func extend(", cases)
+    # Keep the original fields, cases and inout methods. Supply a fixed
+    # getter to isolate write-back from the doubling calculation.
+    main = tmp / "main.swift"
+    main.write_text(source[limits:source.index("  public init(", limits)] + "}\n" +
+                    source[cases:source.index("  /// `model turn", cases)] +
+                    "  public var doubledLimit: Int { 42 }\n" +
+                    source[methods:source.index("  /// A turn budget", methods)] + """}
+var limits = AgentRunLimits(maxModelTurns: 1, maxToolCalls: 2, maxSubagents: 3,
+    maxSubagentDepth: 4, maxTotalTokens: 5, maxSeconds: 6, runTimeoutSeconds: 7)
+let caps = [AgentRunInterruption.modelTurns(limit: 21), AgentRunInterruption.toolCalls(limit: 21),
+            AgentRunInterruption.totalTokens(limit: 21), AgentRunInterruption.time(limitSeconds: 21)]
+for cap in caps {
+    cap.extend(&limits)
+    print(limits.maxModelTurns, limits.maxToolCalls, limits.maxTotalTokens ?? -1, limits.maxSeconds ?? -1)
+    cap.disable(&limits)
+    print(limits.maxModelTurns, limits.maxToolCalls, limits.maxTotalTokens ?? -1, limits.maxSeconds ?? -1)
+}
+print(limits.maxSubagents, limits.maxSubagentDepth, limits.runTimeoutSeconds ?? -1)
+""")
+    reference, result = compare_output(main, tmp, "run-limits")
+    if result != reference or len(result) != 9:
+        raise SystemExit(f"Run limit mismatch: expected {reference!r}, got {result!r}")
+    print("AgentRunInterruption.extend and disable with a fixed doubledLimit matched swiftc", flush=True)
+
+
 def compare_json_payloads(sources, tmp):
     source = (sources / "AgentModels.swift").read_text()
     start = source.index("  case object(", source.index("public enum JSONValue:"))
@@ -443,6 +473,7 @@ def main():
         compare_goal_prompt(core, tmp)
         compare_provider_models(core, tmp)
         compare_json_payloads(core, tmp)
+        compare_run_limits(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 

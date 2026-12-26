@@ -815,8 +815,8 @@ print(tokens == [Token.text("two"), Token.number(2)])
 def check_inout_struct():
     source = """struct Limits { var n: Int; var time: Int? }
 enum Cap {
-    case calls
-    case time
+    case calls(Int, Bool)
+    case time(Int)
     func disable(_ limits: inout Limits) {
         switch self {
         case .calls: limits.n = 0
@@ -832,13 +832,13 @@ struct Controller {
         return n
     }
 }
-func clear(_ limits: inout Limits) { Cap.time.disable(&limits) }
+func clear(_ limits: inout Limits) { Cap.time(23).disable(&limits) }
 var a = Limits(n: 4, time: 23)
 var b = Limits(n: 9, time: 42)
 print(Controller().bump(&a, &b))
 print(a.n, b.n)
 clear(&a)
-Cap.calls.disable(&b)
+Cap.calls(2, false).disable(&b)
 print(a.time == nil, b.n, b.time ?? 0)
 """
     expected = "4\n9 4\ntrue 0 42\n"
