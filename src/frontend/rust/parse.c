@@ -6166,20 +6166,20 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
     if (rc > 0) {
         if (res.kind == RS_MG_ITEM_STRUCT) {
             int sid = rs_find_struct(p->mod, res.mangled, res.mlen);
-            if (sid < 0) return 0;
+            /* Associated calls need the declared name now. Their signatures
+             * are checked after all module definitions are available. */
             *out_kind = RS_TY_STRUCT;
             *out_sid = sid;
-            *out_name = p->mod->structs[sid].name;
-            *out_len = p->mod->structs[sid].name_len;
+            *out_name = res.mangled;
+            *out_len = res.mlen;
             return 1;
         }
         if (res.kind == RS_MG_ITEM_ENUM) {
             int eid = rs_find_enum(p->mod, res.mangled, res.mlen);
-            if (eid < 0) return 0;
             *out_kind = RS_TY_ENUM;
             *out_sid = eid;
-            *out_name = p->mod->enums[eid].name;
-            *out_len = p->mod->enums[eid].name_len;
+            *out_name = res.mangled;
+            *out_len = res.mlen;
             return 1;
         }
         if (res.kind == RS_MG_ITEM_BUILTIN) {

@@ -3410,6 +3410,14 @@ def test_const_impl():
         fn main() -> i32 { let n = Later { value: 42 }; n.read() - 42 }
     """)
     run_rs("""
+        fn read() -> i32 { later::Number::answer() }
+        mod later {
+            pub struct Number { value: i32 }
+            impl Number { pub fn answer() -> i32 { 42 } }
+        }
+        fn main() -> i32 { read() - 42 }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
