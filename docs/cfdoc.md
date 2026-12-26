@@ -1,0 +1,66 @@
+# CFDoc
+
+Build with `make cfdoc` on macOS or Linux. This also builds `cfpkg`.
+The two programs can live side by side or on PATH. Run this demo from the checkout.
+
+```sh
+project=examples/cfpkg_polyglot_demo/app
+./cfdoc --deps -o build/cfdoc-demo "$project"
+./cfdoc --deps --format markdown -o build/cfdoc-demo "$project"
+./cfdoc --deps --format info -o build/cfdoc-demo "$project"
+info -f ./build/cfdoc-demo/index.info
+```
+
+Open `build/cfdoc-demo/index.html` directly. Search for `quote`, expand a source
+listing or follow a line number. The page works offline. JavaScript enables
+filtering and opening a folded source listing at a specific line. The default
+theme follows the system color scheme. To customize it, put CSS such as
+`:root { --accent: #9060cb; }` in a file and pass `--css theme.css`.
+CFDoc copies it to `custom.css` beside the page.
+
+With no arguments CFDoc reads the current project and writes `doc/index.html`.
+The output directory is relative to the shell's working directory. Its parent
+must exist. HTML includes complete sources, including private declarations
+and comments. Review it before publishing.
+
+## Shell and terminal
+
+```sh
+./cfdoc --deps query modules "$project"
+./cfdoc query classes "$project"
+./cfdoc query methods Spec "$project"
+./cfdoc --deps query functions "$project"
+./cfdoc --deps --format json "$project" > build/cfdoc-demo/symbols.json
+python3 tools/cfdoc_view.py --deps "$project"
+```
+
+The optional Python curses viewer uses the JSON output. Press / to filter by
+package, symbol or kind, Enter to apply, Esc to clear, arrows to move and q to quit.
+Queries print JSON arrays. Each entry identifies a package, version, relative
+file path, language and analysis mode. Symbol rows add a kind, name, owner,
+one-based line, signature and preceding comment. Classes include interfaces.
+Markdown and GNU Info summarize the API. HTML also shows the source.
+
+## Scope
+
+CFDoc and [the LSP](lsp.md) share metadata discovery, target language selection,
+C include directories and the isolated analysis worker. CFDoc reads saved files
+once per invocation. Neither tool runs package build scripts for discovery.
+
+CFDoc recursively scans package directories under the selected root, using
+the frontend extension table and target metadata. Pass `--deps` to include local
+packages outside that root. Nested manifests are handled separately. Discovery
+skips symlinks, hidden entries, build, target, vendor, third_party and node_modules
+directories. Explicit targets may use other extensions. Use UTF-8 text files
+up to 8 MiB each. Every indexed file counts as a module.
+
+- **compiler** covers C function definitions when the C frontend is enabled.
+  Signatures and comments are extracted from nearby text. Macros and split
+  declarations may fall back to the body line.
+- **outline** marks simple line-based declarations in Python, TypeScript,
+  JavaScript, Rust and V. Nested scopes, strings, multi-line declarations and
+  multiple methods on one line can give incomplete or incorrect results.
+- **source** covers files without indexed declarations, including other languages.
+- **failed** keeps the C source visible when isolated analysis fails.
+
+Run `make test-cfdoc test-lsp` to check both consumers.

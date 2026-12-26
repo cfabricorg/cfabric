@@ -50,6 +50,20 @@ Run `cfabric lsp` for the experimental stdio language server. See
 
 ---
 
+## Source documentation (`cfdoc`)
+
+Generate a searchable offline API and source browser for the polyglot example.
+
+```sh
+make cfdoc
+./cfdoc --deps -o build/cfdoc-demo examples/cfpkg_polyglot_demo/app
+./cfdoc query methods Spec examples/cfpkg_polyglot_demo/app
+```
+
+Open `build/cfdoc-demo/index.html`. See [CFDoc](docs/cfdoc.md) for CSS,
+Markdown, GNU Info, JSON and the terminal browser, or the
+[agent guide](docs/lsp.md#ai-agents-and-mcp-adapters) for live buffers.
+
 ## Package tool (`cfpkg`)
 
 CFabric includes `cfpkg`, a standalone zero-dependency C99 package/build tool for

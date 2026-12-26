@@ -209,3 +209,33 @@ inherit your shell's PATH.
 - POSIX hosts (Linux and macOS); no new runtime dependency.
 
 Run `make test-lsp` for the protocol and compiler integration test.
+
+## AI agents and MCP adapters
+
+For saved files an agent can start with [CFDoc queries](cfdoc.md) and
+the [cfabric-inspect skill](../skills/cfabric-inspect/SKILL.md). An MCP
+adapter can expose a module list and a symbol lookup by invoking `cfdoc`
+with an argument array and parsing stdout as JSON. Use a fixed workspace
+and pass a class name as a single argument to `query methods`.
+
+For live buffers the adapter acts as an LSP client. The server speaks LSP
+over stdio. An MCP host needs an adapter to translate its tool calls.
+
+1. Spawn `cfabric lsp` in the workspace. Frame each UTF-8 JSON-RPC message
+   with `Content-Length: N\r\n\r\n`, where N counts payload bytes.
+2. Send `initialize` with `rootUri` set to the absolute workspace file URI.
+   Wait for capabilities and notify `initialized`. Request `cfabric/project`
+   with empty parameters for the refreshed package graph.
+3. Notify `textDocument/didOpen` with URI, languageId, version and full text
+   inside `textDocument`. Send full replacements on `didChange`. Route
+   `publishDiagnostics` notifications separately from replies matched by ID.
+4. For an open C file, request `textDocument/documentSymbol` with
+   `{"textDocument":{"uri":"file:///workspace/main.c"}}` using its actual URI.
+   For `definition` or `references`, add a zero-based UTF-16 position and
+   supply `context.includeDeclaration` for references. Report the translation
+   unit scope to callers. CFDoc line numbers start at one.
+5. Notify `textDocument/didClose`, request `shutdown`, wait for the reply,
+   then notify `exit`.
+
+[The integration test](../tests/integration/test_lsp.py) is an executable
+example of message framing, overlays, diagnostics and C reference requests.
