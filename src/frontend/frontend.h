@@ -48,6 +48,7 @@ typedef enum {
     CF_LANG_DYNAMO
 } CfLanguage;
 
+CfLanguage cf_frontend_extension(const char *path);
 CfLanguage cf_frontend_detect(const char *path);
 CfLanguage cf_frontend_parse(const char *name);
 const char *cf_frontend_name(CfLanguage language);

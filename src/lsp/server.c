@@ -16,7 +16,7 @@
 #include <sys/wait.h>
 
 #define MAX_MESSAGE (8u * 1024u * 1024u)
-#define MAX_OCCURRENCES 4096u
+#include "index/index.h"
 
 typedef struct {
     unsigned core, line, start, end;
@@ -34,9 +34,7 @@ typedef struct Document {
 
 typedef struct {
     Document *docs;
-    char *root, *metadata;
-    Json project;
-    char cfpkg[PATH_MAX];
+    CfProject index;
     bool initialized, shutdown;
 } Server;
 
@@ -157,122 +155,6 @@ static char *file_uri(const char *path) {
     return uri;
 }
 
-static void find_cfpkg(Server *s, const char *argv0) {
-    char path[PATH_MAX];
-    if ((strchr(argv0, '/') && realpath(argv0, path)) ||
-        (!strchr(argv0, '/') && cf_find_executable(argv0, path))) {
-        char *slash = strrchr(path, '/');
-        if (slash && (size_t)(slash - path) + sizeof("/cfpkg") <= sizeof(path)) {
-            strcpy(slash + 1, "cfpkg");
-            if (access(path, X_OK) == 0) {
-                strcpy(s->cfpkg, path);
-                return;
-            }
-        }
-    }
-    if (!cf_find_executable("cfpkg", s->cfpkg)) s->cfpkg[0] = 0;
-}
-
-/* cfpkg metadata discovers workspace members and path dependencies without
- * running a compiler, build script, or package's external toolchain. */
-static void refresh_project(Server *s) {
-    json_free(&s->project);
-    free(s->metadata);
-    s->metadata = NULL;
-    if (!s->root || !*s->cfpkg) return;
-    FILE *file = tmpfile();
-    if (!file) return;
-    fflush(NULL);
-    pid_t pid = fork();
-    if (!pid) {
-        alarm(10);
-        if (chdir(s->root) || dup2(fileno(file), STDOUT_FILENO) < 0 ||
-            !freopen("/dev/null", "r", stdin)) _exit(1);
-        execl(s->cfpkg, s->cfpkg, "metadata", "--format-version", "1", (char *)NULL);
-        _exit(1);
-    }
-    if (pid > 0 && cf_wait_child(pid)) {
-        long n;
-        if (!fseek(file, 0, SEEK_END) && (n = ftell(file)) > 0 && n <= MAX_MESSAGE &&
-            !fseek(file, 0, SEEK_SET)) {
-            char *text = malloc((size_t)n + 1);
-            if (text && fread(text, 1, (size_t)n, file) == (size_t)n) {
-                text[n] = 0;
-                Json j;
-                if (!memchr(text, 0, (size_t)n) && json_parse(&j, text)) {
-                    if (json_is(&j, 1, '{')) {
-                        s->metadata = text;
-                        s->project = j;
-                        j = (Json){0};
-                        text = NULL;
-                    }
-                    json_free(&j);
-                }
-            }
-            free(text);
-        }
-    }
-    fclose(file);
-}
-
-static CfLanguage language_for(Server *s, const char *path, const char *language) {
-    const Json *j = &s->project;
-    size_t packages = json_get(j, 1, "packages");
-    for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
-        size_t targets = json_get(j, p, "targets");
-        for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
-            char *src = json_string(j, json_get(j, t, "src_path"));
-            bool match = src && !strcmp(src, path);
-            free(src);
-            if (match) {
-                char *lang = json_string(j, json_get(j, p, "language"));
-                CfLanguage l = lang ? cf_frontend_parse(lang) : CF_LANG_AUTO;
-                free(lang);
-                if (l != CF_LANG_AUTO) return l;
-            }
-        }
-    }
-    return language ? cf_frontend_parse(language) : CF_LANG_AUTO;
-}
-
-enum RecordKind { DIAGNOSTIC, SYMBOL, OCCURRENCE, OVERFLOW };
-typedef struct {
-    unsigned line, core, start, end;
-    enum RecordKind kind;
-    bool definition;
-    char path[PATH_MAX], text[1024];
-} Record;
-
-typedef struct { FILE *file; const char *path; unsigned count; } Analysis;
-
-static void diagnostic(const CfDiagnostic *d, void *user) {
-    Analysis *a = user;
-    Record r = {.line = d->line > 0 ? (unsigned)d->line : 1};
-    snprintf(r.text, sizeof(r.text), "%s", d->message);
-    fwrite(&r, sizeof(r), 1, a->file);
-}
-
-static void function(unsigned core, const char *name, const char *path, unsigned line, void *user) {
-    Analysis *a = user;
-    if (strcmp(path, a->path)) return;
-    Record r = {.line = line, .core = core, .kind = SYMBOL};
-    snprintf(r.text, sizeof(r.text), "%s", name);
-    fwrite(&r, sizeof(r), 1, a->file);
-}
-
-static void occurrence(unsigned core, const char *name, const char *path, unsigned line,
-                       unsigned start, unsigned end, bool definition, void *user) {
-    Analysis *a = user;
-    (void)name;
-    if (a->count > MAX_OCCURRENCES || !line) return;
-    Record r = {.kind = OCCURRENCE, .line = line, .core = core, .start = start,
-                .end = end, .definition = definition};
-    if (a->count++ == MAX_OCCURRENCES) r.kind = OVERFLOW;
-    if (strlen(path) >= sizeof(r.path)) return;
-    strcpy(r.path, path);
-    fwrite(&r, sizeof(r), 1, a->file);
-}
-
 static void range(FILE *out, unsigned line, unsigned start, unsigned end) {
     fprintf(out, "{\"start\":{\"line\":%u,\"character\":%u},"
                  "\"end\":{\"line\":%u,\"character\":%u}}", line, start, line, end);
@@ -345,28 +227,6 @@ static void publish(const char *uri, const char *diagnostics) {
     send(out, &text, &length);
 }
 
-/* Use the closest enclosing package for headers and non-entry sources too. */
-static void add_project_includes(const Json *j, const char *path) {
-    size_t packages = json_get(j, 1, "packages");
-    size_t owner = 0, longest = 0;
-    for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
-        char *manifest = json_string(j, json_get(j, p, "manifest_path"));
-        char *slash = manifest ? strrchr(manifest, '/') : NULL;
-        size_t len = slash ? (size_t)(slash - manifest + 1) : 0;
-        if (len > longest && !strncmp(path, manifest, len)) {
-            owner = p;
-            longest = len;
-        }
-        free(manifest);
-    }
-    size_t dirs = json_get(j, owner, "include_dirs");
-    for (size_t i = json_first(j, dirs); i; i = json_next(j, dirs, i)) {
-        char *dir = json_string(j, i);
-        if (dir) cf_add_include_dir(dir);
-        free(dir);
-    }
-}
-
 static void analyze(Server *server, Document *doc, const char *source) {
     clear_occurrences(doc);
     free(doc->symbols);
@@ -374,20 +234,7 @@ static void analyze(Server *server, Document *doc, const char *source) {
     if (!cf_analysis_supported(doc->language)) return;
     FILE *file = tmpfile();
     if (!file) return;
-    Analysis a = {.file = file, .path = doc->path};
-    fflush(NULL);
-    pid_t pid = fork();
-    if (!pid) {
-        alarm(10);
-        /* Never let compiler chatter corrupt the LSP transport. */
-        if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0 ||
-            !freopen("/dev/null", "r", stdin)) _exit(1);
-        if (doc->language == CF_LANG_C) add_project_includes(&server->project, doc->path);
-        int rc = cf_analyze_source(doc->language, source, doc->path, server->root, diagnostic, function, occurrence, &a);
-        fflush(file);
-        _exit(rc ? 1 : 0);
-    }
-    bool ok = pid > 0 && cf_wait_child(pid);
+    bool ok = cf_index_source(&server->index, doc->language, doc->path, source, file);
     if (ok) { rewind(file); load_occurrences(doc, file); }
     unsigned last_line = 0;
     for (const char *p = source; *p; p++) if (*p == '\n') last_line++;
@@ -470,7 +317,7 @@ static void open_doc(Server *s, const Json *j, size_t params) {
         if (d) {
             d->uri = uri; uri = NULL;
             d->path = path; path = NULL;
-            d->language = language_for(s, d->path, lang);
+            d->language = cf_project_language(&s->index, d->path, lang);
             d->next = *at;
             *at = d;
             analyze(s, d, text);
@@ -565,9 +412,9 @@ static bool dispatch(Server *s, const Json *j) {
             size_t folder = json_first(j, json_get(j, params, "workspaceFolders"));
             uri = json_string(j, json_get(j, folder, "uri"));
         }
-        s->root = file_path(uri);
+        s->index.root = file_path(uri);
         free(uri);
-        if (!s->root) s->root = getcwd(NULL, 0);
+        if (!s->index.root) s->index.root = getcwd(NULL, 0);
         s->initialized = true;
         result(j, id, "{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":true},"
                       "\"documentSymbolProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true},\"serverInfo\":{\"name\":\"CFabric\"}}");
@@ -575,7 +422,7 @@ static bool dispatch(Server *s, const Json *j) {
         error(j, id, -32600, "Server already initialized");
     } else if (!s->initialized || s->shutdown) {
         if (id) error(j, id, s->shutdown ? -32600 : -32002, "Server not initialized or shut down");
-    } else if (!strcmp(method, "initialized") && !id) refresh_project(s);
+    } else if (!strcmp(method, "initialized") && !id) cf_project_refresh(&s->index);
     else if (!strcmp(method, "shutdown") && id) {
         s->shutdown = true;
         result(j, id, "null");
@@ -596,7 +443,7 @@ static bool dispatch(Server *s, const Json *j) {
         size_t td = json_get(j, params, "textDocument");
         char *uri = json_string(j, json_get(j, td, "uri"));
         const char *base = uri ? strrchr(uri, '/') : NULL;
-        if (base && !strcmp(base, "/cfabric.toml")) refresh_project(s);
+        if (base && !strcmp(base, "/cfabric.toml")) cf_project_refresh(&s->index);
         free(uri);
     } else if (!strcmp(method, "textDocument/documentSymbol") && id) {
         Document **at = document(s, j, params);
@@ -606,8 +453,8 @@ static bool dispatch(Server *s, const Json *j) {
     } else if (!strcmp(method, "textDocument/references") && id) {
         locations(s, j, id, params, true);
     } else if (!strcmp(method, "cfabric/project") && id) {
-        refresh_project(s);
-        result(j, id, s->metadata ? s->metadata : "null");
+        cf_project_refresh(&s->index);
+        result(j, id, s->index.metadata ? s->index.metadata : "null");
     } else if (id) error(j, id, -32601, "Method not found");
     free(method);
     return running;
@@ -615,7 +462,7 @@ static bool dispatch(Server *s, const Json *j) {
 
 int cf_lsp_run(const char *argv0) {
     Server s = {0};
-    find_cfpkg(&s, argv0);
+    cf_project_init(&s.index, argv0);
     for (;;) {
         char *text = read_message();
         if (!text) break;
@@ -629,9 +476,7 @@ int cf_lsp_run(const char *argv0) {
         if (!running) break;
     }
     while (s.docs) close_doc(&s.docs);
-    free(s.root);
-    json_free(&s.project);
-    free(s.metadata);
+    cf_project_free(&s.index);
     return s.shutdown ? 0 : 1;
 }
 #else

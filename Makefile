@@ -154,7 +154,7 @@ CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/
              src/binopt/arm64_dec.c \
              src/binopt/binopt_arm64.c
 
-CLI_SRCS := src/main.c src/lsp/server.c src/lsp/json.c $(CORE_SRCS)
+CLI_SRCS := src/main.c src/lsp/server.c src/lsp/json.c src/index/index.c $(CORE_SRCS)
 LIB_SRCS := src/api.c  $(CORE_SRCS)
 
 # Object mapping for both in-tree src/ sources and vendored third_party/ C.

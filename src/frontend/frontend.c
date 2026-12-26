@@ -160,7 +160,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     }
 }
 
-CfLanguage cf_frontend_detect(const char *path) {
+CfLanguage cf_frontend_extension(const char *path) {
     const char *suffix = path ? strrchr(path, '.') : NULL;
     if (suffix) {
         for (size_t i = 1; i < LANGUAGE_COUNT; i++) {
@@ -172,6 +172,12 @@ CfLanguage cf_frontend_detect(const char *path) {
             }
         }
     }
+    return CF_LANG_AUTO;
+}
+
+CfLanguage cf_frontend_detect(const char *path) {
+    CfLanguage language = cf_frontend_extension(path);
+    if (language != CF_LANG_AUTO) return language;
 #if CF_FRONTEND_V
     if (v_is_source_directory(path)) return CF_LANG_V;
 #endif
