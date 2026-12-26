@@ -288,6 +288,8 @@ typedef struct {
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
     SwField fields[SW_MAX_FIELDS];
+    unsigned default_mask;
+    int64_t defaults[SW_MAX_FIELDS];
     int has_init;
     SwFunc init;
     int nmethods;

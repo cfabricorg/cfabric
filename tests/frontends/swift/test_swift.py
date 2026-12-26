@@ -170,10 +170,22 @@ a.lock()
 print(b.try())
 a.unlock()
 print(b.withLock { 42 })
+public final class Gate: @unchecked Sendable {
+    let lock = NSLock()
+    var value = 7
+    func read() -> Int { return self.lock.withLock { self.value } }
+}
+let left = Gate()
+let right = Gate()
+left.lock.lock()
+print(right.lock.try())
+right.lock.unlock()
+left.lock.unlock()
+print(left.read())
 """)
             r = compiler("-o", exe, swift)
             assert r.returncode == 0, r.stderr
-            assert subprocess.check_output([exe], timeout=10) == b"false\n42\n"
+            assert subprocess.check_output([exe], timeout=10) == b"false\n42\ntrue\n7\n"
             sample = ROOT / "examples" / "swift"
             dice = sample / "dice.swift"
             r = compiler(dice)
@@ -264,8 +276,8 @@ def run_fast_tier(s2_cases):
          "class inheritance is not in the subset"),
         ("class C { var x: Int; init() { self.x = 1 } }\n"
          "let c = C(); print(c.y)", "has no member 'y'"),
-        ("class C { var x: Int = 1; init() {} }; print(1)",
-         "class field default values are not in the subset"),
+        ("class C { var x: Int = true; init() {} }; print(1)",
+         "class field initializer type mismatch"),
         ("class C { var x: Int; init() { self.x = 1 } }; print(C())",
          "print of a class is not in the subset"),
         ("protocol P { func f() -> Int }\nclass C: P { init() {} }\nprint(1)",

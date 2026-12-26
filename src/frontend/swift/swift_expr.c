@@ -85,6 +85,12 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
         sw_die(line, "class '%s' has no init taking arguments", cd->name);
     }
     uint16_t obj = sw_alloc_object(p, cd, line);
+    for (int i = 0; i < cd->nfields; i++) {
+        if (!(cd->default_mask & (1u << i))) continue;
+        uint16_t initial = p->types[cd->fields[i].type].kind == SW_T_LOCK
+            ? sw_alloc_words(p, 1, "NSLock", line) : sw_const(cd->defaults[i]);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, initial, cd->field_off[i] * 8);
+    }
     if (init) {
         uint16_t flat[MAX_CALL_ARGS];
         unsigned nf = 0;
