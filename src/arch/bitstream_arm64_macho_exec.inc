@@ -252,8 +252,18 @@ static void mx_append_bind_name(MexBuf *bind, const char *name) {
     mx_u8(bind, 0x50 | 1); /* BIND_OPCODE_SET_TYPE_IMM, pointer */
 }
 
-static void mx_add_bind(MexBuf *bind, uint32_t seg, uint32_t off, const char *name) {
+static void mx_add_bind(MexBuf *bind, uint32_t seg, uint32_t off, const char *name,
+                        int64_t addend) {
     mx_append_bind_name(bind, name);
+    /* The dyld addend is sticky, so explicitly encode zero as well. */
+    mx_u8(bind, 0x60); /* SET_ADDEND_SLEB */
+    for (;;) {
+        uint8_t byte = (uint8_t)addend & 0x7f;
+        addend >>= 7;
+        bool last = addend == ((byte & 0x40) ? -1 : 0);
+        mx_u8(bind, last ? byte : byte | 0x80);
+        if (last) break;
+    }
     mx_u8(bind, (uint8_t)(0x70 | (seg & 0xf))); /* SET_SEGMENT_AND_OFFSET_ULEB */
     mx_uleb(bind, off);
     mx_u8(bind, 0x90); /* DO_BIND */
@@ -560,7 +570,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             return false;
         }
         if (!strcmp(name, "__tlv_bootstrap")) continue; /* bound at descriptors */
-        mx_add_bind(&bind, 2u - seg_bias, gi * 8u, name);
+        mx_add_bind(&bind, 2u - seg_bias, gi * 8u, name, 0);
     }
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         MachSection *sec = &obj->sections[si];
@@ -580,7 +590,12 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                     fprintf(stderr, "cfabric: cannot bind an undefined pointer in a read-only section\n");
                     return false;
                 }
-                mx_add_bind(&bind, 3u - seg_bias, (uint32_t)rel, mx_sym_name(obj, key));
+                uint32_t site = (uint32_t)r.r_address;
+                if (site > sec->header.size || sec->header.size - site < 8)
+                    cf_die(0, "Mach-O pointer outside section");
+                int64_t field;
+                memcpy(&field, sec->contents + site, sizeof(field));
+                mx_add_bind(&bind, 3u - seg_bias, (uint32_t)rel, mx_sym_name(obj, key), field);
             } else if (si == M_DATA || si == M_TLS) {
                 mx_add_rebase(&rebase, 3u - seg_bias, (uint32_t)rel);
             } else if (si == M_TLV) {
