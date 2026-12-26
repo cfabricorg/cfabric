@@ -206,9 +206,14 @@ both CFabric and stock Perl.
 
 ### Local modules
 
-A top-level `require Local::Log;` loads `Local/Log.pm` relative to the entry
-script. A quoted path such as `require "./Value.pm";` is relative to the file
-containing the directive. For example, put this in `Local/Log.pm`.
+A top-level `require Local::Log;` looks for `Local/Log.pm` in the directories
+added by `use lib`, then beside the entry script. For example,
+`use lib qw(lib vendor);` searches `lib` before `vendor`. Later directives
+prepend their directories. Paths must be literal and relative paths start
+at the compiler's working directory. A quoted `require "./Value.pm";` still
+resolves relative to the file containing the directive.
+
+For example, put this in `Local/Log.pm`.
 
 ```perl
 package Local::Log;
@@ -232,7 +237,7 @@ CFabric reads these files at compile time. The first require of each
 normalized path runs its initializer at that point in the program.
 Standalone executables need no module files at runtime. End each module
 with `1;`. Circular dependencies are rejected. This subset has no dynamic
-require, `@INC` search, general `use` imports or CPAN loader.
+require, runtime `@INC` changes, general `use` imports or CPAN loader.
 
 ### Calling C
 

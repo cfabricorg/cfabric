@@ -31,6 +31,41 @@ def write(directory, name, text):
     return str(path)
 
 
+def check_modules(tmp):
+    root = Path(tmp) / "project"
+    lib = root / "lib"
+    other = root / "other"
+    (lib / "Test").mkdir(parents=True)
+    (other / "Test").mkdir(parents=True)
+    entry = root / "bin"
+    entry.mkdir()
+    count = 0
+
+    def script(source, expected=None, error=None):
+        nonlocal count
+        path = write(entry, "main.pl", source)
+        r = subprocess.run([CFABRIC, path], cwd=root, capture_output=True, text=True, timeout=10)
+        if error is not None:
+            assert r.returncode != 0 and error in r.stderr, (source, r)
+        else:
+            assert (r.returncode, r.stdout, r.stderr) == (0, expected, ""), (source, r)
+        count += 1
+
+    write(lib / "Test", "Pick.pm", 'package Test::Pick; print "lib "; sub id { return 7; } 1;')
+    write(other / "Test", "Pick.pm", 'package Test::Pick; print "other "; sub id { return 8; } 1;')
+    write(lib / "Test", "Nested.pm", 'package Test::Nested; require Test::Pick; 1;')
+    script('use lib qw(missing lib other); require Test::Nested; '
+           'require "../lib/Test/Pick.pm"; print Test::Pick::id();', "lib 7")
+    script('use lib "lib"; use lib ("other", "lib"); require Test::Pick; '
+           'print Test::Pick::id();', "other 8")
+    script(f"use lib '{lib}'; require Test::Pick;", "lib ")
+    script('require Test::Pick;', error="cannot load module")
+    script('use lib $path;', error="literal string")
+    script('use lib "$base/lib";', error="literal string")
+    script('use lib "";', error="invalid library path")
+    return count
+
+
 def check(tmp):
     count = 0
 
@@ -774,7 +809,7 @@ def check(tmp):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        n = check(tmp)
+        n = check_modules(tmp) + check(tmp)
     print(f"cfperl: {n} checks passed")
     return 0
 

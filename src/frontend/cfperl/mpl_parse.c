@@ -6,6 +6,9 @@
  *   arithmetical and comparison operators, print, and calls.
  *
  * Anything outside it is a diagnosed error, never a silent wrong answer. */
+#if !defined(_WIN32) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #include "cfperl.h"
 #include "diag.h"
 #include "module_path.h"
@@ -14,6 +17,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <sys/stat.h>
 
 void mpl_die(int line, const char *fmt, ...) {
     va_list ap;
@@ -1304,10 +1308,85 @@ typedef struct {
     bool loading;
 } MplModule;
 
+typedef struct MplLib {
+    struct MplLib *next;
+    char dir[];
+} MplLib;
+
 typedef struct {
     MplModule files[MPL_MAX_FUNCS];
     unsigned count;
+    MplLib *libs;
 } MplModules;
+
+/* Only accept literal arguments to compile-time directives. In particular,
+ * do not evaluate an expression or interpolate a path to find source files. */
+static MplExpr *mpl_literals(MplLex *lex) {
+    bool paren = mpl_accept_sym(lex, "(");
+    MplExpr *list = mpl_expr(MPL_E_LIST, lex->t.line);
+    while (!(paren ? mpl_is_sym(lex, ")") : mpl_is_sym(lex, ";"))) {
+        if (lex->t.kind == MPL_T_ID && MPL_IS(lex->t.text, "qw")) {
+            MplExpr *words = mpl_qw(lex);
+            for (unsigned i = 0; i < words->nargs; i++) {
+                list->args = mpl_grow(list->args, list->nargs, sizeof(*list->args));
+                list->args[list->nargs++] = words->args[i];
+            }
+        } else {
+            if (lex->t.kind != MPL_T_STR || lex->t.interpolate ||
+                (lex->next[-1] == '"' && memchr(lex->t.text.ptr, '@', lex->t.text.len)))
+                mpl_die(lex->t.line, "expected a literal string or qw list");
+            MplExpr *word = mpl_expr(MPL_E_STR, lex->t.line);
+            word->text = lex->t.text;
+            list->args = mpl_grow(list->args, list->nargs, sizeof(*list->args));
+            list->args[list->nargs++] = word;
+            mpl_next(lex);
+        }
+        if (!mpl_accept_sym(lex, ",")) break;
+    }
+    if (paren) mpl_expect_sym(lex, ")");
+    mpl_expect_sym(lex, ";");
+    return list;
+}
+
+static void mpl_use_lib(MplLex *lex, MplModules *modules) {
+    mpl_next(lex);
+    MplExpr *dirs = mpl_literals(lex);
+    if (!dirs->nargs) mpl_die(dirs->line, "use lib expects a directory");
+    /* Each directive prepends its directories, preserving list order. */
+    for (unsigned i = dirs->nargs; i; i--) {
+        CfStr dir = dirs->args[i-1]->text;
+        if (!dir.len || memchr(dir.ptr, 0, dir.len)) mpl_die(dirs->line, "invalid library path");
+        MplLib *lib = mpl_alloc(sizeof(*lib) + dir.len + 2);
+        memcpy(lib->dir, dir.ptr, dir.len);
+        lib->dir[dir.len] = '/'; /* cf_module_path_join takes an importer path */
+        lib->next = modules->libs;
+        modules->libs = lib;
+    }
+}
+
+static char *mpl_module_path(MplModules *modules, unsigned unit, bool named, const char *file, int line) {
+    char *path = NULL;
+    for (MplLib *lib = named ? modules->libs : NULL; lib; lib = lib->next) {
+        path = cf_module_path_join(lib->dir, file);
+        if (!path) mpl_die(line, "cannot resolve module path");
+        cf_safe_check_read(path, "CFPerl module", line);
+        struct stat st;
+        if (!stat(path, &st) && S_ISREG(st.st_mode)) break;
+        free(path);
+        path = NULL;
+    }
+    if (!path) path = cf_module_resolve(modules->files[named ? 0 : unit].path, file);
+    if (!path) mpl_die(line, "cannot resolve module path");
+    cf_safe_check_read(path, "CFPerl module", line);
+    /* A named import and a quoted path can refer to the same module. */
+    char *canonical = realpath(path, NULL);
+    const char *resolved = canonical ? canonical : path;
+    char *key = mpl_alloc(strlen(resolved) + 1);
+    strcpy(key, resolved);
+    free(canonical);
+    free(path);
+    return key;
+}
 
 static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, unsigned unit, unsigned depth);
 
@@ -1329,15 +1408,7 @@ static void mpl_require(MplLex *lex, MplProgram *out, MplModules *modules, unsig
     if (named) memcpy(file + n, ".pm", 4);
     mpl_next(lex);
     mpl_expect_sym(lex, ";");
-    const char *base = modules->files[named ? 0 : unit].path;
-    char *resolved = cf_module_resolve(base, file);
-    if (!resolved) mpl_die(line, "cannot resolve module path");
-    char *path = cf_module_path_normalize(resolved);
-    free(resolved);
-    if (!path) mpl_die(line, "cannot normalize module path");
-    char *key = mpl_alloc(strlen(path) + 1);
-    strcpy(key, path);
-    free(path);
+    char *key = mpl_module_path(modules, unit, named, file, line);
     for (unsigned i = 0; i < modules->count; i++) {
         if (strcmp(modules->files[i].path, key)) continue;
         if (modules->files[i].loading) mpl_die(line, "circular require of '%s'", key);
@@ -1373,7 +1444,11 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
         unsigned first = out->ntop;
         if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "use")) {
             mpl_next(&lex);
-            if (!MPL_IS(lex.t.text, "threads")) mpl_die(lex.t.line, "only use threads is supported");
+            if (MPL_IS(lex.t.text, "lib")) {
+                mpl_use_lib(&lex, modules);
+                continue;
+            }
+            if (!MPL_IS(lex.t.text, "threads")) mpl_die(lex.t.line, "unsupported use directive");
             mpl_next(&lex);
             mpl_expect_sym(&lex, ";");
             lex.dynamic = out->threads = true;
