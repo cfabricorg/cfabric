@@ -3814,7 +3814,6 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_HTTP,
     },
 #endif
-#endif
     [CF_RT_CAP_BUF_NEW] = {
         .name       = "cfrt_buf_new",
         .ret_base   = TY_VOID,
@@ -3997,6 +3996,7 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_BUF,
     },
+#endif
 };
 
 /* Declarations shared by every capability in a group. Each capability's own

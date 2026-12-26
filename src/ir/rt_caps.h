@@ -16,7 +16,7 @@
  * The namespace is reserved: any identifier beginning with `cfrt_` that is not
  * in this catalog is a compile error, never a lookup failure at run time. */
 
-#define CF_RT_MAX_PARAMS 4
+#define CF_RT_MAX_PARAMS 5
 
 /* How a backend realizes a capability.
  *

@@ -2756,7 +2756,7 @@ static void define_runtime_capability(CfRtCap cap, CfStr name) {
     c->param_offset = cf_reserve_param_types(nparams);
     if (nparams) memcpy(g_cf.param_types + c->param_offset, params, nparams * sizeof(CType));
 
-    static const char *const arg_names[CF_RT_MAX_PARAMS] = { "a0", "a1", "a2", "a3" };
+    static const char *const arg_names[CF_RT_MAX_PARAMS] = { "a0", "a1", "a2", "a3", "a4" };
     CfStr names[CF_RT_MAX_PARAMS];
     for (uint8_t p = 0; p < nparams; p++) names[p] = cf_str_cstr(arg_names[p]);
     c->body_param_offset = cf_save_body_params(names, nparams);

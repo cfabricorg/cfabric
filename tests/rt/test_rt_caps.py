@@ -1395,6 +1395,8 @@ def case_list(tmp):
                  "cfrt_buf_push_bytes"):
         assert name in r.stdout, f"{name} missing from --rt-list: {r.stdout}"
     assert "[native only: compiled C]" in r.stdout, f"CORE not marked in --rt-list: {r.stdout}"
+    assert re.search(r"^cf_map_insert\s+u64\(void \*, void \*, u64, void \*, void \*\)",
+                     r.stdout, re.M), "cf_map_insert must include its old-value output pointer"
     return "listed", "native"
 
 

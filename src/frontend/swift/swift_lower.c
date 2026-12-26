@@ -317,7 +317,7 @@ int sw_cap_core(SwiftParser *p, CfRtCap cap) {
     c->param_offset = cf_reserve_param_types(nparams);
     for (uint8_t i = 0; i < nparams; i++)
         g_cf.param_types[c->param_offset + i] = params[i];
-    static const char *const arg_names[CF_RT_MAX_PARAMS] = { "a0", "a1", "a2", "a3" };
+    static const char *const arg_names[CF_RT_MAX_PARAMS] = { "a0", "a1", "a2", "a3", "a4" };
     CfStr names[CF_RT_MAX_PARAMS];
     for (uint8_t i = 0; i < nparams; i++) names[i] = cf_str_cstr(arg_names[i]);
     c->body_param_offset = cf_save_body_params(names, nparams);
