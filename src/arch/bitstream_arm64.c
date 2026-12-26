@@ -4433,6 +4433,11 @@ static void emit_one_core_arm64(IPCore *core) {
                 emit32(0x6E20D400u | (vn << 16) | (vn << 5) | 0u); /* faddp v0.4s, vn.4s, vn.4s */
                 emit32(0x7E30D800u | (0u << 5) | sd);              /* faddp sd, v0.2s */
                 store_fp_dst(n, sd);
+            } else if (n->aux == VEC_I8x16) {
+                uint32_t rd = dst_int_reg(n, 8);
+                emit32(0x4E31B800u | (vn << 5)); /* addv b0, vn.16b */
+                emit32(0x0E013C00u | rd);        /* umov wd, v0.b[0] */
+                store_int_dst(n, rd);
             } else if (n->aux == VEC_I32x4) {
                 uint32_t rd = dst_int_reg(n, 8);
                 uint32_t opc = n->imm == OP_VMAX ? 0x4EB0A800u : /* smaxv s0, vn.4s */

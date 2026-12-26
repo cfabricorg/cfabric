@@ -54,6 +54,27 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    out["count_byte_vectors"] = r"""
+        #include <stdio.h>
+        static int count(unsigned char *p, int x) {
+        #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
+            return __builtin_cf_count_byte64(p, x);
+        #else
+            int hits = 0;
+            for (int i = 0; i < 64; i++) hits += p[i] == (unsigned char)x;
+            return hits;
+        #endif
+        }
+        int main(void) {
+            unsigned char buf[65] = {0};
+            for (int i = 0; i <= 64; i++) {
+                printf("%d/%d ", count(buf+1, 0), count(buf+1, -1));
+                if (i < 64) buf[1+(i*19)%64] = 255;
+            }
+            return 0;
+        }
+    """
+
     out["loop_pair_broadcasts"] = r"""
         #include <stdio.h>
         static int scan(const unsigned char *p, int n, int a, int b, int c, int d) {

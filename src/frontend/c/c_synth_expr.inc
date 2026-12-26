@@ -2720,6 +2720,44 @@ static ExprVal synth_pair_search(uint32_t line, bool bulk) {
                      cf_int_type(false)};
 }
 
+/* Count occurrences of one byte in 64 readable bytes. NEON masks
+ * contain -1 for each hit, so their negated sum fits in one byte. */
+static ExprVal synth_count_byte64(uint32_t line) {
+    bool arm = g_cf.target_arch == ARCH_ARM64;
+    if ((!arm && g_cf.target_arch != ARCH_X64) || (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)))
+        cf_die((int)line, "__builtin_cf_count_byte64 requires ARM64 or x86-64");
+    ExprVal p = synth_assign();
+    if (!p.type.ptr_depth) cf_die((int)line, "byte count expects a pointer");
+    expect_tok(TOK_COMMA, "',' before byte");
+    ExprVal x = synth_assign();
+    expect_tok(TOK_RPAREN, "')' after byte");
+    uint8_t vec = FLAG_PURE | FLAG_FLOAT;
+    uint16_t byte = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
+    uint16_t key = emit_node(OP_VSPLAT, vec, VEC_I8x16, byte, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t sum = WIRE_NONE;
+    for (unsigned off = 0; off < 64; off += 16) {
+        uint16_t v = emit_node(OP_VLOAD, vec, VEC_I8x16, p.wire, WIRE_NONE, WIRE_NONE, off);
+        if (!arm) v = emit_node(OP_VBIT, vec, 2, v, key, WIRE_NONE, 0);
+        uint16_t eq = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, v, arm ? key : WIRE_NONE, WIRE_NONE, 0);
+        if (arm) {
+            sum = off ? emit_node(OP_VADD, vec, VEC_I8x16, sum, eq, WIRE_NONE, 0) : eq;
+        } else {
+            uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, eq, WIRE_NONE, WIRE_NONE, 0);
+            if (off) {
+                bits = emit_node(OP_SHL_IMM, FLAG_PURE, off, bits, WIRE_NONE, WIRE_NONE, 0);
+                bits = emit_node(OP_OR, FLAG_PURE, 0, sum, bits, WIRE_NONE, 0);
+            }
+            sum = bits;
+        }
+    }
+    if (arm) {
+        sum = emit_node(OP_VHSUM, FLAG_PURE, VEC_I8x16, sum, WIRE_NONE, WIRE_NONE, 0);
+        sum = emit_node(OP_NEG, FLAG_PURE, 0, sum, WIRE_NONE, WIRE_NONE, 0);
+        sum = emit_node(OP_AND, FLAG_PURE | FLAG_NONNEG, 0, sum, emit_const_int(255), WIRE_NONE, 0);
+    } else sum = emit_node(OP_POPCNT, FLAG_PURE | FLAG_NONNEG, 0, sum, WIRE_NONE, WIRE_NONE, 0);
+    return (ExprVal){sum, cf_int_type(false)};
+}
+
 /* __builtin_{add,sub,mul}_overflow: store the wrapped result through the
  * destination pointer and yield whether the mathematical result fits its
  * type. */
@@ -2930,6 +2968,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return synth_atomic_builtin(OP_ATOMIC_ST, ATOMIC_RMW_ADD, line);
 
     /* Hardware Math & Bare-Metal Built-in Intrinsics */
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_count_byte64")))
+        return synth_count_byte64(line);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair16")))
         return synth_pair_search(line, false);
     if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair64")))

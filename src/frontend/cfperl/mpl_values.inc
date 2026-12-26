@@ -654,10 +654,21 @@ static void format_line(void *state, const char *p, size_t n) {
         uint64_t value = line->value;
         digits[sizeof(digits)-1] = ':';
         width = 1;
-        do {
-            digits[sizeof(digits)-++width] = '0'+value%10;
-            value /= 10;
-        } while (value);
+        const char *pairs =
+            "00010203040506070809101112131415161718192021222324"
+            "25262728293031323334353637383940414243444546474849"
+            "50515253545556575859606162636465666768697071727374"
+            "75767778798081828384858687888990919293949596979899";
+        while (value >= 100) {
+            uint64_t next = value / 100;
+            width += 2;
+            memcpy(digits+sizeof(digits)-width, pairs+2*(value-next*100), 2);
+            value = next;
+        }
+        if (value >= 10) {
+            width += 2;
+            memcpy(digits+sizeof(digits)-width, pairs+2*value, 2);
+        } else digits[sizeof(digits)-++width] = '0'+value;
     }
     size_t header = sizeof(Page) + sizeof(Str);
     size_t max = (size_t)-1 - header - width;
@@ -710,6 +721,12 @@ typedef struct { void *array; void (*save)(void *,const char *,size_t); LineNumb
  * carries cannot cross lanes, even for adjacent LF and VT bytes. */
 static size_t count_lf(const char *p, const char *end) {
     size_t count = 0;
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    while (end-p >= 64) {
+        count += __builtin_cf_count_byte64(p, 10);
+        p += 64;
+    }
+) "#endif\n" MPL_C(
     uint64_t low = 0x7f7f7f7f7f7f7f7fULL;
     while (end-p >= 8) {
         uint64_t x;
