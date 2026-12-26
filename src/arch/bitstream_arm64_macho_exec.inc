@@ -7,6 +7,8 @@
  * assembler or codesign tool is involved.
  */
 #include "util.h"
+#include <errno.h>
+#include <unistd.h>
 #include "frontend/frontend.h"
 
 #include <stdlib.h>
@@ -441,7 +443,7 @@ static uint8_t mx_final_sect(uint8_t s) {
 
 static bool macho_link_image(MachObject *obj, const char *path, const char *identifier,
                              bool dylib, const char *install_name, CfDwarf *dbg,
-                             bool emit_debug, bool want_uuid) {
+                             bool emit_debug, bool want_uuid, char *stage) {
     uint32_t syms = obj->symbol_count;
     int32_t *got_map = malloc((syms ? syms : 1) * sizeof(*got_map));
     if (!got_map) cf_die(0, "out of memory");
@@ -1158,14 +1160,22 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
     free(sig);
     free(sig2);
 
-    FILE *out = fopen(path, "wb");
-    if (!out) {
-        fprintf(stderr, "cfabric: cannot create '%s'\n", path);
-        return false;
+    /* A single executable needs only one temporary file. Create it after
+     * linking succeeds and keep its descriptor until publication. */
+    int fd = stage ? mkstemp(stage) : -1;
+    FILE *out = stage ? (fd < 0 ? NULL : fdopen(fd, "wb")) : fopen(path, "wb");
+    bool ok = false;
+    if (out) {
+        ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size;
+        if (stage && ok && fchmod(fd, 0755)) ok = false;
+        if (fclose(out) != 0) ok = false;
+    } else if (fd >= 0) {
+        close(fd);
     }
-    bool ok = fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size;
-    if (fclose(out) != 0) ok = false;
-    if (!ok) fprintf(stderr, "cfabric: short write to '%s'\n", path);
+    if (!ok) {
+        fprintf(stderr, "cfabric: cannot write '%s': %s\n", path, strerror(errno));
+        if (fd >= 0) unlink(stage);
+    }
     free(file);
     free(cmds.p);
     free(nlist.p);
@@ -1186,11 +1196,11 @@ static bool macho_link_with_debug(MachObject *obj, const char *path, const char 
                                   bool dylib, const char *install_name, CfDwarf *dbg) {
     const char *dpath = cf_debug_file_path();
     if (dbg && dpath && *dpath) {
-        return macho_link_image(obj, path, identifier, dylib, install_name, NULL, false, true) &&
-               macho_link_image(obj, dpath, identifier, dylib, install_name, dbg, true, true);
+        return macho_link_image(obj, path, identifier, dylib, install_name, NULL, false, true, NULL) &&
+               macho_link_image(obj, dpath, identifier, dylib, install_name, dbg, true, true, NULL);
     }
     return macho_link_image(obj, path, identifier, dylib, install_name,
-                            dbg, dbg != NULL, dbg != NULL);
+                            dbg, dbg != NULL, dbg != NULL, NULL);
 }
 
 static bool macho_write_image(MachObject *obj, const char *path, const char *identifier,
@@ -1202,6 +1212,14 @@ static bool macho_write_image(MachObject *obj, const char *path, const char *ide
     bool ok = macho_link_with_debug(obj, path, identifier, dylib, install_name,
                                     debug ? &dbg : NULL);
     if (debug) cf_dwarf_free(&dbg);
+    return ok;
+}
+
+bool cf_arm64_stage_macho_executable(const char *path, const char *identifier, char *stage) {
+    MachObject obj;
+    bool ok = macho_build_object(&obj) &&
+              macho_link_image(&obj, path, identifier, false, NULL, NULL, false, false, stage);
+    macho_free_object(&obj);
     return ok;
 }
 

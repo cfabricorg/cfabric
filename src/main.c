@@ -1455,7 +1455,7 @@ static bool wait_native_link(NativeLink link, const char *object, bool compiled)
 #endif
 
 /* Stage beside the output so the final rename is atomic. */
-static void stage_output(const char *output, char temp_dir[PATH_MAX]) {
+static void stage_template(const char *output, char temp_dir[PATH_MAX]) {
     const char *slash = strrchr(output, '/');
     size_t dir_len = slash ? (size_t)(slash - output) + 1 : 0;
     if (!output[0] || (slash && !slash[1])) cf_die(0, "expected an output filename");
@@ -1464,6 +1464,10 @@ static void stage_output(const char *output, char temp_dir[PATH_MAX]) {
                  output[0] == '/' ? "" : "./", (int)dir_len, output) >= PATH_MAX) {
         cf_die(0, "output path is too long");
     }
+}
+
+static void stage_output(const char *output, char temp_dir[PATH_MAX]) {
+    stage_template(output, temp_dir);
     if (!mkdtemp(temp_dir)) cf_die(0, "cannot stage '%s': %s", output, strerror(errno));
 }
 
@@ -2417,6 +2421,16 @@ static int write_hosted(const char *input, const char *output, bool object,
 
     if (!(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input, output)) {
         cf_die(0, "output '%s' is the input source file", output);
+    }
+    if (macho_image && !shared_image && !pre && !CF_DEBUG) {
+        char staged[PATH_MAX];
+        stage_template(output, staged);
+        const char *slash = strrchr(output, '/');
+        if (!cf_arm64_stage_macho_executable(output, slash ? slash + 1 : output, staged))
+            return 1;
+        int rc = publish_output(0, staged, output);
+        if (rc) unlink(staged);
+        return rc;
     }
     char temp_dir[PATH_MAX];
     if (pre) snprintf(temp_dir, sizeof(temp_dir), "%s", pending->temp_dir);

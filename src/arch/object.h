@@ -27,6 +27,7 @@ void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t targe
 size_t cf_object_ref_count(void);
 void cf_object_ref_get(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
                        uint32_t *target, unsigned *reg);
+bool cf_arm64_stage_macho_executable(const char *path, const char *identifier, char *stage);
 bool cf_object_write_asm(FILE *out, bool macho);
 
 enum CfObjectSectionClass {
