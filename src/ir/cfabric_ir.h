@@ -1856,6 +1856,10 @@ static inline uint16_t cf_ir_append(uint8_t op, uint8_t flags, uint8_t aux,
     }
     return id;
 }
+/* Plain fixed-size copies (no partial overlap). WIRE_NONE zeroes the
+ * destination. Width limits scalar accesses, block_min sets the bulk cutoff. */
+void cf_ir_copy_bytes(uint16_t dst, uint16_t src, uint32_t size, uint32_t width,
+                      uint32_t block_min, uint8_t dst_aux, uint8_t src_aux);
 /* Update a live, thread-confined 64-bit count and return the new value.
  * A retain can branch before overflow if given a label other than UINT32_MAX. */
 uint16_t cf_ir_update_refcount(uint16_t address, int32_t offset, bool retain, uint32_t overflow);

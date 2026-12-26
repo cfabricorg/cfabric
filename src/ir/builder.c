@@ -7,6 +7,32 @@
 static uint32_t     s_param_type_count, s_body_param_count;
 static size_t       s_param_type_capacity, s_body_param_capacity;
 
+void cf_ir_copy_bytes(uint16_t dst, uint16_t src, uint32_t size, uint32_t width,
+                      uint32_t block_min, uint8_t dst_aux, uint8_t src_aux) {
+    bool plain = !(dst_aux | src_aux);
+    if (!size || (plain && dst == src)) return;
+    if (g_cf.node_count >= MAX_NODES) cf_die(0, "netlist node limit exceeded");
+    if (plain && size >= block_min && (cf_bulk_mem_ok() || cf_batches_object_ir())) {
+        cf_ir_append(OP_MEM_BLOCK, 0, 0, dst, src, WIRE_NONE, (int32_t)size);
+        return;
+    }
+    uint16_t value = WIRE_NONE;
+    if (src == WIRE_NONE)
+        value = cf_ir_append(OP_CONST, FLAG_PURE | FLAG_NONNEG, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(0));
+    for (uint32_t off = 0; off < size;) {
+        if (g_cf.node_count > MAX_NODES - 1u - (src != WIRE_NONE)) cf_die(0, "netlist node limit exceeded");
+        uint32_t left = size - off < width ? size - off : width;
+        uint8_t kind = left >= 8 ? MEM_I64 : left >= 4 ? MEM_U32 : left >= 2 ? MEM_U16 : MEM_U8;
+        if (src != WIRE_NONE) {
+            value = cf_ir_append(OP_MEM_LD, src_aux ? 0 : FLAG_PURE, kind | src_aux,
+                                 src, WIRE_NONE, WIRE_NONE, (int32_t)off);
+            cf_ir_set_node_bits(value, cf_mem_width(kind) * 8, true);
+        }
+        cf_ir_append(OP_MEM_ST, 0, kind | dst_aux, dst, WIRE_NONE, value, (int32_t)off);
+        off += cf_mem_width(kind);
+    }
+}
+
 uint16_t cf_ir_update_refcount(uint16_t address, int32_t offset, bool retain, uint32_t overflow) {
     bool guard = retain && overflow != UINT32_MAX;
     if (g_cf.node_count > MAX_NODES - 4u - guard) cf_die(0, "netlist node limit exceeded");

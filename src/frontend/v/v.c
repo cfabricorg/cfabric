@@ -1808,7 +1808,7 @@ static void clear_array_writers(VParser *p, VValue to, const VRecord *record, ui
 static void copy_record(VParser *p, VValue to, VValue from) {
     const VRecord *record = record_of(to.type);
     if (record->size >= 32 && !record->is_union && !record->is_sum && record->module != V_C_NAMESPACE) {
-        emit(p, OP_MEM_BLOCK, 0, 0, to.wire, from.wire, WIRE_NONE, record->size);
+        cf_ir_copy_bytes(to.wire, from.wire, record->size, 8, 32, 0, 0);
         clear_array_writers(p, to, record, 0);
         return;
     }
@@ -3985,7 +3985,7 @@ static void init_array(VParser *p, VValue array, uint16_t data, VValue length) {
 
 static VValue snapshot_array(VParser *p, VValue array) {
     VValue copy = stack_value(p, array.type, reserve_stack(p, V_ARRAY_HEADER, 8));
-    emit(p, OP_MEM_BLOCK, 0, 0, copy.wire, array.wire, WIRE_NONE, V_ARRAY_HEADER);
+    cf_ir_copy_bytes(copy.wire, array.wire, V_ARRAY_HEADER, 8, 32, 0, 0);
     init_array_owner(p, copy, constant(p, VT_POINTER, 0));
     if (array.snapshot_data)
         emit(p, OP_MEM_ST, 0, MEM_I64, copy.wire, WIRE_NONE, array.snapshot_data - 1, 0);
@@ -3995,7 +3995,7 @@ static VValue snapshot_array(VParser *p, VValue array) {
 
 static uint16_t store_array_binding(VParser *p, VValue binding, VValue array, VValue owner) {
     uint16_t data = array.snapshot_data ? array.snapshot_data - 1 : array_data(p, array);
-    emit(p, OP_MEM_BLOCK, 0, 0, binding.wire, array.wire, WIRE_NONE, V_ARRAY_DESCRIPTOR_SIZE);
+    cf_ir_copy_bytes(binding.wire, array.wire, V_ARRAY_DESCRIPTOR_SIZE, 8, 32, 0, 0);
     if (array.snapshot_data) emit(p, OP_MEM_ST, 0, MEM_I64, binding.wire, WIRE_NONE, data, 0);
     init_array_owner(p, binding, owner);
     share_array_backing(p, binding, array);

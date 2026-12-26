@@ -231,30 +231,7 @@ static LVal member_lval(const StructField *field, uint16_t base) {
 
 static void emit_object_copy(uint16_t dst_addr, uint16_t src_addr, uint32_t bytes,
                              uint8_t dst_aux, uint8_t src_aux) {
-    bool ordinary = !(dst_aux | src_aux);
-    if (ordinary && dst_addr == src_addr) return;
-    /* Small copies stay unrolled so store-to-load forwarding and the load-CSE
-     * passes keep seeing plain MEM_LD/MEM_ST; anything bigger becomes one
-     * block node, which the backends lower to a tight register loop. */
-    if (ordinary && cf_bulk_mem_ok() && bytes > 64) {
-        emit_node(OP_MEM_BLOCK, 0, 0, dst_addr, src_addr, WIRE_NONE, (int32_t)bytes);
-        return;
-    }
-    if (ordinary && cf_batches_object_ir() && bytes > 64) {
-        emit_node(OP_MEM_BLOCK, 0, 0, dst_addr, src_addr, WIRE_NONE, (int32_t)bytes);
-        return;
-    }
-    uint32_t word = cf_ptr_size();
-    for (uint32_t off = 0; off < bytes;) {
-        uint32_t left = bytes - off;
-        uint32_t width = left >= word ? word : left >= 4 ? 4 : left >= 2 ? 2 : 1;
-        uint8_t mk = width == 8 ? MEM_I64 : width == 4 ? MEM_U32 : width == 2 ? MEM_U16 : MEM_U8;
-        uint16_t v = emit_node(OP_MEM_LD, src_aux ? 0 : FLAG_PURE, MEM_AUX(mk, 0) | src_aux,
-                               src_addr, WIRE_NONE, WIRE_NONE, (int32_t)off);
-        emit_node(OP_MEM_ST, 0, MEM_AUX(mk, 0) | dst_aux,
-                  dst_addr, WIRE_NONE, v, (int32_t)off);
-        off += width;
-    }
+    cf_ir_copy_bytes(dst_addr, src_addr, bytes, cf_ptr_size(), 65, dst_aux, src_aux);
 }
 
 static void emit_struct_copy(uint16_t dst_addr, uint16_t src_addr, uint32_t bytes) {

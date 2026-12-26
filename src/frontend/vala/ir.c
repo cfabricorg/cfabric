@@ -540,17 +540,8 @@ void vala_initialize_global(uint32_t offset, VConstant constant) {
 }
 
 void vala_copy(VParser *p, uint16_t dest, uint16_t source, uint32_t size, uint32_t alignment) {
-    if (size > 64 && cf_bulk_mem_ok()) {
-        vala_node(p, OP_MEM_BLOCK, 0, 0, dest, source, V_NONE, (int32_t)size);
-        return;
-    }
-    uint8_t kind = alignment >= 8 ? MEM_I64 : alignment >= 4 ? MEM_U32 : alignment >= 2 ? MEM_U16 : MEM_U8;
-    uint16_t zero = source == V_NONE ? vala_int(p, 0) : V_NONE;
-    for (uint32_t i = 0; i < size; i += cf_mem_width(kind)) {
-        uint16_t wire = source == V_NONE ? zero :
-            vala_node(p, OP_MEM_LD, FLAG_PURE, kind, source, V_NONE, V_NONE, (int32_t)i);
-        vala_node(p, OP_MEM_ST, 0, kind, dest, V_NONE, wire, (int32_t)i);
-    }
+    if (p->constant_context) cf_die(vala_line(p), "Vala: expected a constant expression");
+    cf_ir_copy_bytes(dest, source, size, alignment, 65, 0, 0);
 }
 
 static void copy_record(VParser *p, VType type, uint16_t destination, uint16_t source, bool initialize);

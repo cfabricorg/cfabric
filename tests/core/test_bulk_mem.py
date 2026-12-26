@@ -66,7 +66,25 @@ int main(void) {
 }
 """
 
+# Scalar tails must stop at the exact byte count, including volatile copies.
+TAIL_SRC = r"""
+#include <stdio.h>
+struct Bytes { unsigned char data[15]; };
+struct Pair { struct Bytes first; unsigned char guard; };
+int main(void) {
+    struct Bytes src = {{1, 2, 3}};
+    volatile struct Pair dst;
+    src.data[14] = 42;
+    dst.guard = 91;
+    dst.first = src;
+    printf("%d %d %d %d\n", dst.first.data[0], dst.first.data[13],
+           dst.first.data[14], dst.guard);
+    return 0;
+}
+"""
+
 CASES = {
+    "scalar_tail": TAIL_SRC,
     "big_zero": BIG_ZERO_SRC,
     "big_copy": BIG_COPY_SRC,
     "big_char": BIG_CHAR_SRC,

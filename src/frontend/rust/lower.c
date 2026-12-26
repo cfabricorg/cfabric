@@ -291,17 +291,7 @@ static Value fetch(Lower *l, Type t, Wire addr, int off) {
     return v;
 }
 static void copy_bytes(Wire dest, Wire src, unsigned n) {
-    if (dest == src || !n) return;
-    if (n >= 32 && cf_bulk_mem_ok()) {
-        node(OP_MEM_BLOCK, 0, 0, dest, src, WIRE_NONE, n);
-        return;
-    }
-    for (unsigned off = 0; off < n;) {
-        unsigned left = n - off;
-        Type t = scalar(left >= 8 ? RS_TY_U64 : left >= 4 ? RS_TY_U32 : left >= 2 ? RS_TY_U16 : RS_TY_U8);
-        store(t, dest, off, src == WIRE_NONE ? num(0) : load(t, src, off));
-        off += width(t) / 8;
-    }
+    cf_ir_copy_bytes(dest, src, n, 8, 32, 0, 0);
 }
 static void put(Lower *l, Wire addr, int off, Value v) {
     if (record(l, v.type)) {

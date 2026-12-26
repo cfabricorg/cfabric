@@ -8,39 +8,7 @@ static void skip_initializer_excess(void);
 static void emit_zero_stack_bytes(uint32_t stack_off, uint32_t sz) {
     uint16_t base = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                               WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)stack_off);
-    if (cf_bulk_mem_ok() && sz > 64) {
-        emit_node(OP_MEM_BLOCK, 0, 0, base, WIRE_NONE, WIRE_NONE, (int32_t)sz);
-        return;
-    }
-    if (cf_batches_object_ir() && sz > 64) {
-        emit_node(OP_MEM_BLOCK, 0, 0, base, WIRE_NONE, WIRE_NONE, (int32_t)sz);
-        return;
-    }
-    uint16_t z = emit_const_int(0);
-    uint32_t word = cf_ptr_size();
-    uint32_t off = 0;
-    if (word == 8) {
-        while (off + 8 <= sz) {
-            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), base, WIRE_NONE, z, (int32_t)off);
-            off += 8;
-        }
-    }
-    if (word >= 4) {
-        while (off + 4 <= sz) {
-            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I32, 0), base, WIRE_NONE, z, (int32_t)off);
-            off += 4;
-        }
-    }
-    if (word >= 2) {
-        while (off + 2 <= sz) {
-            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U16, 0), base, WIRE_NONE, z, (int32_t)off);
-            off += 2;
-        }
-    }
-    while (off < sz) {
-        emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), base, WIRE_NONE, z, (int32_t)off);
-        off++;
-    }
+    cf_ir_copy_bytes(base, WIRE_NONE, sz, cf_ptr_size(), 65, 0, 0);
 }
 
 
