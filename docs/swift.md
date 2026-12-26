@@ -698,7 +698,9 @@ S2 additions:
   64 bytes. A multiline literal or a longer literal selects 1,024 bytes for
   the compilation unit. More than 1,024 literal bytes in one string selects
   8,192 bytes. Interpolated expressions share that capacity with the literal
-  chunks. Literals support
+  chunks. Extended delimiters work in single-line and multiline strings.
+  In `#"a\s+\#(n)"#`, the regex escape stays literal and `n` is interpolated.
+  Literals support
   `\u{...}` scalar escapes. Dynamic concatenation clamps at a complete UTF-8
   boundary and constant overflow is diagnosed. `.utf8.count` counts bytes.
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.

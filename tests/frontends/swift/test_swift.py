@@ -1653,6 +1653,26 @@ def check_long_strings():
 
 
 def check_multiline_strings():
+    raw = r'''let path = #"abc\s+"hello"\(literal)"#
+print(path)
+print(##"a\#n b\##n\##(2 + 3)\##u{21}"##)
+let lines = #"""
+    #if false
+    \#(path)
+    #endif
+    """#
+print(lines)
+'''
+    r = compiler("--lang=swift", "-e", raw)
+    assert r.returncode == 0 and r.stdout == r'''abc\s+"hello"\(literal)
+a\#n b
+5!
+#if false
+abc\s+"hello"\(literal)
+#endif
+''', (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", 'print(##"unterminated"#)')
+    assert r.returncode != 0 and "unterminated string" in r.stderr, r.stderr
     source = r'''enum Prompts {
     static let template = """
         A "quoted" line with more than sixty-four bytes of text in the prompt.

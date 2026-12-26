@@ -19,11 +19,11 @@ int sw_is_id(char c) {
 
 /* Decode either a raw UTF-8 scalar or a Swift Unicode escape. Both the
  * skipping lexer and interpolation replay must consume the same bytes. */
-static void sw_lex_scalar(const char *src, int *pos, int line, char *out, int *n, int cap) {
+static void sw_lex_scalar(const char *src, int *pos, int line, int hashes, char *out, int *n, int cap) {
     int i = *pos;
     uint32_t scalar = 0;
     if (src[i] == 92) {
-        i += 2;
+        i += 2 + hashes;
         if (src[i++] != '{') sw_die(line, "expected '{' in Unicode escape");
         int digits = 0;
         while (src[i] != '}') {
@@ -65,10 +65,17 @@ static int sw_triple(const char *s) {
     return s[0] == '"' && s[1] == '"' && s[2] == '"';
 }
 
-static int sw_closing(const char *src, int pos, int line) {
+static int sw_hashes_match(const char *s, int hashes) {
+    for (int i = 0; i < hashes; i++)
+        if (s[i] != '#') return 0;
+    return 1;
+}
+
+static int sw_closing(const char *src, int pos, int line, int hashes) {
     for (; src[pos]; pos++) {
-        if (src[pos] == '\\' && src[pos + 1]) pos++;
-        else if (sw_triple(src + pos)) return pos;
+        if (src[pos] == '\\' && sw_hashes_match(src + pos + 1, hashes) &&
+            src[pos + 1 + hashes]) pos += 1 + hashes;
+        else if (sw_triple(src + pos) && sw_hashes_match(src + pos + 3, hashes)) return pos;
     }
     sw_die(line, "unterminated multiline string literal");
     return 0;
@@ -77,7 +84,7 @@ static int sw_closing(const char *src, int pos, int line) {
 /* The whitespace on the final line is the exact prefix to remove on
  * each nonempty content line. Keep offsets in the original source so
  * interpolations can use the normal expression parser. */
-int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
+int sw_lex_string_chunk(SwLexer *l, int closing, int hashes, char *out, int *len) {
     const char *s = l->src;
     int cap = SW_MAX_LONG_STRING;
     int indent = closing, n = 0;
@@ -88,7 +95,7 @@ int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
     for (;;) {
         if (closing && s[l->pos - 1] == '\n') {
             if (l->pos == indent) {
-                l->pos = closing + 3;
+                l->pos = closing + 3 + hashes;
                 break;
             }
             if (s[l->pos] != '\n' && s[l->pos] != '\r') {
@@ -100,14 +107,21 @@ int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
         char ch = s[l->pos];
         if (!ch || (!closing && ch == '\n'))
             sw_die(l->line, "unterminated string literal");
-        if (!closing && ch == '"') { l->pos++; break; }
-        if ((unsigned char)ch >= 128 || (ch == '\\' && s[l->pos + 1] == 'u')) {
-            sw_lex_scalar(s, &l->pos, l->line, out, &n, cap);
+        if (!closing && ch == '"' && sw_hashes_match(s + l->pos + 1, hashes)) {
+            l->pos += 1 + hashes;
+            break;
+        }
+        if (ch == 92 && !sw_hashes_match(s + l->pos + 1, hashes)) {
+            l->pos++;
+            goto append;
+        }
+        if ((unsigned char)ch >= 128 || (ch == '\\' && s[l->pos + 1 + hashes] == 'u')) {
+            sw_lex_scalar(s, &l->pos, l->line, hashes, out, &n, cap);
             continue;
         }
         if (closing && (ch == '\n' || ch == '\r' || ch == '\\')) {
             int end = l->pos;
-            if (ch == '\\') end += 1 + strspn(s + end + 1, " \t");
+            if (ch == '\\') end += 1 + hashes + strspn(s + end + 1 + hashes, " \t");
             if (s[end] == '\r') end++;
             if (s[end] == '\n') {
                 l->pos = end + 1;
@@ -120,9 +134,9 @@ int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
             }
         }
         if (ch == '\\') {
-            char e = s[l->pos + 1];
+            char e = s[l->pos + 1 + hashes];
             if (!e) sw_die(l->line, "unterminated string literal");
-            l->pos += 2;
+            l->pos += 2 + hashes;
             if (e == '(') { interp = 1; break; }
             switch (e) {
             case 'n': ch = '\n'; break;
@@ -149,6 +163,8 @@ append:
 /* Nested strings occur only inside interpolations. The outer token is
  * replayed from source in that case, so all levels can share scratch. */
 static void sw_scan_literal_inner(SwLexer *l, SwToken *t, char *buf) {
+    t->hashes = (int)strspn(l->src + l->pos, "#");
+    l->pos += t->hashes;
     if (sw_triple(l->src + l->pos)) {
         l->pos += 3;
         if (l->src[l->pos] == '\r') l->pos++;
@@ -156,7 +172,7 @@ static void sw_scan_literal_inner(SwLexer *l, SwToken *t, char *buf) {
             sw_die(l->line, "multiline content must begin on a new line");
         l->pos++;
         l->line++;
-        t->closing = sw_closing(l->src, l->pos, t->line);
+        t->closing = sw_closing(l->src, l->pos, t->line, t->hashes);
     } else {
         l->pos++;
     }
@@ -165,7 +181,7 @@ static void sw_scan_literal_inner(SwLexer *l, SwToken *t, char *buf) {
     int len;
     int literal_bytes = 0;
     for (;;) {
-        int more = sw_lex_string_chunk(l, t->closing, buf, &len);
+        int more = sw_lex_string_chunk(l, t->closing, t->hashes, buf, &len);
         literal_bytes += len;
         if (literal_bytes > SW_MAX_LONG_STRING)
             sw_die(t->line, "literal chunks exceed the %d-byte limit", SW_MAX_LONG_STRING);
@@ -175,7 +191,7 @@ static void sw_scan_literal_inner(SwLexer *l, SwToken *t, char *buf) {
         while (depth) {
             char ch = l->src[l->pos];
             if (!ch) sw_die(l->line, "unterminated string literal");
-            if (ch == '"') {
+            if (ch == '"' || (ch == '#' && l->src[l->pos + strspn(l->src + l->pos, "#")] == '"')) {
                 SwToken nested = {.line = l->line};
                 sw_scan_literal_inner(l, &nested, buf);
                 continue;
@@ -295,8 +311,11 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
         /* A line inside a multiline literal can look exactly like #if. */
         const char *eol = end - (end > s && end[-1] == '\r');
         if (active && eol - s >= 3 && sw_triple(eol - 3) && strncmp(hash, "//", 2)) {
-            int close = sw_closing(l->src, (int)(next - l->src), line);
-            const char *after = l->src + close + 3;
+            const char *opening = eol - 3;
+            while (opening > s && opening[-1] == '#') opening--;
+            int hashes = (int)(eol - 3 - opening);
+            int close = sw_closing(l->src, (int)(next - l->src), line, hashes);
+            const char *after = l->src + close + 3 + hashes;
             while (s < after) line += *s++ == '\n';
             s += strcspn(s, "\n");
             if (*s) s++;
@@ -494,7 +513,7 @@ void sw_next(SwLexer *l) {
         sw_lex_number(l);
         return;
     }
-    if (c == '"') {
+    if (c == '"' || (c == '#' && l->src[l->pos + strspn(l->src + l->pos, "#")] == '"')) {
         sw_scan_literal(l, t);
         return;
     }

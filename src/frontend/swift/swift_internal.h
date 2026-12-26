@@ -24,6 +24,7 @@ typedef struct {
     long long value;      /* integer value, or the character count for SW_STR */
     int interp;           /* SW_STR: chunk ends with '\(' / literal has '\(...)' */
     int closing;          /* first closing triple quote, zero for single-line strings */
+    int hashes;          /* extended string delimiter length */
     int raw_pos;          /* SW_STR or SW_REGEX: source index of first content char */
     int line;
 } SwToken;
@@ -714,7 +715,7 @@ uint16_t sw_double_bits(SwiftParser *p, uint16_t wire, int to_float);
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
 int sw_is_id_start(char c);
 int sw_is_id(char c);
-int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len);
+int sw_lex_string_chunk(SwLexer *l, int closing, int hashes, char *out, int *len);
 SwVal sw_literal_value(SwiftParser *p, const SwToken *tok, int line);
 void sw_next(SwLexer *l);
 void sw_conditions(SwLexer *l, SwSkip *skips, int capacity);

@@ -683,7 +683,7 @@ SwVal sw_literal_value(SwiftParser *p, const SwToken *tok, int line) {
     SwLexer literal = {.src = p->lex.src, .pos = tok->raw_pos, .line = tok->line + !!tok->closing};
     char buf[SW_MAX_LONG_STRING + 1];
     int len;
-    sw_lex_string_chunk(&literal, tok->closing, buf, &len);
+    sw_lex_string_chunk(&literal, tok->closing, tok->hashes, buf, &len);
     return sw_string_value(p, buf, len, line);
 }
 
@@ -696,7 +696,7 @@ SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
     p->lex.line = tok.line + !!tok.closing;
     char buf[SW_MAX_LONG_STRING + 1];
     int len;
-    int more = sw_lex_string_chunk(&p->lex, tok.closing, buf, &len);
+    int more = sw_lex_string_chunk(&p->lex, tok.closing, tok.hashes, buf, &len);
     SwVal acc = sw_string_value(p, buf, len, tok.line);
     while (more) {
         int line = p->lex.line;
@@ -705,7 +705,7 @@ SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
         acc = sw_string_concat(p, acc, sw_stringify(p, ev, line), line);
         if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
             sw_die(line, "expected ')' after string interpolation");
-        more = sw_lex_string_chunk(&p->lex, tok.closing, buf, &len);
+        more = sw_lex_string_chunk(&p->lex, tok.closing, tok.hashes, buf, &len);
         acc = sw_string_concat(p, acc, sw_string_value(p, buf, len, line), line);
     }
     sw_next(&p->lex);
