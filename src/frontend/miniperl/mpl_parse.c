@@ -408,15 +408,30 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         if (paren) mpl_expect_sym(lex, ")");
         return e;
     }
-    if (mpl_is_sym(lex, "/")) {
-        const char *start = lex->next;
-        const char *end = memchr(start, '/', (size_t)(lex->end - start));
-        if (!end) mpl_die(line, "unterminated match");
-        for (const char *p = start; p < end; p++)
-            if (strchr("\\.^$*+?()[]{}|\n", *p)) mpl_die(line, "only literal matches are supported");
+    if (mpl_is_sym(lex, "/") || mpl_is_sym(lex, "/=") || mpl_is_sym(lex, "//")) {
+        const char *start = lex->t.text.ptr + 1, *end = start;
+        bool special = false;
+        while (end < lex->end && *end != '/') {
+            if (*end == '\n') mpl_die(line, "newline in regex");
+            if (strchr("\\.^$*+?()[]{}|", *end)) special = true;
+            if (*end == '\\' && ++end == lex->end) break;
+            end++;
+        }
+        if (end == lex->end) mpl_die(line, "unterminated match");
+        if (start == end) mpl_die(line, "empty regex reuse is unsupported");
         MplExpr *e = mpl_expr(MPL_E_MATCH, line);
         e->text = cf_str_between(start, end);
         lex->next = end + 1;
+        if (lex->next < lex->end && *lex->next == 'i') {
+            e->num |= MPL_RE_FOLD;
+            lex->next++;
+        }
+        if (lex->next < lex->end && isalpha((unsigned char)*lex->next))
+            mpl_die(line, "unsupported regex flag");
+        if (special || e->num) {
+            lex->dynamic = true;
+            e->num |= MPL_RE_DFA;
+        }
         mpl_next(lex);
         return e;
     }
@@ -647,6 +662,7 @@ static MplExpr *mpl_parse_unary(MplLex *lex) {
 
 /* Precedence climbing for the binary operators the subset carries. */
 static int mpl_binprec(CfStr op) {
+    if (MPL_IS(op, "=~") || MPL_IS(op, "!~")) return 8;
     if (MPL_IS(op, "*") || MPL_IS(op, "/") || MPL_IS(op, "%") || MPL_IS(op, "**")) return 7;
     if (MPL_IS(op, "+") || MPL_IS(op, "-") || MPL_IS(op, ".")) return 6;
     if (MPL_IS(op, "<") || MPL_IS(op, ">") || MPL_IS(op, "<=") || MPL_IS(op, ">=")) return 5;
@@ -668,6 +684,16 @@ static MplExpr *mpl_parse_bin(MplLex *lex, int minprec) {
         int line = lex->t.line;
         CfStr op = lex->t.text;
         mpl_next(lex);
+        if (prec == 8) {
+            if (lex->t.kind != MPL_T_SYM || lex->t.text.ptr[0] != '/')
+                mpl_die(line, "expected /pattern/ after match operator");
+            MplExpr *match = mpl_parse_primary(lex);
+            match->a = left;
+            if (MPL_IS(op, "!~")) match->num |= MPL_RE_NEGATE;
+            left = match;
+            lex->dynamic = true;
+            continue;
+        }
         MplExpr *right = mpl_parse_bin(lex, prec + 1);
         if (!MPL_IS(op, ".")) {
             lex->needs_numeric = true;

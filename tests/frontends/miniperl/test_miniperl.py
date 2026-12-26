@@ -202,6 +202,27 @@ def check(tmp):
 
     streams(examples / "stdin.pl", "", "", "Lines read: 0\n")
     streams(examples / "stdin.pl", "first\n\nlast", "1: first\n2: \n3: last", "Lines read: 3\n")
+    regex = write(tmp, "regex.pl", r"""
+        while (<STDIN>) {
+            print $_ if /^(err(or)?|warn):\s+[a-z_]+\/\d+$/i && $_ !~ /ignore/;
+        }
+    """)
+    streams(regex, "ERR: a/2\nwarn: ignore/3\nxerr: a/2\nerror: Ab_/42", "ERR: a/2\nerror: Ab_/42", "")
+    run("regex_ops", r"""
+        my $x = "aababc";
+        print "a" if $x =~ /(ab)+c$/;
+        print "b" if $x !~ /^b/ && $x =~ /[^0-9]+/;
+        print "c" if "" =~ /^a*$/ && "a\n" =~ /^.$/;
+        print "d" if "ababc" =~ /^(?:ab)*c$/ && "ab" !~ /^(?:ab)*c$/;
+        print "e" if "x.y" =~ /\w\.\D/ && "abc" =~ /b/;
+        print "f" if "42" =~ /^\d+$/ && "42\n\n" !~ /^\d+$/;
+        print "g" if 12 / 3 == 4;
+    """, "abcdefg")
+    for pattern in ("[z-a]", "[abc", "a**", "(abc", r"\1", "a" * 64 + "$", "(a|b)*a" + "." * 9):
+        r = compiler("--lang=miniperl", "-e", f'print "x" if "abc" =~ /{pattern}/;')
+        assert r.returncode != 0 and "invalid regex" in r.stderr, (pattern, r)
+        count += 1
+
     echo = write(tmp, "echo.pl", 'while (<STDIN>) { print "hit " if (/win/); print "echo " . $_; }')
     long_line = "a" * 8192
     streams(echo, "win\n" + long_line, "hit echo win\necho " + long_line, "")

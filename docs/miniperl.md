@@ -80,6 +80,30 @@ Use trusted command strings. [shell.pl](../examples/miniperl/shell.pl)
 works under stock Perl too. [pipe.pl](../examples/miniperl/pipe.pl)
 uses native `popen`, `fgetc` and `pclose` to process one byte at a time.
 
+### Regular expressions
+
+A bare pattern searches `$_`. Use `=~` or `!~` to test another scalar.
+
+```perl
+while (<STDIN>) {
+    print $_ if /^(error|warn):\s+\w+/i && $_ !~ /ignored/;
+}
+```
+
+Literal searches use `strstr`. On hosted builds with the C frontend, MiniPerl
+compiles more complex patterns to byte-based deterministic automata. Identical
+patterns share a matcher. No pattern parsing, backtracking or allocation is
+needed in the matching loop. The shared compiler in `src/frontend/re_dfa.h`
+supports groups, alternatives, `.` (except newline), ranges, negated classes,
+`\d`, `\w`, `\s` and their inverses, and `*`, `+`, `?`. Use outer `^` and `$`
+anchors around grouped alternatives. MiniPerl accepts a final newline before
+the end of input for `$`. Case folding with `/i` is ASCII only.
+
+Patterns are constant and matches are boolean. Captures, substitutions,
+backreferences, counted repetition and dynamic patterns are unsupported.
+The compiler limits automata to 63 consuming atoms, 32 nested groups and
+127 live states. See `bench/benchmark_regex.c` for a matching-only comparison.
+
 ### Packages and objects
 
 ```perl
@@ -174,9 +198,8 @@ program exit. Long-running loops that construct many strings or objects
 can therefore consume substantial memory. The direct IR path uses
 word-sized integer division and a 1,024-byte buffer per stored concatenation.
 
-This subset omits `eval`, modules, general regexps, multiple inheritance,
-destructors, autoloading and full Perl context and coercion rules. Literal
-matches such as `print "hit\n" if /win/;` work on `$_`. Programs using
+This subset omits `eval`, modules, multiple inheritance,
+destructors, autoloading and full Perl context and coercion rules. Programs using
 typed extern declarations currently require the direct IR path.
 
 ## Tests

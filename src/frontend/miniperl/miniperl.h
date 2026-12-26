@@ -64,6 +64,8 @@ typedef enum {
     MPL_E_METHOD, MPL_E_HASHREF
 } MplExprKind;
 
+enum { MPL_RE_FOLD = 1, MPL_RE_NEGATE = 2, MPL_RE_DFA = 4 };
+
 typedef struct MplExpr MplExpr;
 struct MplExpr {
     MplExprKind kind;

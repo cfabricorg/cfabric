@@ -1,6 +1,14 @@
 /* Compile operations on heterogeneous values with CFabric's own C frontend.
  * Only emit runtime sections used by this program. No interpreter or files. */
 #include "mpl_values.inc"
+#include "re_dfa.h"
+
+typedef struct MplRegex {
+    struct MplRegex *next;
+    CfStr pattern;
+    bool fold;
+    unsigned id;
+} MplRegex;
 
 typedef struct {
     char *data;
@@ -9,6 +17,7 @@ typedef struct {
 
 typedef struct {
     MplCode body, globals;
+    MplRegex *regexes;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -52,6 +61,32 @@ static char *mpl_quoted(CfStr s) {
     *p++ = '"';
     *p = 0;
     return buf;
+}
+
+/* Generate one native boolean matcher per distinct pattern and flag set.
+ * Accept immediately unless $ requires end of input or a final newline. */
+static unsigned mpl_regex(MplDynamic *d, MplExpr *e) {
+    bool fold = e->num & MPL_RE_FOLD;
+    for (MplRegex *m = d->regexes; m; m = m->next)
+        if (m->fold == fold && cf_str_eq(m->pattern, e->text)) return m->id;
+    CfReDfa re;
+    const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
+    if (error) mpl_die(e->line, "invalid regex: %s", error);
+    MplRegex *m = mpl_alloc(sizeof(*m));
+    *m = (MplRegex){d->regexes, e->text, fold, d->serial++};
+    d->regexes = m;
+    MplCode *code = &d->globals;
+    mpl_add(code, mpl_fmt("static int match%u(const char *p){unsigned s=%u;"
+                          "const unsigned char *map=(const unsigned char *)%s;"
+                          "const unsigned char *step=(const unsigned char *)%s;"
+                          "while(s){unsigned c=(unsigned char)*p;",
+                          m->id, re.initial,
+                          mpl_quoted(cf_str((const char *)re.classes, 256)),
+                          mpl_quoted(cf_str((const char *)re.next, re.width * re.count))));
+    if (re.end) mpl_add(code, "if(s>=128 && (!c || (c==10 && !p[1])))return 1;");
+    else mpl_add(code, "if(s>=128)return 1;");
+    mpl_add(code, mpl_fmt("if(!c)return 0;s=step[(s&127)*%u+map[c]];p++;}return 0;}\n", re.width));
+    return m->id;
 }
 
 static char *mpl_name(MplDynamic *d, CfStr s, char sigil) {
@@ -237,7 +272,13 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_READ:
         d->lines = true;
         return mpl_fmt("read_line(%s)", mpl_dyn_stream(op));
-    case MPL_E_MATCH: return mpl_fmt("integer(strstr(text(v__),%s)!=0)", mpl_quoted(op));
+    case MPL_E_MATCH: {
+        const char *subject = e->a ? mpl_value(d, e->a) : "v__";
+        const char *negate = e->num & MPL_RE_NEGATE ? "!" : "";
+        if (e->num & MPL_RE_DFA)
+            return mpl_fmt("integer(%smatch%u(text(%s)))", negate, mpl_regex(d, e), subject);
+        return mpl_fmt("integer(%s(strstr(text(%s),%s)!=0))", negate, subject, mpl_quoted(op));
+    }
     case MPL_E_METHOD: return mpl_method(d, e);
     case MPL_E_FIELD: return mpl_access(d, e, false);
     case MPL_E_HASHREF: {
