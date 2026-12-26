@@ -1,3 +1,4 @@
+#include <limits.h>
 #include "internal.h"
 #include "diag.h"
 #include "cfabric_ir.h"
@@ -4250,7 +4251,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         }
         s_parse_module_id = tpl->module_id;
         if (tpl->module_id >= 0 && tpl->module_id < s_mg.module_count) {
-            RsMgModule *m = &s_mg.modules[tpl->module_id];
+            RsMgModule *m = s_mg.modules[tpl->module_id];
             if (m->path && m->source) {
                 s_mg_diag_path = m->path;
                 s_mg_diag_source = m->source;
@@ -5580,7 +5581,7 @@ static void reset_parse_state(void) {
 
 static void parse_module_tree(RsModule *mod, int module_id) {
     if (module_id < 0 || module_id >= s_mg.module_count) return;
-    RsMgModule *module = &s_mg.modules[module_id];
+    RsMgModule *module = s_mg.modules[module_id];
     if (module->parsed) return;
     module->parsed = 1;
     int saved_module = s_parse_module_id;
@@ -5627,7 +5628,7 @@ static const char *mg_test_display(RsArena *arena, const char *mangled,
     int chain_count = 0;
     int cur = module;
     while (cur >= 0 && cur < s_mg.module_count && chain_count < 32) {
-        int parent = s_mg.modules[cur].parent;
+        int parent = s_mg.modules[cur]->parent;
         if (parent < 0) break;
         chain[chain_count++] = cur;
         cur = parent;
@@ -5641,7 +5642,7 @@ static const char *mg_test_display(RsArena *arena, const char *mangled,
     int n = snprintf(buf + used, sizeof(buf) - used, "%s", crate_name);
     if (n > 0) used += (size_t)n;
     for (int i = chain_count - 1; i >= 0 && used + 8 < sizeof(buf); i--) {
-        RsMgModule *m = &s_mg.modules[chain[i]];
+        RsMgModule *m = s_mg.modules[chain[i]];
         n = snprintf(buf + used, sizeof(buf) - used, "::%.*s",
                      (int)m->name_len, m->name);
         if (n > 0) used += (size_t)n;
@@ -5691,7 +5692,7 @@ static void parse_program_common(const char *source, const char *path,
     else
         mg_build_single(mod, source, path);
     mg_resolve_imports(mod);
-    const char *root_source = s_mg.modules[s_mg.root_module].source;
+    const char *root_source = s_mg.modules[s_mg.root_module]->source;
     register_prelude_enums(mod, root_source ? root_source : "");
     for (int i = 0; i < s_mg.crate_count; i++)
         parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);

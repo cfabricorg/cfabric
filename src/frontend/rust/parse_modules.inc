@@ -2,12 +2,9 @@
  * frontend. Included by parse.c so it can reuse the lexer and macro expander.
  *
  * All strings and arrays owned by the graph live in the RsModule arena and are
- * released with the module. Fixed limits are intentional: this frontend is a
- * small single-process compiler and reports clear errors when they are hit. */
+ * released with the module. Store modules separately so recursive scans can
+ * retain pointers to their parents while the index grows. */
 
-#define RS_MG_MAX_MODULES 128
-#define RS_MG_MAX_ITEMS 1024
-#define RS_MG_MAX_USES 512
 #define RS_MG_MAX_CRATES 16
 #define RS_MG_MAX_PATH 8
 
@@ -83,9 +80,10 @@ typedef struct {
     int root_crate;
     int root_module;
     int order[RS_MG_MAX_CRATES];
-    RsMgModule modules[RS_MG_MAX_MODULES];
-    RsMgItem items[RS_MG_MAX_ITEMS];
-    RsMgUse uses[RS_MG_MAX_USES];
+    int module_cap, item_cap, use_cap;
+    RsMgModule **modules;
+    RsMgItem *items;
+    RsMgUse *uses;
     RsMgCrate crates[RS_MG_MAX_CRATES];
 } RsMgGraph;
 
@@ -181,7 +179,7 @@ static int mg_find_crate(const char *name, size_t len) {
 
 static int mg_module_crate(int module) {
     if (module < 0 || module >= s_mg.module_count) return 0;
-    return s_mg.modules[module].crate;
+    return s_mg.modules[module]->crate;
 }
 
 static int mg_crate_root_module(int crate) {
@@ -193,21 +191,32 @@ static int mg_is_descendant(int child, int ancestor) {
     int current = child;
     while (current >= 0 && current < s_mg.module_count) {
         if (current == ancestor) return 1;
-        current = s_mg.modules[current].parent;
+        current = s_mg.modules[current]->parent;
     }
     return 0;
+}
+
+static void *mg_grow(RsArena *arena, void *old, int *capacity, size_t width,
+                     int line, int col) {
+    if (*capacity > INT_MAX / 2 || (size_t)*capacity > SIZE_MAX / width / 4)
+        cf_micro_diag_error_at(line, col, "Rust module graph too large");
+    int n = *capacity ? *capacity * 2 : 32;
+    void *data = rs_alloc(arena, (size_t)n * width);
+    if (*capacity) memcpy(data, old, (size_t)*capacity * width);
+    *capacity = n;
+    return data;
 }
 
 static int mg_new_module(RsModule *mod, int parent, int crate,
                          const char *name, size_t name_len, const char *dir,
                          const char *path, const char *source, int line,
                          int col) {
-    if (s_mg.module_count >= RS_MG_MAX_MODULES)
-        cf_micro_diag_error_at(line, col, "too many modules (max %d)",
-                               RS_MG_MAX_MODULES);
+    if (s_mg.module_count == s_mg.module_cap)
+        s_mg.modules = mg_grow(&mod->arena, s_mg.modules, &s_mg.module_cap,
+                             sizeof(*s_mg.modules), line, col);
     int id = s_mg.module_count++;
-    RsMgModule *m = &s_mg.modules[id];
-    memset(m, 0, sizeof(*m));
+    RsMgModule *m = rs_alloc(&mod->arena, sizeof(*m));
+    s_mg.modules[id] = m;
     m->name = mg_arena_copy(&mod->arena, name, name_len);
     m->name_len = name_len;
     m->dir = mg_arena_copy(&mod->arena, dir, strlen(dir));
@@ -240,9 +249,9 @@ static char *mg_mangle_decl(RsModule *mod, int module, const char *name,
 static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
                         int kind, unsigned vis, int line, int col,
                         int target_module) {
-    if (s_mg.item_count >= RS_MG_MAX_ITEMS)
-        cf_micro_diag_error_at(line, col, "too many module items (max %d)",
-                               RS_MG_MAX_ITEMS);
+    if (s_mg.item_count == s_mg.item_cap)
+        s_mg.items = mg_grow(&mod->arena, s_mg.items, &s_mg.item_cap,
+                             sizeof(*s_mg.items), line, col);
     for (int i = 0; i < s_mg.item_count; i++) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == module && item->origin == 0 &&
@@ -272,9 +281,9 @@ static void mg_record_use(RsModule *mod, int module, unsigned pub_vis,
                           int is_glob, const char *const *segs,
                           const size_t *lens, size_t count, const char *alias,
                           size_t alias_len, int line, int col) {
-    if (s_mg.use_count >= RS_MG_MAX_USES)
-        cf_micro_diag_error_at(line, col, "too many use declarations (max %d)",
-                               RS_MG_MAX_USES);
+    if (s_mg.use_count == s_mg.use_cap)
+        s_mg.uses = mg_grow(&mod->arena, s_mg.uses, &s_mg.use_cap,
+                             sizeof(*s_mg.uses), line, col);
     RsMgUse *use = &s_mg.uses[s_mg.use_count++];
     memset(use, 0, sizeof(*use));
     use->module = module;
@@ -500,15 +509,15 @@ static unsigned mparse_visibility(RsLexer *lex, int module) {
         if (first && mg_text_eq(scope.text, scope.text_len, "crate")) {
             target = mg_crate_root_module(mg_module_crate(module));
         } else if (mg_text_eq(scope.text, scope.text_len, "super")) {
-            target = s_mg.modules[target].parent;
+            target = s_mg.modules[target]->parent;
         } else if (!first) {
             /* Walk only the ancestry of this item. A sibling is never
              * a valid pub(in ...) scope, even if it is already loaded. */
             int child = module;
-            while (child >= 0 && s_mg.modules[child].parent != target)
-                child = s_mg.modules[child].parent;
-            if (child < 0 || s_mg.modules[child].name_len != scope.text_len ||
-                memcmp(s_mg.modules[child].name, scope.text, scope.text_len))
+            while (child >= 0 && s_mg.modules[child]->parent != target)
+                child = s_mg.modules[child]->parent;
+            if (child < 0 || s_mg.modules[child]->name_len != scope.text_len ||
+                memcmp(s_mg.modules[child]->name, scope.text, scope.text_len))
                 target = -1;
             else target = child;
         } else if (!mg_text_eq(scope.text, scope.text_len, "self")) {
@@ -664,12 +673,12 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
 
 static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
                                unsigned vis, RsTok name, RsTok path) {
-    RsMgModule *parent = &s_mg.modules[module];
+    RsMgModule *parent = s_mg.modules[module];
     const char *base = parent->dir;
     /* In an out-of-line module the attribute is relative to the file,
      * whereas inline modules introduce their own directory. */
     if (path.text && parent->parent >= 0 &&
-        parent->path != s_mg.modules[parent->parent].path)
+        parent->path != s_mg.modules[parent->parent]->path)
         base = mg_path_dirname(&mod->arena, parent->path);
     char *child_dir = path.text
         ? (path.text[0] == '/' ? mg_arena_copy(&mod->arena, path.text, path.text_len)
@@ -748,7 +757,7 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
 
 static int mg_find_child_module(int parent, const char *name, size_t len) {
     for (int i = 0; i < s_mg.module_count; i++) {
-        RsMgModule *m = &s_mg.modules[i];
+        RsMgModule *m = s_mg.modules[i];
         if (m->parent == parent && m->name_len == len &&
             memcmp(m->name, name, len) == 0)
             return i;
@@ -760,9 +769,9 @@ static const char *s_mg_diag_path = NULL;
 static const char *s_mg_diag_source = NULL;
 
 static void mg_scan_module(RsModule *mod, int module_id) {
-    RsMgModule *module = &s_mg.modules[module_id];
+    RsMgModule *module = s_mg.modules[module_id];
     if (module->parent >= 0)
-        module->macros = s_mg.modules[module->parent].macros;
+        module->macros = s_mg.modules[module->parent]->macros;
     module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
@@ -876,8 +885,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "module name");
             int child = s_mg.module_count;
             mg_scan_handle_mod(mod, &lex, module_id, vis, name, path);
-            if (macro_use && s_mg.modules[child].macros.count > module->macros.count) {
-                module->macros = s_mg.modules[child].macros;
+            if (macro_use && s_mg.modules[child]->macros.count > module->macros.count) {
+                module->macros = s_mg.modules[child]->macros;
                 /* Re-expand only the unscanned suffix. Existing token spans
                  * still point to the arena-owned original prefix. */
                 size_t pos = mcur(&lex)->span.pos;
@@ -1062,7 +1071,7 @@ static int mg_lookup_path(int from_module, const char *const *segs,
     } else if (mg_text_eq(segs[0], lens[0], "super")) {
         module = from_module;
         while (idx < count && mg_text_eq(segs[idx], lens[idx], "super")) {
-            int parent = s_mg.modules[module].parent;
+            int parent = s_mg.modules[module]->parent;
             if (parent < 0) {
                 snprintf(err, errsz, "'super' used at crate root");
                 return -1;
@@ -1142,9 +1151,9 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
                                    (int)alias_len, alias);
         }
     }
-    if (s_mg.item_count >= RS_MG_MAX_ITEMS)
-        cf_micro_diag_error_at(use->line, use->col,
-                               "too many module items (max %d)", RS_MG_MAX_ITEMS);
+    if (s_mg.item_count == s_mg.item_cap)
+        s_mg.items = mg_grow(&mod->arena, s_mg.items, &s_mg.item_cap,
+                             sizeof(*s_mg.items), use->line, use->col);
     RsMgItem *item = &s_mg.items[s_mg.item_count++];
     memset(item, 0, sizeof(*item));
     item->name = mg_arena_copy(&mod->arena, alias, alias_len);

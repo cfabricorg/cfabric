@@ -1444,6 +1444,11 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    # Force growth during nested module scans and import resolution.
+    modules = "".join(f"mod m{i} {{ pub const V: i32 = {i}; }}\n" for i in range(530))
+    aliases = "".join(f"use m{i}::V as n{i};\n" for i in range(530))
+    run_rs(modules + aliases + "fn main() -> i32 { n529 - 529 }")
+
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in {
             "main.rs": "#[macro_use] mod defs; mod sub; fn main() -> i32 { val!() + sub::f() - 42 }",
