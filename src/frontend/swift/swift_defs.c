@@ -360,6 +360,10 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
                 type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
             sd->fields[i].type = type;
         }
+        SwToken *def = &sd->defaults[i];
+        if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
+            strcmp(def->text, "false") && !sw_is_class(p, type))
+            sw_die(def->line, "constructor default requires a class");
         int leaf = type;
         while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
         if (p->types[leaf].kind == SW_T_VALUE_ARRAY)
@@ -403,6 +407,53 @@ static void sw_memberwise_init(SwiftParser *p, SwStruct *sd) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+}
+
+/* A constructor default is evaluated for each omitted argument. Record
+ * its name here so a class declared later can be resolved during layout. */
+static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare) {
+    int annotated = sw_accept_sym(p, ":");
+    int type = annotated ? sw_stored_type(p, sd, i) : -1;
+    if (!sw_accept_sym(p, "=")) {
+        if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
+        return type;
+    }
+    SwToken token = p->lex.t;
+    int inferred = -1;
+    if (token.kind == SW_INT) {
+        inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
+    } else if (token.kind == SW_STR && !token.interp) {
+        inferred = SW_TYPE_STRING;
+    } else if (token.kind == SW_ID && (!strcmp(token.text, "true") || !strcmp(token.text, "false"))) {
+        inferred = SW_TYPE_BOOL;
+        token.value = !strcmp(token.text, "true");
+    } else if (token.kind == SW_ID && !strcmp(token.text, "nil")) {
+        if (!annotated || !(type < 0 ? sd->deferred[i].optionals : sw_is_optional(p, type)))
+            sw_die(token.line, "nil default requires an optional field type");
+        inferred = type;
+    } else if (token.kind == SW_SYM && !strcmp(token.text, "[")) {
+        if (!annotated || !(type < 0 ? sd->deferred[i].array :
+              (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY)))
+            sw_die(token.line, "empty array default requires an array field type");
+        inferred = type;
+        sw_next(&p->lex);
+        sw_expect_sym(p, "]");
+        if (declare) sd->defaults[i] = token;
+        return type;
+    } else if (token.kind == SW_ID) {
+        inferred = sw_stored_type(p, sd, i);
+        if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        if (declare) sd->defaults[i] = token;
+        return inferred;
+    } else {
+        sw_die(token.line, "unsupported struct field initializer");
+    }
+    if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");
+    if (declare) sd->defaults[i] = token;
+    sw_next(&p->lex);
+    return inferred;
 }
 
 /* An observer is a hidden mutating method. Its receiver already contains
@@ -524,8 +575,7 @@ void sw_struct_def(SwiftParser *p) {
         char fname[48];
         snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        sw_expect_sym(p, ":");
-        int ftype = sw_stored_type(p, sd, sd->nfields);
+        int ftype = sw_struct_field_type(p, sd, sd->nfields, 1);
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 sw_die(p->lex.t.line, "duplicate field '%s'", fname);
@@ -2018,8 +2068,7 @@ void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             sw_next(&p->lex);
-            sw_expect_sym(p, ":");
-            (void)sw_parse_type(p);
+            (void)sw_struct_field_type(p, sd, field_index, 0);
             sw_did_set(p, sd, field_index++, 0);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {

@@ -220,6 +220,7 @@ typedef struct {
     } deferred[SW_MAX_FIELDS];
     int memberwise_init;
     unsigned did_set[SW_MAX_FIELDS];
+    SwToken defaults[SW_MAX_FIELDS];
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
     SwField fields[SW_MAX_FIELDS];

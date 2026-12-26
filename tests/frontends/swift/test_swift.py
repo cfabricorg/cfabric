@@ -313,6 +313,32 @@ print(Chat(index: 8).index)
         assert r.returncode != 0, invalid
 
 
+def check_field_defaults():
+    r = compiler("--lang=swift", "-e", """struct Chat {
+    var history = History()
+    var name = "New"
+    var window: Int? = nil
+    var items: [String] = []
+    var changes = 0
+    var active = true
+}
+class History { var count = 0 }
+let a = Chat()
+let b = Chat(name: "Saved", window: 4)
+print(a.history !== b.history)
+print(a.name)
+print(b.name)
+print(a.window ?? 0)
+print(b.window ?? 0)
+print(a.items.count)
+print(a.active)
+""")
+    assert r.returncode == 0 and r.stdout == "true\nNew\nSaved\n0\n4\n0\ntrue\n", (r.stdout, r.stderr)
+    for field in ["var n: Int = nil", "var name: String = 4", "var a = []"]:
+        r = compiler("--lang=swift", "-e", "struct Bad { " + field + " }")
+        assert r.returncode != 0, field
+
+
 def check_observers():
     r = compiler("--lang=swift", "-e", """struct Tracker {
     var count: Int {
@@ -716,6 +742,7 @@ def run_fast_tier(s2_cases):
     check_json_encoder()
     check_trimming()
     check_static_members()
+    check_field_defaults()
     check_observers()
     check_structs()
     check_effects()

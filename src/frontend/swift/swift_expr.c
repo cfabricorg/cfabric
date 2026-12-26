@@ -69,10 +69,7 @@ void sw_parse_call_args(SwiftParser *p, SwVal *args, unsigned *out_n,
 
 
 
-SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
-    SwVal args[64];
-    unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
+static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
     SwFunc *init = cd->has_init ? &cd->init : NULL;
     if (init && init->is_generic)
         init = sw_generic_instantiate(p, &p->generics[init->gen_index],
@@ -119,6 +116,31 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
 }
 
 
+
+SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
+    SwVal args[64];
+    unsigned nargs = 0;
+    sw_parse_call_args(p, args, &nargs, line);
+    return sw_make_class(p, cd, args, nargs, line);
+}
+
+static SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
+    int type = sd->fields[i].type;
+    SwToken *token = &sd->defaults[i];
+    if (token->kind == SW_EOF || sd->memberwise_init)
+        sw_die(line, "missing field '%s' in '%s' initializer", sd->fields[i].name, sd->name);
+    if (sw_is_class(p, type)) {
+        SwVal args[16];
+        return sw_make_class(p, &p->classes[p->types[type].ref], args, 0, line);
+    }
+    if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
+    if (sw_is_string(p, type))
+        return sw_string_value(p, token->text, (int)token->value, line);
+    if (token->kind == SW_SYM)
+        return sw_convert(p, (SwVal){.type = SW_TYPE_EMPTY_ARRAY, .n = 2,
+                          .w = {sw_const(0), sw_const(0)}}, type, line);
+    return (SwVal){.type = type, .n = 1, .w = {sw_const(token->value)}};
+}
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                   uint16_t self_wire, int line) {
@@ -1697,6 +1719,9 @@ SwVal sw_primary(SwiftParser *p) {
                     if (idx < 0) idx = next_field;
                     if (idx >= sd->nfields)
                         sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
+                    if (set[idx]) sw_die(line, "duplicate initializer argument '%s'", sd->fields[idx].name);
+                    if (sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
+                        sw_die(line, "cannot override a constant field default");
                     next_field = idx + 1;
                     SwVal arg = sw_expr(p, 1);
                     arg = sw_convert(p, arg, sd->fields[idx].type, line);
@@ -1711,10 +1736,12 @@ SwVal sw_primary(SwiftParser *p) {
                 }
             }
             sw_expect_sym(p, ")");
-            for (int f = 0; f < sd->nfields; f++)
-                if (!set[f])
-                    sw_die(line, "missing field '%s' in '%s' initializer",
-                           sd->fields[f].name, sd->name);
+            for (int f = 0; f < sd->nfields; f++) {
+                if (set[f]) continue;
+                SwVal value = sw_struct_default(p, sd, f, line);
+                value = sw_copy_aggregate_field(p, value, sd->fields[f].type, line);
+                for (int j = 0; j < value.n; j++) init.w[sd->field_off[f] + j] = value.w[j];
+            }
             return init;
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
