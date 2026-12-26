@@ -72,7 +72,7 @@ static bool demand_slots(IPCore *core, uint64_t *incoming) {
 
 typedef struct {
     uint64_t incoming[CF_PARAM_WORDS];
-    uint64_t outputs, variant_mask;
+    uint64_t outputs, variant_mask, writes;
     int variant;
     bool local, removable;
 } CoreDemand;
@@ -88,6 +88,41 @@ static uint64_t demand_word(const Node *n) {
         n->in1 != WIRE_NONE || (unsigned)n->imm >= 64 * 8 || (n->imm & 7))
         return UINT64_MAX;
     return UINT64_C(1) << (n->imm / 8);
+}
+
+/* For scalar functions bit zero denotes the result. Bits 1..63 can
+ * describe stores through parameters, but only when every use of the
+ * incoming address is a direct, ordinary store. A load, forwarding,
+ * reassignment, arithmetic or escape disqualifies that parameter. */
+static uint64_t demand_param(const IPCore *f, uint16_t w) {
+    if (w == WIRE_NONE || g_cf.nodes[w].op != OP_FFLOP_RD) return 0;
+    unsigned slot = (unsigned)g_cf.nodes[w].imm;
+    if (slot >= f->num_params || slot >= 63) return 0;
+    return UINT64_C(2) << slot;
+}
+
+static uint64_t demand_writes(const IPCore *f) {
+    uint64_t stores = 0, other = 0;
+    for (uint32_t i = f->start_node; i < f->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if (cf_op_is_inline_asm(n->op) || n->op == OP_CORE_TAIL) return 0;
+        if (n->op == OP_FFLOP_WR && (unsigned)n->imm < 63)
+            other |= UINT64_C(2) << n->imm;
+        uint64_t base = demand_param(f, n->in0);
+        if (n->op == OP_MEM_ST && (n->aux & MEM_AUX_RESULT)) return 0;
+        if (n->op == OP_MEM_ST && !cf_mem_is_volatile(n) && n->in1 == WIRE_NONE)
+            stores |= base;
+        else other |= base;
+        other |= demand_param(f, n->in1) | demand_param(f, n->in2);
+    }
+    return stores & ~other;
+}
+
+static uint64_t demand_store(const IPCore *f, const CoreDemand *d, const Node *n) {
+    if (!d->writes) return demand_word(n);
+    uint64_t bit = demand_param(f, n->in0) & d->writes;
+    return bit ? bit : UINT64_MAX;
 }
 
 /* Only a closed set of direct callers can establish that a result is dead. */
@@ -128,13 +163,13 @@ static bool demand_zero(uint16_t w) {
     if (w == WIRE_NONE || s_dsp_uses[w] != 1) return false;
     Node *n = &g_cf.nodes[w];
     if (n->flags & (FLAG_FLOAT | FLAG_DEAD)) return false;
-    if (n->op != OP_FFLOP_RD && !(n->op >= OP_COPY && n->op <= OP_CMP_IMM)) return false;
+    if (n->op != OP_FFLOP_RD && n->op != OP_STACK_ADDR && !(n->op >= OP_COPY && n->op <= OP_CMP_IMM)) return false;
     *n = (Node){OP_CONST, FLAG_PURE | FLAG_NONNEG, REG_NONE, 0,
                 WIRE_NONE, WIRE_NONE, WIRE_NONE, 0, (int32_t)cf_add_const(0)};
     return true;
 }
 
-static bool demand_call(uint32_t start, uint32_t i) {
+static bool demand_bundle(uint32_t start, uint32_t i) {
     Node *call = &g_cf.nodes[i];
     uint32_t id = (uint32_t)call->imm;
     if (id >= g_cf.core_count || !s_demand[id].local || call->next ||
@@ -150,6 +185,35 @@ static bool demand_call(uint32_t start, uint32_t i) {
         if (args[j].op != OP_ARG || args[j].aux != j ||
             (args[j].flags & (FLAG_FLOAT | FLAG_DEAD)) || args[j].next != UINT16_MAX)
             return false;
+    return true;
+}
+
+/* A sole frame address used once as a direct argument cannot alias a
+ * later read in this frame. Leave all other pointer destinations live. */
+static void demand_pointer_sites(const IPCore *f, uint16_t sole) {
+    for (uint32_t i = f->start_node; i < f->end_node; i++) {
+        const Node *call = &g_cf.nodes[i];
+        if (call->flags & FLAG_DEAD || call->op != OP_CORE_CALL ||
+            (uint32_t)call->imm >= g_cf.core_count) continue;
+        CoreDemand *d = &s_demand[call->imm];
+        if (!d->writes) continue;
+        uint64_t mask = d->writes | (s_dsp_uses[i] ? 1 : 0);
+        if (sole != WIRE_NONE && s_dsp_uses[sole] == 1 && demand_bundle(f->start_node, i)) {
+            const Node *args = call - call->aux;
+            for (unsigned j = 0; j < call->aux && j < 63; j++)
+                if (args[j].in0 == sole) mask &= ~(UINT64_C(2) << j);
+        }
+        s_call_outputs[i] = mask;
+        d->outputs |= mask;
+    }
+}
+
+static bool demand_call(uint32_t start, uint32_t i) {
+    if (!demand_bundle(start, i)) return false;
+    Node *call = &g_cf.nodes[i];
+    uint32_t id = (uint32_t)call->imm;
+    unsigned count = call->aux;
+    Node *args = call - count;
     if (!s_dsp_uses[i] && s_demand[id].removable) {
         for (unsigned j = 0; j < count; j++) demand_drop(&args[j]);
         demand_drop(call);
@@ -184,6 +248,7 @@ static bool pass_demand(void) {
             if (!whole) continue;
             d->local = demand_local(c);
             d->removable = d->local && demand_removable(f);
+            if (d->local && !d->removable && f->num_params) d->writes = demand_writes(f);
         }
         if (!whole) break;
         memset(s_call_outputs, 0, sizeof(*s_call_outputs) * g_cf.node_count);
@@ -191,9 +256,15 @@ static bool pass_demand(void) {
         for (uint32_t c = 0; c < g_cf.core_count; c++) {
             const IPCore *f = &g_cf.cores[c];
             if (!cf_core_has_body(f)) continue;
+            uint16_t sole = WIRE_NONE;
+            bool ambiguous = f->has_checked_memory || f->dynamic_stack || f->uses_va_start;
             for (uint32_t i = f->start_node; i < f->end_node; i++) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
+                if (n->op == OP_STACK_ADDR) {
+                    if (sole != WIRE_NONE) ambiguous = true;
+                    sole = (uint16_t)i;
+                } else if (cf_op_is_inline_asm(n->op) || n->op == OP_VA_BASE) ambiguous = true;
                 if ((n->op == OP_CORE_TAIL || (n->op == OP_CORE_CALL && n->in2 != WIRE_NONE)) &&
                     (uint32_t)n->imm < g_cf.core_count) s_demand[n->imm].outputs = UINT64_MAX;
                 uint16_t inputs[] = {n->in0, n->in1, n->in2};
@@ -202,13 +273,15 @@ static bool pass_demand(void) {
                     if (w == WIRE_NONE) continue;
                     if (s_dsp_uses[w] < 2) s_dsp_uses[w]++;
                     const Node *src = &g_cf.nodes[w];
-                    if (src->op == OP_CORE_CALL && (uint32_t)src->imm < g_cf.core_count) {
+                    if (src->op == OP_CORE_CALL && (uint32_t)src->imm < g_cf.core_count &&
+                        !s_demand[src->imm].writes) {
                         uint64_t mask = j == 0 && n->op == OP_MEM_LD ? demand_word(n) : UINT64_MAX;
                         s_call_outputs[w] |= mask;
                         s_demand[src->imm].outputs |= mask;
                     }
                 }
             }
+            demand_pointer_sites(f, ambiguous ? WIRE_NONE : sole);
         }
         for (uint32_t c = 0; c < g_cf.core_count; c++) {
             IPCore *f = &g_cf.cores[c];
@@ -218,12 +291,15 @@ static bool pass_demand(void) {
                 Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
                 if (n->op == OP_CORE_CALL) dirty |= demand_call(f->start_node, i);
-                if (n->op == OP_MEM_ST && s_demand[c].local && demand_word(n) != UINT64_MAX &&
-                    !(s_demand[c].outputs & demand_word(n))) {
-                    demand_drop(n);
-                    dirty = true;
+                CoreDemand *d = &s_demand[c];
+                if (n->op == OP_MEM_ST && d->local) {
+                    uint64_t bit = demand_store(f, d, n);
+                    if (bit != UINT64_MAX && !(d->outputs & bit)) {
+                        demand_drop(n);
+                        dirty = true;
+                    }
                 }
-                if (n->op == OP_RET && s_demand[c].local && !s_demand[c].outputs &&
+                if (n->op == OP_RET && d->local && !(d->outputs & (d->writes ? 1 : UINT64_MAX)) &&
                     !n->aux && !(n->flags & FLAG_FLOAT))
                     dirty |= demand_zero(n->in0);
             }
@@ -259,8 +335,10 @@ static int demand_clone(uint32_t id, uint64_t mask, unsigned budget) {
             n->op == OP_JMP_IND || n->op == OP_CORE_TAIL || n->op == OP_RET_ADDR ||
             (n->op == OP_CORE_CALL && (uint32_t)n->imm == id)) return -1;
         if (n->op == OP_LABEL) labels++;
-        if (n->op == OP_MEM_ST && demand_word(n) != UINT64_MAX && !(demand_word(n) & mask))
-            useful = true;
+        if (n->op == OP_MEM_ST) {
+            uint64_t bit = demand_store(src, &s_demand[id], n);
+            if (bit != UINT64_MAX && !(bit & mask)) useful = true;
+        }
         if (!mask && n->op == OP_RET && !n->aux && n->in0 != WIRE_NONE &&
             !(n->flags & FLAG_FLOAT) && s_dsp_uses[n->in0] == 1) {
             unsigned op = g_cf.nodes[n->in0].op;

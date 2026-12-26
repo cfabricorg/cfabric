@@ -134,9 +134,43 @@ print(second.y)
     assert "val=13" in clone and "val=17" not in clone and "val=19" not in clone
 
 
+def test_pointer_outputs():
+    before, after = compare(r"""
+#include <stdio.h>
+static int split(int a, int *out) { *out = a * 137; return a+2; }
+static int ignored(int n) { int tmp; return split(n, &tmp); }
+static int used(int n) { int tmp; int r = split(n, &tmp); return r + tmp; }
+int main(void) {
+    printf("%d %d\n", ignored(3), used(4));
+    return 0;
+}
+""", "5 554\n")
+    assert "__demand_" not in before
+    original, clone = after.split("=== IP Core: split__demand_")
+    assert "MEM_ST" in original and "MEM_ST" not in clone and "MUL " not in clone, after
+    # In/out, escaped addresses, and volatile outputs remain observable.
+    _, ir = compare(r"""
+#include <stdio.h>
+static int *saved;
+static int reread(int *p) { *p = 13; return *p + 2; }
+static void publish(int *p) { *p = 17; saved = p; }
+static void ordered(volatile int *p) { *p = 19; }
+static int test(void) { int tmp; publish(&tmp); return *saved; }
+static void io(void) { volatile int tmp; ordered(&tmp); }
+int main(void) {
+    int tmp;
+    printf("%d %d\n", reread(&tmp), test());
+    io();
+    return 0;
+}
+""", "15 17\n")
+    assert "core=ordered" in ir and "val=19" in ir, ir
+
+
 if __name__ == "__main__":
     test_slots()
     test_calls()
     test_outputs()
     test_specialization()
+    test_pointer_outputs()
     print("Demand tests passed")
