@@ -698,10 +698,11 @@ static void format_line(void *state, const char *p, size_t n) {
         } else digits[sizeof(digits)-++width] = '0'+value;
     }
     size_t header = sizeof(Page) + sizeof(Str);
+    size_t plen = prefix->len;
     size_t max = (size_t)-1 - header - width;
-    if (b->len > max) exit(1);
-    if (prefix->len >= max-b->len || n > max-b->len-prefix->len-1) exit(1);
-    size_t need = b->len+prefix->len+n+width+(!n || p[n-1] != 10);
+    if (b->len > max || plen >= max-b->len || n > max-b->len-plen-1) exit(1);
+    int newline = !n || p[n-1] != 10;
+    size_t need = b->len+plen+n+width+newline;
 ) "#ifdef MPL_QUEUES\n" MPL_C(
     Item *message = 0;
     if (b->limit && need >= b->limit) {
@@ -728,7 +729,7 @@ static void format_line(void *state, const char *p, size_t n) {
             print_bytes(prefix->ptr, prefix->len);
             print_bytes(digits+sizeof(digits)-width, width);
             print_bytes(p, n);
-            if (!n || p[n-1] != 10) print_bytes("\n", 1);
+            if (newline) print_bytes("\n", 1);
             return;
         }
     } else if (need > b->cap) {
@@ -745,18 +746,26 @@ static void format_line(void *state, const char *p, size_t n) {
         b->data = (char *)(b->page+1)+sizeof(Str);
     }
     char *dest = b->data+b->len;
-    memcpy(dest, prefix->ptr, prefix->len);
-    dest += prefix->len;
+    /* Fixed head and tail copies can overlap within the destination.
+     * Both loads stay inside the source, including for short digits. */
+    if (plen >= 16 && plen <= 32) {
+        memcpy(dest, prefix->ptr, 16);
+        memcpy(dest+plen-16, prefix->ptr+plen-16, 16);
+    } else memcpy(dest, prefix->ptr, plen);
+    dest += plen;
     if (width) {
-        memcpy(dest, digits+sizeof(digits)-width, width);
+        if (width <= 4) {
+            memcpy(dest, digits+sizeof(digits)-width, 2);
+            memcpy(dest+width-2, digits+sizeof(digits)-2, 2);
+        } else if (width <= 8) {
+            memcpy(dest, digits+sizeof(digits)-width, 4);
+            memcpy(dest+width-4, digits+sizeof(digits)-4, 4);
+        } else memcpy(dest, digits+sizeof(digits)-width, width);
         dest += width;
     }
     memcpy(dest, p, n);
-    b->len += prefix->len+width+n;
-    if (!n || p[n-1] != 10) {
-        dest[n] = 10;
-        b->len++;
-    }
+    if (newline) dest[n] = 10;
+    b->len = need;
 ) "#ifdef MPL_QUEUES\n" MPL_C(
     if (message) {
         queue_send(queue_ref(b->sink), message, message, 1, 0);

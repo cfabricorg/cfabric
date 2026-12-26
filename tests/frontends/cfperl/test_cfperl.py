@@ -571,6 +571,19 @@ def check(tmp):
             result = subprocess.check_output([binary, "-n", pat, "lanes"], cwd=corpus, timeout=10)
             assert result == expected, (binary, pat)
             count += 1
+    # Exercise overlapping head/tail copies of both the prefix and
+    # decimal field, including the transitions to the normal copy.
+    prefixes = Path(tmp) / "prefixes"
+    prefixes.mkdir()
+    offsets = (1, 10, 99, 100, 999, 1000, 10000, 100000, 1000000)
+    sample = b"".join(b"\n" * (i-prev-1) + b"m\n" for prev, i in zip((0, *offsets), offsets))
+    for width in (15, 16, 17, 23, 31, 32, 33):
+        path = "p" * (width-1)
+        (prefixes / path).write_bytes(sample)
+        expected = "".join(f"{path}:{i}:m\n" for i in offsets)
+        result = subprocess.check_output([search, "-n", "m", path], cwd=prefixes, text=True, timeout=10)
+        assert result == expected, (width, result)
+        count += 1
     for pat in ("eXZe", "^eXZe", "(eXZe|iQQi|s99s|a55a)$"):
         def numbered(binary):
             return subprocess.check_output([binary, "-n", pat, "probes"], cwd=corpus, timeout=10)
