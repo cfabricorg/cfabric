@@ -339,6 +339,39 @@ static void directive(FILE *out, const char *text, const CStyle *s) {
     free(v);
 }
 
+static Token *previous_code(Token *t) {
+    do t--; while (t->kind == COMMENT);
+    return t;
+}
+
+/* A case label sits one level above its statements. When the label is
+ * indented, a switch contributes two levels until its matching brace. */
+static int block_indent(Token *open, const CStyle *s) {
+    if (!s->cases || !open || !open->pair) return 1;
+    Token *p = previous_code(open);
+    return is(p, ")") && p->pair && is(previous_code(p->pair), "switch") ? 2 : 1;
+}
+
+static int starts_line(Token *t, const CStyle *s, int parens, int in_enum) {
+    Token *p = t - 1;
+    if (p->kind == DIRECTIVE || t->kind == DIRECTIVE || !strncmp(p->s, "//", 2)) return 1;
+    if (t->kind == COMMENT) return t->lines > 0;
+    if (p->role == BLOCK && is(p, "{")) return !is(t, "}");
+    if (is(t, "}") && t->role == BLOCK) return 1;
+    if (is(p, ";") && !parens && !one(t, ") }")) return 1;
+    if (is(p, ":") && (p->role == CASE || p->role == LABEL)) return 1;
+    if (is(p, "}") && p->role == BLOCK) {
+        if (one(t, "; ,")) return 0;
+        if (is(t, "else")) return s->brace_line;
+        if (is(t, "while") && p->pair && is(previous_code(p->pair), "do"))
+            return s->brace_line;
+        if (!p->aggregate && !one(t, ") ] }")) return 1;
+    }
+    if (is(t, "{") && t->role == BLOCK) return s->brace_line;
+    if (is(p, ",") && in_enum && !parens) return 1;
+    return t->lines > 0;
+}
+
 void format_c(FILE *out, const char *src, const CStyle *s) {
     char *arena;
     Token *v = lex(src, &arena);
@@ -357,12 +390,14 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
     int header_expr = 0;
     for (Token *t = v + 1; t->kind; t++) {
         Token *p = t - 1;
-        int block = t->role == BLOCK;
         int init = t->role == INITIALIZER;
         int close = is(t, "}");
         int open = is(t, "{");
         if (close && enum_depth == level) enum_depth = 0;
-        if (close && level > 0) level--;
+        if (close) {
+            level -= block_indent(t->pair, s);
+            if (level < 0) level = 0; /* unmatched brace in a fragment */
+        }
         /* Headers can contain statement fragments outside a function. Their
          * parentheses may be part of a client macro convention. */
         if (!level && s->preserve_header_expressions) {
@@ -370,19 +405,7 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
                 (!p->kind || p->kind == COMMENT || one(p, "; }")))) header_expr = 1;
             if (one(t, "; { }")) header_expr = 0;
         }
-        int line = t->lines > 0;
-        if (open && block) line = s->brace_line;
-        if (is(p, "}") && p->role == BLOCK && one(t, "else while ; ,")) line = 0;
-        if (p->role == BLOCK && is(p, "{")) line = !close;
-        if (close && block && !is(p, "{")) line = 1;
-        if (is(p, ";") && !parens && !one(t, ") }")) line = 1;
-        if (is(p, ":") && (p->role == CASE || p->role == LABEL)) line = 1;
-        if (is(p, "}") && p->role == BLOCK && !p->aggregate &&
-            !one(t, "else while ; , ) ] }")) line = 1;
-        if (is(p, ",") && enum_depth == level && level && !parens) line = 1;
-        if (t->kind == COMMENT && !t->lines) line = 0;
-        if (p->kind == DIRECTIVE || !strncmp(p->s, "//", 2)) line = 1;
-        if (t->kind == DIRECTIVE) line = 1;
+        int line = starts_line(t, s, parens, level && enum_depth == level);
         /* Break at argument boundaries, logical operators and ternary arms.
          * Measure the next run of tokens before deciding where to wrap. */
         int wrap = 0;
@@ -401,7 +424,7 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
             if (t->lines > 1) fputc('\n', out);
             int depth = level;
             if (t->kind == DIRECTIVE || (t->role == LABEL && !s->labels)) depth = 0;
-            else if (t->role == CASE && !s->cases && depth) depth--;
+            else if (t->role == CASE && depth) depth--;
             else if (parens && !is(t, ")")) depth += control ? s->condition : s->continuation;
             else if (wrap || one(t, "&& ||") || t->role == TERNARY || (t->kind == LITERAL &&
                      (p->kind == LITERAL || is(p, "=")))) depth += s->continuation;
@@ -417,7 +440,7 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
         else fputs(t->s, out);
         const char *last = strrchr(t->s, '\n');
         column = last ? strlen(last + 1) : column + strlen(t->s);
-        if (open) level++;
+        if (open) level += block_indent(t, s);
         if (t->enumeration) enum_depth = level;
         if (is(t, "(")) {
             if (!parens) control = t->role == CONTROL;
