@@ -5050,9 +5050,18 @@ static char macro_close(char open) {
 /* Return the matching delimiter, or a top-level comma for one argument.
  * Comments and strings may contain delimiters that are not tokens. */
 static const char *macro_boundary(const char *p, char close, bool argument) {
-    size_t depth = 0;
+    size_t depth = 0, angles = 0;
     while (*p) {
-        if (!depth && (*p == close || (argument && *p == ','))) break;
+        if (!depth && (*p == close || (argument && !angles && *p == ','))) break;
+        if (argument && !depth && p[0] == ':' && p[1] == ':' && p[2] == '<') {
+            angles++;
+            p += 3;
+            continue;
+        }
+        if (!depth && angles) {
+            if (*p == '<') angles++;
+            if (*p == '>' && p[-1] != '-') angles--;
+        }
         if (*p == '"') {
             p++;
             while (*p && *p != '"') {
