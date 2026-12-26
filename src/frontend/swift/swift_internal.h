@@ -105,6 +105,7 @@ typedef struct {
     char name[48];
     unsigned core;
     int is_extern;
+    int is_getter;
     int nparams;
     char pnames[16][48];
     int ptypes[16];

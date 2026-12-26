@@ -123,7 +123,7 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
                                   uint16_t self_wire, int line) {
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
+    if (!m->is_getter) sw_parse_call_args(p, args, &nargs, line);
     if (m->is_generic)
         m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
                                    line);
@@ -1621,7 +1621,26 @@ SwVal sw_primary(SwiftParser *p) {
             sw_parse_call_args(p, args, &nargs, tok.line);
             return sw_call(p, f, args, nargs, tok.line);
         }
-        SwVar *plain = sw_var(p, tok.text, tok.line);
+        SwVar *plain = sw_find_var(p, tok.text);
+        if (!plain) {
+            SwVar *self = sw_find_var(p, "self");
+            if (self && sw_is_class(p, self->type)) {
+                SwClass *cd = &p->classes[p->types[self->type].ref];
+                int fi = sw_class_field_index(cd, tok.text);
+                if (fi >= 0) {
+                    uint16_t obj = sw_read_slot(self->slots[0]);
+                    SwVal field = sw_class_load_field(p, cd, fi, obj, line);
+                    field.lv_mem = !cd->fields[fi].is_let;
+                    field.lv_base = obj;
+                    field.lv_byte_off = cd->field_off[fi] * 8;
+                    return field;
+                }
+                int mi = sw_class_method_index(cd, tok.text);
+                if (mi >= 0 && cd->methods[mi].is_getter)
+                    return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
+            }
+            sw_die(line, "unknown variable '%s'", tok.text);
+        }
         if (plain->is_pending)
             sw_die(tok.line, "async let value '%s' must be awaited with 'await'",
                    plain->name);
@@ -1938,6 +1957,12 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             int mi = sw_class_method_index(cd, field);
+            if (mi >= 0 && cd->methods[mi].is_getter) {
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                    sw_die(line, "computed property '%s' is not callable", field);
+                v = sw_class_call_method(p, cd, &cd->methods[mi], v.w[0], line);
+                continue;
+            }
             if (mi >= 0 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "<") && cd->methods[mi].is_generic)
                 sw_die(line, "explicit generic arguments are not in the S8b subset");

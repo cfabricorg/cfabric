@@ -686,6 +686,7 @@ static int sw_class_field_type(SwiftParser *p, SwClass *cd, int fi, int line) {
         if (type < 0) sw_die(line, "expected a field type or initializer");
         return type;
     }
+    if (cd && fi == SW_MAX_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
     if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
@@ -766,11 +767,21 @@ void sw_class_def(SwiftParser *p) {
             char fname[48];
             snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (cd->nfields == SW_MAX_FIELDS)
-                sw_die(fline, "too many fields in class '%s'", cd->name);
-            if (sw_class_field_index(cd, fname) >= 0)
+            if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
             int ftype = sw_class_field_type(p, cd, cd->nfields, fline);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                if (is_let) sw_die(fline, "computed property requires var");
+                if (cd->nmethods == SW_MAX_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
+                SwFunc *getter = &cd->methods[cd->nmethods++];
+                sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
+                getter->is_getter = 1;
+                sw_skip_block(p);
+                (void)sw_accept_sym(p, ";");
+                continue;
+            }
+            if (cd->nfields == SW_MAX_FIELDS)
+                sw_die(fline, "too many fields in class '%s'", cd->name);
             int fn = sw_type_nvals(p, ftype);
             if (fn > SW_MAX_WIRES || cd->total_nvals + fn > SW_MAX_WIRES)
                 sw_die(fline, "class '%s' exceeds the flattened field limit", cd->name);
@@ -1416,7 +1427,22 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
         sw_copy_value_param(p, v, ptypes[i], line);
     }
-    sw_block(p);
+    if (f->is_getter) {
+        sw_expect_sym(p, "{");
+        int explicit_get = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "get");
+        if (explicit_get) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "{");
+        }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "return")) sw_next(&p->lex);
+        SwVal value = sw_expr(p, 1);
+        sw_emit_return(p, 1, value, line);
+        (void)sw_accept_sym(p, ";");
+        if (explicit_get) sw_expect_sym(p, "}");
+        sw_expect_sym(p, "}");
+    } else {
+        sw_block(p);
+    }
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
     p->core = saved_core;
@@ -1457,8 +1483,15 @@ void sw_class_functions(SwiftParser *p) {
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
+            SwToken field = p->lex.t;
             sw_next(&p->lex);
-            (void)sw_class_field_type(p, NULL, 0, p->lex.t.line);
+            (void)sw_class_field_type(p, NULL, 0, field.line);
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+                int mi = sw_class_method_index(cd, field.text);
+                if (mi < 0 || !cd->methods[mi].is_getter)
+                    sw_die(field.line, "undeclared getter '%s'", field.text);
+                sw_emit_class_callable(p, cd, &cd->methods[mi], NULL, NULL, 0, field.line, -1);
+            }
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;

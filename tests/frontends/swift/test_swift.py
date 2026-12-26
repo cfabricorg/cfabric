@@ -149,6 +149,21 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_properties():
+    r = compiler("--lang=swift", "-e", """class Meter {
+    var count = 3
+    var doubled: Int { count * 2 }
+    var next: Int { get { return doubled + 1 } }
+    func shadow(_ count: Int) -> Int { return count + self.count }
+}
+let m = Meter()
+print(m.next)
+m.count = 8
+print(m.doubled)
+print(m.shadow(1))""")
+    assert r.returncode == 0 and r.stdout == "7\n16\n9\n", (r.stdout, r.stderr)
+
+
 def check_maicore():
     source = """public struct Counter {
     public let value: Int
@@ -338,6 +353,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_continuations()
     check_dictionaries()
+    check_properties()
     check_maicore()
     check_conditions()
     check_c_calls()
