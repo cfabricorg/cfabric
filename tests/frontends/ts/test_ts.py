@@ -1418,6 +1418,12 @@ def test_classes():
         console.log(read({ok:true, value:42}));
     """, stdout="42\n")
     run("--lang=ts", "-e", "type Box<T> = T; function f(x: T) {}", expected=1, error="unsupported type")
+    run("--lang=ts", "-e", """
+        type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
+        const ok = <T,>(value: T): Result<T, never> => ({ok:true, value});
+        const wrap = async <T extends object>(x: T): Promise<Result<T, never>> => ok(x);
+        console.log(ok(42).value, (await wrap({n:7})).value.n);
+    """, stdout="42 7\n")
     generic = """
         type T = number;
         function identity<T>(x: T): T { return x; }

@@ -186,6 +186,7 @@ static bool arrow_head(TsLexer lex) {
         advance(&lex);
         return lex.token.kind == TS_ARROW;
     }
+    if (lex.token.kind == '<' && !generic_parameters_ahead(&lex)) return false;
     if (lex.token.kind != '(') return false;
     unsigned depth = 1;
     advance(&lex);
@@ -202,6 +203,7 @@ static bool arrow_head(TsLexer lex) {
                 while (lex.token.kind == TS_NAME || lex.token.kind == TS_VOID || lex.token.kind == '.' ||
                        lex.token.kind == TS_UNDEFINED || lex.token.kind == TS_NULL ||
                        lex.token.kind == '<' || lex.token.kind == '>' || lex.token.kind == ',' ||
+                       lex.token.kind == TS_SHR || lex.token.kind == TS_USHR ||
                        lex.token.kind == '[' || lex.token.kind == ']' || lex.token.kind == '|')
                     advance(&lex);
             }

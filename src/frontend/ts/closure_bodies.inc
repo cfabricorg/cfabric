@@ -69,6 +69,7 @@ static void lower_closure(TsParser *p, uint32_t id) {
             if (p->lex.token.kind == TS_NAME) inner = name_token(p);
             bind_receiver(p, true);
         }
+        type_parameters(p, true);
         bool parens = take(p, '(');
         unsigned count = 0;
         if (!parens || p->lex.token.kind != ')') {

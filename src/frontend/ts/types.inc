@@ -26,6 +26,24 @@ static void close_type_arguments(TsParser *p) {
     advance(&p->lex);
 }
 
+/* Look past generic parameters without consuming relational operators
+ * following an identifier such as async. The parser validates the types. */
+static bool generic_parameters_ahead(TsLexer *lex) {
+    unsigned depth = 1;
+    advance(lex);
+    while (lex->token.kind) {
+        if (lex->token.kind == '<') depth++;
+        if (lex->token.kind == '>' || lex->token.kind == TS_SHR || lex->token.kind == TS_USHR) {
+            unsigned count = lex->token.text.len;
+            if (count > depth) return false;
+            depth -= count;
+        }
+        advance(lex);
+        if (!depth) return lex->token.kind == '(';
+    }
+    return false;
+}
+
 /* Type parameters are lexical. Keep their source names for lowering the
  * body and any callbacks later, without changing unrelated scalar ABIs. */
 typedef struct {
@@ -260,7 +278,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                 cf_str_eq(tok.text, CF_STR_LIT("Function")) || error_name(tok.text) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) || cf_str_eq(tok.text, CF_STR_LIT("RegExp")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("object")) || cf_str_eq(tok.text, CF_STR_LIT("any")) ||
-                cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
+                cf_str_eq(tok.text, CF_STR_LIT("never")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
                 (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL ||
                              binding->kind == TS_ENUM_OBJECT))) return TS_TYPE_ANY;
             if (!binding && p->registering) {

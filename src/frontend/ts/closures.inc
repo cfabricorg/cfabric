@@ -83,6 +83,7 @@ static TsValue make_inline_closure(TsParser *p, bool expression_name) {
             advance(&lex);
         }
     }
+    if (lex.token.kind == '<') generic_parameters_ahead(&lex);
     if (lex.token.kind == '(') {
         unsigned depth = 1;
         advance(&lex);
