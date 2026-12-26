@@ -533,7 +533,6 @@ typedef struct {
     const char *name;
 } X64ObjSym;
 
-typedef struct { char name[CF_IDENT_SIZE]; uint32_t addend; } X64TlsImport;
 
 static uint16_t x64rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static uint32_t x64rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -1068,33 +1067,17 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     bool openbsd_exe = !shared && g_cf.target_os == CF_OS_OPENBSD;
     uint32_t openbsd_tls_offset = ((tls_memsz + tls_align - 1u) / tls_align) * tls_align;
 
-    typedef struct {
-        uint32_t ref_index, got_off, sym_idx, imp_idx;
-        int64_t addend;
-        uint8_t is_import, kind; /* 1 initial-exec, 2 general-dynamic, 3 TLSDESC */
-        uint8_t is_leader;      /* first reference owning the shared GOT slot */
-    } X64TlsRel;
-    X64TlsImport *tls_imports = NULL;
-    uint32_t ntls_imports = 0, tls_imp_cap = 0;
-    X64TlsRel *tls_rels = NULL;
-    uint32_t ntls_rels = 0;
-    if (agg->nref) {
-        tls_rels = calloc(agg->nref, sizeof(*tls_rels));
-        if (!tls_rels) cf_die(0, "cannot allocate x86-64 TLS relocations");
-    }
+    X64TlsLayout layout = {0};
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
         if (!r->tls) continue;
-        X64TlsRel tr;
-        memset(&tr, 0, sizeof(tr));
-        tr.ref_index = i;
-        tr.kind = r->tls;
         if (r->space == 3) {
             int sid = x64_lookup(agg, r->name);
             if (sid >= 0) {
                 if (!agg->sym[sid].is_tls) {
                     fprintf(stderr, "cfabric: TLS reference '%s' resolves to a non-TLS symbol\n",
                             r->name);
+                    x64_tls_free_layout(&layout);
                     return 1;
                 }
                 r->space = 4;
@@ -1104,65 +1087,24 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         if (r->space == 4) {
             if (r->target >= agg->nsym || !agg->sym[r->target].is_tls) {
                 fprintf(stderr, "cfabric: invalid x86-64 TLS symbol reference\n");
+                x64_tls_free_layout(&layout);
                 return 1;
             }
-            const X64Sym *sym = &agg->sym[r->target];
-            (void)sym;
-            tr.imp_idx = r->target; /* aggregate TLS symbol index */
-            tr.addend = 0;
+            x64_tls_record(&layout, r->off, r->tls, r->target, NULL);
         } else if (r->space == 3) {
-            const char *nm = r->name;
             if (openbsd_exe) {
-                fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", nm);
-                free(tls_rels);
+                fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", r->name);
+                x64_tls_free_layout(&layout);
                 return 1;
             }
-            uint32_t idx = UINT32_MAX;
-            for (uint32_t k = 0; k < ntls_imports; k++)
-                if (!strcmp(tls_imports[k].name, nm)) { idx = k; break; }
-            if (idx == UINT32_MAX) {
-                if (ntls_imports == tls_imp_cap) {
-                    tls_imp_cap = tls_imp_cap ? tls_imp_cap * 2 : 8;
-                    tls_imports = realloc(tls_imports, tls_imp_cap * sizeof(*tls_imports));
-                    if (!tls_imports) cf_die(0, "cannot allocate x86-64 TLS imports");
-                }
-                idx = ntls_imports++;
-                memset(&tls_imports[idx], 0, sizeof(tls_imports[idx]));
-                snprintf(tls_imports[idx].name, sizeof(tls_imports[idx].name), "%s", nm);
-            }
-            tr.is_import = 1;
-            tr.imp_idx = idx;
-            tr.addend = 0;
+            x64_tls_record(&layout, r->off, r->tls, 0, r->name);
         } else {
             fprintf(stderr, "cfabric: invalid x86-64 TLS reference\n");
+            x64_tls_free_layout(&layout);
             return 1;
         }
-        tls_rels[ntls_rels++] = tr;
     }
-    uint32_t got_size = nimports * 8u;
-    for (uint32_t i = 0; i < ntls_rels; i++) {
-        X64TlsRel *tr = &tls_rels[i];
-        int32_t shared = -1;
-        for (uint32_t j = 0; j < i; j++) {
-            const X64TlsRel *prev = &tls_rels[j];
-            if (prev->kind == tr->kind && prev->is_import == tr->is_import &&
-                prev->imp_idx == tr->imp_idx) {
-                shared = (int32_t)j;
-                break;
-            }
-        }
-        if (shared >= 0) {
-            tr->got_off = tls_rels[shared].got_off;
-        } else {
-            tr->is_leader = 1;
-            tr->got_off = got_size;
-            got_size += tr->kind == 1 ? 8u : 16u;
-        }
-    }
-    bool needs_static_tls = false;
-    for (uint32_t i = 0; i < ntls_rels; i++)
-        if (tls_rels[i].kind == 1) needs_static_tls = true;
-
+    uint32_t ntls_imports = layout.imports.count;
     uint32_t nexports;
     X64Export *exports = x64_exports(agg, false, &nexports);
     uint32_t *agg_dynsym = calloc(agg->nsym ? agg->nsym : 1, sizeof(*agg_dynsym));
@@ -1178,18 +1120,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         agg_dynsym[i] = tls_local_base + ntls_locals;
         local_tls_syms[ntls_locals++] = i;
     }
-    for (uint32_t i = 0; i < ntls_rels; i++) {
-        if (tls_rels[i].is_import) {
-            tls_rels[i].sym_idx = 1u + nimports + nexports + nvars + tls_rels[i].imp_idx;
-            tls_rels[i].addend = 0;
-        } else if (tls_rels[i].imp_idx < agg->nsym && agg_dynsym[tls_rels[i].imp_idx]) {
-            tls_rels[i].sym_idx = agg_dynsym[tls_rels[i].imp_idx];
-            tls_rels[i].addend = 0;
-        } else {
-            fprintf(stderr, "cfabric: missing TLS symbol for relocation\n");
-            return 1;
-        }
-    }
+    uint32_t got_size = x64_tls_assign_got(&layout, nimports * 8u,
+                                           1u + nimports + nexports + nvars, agg_dynsym);
 
     bool add_libm = false;
     for (uint32_t i = 0; i < nimports; i++)
@@ -1242,7 +1174,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     for (uint32_t i = 0; i < nvars; i++)
         var_name_off[i] = x64_string(&dynstr, var_names[i]);
     for (uint32_t i = 0; i < ntls_imports; i++)
-        tls_name_off[i] = x64_string(&dynstr, tls_imports[i].name);
+        tls_name_off[i] = x64_string(&dynstr, layout.imports.names[i]);
     for (uint32_t i = 0; i < ntls_locals; i++)
         local_name_off[i] = x64_string(&dynstr, agg->sym[local_tls_syms[i]].name);
     uint32_t dynstr_len = (uint32_t)dynstr.count;
@@ -1256,11 +1188,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = x64align(hash_off + hash_size, 8);
     uint32_t nrelative = shared ? agg->nptr : 0;
-    uint32_t ntls_rela = 0;
-    if (!openbsd_exe)
-        for (uint32_t i = 0; i < ntls_rels; i++)
-            if (tls_rels[i].is_leader)
-                ntls_rela += tls_rels[i].kind == 2 ? 2u : 1u;
+    uint32_t ntls_rela = openbsd_exe ? 0 : layout.rela_count;
     uint32_t rela_count = nimports + nrelative + ntls_rela;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = x64align(rela_off + rela_size, 16);
@@ -1272,7 +1200,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t tls_rel = x64align(exvars_off + nvars * 8u, tls_place_align);
     uint32_t dynamic_rel = x64align(tls_rel + agg->tdata_len, 8);
     unsigned ndyn = (shared ? 11u : 10u) + (add_libm ? 1u : 0u) +
-                    ((shared && needs_static_tls) ? 1u : 0u);
+                    ((shared && layout.needs_static) ? 1u : 0u);
     uint32_t dynamic_size = ndyn * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_used = rw_file_size;
@@ -1388,15 +1316,14 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         int64_t disp = (int64_t)target_va - (int64_t)(text_va + r->off + 7u);
         x64put32(loc + 3, (uint32_t)(int32_t)disp);
     }
-    for (uint32_t i = 0; i < ntls_rels; i++) {
-        const X64TlsRel *tr = &tls_rels[i];
-        const X64Ref *r = &agg->refs[tr->ref_index];
-        if (r->off + 7u > agg->code_len) return 1;
-        uint8_t *loc = file + text_off + r->off;
+    for (uint32_t i = 0; i < layout.refs.count; i++) {
+        const X64TlsRel *tr = &layout.refs.data[i];
+        if (tr->off + 7u > agg->code_len) return 1;
+        uint8_t *loc = file + text_off + tr->off;
         /* A compiler may add @GOTTPOFF directly to the thread pointer.
          * Relocate only the displacement and preserve the original opcode. */
         uint64_t slot_va = got_va + tr->got_off;
-        int64_t disp = (int64_t)slot_va - (int64_t)(text_va + r->off + 7u);
+        int64_t disp = (int64_t)slot_va - (int64_t)(text_va + tr->off + 7u);
         x64put32(loc + 3, (uint32_t)(int32_t)disp);
     }
     for (uint32_t i = 0; i < agg->ntlsoff; i++) {
@@ -1685,7 +1612,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         const char *nm = idx <= nimports ? imports.names[idx - 1]
                          : idx <= nimports + nexports ? exports[idx - 1 - nimports].name
                          : idx <= nimports + nexports + nvars ? var_names[idx - 1 - nimports - nexports]
-                         : tls_imports[idx - 1 - nimports - nexports - nvars].name;
+                         : layout.imports.names[idx - 1 - nimports - nexports - nvars];
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -1724,12 +1651,12 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             x64put64(r + 16, target_va + (uint64_t)p->addend);
         }
     }
-    for (uint32_t i = 0; i < ntls_rels; i++) {
-        const X64TlsRel *tr = &tls_rels[i];
+    for (uint32_t i = 0; i < layout.refs.count; i++) {
+        const X64TlsRel *tr = &layout.refs.data[i];
         if (!tr->is_leader) continue;
         if (openbsd_exe) {
-            if (!tr->is_import && tr->imp_idx < agg->nsym) {
-                const X64Sym *sym = &agg->sym[tr->imp_idx];
+            if (!tr->is_import && tr->target < agg->nsym) {
+                const X64Sym *sym = &agg->sym[tr->target];
                 uint64_t val = sym->is_tbss ? (uint64_t)tbss_base + sym->offset
                                             : sym->offset;
                 int64_t tpoff = (int64_t)val - (int64_t)openbsd_tls_offset;
@@ -1761,7 +1688,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         uint8_t *r = file + rela_off + ridx * 24u;
         x64put64(r, got_va + tr->got_off);
         x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_TPOFF64);
-        x64put64(r + 16, (uint64_t)tr->addend);
+        x64put64(r + 16, 0);
         ridx++;
     }
     /* Dynamic table. */
@@ -1779,7 +1706,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     dv[di][0] = 7; dv[di++][1] = rela_va;
     dv[di][0] = 8; dv[di++][1] = rela_size;
     dv[di][0] = 9; dv[di++][1] = 24;
-    if (shared && needs_static_tls) { dv[di][0] = 30; dv[di++][1] = 0x10; }
+    if (shared && layout.needs_static) { dv[di][0] = 30; dv[di++][1] = 0x10; }
     dv[di][0] = 0; dv[di++][1] = 0;
     for (unsigned i = 0; i < ndyn; i++) {
         x64put64(dyn + i * 16, dv[i][0]);
@@ -1837,7 +1764,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
     free(file); free(dynstr.data); free(imp_name_off); free(exp_name_off);
-    free(exports); free(tls_imports); free(tls_rels); free(tls_name_off);
+    free(exports); x64_tls_free_layout(&layout); free(tls_name_off);
     free(local_name_off); free(agg_dynsym); free(local_tls_syms);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);

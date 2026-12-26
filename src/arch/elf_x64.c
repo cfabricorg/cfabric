@@ -200,57 +200,37 @@ static void ex_tls_free(ExTlsBuild *b) {
     memset(b, 0, sizeof(*b));
 }
 
-typedef struct {
-    char name[CF_IDENT_SIZE];
-} ExTlsImport;
-
-typedef struct {
-    uint32_t off;
-    uint32_t got_off;
-    uint32_t sym_idx;
-    uint32_t imp_idx;
-    uint32_t gid;
-    int64_t addend;
-    uint8_t dynamic;
-    uint8_t is_leader;
-} ExTlsRef;
-
-static uint32_t ex_tls_assign_got(ExTlsRef *refs, uint32_t n, uint32_t start) {
-    uint32_t size = start;
-    for (uint32_t i = 0; i < n; i++) {
-        ExTlsRef *r = &refs[i];
-        int32_t shared = -1;
-        for (uint32_t j = 0; j < i; j++) {
-            const ExTlsRef *p = &refs[j];
-            bool same = p->dynamic == r->dynamic &&
-                        (r->imp_idx != UINT32_MAX
-                             ? p->imp_idx == r->imp_idx
-                             : p->imp_idx == UINT32_MAX && p->gid == r->gid);
-            if (same) { shared = (int32_t)j; break; }
+static bool ex_tls_collect(X64TlsLayout *layout, bool openbsd_exe) {
+    size_t n = cf_object_ref_count();
+    for (size_t i = 0; i < n; i++) {
+        uint32_t off, target;
+        enum CfObjectTarget kind;
+        cf_object_ref_get(i, &off, &kind, &target, NULL);
+        uint8_t mode;
+        switch (kind) {
+        case CF_OBJ_TLS_GLOBAL: case CF_OBJ_TLS_EXTERN: mode = 1; break;
+        case CF_OBJ_TLSGD_GLOBAL: case CF_OBJ_TLSGD_EXTERN: mode = 2; break;
+        case CF_OBJ_TLSDESC_GLOBAL: case CF_OBJ_TLSDESC_EXTERN: mode = 3; break;
+        default: continue;
         }
-        if (shared >= 0) {
-            r->got_off = refs[shared].got_off;
+        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL ||
+            kind == CF_OBJ_TLSDESC_GLOBAL) {
+            x64_tls_record(layout, off, mode, cf_global_definition(target), NULL);
         } else {
-            r->is_leader = 1;
-            r->got_off = size;
-            size += r->dynamic ? 16u : 8u;
+            if (target >= g_cf.extern_count) {
+                fprintf(stderr, "cfabric: bad TLS extern reference\n");
+                return false;
+            }
+            const ExternFn *ef = &g_cf.externs[target];
+            const char *name = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
+            if (openbsd_exe) {
+                fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", name);
+                return false;
+            }
+            x64_tls_record(layout, off, mode, 0, name);
         }
     }
-    return size;
-}
-
-static const char *ex_extern_spelling(const ExternFn *ef, char *buf, size_t cap) {
-    const char *nm = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
-    snprintf(buf, cap, "%s", nm);
-    return buf;
-}
-
-static bool ex_tls_find_import(ExTlsImport *imports, uint32_t n, const char *name,
-                               uint32_t *out) {
-    for (uint32_t i = 0; i < n; i++) {
-        if (!strcmp(imports[i].name, name)) { *out = i; return true; }
-    }
-    return false;
+    return true;
 }
 
 /* Resolve a TLS template pointer initializer to a fixed ET_EXEC value. */
@@ -385,61 +365,14 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         if (exp_is_tls[i]) gid_dynsym[exp_global[i]] = 1u + nimports + i;
 
     /* Collect TLS references, GOT slots and undefined TLS symbols. */
-    ExTlsImport *tls_imports = NULL;
-    uint32_t ntls_imports = 0, tls_imp_cap = 0;
-    ExTlsRef *tls_refs = NULL;
-    uint32_t ntls_refs = 0;
-    size_t obj_refs = cf_object_ref_count();
-    if (obj_refs) {
-        tls_refs = calloc(obj_refs, sizeof(*tls_refs));
-        if (!tls_refs) cf_die(0, "cannot allocate x86-64 TLS relocations");
+    X64TlsLayout layout = {0};
+    if (!ex_tls_collect(&layout, openbsd_entry)) {
+        x64_tls_free_layout(&layout);
+        free(local_gids); free(gid_dynsym); ex_tls_free(&tls);
+        free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
+        return 1;
     }
-    for (size_t i = 0; i < obj_refs; i++) {
-        uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
-        cf_object_ref_get(i, &off, &kind, &target, &reg);
-        (void)reg;
-        if (kind != CF_OBJ_TLS_GLOBAL && kind != CF_OBJ_TLS_EXTERN &&
-            kind != CF_OBJ_TLSGD_GLOBAL && kind != CF_OBJ_TLSGD_EXTERN &&
-            kind != CF_OBJ_TLSDESC_GLOBAL && kind != CF_OBJ_TLSDESC_EXTERN) continue;
-        ExTlsRef ref = {0};
-        ref.off = off;
-        ref.dynamic = (kind == CF_OBJ_TLSDESC_GLOBAL || kind == CF_OBJ_TLSDESC_EXTERN) ? 2 :
-                      (kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) ? 1 : 0;
-        ref.imp_idx = UINT32_MAX;
-        ref.gid = UINT32_MAX;
-        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL ||
-            kind == CF_OBJ_TLSDESC_GLOBAL) {
-            ref.gid = cf_global_definition(target);
-        } else {
-            if (target >= g_cf.extern_count) {
-                fprintf(stderr, "cfabric: bad TLS extern reference\n");
-                return 1;
-            }
-            char name[CF_IDENT_SIZE];
-            ex_extern_spelling(&g_cf.externs[target], name, sizeof(name));
-            if (openbsd_entry) {
-                fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", name);
-                free(tls_refs); free(local_gids); free(gid_dynsym); ex_tls_free(&tls);
-                free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
-                return 1;
-            }
-            uint32_t idx;
-            if (!ex_tls_find_import(tls_imports, ntls_imports, name, &idx)) {
-                if (ntls_imports == tls_imp_cap) {
-                    tls_imp_cap = tls_imp_cap ? tls_imp_cap * 2 : 8;
-                    tls_imports = realloc(tls_imports, tls_imp_cap * sizeof(*tls_imports));
-                    if (!tls_imports) cf_die(0, "cannot allocate x86-64 TLS imports");
-                }
-                idx = ntls_imports++;
-                memset(&tls_imports[idx], 0, sizeof(tls_imports[idx]));
-                snprintf(tls_imports[idx].name, sizeof(tls_imports[idx].name), "%s", name);
-            }
-            ref.imp_idx = idx;
-            ref.addend = 0;
-        }
-        tls_refs[ntls_refs++] = ref;
-    }
-    uint32_t tls_got_size = ex_tls_assign_got(tls_refs, ntls_refs, nimports * 8u);
+    uint32_t ntls_imports = layout.imports.count;
     uint32_t tls_import_base = 1u + nimports + nexports + nvars;
     uint32_t tls_local_base = tls_import_base + ntls_imports;
     uint32_t ntls_locals = 0;
@@ -449,16 +382,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         gid_dynsym[gid] = tls_local_base + ntls_locals;
         local_gids[ntls_locals++] = gid;
     }
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        ExTlsRef *r = &tls_refs[i];
-        if (r->imp_idx != UINT32_MAX) {
-            r->sym_idx = tls_import_base + r->imp_idx;
-            r->addend = 0;
-        } else {
-            r->sym_idx = gid_dynsym[r->gid];
-            r->addend = 0;
-        }
-    }
+    uint32_t tls_got_size = x64_tls_assign_got(&layout, nimports * 8u, tls_import_base, gid_dynsym);
 
     uint32_t *name_off = calloc(nimports ? nimports : 1, sizeof(*name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
@@ -476,7 +400,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     for (uint32_t i = 0; i < nexports; i++)
         exp_name_off[i] = x64_string(&dynstr, exp_name[i]);
     for (uint32_t i = 0; i < ntls_imports; i++)
-        tls_name_off[i] = x64_string(&dynstr, tls_imports[i].name);
+        tls_name_off[i] = x64_string(&dynstr, layout.imports.names[i]);
     for (uint32_t i = 0; i < ntls_locals; i++)
         local_name_off[i] = x64_string(&dynstr, g_cf.globals[local_gids[i]].name);
     for (uint32_t i = 0; i < nvars; i++)
@@ -491,11 +415,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     uint32_t hash_off = ex_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = ex_align(hash_off + hash_size, 8);
-    uint32_t ntls_rela = 0;
-    if (!openbsd_entry)
-        for (uint32_t i = 0; i < ntls_refs; i++)
-            if (tls_refs[i].is_leader)
-                ntls_rela += tls_refs[i].dynamic == 1 ? 2u : 1u;
+    uint32_t ntls_rela = openbsd_entry ? 0 : layout.rela_count;
     uint32_t rela_size = (nimports + ntls_rela) * 24u;
     uint32_t rx_end = ex_align(rela_off + rela_size, 16);
 
@@ -587,8 +507,8 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     cf_x64_patch_image_ex(code_va, globals_va, const_va, false, ex_import_va, ex_got_va);
     memcpy(file + text_off, g_cf.jit_buf, g_cf.jit_len);
     cf_fabric_exec_enable();
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        const ExTlsRef *r = &tls_refs[i];
+    for (uint32_t i = 0; i < layout.refs.count; i++) {
+        const X64TlsRel *r = &layout.refs.data[i];
         if (r->off + 7u > code_size) {
             fprintf(stderr, "cfabric: x86-64 TLS reference out of range\n");
             return 1;
@@ -596,8 +516,8 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         uint64_t slot_va = got_va + r->got_off;
         uint64_t next = text_va + r->off + 7u;
         ex_put32(file + text_off + r->off + 3u, (uint32_t)(int32_t)(slot_va - next));
-        if (openbsd_entry && r->imp_idx == UINT32_MAX) {
-            int64_t tpoff = (int64_t)ex_tls_final_off(&tls, r->gid) -
+        if (openbsd_entry && !r->is_import) {
+            int64_t tpoff = (int64_t)ex_tls_final_off(&tls, r->target) -
                             (int64_t)openbsd_tls_offset;
             ex_put64(file + data_off_file + r->got_off, (uint64_t)tpoff);
         }
@@ -872,7 +792,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         const char *symname = idx <= nimports ? s_names.names[idx - 1]
             : idx <= nimports + nexports ? exp_name[idx - 1 - nimports]
             : idx <= nimports + nexports + nvars ? var_names[idx - 1 - nimports - nexports]
-            : tls_imports[idx - 1 - nimports - nexports - nvars].name;
+            : layout.imports.names[idx - 1 - nimports - nexports - nvars];
         uint32_t h = 0;
         for (const char *q = symname; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -899,10 +819,10 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     }
     if (!openbsd_entry) {
         uint32_t ri = nimports;
-        for (uint32_t i = 0; i < ntls_refs; i++) {
-            const ExTlsRef *r = &tls_refs[i];
+        for (uint32_t i = 0; i < layout.refs.count; i++) {
+            const X64TlsRel *r = &layout.refs.data[i];
             if (!r->is_leader) continue;
-            if (r->dynamic == 1) {
+            if (r->kind == 2) {
                 uint8_t *re = file + rela_off + ri * 24u;
                 ex_put64(re + 0, got_va + r->got_off);
                 ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPMOD64);
@@ -915,7 +835,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
                 ri++;
                 continue;
             }
-            if (r->dynamic == 2) {
+            if (r->kind == 3) {
                 uint8_t *re = file + rela_off + ri * 24u;
                 ex_put64(re + 0, got_va + r->got_off);
                 ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_TLSDESC);
@@ -926,7 +846,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
             uint8_t *re = file + rela_off + ri * 24u;
             ex_put64(re + 0, got_va + r->got_off);
             ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | EX_R_X86_64_TPOFF64);
-            ex_put64(re + 16, (uint64_t)r->addend);
+            ex_put64(re + 16, 0);
             ri++;
         }
     }
@@ -1013,7 +933,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         ok = cf_dwarf_elf_companion(dpath, dw, true, false, 62, 2, text_va, text_sec_end) == 0;
     free(file); free(dynstr.data); free(name_off); free(exp_name_off);
     free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
-    free(tls_imports); free(tls_refs); free(tls_name_off); free(local_name_off);
+    x64_tls_free_layout(&layout); free(tls_name_off); free(local_name_off);
     free(gid_dynsym); free(local_gids);
     ex_tls_free(&tls);
     if (!ok) {
@@ -1140,57 +1060,15 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         if (exp_is_tls[i]) gid_dynsym[exp_global[i]] = 1u + nimports + i;
 
     /* Collect TLS references, GOT slots and undefined TLS symbols. */
-    ExTlsImport *tls_imports = NULL;
-    uint32_t ntls_imports = 0, tls_imp_cap = 0;
-    ExTlsRef *tls_refs = NULL;
-    uint32_t ntls_refs = 0;
-    if (nrefs) {
-        tls_refs = calloc(nrefs, sizeof(*tls_refs));
-        if (!tls_refs) cf_die(0, "cannot allocate x86-64 TLS relocations");
+    X64TlsLayout layout = {0};
+    if (!ex_tls_collect(&layout, false)) {
+        x64_tls_free_layout(&layout);
+        free(local_gids); free(gid_dynsym); ex_tls_free(&tls);
+        free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
+        free(imports.names); free(ext_imp_index); free(xd.ptrs); free(xd.data);
+        return 1;
     }
-    for (size_t ri = 0; ri < nrefs; ri++) {
-        uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
-        cf_object_ref_get(ri, &off, &kind, &target, &reg);
-        (void)reg;
-        if (kind != CF_OBJ_TLS_GLOBAL && kind != CF_OBJ_TLS_EXTERN &&
-            kind != CF_OBJ_TLSGD_GLOBAL && kind != CF_OBJ_TLSGD_EXTERN &&
-            kind != CF_OBJ_TLSDESC_GLOBAL && kind != CF_OBJ_TLSDESC_EXTERN) continue;
-        ExTlsRef ref = {0};
-        ref.off = off;
-        ref.dynamic = (kind == CF_OBJ_TLSDESC_GLOBAL || kind == CF_OBJ_TLSDESC_EXTERN) ? 2 :
-                      (kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) ? 1 : 0;
-        ref.imp_idx = UINT32_MAX;
-        ref.gid = UINT32_MAX;
-        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLSGD_GLOBAL ||
-            kind == CF_OBJ_TLSDESC_GLOBAL) {
-            ref.gid = cf_global_definition(target);
-        } else {
-            if (target >= g_cf.extern_count) {
-                fprintf(stderr, "cfabric: bad TLS extern reference\n");
-                return 1;
-            }
-            char name[CF_IDENT_SIZE];
-            ex_extern_spelling(&g_cf.externs[target], name, sizeof(name));
-            uint32_t idx;
-            if (!ex_tls_find_import(tls_imports, ntls_imports, name, &idx)) {
-                if (ntls_imports == tls_imp_cap) {
-                    tls_imp_cap = tls_imp_cap ? tls_imp_cap * 2 : 8;
-                    tls_imports = realloc(tls_imports, tls_imp_cap * sizeof(*tls_imports));
-                    if (!tls_imports) cf_die(0, "cannot allocate x86-64 TLS imports");
-                }
-                idx = ntls_imports++;
-                memset(&tls_imports[idx], 0, sizeof(tls_imports[idx]));
-                snprintf(tls_imports[idx].name, sizeof(tls_imports[idx].name), "%s", name);
-            }
-            ref.imp_idx = idx;
-            ref.addend = 0;
-        }
-        tls_refs[ntls_refs++] = ref;
-    }
-    uint32_t tls_got_size = ex_tls_assign_got(tls_refs, ntls_refs, nimports * 8u);
-    bool needs_static_tls = false;
-    for (uint32_t i = 0; i < ntls_refs; i++)
-        if (!tls_refs[i].dynamic) needs_static_tls = true;
+    uint32_t ntls_imports = layout.imports.count;
     uint32_t tls_import_base = 1u + nimports + nexports;
     uint32_t tls_local_base = tls_import_base + ntls_imports;
     uint32_t ntls_locals = 0;
@@ -1200,16 +1078,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         gid_dynsym[gid] = tls_local_base + ntls_locals;
         local_gids[ntls_locals++] = gid;
     }
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        ExTlsRef *r = &tls_refs[i];
-        if (r->imp_idx != UINT32_MAX) {
-            r->sym_idx = tls_import_base + r->imp_idx;
-            r->addend = 0;
-        } else {
-            r->sym_idx = gid_dynsym[r->gid];
-            r->addend = 0;
-        }
-    }
+    uint32_t tls_got_size = x64_tls_assign_got(&layout, nimports * 8u, tls_import_base, gid_dynsym);
 
     uint32_t nptr_internal = 0, nptr_extern = 0;
     for (uint32_t i = 0; i < xd.nptr; i++)
@@ -1243,7 +1112,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (uint32_t i = 0; i < nexports; i++)
         exp_name_off[i] = x64_string(&dynstr, exp_name[i]);
     for (uint32_t i = 0; i < ntls_imports; i++)
-        tls_name_off[i] = x64_string(&dynstr, tls_imports[i].name);
+        tls_name_off[i] = x64_string(&dynstr, layout.imports.names[i]);
     for (uint32_t i = 0; i < ntls_locals; i++)
         local_name_off[i] = x64_string(&dynstr, g_cf.globals[local_gids[i]].name);
     uint32_t dynstr_len = (uint32_t)dynstr.count;
@@ -1255,10 +1124,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t hash_off = ex_align(dynsym_off + dynsym_size, 8);
     uint32_t hash_size = 8u + nbucket * 4u + nsyms * 4u;
     uint32_t rela_off = ex_align(hash_off + hash_size, 8);
-    uint32_t ntls_rela = 0;
-    for (uint32_t i = 0; i < ntls_refs; i++)
-        if (tls_refs[i].is_leader)
-            ntls_rela += tls_refs[i].dynamic == 1 ? 2u : 1u;
+    uint32_t ntls_rela = layout.rela_count;
     uint32_t rela_count = nimports + nptr_extern + nptr_internal + ntls_rela + tls.nptr;
     uint32_t rela_size = rela_count * 24u;
     uint32_t rx_end = ex_align(rela_off + rela_size, 16);
@@ -1268,7 +1134,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t tls_align = tls.align > 8 ? tls.align : 8;
     uint32_t tls_rel = ex_align(data_rel + data_size, tls_align);
     uint32_t dynamic_rel = ex_align(tls_rel + tls.tdata_size, 8);
-    unsigned dyn_entries = 11u + (add_libm ? 1u : 0u) + (needs_static_tls ? 1u : 0u);
+    unsigned dyn_entries = 11u + (add_libm ? 1u : 0u) + (layout.needs_static ? 1u : 0u);
     uint32_t dynamic_size = dyn_entries * 16u;
     uint32_t rw_file_size = dynamic_rel + dynamic_size;
     uint32_t rw_used = rw_file_size;
@@ -1331,8 +1197,8 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         int64_t disp = (int64_t)target_va - (int64_t)(text_va + off + 7u);
         ex_put32(insn + 3, (uint32_t)(int32_t)disp);
     }
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        const ExTlsRef *r = &tls_refs[i];
+    for (uint32_t i = 0; i < layout.refs.count; i++) {
+        const X64TlsRel *r = &layout.refs.data[i];
         if (r->off + 7u > code_size) {
             fprintf(stderr, "cfabric: x86-64 TLS reference out of range\n");
             return 1;
@@ -1388,7 +1254,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
         const char *nm = idx <= nimports ? imports.names[idx - 1]
             : idx <= nimports + nexports ? exp_name[idx - 1 - nimports]
-            : tls_imports[idx - 1 - nimports - nexports].name;
+            : layout.imports.names[idx - 1 - nimports - nexports];
         uint32_t h = 0;
         for (const char *q = nm; *q; q++) {
             h = (h << 4) + (uint8_t)*q;
@@ -1412,10 +1278,10 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         ex_put64(re, got_va + i * 8u);
         ex_put64(re + 8, ((uint64_t)(i + 1) << 32) | 6u); /* GLOB_DAT */
     }
-    for (uint32_t i = 0; i < ntls_refs; i++) {
-        const ExTlsRef *r = &tls_refs[i];
+    for (uint32_t i = 0; i < layout.refs.count; i++) {
+        const X64TlsRel *r = &layout.refs.data[i];
         if (!r->is_leader) continue;
-        if (r->dynamic == 1) {
+        if (r->kind == 2) {
             uint8_t *re = file + rela_off + rpos * 24u;
             ex_put64(re, got_va + r->got_off);
             ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPMOD64);
@@ -1428,7 +1294,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
             rpos++;
             continue;
         }
-        if (r->dynamic == 2) {
+        if (r->kind == 3) {
             uint8_t *re = file + rela_off + rpos * 24u;
             ex_put64(re, got_va + r->got_off);
             ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_TLSDESC);
@@ -1439,7 +1305,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         uint8_t *re = file + rela_off + rpos * 24u;
         ex_put64(re, got_va + r->got_off);
         ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | EX_R_X86_64_TPOFF64);
-        ex_put64(re + 16, (uint64_t)r->addend);
+        ex_put64(re + 16, 0);
         rpos++;
     }
     for (uint32_t i = 0; i < xd.nptr; i++) {
@@ -1508,7 +1374,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     dv[di][0] = 7; dv[di++][1] = rela_va;
     dv[di][0] = 8; dv[di++][1] = rela_size;
     dv[di][0] = 9; dv[di++][1] = 24;
-    if (needs_static_tls) { dv[di][0] = 30; dv[di++][1] = 0x10; } /* DF_STATIC_TLS */
+    if (layout.needs_static) { dv[di][0] = 30; dv[di++][1] = 0x10; } /* DF_STATIC_TLS */
     dv[di][0] = 0; dv[di++][1] = 0;
     for (unsigned i = 0; i < di; i++) {
         ex_put64(dyn + i * 16, dv[i][0]);
@@ -1564,7 +1430,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     free(file); free(dynstr.data); free(imp_name_off); free(exp_name_off);
     free(imports.names); free(ext_imp_index);
     free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
-    free(tls_imports); free(tls_refs); free(tls_name_off); free(local_name_off);
+    x64_tls_free_layout(&layout); free(tls_name_off); free(local_name_off);
     free(gid_dynsym); free(local_gids);
     ex_tls_free(&tls);
     free(xd.data); free(xd.ptrs);
