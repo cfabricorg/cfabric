@@ -5004,8 +5004,20 @@ typedef struct {
 } MacroBinding;
 
 static const char *macro_space(const char *p) {
-    while (isspace((unsigned char)*p)) p++;
-    return p;
+    for (;;) {
+        while (isspace((unsigned char)*p)) p++;
+        if (p[0] == '/' && p[1] == '/' && p[2] != '/' && p[2] != '!') {
+            while (*p && *p != '\n') p++;
+        } else if (p[0] == '/' && p[1] == '*' && p[2] != '*' && p[2] != '!') {
+            p += 2;
+            size_t depth = 1;
+            while (*p && depth) {
+                if (p[0] == '/' && p[1] == '*') { depth++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { depth--; p += 2; }
+                else p++;
+            }
+        } else return p;
+    }
 }
 
 static const char *macro_ident_end(const char *p) {
@@ -5035,7 +5047,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         }
     }
     for (;;) {
-        while (pat < stop && isspace((unsigned char)*pat)) pat++;
+        if (pat < stop) pat = macro_space(pat);
         arg = macro_space(arg);
         if (pat == stop) {
             if (trailing_comma && arg < end && *arg == ',') arg = macro_space(arg + 1);
@@ -5091,7 +5103,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
         const char *value = arg;
-        while (pat < stop && isspace((unsigned char)*pat)) pat++;
+        if (pat < stop) pat = macro_space(pat);
         if (pat == stop && repeating) {
             if (macro_close(*arg)) {
                 arg = macro_boundary(arg + 1, macro_close(*arg), false);
@@ -5248,6 +5260,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             /* Parse one or more arms: ( $p1:expr, ... ) => { body } ; */
             while (*p) {
                 while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ';') p++;
+                p = macro_space(p);
+                if (!*p) break;
                 if (*p == '}') { p++; break; }
                 if (*p != '(') { p++; continue; }
                 p++;

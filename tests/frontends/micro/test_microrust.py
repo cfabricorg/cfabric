@@ -993,6 +993,15 @@ def test_tier12_13_drop_labels_macros():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            // Emit a function (including its body).
+            ($name:ident, // Return value.
+             $n:expr) => { fn $name() -> i32 { $n } };
+        }
+        def!(answer, /* outer /* nested */ */ 42);
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($($name:ident($value:expr)),+ $(,)?) => (
                 $( fn $name() -> i32 { $value } )+
             );
