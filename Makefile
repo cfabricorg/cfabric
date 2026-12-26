@@ -428,6 +428,7 @@ test: all x64
 	python3 tests/frontends/c/test_complex.py
 	python3 tests/integration/test_ffi_surface.py
 	python3 tests/backends/test_wasm.py
+	python3 tests/backends/test_browser_targets.py $(FRONTENDS)
 	python3 tests/integration/gameboy/test_gameboy.py
 	python3 tests/integration/gameboy/test_gameboy_web.py
 	python3 tests/frontends/c/test_include_limits.py
