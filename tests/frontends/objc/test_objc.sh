@@ -88,3 +88,8 @@ echo 'print(countChars(12345))' > "$dir/use.swift"
 [ "$("$dir/group")" = 12 ]
 "$cf" -DEXPECTED=5 "$dir/main.m" -o "$dir/trailing"
 "$dir/trailing"
+for compiler in clang cfabric; do
+    "$cf" --objc-compiler="$compiler" -o "$dir/example" examples/objc/main.swift \
+        examples/objc/bridge.m examples/objc/adjust.c
+    [ "$("$dir/example")" = "$(printf '4\n5')" ]
+done

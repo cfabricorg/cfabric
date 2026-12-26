@@ -389,6 +389,7 @@ endif
 # x64 is part of the test matrix on Apple Silicon; build it so the x86-64 slice
 # under Rosetta never runs stale code.
 test: all x64
+	$(if $(and $(filter swift,$(FRONTENDS)),$(filter 1,$(LEGACY_MICRO))),sh tests/frontends/objc/test_objc.sh,@:)
 	python3 tests/backends/test_syscalls.py
 	python3 tests/backends/gpu/test_gpu_targets.py
 	python3 tests/differential/run_tests.py --wasm
@@ -1000,6 +1001,10 @@ test-lean: all
 test-miniperl: test-cfperl
 test-cfperl: all
 	python3 tests/frontends/cfperl/test_cfperl.py
+
+.PHONY: test-objc
+test-objc: cfabric
+	sh tests/frontends/objc/test_objc.sh
 
 # Swift source through the compiler: direct IR lowering, native checksums.
 # Verilator and Yosys run in separate tiers (parallel/content-addressed cache).
