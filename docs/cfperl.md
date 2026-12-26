@@ -132,28 +132,9 @@ From the repository root, try the following commands.
 perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 ```
 
-Use separate flags. `-n` prints line numbers, `-c` counts matching lines per
-file, `-l` lists matching files, `-q` stops on a hit, and `-v` inverts the test.
-Choose `-i` for ASCII case folding or `-F` for a literal search. Use `--` before
-a pattern beginning with a dash. The optional path is a single file or a
-repository-relative directory.
-
-By default the script searches tracked and non-ignored untracked paths.
-At the repository root it reads ordinary Git v2 indexes in Perl. When every
-candidate is tracked, or when `--tracked` is requested, no Git process is
-needed. Other formats, Git environment overrides and undecided ignore rules
-fall back to `git ls-files`. Use
-`--tracked` for tracked files only, `--hidden` to include dotfiles, or
-`--no-ignore` to walk the directory without Git. The directory walker also
-runs outside Git and skips `.git`. Directory searches skip symlinks. Content
-searches skip files classified as binary by `-B`. Git output is line-oriented, so
-Git-quoted filenames are unsupported.
-It does not process ripgrep-specific ignore files or glob options.
-
-The script uses standard Perl `use threads;` for plain `-c`. Both runtimes
-run the same code. `-j N` selects 1–32 workers. The default (`-j 0`) chooses
-up to 12 workers, limited by the number of paths. Other output modes and
-`-i`, `-F` or `-v` use the serial loop.
+Read the embedded manual with `perldoc -F examples/cfperl/grep.pl` for
+all options, Git ignore rules and exit codes. The script uses standard Perl
+`use threads;` for parallel counts. Both runtimes run the same code.
 
 ### Threads
 

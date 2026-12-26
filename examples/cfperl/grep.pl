@@ -217,3 +217,133 @@ if (scalar @batch) {
     }
 }
 exit ($found ? 0 : 1);
+
+=head1 NAME
+
+grep.pl - search a source tree using Perl regular expressions and Git ignore rules
+
+=head1 SYNOPSIS
+
+  perl examples/cfperl/grep.pl [OPTIONS] [--] PATTERN [PATH]
+  perl examples/cfperl/grep.pl [OPTIONS] --files [PATH]
+
+  ./cfabric --exe -o /tmp/cfgrep examples/cfperl/grep.pl
+  /tmp/cfgrep -n -i '^(error|warn)' src
+  /tmp/cfgrep --tracked -c -j 4 'return' src
+  /tmp/cfgrep --files --path-regex '\.pl$' examples
+
+=head1 DESCRIPTION
+
+Run from the repository root with a thread-enabled Perl or compile the
+same script with CFPerl. PATH defaults to the current directory. Supply
+one file or a repository-relative directory. Each selected line prints
+as C<path:text>, even for a single file.
+
+Pass each option separately before PATTERN. Use C<--> to end option
+processing when the pattern starts with a dash.
+
+=head1 OPTIONS
+
+=over 4
+
+=item B<-n>
+
+Include the one-based line number in C<path:line:text>.
+
+=item B<-c>
+
+Print C<path:count> for files with selected lines. Each line counts once,
+even if the pattern matches several times.
+
+=item B<-j> I<N>
+
+Use up to I<N> workers for plain B<-c> searches. Set I<N> to 1 through
+32, or use 0 (the default) for up to 12 workers. Workers return their
+output in batches, printed in file discovery order. Other output modes
+and B<-v>, B<-i> or B<-F> use the serial search loop.
+
+=item B<-l>
+
+Print each matching path once and skip the rest of that file.
+
+=item B<-q>
+
+Stop at the first selected line without printing anything.
+
+=item B<-v>
+
+Select lines that do not match.
+
+=item B<-i>
+
+Ignore case. CFPerl folds ASCII letters only.
+
+=item B<-F>
+
+Match a literal string. This option cannot be combined with B<-i>.
+
+=item B<--files>
+
+List candidate paths without inspecting their contents. Omit PATTERN.
+This listing includes binary files.
+
+=item B<--path-regex> I<RE>
+
+Keep only paths matching the case-sensitive regular expression I<RE>.
+This filter also applies to an explicitly named file and to B<--files>.
+
+=item B<--hidden>
+
+Include dotfiles and hidden directories during directory searches.
+
+=item B<--tracked>
+
+Restrict directory searches to files tracked by Git.
+
+=item B<--no-ignore>
+
+Walk the directory directly, including ignored files. This accepts
+absolute directory paths and cannot be combined with B<--tracked>.
+
+=item B<--help>
+
+Print the command syntax and exit.
+
+=back
+
+=head1 FILE SELECTION
+
+By default, directory searches include tracked files and untracked
+files allowed by Git's ignore rules. The script can read a regular
+version 2 Git index directly. It runs C<git ls-files> when it needs
+Git to resolve ignore rules or cannot use the index. If that command
+fails, the script walks the directory unless B<--tracked> was requested.
+
+Directory searches skip symlinks and the F<.git> directory. Naming a
+file explicitly bypasses directory discovery. Content searches skip
+files classified as binary by Perl's C<-B> test.
+
+=head1 EXAMPLES
+
+Find files containing a literal command-line option, then check whether
+any tracked C file still contains a TODO.
+
+  /tmp/cfgrep -l -F -- '--help' src
+  /tmp/cfgrep --tracked --path-regex '\.c$' -q 'TODO' src
+
+=head1 EXIT STATUS
+
+Exit 0 indicates a selected line, a listed path in B<--files> mode or
+a request for help. Exit 1 indicates an empty result. Invalid arguments,
+a missing path or failed Git enumeration with B<--tracked> give exit 2.
+File access errors can also terminate the script with a diagnostic.
+
+=head1 LIMITATIONS
+
+CFPerl matches bytes and supports groups, alternatives, character classes,
+outer anchors and the quantifiers C<*>, C<+> and C<?>. Use stock Perl
+for patterns requiring backreferences or counted repetition. The Git
+fallback reads one path per line and cannot decode Git-quoted filenames.
+The script does not read F<.rgignore> files.
+
+=cut
