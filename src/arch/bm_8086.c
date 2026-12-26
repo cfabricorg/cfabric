@@ -201,8 +201,10 @@ void cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32_t c
     /* Request room for any omitted BSS, the stack and optional argv. */
     uint32_t top = sp + (needs_argv() ? I8086_ARGV_BYTES : 0);
     uint32_t stored = data_used <= I8086_CLEAR_BYTES ? data_used : 0;
-    uint32_t min_alloc = (top + 15) / 16 - (data_base + stored + 15) / 16;
     uint32_t module_size = code_paras * 16u + data_base + stored;
+    uint32_t padding = (512u - ((32u + module_size) % 512u)) % 512u;
+    module_size += padding;
+    uint32_t min_alloc = (top + 15) / 16 - module_size / 16 + code_paras;
 
     FILE *f = fopen(out_path, "wb");
     if (!f) {
@@ -217,7 +219,7 @@ void cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32_t c
     if (ok) ok = write_zeros(f, str_base);
     if (ok && str_len) ok = fwrite(str_pool, 1, str_len, f) == str_len;
     if (ok) ok = write_zeros(f, data_base - (str_base + str_len));
-    if (ok) ok = write_zeros(f, stored);
+    if (ok) ok = write_zeros(f, stored + padding);
     if (fclose(f) != 0) ok = false;
     free(image);
     if (!ok) cf_die(0, "failed writing 8086 .EXE image '%s'", out_path);

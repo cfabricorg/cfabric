@@ -235,6 +235,7 @@ void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t c
         init_addr = zero_off;
     }
 
+    image_end = ((image_end + 32u + 511u) & ~511u) - 32u;
     uint8_t *image = calloc(1, image_end);
     if (!image) cf_die(0, "dos32: out of memory for image");
     memcpy(image, stub, stub_len);
