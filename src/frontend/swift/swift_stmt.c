@@ -1124,6 +1124,9 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
             if (sd->private_set[fi] && p->type_scope != sd->type_id)
                 sw_die(line, "setter for '%s' is private", field);
             v = sw_struct_field(p, v, fi);
+        } else if (sw_is_actor(p, v.type)) {
+            SwActor *ac = &p->actors[p->types[v.type].ref];
+            v = sw_actor_isolated_field(p, v.lv_var, sw_actor_field_index(ac, field), line);
         } else if (sw_is_class(p, v.type)) {
             if (v.n != 1) sw_die(line, "malformed class value");
             SwClass *cd = &p->classes[p->types[v.type].ref];

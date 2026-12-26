@@ -1261,6 +1261,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     memset(selfv, 0, sizeof(*selfv));
     snprintf(selfv->name, sizeof(selfv->name), "self");
     selfv->type = ac->type_id;
+    selfv->is_var = 1;
     selfv->n = ac->total_nvals;
     for (int j = 0; j < ac->total_nvals; j++)
         selfv->slots[j] = (unsigned)inst->state_slots[j];
@@ -1302,7 +1303,8 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     if (!method_id) {
         for (int i = 0; i < ac->nfields; i++) {
             if (!(ac->default_mask & (1u << i)) || (ac->nonisolated_mask & (1u << i))) continue;
-            if (p->types[ac->fields[i].type].kind == SW_T_VALUE_ARRAY)
+            if (p->types[ac->fields[i].type].kind == SW_T_VALUE_ARRAY ||
+                p->types[ac->fields[i].type].kind == SW_T_DICT)
                 sw_write_slot(inst->state_slots[ac->field_off[i] + 1], sw_const(0));
             uint16_t value = p->types[ac->fields[i].type].kind == SW_T_INSTANT
                 ? sw_clock_now(p, line).w[0] : sw_const(ac->defaults[i]);

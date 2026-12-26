@@ -2498,10 +2498,11 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         ac->default_mask |= 1u << fi;
         return type;
     }
-    if (!ac && type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
+    if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
         if (cd) cd->default_mask |= 1u << fi;
+        if (ac) ac->default_mask |= 1u << fi;
         return type;
     }
     int inferred;

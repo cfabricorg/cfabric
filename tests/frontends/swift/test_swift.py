@@ -552,6 +552,39 @@ def check_actor_capacity():
     assert r.returncode != 0 and "at most 32 actors" in r.stderr, r.stderr
 
 
+def check_actor_registry():
+    source = """actor Registry {
+    var providers: [String: any Provider] = [:]
+    func install(_ n: Int) { self.providers["x"] = Demo(code: n) }
+    func remove() { providers["x"] = nil }
+    func read() -> Int {
+        guard let p = providers["x"] else { return 0 }
+        return p.value()
+    }
+}
+protocol Provider: Sendable { func value() -> Int }
+struct Demo: Provider {
+    let code: Int
+    func value() -> Int { code }
+}
+let r = Registry()
+print(await r.read())
+await r.install(17)
+print(await r.read())
+await r.remove()
+print(await r.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0\n17\n0\n", (r.stdout, r.stderr)
+    for bad, error in [
+        ("struct Box { let value: any Absent }", "unknown protocol"),
+        ("struct Box { let value: any Item }; protocol Item { associatedtype Value }", "associated types"),
+        (source.replace("var providers", "let providers"), "dictionary mutation requires a variable"),
+    ]:
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3484,6 +3517,7 @@ def run_fast_tier(s2_cases):
     check_value_array_append()
     check_actor_events()
     check_actor_capacity()
+    check_actor_registry()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

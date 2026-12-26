@@ -1209,6 +1209,24 @@ static SwVal sw_actor_shared_value(SwiftParser *p, SwActor *ac, int fi, uint16_t
     return (SwVal){.type = ac->fields[fi].type, .n = 1, .w = {obj}};
 }
 
+SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
+    if (!p->in_actor_method || !self || strcmp(self->name, "self") || !sw_is_actor(p, self->type))
+        sw_die(line, "isolated actor fields require self");
+    SwActor *ac = &p->actors[p->types[self->type].ref];
+    if (fi < 0 || fi >= ac->nfields || (ac->nonisolated_mask & (1u << fi)))
+        sw_die(line, "expected an isolated actor field");
+    int type = ac->fields[fi].type;
+    SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
+    for (int j = 0; j < field.n; j++)
+        field.w[j] = sw_read_slot(self->slots[ac->field_off[fi] + j]);
+    if (!ac->fields[fi].is_let && (p->types[type].kind == SW_T_VALUE_ARRAY ||
+                                   p->types[type].kind == SW_T_DICT)) {
+        field.lv_var = self;
+        field.lv_off = ac->field_off[fi];
+    }
+    return field;
+}
+
 static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
     if (!p->in_top_level) sw_die(line, "static actor access requires top-level code");
     sw_expect_sym(p, ".");
@@ -2371,15 +2389,7 @@ SwVal sw_primary(SwiftParser *p) {
                 if (fi >= 0) {
                     if (ac->nonisolated_mask & (1u << fi))
                         return sw_actor_shared_value(p, ac, fi, sw_const(p->actor_self_id), line);
-                    int type = ac->fields[fi].type;
-                    SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
-                    for (int j = 0; j < field.n; j++)
-                        field.w[j] = sw_read_slot(self->slots[ac->field_off[fi] + j]);
-                    if (!ac->fields[fi].is_let && p->types[type].kind == SW_T_VALUE_ARRAY) {
-                        field.lv_var = self;
-                        field.lv_off = ac->field_off[fi];
-                    }
-                    return field;
+                    return sw_actor_isolated_field(p, self, fi, line);
                 }
             }
             if (self && sw_is_enum(p, self->type)) {
@@ -2859,20 +2869,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 if (!p->in_actor_method)
                     sw_die(line, "actor '%s' field '%s' is isolated; call a method instead",
                            ac->name, field);
-                if (v.n != ac->total_nvals)
-                    sw_die(line, "malformed actor self value");
-                int fn = sw_type_nvals(p, ac->fields[fi].type);
-                SwVal out;
-                memset(&out, 0, sizeof(out));
-                out.type = ac->fields[fi].type;
-                out.n = fn;
-                for (int j = 0; j < fn; j++)
-                    out.w[j] = v.w[ac->field_off[fi] + j];
-                if (!ac->fields[fi].is_let && p->types[out.type].kind == SW_T_VALUE_ARRAY) {
-                    out.lv_var = v.lv_var;
-                    out.lv_off = ac->field_off[fi];
-                }
-                v = out;
+                v = sw_actor_isolated_field(p, v.lv_var, fi, line);
                 continue;
             }
             int mi = sw_actor_method_index(ac, field);

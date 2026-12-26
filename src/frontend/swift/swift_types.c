@@ -639,7 +639,11 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         } else {
             int n = sw_type_nvals(pp, v.type);
             if (v.n != n) sw_die(line, "malformed %s value", kind);
-            uint16_t box = sw_alloc_words(pp, n, tname, line);
+            /* The dispatcher and the caller can box values concurrently.
+             * Every payload word below is initialized before publication. */
+            uint16_t box = p->in_actor_method
+                ? sw_field_arena_alloc_words(p, sw_const(n ? n : 1), line)
+                : sw_alloc_words(pp, n, tname, line);
             uint8_t aux = sw_mem_aux_i64();
             for (int j = 0; j < n; j++)
                 sw_node(OP_MEM_ST, 0, aux, box, WIRE_NONE, v.w[j], j * 8);
@@ -1070,10 +1074,25 @@ int sw_parse_base_type(SwiftParser *p) {
 int sw_parse_type(SwiftParser *p) {
     int line = p->lex.t.line;
     int existential = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any");
-    if (existential) sw_next(&p->lex);
+    if (existential) {
+        sw_next(&p->lex);
+        /* Explicit any identifies a protocol even when its declaration
+         * follows a stored property that uses it. */
+        if (p->collecting_declarations && p->lex.t.kind == SW_ID &&
+            sw_named_type(p, p->lex.t.text) < 0) {
+            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
+            int idx = p->protocol_count++;
+            SwProtocol *pr = &p->protocols[idx];
+            if (strlen(p->lex.t.text) >= sizeof(pr->name)) sw_die(line, "protocol name too long");
+            strcpy(pr->name, p->lex.t.text);
+            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+            pr->unresolved_line = line;
+        }
+    }
     int t = sw_parse_base_type(p);
     if (existential && !sw_is_protocol(p, t))
         sw_die(line, "'any' requires a protocol type");
+    if (existential) p->protocols[p->types[t].ref].existential_line = line;
     while (p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
             !strcmp(p->lex.t.text, "??"))) {

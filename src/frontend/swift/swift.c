@@ -24,6 +24,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.type_gen_active = -1;
     p.protocol_decl = -1;
     for (int i = 0; i < CF_RT_CAP_COUNT; i++) p.cap_cores[i] = -1;
+    p.collecting_declarations = 1;
     p.lex.src = source;
     p.string_limit = SW_MAX_STRING;
     p.lex.string_limit = &p.string_limit;
@@ -112,7 +113,13 @@ void swift_compile_pipeline(const char *source, const char *path) {
         if (pr->unresolved_line)
             sw_die(pr->unresolved_line, "unknown protocol '%s'", pr->name);
     }
+    p.collecting_declarations = 0;
     sw_resolve_protocols(&p);
+    for (int i = 0; i < p.protocol_count; i++) {
+        SwProtocol *pr = &p.protocols[i];
+        if (pr->existential_line && pr->nassocs)
+            sw_die(pr->existential_line, "protocol '%s' has associated types and cannot be used as an existential type", pr->name);
+    }
     sw_validate_all_conformers(&p);
     sw_actor_discover_instances(&p);
     int defer_dispatch = 0;

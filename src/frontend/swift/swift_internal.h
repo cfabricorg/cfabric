@@ -395,7 +395,7 @@ typedef struct {
     int type_id;
     int nmethods;
     SwFunc methods[SW_MAX_PROTO_METHODS];
-    int unresolved_line, decl_line, resolution;
+    int unresolved_line, decl_line, resolution, existential_line;
     int parents[SW_MAX_PROTOCOLS], nparents;
     unsigned char inherits[SW_MAX_PROTOCOLS];
     int nprops;
@@ -529,7 +529,7 @@ typedef struct {
     SwEnum *enums;
     int class_count;
     SwClass classes[SW_MAX_CLASSES];
-    int protocol_count;
+    int protocol_count, collecting_declarations;
     SwProtocol protocols[SW_MAX_PROTOCOLS];
     int actor_count;
     SwActor *actors;
@@ -771,6 +771,7 @@ SwGenericType *sw_gen_type_find(SwiftParser *p, const char *name);
 int sw_class_field_index(SwClass *cd, const char *name);
 int sw_class_method_index(SwClass *cd, const char *name);
 SwActor *sw_actor_find(SwiftParser *p, const char *name);
+SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line);
 int sw_actor_field_index(SwActor *ac, const char *name);
 int sw_actor_method_index(SwActor *ac, const char *name);
 int sw_actor_total_instances(SwiftParser *p);

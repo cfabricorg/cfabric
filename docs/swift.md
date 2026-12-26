@@ -661,6 +661,9 @@ S2 additions:
   actor handle before sending the initializer request. Both sides read the
   same reference without a mailbox round trip. CFabric trusts the declared
   conformance. The class must synchronize its own mutable state.
+  Isolated dictionary fields accept `[:]` and subscript updates. A field
+  such as `[String: any Provider]` can refer to a protocol declared later.
+  The dispatcher boxes conforming value types in its own field arena.
   Native actor initializers and methods accept structs and enums containing
   supported value fields. Argument widths are checked after layout, so a
   payload can refer to a type declared later. Queued calls copy arguments at send time. An explicit
