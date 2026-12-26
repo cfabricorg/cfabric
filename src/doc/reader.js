@@ -60,6 +60,7 @@ function readClass(file, type, target) {
     crumb.className = 'crumb';
     crumb.append(ref(file.name, file.id));
     const title = label('h1', type.name);
+    markSymbol(title, type.kind);
     const line = declaration.querySelector('a').cloneNode(true);
     line.textContent = 'Source · ' + line.textContent;
     line.className = 'source-link';
@@ -99,11 +100,20 @@ function readClass(file, type, target) {
         tabs.set(name, button);
         bar.append(button);
     }
+    const outline = ref(type.name, type.id);
+    markSymbol(outline, type.kind);
+    local.replaceChildren(outline);
+    browse.prepend(local);
     tab('All', members.length);
     let focus = 'All';
     for (const [category, items] of buckets) {
         if (!items.length) continue;
         tab(category, items.length);
+        const links = items.map(({s, sig, name}) => {
+            const optional = sig.replace(/^(?:(?:public|private|protected|readonly|static|abstract|async)\s+)*/, '').startsWith(name + '?');
+            return {...s, name: optional ? name + '?' : name, kind: category === 'Constructor' ? 'constructor' : s.kind};
+        });
+        local.append(group(category, links, true));
         const block = document.createElement('div');
         const h = label('h2', category);
         block.append(h);
@@ -150,6 +160,5 @@ function readClass(file, type, target) {
         selected.row.classList.add('selected');
         selected.row.scrollIntoView({block: 'center'});
     } else window.scrollTo(0, 0);
-    local.replaceChildren(group(type.name, members.map(s => ({...s, name: s.name.slice(type.name.length + 1)})), true));
     local.dataset.file = '';
 }

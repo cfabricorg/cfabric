@@ -97,6 +97,33 @@ function label(tag, text) {
     return node;
 }
 
+// Small, self-contained outlines keep file:// documentation usable offline.
+const glyphs = new Map(Object.entries({
+    class: 'M8 1 14 4.5V11L8 15 2 11V4.5Z M2 4.5 8 8l6-3.5 M8 8v7',
+    interface: 'M8 1 15 8 8 15 1 8Z M6 8h4 M8 6v4',
+    struct: 'M2 2h12v12H2Z M2 6h12 M6 6v8',
+    union: 'M1 3h9v9H1Z M6 5h9v9H6Z',
+    enum: 'M2 3h1m3 0h8 M2 8h1m3 0h8 M2 13h1m3 0h8',
+    function: 'M11 2H9Q7 2 7 5L6 11Q6 14 4 14H3 M4 7h6',
+    method: 'M5 3Q0 8 5 13 M11 3Q16 8 11 13 M7 8h2',
+    property: 'M2 3h12v10H2Z M5 6h6 M5 10h3',
+    constructor: 'M8 1 14 4.5V11L8 15 2 11V4.5Z M5 8h6 M8 5v6',
+    file: 'M3 1h6l4 4v10H3Z M9 1v4h4 M6 8h4 M6 11h4'
+}));
+
+function markSymbol(link, kind) {
+    const path = glyphs.get(kind);
+    if (!path) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const shape = document.createElementNS(svg.namespaceURI, 'path');
+    shape.setAttribute('d', path);
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.append(shape);
+    link.dataset.kind = kind;
+    link.prepend(svg);
+}
+
 function group(name, entries, open = false, context = false) {
     const details = document.createElement('details');
     const summary = label('summary', name);
@@ -115,7 +142,10 @@ function group(name, entries, open = false, context = false) {
             }
             const link = label('a', entry.name);
             link.href = '#' + entry.id;
-            link.title = entry.context + ' · ' + entry.name;
+            const kind = entry.kind || 'file';
+            markSymbol(link, kind);
+            link.title = kind + ' · ' + entry.context + ' · ' + entry.name;
+            if (entry.id === location.hash.slice(1)) link.setAttribute('aria-current', 'location');
             if (context && entry.kind) link.append(label('em', entry.context));
             body.append(link);
         }
@@ -224,12 +254,13 @@ async function show(section, line) {
     const type = line && classFor(file, line);
     document.body.classList.toggle('reading', !!type);
     for (const link of browse.querySelectorAll('[aria-current]')) link.removeAttribute('aria-current');
-    const current = type ? type.id : (line || file.id);
+    const current = line || file.id;
     for (const link of browse.querySelectorAll('a[href="#' + current + '"]')) link.setAttribute('aria-current', 'page');
     if (type) {
         readClass(file, type, line);
         return;
     }
+    browse.append(local);
     reader.hidden = true;
     section.hidden = false;
     for (const code of section.querySelectorAll('article code')) highlight(code);
