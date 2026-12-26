@@ -314,6 +314,21 @@ print(Chat(index: 8).index)
 
 
 def check_structs():
+    source = """struct Counter {
+    var count: Int
+    mutating func add(_ n: Int) { count += n }
+    func read() -> Int { count }
+    func plus(_ count: Int) -> Int { self.count + count }
+}
+var c = Counter(count: 2)
+c.add(3)
+print(c.read())
+print(c.plus(8))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5\n13\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("mutating func", "func"))
+    assert r.returncode != 0 and "requires 'mutating'" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", """struct Plain { let id: Int }
 struct Invalid: Codable { let item: Plain? }""")
     assert r.returncode != 0 and "cannot synthesize Codable" in r.stderr, r.stderr

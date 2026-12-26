@@ -1065,7 +1065,9 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
     SwVal v;
     if (!plain) {
         v = sw_primary(p);
-        if (!v.lv_mem) sw_die(name.line, "cannot assign to '%s'", name.text);
+        if (!sw_lv_valid(v)) sw_die(name.line, "cannot assign to '%s'", name.text);
+        if (v.lv_var && p->in_value_method && !p->in_mutating_method)
+            sw_die(name.line, "mutating self in struct/enum methods requires 'mutating'");
         *saw_field = 1;
     } else {
         if (plain->is_pending)
@@ -1116,23 +1118,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
                 if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
             if (fi < 0)
                 sw_die(line, "struct '%s' has no field '%s'", sd->name, field);
-            int fn = sw_type_nvals(p, sd->fields[fi].type);
-            SwVal out;
-            memset(&out, 0, sizeof(out));
-            out.type = sd->fields[fi].type;
-            out.n = fn;
-            for (int j = 0; j < fn; j++)
-                out.w[j] = v.w[sd->field_off[fi] + j];
-            if (v.lv_var) {
-                out.lv_var = v.lv_var;
-                out.lv_off = v.lv_off + sd->field_off[fi];
-            }
-            if (v.lv_mem) {
-                out.lv_mem = 1;
-                out.lv_base = v.lv_base;
-                out.lv_byte_off = v.lv_byte_off + sd->field_off[fi] * 8;
-            }
-            v = out;
+            v = sw_struct_field(p, v, fi);
         } else if (sw_is_class(p, v.type)) {
             if (v.n != 1) sw_die(line, "malformed class value");
             SwClass *cd = &p->classes[p->types[v.type].ref];

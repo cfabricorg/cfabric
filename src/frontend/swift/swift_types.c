@@ -909,6 +909,23 @@ void sw_write_var(SwiftParser *p, SwVar *v, SwVal value) {
 
 
 
+SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi) {
+    SwStruct *sd = &p->structs[p->types[v.type].ref];
+    int type = sd->fields[fi].type, offset = sd->field_off[fi];
+    SwVal out = {.type = type, .n = sw_type_nvals(p, type)};
+    for (int j = 0; j < out.n; j++) out.w[j] = v.w[offset + j];
+    if (v.lv_var) {
+        out.lv_var = v.lv_var;
+        out.lv_off = v.lv_off + offset;
+    }
+    if (v.lv_mem) {
+        out.lv_mem = 1;
+        out.lv_base = v.lv_base;
+        out.lv_byte_off = v.lv_byte_off + offset * 8;
+    }
+    return out;
+}
+
 int sw_lv_valid(SwVal v) {
     return v.lv_mem || v.lv_var != NULL;
 }

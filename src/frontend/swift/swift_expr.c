@@ -1749,6 +1749,15 @@ SwVal sw_primary(SwiftParser *p) {
                 if (item) return sw_static_value(p, item, line);
             }
             SwVar *self = sw_find_var(p, "self");
+            if (self && sw_is_struct(p, self->type)) {
+                SwStruct *sd = &p->structs[p->types[self->type].ref];
+                for (int i = 0; i < sd->nfields; i++)
+                    if (!strcmp(sd->fields[i].name, tok.text)) {
+                        SwVal field = sw_struct_field(p, sw_read_var(p, self), i);
+                        if (sd->fields[i].is_let) field.lv_var = NULL;
+                        return field;
+                    }
+            }
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];
                 int fi = sw_class_field_index(cd, tok.text);
@@ -2188,23 +2197,7 @@ SwVal sw_postfix(SwiftParser *p) {
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
         if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
-            int fn = sw_type_nvals(p, sd->fields[fi].type);
-            SwVal out;
-            memset(&out, 0, sizeof(out));
-            out.type = sd->fields[fi].type;
-            out.n = fn;
-            for (int j = 0; j < fn; j++)
-                out.w[j] = v.w[sd->field_off[fi] + j];
-            if (v.lv_var) {
-                out.lv_var = v.lv_var;
-                out.lv_off = v.lv_off + sd->field_off[fi];
-            }
-            if (v.lv_mem) {
-                out.lv_mem = 1;
-                out.lv_base = v.lv_base;
-                out.lv_byte_off = v.lv_byte_off + sd->field_off[fi] * 8;
-            }
-            v = out;
+            v = sw_struct_field(p, v, fi);
             continue;
         }
         int mi = sw_struct_method_index(sd, field);
