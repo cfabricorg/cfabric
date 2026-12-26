@@ -288,7 +288,8 @@ hit increment. It reuses a 64 KiB output block across files and writes
 oversized records from the input buffer. It flushes a partial block at
 the end of each file. Interactive input keeps its ordinary line reads.
 
-Parallel searches use up to 12 workers by default. The main thread
+The default is up to eight workers when printing and twelve when counting.
+Use `-j N` to choose a different limit from 1 through 32. The main thread
 consumes chunks in file discovery order while the workers scan. A window
 of 32 files per worker, capped at 512, limits how far producers can run ahead.
 The window divides 1024 queue slots among active files with a maximum

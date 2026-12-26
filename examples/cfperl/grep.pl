@@ -310,7 +310,8 @@ for my $file (@files) {
 }
 
 if (scalar @batch) {
-    if (!$jobs) { $jobs = 12; }
+    # Streaming also keeps the main thread busy draining ordered output.
+    if (!$jobs) { $jobs = $count ? 12 : 8; }
     if ($jobs > scalar @batch) { $jobs = scalar @batch; }
     if ($jobs == 1 && !$count) {
         for my $file (@batch) {
@@ -442,7 +443,8 @@ even if the pattern matches several times.
 =item B<-j> I<N>
 
 Use up to I<N> workers for plain matches, B<-n> or B<-c>. Set I<N> to 1
-through 32, or use 0 (the default) for up to 12 workers. Workers take
+through 32, or use 0 (the default) for up to 8 workers printing matches
+and 12 workers counting matches. Workers take
 the next file from a shared queue as they finish. Plain and numbered searches
 print directly with one worker. With multiple workers the main thread drains
 chunks in file discovery order while the workers search. The window holds
