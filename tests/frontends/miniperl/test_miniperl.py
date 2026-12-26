@@ -246,6 +246,34 @@ def check(tmp):
         assert r.returncode != 0 and diagnostic in r.stderr, r
         count += 1
 
+    generated = Path(tmp) / "mpl_dfa.inc"
+    subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,
+                    ROOT / "src/frontend/re_dfa.h"], check=True)
+    assert generated.read_bytes() == (ROOT / "src/frontend/miniperl/mpl_dfa.inc").read_bytes()
+    count += 1
+    run("scalar_regex", r"""
+        my @patterns = ("foo", "^foo", "a[0-9]+$", "(x|foo)", "foo");
+        for my $p (@patterns) {
+            print "x" if "Foo" =~ /$p/i;
+            print "y" if "ba12" !~ /$p/;
+        }
+        print index("abc", "bc"), index("abc", "d");
+    """, "xyxyxyxy1-1")
+    run("command_lines", r"""
+        my @lines = `printf 'one\\ntwo\\nlast'`;
+        print join(":", @lines), " ", $?;
+    """, "one\n:two\n:last 0")
+    binary = Path(tmp) / "binary"
+    binary.write_bytes(b"hello\0world")
+    link = Path(tmp) / "symlink"
+    link.symlink_to(binary)
+    run("file_tests", f'''
+        print "d" if -d "{tmp}";
+        print "f" if -f "{binary}";
+        print "b" if -B "{binary}";
+        print "l" if -l "{link}";
+    ''', "dfbl")
+
     regex = write(tmp, "regex.pl", r"""
         while (<STDIN>) {
             print $_ if /^(err(or)?|warn):\s+[a-z_]+\/\d+$/i && $_ !~ /ignore/;

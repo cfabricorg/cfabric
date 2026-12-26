@@ -18,6 +18,7 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
+    bool file_tests, runtime_regex, command_lines;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -204,6 +205,8 @@ static const char *mpl_method(MplDynamic *d, MplExpr *e) {
 static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     CfStr f = e->text;
     MplExpr *a = e->nargs ? e->args[0] : NULL;
+    if (MPL_IS(f, "index") && e->nargs == 2)
+        return mpl_fmt("find_text(%s,%s)", mpl_value(d, a), mpl_value(d, e->args[1]));
     if (MPL_IS(f, "bless") && e->nargs == 2) {
         d->objects = true;
         return mpl_fmt("bless(%s,%s)", mpl_value(d, a), mpl_value(d, e->args[1]));
@@ -302,6 +305,14 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_MATCH: {
         const char *subject = e->a ? mpl_value(d, e->a) : "v__";
         const char *negate = e->num & MPL_RE_NEGATE ? "!" : "";
+        if (e->b) {
+            d->runtime_regex = true;
+            unsigned id = d->serial++;
+            mpl_add(&d->globals, mpl_fmt("static Pattern pattern%u;\n", id));
+            const char *hit = mpl_fmt("search_pattern(&pattern%u,%s,%s,%d)", id,
+                                      mpl_value(d, e->b), subject, !!(e->num & MPL_RE_FOLD));
+            return *negate ? mpl_fmt("integer(!truth(%s))", hit) : hit;
+        }
         if (e->num & MPL_RE_DFA)
             return mpl_fmt("integer(%smatch%u(text(%s)))", negate, mpl_regex(d, e), subject);
         return mpl_fmt("integer(%s(strstr(text(%s),%s)!=0))", negate, subject, mpl_quoted(op));
@@ -326,6 +337,10 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         return mpl_fmt("update(&%s,%s,'%c')", dest, src, op.ptr[0]);
     }
     case MPL_E_UNARY:
+        if (op.len == 2 && op.ptr[0] == '-') {
+            d->file_tests = true;
+            return mpl_fmt("file_test(%s,'%c')", mpl_value(d, e->a), op.ptr[1]);
+        }
         if (MPL_IS(op, "!")) return mpl_fmt("integer(!truth(%s))", mpl_value(d, e->a));
         if (MPL_IS(op, "~")) return mpl_fmt("integer(~(V)number(%s))", mpl_value(d, e->a));
         return mpl_fmt("numeric(%cnumber(%s))", op.ptr[0], mpl_value(d, e->a));
@@ -371,6 +386,9 @@ static void mpl_initialize(MplDynamic *d, CfStr var, MplExpr *e) {
         for (unsigned i = 0; i < e->nargs; i += 2)
             mpl_add(out, mpl_fmt("(*bucket(&%s,%s,1))->value=%s;\n", name,
                                  mpl_value(d, e->args[i]), mpl_value(d, e->args[i+1])));
+    } else if (e->kind == MPL_E_CALL && MPL_IS(e->text, "qx") && e->nargs == 1) {
+        d->lines = d->shell = d->command_lines = true;
+        mpl_add(out, mpl_fmt("copy_array(&%s,command_lines(%s));\n", name, mpl_value(d, e->args[0])));
     } else if (mpl_is_list(e) || e->kind == MPL_E_READ || e->kind == MPL_E_READDIR) {
         mpl_add(out, mpl_fmt("copy_array(&%s,%s);\n", name, mpl_items(d, e)));
     } else {
@@ -561,6 +579,9 @@ static void mpl_dynamic_program(MplProgram *p) {
     }
     if (d.lines) mpl_add(&code, mpl_lines);
     if (d.shell) mpl_add(&code, mpl_shell);
+    if (d.command_lines) mpl_add(&code, mpl_command_lines);
+    if (d.file_tests) mpl_add(&code, mpl_file_tests);
+    if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);
     if (subs.len) mpl_add(&code, subs.data);

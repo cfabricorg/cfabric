@@ -60,6 +60,11 @@ static int truth(V v) {
     char *s = (char *)v;
     return *s && !(s[0] == '0' && !s[1]);
 }
+static V find_text(V haystack, V needle) {
+    const char *s = text(haystack);
+    const char *p = strstr(s, text(needle));
+    return integer(p ? p-s : -1);
+}
 static V cat(V a, V b) {
     char *x = text(a), *y = text(b);
     size_t n = strlen(x), m = strlen(y);
@@ -305,6 +310,77 @@ static V run_command(V cmd, int capture) {
     s[n] = 0;
     status = integer(pclose(p));
     return (V)s;
+}
+);
+/* Only include the pattern compiler for scalar regex operands. A call site
+ * retains one compiled pattern, independent of the number of input lines. */
+static const char mpl_runtime_regex[] =
+    "#include <stdbool.h>\n"
+#include "mpl_dfa.inc"
+    MPL_C(
+typedef struct {
+    CfReDfa d;
+    V pattern;
+    int literal;
+} Pattern;
+static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
+    const char *p = text(pattern);
+    if (!cache->pattern || strcmp(text(cache->pattern), p)) {
+        cache->pattern = string(p);
+        CfReLiteral lit;
+        cache->literal = !fold && cf_re_literal(&lit, p, strlen(p)) && !lit.anchored && !lit.end;
+        if (!cache->literal) {
+            const char *err = cf_re_compile(&cache->d, p, strlen(p), fold);
+            if (err) {
+                fprintf(stderr, "invalid regex: %s\n", err);
+                exit(2);
+            }
+        }
+    }
+    const unsigned char *s = (const unsigned char *)text(subject);
+    if (cache->literal) return integer(strstr((const char *)s, p) != 0);
+    CfReDfa *d = &cache->d;
+    unsigned state = d->initial;
+    while (state) {
+        unsigned c = *s;
+        if (state >= 128 && (!d->end || !c || (c == 10 && !s[1]))) return integer(1);
+        if (!c) break;
+        state = d->next[(state & 127) * d->width + d->classes[c]];
+        s++;
+    }
+    return integer(0);
+}
+);
+
+static const char mpl_file_tests[] =
+    "#include <sys/stat.h>\n"
+    MPL_C(
+static V file_test(V path, int test) {
+    struct stat st;
+    const char *p = text(path);
+    if (test == 'l') return integer(!lstat(p, &st) && S_ISLNK(st.st_mode));
+    if (test == 'B') {
+        FILE *fp = fopen(p, "rb");
+        if (!fp) return 0;
+        char buf[8192];
+        size_t n = fread(buf, 1, sizeof(buf), fp);
+        fclose(fp);
+        return integer(memchr(buf, 0, n) != 0);
+    }
+    if (stat(p, &st)) return integer(0);
+    return integer(test == 'f' ? S_ISREG(st.st_mode) : S_ISDIR(st.st_mode));
+}
+);
+
+static const char mpl_command_lines[] = MPL_C(
+static Array *command_lines(V command) {
+    Array *a = take(sizeof(Array));
+    FILE *p = popen(text(command), "r");
+    if (!p) { status = integer(-1); return a; }
+    V line;
+    while ((line = read_line(p)) != 0) push(a, line);
+    status = integer(pclose(p));
+    return a;
 }
 );
 #undef MPL_C

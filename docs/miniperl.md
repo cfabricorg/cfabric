@@ -75,7 +75,9 @@ print join("\n", sort @names), "\n";
 ```
 
 `system("echo direct")` inherits stdout. Backticks capture stdout in a
-scalar and preserve trailing newlines. `$?` holds the raw wait status.
+scalar and preserve trailing newlines. In an array initializer, backticks
+return a list of lines. Hosted programs can also use `index($text, $needle)`,
+`-d`, `-f`, `-l` and `-B` (a NUL in the first 8192 bytes). `$?` holds the raw wait status.
 Use trusted command strings. [shell.pl](../examples/miniperl/shell.pl)
 works under stock Perl too. [pipe.pl](../examples/miniperl/pipe.pl)
 uses native `popen`, `fgetc` and `pclose` to process one byte at a time.
@@ -100,8 +102,10 @@ supports groups, alternatives, `.` (except newline), ranges, negated classes,
 anchors around grouped alternatives. MiniPerl accepts a final newline before
 the end of input for `$`. Case folding with `/i` is ASCII only.
 
-Patterns are constant and matches are boolean. Captures, substitutions,
-backreferences, counted repetition and dynamic patterns are unsupported.
+A scalar pattern such as `$line =~ /$pattern/i` includes the shared DFA
+compiler in the executable and caches the last pattern per match site.
+Literal-only programs omit this compiler. Matches are boolean. Captures,
+substitutions, backreferences and counted repetition are unsupported.
 The compiler limits automata to 63 consuming atoms, 32 nested groups and
 127 live states. See `bench/benchmark_regex.c` for a matching-only comparison.
 

@@ -423,6 +423,12 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         if (start == end) mpl_die(line, "empty regex reuse is unsupported");
         MplExpr *e = mpl_expr(MPL_E_MATCH, line);
         e->text = cf_str_between(start, end);
+        if (e->text.len > 1 && start[0] == '$' && (isalpha((unsigned char)start[1]) || start[1] == '_')) {
+            for (const char *q = start + 2; q < end; q++)
+                if (!isalnum((unsigned char)*q) && *q != '_') mpl_die(line, "expected a single pattern variable");
+            e->b = mpl_expr(MPL_E_VAR, line);
+            e->b->text = e->text;
+        }
         lex->next = end + 1;
         if (lex->next < lex->end && *lex->next == 'i') {
             e->num |= MPL_RE_FOLD;
@@ -508,6 +514,7 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
             else mpl_expect_sym(lex, "]");
         } else if (mpl_is_sym(lex, "(")) {
             e->kind = MPL_E_CALL;
+            if (MPL_IS(e->text, "index")) lex->dynamic = true;
             mpl_parse_args(lex, e);
         } else if (MPL_IS(e->text, "shift") && (mpl_is_sym(lex, ";") || mpl_is_sym(lex, "}") ||
                    mpl_is_sym(lex, ")") || mpl_is_sym(lex, ","))) {
@@ -606,6 +613,16 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
 
 static MplExpr *mpl_parse_unary(MplLex *lex) {
     int line = lex->t.line;
+    if (mpl_is_sym(lex, "-") && lex->end - lex->next >= 2 &&
+        strchr("dflB", lex->next[0]) && isspace((unsigned char)lex->next[1])) {
+        MplExpr *e = mpl_expr(MPL_E_UNARY, line);
+        e->text = cf_str(lex->t.text.ptr, 2);
+        lex->next++;
+        mpl_next(lex);
+        e->a = mpl_parse_unary(lex);
+        lex->dynamic = true;
+        return e;
+    }
     if (mpl_is_sym(lex, "-") || mpl_is_sym(lex, "!") || mpl_is_sym(lex, "+") ||
         mpl_is_sym(lex, "~")) {
         CfStr op = lex->t.text;
