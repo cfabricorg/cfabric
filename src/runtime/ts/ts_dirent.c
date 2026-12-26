@@ -35,7 +35,8 @@ static CfTsAny *cf_ts_dir_error(const CfTsString *name, const char *op, int err)
     cf_ts_node_field(error, "syscall", cf_ts_box_owned_string(cf_ts_node_text(op)));
     cf_ts_node_field(error, "errno", __cf_ts_any_from_number(-err));
     const char *code = err == ENOENT ? "ENOENT" : err == ENOTDIR ? "ENOTDIR" :
-                       err == EACCES ? "EACCES" : "UNKNOWN";
+                       err == EACCES ? "EACCES" : err == EEXIST ? "EEXIST" :
+                       err == EISDIR ? "EISDIR" : "UNKNOWN";
     cf_ts_node_field(error, "code", cf_ts_box_owned_string(cf_ts_node_text(code)));
     __cf_ts_raise(error, false);
     return 0;

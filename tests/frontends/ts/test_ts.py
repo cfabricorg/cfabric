@@ -5237,15 +5237,24 @@ def test_promise_read():
         root = Path(directory)
         path, src, exe = root / "input", root / "read.ts", root / "read"
         path.write_text("é🚀", encoding="utf-8")
-        src.write_text("""import {readFile, access} from "node:fs/promises";
+        src.write_text("""import {readFile, access, writeFile} from "node:fs/promises";
+import {Buffer} from "node:buffer";
 const path = process.argv[2];
+const dest = path+".out";
+await writeFile(dest, "é", {flag:"wx",mode:0o600});
+try { await writeFile(dest, "overwrite", {flag:"wx"}); } catch(e) { console.log(e.code); }
+await writeFile(dest, Buffer.from("🚀"), {flag:"a"});
+console.log(await readFile(dest,"utf8"));
 console.log(await access(path), await access(path, 4));
 try { await access(path+".missing"); } catch (e) { console.log(e.code); }
 console.log((await readFile(path)).length, await readFile(path, "utf8"), await readFile(path, {encoding:"utf-8"}));
 try { await readFile(path+".missing"); } catch (e) { console.log(e.code); }
 """)
-        expected = "undefined undefined\nENOENT\n6 é🚀 é🚀\nENOENT\n"
+        expected = "EEXIST\né🚀\nundefined undefined\nENOENT\n6 é🚀 é🚀\nENOENT\n"
         run(src, path, stdout=expected)
+        dest = root / "input.out"
+        assert dest.stat().st_mode & 0o777 == 0o600
+        dest.unlink()
         run("--exe", "-o", exe, src)
         run(path, program=exe, stdout=expected)
 
