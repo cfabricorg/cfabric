@@ -796,7 +796,8 @@ static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
         if (lit.anchored || lit.end)
             mpl_add(&d->globals, mpl_fmt("if(!invert)return count_anchored(p,end,%s,%zu,%d,%d,out);",
                                           text, lit.len, lit.anchored, lit.end));
-        else mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu,out);", text, lit.len));
+        else mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu,%u,%u,out);",
+                                          text, lit.len, lit.probe_a, lit.probe_b));
     }
     mpl_add(&d->globals, mpl_fmt(mpl_count_constant, id));
     return id;

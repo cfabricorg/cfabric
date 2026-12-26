@@ -158,48 +158,60 @@ static size_t probe_pair(const char *p, const char *q, size_t n, unsigned a, uns
     return n;
 }
 ) "#endif\n" MPL_C(
-/* Test the first and last byte of a bounded needle in parallel.
- * Fall back for a short tail or repeated endpoint collisions. */
-static const char *find_bytes(const char *p, size_t n, const char *text, size_t len) {
+/* Test the two selected bytes of a bounded needle in parallel.
+ * Fall back for a short tail or repeated nearby collisions. */
+static const char *find_probed(const char *p, size_t n, const char *text, size_t len, size_t left, size_t right) {
     if (!len) return p;
     if (len > n) return 0;
     if (len == 1) return memchr(p, (unsigned char)*text, n);
     if (MPL_WORD_SEARCH && len <= 64 && n >= len+7) {
+        const char *window = p;
         unsigned misses = 0;
         const char *end = p+n;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-        unsigned a = (unsigned char)text[0], b = (unsigned char)text[len-1];
+        unsigned a = (unsigned char)text[left], b = (unsigned char)text[right];
         while ((size_t)(end-p) >= len+15) {
             size_t span = end-p-len+1;
-            size_t i = probe_pair(p, p+len-1, span, a, b);
+            size_t i = probe_pair(p+left, p+right, span, a, b);
             if (i == span) { p += span & ~(size_t)15; break; }
             if (len == 2 || !memcmp(p+i, text, len)) return p+i;
             p += i+1;
-            if (++misses == 4) break;
+            if (++misses == 4) {
+                if (p-window < 128) break;
+                window = p;
+                misses = 0;
+            }
         }
 ) "#else\n" MPL_C(
         /* The first marked lane is exact on little endian. */
         uint64_t ones = 0x0101010101010101ULL;
-        uint64_t first = ones * (unsigned char)text[0];
-        uint64_t last = ones * (unsigned char)text[len-1];
+        uint64_t first = ones * (unsigned char)text[left];
+        uint64_t last = ones * (unsigned char)text[right];
         const char *limit = p + n - (len+7);
         do {
             uint64_t x, y;
-            memcpy(&x, p, 8);
-            memcpy(&y, p+len-1, 8);
+            memcpy(&x, p+left, 8);
+            memcpy(&y, p+right, 8);
             uint64_t z = (x ^ first) | (y ^ last);
             uint64_t mask = (z-ones) & ~z & 0x8080808080808080ULL;
             if (mask) {
                 unsigned i = __builtin_ctzll(mask) >> 3;
                 if (len == 2 || !memcmp(p+i, text, len)) return p+i;
                 p += i+1;
-                if (++misses == 4) break;
+                if (++misses == 4) {
+                    if (p-window < 128) break;
+                    window = p;
+                    misses = 0;
+                }
             } else p += 8;
         } while (p <= limit);
 ) "#endif\n" MPL_C(
         n = end-p;
     }
     return memmem(p, n, text, len);
+}
+static const char *find_bytes(const char *p, size_t n, const char *text, size_t len) {
+    return find_probed(p, n, text, len, 0, len ? len-1 : 0);
 }
 static V find_text(Str *s, Str *t) {
     if (!t->len) return integer(0);
@@ -761,11 +773,12 @@ static V count_anchored(const char *p, const char *end, const char *text, size_t
     }
     return hits;
 }
-static V count_literal(const char *p, const char *end, const char *text, size_t len, Collector *out) {
+static V count_literal(const char *p, const char *end, const char *text, size_t len,
+                       unsigned left, unsigned right, Collector *out) {
     const char *base = p;
     V hits = 0;
     while (p < end) {
-        const char *hit = find_bytes(p, end-p, text, len);
+        const char *hit = find_probed(p, end-p, text, len, left, right);
         if (!hit) break;
         hits++;
         p = finish_match(out, base, hit+len, end);
@@ -858,32 +871,32 @@ typedef struct {
     int fold, ready;
 } Query;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-/* Every branch starts with its pair at offsets zero and distance.
+/* Both probes are relative to the beginning of each candidate.
  * The last partial vector goes to the ordinary matcher unchanged. */
 static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end) {
-    size_t off = plan->distance;
+    size_t left = plan->offset, off = left + plan->distance;
     const unsigned char *a = plan->head, *b = plan->tail;
     unsigned a0 = a[0], b0 = b[0], a1 = a[1], b1 = b[1], a2 = a[2], b2 = b[2];
     if (plan->branches == 3) {
         while ((size_t)(end-p) >= 64+off) {
-            unsigned i = __builtin_cf_first_pair64(p, p+off, a0, b0, a1, b1, a2, b2);
+            unsigned i = __builtin_cf_first_pair64(p+left, p+off, a0, b0, a1, b1, a2, b2);
             if (i < 64) return p+i;
             p += 64;
         }
         while ((size_t)(end-p) >= 16+off) {
-            unsigned i = __builtin_cf_first_pair16(p, p+off, a0, b0, a1, b1, a2, b2);
+            unsigned i = __builtin_cf_first_pair16(p+left, p+off, a0, b0, a1, b1, a2, b2);
             if (i < 16) return p+i;
             p += 16;
         }
     } else {
         unsigned a3 = a[3], b3 = b[3];
         while ((size_t)(end-p) >= 64+off) {
-            unsigned i = __builtin_cf_first_pair64(p, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
+            unsigned i = __builtin_cf_first_pair64(p+left, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
             if (i < 64) return p+i;
             p += 64;
         }
         while ((size_t)(end-p) >= 16+off) {
-            unsigned i = __builtin_cf_first_pair16(p, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
+            unsigned i = __builtin_cf_first_pair16(p+left, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
             if (i < 16) return p+i;
             p += 16;
         }
@@ -961,7 +974,7 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
         else
 ) "#endif\n" MPL_C(
             hit = MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
-                  find_bytes(p, end-p, (const char *)plan->key, len);
+                  find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!hit) break;
         const char *nl = memchr(hit, 10, end-hit);
         const char *next = nl ? nl+1 : end;
@@ -997,7 +1010,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     if (!invert && cache->literal && lit->len) {
         if (lit->anchored || lit->end)
             return count_anchored(p, end, lit->text, lit->len, lit->anchored, lit->end, out);
-        return count_literal(p, end, lit->text, lit->len, out);
+        return count_literal(p, end, lit->text, lit->len, lit->probe_a, lit->probe_b, out);
     }
     CfReDfa *d = cache->d;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(

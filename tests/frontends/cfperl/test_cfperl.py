@@ -525,6 +525,18 @@ def check(tmp):
             r = subprocess.run([search, flag, pat, "anchors"], cwd=corpus, capture_output=True, timeout=10)
             assert (r.returncode, r.stdout == expected, r.stderr) == (0, True, b""), (flag, pat)
             count += 1
+    # Interior probes can collide or span a line break. Only complete
+    # literals and complete alternatives count, even on a vector boundary.
+    needles = ("eXZe", "iQQi", "s99s", "a55a")
+    records = [b"eXZx" * 2048, b"eX", b"Ze", b"xQQy", b"eXZe eXZe"]
+    records.extend(b"." * i + needles[i % 4].encode() for i in range(128))
+    (corpus / "probes").write_bytes(b"\n".join(records))
+    for pat in ("eXZe", "eXZe|iQQi|s99s", "(eXZe|iQQi|s99s|a55a)$", "[ae]XZe"):
+        expected = b"".join(f"probes:{i}:".encode() + s + b"\n"
+                            for i, s in enumerate(records, 1) if re.search(pat.encode(), s))
+        r = subprocess.run([search, "-n", pat, "probes"], cwd=corpus, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout == expected, r.stderr) == (0, True, b""), pat
+        count += 1
     # Count LF across full blocks with no matches, including consecutive
     # separators, nearby vertical tabs and a long unterminated record.
     skipped = b"\n\v\n\n\xff\n" * 25000

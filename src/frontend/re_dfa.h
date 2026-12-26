@@ -9,12 +9,52 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Coarse frequency weights for text and source code. This is only
+ * a filter cost estimate. A match always needs full verification. */
+static inline unsigned cf_re_byte_weight(unsigned char c) {
+    if (c == ' ') return 64;
+    if (!c || c >= 128) return 1;
+    if (strchr("et_ni", c)) return 16;
+    if (strchr("raso", c)) return 12;
+    if (strchr("lcdpuf(),;=", c)) return 8;
+    if (strchr("mbghy.->", c)) return 4;
+    if (c >= 'a' && c <= 'z') return 2;
+    return 1;
+}
+
+/* Probe two distinct positions. Break ties in favor of distant bytes
+ * to reduce correlations between adjacent letters. */
+static inline void cf_re_probe(const unsigned char *text, size_t len, unsigned *a, unsigned *b) {
+    *a = *b = 0;
+    if (len < 2 || len > 64) return;
+    unsigned first = 0, second = 1;
+    unsigned x = cf_re_byte_weight(text[0]), y = cf_re_byte_weight(text[1]);
+    if (y < x) {
+        first = 1;
+        second = 0;
+        unsigned t = x;
+        x = y;
+        y = t;
+    }
+    for (unsigned i = 2; i < len; i++) {
+        unsigned w = cf_re_byte_weight(text[i]);
+        if (w < x) { second = first; y = x; first = i; x = w; }
+        else if (w < y || (w == y && i-first > (first > second ? first-second : second-first))) {
+            second = i;
+            y = w;
+        }
+    }
+    *a = first < second ? first : second;
+    *b = first < second ? second : first;
+}
+
 /* Classify plain literals before building a DFA. Callers can substitute
  * native string operations and apply their own end-anchor convention. */
 typedef struct {
     const char *text;
     size_t len;
     bool anchored, end;
+    unsigned probe_a, probe_b;
 } CfReLiteral;
 
 /* Optional scratch space (len bytes) allows decoding escaped literals.
@@ -41,7 +81,9 @@ static inline bool cf_re_literal_bytes(CfReLiteral *out, const char *p, size_t l
         if (decoded) scratch[n] = c;
         n++;
     }
-    *out = (CfReLiteral){decoded ? scratch : p, n, anchored, end};
+    *out = (CfReLiteral){decoded ? scratch : p, n, anchored, end, 0, 0};
+    if (!anchored && !end)
+        cf_re_probe((const unsigned char *)out->text, n, &out->probe_a, &out->probe_b);
     return true;
 }
 
@@ -209,11 +251,11 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
  * branch, loop, optional suffix or the word limit requires the DFA. */
 typedef struct {
     uint32_t mask[256], starts, ends;
-    unsigned key_len;
+    unsigned key_len, probe_a, probe_b;
     unsigned char key[8];
     unsigned pairs;
     uint64_t first[2], second[2];
-    unsigned distance, branches;
+    unsigned distance, branches, offset;
     unsigned char head[4], tail[4];
 } CfReShift;
 
@@ -256,11 +298,25 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
     /* Filter candidate starts using the same two offsets in every
      * mandatory prefix. Keep the two-pair plan for scalar targets. */
     if (common >= 3 && branches >= 3) {
-        out->distance = common-1;
+        /* Minimize the estimated number of false positives across all
+         * paths. Both positions must precede every optional suffix. */
+        unsigned best = ~0u;
+        for (unsigned a = 0; a+1 < common; a++) {
+            for (unsigned b = a+2; b < common; b++) {
+                unsigned cost = 0;
+                for (unsigned i = 0; i < branches; i++)
+                    cost += cf_re_byte_weight(prefix[i][a]) * cf_re_byte_weight(prefix[i][b]);
+                if (cost < best || (cost == best && b-a > out->distance)) {
+                    best = cost;
+                    out->offset = a;
+                    out->distance = b-a;
+                }
+            }
+        }
         out->branches = branches;
         for (unsigned i = 0; i < branches; i++) {
-            out->head[i] = prefix[i][0];
-            out->tail[i] = prefix[i][common-1];
+            out->head[i] = prefix[i][out->offset];
+            out->tail[i] = prefix[i][out->offset+out->distance];
         }
     }
     for (unsigned i = 0; i < n; i++) {
@@ -375,6 +431,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)
             cf_re_required_key(shift, &r, seq);
+        cf_re_probe(shift->key, shift->key_len, &shift->probe_a, &shift->probe_b);
         if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2 && !shift->pairs)
             cf_re_prefix_pairs(shift, &r, seq);
     }
