@@ -3911,6 +3911,9 @@ typedef struct {
  * rebind; the merge in cf_x64_link_objects() adjusts them against the new
  * text/const/data bases and writes the final Mach-O/ELF executable. */
 void *cf_x64_capture_object(void) {
+    for (uint32_t i = 0; i < s_fix_cnt; i++)
+        if (s_fixups[i].kind == XFIX_MACHO_TLS)
+            cf_die(0, "x64: Mach-O TLS is unsupported in captured objects");
     X64SnapObject *obj = (X64SnapObject *)calloc(1, sizeof(*obj));
     if (!obj) cf_die(0, "cannot allocate x86-64 snapshot");
     obj->text_len = g_cf.jit_len;
