@@ -719,15 +719,14 @@ void sw_struct_def(SwiftParser *p) {
                                           sd->nmethods - 1, is_mutating, mline);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            if (g_cf.core_count >= MAX_CORES) sw_die(mline, "too many struct methods");
+            sd->method_signatures[sd->nmethods] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
             SwFunc *m = &sd->methods[sd->nmethods++];
-            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
-                              nparams, ret_type, flat);
+            sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
             m->is_mutating = is_mutating;
+            sw_expect_sym(p, "(");
+            while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+                sw_next(&p->lex);
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");
             continue;
@@ -743,6 +742,7 @@ void sw_struct_def(SwiftParser *p) {
         char fname[48];
         snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
         int property_line = p->lex.t.line;
         int ftype = sw_struct_field_type(p, sd, sd->nfields, 1, NULL);
         int mi = sw_struct_method_index(sd, fname);
@@ -757,10 +757,14 @@ void sw_struct_def(SwiftParser *p) {
             if (look.t.kind != SW_ID || strcmp(look.t.text, "didSet")) {
                 if (is_let || sd->defaults[sd->nfields].kind != SW_EOF)
                     sw_die(property_line, "computed property requires var without an initializer");
-                if (ftype < 0) sw_die(property_line, "unknown type '%s'", sd->deferred[sd->nfields].name);
+                if (ftype < 0) {
+                    /* The next stored field reuses this layout slot. */
+                    memset(&sd->deferred[sd->nfields], 0, sizeof(sd->deferred[0]));
+                }
                 if (mi >= 0) sw_die(property_line, "duplicate member '%s'", fname);
                 if (sd->nmethods == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
                     sw_die(property_line, "too many struct methods");
+                if (ftype < 0) sd->method_signatures[sd->nmethods] = annotation;
                 SwFunc *getter = &sd->methods[sd->nmethods++];
                 sw_store_callable(getter, fname, g_cf.core_count++, NULL, NULL, 0, ftype, 0);
                 getter->is_getter = 1;
@@ -1088,12 +1092,40 @@ static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     }
 }
 
+/* Resolve concrete signatures in their lexical scope after all files have
+ * contributed their types, before checking protocol requirements. */
+static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
+    SwLexer saved = p->lex;
+    SwStruct *outer = p->struct_scope;
+    p->struct_scope = sd;
+    for (int i = 0; i < sd->nmethods; i++) {
+        SwSave sig = sd->method_signatures[i];
+        if (!sig.line) continue;
+        p->lex.pos = sig.pos;
+        p->lex.line = sig.line;
+        p->lex.t = sig.t;
+        SwFunc *m = &sd->methods[i];
+        if (m->is_getter) {
+            sw_expect_sym(p, ":");
+            m->ret_type = sw_parse_type(p);
+        } else {
+            unsigned nparams = 0;
+            m->flat_arity = sw_parse_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type, sig.line);
+            m->nparams = (int)nparams;
+        }
+        sw_expect_sym(p, "{");
+    }
+    p->struct_scope = outer;
+    p->lex = saved;
+}
+
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (sd->pending_layout) sw_layout_struct(p, sd);
+        sw_resolve_struct_methods(p, sd);
         for (SwInitializer *init = sd->initializers; init; init = init->next)
             sw_resolve_initializer(p, sd, init);
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1);

@@ -54,14 +54,16 @@ def check_swift_files():
         assert r.returncode != 0 and "title" in r.stderr, r.stderr
         library.write_text("""struct Chat: Equatable {
     let agent: Agent?
+    var owner: Agent { agent! }
     let count: Int
+    func echo(_ value: Agent) -> Agent { value }
     init(agent: Agent?, count: Int) { self.agent = agent; self.count = count }
     func size() -> Int { self.count }
 }""")
         contract.write_text("struct Agent: Equatable { let name: String; let id: Int }")
         main.write_text("""let a = Agent(name: "worker", id: 8)
 let chat = Chat(agent: a, count: 42)
-print(chat.agent!.name)
+print(chat.echo(chat.owner).name)
 print(chat.size())
 print(chat == Chat(agent: nil, count: 42))
 """)

@@ -237,6 +237,7 @@ typedef struct {
     int encode_nil[SW_MAX_STRUCT_FIELDS];
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;
+    SwSave method_signatures[SW_MAX_METHODS];
     int field_off[SW_MAX_STRUCT_FIELDS];
     SwField fields[SW_MAX_STRUCT_FIELDS];
     int nmethods;
