@@ -1411,6 +1411,13 @@ def test_classes():
     for suffix in ("", "type Later = number;"):
         run("--lang=ts", "-e", "function read(x: Later) {return x;} " + suffix,
             expected=1, error="unsupported type 'Later'")
+    run("--lang=ts", "-e", """
+        type Result<T, E = string> = | { readonly ok: true; value: T } | { ok: false; error: E };
+        type Identity<T> = T;
+        function read(r: Result<number, string>): Identity<number> { return r.value; }
+        console.log(read({ok:true, value:42}));
+    """, stdout="42\n")
+    run("--lang=ts", "-e", "type Box<T> = T; function f(x: T) {}", expected=1, error="unsupported type")
     generic = """
         type T = number;
         function identity<T>(x: T): T { return x; }

@@ -581,11 +581,15 @@ static void register_file(TsParser *p, const char *source, uint32_t file) {
         } else if (p->lex.token.kind == TS_NAME && peek_kind(p) == TS_NAME &&
                    take_word(p, CF_STR_LIT("type"))) {
             TsBinding *alias = bind_name(p, name_token(p), TS_TYPE, 0, exported);
+            uint32_t outer = p->type_params;
+            bool generic = p->lex.token.kind == '<';
+            type_parameters(p, true);
             expect(p, '=', "'=' in type alias");
             uint8_t type = parse_type(p, false, false, false);
+            p->type_params = outer;
             /* Keep structural and recursive aliases erased. NativeHandle
              * is reserved for an explicit import from cfabric:native. */
-            if (type != TS_TYPE_ANY && type != TS_TYPE_HANDLE) alias->id = type;
+            if (!generic && type != TS_TYPE_ANY && type != TS_TYPE_HANDLE) alias->id = type;
             expect(p, ';', "';' after type alias");
         } else {
             if (initializer_count == MAX_CORES)
