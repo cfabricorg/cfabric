@@ -275,20 +275,22 @@ static void write_cpc_dsk(const char *out_path, const uint8_t *code, uint32_t co
                           uint32_t entry_off, uint32_t init_off, bool has_init,
                           const uint8_t *str_pool, uint32_t str_len) {
     static const char fname[11] = { 'M','A','N','D','E','L',' ',' ','B','I','N' };
+    if ((uint64_t)CPC_CODE_ADDR + code_len + str_len > 0x10000u)
+        cf_die(0, "CPC .DSK: binary exceeds address space");
+    uint32_t payload_len = CPC_STUB_SIZE + code_len + str_len;
+    uint32_t file_len = 128u + payload_len;
     uint8_t *disk = (uint8_t *)malloc(CPC_DISK_SIZE);
-    uint8_t *img = (uint8_t *)malloc(CPC_CODE_ADDR - CPC_STUB_ADDR + code_len + str_len + 128u);
+    uint8_t *img = (uint8_t *)malloc(file_len);
     if (!disk || !img) { free(disk); free(img); cf_die(0, "out of memory for CPC .DSK"); }
 
     memset(disk, 0xE5, CPC_DISK_SIZE);
 
     /* AMSDOS file: 128-byte header, then the stub + code + strings. */
-    uint32_t payload_len = CPC_STUB_SIZE + code_len + str_len;
     cpc_write_amsdos_header(img, fname, CPC_STUB_ADDR, CPC_STUB_ADDR, payload_len);
     cpc_build_stub(img + 128, entry_off, init_off, has_init);
     if (code_len) memcpy(img + 128 + CPC_STUB_SIZE, code, code_len);
     if (str_len) memcpy(img + 128 + CPC_STUB_SIZE + code_len, str_pool, str_len);
 
-    uint32_t file_len = 128u + payload_len;
     if (file_len > CPC_DISK_SIZE - CPC_DIR_BLOCKS * CPC_BLOCK_SIZE)
         cf_die(0, "CPC .DSK: binary is too large for a 180 KB disk");
     if ((file_len + 128u * 128u - 1u) / (128u * 128u) > 64u)
