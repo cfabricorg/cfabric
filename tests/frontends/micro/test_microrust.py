@@ -992,6 +992,15 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        fn value() -> i32 { 42 }
+        macro_rules! root_value { () => { $crate::value() }; }
+        mod inner {
+            fn value() -> i32 { 0 }
+            pub fn get() -> i32 { root_value!() }
+        }
+        fn main() -> i32 { inner::get() - 42 }
+    """)
+    run_rs("""
         macro_rules! def {
             // Emit a function (including its body).
             ($name:ident, // Return value.

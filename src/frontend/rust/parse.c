@@ -5169,7 +5169,10 @@ static void macro_render(char **out, size_t *len, size_t *cap,
             }
             if (binding) break;
         }
-        if (binding) mb_grow_copy(out, len, cap, binding->value, binding->value_len);
+        /* Rule scopes are per crate, so the definition and invocation
+         * currently share the same root. */
+        if (mg_text_eq(name, n, "crate")) mb_grow_copy(out, len, cap, "crate", 5);
+        else if (binding) mb_grow_copy(out, len, cap, binding->value, binding->value_len);
         else mb_grow_copy(out, len, cap, name - 1, n + 1);
     }
 }
