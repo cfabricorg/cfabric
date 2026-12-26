@@ -362,8 +362,8 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
         }
         SwToken *def = &sd->defaults[i];
         if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
-            strcmp(def->text, "false") && !sw_is_class(p, type))
-            sw_die(def->line, "constructor default requires a class");
+            strcmp(def->text, "false") && !sw_is_class(p, type) && p->types[type].kind != SW_T_UUID)
+            sw_die(def->line, "constructor default requires a class or UUID");
         int leaf = type;
         while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
         if (p->types[leaf].kind == SW_T_VALUE_ARRAY)
@@ -381,43 +381,17 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     sd->pending_layout = sd->laying_out = 0;
 }
 
-/* Reuse the memberwise constructor only when every parameter maps directly
- * to its own field. Check the entire body before using that lowering. */
-static void sw_memberwise_init(SwiftParser *p, SwStruct *sd) {
-    int line = p->lex.t.line;
-    sw_next(&p->lex);
-    sw_expect_sym(p, "(");
-    for (int i = 0; i < sd->nfields; i++) {
-        if (i) sw_expect_sym(p, ",");
-        sw_expect_word(p, sd->fields[i].name);
-        sw_expect_sym(p, ":");
-        int type = sd->fields[i].type < 0 ? sw_stored_type(p, sd, i) : sw_parse_type(p);
-        if (type != sd->fields[i].type)
-            sw_die(line, "initializer type differs from field '%s'", sd->fields[i].name);
-    }
-    sw_expect_sym(p, ")");
-    sw_expect_sym(p, "{");
-    for (int i = 0; i < sd->nfields; i++) {
-        sw_expect_word(p, "self");
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, sd->fields[i].name);
-        sw_expect_sym(p, "=");
-        sw_expect_word(p, sd->fields[i].name);
-        (void)sw_accept_sym(p, ";");
-    }
-    sw_expect_sym(p, "}");
-    (void)sw_accept_sym(p, ";");
-}
-
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
-static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare) {
+static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, int parameter) {
     int annotated = sw_accept_sym(p, ":");
+    if (parameter && !annotated) sw_die(p->lex.t.line, "expected initializer parameter type");
     int type = annotated ? sw_stored_type(p, sd, i) : -1;
     if (!sw_accept_sym(p, "=")) {
         if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
         return type;
     }
+    if (declare && parameter) sd->parameter_defaults |= 1u << i;
     SwToken token = p->lex.t;
     int inferred = -1;
     if (token.kind == SW_INT) {
@@ -440,6 +414,13 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         sw_expect_sym(p, "]");
         if (declare) sd->defaults[i] = token;
         return type;
+    } else if (token.kind == SW_ID && !strcmp(token.text, sd->name)) {
+        sw_next(&p->lex);
+        sw_expect_sym(p, ".");
+        SwStaticLet *item = sw_static_let(p, sd->type_id, p->lex.t.text);
+        if (!item || p->lex.t.kind != SW_ID) sw_die(token.line, "expected a static constant");
+        token = item->literal;
+        inferred = item->type;
     } else if (token.kind == SW_ID) {
         inferred = sw_stored_type(p, sd, i);
         if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");
@@ -454,6 +435,33 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     if (declare) sd->defaults[i] = token;
     sw_next(&p->lex);
     return inferred;
+}
+
+/* Reuse the memberwise constructor only when every parameter maps directly
+ * to its own field. Check the entire body before using that lowering. */
+static void sw_memberwise_init(SwiftParser *p, SwStruct *sd, int declare) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    for (int i = 0; i < sd->nfields; i++) {
+        if (i) sw_expect_sym(p, ",");
+        sw_expect_word(p, sd->fields[i].name);
+        int type = sw_struct_field_type(p, sd, i, declare, 1);
+        if (type != sd->fields[i].type)
+            sw_die(line, "initializer type differs from field '%s'", sd->fields[i].name);
+    }
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "{");
+    for (int i = 0; i < sd->nfields; i++) {
+        sw_expect_word(p, "self");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, sd->fields[i].name);
+        sw_expect_sym(p, "=");
+        sw_expect_word(p, sd->fields[i].name);
+        (void)sw_accept_sym(p, ";");
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
 }
 
 /* An observer is a hidden mutating method. Its receiver already contains
@@ -517,7 +525,7 @@ void sw_struct_def(SwiftParser *p) {
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             if (sd->memberwise_init) sw_die(line, "duplicate struct initializer");
             sd->memberwise_init = 1;
-            sw_memberwise_init(p, sd);
+            sw_memberwise_init(p, sd, 1);
             continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -575,7 +583,7 @@ void sw_struct_def(SwiftParser *p) {
         char fname[48];
         snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        int ftype = sw_struct_field_type(p, sd, sd->nfields, 1);
+        int ftype = sw_struct_field_type(p, sd, sd->nfields, 1, 0);
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 sw_die(p->lex.t.line, "duplicate field '%s'", fname);
@@ -2048,7 +2056,7 @@ void sw_struct_functions(SwiftParser *p) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
-            sw_memberwise_init(p, sd);
+            sw_memberwise_init(p, sd, 0);
             continue;
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -2068,7 +2076,7 @@ void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             sw_next(&p->lex);
-            (void)sw_struct_field_type(p, sd, field_index, 0);
+            (void)sw_struct_field_type(p, sd, field_index, 0, 0);
             sw_did_set(p, sd, field_index++, 0);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {

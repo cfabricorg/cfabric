@@ -313,6 +313,43 @@ print(Chat(index: 8).index)
         assert r.returncode != 0, invalid
 
 
+def check_memberwise_defaults():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Chat {
+    static let placeholder = "New chat"
+    let id: UUID
+    let title: String
+    let agent: Int
+    var names: [String]
+    var active: Bool
+    var parent: UUID?
+    init(id: UUID = UUID(), title: String = Chat.placeholder, agent: Int,
+         names: [String] = [], active: Bool = false, parent: UUID? = nil) {
+        self.id = id
+        self.title = title
+        self.agent = agent
+        self.names = names
+        self.active = active
+        self.parent = parent
+    }
+}
+let a = Chat(agent: 1)
+let b = Chat(title: "Child", agent: 2, parent: a.id)
+print(a.id != b.id)
+print(a.title)
+print(b.title)
+print(b.parent == a.id)
+print(b.names.count)
+print(a.active)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nNew chat\nChild\ntrue\n0\nfalse\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Chat(agent: 1)", "Chat()"))
+    assert r.returncode != 0 and "missing field 'agent'" in r.stderr, r.stderr
+
+
 def check_field_defaults():
     fields = "; ".join(f"var f{i} = {i}" for i in range(32))
     r = compiler("--lang=swift", "-e", f"struct Wide {{ {fields} }}; print(Wide(f31: 77).f31)")
@@ -778,6 +815,7 @@ def run_fast_tier(s2_cases):
     check_json_encoder()
     check_trimming()
     check_static_members()
+    check_memberwise_defaults()
     check_field_defaults()
     check_zip_predicates()
     check_observers()

@@ -219,6 +219,7 @@ typedef struct {
         int line, optionals, array;
     } deferred[SW_MAX_STRUCT_FIELDS];
     int memberwise_init;
+    uint32_t parameter_defaults;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;

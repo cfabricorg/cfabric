@@ -124,15 +124,18 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     return sw_make_class(p, cd, args, nargs, line);
 }
 
+static SwVal sw_make_uuid(SwiftParser *p, int line);
+
 static SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
     int type = sd->fields[i].type;
     SwToken *token = &sd->defaults[i];
-    if (token->kind == SW_EOF || sd->memberwise_init)
+    if (token->kind == SW_EOF || (sd->memberwise_init && !(sd->parameter_defaults & (1u << i))))
         sw_die(line, "missing field '%s' in '%s' initializer", sd->fields[i].name, sd->name);
     if (sw_is_class(p, type)) {
         SwVal args[16];
         return sw_make_class(p, &p->classes[p->types[type].ref], args, 0, line);
     }
+    if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
     if (sw_is_string(p, type))
         return sw_string_value(p, token->text, (int)token->value, line);
@@ -1723,13 +1726,13 @@ SwVal sw_primary(SwiftParser *p) {
                             p->lex.t = save.t;
                         }
                     }
-                    if (sd->memberwise_init && idx != next_field)
+                    if (sd->memberwise_init && idx < next_field)
                         sw_die(line, "expected initializer labels in declaration order");
                     if (idx < 0) idx = next_field;
                     if (idx >= sd->nfields)
                         sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
                     if (set[idx]) sw_die(line, "duplicate initializer argument '%s'", sd->fields[idx].name);
-                    if (sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
+                    if (!sd->memberwise_init && sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
                         sw_die(line, "cannot override a constant field default");
                     next_field = idx + 1;
                     SwVal arg = sw_expr(p, 1);
