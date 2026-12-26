@@ -5303,7 +5303,26 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
         bool visibility = mg_text_eq(kind, kind_len, "vis");
-        if (mg_text_eq(kind, kind_len, "literal") && *arg == '"') {
+        if (mg_text_eq(kind, kind_len, "meta") && ((pat == stop && repeating) || *pat == ',')) {
+            if (!isalpha((unsigned char)*arg) && *arg != '_') return false;
+            arg = macro_ident_end(arg);
+            const char *next = macro_space(arg);
+            if (next < end && *next == '(') {
+                arg = macro_boundary(next + 1, ')', false);
+                if (arg >= end) return false;
+                arg++;
+            } else if (next < end && *next == '=') {
+                next = macro_space(next + 1);
+                if (next >= end || *next != '"') return false;
+                arg = next + 1;
+                while (arg < end && *arg != '"') {
+                    if (*arg == '\\' && arg + 1 < end) arg++;
+                    arg++;
+                }
+                if (arg == end) return false;
+                arg++;
+            }
+        } else if (mg_text_eq(kind, kind_len, "literal") && *arg == '"') {
             arg++;
             while (arg < end && *arg != '"') {
                 if (*arg == '\\' && arg + 1 < end) arg++;

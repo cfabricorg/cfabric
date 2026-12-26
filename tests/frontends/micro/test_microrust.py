@@ -1026,6 +1026,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ([$($m:meta),*]) => { fn answer() -> i32 { ${count($m)} } }
+        }
+        def! { [all(a, b), target_os = "linux", unix] }
+        fn main() -> i32 { answer() - 3 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($(if $n:ident) else * else { $last:ident }) => {
                 $(fn $n() -> i32 { 14 })* fn $last() -> i32 { 14 }
             }
