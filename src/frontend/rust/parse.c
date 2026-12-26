@@ -5524,6 +5524,16 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
             mb_grow_copy(&out, &olen, &ocap, cs, (size_t)(p - cs));
             continue;
         }
+        /* Quotes and delimiters inside character literals are data.
+         * Leave lifetime prefixes alone. */
+        if (*p == '\'' && p[1]) {
+            size_t width = p[1] == '\\' && p[2] ? 4 : 3;
+            if (p[width - 1] == '\'') {
+                mb_grow_copy(&out, &olen, &ocap, p, width);
+                p += width;
+                continue;
+            }
+        }
         if (*p == '"') {
             const char *ss = p++;
             while (*p && *p != '"') {

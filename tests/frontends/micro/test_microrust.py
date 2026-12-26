@@ -1021,6 +1021,11 @@ def test_slice_rest():
 
 
 def test_decl_macros():
+    run_rs(r'''
+        fn quote() -> u8 { b'"' }
+        macro_rules! value { () => { 42 } }
+        fn main() -> i32 { value!() - 42 }
+    ''')
     run_rs("""
         macro_rules! generate {
             ($name:ident) => {
