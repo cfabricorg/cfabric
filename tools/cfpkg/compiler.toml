@@ -20,6 +20,7 @@ exclude = ["src/frontend/ts/ts_json.c"]
 defines = ["_GNU_SOURCE"]
 ldflags = ["-Wl,--no-as-needed"]
 libs = ["dl", "m"]
+shared-ldflags = ["-Wl,-Bsymbolic"]
 
 [toolchain.macos-x64]
 os = "macos"

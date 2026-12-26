@@ -52,7 +52,8 @@ void push(Words *list, char *s) {
 }
 
 void extend(Words *list, Words other) {
-    for (size_t i = 0; i < other.n; i++) push(list, other.v[i]);
+    for (size_t i = 0; i < other.n; i++)
+        push(list, other.v[i]);
 }
 
 int contains(Words list, const char *s) {
@@ -126,11 +127,20 @@ static int headers(Action *a, Words *files) {
     size_t n;
     if (cfpkg_read_file(a->depfile, &text, &n, error, sizeof(error))) return 0;
     char *p = strchr(text, ':');
-    if (!p) { free(text); return 0; }
+    if (!p) {
+        free(text);
+        return 0;
+    }
     p++;
     while (*p && *p != '\n') {
-        if (*p == ' ' || *p == '\t') { p++; continue; }
-        if (*p == '\\' && p[1] == '\n') { p += 2; continue; }
+        if (*p == ' ' || *p == '\t') {
+            p++;
+            continue;
+        }
+        if (*p == '\\' && p[1] == '\n') {
+            p += 2;
+            continue;
+        }
         char *start = p, *dst = p;
         while (*p && *p != ' ' && *p != '\t' && *p != '\n') {
             if (*p == '\\' && p[1] == '\n') break;
@@ -160,19 +170,19 @@ static int file_key(CfPkgSha256 *hash, char *path) {
 /* Resolve the executable again for each invocation, including a change
  * to PATH or a compiler replaced in place. */
 static void tool_key(CfPkgSha256 *hash, char *tool) {
-    if (strchr(tool,'/')) {
-        file_key(hash,tool);
+    if (strchr(tool, '/')) {
+        file_key(hash, tool);
         return;
     }
     const char *path = getenv("PATH");
     while (path) {
-        const char *end = strchr(path,':');
-        size_t length = end ? (size_t)(end-path) : strlen(path);
-        char *file = length ? fmt("%.*s/%s",(int)length,path,tool) : fmt("./%s",tool);
-        int found = !access(file,X_OK) && file_key(hash,file);
+        const char *end = strchr(path, ':');
+        size_t length = end ? (size_t)(end - path) : strlen(path);
+        char *file = length ? fmt("%.*s/%s", (int)length, path, tool) : fmt("./%s", tool);
+        int found = !access(file, X_OK) && file_key(hash, file);
         free(file);
         if (found || !end) break;
-        path = end+1;
+        path = end + 1;
     }
 }
 
@@ -192,7 +202,8 @@ static char *fingerprint(Action *a, char key[65]) {
         if (!headers(a, &deps)) return a->depfile;
         for (size_t i = 0; i < deps.n; i++)
             if (!file_key(&hash, deps.v[i])) return deps.v[i];
-        for (size_t i = 0; i < deps.n; i++) free(deps.v[i]);
+        for (size_t i = 0; i < deps.n; i++)
+            free(deps.v[i]);
         free(deps.v);
     }
     cfpkg_sha256_final(&hash, digest);
@@ -230,27 +241,37 @@ static int finish(Action *a) {
 }
 
 static void launch(Plan *p, Action *a) {
-    if (!a->args.n) { a->done = 1; return; }
+    if (!a->args.n) {
+        a->done = 1;
+        return;
+    }
     if (a->outputs.n) {
         CfPkgSha256 hash;
         unsigned char digest[32];
         char key[65];
         cfpkg_sha256_init(&hash);
         char *output = a->outputs.v[0];
-        cfpkg_sha256_update(&hash,output,strlen(output));
-        cfpkg_sha256_final(&hash,digest);
-        cfpkg_sha256_hex(digest,key);
+        cfpkg_sha256_update(&hash, output, strlen(output));
+        cfpkg_sha256_final(&hash, digest);
+        cfpkg_sha256_hex(digest, key);
         a->stamp = fmt("%s/fingerprints/%s", p->out, key);
     }
     char *why = reason(a);
-    if (!why) { a->done = 1; return; }
+    if (!why) {
+        a->done = 1;
+        return;
+    }
     if (p->explain) fprintf(stderr, "Rebuilding %s: %s\n", a->name, why);
     a->changed = 1;
     for (size_t i = 0; i < a->args.n; i++)
         fprintf(stderr, "%s%s", i ? " " : "", a->args.v[i]);
     fputc('\n', stderr);
-    if (p->dry) { a->done = 1; return; }
-    for (size_t i = 0; i < a->outputs.n; i++) parent_dir(a->outputs.v[i]);
+    if (p->dry) {
+        a->done = 1;
+        return;
+    }
+    for (size_t i = 0; i < a->outputs.n; i++)
+        parent_dir(a->outputs.v[i]);
     if (a->stamp) {
         parent_dir(a->stamp);
         unlink(a->stamp);
@@ -267,23 +288,31 @@ static void launch(Plan *p, Action *a) {
 int execute(Plan *p) {
     int running = 0, rc = 0;
     size_t remaining = 0;
-    for (size_t i = 0; i < p->count; i++) remaining += p->nodes[i]->selected;
+    for (size_t i = 0; i < p->count; i++)
+        remaining += p->nodes[i]->selected;
     while ((!rc && remaining) || running) {
         for (size_t i = 0; !rc && i < p->count && running < p->jobs; i++) {
             Action *a = p->nodes[i];
             if (!a->selected || a->done || a->pid) continue;
             size_t j = 0;
-            while (j < a->count && a->edges[j]->done) j++;
+            while (j < a->count && a->edges[j]->done)
+                j++;
             if (j != a->count) continue;
             launch(p, a);
-            if (a->pid < 0) { perror("fork"); rc = 1; }
-            else if (a->pid) running++;
-            else remaining--;
+            if (a->pid < 0) {
+                perror("fork");
+                rc = 1;
+            } else if (a->pid)
+                running++;
+            else
+                remaining--;
         }
         if (!running) continue;
         int status;
         pid_t pid;
-        do pid = wait(&status); while (pid < 0 && errno == EINTR);
+        do
+            pid = wait(&status);
+        while (pid < 0 && errno == EINTR);
         if (pid < 0) die("wait: %s", strerror(errno));
         for (size_t i = 0; i < p->count; i++) {
             Action *a = p->nodes[i];
