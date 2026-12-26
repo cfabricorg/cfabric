@@ -801,6 +801,14 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
     {
         uint8_t *p = text + entry_off;
         uint32_t w = 0;
+        if (dll && agg->ninits) {
+            /* cmp dword ptr [esp+8], DLL_PROCESS_ATTACH; jne success */
+            const uint8_t guard[] = {0x83, 0x7c, 0x24, 0x08, 0x01, 0x0f, 0x85};
+            memcpy(p, guard, sizeof(guard));
+            w += sizeof(guard);
+            xg_put32(p + w, agg->ninits * 5u);
+            w += 4;
+        }
         for (uint32_t i = 0; i < agg->ninits; i++) {
             uint32_t target = (uint32_t)(text_va + agg->inits[i]);
             p[w++] = 0xE8;
