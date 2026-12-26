@@ -5252,6 +5252,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
+        bool expr = mg_text_eq(kind, (size_t)(pat - kind), "expr");
         bool lifetime = mg_text_eq(kind, (size_t)(pat - kind), "lifetime");
         bool type_path = mg_text_eq(kind, (size_t)(pat - kind), "ty") ||
                          mg_text_eq(kind, (size_t)(pat - kind), "path");
@@ -5265,6 +5266,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         } else if (type_path && ((pat == stop && repeating) ||
                                 (pat < stop && *pat == '$'))) {
             arg = macro_type_end(arg, end);
+        } else if (expr && pat == stop && repeating) {
+            arg = macro_boundary(arg, *end, true);
         } else if (pat == stop && repeating) {
             if (macro_close(*arg)) {
                 arg = macro_boundary(arg + 1, macro_close(*arg), false);
