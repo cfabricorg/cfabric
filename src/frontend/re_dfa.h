@@ -1,0 +1,193 @@
+#ifndef CF_RE_DFA_H
+#define CF_RE_DFA_H
+
+/* Compile a constant byte pattern for boolean search. Frontends own delimiters,
+ * subject selection and the final-newline policy for $. No runtime parser.
+ * Position automaton: each atom is a bit, plus one bit for acceptance.
+ * A DFA state is the set of possible next positions. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct {
+    unsigned width, count, initial;
+    bool anchored, end;
+    uint8_t classes[256], next[128 * 256];
+} CfReDfa;
+
+typedef struct {
+    const unsigned char *p, *end;
+    const char *error;
+    bool fold;
+    unsigned atoms;
+    uint64_t bytes[256], follow[63];
+} CfReParser;
+
+typedef struct {
+    uint64_t first, last;
+    bool empty;
+} CfReSequence;
+
+static inline void cf_re_link(CfReParser *r, uint64_t from, uint64_t to) {
+    for (unsigned i = 0; from; i++, from >>= 1)
+        if (from & 1) r->follow[i] |= to;
+}
+
+static inline bool cf_re_ascii_letter(unsigned c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+/* A negative result denotes a set-valued escape, never a range endpoint. */
+static inline int cf_re_byte(CfReParser *r, bool set[256]) {
+    int c = *r->p++;
+    if (c != '\\') return c;
+    if (r->p == r->end) {
+        r->error = "trailing backslash";
+        return -1;
+    }
+    c = *r->p++;
+    if (c == 'n') return '\n';
+    if (c == 't') return '\t';
+    if (c == 'r') return '\r';
+    if (strchr("dDwWsS", c)) {
+        for (int i = 1; i < 256; i++) {
+            bool digit = i >= '0' && i <= '9';
+            bool hit = (c | 32) == 'd' ? digit :
+                       (c | 32) == 'w' ? digit || cf_re_ascii_letter(i) || i == '_' :
+                       i == ' ' || (i >= 9 && i <= 13);
+            if (hit != (c < 'a')) set[i] = true;
+        }
+        return -1;
+    }
+    if (cf_re_ascii_letter(c) || (c >= '0' && c <= '9')) r->error = "unsupported escape";
+    return c;
+}
+
+static inline CfReSequence cf_re_position(CfReParser *r) {
+    if (r->atoms == 63) {
+        r->error = "more than 63 regex atoms";
+        return (CfReSequence){0};
+    }
+    uint64_t bit = UINT64_C(1) << r->atoms++;
+    bool set[256] = {0}, invert = false;
+    if (*r->p == '.') {
+        r->p++;
+        invert = true;
+        set['\n'] = true;
+    } else if (*r->p == '[') {
+        r->p++;
+        if (r->p < r->end && *r->p == '^') invert = true, r->p++;
+        bool first = true;
+        while (r->p < r->end && (first || *r->p != ']') && !r->error) {
+            first = false;
+            if (r->end - r->p >= 2 && r->p[0] == '[' && r->p[1] == ':') {
+                r->error = "unsupported POSIX character class";
+                break;
+            }
+            int lo = cf_re_byte(r, set);
+            if (r->end - r->p >= 2 && *r->p == '-' && r->p[1] != ']') {
+                r->p++;
+                int hi = cf_re_byte(r, set);
+                if (lo < 0 || hi < lo) r->error = "invalid character range";
+                else for (int i = lo; i <= hi; i++) set[i] = true;
+            } else if (lo >= 0) set[lo] = true;
+        }
+        if (!r->error && (r->p == r->end || *r->p++ != ']')) r->error = "unclosed character class";
+    } else {
+        int c = cf_re_byte(r, set);
+        if (c >= 0) set[c] = true;
+    }
+    for (unsigned i = 1; i < 256; i++) {
+        bool hit = set[i] || (r->fold && cf_re_ascii_letter(i) && set[i ^ 32]);
+        if (hit != invert) r->bytes[i] |= bit;
+    }
+    return (CfReSequence){bit, bit, false};
+}
+
+static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anchored) {
+    CfReSequence choices = {0};
+    for (;;) {
+        CfReSequence seq = {.empty = true};
+        while (!r->error && r->p < r->end && *r->p != ')' && *r->p != '|') {
+            CfReSequence a;
+            if (*r->p == '(') {
+                if (depth >= 32) { r->error = "regex nesting too deep"; break; }
+                r->p++;
+                if (r->end - r->p >= 2 && !memcmp(r->p, "?:", 2)) r->p += 2;
+                a = cf_re_choices(r, depth + 1, anchored);
+                if (r->error) break;
+                if (r->p == r->end) { r->error = "unclosed group"; break; }
+                r->p++;
+            } else {
+                if (strchr("^$*+?{}", *r->p)) { r->error = "unexpected anchor or quantifier"; break; }
+                a = cf_re_position(r);
+            }
+            if (r->p < r->end && strchr("*+?", *r->p)) {
+                int q = *r->p++;
+                if (q != '?') cf_re_link(r, a.last, a.first);
+                if (q != '+') a.empty = true;
+            }
+            cf_re_link(r, seq.last, a.first);
+            if (seq.empty) seq.first |= a.first;
+            seq.last = a.last | (a.empty ? seq.last : 0);
+            seq.empty &= a.empty;
+        }
+        choices.first |= seq.first;
+        choices.last |= seq.last;
+        choices.empty |= seq.empty;
+        if (r->error || r->p == r->end || *r->p != '|') break;
+        if (!depth && anchored) { r->error = "group alternatives inside anchors"; break; }
+        r->p++;
+    }
+    return choices;
+}
+
+/* State zero is dead. Bit 7 marks accepting states. Each column represents
+ * bytes that match precisely the same set of positions. */
+static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t len, bool fold) {
+    const unsigned char *p = (const unsigned char *)pattern;
+    CfReParser r = {.p = p, .end = p + len, .fold = fold};
+    if (memchr(p, 0, len)) return "embedded NUL";
+    d->anchored = len && *p == '^';
+    if (d->anchored) r.p++;
+    d->end = false;
+    if (r.p < r.end && r.end[-1] == '$') {
+        const unsigned char *q = r.end - 1;
+        while (q > r.p && q[-1] == '\\') q--;
+        if ((r.end - q) & 1) d->end = true, r.end--;
+    }
+    CfReSequence seq = cf_re_choices(&r, 0, d->anchored || d->end);
+    if (r.error) return r.error;
+    if (r.p != r.end) return "unexpected closing parenthesis";
+    uint64_t accept = UINT64_C(1) << r.atoms;
+    cf_re_link(&r, seq.last, accept);
+    uint64_t start = seq.first | (seq.empty ? accept : 0);
+    uint64_t states[128] = {0, start}, columns[256];
+    d->width = 0;
+    for (unsigned c = 0; c < 256; c++) {
+        unsigned k = 0;
+        while (k < d->width && columns[k] != r.bytes[c]) k++;
+        if (k == d->width) columns[d->width++] = r.bytes[c];
+        d->classes[c] = k;
+    }
+    d->initial = 1 | (seq.empty ? 128 : 0);
+    d->count = 2;
+    memset(d->next, 0, d->width);
+    for (unsigned s = 1; s < d->count; s++) {
+        for (unsigned k = 0; k < d->width; k++) {
+            uint64_t next = d->anchored ? 0 : start;
+            uint64_t hits = states[s] & columns[k];
+            for (unsigned i = 0; hits; i++, hits >>= 1)
+                if (hits & 1) next |= r.follow[i];
+            unsigned t = 0;
+            while (t < d->count && states[t] != next) t++;
+            if (t == d->count) {
+                if (t == 128) return "more than 127 live regex states";
+                states[d->count++] = next;
+            }
+            d->next[s * d->width + k] = t | ((next & accept) ? 128 : 0);
+        }
+    }
+    return NULL;
+}
+#endif
