@@ -5134,6 +5134,7 @@ typedef struct MacroGroup {
 typedef struct MacroRow {
     struct MacroRow *parent, *next;
     MacroGroup *groups;
+    size_t index;
     size_t count;
     MacroBinding bindings[16];
 } MacroRow;
@@ -5227,10 +5228,12 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             group->next = row->groups;
             row->groups = group;
             MacroRow **tail = &group->items;
+            size_t index = 0;
             while (arg < end) {
                 const char *before = arg;
                 MacroRow *item = rs_alloc(arena, sizeof(*item));
                 item->parent = row;
+                item->index = index++;
                 if (!macro_match(arena, pat + 2, close, &arg, end, item, true)) {
                     arg = before;
                     break;
@@ -5408,6 +5411,22 @@ static void macro_render(char **out, size_t *len, size_t *cap,
         if (*p != '$') {
             mb_grow_copy(out, len, cap, p++, 1);
             continue;
+        }
+        if (row->parent && end - p >= 10 && !memcmp(p, "${index()}", 10)) {
+            char number[32];
+            int n = snprintf(number, sizeof(number), "%zu", row->index);
+            mb_grow_copy(out, len, cap, number, (size_t)n);
+            p += 10;
+            continue;
+        }
+        if (end - p >= 12 && !memcmp(p, "${ignore($", 10)) {
+            const char *name = p + 10;
+            const char *after = macro_ident_end(name);
+            if (end - after >= 2 && !memcmp(after, ")}", 2) &&
+                macro_lookup(row, name, (size_t)(after - name))) {
+                p = after + 2;
+                continue;
+            }
         }
         if (end - p >= 9 && !memcmp(p, "${concat(", 9)) {
             const char *next = macro_concat(out, len, cap, p + 9, end, row);
