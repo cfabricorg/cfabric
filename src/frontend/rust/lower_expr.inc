@@ -9767,8 +9767,18 @@ if (!list->count &&
                 tag_store(l, dest, rt, num(dst_some));
                 Layout al = layout(l, a.type);
                 Type dst_pt = variant_type(&red->variants[dst_some]);
-                put(l, dest, layout(l, rt).offsets[0],
-                    value(dst_pt, offset(a.w, al.offsets[0])));
+                Type src_pt = variant_type(&ed->variants[src_some]);
+                if (src_pt.kind == RS_TY_SLICE) {
+                    /* Slice payloads are fat pairs in both slots:
+                     * copy the pair itself (storing only the slot
+                     * address would leave the hi word garbage). */
+                    Value pv = fetch(l, src_pt, a.w, (int)al.offsets[0]);
+                    put(l, dest, layout(l, rt).offsets[0],
+                        convert(l, dst_pt, pv));
+                } else {
+                    put(l, dest, layout(l, rt).offsets[0],
+                        value(dst_pt, offset(a.w, al.offsets[0])));
+                }
                 mark(end);
                 return value(rt, dest);
             }

@@ -9981,6 +9981,28 @@ def test_general_option_niche_layout():
     run_rs(src, expect_out="ok")
 
 
+def test_general_as_ref_slice_payload():
+    # Option::as_ref on slice payloads yields a usable fat pair:
+    # len/index/iterate through unwrap() all see the real slice.
+    src = (
+        "fn main() {\n"
+        "    let words = [\"foo\".to_string(), \"bar\".to_string()];\n"
+        "    let ob: Option<&[String]> = Some(&words[..]);\n"
+        "    assert_eq!(ob.unwrap()[0], \"foo\");\n"
+        "    assert_eq!(ob.as_ref().unwrap()[0], \"foo\");\n"
+        "    assert_eq!(ob.as_ref().unwrap()[1], \"bar\");\n"
+        "    let r = ob.as_ref().unwrap();\n"
+        "    assert_eq!(r[1], \"bar\");\n"
+        "    let sl: &[i32] = &[5, 6, 7];\n"
+        "    let op: Option<&[i32]> = Some(sl);\n"
+        "    assert_eq!(op.as_ref().unwrap()[2], 7);\n"
+        "    assert_eq!(op.as_ref().unwrap()[0], 5);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10377,6 +10399,7 @@ def main():
     test_general_vec_element_drops()
     test_general_small_enum_layout()
     test_general_option_niche_layout()
+    test_general_as_ref_slice_payload()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
