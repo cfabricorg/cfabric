@@ -104,10 +104,10 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
-def compare_provider_id(sources, tmp):
+def compare_provider_models(sources, tmp):
     source = (sources / "AgentModels.swift").read_text()
     start = source.index("public struct ProviderID:")
-    end = source.index("public struct ProviderCapabilities:", start)
+    end = source.index("public struct ModelDescriptor:", start)
     main = tmp / "main.swift"
     main.write_text("import Foundation\n" + source[start:end] + r"""
 let typed: ProviderID = "custom"
@@ -121,11 +121,21 @@ values[ProviderID.openAI] = 4
 print(values[ProviderID("openai")]!)
 let ids = Set([typed, ProviderID.hello, ProviderID("hello")])
 print(ids.count, ids.contains(typed))
+let caps: ProviderCapabilities = [.streaming, .managedToolLoop, .audioOutput]
+print(caps.rawValue)
+print(caps.contains(.streaming), caps.contains(.imageInput))
+print(caps.union(.imageInput).rawValue, caps.subtracting(.streaming).rawValue)
+let d = ProviderDescriptor(id: "main", displayName: "Main", capabilities: [.reasoning, .fileInput])
+print(d.capabilities.rawValue, d.capabilities.contains([.fileInput, .reasoning]))
+let e = ProviderDescriptor(id: "default", displayName: "Default")
+print(e.capabilities.isEmpty, e.capabilities == ProviderCapabilities())
+let encoded = try! JSONEncoder().encode(caps)
+for byte in encoded { print(byte) }
 """)
-    reference, result = compare_output(main, tmp, "provider-id")
+    reference, result = compare_output(main, tmp, "provider-models")
     if result != reference:
-        raise SystemExit(f"ProviderID mismatch: expected {reference!r}, got {result!r}")
-    print("ProviderID literals, description, encoding and collections matched swiftc", flush=True)
+        raise SystemExit(f"Provider models mismatch: expected {reference!r}, got {result!r}")
+    print("ProviderID, ProviderCapabilities and ProviderDescriptor matched swiftc", flush=True)
 
 
 def compare_goal_prompt(sources, tmp):
@@ -382,7 +392,7 @@ def main():
         compare_definitions(core, tmp)
         compare_record(core, tmp)
         compare_goal_prompt(core, tmp)
-        compare_provider_id(core, tmp)
+        compare_provider_models(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 

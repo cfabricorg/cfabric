@@ -1275,7 +1275,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         int declared = -1;
         if (sw_accept_sym(p, ":")) declared = sw_parse_type(p);
         sw_expect_sym(p, "=");
-        SwVal value = sw_expr(p, 1);
+        SwVal value = sw_typed_expr(p, declared);
         if (value.type == SW_TYPE_VOID)
             sw_die(line, "a Void array method result cannot be assigned");
         if (declared >= 0) {

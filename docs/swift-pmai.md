@@ -60,9 +60,10 @@ also rejects extensions on a known actor.
    before checking the closure's schema edits or resolving the full
    recursive `JSONValue` model. The initializer in `PluginRegistry.swift`
    also uses default arguments. The probe compares the
-   unchanged `ProviderID` declaration in `AgentModels.swift` against Apple
-   Swift for string literals, description, JSON bytes, dictionary lookup
-   and set membership. Other failures include failable initializers,
+   unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
+   declarations from `AgentModels.swift` against Apple Swift. It checks
+   string literals, description, JSON bytes, dictionary lookup, set
+   membership, capability masks and empty defaults. Other failures include failable initializers,
    raw strings and generic static methods. The computed static getter in
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.

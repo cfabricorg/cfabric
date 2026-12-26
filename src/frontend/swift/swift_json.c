@@ -20,15 +20,15 @@ static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *ch
             if (en->cases[i].raw_len > longest) longest = en->cases[i].raw_len;
         return 2 + longest * 6;
     }
-    case SW_T_INT: return 20;
+    case SW_T_INT: case SW_T_UINT64: return 20;
     case SW_T_DATE: return 32;
     case SW_T_UUID: return 38;
     case SW_T_BOOL: return 5;
     case SW_T_STRUCT: {
         SwStruct *sd = &p->structs[t.ref];
         if (!sd->codable) sw_die(line, "JSONEncoder requires a Codable struct");
-        if (sd->raw_string && !sd->encoder_body.line)
-            return json_capacity(p, SW_TYPE_STRING, words, chars, line);
+        if (sd->raw_init && !sd->encoder_body.line)
+            return json_capacity(p, sd->fields[0].type, words, chars, line);
         int size = 2, emitted = 0;
         for (int i = 0; i < sd->nfields; i++) {
             if (sd->coding_keys && sd->key_index[i] < 0) continue;
@@ -166,8 +166,8 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
     }
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
-        if (sd->raw_string && !sd->encoder_body.line) {
-            json_string(p, data, sw_struct_field(p, v, 0), line);
+        if (sd->raw_init && !sd->encoder_body.line) {
+            json_write(p, data, sw_struct_field(p, v, 0), success, line);
             return;
         }
         json_text(p, data, "{", line);
@@ -238,7 +238,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
         for (int i = 0; i < 2; i++)
             text.w[i] = sw_node(OP_MUX, FLAG_PURE, 0, yes.w[i], no.w[i], v.w[0], 0);
     } else {
-        text = sw_int_to_string(p, v.w[0], line);
+        text = sw_int_to_string(p, v.w[0], t.kind == SW_T_UINT64, line);
     }
     uint16_t dst = sw_array_elem_addr(p, data->w[0], data->w[1], line);
     sw_array_copy_dynamic(p, dst, text.w[0], text.w[1], line);

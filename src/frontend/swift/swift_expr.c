@@ -254,7 +254,7 @@ SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int delegating, int line) {
         const char *name = init->labels[i];
         SwVal value;
         if (sw_init_argument(&p->lex, name)) {
-            value = sw_convert(p, sw_expr(p, 1), type, line);
+            value = sw_convert(p, sw_typed_expr(p, type), type, line);
             if (!sw_accept_sym(p, ",") && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
                 sw_die(line, "expected comma between initializer arguments");
         } else {
@@ -1731,6 +1731,39 @@ static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     return (SwVal){.type = item->type, .n = 1, .w = {sw_const(item->literal.value)}};
 }
 
+SwVal sw_option_value(SwiftParser *p, int type, uint16_t bits, int line) {
+    SwStruct *sd = &p->structs[p->types[type].ref];
+    if (!sd->raw_init) sw_die(line, "missing OptionSet raw initializer");
+    return sw_call_flat(p, sd->raw_init->core, &bits, 1, type, NULL, 0, line);
+}
+
+/* Resolve leading dots against the expected option type, not every enum
+ * in the module. Each member is evaluated once, in source order. */
+static SwVal sw_option_element(SwiftParser *p, int type, int line) {
+    if (!sw_accept_sym(p, ".")) return sw_convert(p, sw_expr(p, 1), type, line);
+    SwStaticLet *item = sw_static_let(p, type, p->lex.t.text);
+    if (p->lex.t.kind != SW_ID || !item || item->type != type)
+        sw_die(line, "unknown option '.%s'", p->lex.t.text);
+    sw_next(&p->lex);
+    return sw_static_value(p, item, line);
+}
+
+SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (!sw_is_option_set(p, type)) return sw_expr(p, 1);
+    int line = p->lex.t.line;
+    if (!sw_accept_sym(p, "[")) return sw_option_element(p, type, line);
+    uint16_t bits = sw_const(0);
+    while (!sw_accept_sym(p, "]")) {
+        SwVal item = sw_option_element(p, type, line);
+        bits = sw_node(OP_OR, FLAG_PURE, 0, bits, item.w[0], WIRE_NONE, 0);
+        if (!sw_accept_sym(p, ",")) {
+            sw_expect_sym(p, "]");
+            break;
+        }
+    }
+    return sw_option_value(p, type, bits, line);
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -1932,7 +1965,7 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
-            return sw_int_to_string(p, w, sline);
+            return sw_int_to_string(p, w, 0, sline);
         }
         if (cf_target_darwin() && !strcmp(tok.text, "ContinuousClock")) {
             if (sw_accept_sym(p, "(")) {
@@ -2102,6 +2135,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_struct_find(p, tok.text)) {
             SwStruct *sd = sw_struct_find(p, tok.text);
             sw_next(&p->lex);
+            if (sd->option_set && sw_accept_sym(p, ")"))
+                return sw_option_value(p, sd->type_id, sw_const(0), line);
             if (sd->initializers) return sw_explicit_init(p, sd, 0, line);
             SwVal init;
             memset(&init, 0, sizeof(init));
@@ -2765,6 +2800,27 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         int mi = sw_struct_method_index(sd, field);
+        if (mi < 0 && sd->option_set && !strcmp(field, "isEmpty")) {
+            uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.w[0], sw_const(0), WIRE_NONE, 0);
+            v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
+            continue;
+        }
+        if (mi < 0 && sd->option_set && (!strcmp(field, "contains") || !strcmp(field, "union") ||
+            !strcmp(field, "intersection") || !strcmp(field, "subtracting"))) {
+            sw_expect_sym(p, "(");
+            SwVal other = sw_typed_expr(p, v.type);
+            sw_expect_sym(p, ")");
+            uint16_t mask = other.w[0];
+            if (!strcmp(field, "subtracting"))
+                mask = sw_node(OP_XOR, FLAG_PURE, 0, mask, sw_const(-1), WIRE_NONE, 0);
+            uint16_t bits = sw_node(!strcmp(field, "union") ? OP_OR : OP_AND, FLAG_PURE, 0,
+                                    v.w[0], mask, WIRE_NONE, 0);
+            if (!strcmp(field, "contains")) {
+                uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, bits, mask, WIRE_NONE, 0);
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {has}};
+            } else v = sw_option_value(p, v.type, bits, line);
+            continue;
+        }
         if (mi >= 0 && sd->methods[mi].is_getter) {
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
                 sw_die(line, "computed property '%s' is not callable", field);

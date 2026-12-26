@@ -24,7 +24,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
                       (!strcmp(kind, "struct") && (!strcmp(pname, "ExpressibleByStringLiteral") ||
                        !strcmp(pname, "RawRepresentable") || !strcmp(pname, "Hashable") ||
-                       !strcmp(pname, "CustomStringConvertible")));
+                       !strcmp(pname, "CustomStringConvertible") || !strcmp(pname, "OptionSet")));
         SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
         int raw = en && en->string_raw;
         if (raw && !strcmp(pname, "CodingKey")) {
@@ -223,7 +223,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
     SwVal value = body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
-                       : sw_primary(p);
+                       : sw_is_option_set(p, item->type) ? sw_typed_expr(p, item->type) : sw_primary(p);
     if (value.string_literal && sw_is_struct(p, item->type))
         value = sw_convert(p, value, item->type, line);
     if (value.type == SW_TYPE_EMPTY_ARRAY || sw_is_array(p, item->type)) {
@@ -793,7 +793,8 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
             return type;
         }
         if (!annotated || !(type < 0 ? sd->deferred[i].array :
-              (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)))
+              (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY ||
+               p->types[type].kind == SW_T_SET || sw_is_option_set(p, type))))
             sw_die(token.line, "empty array default requires an array field type");
         sw_expect_sym(p, "]");
         if (declare) *dest = token;
@@ -1074,8 +1075,11 @@ void sw_struct_def(SwiftParser *p) {
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, sd->protos, &sd->nproto, "struct", sd->name, line);
     /* Collection declarations may use this key before layout validation. */
-    for (int j = 0; j < sd->nproto; j++)
-        if (!strcmp(p->protocols[sd->protos[j]].name, "Hashable")) sd->hashable = 1;
+    for (int j = 0; j < sd->nproto; j++) {
+        const char *proto = p->protocols[sd->protos[j]].name;
+        if (!strcmp(proto, "Hashable")) sd->hashable = 1;
+        if (!strcmp(proto, "OptionSet")) sd->option_set = sd->equatable = 1;
+    }
     p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -1494,14 +1498,19 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     }
     for (int i = 0; i < sd->nproto; i++) {
         const char *name = p->protocols[sd->protos[i]].name;
-        if (!strcmp(name, "RawRepresentable")) {
-            if (sd->nfields != 1 || strcmp(sd->fields[0].name, "rawValue") ||
-                sd->fields[0].type != SW_TYPE_STRING)
-                sw_die(line, "RawRepresentable requires a single stored rawValue: String");
+        if (!strcmp(name, "RawRepresentable") || !strcmp(name, "OptionSet")) {
+            int raw = sd->nfields == 1 ? sd->fields[0].type : -1;
+            if (raw < 0 || strcmp(sd->fields[0].name, "rawValue"))
+                sw_die(line, "%s requires a single stored rawValue", name);
+            if (sd->option_set) {
+                if (raw != SW_TYPE_INT && p->types[raw].kind != SW_T_UINT64)
+                    sw_die(line, "OptionSet requires an integer rawValue");
+            } else if (raw != SW_TYPE_STRING)
+                sw_die(line, "RawRepresentable requires a stored rawValue: String");
             for (SwInitializer *init = sd->initializers; init; init = init->next)
                 if (init->nparams == 1 && !strcmp(init->labels[0], "rawValue") &&
-                    init->types[0] == SW_TYPE_STRING) sd->raw_string = 1;
-            if (!sd->raw_string) sw_die(line, "RawRepresentable requires init(rawValue: String)");
+                    init->types[0] == raw) sd->raw_init = init;
+            if (!sd->raw_init) sw_die(line, "%s requires init(rawValue:) matching the stored property", name);
         }
         if (!strcmp(name, "CustomStringConvertible")) {
             int mi = sw_struct_method_index(sd, "description");

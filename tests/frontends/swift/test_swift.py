@@ -1141,6 +1141,40 @@ print(Tools.base.value)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_option_sets():
+    source = """struct Flags: OptionSet, Codable {
+    let rawValue: UInt
+    init(rawValue: UInt) { self.rawValue = rawValue }
+    static let read = Flags(rawValue: 1 << 0)
+    static let write = Flags(rawValue: 1 << 1)
+    static let top = Flags(rawValue: 1 << 63)
+    static let both: Flags = [.read, .write]
+}
+struct Request {
+    var flags: Flags
+    init(flags: Flags = []) { self.flags = flags }
+}
+let flags: Flags = [.read, .top, .read]
+print(flags.contains(.top), flags.contains(.both), flags.contains([]))
+print(flags.intersection(.both).rawValue, flags.subtracting(.top).rawValue)
+print(flags.union(.write).rawValue)
+print(Request().flags.isEmpty, Request(flags: [.write, .read]).flags == Flags.both)
+print(Flags() == [])
+"""
+    expected = "true false true\n1 1\n9223372036854775811\ntrue true\ntrue\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for bad in (source + "print(flags.contains(.unknown))", source + "print(flags.contains(1))",
+                source.replace("rawValue: UInt", "rawValue: String"),
+                source.replace("init(rawValue: UInt)", "init(_ rawValue: UInt)")):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+    if sys.platform == "darwin":
+        r = compiler("--lang=swift", "-e", "import Foundation\n" + source.split("let flags:")[0] +
+                     "let data = try! JSONEncoder().encode(Flags.top)\nFileHandle.standardOutput.write(data)")
+        assert r.returncode == 0 and r.stdout == "9223372036854775808", (r.stdout, r.stderr)
+
+
 def check_integer_shifts():
     source = """let max: UInt = UInt.max
 let mask: UInt = 1 << 63
@@ -2457,6 +2491,7 @@ def run_fast_tier(s2_cases):
     check_static_strings()
     check_static_arrays()
     check_static_constructors()
+    check_option_sets()
     check_integer_shifts()
     check_numeric_literals()
     check_double_arithmetic()

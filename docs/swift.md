@@ -211,6 +211,14 @@ struct can supply a computed `description: String` for printing and
 interpolation. `Hashable` structs support equality and linear collection
 lookup. General hashing APIs are unsupported.
 
+A concrete `OptionSet` struct stores one `rawValue` of type `Int`, `UInt` or
+`UInt64` and supplies `init(rawValue:)`. Typed bindings and explicit struct
+initializer arguments accept lists of options such as `[.read, .write]`.
+Use `[]` for an empty default. Supported operations include equality,
+`isEmpty`, `contains`, `union`, `intersection` and `subtracting`. Default JSON
+encoding of an encodable option set emits the integer mask. Mutating
+set operations remain unsupported.
+
 A struct initializer can delegate with a single `self.init(...)` call.
 The target evaluates field defaults. Cyclic delegation is rejected.
 Struct initializers can overload by argument labels, including `_` and
@@ -273,7 +281,7 @@ encodes as JSON `null`. A custom `encode(to:)` can create a keyed container
 using `CodingKeys.self` and write stored fields once each. For nil fields,
 `encode` writes `null` and `encodeIfPresent` omits the key. General control
 flow and arbitrary encoding expressions are unsupported. Encodable fields
-include `Date`, `UUID`, `Int`, `Bool`, UTF-8 `String`, string enums and nested encodable
+include `Date`, `UUID`, `Int`, `UInt`, `UInt64`, `Bool`, UTF-8 `String`, string enums and nested encodable
 structs. Read `data.count` or iterate over the bytes with `for byte in data`.
 CFabric stores each byte in one word of the 16,384-word field arena and
 reserves the maximum size of the encoded value, allowing six bytes per input

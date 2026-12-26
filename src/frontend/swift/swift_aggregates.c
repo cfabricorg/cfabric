@@ -595,7 +595,7 @@ SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
 /* S7d: decimal formatting for interpolation and String(Int). Digits are
  * written backwards into a 64-character buffer, then the returned value
  * points at the first character. Unsigned div/mod keeps Int.min correct. */
-SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line) {
+SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int uns, int line) {
     uint32_t off = sw_string_alloc_site(p, p->string_limit, "integer formatting",
                                         line);
     uint16_t base = sw_glob_addr(off);
@@ -605,7 +605,7 @@ SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line) {
     unsigned neg_slot = sw_new_slot(p->core);
     sw_write_slot(pos_slot, sw_const(p->string_limit));
     uint16_t zero = sw_const(0);
-    uint16_t neg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, value, zero,
+    uint16_t neg = uns ? zero : sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, value, zero,
                            WIRE_NONE, 0);
     uint16_t negated = sw_node(OP_SUB, FLAG_PURE, 0, zero, value, WIRE_NONE, 0);
     uint16_t mag = sw_node(OP_MUX, FLAG_PURE, 0, negated, value, neg, 0);
@@ -664,7 +664,7 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
         return sw_convert(p, v, SW_TYPE_STRING, line);
     if (v.type == SW_TYPE_INT) {
         uint16_t w = sw_int_wire(p, v, "string interpolation", line);
-        return sw_int_to_string(p, w, line);
+        return sw_int_to_string(p, w, 0, line);
     }
     if (sw_is_struct(p, v.type)) {
         SwStruct *sd = &p->structs[p->types[v.type].ref];

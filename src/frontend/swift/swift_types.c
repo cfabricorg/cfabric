@@ -129,6 +129,10 @@ int sw_type_nvals(SwiftParser *p, int type) {
 
 
 
+int sw_is_option_set(SwiftParser *p, int type) {
+    return sw_is_struct(p, type) && p->structs[p->types[type].ref].option_set;
+}
+
 int sw_is_struct(SwiftParser *p, int type) {
     return type >= 0 && p->types[type].kind == SW_T_STRUCT;
 }
@@ -458,6 +462,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
                "free functions in the S6d subset");
     SwType *wt = &p->types[want];
     if (v.type == SW_TYPE_EMPTY_ARRAY) {
+        if (sw_is_option_set(p, want)) return sw_option_value(p, want, sw_const(0), line);
         if (wt->kind == SW_T_OPTIONAL)
             return sw_convert(p, sw_convert(p, v, wt->inner, line), want, line);
         if (wt->kind != SW_T_ARRAY && wt->kind != SW_T_VALUE_ARRAY && wt->kind != SW_T_SET)
