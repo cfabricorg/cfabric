@@ -233,16 +233,32 @@ static int find_fn_idx(const RsModule *mod, const char *name, size_t len) {
 }
 
 static bool has_trait_impl(const RsModule *mod, const char *trait_name, size_t trait_len,
-                           const char *type_name, size_t type_len) {
+                           const char *type_name, size_t type_len, size_t depth) {
     for (size_t i = 0; i < mod->trait_impl_count; i++) {
         const RsTraitImpl *ti = &mod->trait_impls[i];
         if (ti->trait_len == trait_len && ti->type_len == type_len &&
             memcmp(ti->trait_name, trait_name, trait_len) == 0 &&
             memcmp(ti->type_name, type_name, type_len) == 0) {
-            return true;
+            return !ti->negative;
         }
     }
-    return false;
+    int tid = rs_find_trait(mod, trait_name, trait_len);
+    if (tid < 0 || !mod->traits[tid].is_auto || depth > mod->struct_count)
+        return false;
+    RsTypeKind primitive = rs_parse_type_name(type_name, type_len);
+    if (primitive >= RS_TY_BOOL && primitive <= RS_TY_F64) return true;
+    int sid = rs_find_struct(mod, type_name, type_len);
+    if (sid < 0 || mod->structs[sid].is_opaque) return false;
+    const RsStructDef *sd = &mod->structs[sid];
+    for (size_t i = 0; i < sd->field_count; i++) {
+        const RsStructField *f = &sd->fields[i];
+        if (f->type >= RS_TY_BOOL && f->type <= RS_TY_F64) continue;
+        if (f->type != RS_TY_STRUCT || f->struct_id < 0) return false;
+        const RsStructDef *field = &mod->structs[f->struct_id];
+        if (!has_trait_impl(mod, trait_name, trait_len, field->name, field->name_len, depth + 1))
+            return false;
+    }
+    return true;
 }
 
 static const char *mono_instantiate(RsModule *mod, int tpl_idx,
@@ -261,7 +277,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
             tl = mod->enums[tp_sids[i]].name_len;
         }
         if (!has_trait_impl(mod, tpl->type_params[i].trait_bound,
-                            tpl->type_params[i].trait_bound_len, tn, tl)) {
+                            tpl->type_params[i].trait_bound_len, tn, tl, 0)) {
             cf_micro_diag_error_at(tpl->span.line, tpl->span.col,
                                    "type '%.*s' does not implement trait '%.*s' required by '%.*s'",
                                    (int)tl, tn,

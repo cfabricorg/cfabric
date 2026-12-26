@@ -409,15 +409,17 @@ static void mconst_trait_or_impl(RsLexer *lex) {
         *lex = next;
 }
 
-static bool munsafe_trait_or_impl(RsLexer *lex) {
-    if (mcur(lex)->kind != RS_TOK_ID ||
-        !mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return false;
+static bool mtrait_qualifiers(RsLexer *lex, bool *is_auto) {
     RsLexer next = *lex;
-    madv(&next);
-    if (mcur(&next)->kind != RS_TOK_TRAIT && mcur(&next)->kind != RS_TOK_IMPL)
-        return false;
+    bool unsafe_item = mg_text_eq(mcur(&next)->text, mcur(&next)->text_len, "unsafe");
+    if (unsafe_item) madv(&next);
+    bool auto_item = mg_text_eq(mcur(&next)->text, mcur(&next)->text_len, "auto");
+    if (auto_item) madv(&next);
+    if (mcur(&next)->kind != RS_TOK_TRAIT &&
+        (auto_item || mcur(&next)->kind != RS_TOK_IMPL)) return false;
+    if (is_auto) *is_auto = auto_item;
     *lex = next;
-    return true;
+    return unsafe_item;
 }
 
 static bool munsafe_fn(RsLexer *lex) {
@@ -790,7 +792,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         mextern_prefix(&lex);
         (void)munsafe_fn(&lex);
         mconst_trait_or_impl(&lex);
-        (void)munsafe_trait_or_impl(&lex);
+        (void)mtrait_qualifiers(&lex, NULL);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
             mskip_disabled_item(&lex, tok.kind);

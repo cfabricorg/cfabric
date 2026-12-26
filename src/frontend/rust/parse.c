@@ -2679,7 +2679,7 @@ static void skip_disabled_top_item(RsParser *p) {
     mextern_prefix(&p->lex);
     (void)munsafe_fn(&p->lex);
     mconst_trait_or_impl(&p->lex);
-    (void)munsafe_trait_or_impl(&p->lex);
+    (void)mtrait_qualifiers(&p->lex, NULL);
     RsTokKind kind = cur(p)->kind;
     if (kind == RS_TOK_MOD) {
         advance(p);
@@ -3763,11 +3763,13 @@ static void push_trait_impl(RsModule *mod, RsTraitImpl ti) {
     mod->trait_impls[mod->trait_impl_count++] = ti;
 }
 
-static void parse_trait(RsParser *p, bool is_unsafe) {
+static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     RsTok ttok = expect(p, RS_TOK_TRAIT);
     RsTok name = expect(p, RS_TOK_ID);
     expect(p, RS_TOK_LBRACE);
 
+    if (is_auto && cur(p)->kind != RS_TOK_RBRACE)
+        cf_micro_diag_error_at(ttok.span.line, ttok.span.col, "auto traits must be empty");
     bool saved_in_trait = s_in_trait_body;
     s_in_trait_body = true;
     RsTraitMethodSig tmp[32];
@@ -3833,6 +3835,7 @@ static void parse_trait(RsParser *p, bool is_unsafe) {
     td.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
                              &td.name_len);
     td.is_unsafe = is_unsafe;
+    td.is_auto = is_auto;
     td.method_count = count;
     td.span = ttok.span;
     if (count > 0) {
@@ -3870,6 +3873,9 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     size_t impl_tp_count = parse_type_param_list(p, impl_tps);
     (void)impl_tp_count;
     (void)match(p, RS_TOK_CONST);
+    bool negative = match(p, RS_TOK_BANG);
+    if (negative && (is_unsafe || impl_tp_count))
+        cf_micro_diag_error_at(itok.span.line, itok.span.col, "unsupported negative impl qualifiers");
     MgPath first_path;
     parse_qualified_name(p, &first_path);
     if (cur(p)->kind == RS_TOK_LT) {
@@ -4103,17 +4109,25 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
                                    raw_target);
         }
     }
+    if (negative && !is_trait_impl)
+        cf_micro_diag_error_at(itok.span.line, itok.span.col, "expected negative trait impl");
     if (is_unsafe && !is_trait_impl)
         cf_micro_diag_error_at(itok.span.line, itok.span.col, "unsafe inherent impl");
     if (is_trait_impl) {
         push_trait_impl(p->mod, (RsTraitImpl){
             .is_unsafe = is_unsafe,
+            .negative = negative,
             .trait_name = trait_name,
             .trait_len = trait_len,
             .type_name = tname_ptr,
             .type_len = tname_len,
             .span = itok.span
         });
+    }
+    if (negative) {
+        expect(p, RS_TOK_LBRACE);
+        expect(p, RS_TOK_RBRACE);
+        return;
     }
     parse_impl_body(p, tname_ptr, tname_len);
 }
@@ -4917,9 +4931,10 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             parse_enum(p);
             continue;
         }
-        bool unsafe_item = munsafe_trait_or_impl(&p->lex);
+        bool auto_item = false;
+        bool unsafe_item = mtrait_qualifiers(&p->lex, &auto_item);
         if (cur(p)->kind == RS_TOK_TRAIT) {
-            parse_trait(p, unsafe_item);
+            parse_trait(p, unsafe_item, auto_item);
             continue;
         }
         if (cur(p)->kind == RS_TOK_IMPL) {

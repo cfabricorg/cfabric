@@ -1711,6 +1711,16 @@ def test_union():
 
 
 def test_const_impl():
+    source = """
+        unsafe auto trait Mark {}
+        struct X { v: i32 }
+        struct Y { x: X }
+        fn check<T: Mark>(v: T) -> i32 { 0 }
+        fn main() -> i32 { check(Y { x: X { v: 42 } }) }
+    """
+    run_rs(source)
+    err = run_rs(source + "impl !Mark for X {}", expect_fail=True)
+    assert "does not implement" in err, err
     run_rs("""
         pub const unsafe trait Marker {}
         struct X { v: i32 }

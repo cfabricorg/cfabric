@@ -600,6 +600,7 @@ typedef struct {
     size_t method_count;
     RsSpan span;
     bool is_unsafe;
+    bool is_auto;
 } RsTraitDef;
 
 typedef struct {
@@ -609,6 +610,7 @@ typedef struct {
     size_t type_len;
     RsSpan span;
     bool is_unsafe;
+    bool negative;
 } RsTraitImpl;
 
 typedef struct {
