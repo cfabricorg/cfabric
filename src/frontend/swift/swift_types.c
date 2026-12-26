@@ -761,15 +761,7 @@ void sw_tuple_label(SwiftParser *p, char labels[][48], int index) {
     sw_next(&p->lex);
 }
 
-int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
-    if (n < 1 || n > SW_MAX_FIELDS)
-        sw_die(line, "tuple arity out of range");
-    for (int i = 0; i < n; i++) {
-        if (sw_is_array(p, types[i]))
-            sw_die(line, "arrays in tuples are not in the S6a subset");
-        if (sw_is_string(p, types[i]))
-            sw_die(line, "strings in tuples are not in the S7a subset");
-    }
+static int sw_tuple_layout(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (!sd->is_tuple || sd->nfields != n) continue;
@@ -801,6 +793,25 @@ int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, in
 }
 
 
+
+int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
+    if (n < 1 || n > SW_MAX_FIELDS)
+        sw_die(line, "tuple arity out of range");
+    for (int i = 0; i < n; i++) {
+        if (sw_is_array(p, types[i]))
+            sw_die(line, "arrays in tuples are not in the S6a subset");
+        if (sw_is_string(p, types[i]))
+            sw_die(line, "strings in tuples are not in the S7a subset");
+    }
+    return sw_tuple_layout(p, types, labels, n, line);
+}
+
+/* Set entries are already immutable, including their String storage. */
+int sw_set_insert_type(SwiftParser *p, int elem, int line) {
+    int types[] = {SW_TYPE_BOOL, elem};
+    char labels[][48] = {"inserted", "memberAfterInsert"};
+    return sw_tuple_layout(p, types, labels, 2, line);
+}
 
 int sw_set_type(SwiftParser *p, int elem, int line) {
     if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_CHARACTER &&

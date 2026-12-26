@@ -1232,7 +1232,8 @@ SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
     SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
     for (int j = 0; j < field.n; j++)
         field.w[j] = sw_read_slot(self->slots[ac->field_off[fi] + j]);
-    if (!ac->fields[fi].is_let && (p->types[type].kind == SW_T_VALUE_ARRAY ||
+    if (!ac->fields[fi].is_let && (p->types[type].kind == SW_T_SET ||
+                                   p->types[type].kind == SW_T_VALUE_ARRAY ||
                                    p->types[type].kind == SW_T_DICT)) {
         field.lv_var = self;
         field.lv_off = ac->field_off[fi];
@@ -2640,6 +2641,14 @@ SwVal sw_postfix(SwiftParser *p) {
             SwVal other = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             v = sw_set_union(p, v, other, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SET &&
+            (!strcmp(field, "insert") || !strcmp(field, "remove"))) {
+            sw_expect_sym(p, "(");
+            SwVal key = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            v = sw_set_update(p, v, key, !strcmp(field, "insert"), line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "contains")) {

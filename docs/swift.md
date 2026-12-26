@@ -669,6 +669,9 @@ S2 additions:
   actor handle before sending the initializer request. Both sides read the
   same reference without a mailbox round trip. CFabric trusts the declared
   conformance. The class must synchronize its own mutable state.
+  Mutable local sets and isolated set fields support `insert` and `remove`.
+  Inserting an existing member returns it with `inserted == false` and
+  skips allocating a new snapshot. Removal returns the optional old member.
   Isolated dictionary fields accept `[:]` and subscript updates. A field
   such as `[String: any Provider]` can refer to a protocol declared later.
   Empty dictionary defaults on classes and actors also allow later

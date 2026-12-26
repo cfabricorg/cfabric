@@ -1345,7 +1345,8 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     if (!method_id) {
         for (int i = 0; i < ac->nfields; i++) {
             if (!(ac->default_mask & (1u << i)) || (ac->nonisolated_mask & (1u << i))) continue;
-            if (p->types[ac->fields[i].type].kind == SW_T_VALUE_ARRAY ||
+            if (p->types[ac->fields[i].type].kind == SW_T_SET ||
+                p->types[ac->fields[i].type].kind == SW_T_VALUE_ARRAY ||
                 p->types[ac->fields[i].type].kind == SW_T_DICT)
                 sw_write_slot(inst->state_slots[ac->field_off[i] + 1], sw_const(0));
             uint16_t value = p->types[ac->fields[i].type].kind == SW_T_INSTANT

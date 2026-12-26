@@ -695,6 +695,37 @@ print(value.save(7), await runtime.record(23))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
+def check_set_mutations():
+    source = """struct PID: Hashable { let id: Int }
+actor Runtime {
+    var hurried: Set<PID> = []
+    func hurry(_ n: Int) -> Bool { hurried.insert(PID(id: n)).inserted }
+    func clear(_ n: Int) -> Int {
+        if let prior = self.hurried.remove(PID(id: n)) { return prior.id }
+        return -1
+    }
+}
+let r = Runtime()
+print(await r.hurry(7), await r.hurry(7), await r.hurry(8))
+print(await r.clear(7), await r.clear(7), await r.clear(8))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true false true\n7 -1 8\n", (r.stdout, r.stderr)
+    local = """var names: Set<String> = []
+var value = "abc"
+let added = names.insert(value)
+let old = names
+value = "changed"
+print(added.inserted, added.memberAfterInsert, names.insert("abc").inserted)
+print(names.remove("abc") ?? "nil", names.count, old.contains("abc"))
+"""
+    r = compiler("--lang=swift", "-e", local)
+    assert r.returncode == 0 and r.stdout == "true abc false\nabc 0 true\n", (r.stdout, r.stderr)
+    for bad in [local.replace("var names", "let names"), source.replace("var hurried", "let hurried")]:
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "Set mutation requires" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3632,6 +3663,7 @@ def run_fast_tier(s2_cases):
     check_actor_children()
     check_nested_actor_types()
     check_deferred_reference_collections()
+    check_set_mutations()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

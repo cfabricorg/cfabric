@@ -1535,16 +1535,19 @@ static uint16_t dict_offset(uint16_t index, int stride) {
     return sw_node(OP_MUL, FLAG_PURE, 0, index, sw_const(stride), WIRE_NONE, 0);
 }
 
-SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
+static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
     SwType type = p->types[dict.type];
     key = sw_convert(p, key, type.ref, line);
     /* A set is a key-only table. Its lookup returns membership directly. */
-    if (type.kind == SW_T_SET && update) sw_die(line, "cannot subscript a set");
+    int mutating_set = type.kind == SW_T_SET && update;
+    int insert = mutating_set && update->type != SW_TYPE_NIL;
     int nk = key.n, nv = type.kind == SW_T_SET ? 0 : sw_type_nvals(p, type.inner);
     int stride = nk + nv;
+    int saved = mutating_set ? nk : nv;
+    if (saved >= SW_MAX_WIRES) sw_die(line, "collection result exceeds the wire limit");
     unsigned index = sw_new_slot(p->core), payload[SW_MAX_WIRES];
     sw_write_slot(index, sw_const(0));
-    for (int j = 0; j < nv; j++) {
+    for (int j = 0; j < saved; j++) {
         payload[j] = sw_new_slot(p->core);
         sw_write_slot(payload[j], sw_const(0));
     }
@@ -1563,15 +1566,19 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, hit);
-    for (int j = 0; j < nv; j++)
-        sw_write_slot(payload[j], sw_node(OP_MEM_LD, 0, aux, entry, WIRE_NONE, WIRE_NONE, (nk+j)*8));
+    for (int j = 0; j < saved; j++)
+        sw_write_slot(payload[j], mutating_set ? candidate.w[j] :
+                      sw_node(OP_MEM_LD, 0, aux, entry, WIRE_NONE, WIRE_NONE, (nk + j) * 8));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
 
     i = sw_read_slot(index);
     int result = type.kind == SW_T_SET ? SW_TYPE_BOOL : sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
-    SwVal old = {.type = result, .n = nv + 1};
+    if (mutating_set)
+        result = insert ? sw_set_insert_type(p, type.ref, line) : sw_type_intern(p, SW_T_OPTIONAL, 0, type.ref);
+    SwVal old = {.type = result, .n = saved + 1};
     old.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, dict.w[1], WIRE_NONE, 0);
-    for (int j = 0; j < nv; j++) old.w[j+1] = sw_read_slot(payload[j]);
+    if (!insert)
+        for (int j = 0; j < saved; j++) old.w[j+1] = sw_read_slot(payload[j]);
     if (!update) return old;
     dict_mutable(dict, line);
     SwVal next = {.type = dict.type, .n = 2};
@@ -1589,10 +1596,17 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
         sw_lv_store_value(p, dict, next, line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
     } else {
-        SwVal value = sw_convert(p, *update, type.inner, line);
-        key = sw_copy_aggregate_field(p, key, type.ref, line);
-        value = sw_copy_aggregate_field(p, value, type.inner, line);
         uint16_t add = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, old.w[0], WIRE_NONE, WIRE_NONE, 0);
+        uint32_t done = insert ? cf_new_label(line) : 0;
+        if (insert) sw_node(OP_BRZ, 0, 0, add, WIRE_NONE, WIRE_NONE, done);
+        key = sw_copy_aggregate_field(p, key, type.ref, line);
+        SwVal value = {0};
+        if (insert) {
+            for (int j = 0; j < nk; j++) sw_write_slot(payload[j], key.w[j]);
+        } else {
+            value = sw_convert(p, *update, type.inner, line);
+            value = sw_copy_aggregate_field(p, value, type.inner, line);
+        }
         next.w[1] = sw_node(OP_ADD, FLAG_PURE, 0, dict.w[1], add, WIRE_NONE, 0);
         next.w[0] = sw_field_arena_alloc_words(p, dict_offset(next.w[1], stride), line);
         sw_array_copy_dynamic(p, next.w[0], dict.w[0], words, line);
@@ -1600,8 +1614,26 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
         for (int j = 0; j < stride; j++)
             sw_node(OP_MEM_ST, 0, aux, dest, WIRE_NONE, j < nk ? key.w[j] : value.w[j-nk], j*8);
         sw_lv_store_value(p, dict, next, line);
+        if (insert) {
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            old.w[0] = add;
+            for (int j = 0; j < nk; j++) old.w[j+1] = sw_read_slot(payload[j]);
+        }
     }
     return old;
+}
+
+SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
+    if (p->types[dict.type].kind == SW_T_SET && update) sw_die(line, "cannot subscript a set");
+    return sw_table_access(p, dict, key, update, line);
+}
+
+SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) {
+    if (!set.lv_var || !set.lv_var->is_var ||
+        (!sw_lv_direct_local(p, set) && !sw_is_actor(p, set.lv_var->type)))
+        sw_die(line, "Set mutation requires a mutable local or isolated field");
+    SwVal nil = {.type = SW_TYPE_NIL};
+    return sw_table_access(p, set, key, insert ? &key : &nil, line);
 }
 
 /* Compact unique keys into one fresh block. Value arrays already own
