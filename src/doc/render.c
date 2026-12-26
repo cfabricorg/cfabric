@@ -14,7 +14,10 @@ void render_json(FILE *out, Module *modules, const char *query, const char *owne
         bool module = query && !strcmp(query, "modules");
         for (Symbol *s = m->symbols; module || s; s = s->next) {
             if (!module && query) {
-                if (owner && (strcmp(s->owner, owner) || strcmp(s->kind, "method"))) continue;
+                if (owner && (!*s->owner || strcmp(s->owner, owner))) continue;
+                if (!strcmp(query, "methods") && strcmp(s->kind, "method")) continue;
+                if (!strcmp(query, "fields") && strcmp(s->kind, "field") && strcmp(s->kind, "property"))
+                    continue;
                 if (!strcmp(query, "classes") && strcmp(s->kind, "class") && strcmp(s->kind, "interface"))
                     continue;
                 if (!strcmp(query, "structs") && strcmp(s->kind, "struct")) continue;

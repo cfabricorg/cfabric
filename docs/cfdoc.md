@@ -32,14 +32,21 @@ untracked local experiments stay out. The index represents the working copy.
   include inactive conditional branches. C fragments in `.inc` always use
   this mode. These results are marked `outline`.
 
-### Reading a class
+### Browsing fields and methods
 
-Select a class or interface to see its declaration, constructor, properties
-and methods together. Choose a group or filter by signature and comment.
+Select a struct, union, class or interface to see its declaration and indexed
+members together. The sidebar lists fields, constructors, properties and methods.
+Search for a qualified name such as `CfGpuCall.args` to jump straight to a field. Choose a group or filter by signature and comment.
 The `#` link points to a member, the line number opens highlighted source,
 and the file breadcrumb returns to the full file. Underlined types link to
-a unique name in the index. This is a navigation aid without import resolution.
+a unique name in the same file first, then in the index. This is a navigation aid without import resolution.
 
+C struct and union fields retain the declaration, including array sizes,
+bit widths and function pointer parameters. Comments beside a field appear
+under its signature. An opaque declaration has no body to index.
+
+Vala and VAPI outlines include fields, properties, constructors and methods.
+TypeScript constructor parameter properties appear alongside ordinary properties.
 TypeScript and JavaScript outlines include ordinary fields and multiline
 parameter lists up to 16 KiB. Complex expressions and computed names may
 still require reading the source.
@@ -78,6 +85,8 @@ and comments. Review it before publishing.
 ./cfdoc --deps query modules "$project"
 ./cfdoc query classes "$project"
 ./cfdoc --outline query structs .
+./cfdoc --outline query fields CfGpuCall .
+./cfdoc --outline query members Marker .
 ./cfdoc --outline query enums .
 ./cfdoc --outline query unions .
 ./cfdoc query methods Spec "$project"
@@ -111,7 +120,7 @@ ordinary typedefs. Macro-generated names and complex declarators can be missed.
   Signatures and comments are extracted from nearby text. Macros and split
   declarations may fall back to the body line.
 - **outline** marks C text outlines and simple line-based declarations in Python, TypeScript,
-  JavaScript, Rust and V. Nested scopes, strings, multi-line declarations and
+  JavaScript, Vala, Rust and V. Nested scopes, strings, multi-line declarations and
   multiple methods on one line can give incomplete or incorrect results.
 - **source** covers files without indexed declarations, including other languages.
 - **failed** keeps the C source visible when isolated analysis fails.

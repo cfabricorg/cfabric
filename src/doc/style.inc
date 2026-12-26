@@ -43,6 +43,7 @@
 "@media(max-width:970px){.member-bar{position:static}.member-bar input{margin:0}.member code{font-size:13px}.member{padding:10px 0;grid-template-columns:14px minmax(0,1fr) max-content;column-gap:4px}}"
 "code a.tok-type{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}code a.tok-type:hover{text-decoration-color:currentColor}article strong a{color:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--accent)}"
 "[data-kind]>svg{width:15px;height:15px;vertical-align:-3px;margin-right:7px;fill:none;stroke:var(--type);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}"
-"[data-kind=method]>svg,[data-kind=function]>svg{stroke:var(--call)}[data-kind=property]>svg,[data-kind=enum]>svg{stroke:var(--literal)}[data-kind=file]>svg{stroke:var(--muted)}"
+"[data-kind=method]>svg,[data-kind=function]>svg{stroke:var(--call)}[data-kind=field]>svg,[data-kind=property]>svg,[data-kind=enum]>svg{stroke:var(--literal)}[data-kind=file]>svg{stroke:var(--muted)}"
 ".class-heading h1 svg{width:24px;height:24px;margin-right:10px}#local>a{display:block;font-weight:650;overflow-wrap:anywhere}#local:first-child{margin:0 0 14px;padding:4px 0 14px;border:0;border-bottom:1px solid var(--line)}"
 "#browse a[data-kind] em{margin-left:22px}"
+"code .tok-member{font-weight:700;color:var(--call)}.member-bar h2{font-size:18px;margin:0}"

@@ -27,10 +27,10 @@ document.addEventListener('keydown', event => {
 });
 const groups = {
     Packages: [], Modules: [], Classes: [], Interfaces: [], Structs: [], Unions: [],
-    Enums: [], Functions: [], Methods: [], Properties: [], Files: []
+    Enums: [], Functions: [], Methods: [], Fields: [], Properties: [], Files: []
 };
 const categories = {class: 'Classes', interface: 'Interfaces', struct: 'Structs',
-    union: 'Unions', enum: 'Enums', function: 'Functions', method: 'Methods', property: 'Properties'};
+    union: 'Unions', enum: 'Enums', function: 'Functions', method: 'Methods', field: 'Fields', property: 'Properties'};
 const modules = new Map();
 const bySection = new Map();
 let pkg;
@@ -106,6 +106,7 @@ const glyphs = new Map(Object.entries({
     enum: 'M2 3h1m3 0h8 M2 8h1m3 0h8 M2 13h1m3 0h8',
     function: 'M11 2H9Q7 2 7 5L6 11Q6 14 4 14H3 M4 7h6',
     method: 'M5 3Q0 8 5 13 M11 3Q16 8 11 13 M7 8h2',
+    field: 'M2 3h12v10H2Z M2 7h12 M6 7v6',
     property: 'M2 3h12v10H2Z M5 6h6 M5 10h3',
     constructor: 'M8 1 14 4.5V11L8 15 2 11V4.5Z M5 8h6 M8 5v6',
     file: 'M3 1h6l4 4v10H3Z M9 1v4h4 M6 8h4 M6 11h4'
@@ -265,7 +266,7 @@ async function show(section, line) {
     section.hidden = false;
     for (const code of section.querySelectorAll('article code')) highlight(code);
     for (const entry of file.symbols) {
-        if (entry.kind !== 'class' && entry.kind !== 'interface') continue;
+        if (!typeKinds.has(entry.kind) && !memberKinds.has(entry.kind)) continue;
         const strong = document.getElementById(entry.id).querySelector('strong');
         if (!strong.firstElementChild) strong.replaceChildren(ref(entry.name, entry.id));
     }

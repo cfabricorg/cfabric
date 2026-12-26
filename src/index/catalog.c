@@ -155,21 +155,109 @@ static char *ts_signature(char *line, const char *rest, unsigned *continuation) 
     return strdup(trim(sig));
 }
 
+/* Vala places the type before the name. An initializer call belongs to the
+ * field, while an accessor block belongs to a property. */
+static void vala_member(Symbol **tail, char *line, unsigned n, const char *owner,
+                        const char *rest, unsigned *continuation) {
+    char *stop = line + strcspn(line, "(=;{");
+    if (!*stop || *line == '[' || *line == '}') return;
+    char *end = stop;
+    while (end > line && isspace((unsigned char)end[-1])) end--;
+    char *name = end;
+    while (name > line && (isalnum((unsigned char)name[-1]) || name[-1] == '_' || name[-1] == '.'))
+        name--;
+    if (name == end || identifier(name) == name) return;
+    const char *kind = *stop == '(' ? "method" : *stop == '{' ? "property" : "field";
+    char *id = strndup(name, end - name);
+    Symbol *s = add(tail, kind, id, owner, n);
+    free(id);
+    s->signature = ts_signature(line, rest, continuation);
+}
+
+static char *skip_literal(char *p) {
+    char quote = *p++;
+    while (*p && *p != quote) {
+        if (*p == '\\' && p[1]) p++;
+        p++;
+    }
+    return *p ? p + 1 : p;
+}
+
+static char *skip_comment(char *p) {
+    if (p[1] == '/') return p + strcspn(p, "\n");
+    char *end = strstr(p + 2, "*/");
+    return end ? end + 2 : p + strlen(p);
+}
+
+/* TypeScript parameter properties declare members as well as arguments.
+ * Split only at parameter boundaries, never inside a type or default value. */
+static void parameter_properties(Symbol *ctor) {
+    char *start = strchr(ctor->signature, '(');
+    if (!start) return;
+    unsigned line = ctor->line;
+    int depth = 0;
+    Symbol *last = ctor;
+    for (char *p = ++start; *p; p++) {
+        if (*p == '\'' || *p == '"' || *p == '`') {
+            char *end = skip_literal(p);
+            while (p < end)
+                if (*p++ == '\n') line++;
+            p--;
+            continue;
+        }
+        if (*p == '\n') line++;
+        if (depth == 0 && (*p == ',' || *p == ')')) {
+            char *arg = strndup(start, p - start);
+            char *text = trim(arg);
+            char *name = text;
+            const char *mods[] = {"public ", "private ", "protected ", "override ", "readonly ", NULL};
+            for (int i = 0; mods[i]; i++)
+                if (!strncmp(name, mods[i], strlen(mods[i]))) name = trim(name + strlen(mods[i]));
+            char *end = identifier(name);
+            if (name != text && end != name) {
+                unsigned n = line;
+                for (char *q = name; *q; q++)
+                    if (*q == '\n') n--;
+                char *id = strndup(name, end - name);
+                last = add(&last->next, "property", id, ctor->owner, n);
+                last->signature = strdup(text);
+                last->comment = strdup("");
+                free(id);
+            }
+            free(arg);
+            if (*p == ')') break;
+            start = p + 1;
+        } else if (strchr("([{<", *p))
+            depth++;
+        else if (depth && strchr(")]}>", *p) && p[-1] != '=')
+            depth--;
+    }
+}
+
 /* A deliberately limited declaration outline, never used for resolution. */
 static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, const char *owner,
                     const char *rest, unsigned *continuation) {
     bool py = lang == CF_LANG_PYTHON;
     bool ts = lang == CF_LANG_TS || lang == CF_LANG_JS;
     bool rust = lang == CF_LANG_RUST || lang == CF_LANG_V;
-    if (!py && !ts && !rust) return;
+    bool vala = lang == CF_LANG_VALA;
+    if (!py && !ts && !rust && !vala) return;
+    if (vala && *owner) {
+        vala_member(tail, line, n, owner, rest, continuation);
+        return;
+    }
     char *p = line;
     const char *mods[] = {"export ", "default ",  "public ",   "private ",  "protected ", "static ", "async ",
-                          "pub ",    "abstract ", "readonly ", "override ", "declare ",   NULL};
-    for (int i = 0; mods[i]; i++)
-        if (!strncmp(p, mods[i], strlen(mods[i]))) p = trim(p + strlen(mods[i]));
+                          "pub ",    "abstract ", "readonly ", "override ", "declare ", "internal ", "sealed ", NULL};
+    for (;;) {
+        int i = 0;
+        while (mods[i] && strncmp(p, mods[i], strlen(mods[i]))) i++;
+        if (!mods[i]) break;
+        p = trim(p + strlen(mods[i]));
+    }
     if (ts && *owner && (!strncmp(p, "get ", 4) || !strncmp(p, "set ", 4))) p = trim(p + 4);
     const char *kind = NULL;
-    if (rust && !strncmp(p, "struct ", 7)) {
+    if ((rust || vala) && !strncmp(p, "struct ", 7)) {
         kind = "struct";
         p += 7;
     } else if ((rust || ts) && !strncmp(p, "enum ", 5)) {
@@ -178,9 +266,12 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
     } else if (!strncmp(p, "class ", 6)) {
         kind = "class";
         p += 6;
-    } else if (ts && !strncmp(p, "interface ", 10)) {
+    } else if ((ts || vala) && !strncmp(p, "interface ", 10)) {
         kind = "interface";
         p += 10;
+    } else if (py && *owner && identifier(p) != p &&
+               (*trim(identifier(p)) == '=' || *trim(identifier(p)) == ':')) {
+        kind = "property";
     } else if (py && !strncmp(p, "def ", 4)) {
         kind = *owner ? "method" : "function";
         p += 4;
@@ -209,17 +300,135 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
     char *name = strndup(p, end - p);
     Symbol *s = add(tail, kind, name, owner, n);
     free(name);
-    s->signature = ts ? ts_signature(line, rest, continuation) : strndup(line, strcspn(line, "{;"));
-    if (ts && !*owner && (!strcmp(kind, "interface") || !strcmp(kind, "class"))) {
-        char *body = strchr(after, '{');
-        if (body) outline(&s->next, lang, trim(body + 1), n, s->name, rest, continuation);
-    }
+    s->signature = (ts || vala) ? ts_signature(line, rest, continuation) : strndup(line, strcspn(line, "{;"));
 }
 
 static char *skip_space(char *p) {
     while (isspace((unsigned char)*p))
         p++;
     return p;
+}
+
+/* Scan the original source after describe() has resolved the typedef name.
+ * Keep declarations intact for display, including arrays and callback types. */
+static char *doc_text(char *start, char *end) {
+    char *p = start + 2;
+    if (*p == '*' || *p == '/') p++;
+    if (start[1] == '*' && end - start >= 4) end -= 2;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    while (end > p && isspace((unsigned char)end[-1])) end--;
+    return strndup(p, end > p ? (size_t)(end - p) : 0);
+}
+
+/* Find the declarator, ignoring names inside array bounds, nested aggregates
+ * and parameter lists. A comma starts a new declarator with the same type. */
+static Symbol *c_fields(Symbol *last, Symbol *type, char *sig, unsigned line, const char *doc) {
+    int depth = 0;
+    char *name = NULL, *end = NULL;
+    bool width = false;
+    for (char *p = sig;;) {
+        if (!*p || (!depth && *p == ',')) {
+            if (name && name != sig) {
+                char *id = strndup(name, end - name);
+                Symbol *field = add(&last->next, "field", id, type->name, line);
+                free(id);
+                field->signature = strdup(sig);
+                field->comment = strdup(doc ? doc : "");
+                last = field;
+            }
+            if (!*p) return last;
+            name = NULL;
+            width = false;
+        } else if (*p == '"' || *p == '\'') {
+            p = skip_literal(p);
+            continue;
+        } else if (*p == '/' && (p[1] == '/' || p[1] == '*')) {
+            p = skip_comment(p);
+            continue;
+        } else if (strchr("([{", *p)) {
+            if (!depth && *p == '(' && *skip_space(p + 1) == '*') {
+                char *fn = skip_space(skip_space(p + 1) + 1);
+                if (identifier(fn) != fn) {
+                    name = fn;
+                    end = identifier(fn);
+                }
+            }
+            depth++;
+        } else if (strchr(")]}", *p)) {
+            if (depth) depth--;
+        } else if (!depth && *p == ':') {
+            width = true;
+        } else if (!depth && !width && identifier(p) != p) {
+            name = p;
+            p = end = identifier(p);
+            continue;
+        }
+        p++;
+    }
+}
+
+static void aggregate_fields(Symbol *type, char *line, unsigned n) {
+    char *p = line;
+    while (*p && *p != '{' && *p != ';') {
+        if (*p == '\n') n++;
+        p++;
+    }
+    if (*p != '{') return;
+    Symbol *last = type;
+    char *start = NULL, *doc = NULL;
+    unsigned first = n, previous = 0;
+    int depth = 0;
+    for (p++; *p;) {
+        if (*p == '\n') n++;
+        if (*p == '/' && (p[1] == '/' || p[1] == '*')) {
+            char *end = skip_comment(p);
+            if (!start) {
+                char *text = doc_text(p, end);
+                if (previous == n && last != type) {
+                    free(last->comment);
+                    last->comment = text;
+                } else {
+                    free(doc);
+                    doc = text;
+                }
+            }
+            while (p < end)
+                if (*p++ == '\n') n++;
+            continue;
+        }
+        if (!start && *p == '#') {
+            p += strcspn(p, "\n");
+            continue;
+        }
+        if (!start && !isspace((unsigned char)*p)) {
+            start = p;
+            first = n;
+        }
+        if (*p == '"' || *p == '\'') {
+            p = skip_literal(p);
+            continue;
+        }
+        if (*p == '{') depth++;
+        if (*p == '}') {
+            if (!depth) break;
+            depth--;
+        }
+        if (*p == ';' && !depth && start) {
+            if (p - start > 16384) {
+                start = NULL;
+                p++;
+                continue;
+            }
+            char *sig = strndup(start, p - start);
+            last = c_fields(last, type, sig, first, doc);
+            free(sig);
+            free(doc);
+            doc = start = NULL;
+            previous = n;
+        }
+        p++;
+    }
+    free(doc);
 }
 
 /* Index named C tags and typedefs, including anonymous aggregate bodies.
@@ -324,8 +533,9 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
     char *copy = strdup(m->source), *cursor = copy, *comment = NULL;
     unsigned n = 0, continuation = 0;
     const char *owner = "";
-    int depth = 0;
-    bool block = false;
+    int depth = 0, owner_depth = 0;
+    bool block = false, in_template = false;
+    size_t py_indent = 0;
     Symbol *current = m->symbols;
     Symbol **tail = &m->symbols;
     while (cursor && *cursor) {
@@ -336,7 +546,8 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
         char *p = trim(line);
         bool in_signature = continuation != 0;
         if (in_signature) continuation--;
-        if (block || !strncmp(p, "//", 2) || !strncmp(p, "/*", 2) || (lang == CF_LANG_PYTHON && *p == '#')) {
+        if (!in_template && (block || !strncmp(p, "//", 2) || !strncmp(p, "/*", 2) ||
+                             (lang == CF_LANG_PYTHON && *p == '#'))) {
             if (!block) {
                 block = p[1] == '*';
                 p += *p == '#' ? 1 : 2;
@@ -361,8 +572,13 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
             }
             continue;
         }
-        if (*p == '@' || !strncmp(p, "#[", 2)) continue;
-        if (lang == CF_LANG_PYTHON && *p && p == line) owner = "";
+        if (!in_template && (*p == '@' || !strncmp(p, "#[", 2))) continue;
+        if (lang == CF_LANG_PYTHON && *p) {
+            if (p == line) {
+                owner = "";
+                py_indent = 0;
+            } else if (*owner && !py_indent) py_indent = (size_t)(p - line);
+        }
         if (lang == CF_LANG_C && line == p) {
             while (*tail && (*tail)->comment)
                 tail = &(*tail)->next;
@@ -373,13 +589,48 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
         if (lang != CF_LANG_C) {
             while (*tail)
                 tail = &(*tail)->next;
-            if (!in_signature && (depth == 0 || (*owner && depth == 1)))
+            bool py_local = lang == CF_LANG_PYTHON && *owner && (size_t)(p - line) > py_indent;
+            if (!py_local && !in_template && !in_signature &&
+                (depth == 0 || (*owner && depth == owner_depth) || (lang == CF_LANG_VALA && !*owner)))
                 outline(tail, lang, p, n, owner, cursor, &continuation);
             current = *tail;
-            if (lang == CF_LANG_TS || lang == CF_LANG_JS || lang == CF_LANG_RUST || lang == CF_LANG_V) {
-                for (char *q = p; *q; q++)
-                    depth += (*q == '{') - (*q == '}');
-                if (depth <= 0) owner = "";
+            if (lang == CF_LANG_TS || lang == CF_LANG_JS || lang == CF_LANG_RUST ||
+                lang == CF_LANG_V || lang == CF_LANG_VALA) {
+                /* A class may have several declarations on a single line.
+                 * Only resume after a complete member at the class depth. */
+                bool script = lang == CF_LANG_TS || lang == CF_LANG_JS || lang == CF_LANG_VALA;
+                bool declaration = current && (!strcmp(current->kind, "class") ||
+                    !strcmp(current->kind, "interface") || !strcmp(current->kind, "struct"));
+                const char *scope = declaration ? current->name : owner;
+                int level = declaration ? depth + 1 : owner_depth;
+                int parens = 0;
+                for (char *q = p; *q;) {
+                    if (*q == '`') {
+                        in_template = !in_template;
+                        q++;
+                    } else if (in_template) {
+                        q += *q == '\\' && q[1] ? 2 : 1;
+                    } else if (*q == '\'' || *q == '"')
+                        q = skip_literal(q);
+                    else if (*q == '/' && (q[1] == '/' || q[1] == '*'))
+                        q = skip_comment(q);
+                    else {
+                        char c = *q++;
+                        parens += (c == '(') - (c == ')');
+                        depth += (c == '{') - (c == '}');
+                        if (script && *scope && !parens && depth == level &&
+                            ((declaration && c == '{') || c == ';' || c == '}')) {
+                            declaration = false;
+                            char *next = skip_space(q);
+                            if (identifier(next) != next) {
+                                while (*tail) tail = &(*tail)->next;
+                                outline(tail, lang, next, n, scope, cursor, &continuation);
+                                if (!current) current = *tail;
+                            }
+                        }
+                    }
+                }
+                if (depth < owner_depth) owner = "";
             }
         }
         /* A split declarator can lose its spelling span during preprocessing.
@@ -421,9 +672,12 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
             trim(current->signature);
             current->comment = comment ? comment : strdup("");
             comment = NULL;
-            if ((!strcmp(current->kind, "class") || !strcmp(current->kind, "interface")) &&
-                (lang == CF_LANG_PYTHON || depth > 0))
+            if ((!strcmp(current->kind, "class") || !strcmp(current->kind, "interface") ||
+                 (lang == CF_LANG_VALA && !strcmp(current->kind, "struct"))) &&
+                (lang == CF_LANG_PYTHON || depth > 0)) {
                 owner = current->name;
+                owner_depth = depth;
+            }
             current = current->next;
         }
         free(comment);
@@ -438,6 +692,20 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
     }
     free(comment);
     free(copy);
+    if (lang == CF_LANG_TS) {
+        for (Symbol *s = m->symbols; s; s = s->next)
+            if (!strcmp(s->kind, "method") && !strcmp(s->name, "constructor")) parameter_properties(s);
+    }
+    if (lang == CF_LANG_C) {
+        char *pos = m->source;
+        unsigned line = 1;
+        for (Symbol *s = m->symbols; s; s = s->next) {
+            if (strcmp(s->kind, "struct") && strcmp(s->kind, "union")) continue;
+            while (*pos && line < s->line)
+                if (*pos++ == '\n') line++;
+            aggregate_fields(s, pos, line);
+        }
+    }
 }
 
 typedef struct {
@@ -475,6 +743,7 @@ static void scan(Package *pkg, const char *path, bool target) {
     bool fragment = ext && !strcmp(ext, ".inc");
     bool header = ext && !strcmp(ext, ".h");
     if (fragment) lang = CF_LANG_C;
+    if (ext && !strcmp(ext, ".vapi")) lang = CF_LANG_VALA;
     if (lang == CF_LANG_AUTO && !target &&
         (!ext || (strcmp(ext, ".src") && strcmp(ext, ".def") && strcmp(ext, ".asm"))))
         return;

@@ -73,7 +73,32 @@ export class Sibling {
     assert methods[1]["signature"].endswith("): string")
     assert methods[1]["comment"] == "Format a value."
     fields = [s for s in json.loads(run("--format", "json", app)) if s["kind"] == "property"]
-    assert [(s["name"], s["owner"]) for s in fields] == [("state", "Model")]
+    assert [(s["name"], s["owner"]) for s in fields] == [
+        ("state", "Model"), ("profile", "Model"), ("mode", "Model")]
+    assert [s["line"] for s in fields] == [2, 4, 5]
+    (app / "Inline.ts").write_text("""export interface Hooks { name?: string; start(): void; stop?(): void; }
+export class Writer {
+    render() {
+        return `value: ${
+            this.name}`;
+    }
+    static count = 0;
+    end() {}
+}
+""")
+    assert [s["name"] for s in json.loads(run("query", "members", "Hooks", app))] == ["name", "start", "stop"]
+    assert [s["name"] for s in json.loads(run("query", "members", "Writer", app))] == ["render", "count", "end"]
+    (app / "Counter.vala").write_text("""namespace Demo {
+    public class Counter {
+        private int value;
+        public int total { get; set; }
+        public Counter (int initial) { value = initial; }
+        public void add (int n) { int local = n; value += local; }
+    }
+}
+""")
+    assert [s["name"] for s in json.loads(run("query", "fields", "Counter", app))] == ["value", "total"]
+    assert [s["name"] for s in json.loads(run("query", "methods", "Counter", app))] == ["Counter", "add"]
     theme = root / "theme.css"
     theme.write_text(":root { --accent: red }")
     run("--deps", "--css", theme, "-o", out, app)
@@ -109,10 +134,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert types[0]["comment"] == "Bounds." and types[0]["analysis"] == "outline"
     assert [s["name"] for s in json.loads(run("query", "enums", project))] == ["State"]
     assert [s["name"] for s in json.loads(run("query", "unions", project))] == ["Value"]
+    (project / "callbacks.h").write_text("""typedef struct {
+    /** Input buffer. */
+    const char *names[COUNT];
+    void (*notify)(int code, void *ctx); // Called once.
+    unsigned ready : 1;
+    struct { int x; int y; } point;
+} Callbacks;
+""")
+    fields = json.loads(run("query", "fields", "Callbacks", project))
+    assert [(s["name"], s["line"]) for s in fields] == [("names", 3), ("notify", 4), ("ready", 5), ("point", 6)]
+    assert fields[0]["comment"] == "Input buffer." and fields[1]["comment"] == "Called once."
+    assert fields[1]["signature"] == "void (*notify)(int code, void *ctx)"
+    assert not json.loads(run("query", "fields", "Handle", project))
     files = b"api.h\0body.inc\0types.h\0"
     args = [DOC, "--outline", "--files0"]
     data = subprocess.check_output(args + ["--format", "json", project], input=files)
-    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner", "Bounds", "State", "Value", "Handle", "get_handle"]
+    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner", "Bounds", "lo", "hi", "State", "Value", "integer", "real", "Handle", "get_handle"]
     assert subprocess.run(args + [project], input=b"../outside.c\0", capture_output=True).returncode
     subprocess.run(args + ["-o", project / "raw", project], input=files, check=True, stdout=subprocess.PIPE)
     sys.path.insert(0, str(ROOT / "tools"))
@@ -121,10 +159,10 @@ with tempfile.TemporaryDirectory() as tmp:
     page = (project / "packed/index.html").read_text()
     assert "excluded" not in page and "static int inner" not in page
     assert "data-names='inner'" in page
-    assert "data-names='struct:Bounds enum:State union:Value struct:Handle get_handle'" in page
+    assert "data-names='struct:Bounds field:Bounds.lo field:Bounds.hi enum:State union:Value field:Value.integer field:Value.real struct:Handle get_handle'" in page
     part = (project / "packed/part-0.js").read_text()
     unpacked = gzip.decompress(base64.b64decode(part.split("'")[1])).decode()
     assert "&lt;/section&gt;" in unpacked and "static int inner" in unpacked
     assert "excluded" not in unpacked
-    assert "<article id='m3S2'>" in unpacked and "href='#m3L5'" in unpacked
+    assert "<article id='m3S4'>" in unpacked and "href='#m3L5'" in unpacked
 print("CFDoc file selection, C outlines and offline compression OK")
