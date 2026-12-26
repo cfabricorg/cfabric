@@ -75,7 +75,7 @@ static bool rotate_counted_loop(uint32_t start, uint32_t hdr, uint32_t end, uint
     nodes[back].aux = invert_cc(nodes[test].aux);
     nodes[back].in0 = update;
     nodes[back].imm = nodes[hdr].imm;
-    nodes[test].flags |= FLAG_DEAD;
+    nodes[test] = (Node){OP_NOP, FLAG_DEAD, REG_NONE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0, 0};
     return true;
 }
 
@@ -122,7 +122,8 @@ static bool pass_loop_unroll(IPCore *core) {
         if (n.flags & FLAG_DEAD) { s_caller_map[i] = WIRE_NONE; continue; }
 
         if (n.op == OP_LABEL && s_opt_lbl_uses[n.imm] == 1 && out_cnt + 180 < INLINE_BUF_CAP) {
-            if (rotate && budget) rotated |= rotate_counted_loop(start, i, end, &budget);
+            bool just_rotated = rotate && budget && rotate_counted_loop(start, i, end, &budget);
+            rotated |= just_rotated;
             uint32_t hdr_lbl = (uint32_t)n.imm;
             uint32_t back = 0;
             uint32_t live_cnt = 0;
@@ -155,7 +156,9 @@ static bool pass_loop_unroll(IPCore *core) {
                 }
                 if (++live_cnt > 28) { ok = false; break; }
             }
-            if (ok && back > i + 1 && live_cnt >= 4) {
+            /* Tiny rotated loops already have a single branch. Four copies
+             * can lengthen the dependency chain without hiding latency. */
+            if (ok && back > i + 1 && live_cnt >= (just_rotated ? 12u : 4u)) {
                 const Node *bn = &g_cf.nodes[back];
                 bool is_imm_bnd = (bn->op == OP_BR_CMP_IMM);
                 int32_t imm_bnd = is_imm_bnd ? (int32_t)(int16_t)bn->next : 0;
