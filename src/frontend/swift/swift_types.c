@@ -769,21 +769,9 @@ int sw_parse_base_type(SwiftParser *p) {
             sw_die(line, "expected @Sendable function type");
         sw_next(&p->lex);
     }
-    SwLexer look = p->lex;
-    int callback = look.t.kind == SW_SYM && !strcmp(look.t.text, "(");
-    if (callback) {
-        sw_next(&look);
-        callback = look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
-    }
-    if (callback || sendable) {
-        sw_expect_sym(p, "(");
-        sw_expect_sym(p, ")");
-        sw_expect_sym(p, "->");
-        int result = sw_parse_type(p);
-        if (result != SW_TYPE_BOOL && result != SW_TYPE_INT)
-            sw_die(line, "callback result must be Bool or Int");
-        t = sw_type_intern(p, SW_T_CALLBACK, 0, result);
-    } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+    if (sendable && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")))
+        sw_die(line, "expected @Sendable function type");
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         sw_next(&p->lex);
         int elem = sw_parse_type(p);
         if (sw_accept_sym(p, ":")) {
@@ -801,20 +789,38 @@ int sw_parse_base_type(SwiftParser *p) {
         sw_next(&p->lex);
         int parts[SW_MAX_FIELDS];
         int n = 0;
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))
-            sw_die(line, "empty tuples are not in the subset");
-        for (;;) {
-            if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
-            parts[n++] = sw_parse_type(p);
-            if (!sw_accept_sym(p, ",")) break;
+        if (!sw_accept_sym(p, ")")) {
+            do {
+                if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+                parts[n++] = sw_parse_type(p);
+            } while (sw_accept_sym(p, ","));
+            sw_expect_sym(p, ")");
         }
-        sw_expect_sym(p, ")");
-        if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
-            for (int i = 0; i < n; i++)
-                if (sw_is_param(p, parts[i]))
-                    sw_die(line, "tuple with a generic type parameter is not in the S8a subset");
+        int async = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async");
+        if (async) sw_next(&p->lex);
+        if (sendable || async || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
+            if (n > 1) sw_die(line, "callbacks take at most one argument");
+            sw_expect_sym(p, "->");
+            int result;
+            if (async && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
+                sw_next(&p->lex);
+                result = sw_type_intern(p, SW_T_UNIT, 0, 0);
+            } else {
+                result = sw_parse_type(p);
+                if (result != SW_TYPE_BOOL && result != SW_TYPE_INT)
+                    sw_die(line, "callback result must be Bool, Int or async Void");
+            }
+            if (async) result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_ASYNC, result);
+            /* Zero means no parameter. Int itself has type id zero. */
+            t = sw_type_intern(p, SW_T_CALLBACK, n ? parts[0] + 1 : 0, result);
+        } else {
+            if (p->generic_decl >= 0 || p->generic_type_decl >= 0) {
+                for (int i = 0; i < n; i++)
+                    if (sw_is_param(p, parts[i]))
+                        sw_die(line, "tuple with a generic type parameter is not in the S8a subset");
+            }
+            t = sw_tuple_type(p, parts, n, line);
         }
-        t = sw_tuple_type(p, parts, n, line);
     } else {
         if (p->lex.t.kind != SW_ID)
             sw_die(line, "expected a type name");

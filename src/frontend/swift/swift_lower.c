@@ -185,17 +185,19 @@ uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line) {
 
 
 /* The return buffer carries the result, then inout payloads in call order. */
-SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
-                          unsigned nf, int ret_type, SwVar **borrowed,
-                          unsigned nborrow, int line) {
+static SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target,
+                            const uint16_t *flat, unsigned nf, int ret_type,
+                            SwVar **borrowed, unsigned nborrow, int line) {
     if (nf > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
     for (unsigned i = 0; i < nf; i++) {
         uint16_t arg = sw_node(OP_ARG, 0, (uint8_t)i, flat[i], WIRE_NONE,
                                WIRE_NONE, 8);
         g_cf.nodes[arg].next = UINT16_MAX;
     }
-    uint16_t call = sw_node(OP_CORE_CALL, 0, (uint8_t)nf, WIRE_NONE,
-                            WIRE_NONE, WIRE_NONE, (int32_t)core);
+    int indirect = target != WIRE_NONE;
+    uint16_t call = sw_node(indirect ? OP_CALL_IND : OP_CORE_CALL, 0, (uint8_t)nf,
+                            target, WIRE_NONE, WIRE_NONE, indirect ? 1 : (int32_t)core);
+    if (indirect) g_cf.nodes[call].next = 0;
     p->core->has_calls = true;
     SwVal r;
     memset(&r, 0, sizeof(r));
@@ -226,6 +228,16 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
 }
 
 
+
+SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
+                   unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line) {
+    return sw_call_target(p, core, WIRE_NONE, flat, nf, ret_type, borrowed, nborrow, line);
+}
+
+SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line) {
+    SwVal r = sw_call_target(p, 0, target, arg.w, arg.n, result, NULL, 0, line);
+    return sw_effect_result(p, r, p->try_mode, line);
+}
 
 uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat,
                             unsigned nf, int line) {

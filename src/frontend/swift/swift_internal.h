@@ -642,6 +642,7 @@ void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
                        SwVar **borrowed, unsigned *nborrow, int line);
+SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line);
 SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
 uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int line);
 uint16_t sw_glob_addr(uint32_t off);

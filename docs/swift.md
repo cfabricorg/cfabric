@@ -327,9 +327,11 @@ resolution still require the target to be known. Generic aliases are unsupported
 
 ## Function references on macOS
 
-Named, noncapturing free functions of type `() -> Bool` or `() -> Int`
-can be passed as arguments, stored in dictionaries and called directly
-or through `callback?()`. Parameters may use `@escaping` and `@Sendable`.
+Named, noncapturing free functions can take zero or one argument and
+return `Bool` or `Int`. Async references also support `Void`, including
+`@Sendable (ProviderEvent) async -> Void`. Calling them requires `await`.
+Scalar callbacks support optional invocation. Parameters may use `@escaping`
+and `@Sendable`.
 The frontend does not check actor isolation or support captured environments.
 
 ## Task-local values on macOS

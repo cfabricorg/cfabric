@@ -648,9 +648,21 @@ print(h.invoke(1))
 print(h.invoke(2))
 print(h.invoke(3))
 print(run(accept))
+public enum ProviderEvent: Sendable { case update(Int) }
+public typealias ProviderEventHandler = @Sendable (ProviderEvent) async -> Void
+func handle(_ event: ProviderEvent) async {
+    switch event { case .update(let value): print(value) }
+}
+func dispatch(_ cb: @escaping ProviderEventHandler, _ event: ProviderEvent) async {
+    await cb(event)
+}
+func twice(_ n: Int) async -> Int { return n * 2 }
+func runAsync(_ cb: (Int) async -> Int) async -> Int { return await cb(21) }
+await dispatch(handle, ProviderEvent.update(17))
+print(await runAsync(twice))
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\nfalse\ntrue\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\nfalse\ntrue\n17\n42\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "callbacks.swift"
         exe = Path(tmp) / "callbacks"
@@ -659,6 +671,9 @@ print(run(accept))
         assert native.returncode == 0, native.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
     for invalid in (source.replace("accept() -> Bool { true }", "accept() -> Int { 1 }"),
+                    source.replace("await cb(event)", "cb(event)"),
+                    source.replace("cb(event)", "cb(42)"),
+                    source.replace("runAsync(twice)", "runAsync(handle)"),
                     "func f(_ x: @escaping Int) { print(x) }"):
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr

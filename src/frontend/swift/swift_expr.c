@@ -2295,11 +2295,17 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
             SwFunc *fn = sw_func(p, tok.text);
-            if (fn && !fn->is_extern && !fn->nparams && fn->has_result &&
-                (fn->ret_type == SW_TYPE_BOOL || fn->ret_type == SW_TYPE_INT)) {
+            if (fn && !fn->is_extern && !fn->inout_mask && fn->nparams <= 1) {
+                SwType ret = p->types[fn->ret_type];
+                int async = ret.kind == SW_T_EFFECT_RESULT && ret.ref == SW_ASYNC;
+                int inner = async ? ret.inner : fn->ret_type;
+                if (!(async && p->types[inner].kind == SW_T_UNIT) &&
+                    (!fn->has_result || (inner != SW_TYPE_BOOL && inner != SW_TYPE_INT)))
+                    sw_die(line, "unsupported callback result for '%s'", tok.text);
                 if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
                     sw_die(line, "function references require native macOS");
-                int type = sw_type_intern(p, SW_T_CALLBACK, 0, fn->ret_type);
+                int param = fn->nparams ? fn->ptypes[0] + 1 : 0;
+                int type = sw_type_intern(p, SW_T_CALLBACK, param, fn->ret_type);
                 uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
                                            WIRE_NONE, WIRE_NONE, fn->core);
                 return (SwVal){.type = type, .n = 1, .w = {address}};
@@ -2321,7 +2327,6 @@ SwVal sw_primary(SwiftParser *p) {
 static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int line) {
     if (optional) sw_expect_sym(p, "?");
     sw_expect_sym(p, "(");
-    sw_expect_sym(p, ")");
     int type = optional ? p->types[value.type].inner : value.type;
     int result = p->types[type].inner;
     unsigned slot = 0;
@@ -2332,11 +2337,19 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
         sw_write_slot(slot, sw_const(0));
         sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, done);
     }
-    uint16_t call = sw_node(OP_CALL_IND, 0, 0, value.w[optional], WIRE_NONE, WIRE_NONE, 1);
-    g_cf.nodes[call].next = 0;
-    p->core->has_calls = true;
-    if (!optional) return (SwVal){.type = result, .n = 1, .w = {call}};
-    sw_write_slot(slot, call);
+    SwVal arg = {0};
+    int param = p->types[type].ref - 1;
+    if (param >= 0) {
+        arg = sw_convert(p, sw_expr(p, 1), param, line);
+        if (arg.n != sw_type_nvals(p, param)) sw_die(line, "wrong callback argument shape");
+    }
+    sw_expect_sym(p, ")");
+    SwVal call = sw_call_callback(p, value.w[optional], arg, result, line);
+    if (!optional) return call;
+    if (call.type == SW_TYPE_VOID)
+        sw_die(line, "optional async Void callbacks are unsupported");
+    result = call.type;
+    sw_write_slot(slot, call.w[0]);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, result),
                    .n = 2, .w = {value.w[0], sw_read_slot(slot)}};
