@@ -2248,6 +2248,9 @@ static RsExpr *parse_primary(RsParser *p) {
             ev->u.str_lit.len = 0;
             return ev;
         }
+        if (cur(p)->kind == RS_TOK_BANG && mg_text_eq(tok.text, tok.text_len, "format_args"))
+            cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                   "format_args! requires core::fmt::Arguments construction, which is not supported");
         if (cur(p)->kind == RS_TOK_BANG &&
             ((tok.text_len == 7 && memcmp(tok.text, "println", 7) == 0) ||
              (tok.text_len == 5 && memcmp(tok.text, "print", 5) == 0))) {

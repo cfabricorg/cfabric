@@ -2494,6 +2494,13 @@ def test_const_impl():
     """)
     error = run_rs("type A = B; type B = A; fn main() {}", expect_fail=True)
     assert "cyclic type alias" in error, error
+    err = run_rs("""
+        #[macro_export]
+        #[rustc_builtin_macro]
+        macro_rules! format_args { ($($arg:tt)*) => {} }
+        fn main() { let args = crate::format_args!("{:#x}", 42); }
+    """, expect_fail=True)
+    assert "core::fmt::Arguments" in err, err
     run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
