@@ -792,6 +792,41 @@ def feature_manifest(name, features, extra=""):
     )
 
 
+def test_feature_query():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        manifest = feature_manifest("demo", """
+[features]
+default = ["fast"]
+fast = { requires = ["core"], description = 'A "fast" mode', category = "speed" }
+core = []
+small = { conflicts = ["core"] }
+""")
+        write_project(tmp, manifest)
+        for language in ("rust", "python", "swift"):
+            (tmp / "cfabric.toml").write_text(manifest.replace('"rust"', f'"{language}"'))
+            res = run(["features", "--json"], cwd=tmp)
+            assert res.returncode == 0, res.stderr
+            data = json.loads(res.stdout)
+            assert data["total"] == 3 and data["enabled_count"] == 2
+            fast, core, small = data["features"]
+            assert fast["requires"] == ["core"] and fast["category"] == "speed"
+            assert fast["description"] == 'A "fast" mode'
+            assert core["dependents"] == ["fast"] and core["default"]
+            assert not small["enabled"] and small["conflicts"] == ["core"]
+            assert run(["features", "-nf", "small", "-q"], cwd=tmp).stdout == "small\n"
+            res = run(["features", "-f", "small"], cwd=tmp)
+            assert res.returncode and "conflicts with" in res.stderr, res.stderr
+        write_project(tmp, manifest, source="""
+#[cfg(feature = "core")]
+fn main() -> i32 { 0 }
+""")
+        res = run(["build", "-nf", "fast"], cwd=tmp)
+        assert res.returncode == 0, res.stderr
+        res = run(["build", "--all-features"], cwd=tmp)
+        assert res.returncode and "conflicts with" in res.stderr, res.stderr
+
+
 def test_check_features():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3954,6 +3989,7 @@ def main():
         test_rust_source_sysroot,
         test_rust_macro_crate_origin,
         test_path_dependencies_and_crate_namespaces,
+        test_feature_query,
         test_check_features,
         test_test_harness,
         test_targets_wasm_and_verilog,

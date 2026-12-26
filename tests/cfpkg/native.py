@@ -184,6 +184,15 @@ int main(void) {
     return result;
 }
 """)
+    assert run("features", "-d", "-q").stdout == "trace\n"
+    assert run("features", "-e", "-q").stdout == "ui\ncolor-mode\n"
+    assert run("features", "-nf", "trace", "-a", "-q").stdout == "ui\ntrace\ncolor-mode\n"
+    assert "ui (*)" in run("features", "--tree", "ui").stdout
+    assert "color.c" in run("features", "color-mode").stdout
+    for name, status in (("trace", 1), ("missing", 1), ("ui", 0)):
+        result = run("features", "--has", name, expected=status)
+        assert not result.stdout and not result.stderr
+    run("features", "--has", "color-mode", "--no-features=color-mode", expected=1)
     run("run", expected=3)
     run("r", "-f", "trace", expected=7)
     run("r", "-n", "-f", "trace", expected=4)
@@ -202,6 +211,9 @@ int main(void) {
     assert "both enabled and disabled" in run(
         "build", "--features", "ui", "--no-features", "ui", expected=1).stderr
     original = manifest.read_text()
+    manifest.write_text(original.replace("trace = []", 'trace = { conflicts = ["color-mode"] }'))
+    for command in ("build", "features"):
+        assert "conflicts with" in run(command, "-f", "trace", expected=1).stderr
     manifest.write_text(original.replace("trace = []", "color_mode = []"))
     assert "ambiguous feature macro" in run("build", expected=1).stderr
     manifest.write_text(original.replace("trace = []", 'trace = ["typo"]'))
@@ -276,6 +288,15 @@ def test_frontends():
     def plan(*options):
         return run("build", "--bin", "cfabric", "--dry-run", *options).stderr
 
+    assert "required by swift" in run("features", "-nf", "swift").stdout
+    assert "swift" in run("features", "--reverse", "c").stdout
+    result = json.loads(run("features", "-nf", "swift", "-j").stdout)
+    assert [f["name"] for f in result["features"]] == ["c", "swift"]
+    swift = result["features"][1]
+    assert "CF_FRONTEND_SWIFT=1" in swift["defines"]
+    assert "src/frontend/swift/*.c" in swift["sources"]
+    assert "requires 'c'" in run("features", "-nf", "swift", "--no-features", "c",
+                                expected=1).stderr
     default = plan()
     assert default == plan("--all-features")
     assert "-DCF_FRONTEND_TYPED_FORTH=1" in default
