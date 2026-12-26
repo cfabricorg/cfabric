@@ -1,0 +1,37 @@
+# C vs Rust four-way example matrix (ARM64 native)
+
+Process startup subtracted from compiled-binary runs: clang -O3 2.40 ms, rustc -O 2.77 ms. CFabric runs are in-process `--stats` `exec` (min of 7), no startup included.
+
+## Four-way matrix
+
+| Example | CFabric C comp (`-c`) | CFabric C run | Clang -O3 comp (`-c`) | Clang -O3 run* | CFabric Rust comp (`-o`) | CFabric Rust run | rustc -O comp (`-o`) | rustc -O run* | CF-Rust vs rustc-O | CF-C vs Clang-O3 | CF-Rust vs CF-C |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| raytracer | 5.88 ms | 2.390 ms | 44.1 ms | 2.820 ms | 15.31 ms | 176.726 ms | 126.6 ms | 2.551 ms | 69.28x | 0.85x | 73.94x |
+| sort_merge | 8.13 ms | 4.224 ms | 64.7 ms | 4.724 ms | 15.11 ms | 21.400 ms | 159.3 ms | 6.515 ms | 3.28x | 0.89x | 5.07x |
+| sort_quick | 5.49 ms | 7.694 ms | 47.0 ms | 8.799 ms | 14.62 ms | 27.083 ms | 134.2 ms | 8.299 ms | 3.26x | 0.87x | 3.52x |
+| sudoku | 7.18 ms | 1.954 ms | 72.2 ms | 2.936 ms | 15.65 ms | 173.076 ms | 148.6 ms | 2.566 ms | 67.46x | 0.67x | 88.58x |
+| sudoku_dlx | 9.24 ms | 4.197 ms | 202.1 ms | 4.013 ms | 23.44 ms | 25.071 ms | 305.6 ms | 3.362 ms | 7.46x | 1.05x | 5.97x |
+| **geomean** | **7.05 ms** | — | **72.2 ms** | — | **16.55 ms** | — | **165.1 ms** | — | **13.02x** | **0.86x** | **14.75x** |
+
+<sub>* compiled-binary run = min of 25 process runs minus the startup floor (clang -O3 2.40 ms, rustc -O 2.77 ms); CFabric run = in-process `exec` (min of 7).</sub>
+
+## Executable size
+
+| Example | Clang -O3 C exe | rustc -O Rust exe | CFabric Rust exe (`-o`) | CF-Rust / rustc-O |
+| :--- | ---: | ---: | ---: | ---: |
+| raytracer | 32 KB | 442 KB | 70 KB | 0.16x |
+| sort_merge | 32 KB | 442 KB | 70 KB | 0.16x |
+| sort_quick | 32 KB | 426 KB | 70 KB | 0.17x |
+| sudoku | 32 KB | 442 KB | 70 KB | 0.16x |
+| sudoku_dlx | 49 KB | 459 KB | 265 KB | 0.58x |
+| **geomean** | **35.6 KB** | **442.6 KB** | **92.0 KB** | **0.21x** |
+
+## Differential output gate (stdout vs clang -O3 C reference)
+
+| Example | CFabric C | CFabric Rust (JIT + `-o`) | rustc -O |
+| :--- | :---: | :---: | :---: |
+| raytracer | match | match | match |
+| sort_merge | match | match | match |
+| sort_quick | match | match | match |
+| sudoku | match | match | match |
+| sudoku_dlx | match | match | match |

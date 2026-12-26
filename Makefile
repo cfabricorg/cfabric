@@ -202,7 +202,7 @@ endif
         test-windows test-macho test-elf-vm test-bsd-vm clean-bsd-vm clean-elf-vm test-sqlite test-8086 test-8086-emu test-8086-dosbox 8086-example \
         test-dos32 test-dos32-dosbox test-console-images gb-dos dos32-mandelbrot dos32-mandelbrot-run \
         golden golden-check bench bench-rv64 bench-wasm bench-wasm-cfabric \
-        bench-examples bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
+        bench-examples bench-c-rust bench-compile bench-par bench-doom bench-gpu bench-gpu-examples bench-gpu-batch bench-gpu-compile profile-gpu-compile specialize-gpu-compile bench-cpu-gpu-parallel bench-cpu-gpu-parallel-hip bench-gpu-kernels bench-gpu-all-kernels bench-cpu-gpu-matrix bench-pi-digits \
         demo-tigr demo-tigr-window demo-tigr-cocoa demo-tigr-pong \
         demo-juggler demo-juggler-ham demo-gameboy demo-gameboy-wasm \
         demo-gameboy-web demo-gameboy-web-serve fpga-mosaic netlist-graph \
@@ -1072,6 +1072,11 @@ bench-wasm-cfabric:
 
 bench-examples: all
 	python3 bench/examples_matrix.py
+
+# Four-way flagship example matrix: the five examples/c programs and their
+# bench/rust ports through CFabric C, Clang -O3 C, CFabric Rust and rustc -O.
+bench-c-rust: all
+	python3 bench/bench_c_vs_rust.py
 
 bench-compile: all
 	python3 bench/compile_matrix.py
