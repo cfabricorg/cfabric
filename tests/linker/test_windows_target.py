@@ -174,6 +174,9 @@ int c(int x) {return b(x);}
     rel = run([LLVM_READOBJ, "--coff-basereloc", arm])
     sites = [int(s, 16) for s in re.findall(r"Type: DIR64\s+Address: (0x\w+)", rel.stdout)]
     assert len(set(sites)) == 600 and len({s >> 12 for s in sites}) == 2, rel.stderr
+    tls = build("i386", "tls32.dll", "__thread int counter=5; int bump(void){return ++counter;}", "-shared")
+    exports = run([LLVM_READOBJ, "--coff-exports", tls])
+    assert "Name: bump" in exports.stdout and "Name: counter" not in exports.stdout
     stub = entry(build("i386", "init32.dll", "int g=4; int *p=&g;", "-shared"))
     assert stub.startswith(bytes.fromhex("83 7c 24 08 01 0f 85 05 00 00 00 e8"))
     assert stub[16:24] == bytes.fromhex("b8 01 00 00 00 c2 0c 00")

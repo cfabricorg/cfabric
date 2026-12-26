@@ -582,7 +582,7 @@ static int xg_write_pe(X86Agg *agg, const char *path, bool dll) {
         exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
         if (!exports) cf_die(0, "out of memory");
         for (uint32_t i = 0; i < agg->nsym; i++) {
-            if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
+            if (!agg->sym[i].is_export || agg->sym[i].is_static || agg->sym[i].is_tls) continue;
             const char *name = agg->sym[i].name;
             if (!strncmp(name, "cf.", 3) || !strncmp(name, ".L", 2)) continue;
             if (name[0] == '_' && name[1] == '_' && !strncmp(name, "__cf_", 5)) continue;
