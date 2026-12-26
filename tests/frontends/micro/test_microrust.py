@@ -2488,6 +2488,13 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        fn read(x: later::Value) -> i32 { x }
+        mod later { pub type Value = Inner; type Inner = i32; }
+        fn main() -> i32 { read(42) - 42 }
+    """)
+    error = run_rs("type A = B; type B = A; fn main() {}", expect_fail=True)
+    assert "cyclic type alias" in error, error
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

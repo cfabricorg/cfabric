@@ -42,6 +42,8 @@ typedef struct {
     int origin;        /* 0 declared, 1 imported alias */
     int line;
     int col;
+    RsLexer *alias_source;
+    struct RsTypeAlias *alias_type;
 } RsMgItem;
 
 typedef struct {
@@ -1158,6 +1160,11 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "type alias name");
             mg_add_decl(mod, module_id, name.text, name.text_len,
                         RS_MG_ITEM_ALIAS, vis, name.span.line, name.span.col, -1);
+            if (mcur(&lex)->kind == RS_TOK_EQ) {
+                RsMgItem *alias = &s_mg.items[s_mg.item_count - 1];
+                alias->alias_source = rs_alloc(&mod->arena, sizeof(lex));
+                *alias->alias_source = lex;
+            }
             mskip_to_semi(&lex);
             continue;
         }

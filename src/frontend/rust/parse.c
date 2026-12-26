@@ -72,18 +72,15 @@ static RsTok expect(RsParser *p, RsTokKind kind) {
 
 static void push_struct(RsModule *mod, RsStructDef sd);
 static void push_enum(RsModule *mod, RsEnumDef ed);
-typedef struct {
-    const char *name;
-    size_t len;
+typedef struct RsTypeAlias {
     RsTypeKind type;
     int struct_id;
     RsTypeKind elem_type;
     int elem_struct_id;
     size_t array_len;
+    bool resolving;
 } RsTypeAlias;
 
-static RsTypeAlias s_type_aliases[64];
-static size_t s_type_alias_count = 0;
 static const char *s_impl_self_name = NULL;
 static const RsTypeParam *s_active_tps = NULL;
 static size_t s_active_tp_count = 0;
@@ -145,6 +142,53 @@ static void push_const(RsModule *mod, RsConstDef cd);
 static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
                                   RsTypeKind *out_elem_type, int *out_elem_sid,
                                   size_t *out_arr_len);
+
+/* Resolve an alias once, in its declaration scope, even when it is
+ * first referenced from an earlier module or a generic function. */
+static const RsTypeAlias *resolve_alias(RsModule *mod, const char *name, size_t len, RsSpan span) {
+    RsMgItem *item = NULL;
+    for (int i = 0; i < s_mg.item_count; i++) {
+        RsMgItem *candidate = &s_mg.items[i];
+        if (!candidate->origin && candidate->kind == RS_MG_ITEM_ALIAS &&
+            candidate->mlen == len && !memcmp(candidate->mangled, name, len)) {
+            item = candidate;
+            break;
+        }
+    }
+    if (!item || !item->alias_source)
+        cf_micro_diag_error_at(span.line, span.col, "expected non-generic alias '%.*s'", (int)len, name);
+    if (item->alias_type) {
+        if (item->alias_type->resolving)
+            cf_micro_diag_error_at(span.line, span.col, "cyclic type alias '%.*s'", (int)len, name);
+        return item->alias_type;
+    }
+    RsTypeAlias *alias = rs_alloc(&mod->arena, sizeof(*alias));
+    item->alias_type = alias;
+    alias->resolving = true;
+    alias->struct_id = alias->elem_struct_id = -1;
+    RsParser source = {.lex = *item->alias_source, .mod = mod};
+    int saved = s_parse_module_id;
+    size_t nt = s_active_tp_count, nf = s_active_fn_tp_count;
+    const char *self = s_impl_self_name;
+    RsBlockImport *imports = s_block_imports;
+    s_parse_module_id = item->home_module;
+    s_impl_self_name = NULL;
+    s_block_imports = NULL;
+    s_active_tp_count = s_active_fn_tp_count = 0;
+    cf_micro_diag_set_source("rust", s_mg.modules[item->home_module]->path, source.lex.src);
+    expect(&source, RS_TOK_EQ);
+    alias->type = parse_type_full(&source, &alias->struct_id, &alias->elem_type,
+                                  &alias->elem_struct_id, &alias->array_len);
+    expect(&source, RS_TOK_SEMI);
+    alias->resolving = false;
+    s_parse_module_id = saved;
+    s_impl_self_name = self;
+    s_block_imports = imports;
+    s_active_tp_count = nt;
+    s_active_fn_tp_count = nf;
+    cf_micro_diag_set_source("rust", s_mg.modules[saved]->path, s_mg.modules[saved]->source);
+    return alias;
+}
 
 static int mangle_type_suffix(const RsModule *mod, char *buf, size_t cap,
                               RsTypeKind ty, int sid) {
@@ -693,19 +737,12 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         }
     }
     if (resolved_kind == RS_MG_ITEM_ALIAS) {
-        for (size_t ai = 0; ai < s_type_alias_count; ai++) {
-            if (s_type_aliases[ai].len == resolved_len &&
-                memcmp(s_type_aliases[ai].name, resolved_name,
-                       resolved_len) == 0) {
-                if (out_struct_id) *out_struct_id = s_type_aliases[ai].struct_id;
-                if (out_elem_type) *out_elem_type = s_type_aliases[ai].elem_type;
-                if (out_elem_sid) *out_elem_sid = s_type_aliases[ai].elem_struct_id;
-                if (out_arr_len) *out_arr_len = s_type_aliases[ai].array_len;
-                return s_type_aliases[ai].type;
-            }
-        }
-        cf_micro_diag_error_at(id.span.line, id.span.col,
-                               "type alias '%s' is not defined", raw_path);
+        const RsTypeAlias *alias = resolve_alias(p->mod, resolved_name, resolved_len, id.span);
+        if (out_struct_id) *out_struct_id = alias->struct_id;
+        if (out_elem_type) *out_elem_type = alias->elem_type;
+        if (out_elem_sid) *out_elem_sid = alias->elem_struct_id;
+        if (out_arr_len) *out_arr_len = alias->array_len;
+        return alias->type;
     }
     if (!resolved_name && !is_self_type) {
         RsTypeKind prim = rs_parse_type_name(id.text, id.text_len);
@@ -1158,30 +1195,25 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
             return 1;
         }
         if (res.kind == RS_MG_ITEM_ALIAS) {
-            for (size_t ai = 0; ai < s_type_alias_count; ai++) {
-                if (s_type_aliases[ai].len != res.mlen ||
-                    memcmp(s_type_aliases[ai].name, res.mangled, res.mlen) != 0)
-                    continue;
-                RsTypeKind kind = s_type_aliases[ai].type;
-                int sid = s_type_aliases[ai].struct_id;
-                *out_kind = kind;
-                *out_sid = sid;
-                if (kind == RS_TY_STRUCT && sid >= 0 &&
-                    (size_t)sid < p->mod->struct_count) {
-                    *out_name = p->mod->structs[sid].name;
-                    *out_len = p->mod->structs[sid].name_len;
-                } else if (kind == RS_TY_ENUM && sid >= 0 &&
-                           (size_t)sid < p->mod->enum_count) {
-                    *out_name = p->mod->enums[sid].name;
-                    *out_len = p->mod->enums[sid].name_len;
-                } else {
-                    const char *tn = rs_type_name(kind);
-                    *out_name = tn;
-                    *out_len = strlen(tn);
-                }
-                return 1;
+            const RsTypeAlias *alias = resolve_alias(p->mod, res.mangled, res.mlen, span);
+            RsTypeKind kind = alias->type;
+            int sid = alias->struct_id;
+            *out_kind = kind;
+            *out_sid = sid;
+            if (kind == RS_TY_STRUCT && sid >= 0 &&
+                (size_t)sid < p->mod->struct_count) {
+                *out_name = p->mod->structs[sid].name;
+                *out_len = p->mod->structs[sid].name_len;
+            } else if (kind == RS_TY_ENUM && sid >= 0 &&
+                       (size_t)sid < p->mod->enum_count) {
+                *out_name = p->mod->enums[sid].name;
+                *out_len = p->mod->enums[sid].name_len;
+            } else {
+                const char *tn = rs_type_name(kind);
+                *out_name = tn;
+                *out_len = strlen(tn);
             }
-            return 0;
+            return 1;
         }
         return 0;
     }
@@ -5567,21 +5599,11 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             cur(p)->text_len == 4 && memcmp(cur(p)->text, "type", 4) == 0) {
             advance(p);
             RsTok aname = expect(p, RS_TOK_ID);
-            expect(p, RS_TOK_EQ);
-            int asid = -1, aesid = -1;
-            RsTypeKind aety = RS_TY_INFER;
-            size_t aalen = 0;
-            RsTypeKind aty = parse_type_full(p, &asid, &aety, &aesid, &aalen);
-            expect(p, RS_TOK_SEMI);
-            if (s_type_alias_count < 64) {
-                size_t amlen = 0;
-                const char *amangled = mg_mangle_decl(p->mod, s_parse_module_id,
-                                                      aname.text, aname.text_len,
-                                                      &amlen);
-                s_type_aliases[s_type_alias_count++] = (RsTypeAlias){
-                    amangled, amlen, aty, asid, aety, aesid, aalen
-                };
-            }
+            size_t len = 0;
+            const char *name = mg_mangle_decl(p->mod, s_parse_module_id, aname.text,
+                                               aname.text_len, &len);
+            (void)resolve_alias(p->mod, name, len, aname.span);
+            skip_parser_until_semi(p);
             continue;
         }
         if (cur(p)->kind == RS_TOK_STRUCT ||
@@ -6713,7 +6735,6 @@ static void reset_parse_state(void) {
     s_block_fns = NULL;
     s_closure_seq = 0;
     s_parse_local_count = 0;
-    s_type_alias_count = 0;
     s_impl_assoc_count = 0;
     s_impl_self_name = NULL;
     s_impl_self_len = 0;
