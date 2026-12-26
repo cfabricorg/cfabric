@@ -1559,6 +1559,7 @@ static SwVal sw_duration(SwiftParser *p, int line) {
 }
 
 static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
+    if (item->task_local) return sw_task_value(p, item, 0, line);
     if (item->type == SW_TYPE_STRING)
         return sw_string_value(p, item->literal.text, (int)item->literal.value, line);
     return (SwVal){.type = item->type, .n = 1, .w = {sw_const(item->literal.value)}};
@@ -1850,10 +1851,15 @@ SwVal sw_primary(SwiftParser *p) {
             int owner = en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : -1;
             if (owner >= 0) {
                 sw_next(&p->lex);
+                int projected = sw_accept_sym(p, "$");
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected a static member name");
                 SwToken member = p->lex.t;
                 sw_next(&p->lex);
                 SwStaticLet *item = sw_static_let(p, owner, member.text);
+                if (projected) {
+                    if (!item || !item->task_local) sw_die(line, "expected a task-local property");
+                    return sw_task_value(p, item, 1, line);
+                }
                 if (item) return sw_static_value(p, item, line);
                 if (strlen(tok.text) + strlen(member.text) + 1 < 48) {
                     char qualified[48];

@@ -251,6 +251,55 @@ print(w.take(k) ?? -1)
         assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
 
 
+def check_task_locals():
+    if sys.platform != "darwin":
+        return
+    source = """struct Scope: Sendable {
+    @TaskLocal static var current: Scope?
+    let id: Int
+}
+enum Policy {
+    @TaskLocal public static var active = false
+    @TaskLocal static var count = 7
+}
+func readID() -> Int {
+    let scope = Scope.current
+    return scope == nil ? -1 : scope!.id
+}
+func nested() -> Int {
+    print(readID())
+    let inner = Scope.$current.withValue(Scope(id: 9)) { readID() }
+    print(inner)
+    return readID()
+}
+func readPolicy() async -> Bool { Policy.active }
+print(readID())
+let result = Scope.$current.withValue(Scope(id: 4)) { nested() }
+print(result)
+print(readID())
+let active = await Policy.$active.withValue(true) { await readPolicy() }
+print(active)
+print(Policy.active)
+print(Policy.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-1\n4\n9\n4\n-1\ntrue\nfalse\n7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "scope.swift"
+        exe = Path(tmp) / "scope"
+        path.write_text(source)
+        native = compiler("-o", exe, path)
+        assert native.returncode == 0, native.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid, error in (
+        ("enum Scope { @TaskLocal static var value: Int }", "needs a default"),
+        ("struct Scope { @TaskLocal var name: String? }", "expected 'static'"),
+        ("enum Scope { static let id = 1 }; print(Scope.$id)", "expected a task-local property"),
+    ):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_continuations():
     if sys.platform != "darwin":
         return
@@ -1243,6 +1292,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_task_locals()
     check_continuations()
     check_protocol_inheritance()
     check_value_arrays()

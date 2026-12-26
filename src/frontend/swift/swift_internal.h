@@ -31,6 +31,8 @@ typedef struct {
     int owner, type;
     char name[48];
     SwToken literal;
+    int task_local;
+    uint32_t offset;
 } SwStaticLet;
 
 
@@ -485,7 +487,7 @@ typedef struct {
     int in_top_level;
     int in_continuation;
     int in_locked_body;
-    int awaiting, try_mode;
+    int awaiting, try_mode, in_task_binding;
     int loop_depth;
     int in_actor_method;
     int in_mutating_method;
@@ -799,6 +801,7 @@ enum { SW_ASYNC = 1, SW_THROWS = 2 };
 void sw_cancel(SwiftParser *p, int line);
 SwVal sw_effect_result(SwiftParser *p, SwVal value, int mode, int line);
 int sw_continuation_type(SwiftParser *p, int line);
+SwVal sw_task_value(SwiftParser *p, SwStaticLet *item, int bind, int line);
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);
 SwVal sw_unary(SwiftParser *p);

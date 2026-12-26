@@ -40,6 +40,35 @@ static void store_word(uint16_t base, int offset, uint16_t value) {
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64() | MEM_AUX_VOLATILE, base, WIRE_NONE, value, offset);
 }
 
+/* Inline execution has one dynamic binding per key. Saved words belong
+ * to the calling frame, so nested calls can rebind the same property. */
+SwVal sw_task_value(SwiftParser *p, SwStaticLet *item, int bind, int line) {
+    SwVal value = {0};
+    if (bind) {
+        sw_expect_sym(p, ".");
+        expect(p, "withValue");
+        sw_expect_sym(p, "(");
+        value = sw_convert(p, sw_expr(p, 1), item->type, line);
+        sw_expect_sym(p, ")");
+        sw_expect_sym(p, "{");
+    }
+    uint16_t base = sw_glob_addr(item->offset);
+    SwVal old = {.type = item->type, .n = sw_type_nvals(p, item->type)};
+    for (int i = 0; i < old.n; i++) old.w[i] = load_word(base, i * 8);
+    if (!bind) return old;
+    for (int i = 0; i < old.n; i++) store_word(base, i * 8, value.w[i]);
+    (void)word(p, "return");
+    p->in_task_binding++;
+    SwVal result = sw_expr(p, 1);
+    p->in_task_binding--;
+    (void)sw_accept_sym(p, ";");
+    sw_expect_sym(p, "}");
+    for (int i = 0; i < old.n; i++) store_word(base, i * 8, old.w[i]);
+    result.lv_var = NULL;
+    result.lv_mem = 0;
+    return result;
+}
+
 static void require_wire(uint16_t condition, int line) {
     uint32_t ok = cf_new_label(line);
     sw_node(OP_BRNZ, 0, 0, condition, WIRE_NONE, WIRE_NONE, ok);
@@ -89,7 +118,7 @@ SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
 }
 
 void sw_cancel(SwiftParser *p, int line) {
-    if (p->in_locked_body || p->in_continuation)
+    if (p->in_task_binding || p->in_locked_body || p->in_continuation)
         sw_die(line, "cannot throw out of a nonthrowing closure");
     if (p->in_top_level) {
         uint16_t code = sw_const(1);

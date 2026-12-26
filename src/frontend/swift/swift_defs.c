@@ -102,8 +102,57 @@ SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name) {
     return NULL;
 }
 
+static int sw_task_local_decl(SwiftParser *p, int owner, int declare) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "TaskLocal")) return 0;
+    p->lex = look;
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "package")) sw_next(&p->lex);
+    else sw_access_modifier(p);
+    sw_expect_word(p, "static");
+    sw_expect_word(p, "var");
+    SwToken member = p->lex.t;
+    if (member.kind != SW_ID || strlen(member.text) >= 48)
+        sw_die(member.line, "expected task-local property name");
+    sw_next(&p->lex);
+    int type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
+    int64_t initial = 0;
+    if (sw_accept_sym(p, "=")) {
+        SwToken literal = p->lex.t;
+        if (literal.kind == SW_ID && !strcmp(literal.text, "nil") && sw_is_optional(p, type)) {
+            initial = 0;
+        } else if (literal.kind == SW_ID && (!strcmp(literal.text, "true") || !strcmp(literal.text, "false"))
+                   && (type < 0 || type == SW_TYPE_BOOL)) {
+            type = SW_TYPE_BOOL;
+            initial = !strcmp(literal.text, "true");
+        } else if (literal.kind == SW_INT && (type < 0 || type == SW_TYPE_INT)) {
+            type = SW_TYPE_INT;
+            initial = literal.value;
+        } else sw_die(member.line, "unsupported task-local default");
+        sw_next(&p->lex);
+    } else if (!sw_is_optional(p, type)) {
+        sw_die(member.line, "non-optional task-local property needs a default");
+    }
+    (void)sw_accept_sym(p, ";");
+    if (declare) {
+        if (sw_static_let(p, owner, member.text)) sw_die(member.line, "duplicate task-local property");
+        if (p->nstatic_lets == SW_MAX_STATIC_LETS) sw_die(member.line, "too many static properties");
+        SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+        item->owner = owner;
+        item->type = type;
+        item->task_local = 1;
+        item->literal.value = initial;
+        item->literal.line = member.line;
+        strcpy(item->name, member.text);
+    }
+    return 1;
+}
+
 /* Static constants have no instance offsets or initializer parameters. */
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
+        return sw_task_local_decl(p, owner, declare);
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
@@ -468,7 +517,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         sw_next(&p->lex);
         sw_expect_sym(p, ".");
         SwStaticLet *item = sw_static_let(p, sd->type_id, p->lex.t.text);
-        if (!item || p->lex.t.kind != SW_ID) sw_die(token.line, "expected a static constant");
+        if (!item || item->task_local || p->lex.t.kind != SW_ID) sw_die(token.line, "expected a static constant");
         token = item->literal;
         inferred = item->type;
     } else if (token.kind == SW_ID) {
@@ -1278,6 +1327,23 @@ void sw_resolve_protocols(SwiftParser *p) {
             if (sw_encoding_protocol(name)) sd->codable = 1;
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
+    }
+    /* Resolve widths after layout, including Scope.current: Scope?. */
+    for (int i = 0; i < p->nstatic_lets; i++) {
+        SwStaticLet *item = &p->static_lets[i];
+        if (!item->task_local) continue;
+        if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG) || p->actor_count)
+            sw_die(item->literal.line, "task locals require inline macOS execution without actors");
+        int n = sw_type_nvals(p, item->type);
+        if (n < 1 || n > SW_MAX_WIRES) sw_die(item->literal.line, "task-local value exceeds wire limit");
+        char name[48];
+        snprintf(name, sizeof(name), "__swift_task_local_%d", i);
+        item->offset = sw_global_alloc(p, name, 8 * n, 8, (CType){.base = TY_I64});
+        memset(g_cf.data_arena + item->offset, 0, 8 * n);
+        memcpy(g_cf.data_arena + item->offset, &item->literal.value, 8);
+        if (item->literal.value)
+            cf_record_global_initializer((GlobalInit){.data_off = item->offset,
+                .mem_kind = MEM_I64, .sym_kind = INIT_VALUE, .val = item->literal.value});
     }
     sw_resolve_extensions(p);
     sw_resolve_functions(p);

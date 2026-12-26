@@ -200,6 +200,14 @@ reserves the maximum size of the encoded value, allowing six bytes per input
 character for JSON escapes. Unsupported field encodings fail at compile time.
 Decoding and the Foundation binary ABI are unsupported.
 
+## Task-local values on macOS
+
+An `@TaskLocal static var` can have a nil optional default or an integer
+or Boolean literal default. `Scope.$current.withValue(value) { expression }`
+binds the property for nested calls and restores its previous value on
+exit. Async calls execute inline. The implementation uses one binding per
+key and does not support concurrent tasks or programs with actors.
+
 ## Async functions and checked continuations
 
 Free functions and concrete class methods can declare `async`, `throws` or
