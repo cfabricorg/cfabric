@@ -233,6 +233,13 @@ to compare bare matches with lexical loops using a constant or a scalar
 pattern on one concatenated C file. This mode also measures sparse starts
 and an escaped suffix. Compilation time is excluded.
 
+Use `--native --complex` to compare ripgrep, bgrep and compiled `grep.pl`
+on 23 source searches. The extra patterns locate definitions and regex API
+references, follow field accesses, check early exits and platform guards,
+and search for stale names after a rename. They also cover sparse and
+high-volume output. The benchmark checks each tool's counts or output
+against the others, including the case where a search finds nothing.
+
 Run `python3 bench/benchmark_cfperl_grep.py --compare-flags --runs 61`
 to time four builds of `grep.pl` on one snapshot. The benchmark compares
 the default build, `--syscalls`, [`--no-free`](linker.md#omitting-free-in-short-lived-programs)

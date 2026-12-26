@@ -23,6 +23,28 @@ PATTERNS = [
     ('Prefix control', '^static '),
     ('Keyword alternatives', '(return|break|continue)[ ;]'),
 ]
+EXTRA_PATTERNS = [
+    ('CFabric definitions', '^(static +)?(inline +)?[A-Za-z_][A-Za-z0-9_ *]+ +cf_[a-z0-9_]+[(]'),
+    ('Regex API references', 'cf_re_(compile|compile_ex|compile_plan|literal_bytes) *[(]'),
+    ('String helper references', 'cf_str_(eq|starts|ends|find|from)[a-z_]* *[(]'),
+    ('CLI flag checks', '(CLI_[A-Z_]+|g_cf[.]cli_flags) *[&|]'),
+    ('Early exits', '(if|while) *[(](!|[^)]*== *NULL).*([Rr]eturn|goto|exit)'),
+    ('Review markers', '(TODO|FIXME|HACK|XXX)[: (]'),
+    ('Sized memory operations', '(memcpy|memmove|memset) *[(][^;]*sizeof *[(]'),
+    ('Platform guards', '^ *# *(if|ifdef|ifndef|elif) +.*(__linux__|__APPLE__|_WIN32)'),
+    ('Stale symbol check', 'cf_re_(compile_legacy|compile_v1) *[(]'),
+    ('Conditional directives', '^ *# *(if|ifdef|ifndef|elif) +[A-Za-z_][A-Za-z0-9_]*'),
+    ('Function declarations', '^static (inline )?(const )?[A-Za-z_][A-Za-z_0-9]* +[*]?[a-z_][a-z_0-9]*[(]'),
+    ('Allocation calls', '(malloc|calloc|realloc|free) *[(][^;)]+[)]'),
+    ('Chained fields', '[A-Za-z_][A-Za-z0-9_]*->[A-Za-z_][A-Za-z0-9_]*(->|[.])[A-Za-z_][A-Za-z0-9_]*'),
+    ('Hex constants', '0[xX][0-9a-fA-F]+(ULL|LL|UL|U|L)?([,;)]| +[&|])'),
+    ('Compound conditions', '^ *(if|while) *[(].*(&&|[|][|]).*[)] *[{]?$'),
+    ('Simple returns', '^ *return +(-?[0-9]+|true|false|NULL|[a-z_][a-z0-9_]*); *$'),
+    ('Quoted strings', r'"(\\.|[^"\\])*"'),
+    ('Calls with commas', 'cf_[a-z0-9_]+[(][^)]*, *[^)]*[)]'),
+    ('Dense output', '^ *[A-Za-z_][A-Za-z_0-9]*.*[;{}] *$'),
+    ('Sparse control', 'TODO'),
+]
 
 
 def flag_builds(work):
@@ -115,7 +137,7 @@ def commands(work, single, pattern, output="count", builds=None):
 
 def counts(data, single):
     if single:
-        return {b"input.txt": int(data)}
+        return {b"input.txt": int(data or b"0")}
     result = {}
     for line in data.splitlines():
         path, count = line.rsplit(b":", 1)
@@ -138,6 +160,8 @@ def main():
     output.add_argument("--numbers", dest="output", action="store_const", const="numbered",
                         help="time printing numbered matches")
     parser.set_defaults(output="count")
+    parser.add_argument("--complex", action="store_true",
+                        help="include code navigation, refactoring and more complex regex searches")
     parser.add_argument("--runs", type=int, default=5, help="timed runs after one warmup")
     args = parser.parse_args()
     lines = args.output != "count"
@@ -152,6 +176,8 @@ def main():
         if args.native:
             builds = {"CFPerl": "./cfgrep"}
         patterns = PATTERNS.copy()
+        if args.complex:
+            patterns.extend(EXTRA_PATTERNS)
         if args.single:
             patterns.extend([("Regex symbols", "cf_re_[a-z]+"), ("Closing parenthesis", r"\)$")])
         for label, pattern in patterns:
@@ -165,9 +191,15 @@ def main():
                 for name in names:
                     cmd = cmds[name]
                     start = time.perf_counter()
-                    data = subprocess.check_output(cmd, cwd=work, env=ENV)
+                    child = subprocess.run(cmd, cwd=work, env=ENV, stdout=subprocess.PIPE)
                     elapsed = time.perf_counter() - start
+                    status, data = child.returncode, child.stdout
+                    if status not in (0, 1):
+                        child.check_returncode()
                     result = sorted(data.splitlines(keepends=True)) if lines else counts(data, args.single)
+                    # grep -c can print zero counts and exit 1 for a successful no-match search.
+                    if status == 1 and (result if lines else any(result.values())):
+                        raise subprocess.CalledProcessError(status, cmds[name], output=data)
                     if expected is None:
                         expected = result
                     if result != expected:

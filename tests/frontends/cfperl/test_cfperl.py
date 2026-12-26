@@ -419,6 +419,40 @@ def check(tmp):
         assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
         count += 1
 
+    # Typical code searches need the same records from the block scanner
+    # and the numbered loop, including an unsuccessful post-rename check.
+    code = Path(tmp) / "code"
+    code.mkdir()
+    snippet = [
+        "static inline bool cf_validate(Buffer *b) {",
+        "    if (!b) return false;",
+        "    memcpy(dst, b->items, sizeof(Item));",
+        "    return cf_re_compile(d, p, n, false);",
+        "}",
+        "#if defined(__APPLE__) || defined(__linux__)",
+        "    // TODO: handle the fallback",
+        "    cf_re_compile_plan(d, p, n, false, options, shift);",
+    ]
+    write(code, "scan.c", "\n".join(snippet))
+    for pattern, selected in [
+        ("^(static +)?(inline +)?[A-Za-z_][A-Za-z0-9_ *]+ +cf_[a-z0-9_]+[(]", [1]),
+        ("(if|while) *[(](!|[^)]*== *NULL).*([Rr]eturn|goto|exit)", [2]),
+        ("(memcpy|memmove|memset) *[(][^;]*sizeof *[(]", [3]),
+        ("cf_re_(compile|compile_ex|compile_plan|literal_bytes) *[(]", [4, 8]),
+        ("^ *# *(if|ifdef|ifndef|elif) +.*(__linux__|__APPLE__|_WIN32)", [6]),
+        ("(TODO|FIXME|HACK|XXX)[: (]", [7]),
+        ("cf_re_(compile_legacy|compile_v1) *[(]", []),
+    ]:
+        for flags, expected in [
+            (["-c"], f"scan.c:{len(selected)}\n" if selected else ""),
+            ([], "".join(f"scan.c:{snippet[n-1]}\n" for n in selected)),
+            (["-n"], "".join(f"scan.c:{n}:{snippet[n-1]}\n" for n in selected)),
+        ]:
+            r = subprocess.run([search, "--no-ignore", *flags, pattern, "scan.c"], cwd=code,
+                               text=True, capture_output=True, timeout=10)
+            assert (r.returncode, r.stdout, r.stderr) == (0 if selected else 1, expected, ""), (pattern, flags, r)
+            count += 1
+
     # Use the walker's actual order. A worker can have no hits, and a final
     # unterminated record must not run into the following file's prefix.
     ordered = Path(tmp) / "ordered"
