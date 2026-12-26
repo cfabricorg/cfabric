@@ -240,6 +240,19 @@ and search for stale names after a rename. They also cover sparse and
 high-volume output. The benchmark checks each tool's counts or output
 against the others, including the case where a search finds nothing.
 
+Add `--memory` on macOS or Linux. The benchmark builds a small launcher
+with `CC` (default `cc`), captures stdout through a pipe and uses `wait4`
+to measure each child process. The timer excludes the launcher build
+and startup.
+The reported MiB are the median of the individual peak resident set sizes
+for that search. This includes worker threads and buffered results.
+
+```sh
+python3 bench/benchmark_cfperl_grep.py --native --complex --memory --runs 30
+python3 bench/benchmark_cfperl_grep.py --native --complex --memory --lines --runs 30
+python3 bench/benchmark_cfperl_grep.py --native --complex --memory --numbers --runs 30
+```
+
 Run `python3 bench/benchmark_cfperl_grep.py --compare-flags --runs 61`
 to time four builds of `grep.pl` on one snapshot. The benchmark compares
 the default build, `--syscalls`, [`--no-free`](linker.md#omitting-free-in-short-lived-programs)

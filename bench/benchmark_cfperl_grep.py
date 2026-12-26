@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import random
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -162,6 +163,8 @@ def main():
     parser.set_defaults(output="count")
     parser.add_argument("--complex", action="store_true",
                         help="include code navigation, refactoring and more complex regex searches")
+    parser.add_argument("--memory", action="store_true",
+                        help="report median peak RSS per process in MiB alongside elapsed time")
     parser.add_argument("--runs", type=int, default=5, help="timed runs after one warmup")
     args = parser.parse_args()
     lines = args.output != "count"
@@ -172,6 +175,12 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (single_file if args.single else snapshot)(work)
+        prefix = []
+        if args.memory:
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run([*cc, ROOT / "bench/measure_rss.c", "-o", "measure-rss"],
+                           cwd=work, check=True)
+            prefix = ["./measure-rss", "metrics"]
         builds = flag_builds(work) if args.compare_flags else None
         if args.native:
             builds = {"CFPerl": "./cfgrep"}
@@ -184,18 +193,21 @@ def main():
             cmds = commands(work, args.single, pattern, args.output, builds)
             names = [name for name, cmd in cmds.items() if cmd[0].startswith("./") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
+            peaks = {name: [] for name in names}
             expected = None
             rng = random.Random(42)
             for trial in range(args.runs + 1):
                 rng.shuffle(names)
                 for name in names:
-                    cmd = cmds[name]
+                    cmd = prefix + cmds[name]
                     start = time.perf_counter()
                     child = subprocess.run(cmd, cwd=work, env=ENV, stdout=subprocess.PIPE)
                     elapsed = time.perf_counter() - start
                     status, data = child.returncode, child.stdout
                     if status not in (0, 1):
                         child.check_returncode()
+                    if args.memory:
+                        elapsed, peak = map(float, (work / "metrics").read_text().split())
                     result = sorted(data.splitlines(keepends=True)) if lines else counts(data, args.single)
                     # grep -c can print zero counts and exit 1 for a successful no-match search.
                     if status == 1 and (result if lines else any(result.values())):
@@ -209,12 +221,16 @@ def main():
                         raise ValueError((pattern, name, sorted(diff)[:10]))
                     if trial:
                         timings[name].append(elapsed * 1000)
+                        if args.memory:
+                            peaks[name].append(peak)
             matches = (f"{len(expected)} lines" if lines else
                        f"{sum(expected.values())} lines in {len(expected)} files")
             print(f"{label} ({args.output}) /{pattern}/  {matches}, median of {args.runs} runs")
             medians = {name: statistics.median(times) for name, times in timings.items()}
             for name, ms in medians.items():
                 speed = f"  {medians['rg'] / ms:5.2f}x rg" if "rg" in medians else ""
+                if args.memory:
+                    speed += f"  {statistics.median(peaks[name]):7.2f} MiB peak RSS"
                 if args.compare_flags and name in builds and name != "default":
                     speed += f"  {ms / medians['default'] - 1:+6.1%} time vs default"
                 print(f"  {name:16} {ms:8.2f} ms{speed}")
