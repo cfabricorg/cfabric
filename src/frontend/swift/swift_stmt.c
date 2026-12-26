@@ -366,8 +366,15 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
             int root = sw_parse_pattern(p, &pat);
             int annotated = -1;
             if (sw_accept_sym(p, ":")) annotated = sw_parse_type(p);
-            sw_expect_sym(p, "=");
-            SwVal val = sw_expr(p, 1);
+            SwVal val;
+            if (sw_accept_sym(p, "=")) {
+                val = sw_expr(p, 1);
+            } else {
+                if (annotated >= 0 || pat.nodes[root].kind != 0)
+                    sw_die(line, "shorthand optional binding requires a single name");
+                /* Read the outer binding before introducing its unwrapped shadow. */
+                val = sw_read_var(p, sw_var(p, pat.nodes[root].name, line));
+            }
             SwVal optval;
             int inner = -1;
             if (annotated >= 0 && sw_is_optional(p, annotated)) {

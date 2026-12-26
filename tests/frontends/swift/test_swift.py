@@ -176,6 +176,15 @@ print(b ?? -1)
 
 
 def check_properties():
+    r = compiler("--lang=swift", "-e", """func show(_ x: Int?) {
+    if let x, x > 0 { print(x + 1) } else { print(0) }
+    guard let x else { return }
+    print(x * 2)
+}
+show(5)
+show(nil)
+""")
+    assert r.returncode == 0 and r.stdout == "6\n10\n0\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", """func pick(_ value: Int? = nil) -> Int { return value ?? 5 }
 class Number {
     let n: Int
