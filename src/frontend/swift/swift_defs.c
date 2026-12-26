@@ -366,8 +366,9 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 
-int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
-                              unsigned *out_nparams, int *out_ret, int line) {
+static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
+                              unsigned *out_nparams, int *out_ret, int line, unsigned *defaults) {
+    unsigned nil_defaults = 0;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         sw_die(p->lex.t.line,
                "generic methods are only supported on concrete structs, enums and classes in the S8b subset");
@@ -407,6 +408,15 @@ int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        "the S6d subset");
             inout_mask |= 1u << nparams;
         }
+        if (defaults && sw_accept_sym(p, "=")) {
+            if (is_inout || !sw_is_optional(p, ptypes[nparams]) ||
+                p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "nil"))
+                sw_die(line, "only nil defaults on optional parameters are supported");
+            sw_next(&p->lex);
+            nil_defaults++;
+        } else if (nil_defaults) {
+            sw_die(line, "default parameters must be trailing");
+        }
         nparams++;
         if (!sw_accept_sym(p, ",")) break;
     }
@@ -422,7 +432,13 @@ int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     *out_nparams = nparams;
     *out_ret = ret_type;
     p->sig_inout_mask = inout_mask;
+    if (defaults) *defaults = nil_defaults;
     return flat;
+}
+
+int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
+                              unsigned *out_nparams, int *out_ret, int line) {
+    return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL);
 }
 
 
@@ -806,7 +822,8 @@ void sw_class_def(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
+            unsigned defaults;
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults);
             if (flat + 1 > MAX_CALL_ARGS)
                 sw_die(iline, "too many flattened parameters in init of '%s'", cd->name);
             if (ret_type != 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))
@@ -814,6 +831,7 @@ void sw_class_def(SwiftParser *p) {
             cd->has_init = 1;
             sw_store_callable(&cd->init, "init", g_cf.core_count++, params, ptypes,
                               nparams, 0, flat);
+            cd->init.nil_defaults = defaults;
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
@@ -838,12 +856,14 @@ void sw_class_def(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            unsigned defaults;
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults);
             if (flat + 1 > MAX_CALL_ARGS)
                 sw_die(mline, "too many flattened parameters in method '%s'", mname);
             SwFunc *m = &cd->methods[cd->nmethods++];
             sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
                               nparams, ret_type, flat);
+            m->nil_defaults = defaults;
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");
         } else {
@@ -1109,7 +1129,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     unsigned nparams = 0;
     int ret_type = 0;
     p->inout_allowed = 1;
-    int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, line, &f->nil_defaults);
     p->inout_allowed = 0;
     f->core = g_cf.core_count++;
     f->nparams = (int)nparams;
@@ -1227,7 +1247,7 @@ void sw_function(SwiftParser *p, const char *owner) {
     unsigned nparams = 0;
     int ret_type = 0;
     p->inout_allowed = 1;
-    int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
+    int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, line, &f->nil_defaults);
     p->inout_allowed = 0;
     f->nparams = (int)nparams;
     for (unsigned i = 0; i < nparams; i++) {
@@ -1505,7 +1525,8 @@ void sw_class_functions(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
+            unsigned defaults;
+            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults);
             sw_check_callable_sig(&cd->init, ptypes, nparams, ret_type, iline);
             sw_emit_class_callable(p, cd, &cd->init, params, ptypes, nparams, iline, -1);
             (void)sw_accept_sym(p, ";");
@@ -1527,7 +1548,8 @@ void sw_class_functions(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            unsigned defaults;
+            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults);
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline, -1);
             (void)sw_accept_sym(p, ";");

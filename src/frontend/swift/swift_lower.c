@@ -979,8 +979,19 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
 
 
 
+unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count, int line) {
+    if (count + f->nil_defaults >= (unsigned)f->nparams) {
+        while (count < (unsigned)f->nparams) {
+            args[count] = sw_optional_none(p, f->ptypes[count], line);
+            count++;
+        }
+    }
+    return count;
+}
+
 SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
                      int line) {
+    nargs = sw_fill_defaults(p, f, args, nargs, line);
     if ((int)nargs != f->nparams)
         sw_die(line, "'%s' expects %d arguments, got %u", f->name,
                f->nparams, nargs);

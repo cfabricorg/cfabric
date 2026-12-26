@@ -150,6 +150,17 @@ print(job ?? -1)
 
 
 def check_properties():
+    r = compiler("--lang=swift", "-e", """func pick(_ value: Int? = nil) -> Int { return value ?? 5 }
+class Number {
+    let n: Int
+    init(_ x: Int? = nil) { self.n = pick(x) }
+    func plus(_ x: Int? = nil) -> Int { return n + (x ?? 0) }
+}
+print(pick())
+print(Number().plus(3))
+print(Number(2).plus())""")
+    assert r.returncode == 0 and r.stdout == "5\n8\n2\n", (r.stdout, r.stderr)
+
     if sys.platform == "darwin":
         r = compiler("--lang=swift", "-e", """let clock = ContinuousClock()
 let first: ContinuousClock.Instant = clock.now

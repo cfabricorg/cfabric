@@ -106,6 +106,7 @@ typedef struct {
     unsigned core;
     int is_extern;
     int is_getter;
+    unsigned nil_defaults;
     int nparams;
     char pnames[16][48];
     int ptypes[16];
@@ -647,6 +648,7 @@ void sw_print_text(SwiftParser *p, const char *text);
 void sw_emit_putchar(SwiftParser *p, uint16_t value);
 void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
+unsigned sw_fill_defaults(SwiftParser *p, SwFunc *f, SwVal *args, unsigned count, int line);
 SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs, int line);
 void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line, int *types);
 SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args, unsigned nargs, int line);

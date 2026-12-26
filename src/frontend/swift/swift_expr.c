@@ -78,6 +78,7 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
         init = sw_generic_instantiate(p, &p->generics[init->gen_index],
                                       args, nargs, line);
     if (init) {
+        nargs = sw_fill_defaults(p, init, args, nargs, line);
         if ((int)nargs != init->nparams)
             sw_die(line, "class '%s' init expects %d arguments, got %u",
                    cd->name, init->nparams, nargs);
@@ -127,6 +128,7 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     if (m->is_generic)
         m = sw_generic_instantiate(p, &p->generics[m->gen_index], args, nargs,
                                    line);
+    nargs = sw_fill_defaults(p, m, args, nargs, line);
     if ((int)nargs != m->nparams)
         sw_die(line, "method '%s.%s' expects %d arguments, got %u",
                cd->name, m->name, m->nparams, nargs);
