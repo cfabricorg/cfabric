@@ -5292,7 +5292,15 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
         bool visibility = mg_text_eq(kind, kind_len, "vis");
-        if (visibility) {
+        if (mg_text_eq(kind, kind_len, "literal") && *arg == '"') {
+            arg++;
+            while (arg < end && *arg != '"') {
+                if (*arg == '\\' && arg + 1 < end) arg++;
+                arg++;
+            }
+            if (arg == end) return false;
+            arg++;
+        } else if (visibility) {
             if ((size_t)(macro_ident_end(arg) - arg) == 3 && !memcmp(arg, "pub", 3)) {
                 arg += 3;
                 const char *open = macro_space(arg);

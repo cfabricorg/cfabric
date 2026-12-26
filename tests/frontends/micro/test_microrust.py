@@ -1021,6 +1021,13 @@ def test_slice_rest():
 
 
 def test_decl_macros():
+    run_rs(r'''
+        macro_rules! def {
+            ($size:literal = $name:ident) => { fn $name() -> i32 { 42 } }
+        }
+        def!("8-bit, \"mask\"" = answer);
+        fn main() -> i32 { answer() - 42 }
+    ''')
     run_rs("""
         macro_rules! def {
             ($vis:vis $name:ident) => { $vis fn $name() -> i32 { 14 } };
