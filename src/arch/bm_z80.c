@@ -26,13 +26,15 @@ static void write_sna(const char *out_path, const uint8_t *code, uint32_t code_l
     hdr[25] = 0x01u;                /* IM 1 */
     hdr[26] = 0x00u;                /* border = black */
 
+    if (0x4000u + (uint64_t)code_len + str_len > 0xbf00u)
+        cf_die(0, "Z80: program too large for ZX snapshot");
     uint8_t *ram = (uint8_t *)calloc(1, 49152u);
     if (!ram) cf_die(0, "out of memory for .SNA");
 
     /* Copy code at 0x8000 (offset 0x4000 in 48K RAM) */
-    if (code_len > 0 && 0x4000u + code_len <= 49152u)
+    if (code_len)
         memcpy(ram + 0x4000u, code, code_len);
-    if (str_len > 0 && 0x4000u + code_len + str_len <= 49152u)
+    if (str_len)
         memcpy(ram + 0x4000u + code_len, str_pool, str_len);
 
     /* Stack at 0xFF00 (ram + 0xBF00): return address 0x8000 + entry_off, then 0xFFFE (HALT) */
