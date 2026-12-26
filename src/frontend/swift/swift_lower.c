@@ -1247,6 +1247,7 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     p->var_count = 0;
     p->cur_ret_type = f ? f->ret_type : sw_type_intern(p, SW_T_UNIT, 0, 0);
     SwVal result = {.type = p->cur_ret_type, .n = sw_type_nvals(p, p->cur_ret_type)};
+    if (result.n > SW_MAX_WIRES) sw_die(line, "actor result exceeds the wire limit");
     unsigned slots[SW_MAX_WIRES];
     p->actor_ret_slots = slots;
     for (int i = 0; i < result.n; i++) {

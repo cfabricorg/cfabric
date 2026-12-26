@@ -433,6 +433,35 @@ print(Budget.shared.changes.revision, a.changes.revision)
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
+def check_actor_enum_results():
+    source = """enum Stop {
+    case modelTurns(limit: Int)
+    case time(limitSeconds: Int)
+}
+actor Budget {
+    var count = 0
+    func claim() -> Stop? {
+        if count >= 2 { return .modelTurns(limit: count) }
+        self.count = self.count + 1
+        return nil
+    }
+    func allowed() -> Bool { count < 2 }
+}
+let a = Budget()
+print(await a.allowed())
+print(await a.claim() == nil, await a.claim() == nil)
+if let stop = await a.claim() {
+    switch stop {
+    case .modelTurns(let n): print(n)
+    case .time(let n): print(n + 10)
+    }
+}
+print(await a.allowed())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue true\n2\nfalse\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3346,6 +3375,7 @@ def run_fast_tier(s2_cases):
     check_actor_callbacks()
     check_shared_actor()
     check_nonisolated_class_fields()
+    check_actor_enum_results()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -3538,7 +3568,7 @@ def run_fast_tier(s2_cases):
          "requires an explicit init"),
         ("actor A { func f(_ x: Bool) -> Int { return 1 } }; print(1)",
          "actor 'A' method parameters must be Int"),
-        ("actor A { func f() -> Bool { return true } }; print(1)",
+        ('enum E { case s(String) }; actor A { func f() -> E { return .s("a") } }; print(1)',
          "actor 'A' method return type must be Int"),
         ("actor A { var x: Int; init() { self.x = 1 } }; let a = A(); print(a.x)",
          "field 'x' is isolated"),

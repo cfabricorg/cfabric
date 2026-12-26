@@ -663,7 +663,8 @@ S2 additions:
   that captures a mutable variable.
   Native blocking calls can pass strings and named callbacks
   (including optional callbacks), and return strings or tagged async and
-  throwing results. Only blocking calls read extra reply words after their
+  throwing results. Native replies also support `Bool`, `UInt64`, enums
+  with integer or Boolean payloads and optional forms of these values. Only blocking calls read extra reply words after their
   matching token. Pending `async let` calls still require scalar Int replies.
   There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
