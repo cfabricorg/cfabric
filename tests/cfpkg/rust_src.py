@@ -39,9 +39,10 @@ fn main() -> i32 {
         print(f"ok - {libm}")
         for name, body in {
             "alloc": "",
+            "cfg-if": "#[macro_export] macro_rules! result { () => { 1 } }",
             "libc": "pub fn value() -> i32 { 40 }",
             "unwind": "extern crate libc; pub fn code() -> i32 { libc::value() + 1 }",
-            "std": "extern crate unwind; pub fn answer() -> i32 { unwind::code() + 1 }",
+            "std": "extern crate unwind; pub fn answer() -> i32 { unwind::code() + cfg_if::result!() }",
         }.items():
             directory = lib / name / "src"
             directory.mkdir(parents=True)

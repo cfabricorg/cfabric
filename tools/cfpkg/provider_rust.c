@@ -84,27 +84,30 @@ static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
         /* These sources are dependencies of std, not direct dependencies
          * of every application. Keep core-only source trees independent. */
         if (!strcmp(names[i], "std")) {
-            const char *support[] = {"libc", "unwind"};
+            static const struct { const char *name, *dir; } support[] = {
+                {"libc", "libc"}, {"unwind", "unwind"}, {"cfg_if", "cfg-if"}
+            };
             int have_libc = 0;
             for (size_t j = 0; j < sizeof(support) / sizeof(support[0]); j++) {
                 char source[CFPKG_PATH_MAX];
-                int size = snprintf(source, sizeof(source), "%s/%s/src/lib.rs", root, support[j]);
+                int size = snprintf(source, sizeof(source), "%s/%s/src/lib.rs", root, support[j].dir);
                 if (size < 0 || (size_t)size >= sizeof(source)) {
                     snprintf(error, error_size, "Rust source path too long");
                     return -1;
                 }
                 if (!cfpkg_is_regular_file(source)) continue;
                 for (size_t k = 0; k < graph->node_count; k++) {
-                    if (!strcmp(graph->nodes[k].crate_name, support[j])) {
-                        snprintf(error, error_size, "duplicate sysroot crate '%s'", support[j]);
+                    if (!strcmp(graph->nodes[k].crate_name, support[j].name)) {
+                        snprintf(error, error_size, "duplicate sysroot crate '%s'", support[j].name);
                         return -1;
                     }
                 }
-                text_append(buf, "crate %s %s\n", support[j], source);
-                text_append(buf, "dep %s core\n", support[j]);
-                text_append(buf, "dep std %s\n", support[j]);
-                if (!strcmp(support[j], "libc")) have_libc = 1;
-                else if (have_libc) text_append(buf, "dep unwind libc\n");
+                text_append(buf, "crate %s %s\n", support[j].name, source);
+                text_append(buf, "dep %s core\n", support[j].name);
+                text_append(buf, "dep std %s\n", support[j].name);
+                if (!strcmp(support[j].name, "libc")) have_libc = 1;
+                else if (have_libc && !strcmp(support[j].name, "unwind"))
+                    text_append(buf, "dep unwind libc\n");
             }
         }
         text_append(buf, "crate %s %s\n", names[i], path);
