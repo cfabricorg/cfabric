@@ -922,12 +922,10 @@ void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
 
 
 
-void sw_parse_where_clause(SwiftParser *p, int ntypes,
-                                  char tnames[SW_MAX_GEN_PARAMS][48],
+static void sw_parse_where_clause(SwiftParser *p, int ntypes, int first_new,
                                   int nconstraints[SW_MAX_GEN_PARAMS],
                                   int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS],
                                   int *neq, int *eq_lhs, int *eq_rhs, int line) {
-    (void)tnames;
     if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")))
         return;
     sw_next(&p->lex);
@@ -948,6 +946,16 @@ void sw_parse_where_clause(SwiftParser *p, int ntypes,
             if (*neq == SW_MAX_GEN_EQS)
                 sw_die(line, "too many where equality constraints");
             int rhs = sw_parse_type(p);
+            /* Members may specialize enclosing parameters, but a new
+             * parameter must remain independently generic in Swift 6. */
+            int left = sw_is_param(p, lhs) && p->types[lhs].ref >= first_new;
+            int right = sw_is_param(p, rhs) && p->types[rhs].ref >= first_new;
+            if (lhs != rhs && (left || right) &&
+                sw_is_param(p, lhs) && sw_is_param(p, rhs))
+                sw_die(line, "same-type requirement makes generic parameters equivalent");
+            if ((left && !sw_type_has_param(p, rhs)) ||
+                (right && !sw_type_has_param(p, lhs)))
+                sw_die(line, "same-type requirement makes generic parameter non-generic");
             eq_lhs[*neq] = lhs;
             eq_rhs[*neq] = rhs;
             (*neq)++;
@@ -984,7 +992,7 @@ void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
-    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+    sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
                           line);
     p->generic_decl = -1;
@@ -1050,7 +1058,7 @@ void sw_parse_gen_method(SwiftParser *p, SwGenMethod *gm,
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
     if (p->generic_type_decl >= 0) {
         SwGenericType *gt = &p->gen_types[p->generic_type_decl];
-        sw_parse_where_clause(p, gt->ntypes, gt->tnames, gt->nconstraints,
+        sw_parse_where_clause(p, gt->ntypes, gt->ntypes, gt->nconstraints,
                               gt->constraints, &gt->neq, gt->eq_lhs, gt->eq_rhs,
                               line);
     } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
@@ -1104,7 +1112,7 @@ void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
-    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+    sw_parse_where_clause(p, g->ntypes, gt->ntypes, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
                           line);
     p->generic_decl = -1;
@@ -1366,7 +1374,7 @@ void sw_declare_generic_type(SwiftParser *p, int kind, const char *name,
     }
     p->gen_type_count++;
     p->generic_type_decl = gi;
-    sw_parse_where_clause(p, gt->ntypes, gt->tnames, gt->nconstraints,
+    sw_parse_where_clause(p, gt->ntypes, 0, gt->nconstraints,
                           gt->constraints, &gt->neq, gt->eq_lhs, gt->eq_rhs,
                           line);
     sw_parse_generic_type_body(p, gt);
@@ -1769,7 +1777,7 @@ void sw_declare_generic_protocol_requirement(
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
-    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+    sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
                           line);
     p->generic_decl = -1;
@@ -1826,7 +1834,7 @@ int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr,
     unsigned nparams = 0;
     int ret_type = 0;
     (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, line);
-    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+    sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs,
                           line);
     p->generic_decl = -1;
@@ -1878,7 +1886,7 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     int ret_type = 0;
     (void)sw_parse_signature(p, g->pnames, g->ptypes, &nparams, &ret_type, line);
     p->inout_allowed = 0;
-    sw_parse_where_clause(p, g->ntypes, g->tnames, g->nconstraints,
+    sw_parse_where_clause(p, g->ntypes, 0, g->nconstraints,
                           g->constraints, &g->neq, g->eq_lhs, g->eq_rhs, line);
     p->generic_decl = -1;
     g->nparams = (int)nparams;

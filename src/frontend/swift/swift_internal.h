@@ -805,7 +805,6 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang);
 void sw_stmt(SwiftParser *p);
 void sw_parse_protocol_constraints(SwiftParser *p, int *ncon, int constraints[SW_MAX_CONSTRAINTS], int line);
 void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g, const char *name, int line);
-void sw_parse_where_clause(SwiftParser *p, int ntypes, char tnames[SW_MAX_GEN_PARAMS][48], int nconstraints[SW_MAX_GEN_PARAMS], int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS], int *neq, int *eq_lhs, int *eq_rhs, int line);
 void sw_declare_generic_method(SwiftParser *p, SwFunc *m, const char *name, int owner_kind, int owner_index, int method_index, int is_mutating, int line);
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto, const char *kind, const char *name, int line);
 int sw_methods_find(SwFunc *methods, int nmethods, const char *name);

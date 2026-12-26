@@ -1277,7 +1277,7 @@ def run_fast_tier(s2_cases):
         ("class Pair<T> { var a: T; var b: T; "
          "init<U>(_ x: T, _ y: U) where U == T { self.a = x; self.b = y } }; "
          "let p = Pair(1, \"x\"); print(1)",
-         "where equality constraint is not satisfied for 'init' (String == Int)"),
+         "same-type requirement makes generic parameters equivalent"),
         ("class C { init<T>(_ x: T) {}; init(_ y: Int) {} }\nprint(1)",
          "duplicate init in class 'C'"),
         ("struct Box<T> { var value: T }\nlet x = Box(value: nil)",
@@ -1343,8 +1343,8 @@ def run_fast_tier(s2_cases):
         ("func f<T>(_ x: T) -> T where T.Item == Int { return x }\nprint(1)",
          "associated type 'Item' is not declared by constraints of generic parameter 'T'"),
         ("func same<T>(_ a: T, _ b: T) -> T where T == Int { return a + b }\n"
-         "print(same(\"a\", \"b\"))",
-         "where equality constraint is not satisfied for 'same' (String == Int)"),
+         "print(1)",
+         "same-type requirement makes generic parameter non-generic"),
         ("protocol P { associatedtype Item; func a() -> Item; func b() -> Item }\n"
          "struct S: P { func a() -> Int { return 1 }; "
          "func b() -> String { return \"x\" } }\nprint(1)",
