@@ -1105,6 +1105,13 @@ def test_decl_macros():
         fn main() -> i32 { again!() }
     """, expect_fail=True)
     assert "macro expansion limit" in err, err
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "main.rs"), "w") as f:
+            f.write("mod nested; fn main() {}")
+        with open(os.path.join(tmp, "nested.rs"), "w") as f:
+            f.write("macro_rules! again { () => { again!() }; } again!()")
+        result = subprocess.run([CF, os.path.join(tmp, "main.rs")], capture_output=True, text=True)
+        assert result.returncode and "nested.rs" in result.stderr, result.stderr
     run_rs("""
         macro_rules! def {
             ($name:ident($($body:tt)*);) => { fn $name() -> i32 { $($body)* } };

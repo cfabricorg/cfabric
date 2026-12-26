@@ -786,6 +786,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = s_mg.modules[module_id];
     if (module->parent >= 0)
         module->macros = s_mg.modules[module->parent]->macros;
+    if (module->path && module->source)
+        cf_micro_diag_set_source("rust", module->path, module->source);
     module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
