@@ -941,6 +941,16 @@ def case_lisp_vm_capture_fresh(tmp):
     return "matches lisp_vm_capture.c", "native"
 
 
+def case_bigint_fresh(tmp):
+    tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
+    out = os.path.join(tmp, "bigint_core_unit.inc")
+    source = "src/runtime/bigint/bigint_core.c"
+    subprocess.run([sys.executable, tool, out, source], cwd=ROOT, check=True)
+    with open(out) as generated, open(os.path.join(ROOT, "src/ir/bigint_core_unit.inc")) as committed:
+        assert generated.read() == committed.read(), "regenerate bigint_core_unit.inc with gen_core_unit.py"
+    return "matches shared integer runtime", "native"
+
+
 def case_ts_node_fresh(tmp):
     """The embedded TypeScript units must match their runtime sources."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
@@ -1340,6 +1350,7 @@ CASES = [
     ("core_exe", case_core_exe),
     ("core_link", case_core_link),
     ("prelude_fresh", case_prelude_fresh),
+    ("bigint_fresh", case_bigint_fresh),
     ("ts_node_fresh", case_ts_node_fresh),
     ("json_fresh", case_json_fresh),
     ("lisp", case_lisp),

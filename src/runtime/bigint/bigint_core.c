@@ -1,0 +1,202 @@
+/* One-word integer ABI. The lowest 2^32 signed values encode indices into
+ * a per-program table, never pointers. Those integers themselves are boxed.
+ * Immutable results can be shared by locals, containers and function calls. */
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    uint32_t length, negative;
+    uint32_t words[];
+} CfBigInt;
+
+static CfBigInt *bi_new(size_t words) {
+    if (words > 0x7ffffff) abort();
+    size_t bytes = sizeof(CfBigInt) + words * sizeof(uint32_t);
+    CfBigInt *b = malloc(bytes);
+    if (!b) abort();
+    memset(b, 0, bytes);
+    return b;
+}
+
+static void bi_drop(CfBigInt *b) { free(b); }
+#include "bigint.h"
+
+static CfBigInt **bi_table;
+static size_t bi_used, bi_capacity;
+
+static int bi_handle(long long x) {
+    return ((uint64_t)x >> 32) == 0x80000000u;
+}
+
+static CfBigInt *bi_unpack(long long x) {
+    if (!bi_handle(x)) return bi_small(x < 0 ? 0ull - (uint64_t)x : (uint64_t)x, x < 0);
+    if ((uint32_t)x >= bi_used) abort();
+    return bi_table[(uint32_t)x];
+}
+
+static long long bi_pack(CfBigInt *b) {
+    if (!b) abort();
+    if (b->length <= 2) {
+        uint64_t mag = bi_word(b);
+        if (mag <= 0x7fffffffffffffffull) {
+            long long x = (long long)mag;
+            if (b->negative) x = -x;
+            if (!bi_handle(x)) {
+                bi_drop(b);
+                return x;
+            }
+        }
+    }
+    if (bi_used == bi_capacity) {
+        if (bi_capacity >= 0x10000000u) abort();
+        bi_capacity = bi_capacity ? bi_capacity * 2 : 32;
+        CfBigInt **table = malloc(bi_capacity * sizeof(CfBigInt *));
+        if (!table) abort();
+        if (bi_used) memcpy(table, bi_table, bi_used * sizeof(CfBigInt *));
+        free(bi_table);
+        bi_table = table;
+    }
+    bi_table[bi_used] = b;
+    return (long long)(0x8000000000000000ull + bi_used++);
+}
+
+long long cfrt_bigint_clear(void) {
+    while (bi_used) bi_drop(bi_table[--bi_used]);
+    free(bi_table);
+    bi_table = 0;
+    bi_capacity = 0;
+    return 0;
+}
+
+long long cfrt_bigint_parse(const char *s) {
+    size_t n = 0;
+    unsigned neg, radix;
+    while (*s == ' ' || *s == '\t' || *s == '\n') s++;
+    neg = *s == '-';
+    if (neg || *s == '+') s++;
+    radix = *s == '0' ? bi_prefix(s[1]) : 0;
+    if (radix) s += 2;
+    else radix = 10;
+    while (s[n]) n++;
+    CfBigInt *b = bi_new((n + 7) / 8);
+    while (*s) {
+        unsigned c = *s++;
+        if (c == '_') continue;
+        unsigned d = bi_digit(c);
+        if (d >= radix) break;
+        bi_append(b, radix, d);
+    }
+    b->negative = neg && b->length;
+    return bi_pack(b);
+}
+
+char *cfrt_bigint_text(long long x) {
+    CfBigInt *a = bi_unpack(x);
+    CfBigInt *b = bi_handle(x) ? bi_copy(a) : a;
+    char *s = malloc((size_t)b->length * 10 + 3);
+    if (!s) abort();
+    size_t n = 0;
+    if (b->negative) s[n++] = '-';
+    size_t i = n;
+    do {
+        s[n++] = '0' + bi_div_small(b->words, b->length, 10);
+        bi_normalize(b);
+    } while (b->length);
+    bi_drop(b);
+    s[n] = 0;
+    while (i < --n) {
+        char c = s[i];
+        s[i++] = s[n];
+        s[n] = c;
+    }
+    return s;
+}
+
+double cfrt_bigint_float(long long x) {
+    if (!bi_handle(x)) return (double)x;
+    if (bi_unpack(x)->length > 32) return bi_unpack(x)->negative ? -1.0 / 0.0 : 1.0 / 0.0;
+    char *text = cfrt_bigint_text(x);
+    double v = strtod(text, 0);
+    free(text);
+    return v;
+}
+
+/* Scale by exact powers of two before truncation, so out-of-range floats
+ * never reach a signed integer cast or accidentally become table indices. */
+long long cfrt_bigint_from_float(double v) {
+    unsigned neg = v < 0;
+    if (neg) v = -v;
+    if (!(v <= 1.7976931348623157e308)) abort();
+    if (v < 4611686018427387904.0) return neg ? -(long long)v : (long long)v;
+    unsigned shift = 0;
+    while (v >= 4611686018427387904.0) {
+        v *= 0.5;
+        shift++;
+    }
+    CfBigInt *a = bi_small((long long)v, neg);
+    CfBigInt *b = bi_small(shift, 0);
+    CfBigInt *r = bi_shift(a, b, 1);
+    bi_drop(a);
+    bi_drop(b);
+    return bi_pack(r);
+}
+
+/* Signed floor quotient and divisor-signed remainder. The shared primitive
+ * truncates toward zero, as required by the TypeScript adapter. */
+static CfBigInt *bi_floor(const CfBigInt *a, const CfBigInt *b, int mod) {
+    CfBigInt *r = bi_divide(a, b, 1);
+    if (!r) return 0;
+    int adjust = r->length && a->negative != b->negative;
+    if (mod && !adjust) return r;
+    CfBigInt *out;
+    if (mod) out = bi_add(r, b, 0);
+    else {
+        out = bi_divide(a, b, 0);
+        if (adjust) {
+            CfBigInt *one = bi_small(1, 0);
+            CfBigInt *q = bi_add(out, one, 1);
+            bi_drop(one);
+            bi_drop(out);
+            out = q;
+        }
+    }
+    bi_drop(r);
+    return out;
+}
+
+long long cfrt_bigint_op(long long op, long long x, long long y) {
+    if (!bi_handle(x) && !bi_handle(y)) {
+        if (op == 'R' && y >= 0) return x >> (y > 63 ? 63 : y);
+        if (op == 'L' && y >= 0 && y < 64) {
+            long long v = (long long)((uint64_t)x << y);
+            if ((v >> y) == x && !bi_handle(v)) return v;
+        }
+        if (op == 'C') return (x > y) - (x < y);
+        if (op == 'A' && x >= 0) return x;
+        if ((op == '/' || op == '%') && y) {
+            long long rem = x % y;
+            int adjust = rem && ((x < 0) != (y < 0));
+            long long v = op == '/' ? x / y - adjust : (adjust ? rem + y : rem);
+            if (!bi_handle(v)) return v;
+        }
+    }
+    CfBigInt *a = bi_unpack(x);
+    CfBigInt *b = bi_unpack(y);
+    long long value;
+    if (op == 'C') value = bi_compare(a, b);
+    else {
+        CfBigInt *r;
+        if (op == '/' || op == '%') r = bi_floor(a, b, op == '%');
+        else if (op == 'A') {
+            r = bi_copy(a);
+            r->negative = 0;
+        } else if ((op == 'L' || op == 'R') && b->negative) r = 0;
+        else r = bi_calc(op, a, b);
+        value = bi_pack(r);
+    }
+    if (!bi_handle(x)) bi_drop(a);
+    if (!bi_handle(y)) bi_drop(b);
+    return value;
+}

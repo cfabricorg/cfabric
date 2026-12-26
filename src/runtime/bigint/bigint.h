@@ -16,7 +16,7 @@ static unsigned bi_prefix(unsigned c) {
 
 /* At most four bits per input digit. The caller reserves ceil(digits/8)
  * words and validates the digits before appending. */
-static void bi_append(CfTsBigInt *b, unsigned radix, unsigned digit) {
+static void bi_append(CfBigInt *b, unsigned radix, unsigned digit) {
     uint64_t carry = digit;
     uint32_t i;
     for (i = 0; i < b->length; i++) {
@@ -38,14 +38,14 @@ static uint32_t bi_div_small(uint32_t *words, uint32_t length, uint32_t divisor)
     return (uint32_t)carry;
 }
 
-static CfTsBigInt *bi_normalize(CfTsBigInt *b) {
+static CfBigInt *bi_normalize(CfBigInt *b) {
     while (b->length && !b->words[b->length - 1]) b->length--;
     if (!b->length) b->negative = 0;
     return b;
 }
 
-static CfTsBigInt *bi_copy(const CfTsBigInt *a) {
-    CfTsBigInt *b = bi_new(a->length);
+static CfBigInt *bi_copy(const CfBigInt *a) {
+    CfBigInt *b = bi_new(a->length);
     b->negative = a->negative;
     b->length = a->length;
     if (a->length) memcpy(b->words, a->words, a->length * sizeof(uint32_t));
@@ -54,17 +54,17 @@ static CfTsBigInt *bi_copy(const CfTsBigInt *a) {
 
 /* Small values keep the same box layout. Use native unsigned operations
  * where the result fits and fall back to limb arithmetic on overflow. */
-static uint64_t bi_word(const CfTsBigInt *a) {
+static uint64_t bi_word(const CfBigInt *a) {
     if (!a->length) return 0;
     if (a->length == 1) return a->words[0];
     return ((uint64_t)a->words[1] << 32) | a->words[0];
 }
 
-static CfTsBigInt *bi_small(uint64_t magnitude, unsigned negative) {
+static CfBigInt *bi_small(uint64_t magnitude, unsigned negative) {
 #ifdef bi_alloc_small
-    CfTsBigInt *r = bi_alloc_small();
+    CfBigInt *r = bi_alloc_small();
 #else
-    CfTsBigInt *r = bi_new(2);
+    CfBigInt *r = bi_new(2);
 #endif
     if (magnitude) {
         r->words[0] = (uint32_t)magnitude;
@@ -78,7 +78,7 @@ static CfTsBigInt *bi_small(uint64_t magnitude, unsigned negative) {
     return r;
 }
 
-static int bi_magnitude(const CfTsBigInt *a, const CfTsBigInt *b) {
+static int bi_magnitude(const CfBigInt *a, const CfBigInt *b) {
     uint32_t n = a->length;
     if (n != b->length) return n < b->length ? -1 : 1;
     while (n) {
@@ -88,14 +88,14 @@ static int bi_magnitude(const CfTsBigInt *a, const CfTsBigInt *b) {
     return 0;
 }
 
-static int bi_compare(const CfTsBigInt *a, const CfTsBigInt *b) {
+static int bi_compare(const CfBigInt *a, const CfBigInt *b) {
     if (a->negative != b->negative) return a->negative ? -1 : 1;
     if (a->negative) return bi_magnitude(b, a);
     return bi_magnitude(a, b);
 }
 
 /* In-place magnitude subtraction with a >= b. */
-static void bi_subtract(CfTsBigInt *a, const CfTsBigInt *b) {
+static void bi_subtract(CfBigInt *a, const CfBigInt *b) {
     uint64_t borrow = 0;
     uint32_t i;
     for (i = 0; i < a->length; i++) {
@@ -107,8 +107,8 @@ static void bi_subtract(CfTsBigInt *a, const CfTsBigInt *b) {
     bi_normalize(a);
 }
 
-static CfTsBigInt *bi_add(const CfTsBigInt *a, const CfTsBigInt *b, unsigned subtract) {
-    CfTsBigInt *r;
+static CfBigInt *bi_add(const CfBigInt *a, const CfBigInt *b, unsigned subtract) {
+    CfBigInt *r;
     uint32_t n, i;
     uint64_t carry = 0;
     if (a->length <= 2 && b->length <= 2) {
@@ -144,8 +144,8 @@ static CfTsBigInt *bi_add(const CfTsBigInt *a, const CfTsBigInt *b, unsigned sub
     return r;
 }
 
-static CfTsBigInt *bi_multiply(const CfTsBigInt *a, const CfTsBigInt *b) {
-    CfTsBigInt *r;
+static CfBigInt *bi_multiply(const CfBigInt *a, const CfBigInt *b) {
+    CfBigInt *r;
     uint32_t i, j;
     if (!a->length || !b->length) return bi_small(0, 0);
     if (a->length == 1 && b->length == 1)
@@ -189,8 +189,8 @@ static CfTsBigInt *bi_multiply(const CfTsBigInt *a, const CfTsBigInt *b) {
 }
 
 /* Divide magnitudes, then restore signs for truncation toward zero. */
-static CfTsBigInt *bi_divide(const CfTsBigInt *a, const CfTsBigInt *b, bool remainder) {
-    CfTsBigInt *q, *r;
+static CfBigInt *bi_divide(const CfBigInt *a, const CfBigInt *b, bool remainder) {
+    CfBigInt *q, *r;
     size_t bit;
     if (!b->length) return 0;
     if (a->length <= 2 && b->length <= 2) {
@@ -232,7 +232,7 @@ static CfTsBigInt *bi_divide(const CfTsBigInt *a, const CfTsBigInt *b, bool rema
 }
 
 /* Read successive low words as if sign-extended to infinite width. */
-static uint32_t bi_twos_word(const CfTsBigInt *b, uint32_t i, uint32_t *carry) {
+static uint32_t bi_twos_word(const CfBigInt *b, uint32_t i, uint32_t *carry) {
     uint32_t word = i < b->length ? b->words[i] : 0;
     uint64_t value;
     if (!b->negative) return word;
@@ -241,7 +241,7 @@ static uint32_t bi_twos_word(const CfTsBigInt *b, uint32_t i, uint32_t *carry) {
     return (uint32_t)value;
 }
 
-static CfTsBigInt *bi_from_twos(CfTsBigInt *r, unsigned negative) {
+static CfBigInt *bi_from_twos(CfBigInt *r, unsigned negative) {
     if (negative) {
         uint32_t i, carry = 1;
         r->negative = 1;
@@ -250,9 +250,9 @@ static CfTsBigInt *bi_from_twos(CfTsBigInt *r, unsigned negative) {
     return bi_normalize(r);
 }
 
-static CfTsBigInt *bi_width(const CfTsBigInt *a, uint64_t bits, bool is_signed) {
+static CfBigInt *bi_width(const CfBigInt *a, uint64_t bits, bool is_signed) {
     uint32_t i, carry = 1, sign, mask;
-    CfTsBigInt *r;
+    CfBigInt *r;
     if (!bits) return bi_new(0);
     if (bits > (uint64_t)a->length * 32 && (is_signed || !a->negative)) return bi_copy(a);
     r = bi_new((bits + 31) / 32);
@@ -269,7 +269,7 @@ static CfTsBigInt *bi_width(const CfTsBigInt *a, uint64_t bits, bool is_signed) 
 }
 
 /* Include a sign-extension word even when the magnitude fills its top limb. */
-static CfTsBigInt *bi_bitwise(int op, const CfTsBigInt *a, const CfTsBigInt *b) {
+static CfBigInt *bi_bitwise(int op, const CfBigInt *a, const CfBigInt *b) {
     uint32_t ac = 1, bc = 1, i;
     if (!a->negative && !b->negative && op != '~') {
         if (op == '&') {
@@ -281,7 +281,7 @@ static CfTsBigInt *bi_bitwise(int op, const CfTsBigInt *a, const CfTsBigInt *b) 
         }
     }
     uint32_t n = a->length > b->length ? a->length : b->length;
-    CfTsBigInt *r = bi_new(n + 1);
+    CfBigInt *r = bi_new(n + 1);
     r->length = n + 1;
     for (i = 0; i <= n; i++) {
         uint32_t x = bi_twos_word(a, i, &ac);
@@ -296,8 +296,8 @@ static CfTsBigInt *bi_bitwise(int op, const CfTsBigInt *a, const CfTsBigInt *b) 
 
 /* Negative counts reverse the shift. A right shift of a negative value
  * rounds down, so increment its magnitude if any discarded bit was set. */
-static CfTsBigInt *bi_shift(const CfTsBigInt *a, const CfTsBigInt *b, bool left) {
-    CfTsBigInt *r;
+static CfBigInt *bi_shift(const CfBigInt *a, const CfBigInt *b, bool left) {
+    CfBigInt *r;
     uint32_t i, skip, bits;
     uint64_t carry = 0;
     if (!a->length || !b->length) return bi_copy(a);
@@ -363,9 +363,9 @@ static CfTsBigInt *bi_shift(const CfTsBigInt *a, const CfTsBigInt *b, bool left)
 }
 
 /* Square and multiply from the high bit, keeping one live accumulator. */
-static CfTsBigInt *bi_power(const CfTsBigInt *a, const CfTsBigInt *b) {
+static CfBigInt *bi_power(const CfBigInt *a, const CfBigInt *b) {
     uint32_t mask = 0x80000000u, count;
-    CfTsBigInt *r;
+    CfBigInt *r;
     if (b->negative) return 0;
     if (!b->length) return bi_small(1, 0);
     if (!a->length) return bi_new(0);
@@ -375,7 +375,7 @@ static CfTsBigInt *bi_power(const CfTsBigInt *a, const CfTsBigInt *b) {
     while (!(mask & count)) mask >>= 1;
     r = bi_copy(a);
     while ((mask >>= 1) != 0) {
-        CfTsBigInt *next = bi_multiply(r, r);
+        CfBigInt *next = bi_multiply(r, r);
         bi_drop(r);
         r = next;
         if (count & mask) {
@@ -387,14 +387,14 @@ static CfTsBigInt *bi_power(const CfTsBigInt *a, const CfTsBigInt *b) {
     return r;
 }
 
-static CfTsBigInt *bi_calc(int op, const CfTsBigInt *a, const CfTsBigInt *b) {
+static CfBigInt *bi_calc(int op, const CfBigInt *a, const CfBigInt *b) {
     if (op == '+') return bi_add(a, b, 0);
     if (op == '-') return bi_add(a, b, 1);
     if (op == '*') return bi_multiply(a, b);
     if (op == 'P') return bi_power(a, b);
     if (op == '/' || op == '%') return bi_divide(a, b, op == '%');
     if (op == 'N') {
-        CfTsBigInt *r = bi_copy(a);
+        CfBigInt *r = bi_copy(a);
         if (r->length) r->negative ^= 1;
         return r;
     }

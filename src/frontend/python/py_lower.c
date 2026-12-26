@@ -9,7 +9,9 @@ uint32_t g_cf_py_core_groups = 0;
 
 static void py_note_rt_symbol(const char *name) {
     if (!name || strncmp(name, "cfrt_", 5) != 0) return;
-    if (!strncmp(name, "cfrt_obj_", 9) || !strncmp(name, "cfrt_cell_", 10) ||
+    if (!strncmp(name, "cfrt_bigint_", 12))
+        g_cf_py_core_groups |= 1u << CF_RT_GROUP_BIGINT;
+    else if (!strncmp(name, "cfrt_obj_", 9) || !strncmp(name, "cfrt_cell_", 10) ||
         !strncmp(name, "cfrt_closure_", 13) || !strncmp(name, "cfrt_class_", 11) ||
         !strncmp(name, "cfrt_dict_", 10))
         g_cf_py_core_groups |= (1u << CF_RT_GROUP_OBJ);
@@ -81,6 +83,8 @@ static uint32_t py_scan_expr_groups(const PyExpr *e) {
     case PY_EXPR_CALL:
         if (e->a && e->a->kind == PY_EXPR_IDENT) {
             const char *n = e->a->name;
+            if (!strcmp(n, "pow") || !strcmp(n, "sum") || !strcmp(n, "int"))
+                g |= 1u << CF_RT_GROUP_BIGINT;
             if (!strcmp(n, "str") || !strcmp(n, "chr") || !strcmp(n, "ord") || !strcmp(n, "repr"))
                 g |= (1u << CF_RT_GROUP_STROPS);
             else if (!strcmp(n, "len") || !strcmp(n, "list") || !strcmp(n, "sum"))
@@ -116,7 +120,18 @@ static uint32_t py_scan_expr_groups(const PyExpr *e) {
         if (e->op == PY_TOK_KW_IN)
             g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_STROPS);
         break;
+    case PY_EXPR_INT:
+        if (e->str_val) g |= 1u << CF_RT_GROUP_BIGINT;
+        break;
+    case PY_EXPR_UNARY:
+        if (e->op == PY_TOK_MINUS || e->op == PY_TOK_TILDE)
+            g |= 1u << CF_RT_GROUP_BIGINT;
+        break;
     case PY_EXPR_BIN:
+        if (e->op != PY_TOK_SLASH && e->a->kind != PY_EXPR_FLOAT &&
+            e->b->kind != PY_EXPR_FLOAT && e->a->kind != PY_EXPR_STR &&
+            e->b->kind != PY_EXPR_STR)
+            g |= 1u << CF_RT_GROUP_BIGINT;
         if (e->op == PY_TOK_PLUS || e->op == PY_TOK_STAR) {
             if ((e->a && e->a->kind == PY_EXPR_STR) || (e->b && e->b->kind == PY_EXPR_STR))
                 g |= (1u << CF_RT_GROUP_STROPS);
@@ -142,6 +157,9 @@ static uint32_t py_scan_stmts_groups(PyStmt **stmts, size_t count, int fn_depth)
         const PyStmt *s = stmts[i];
         if (!s) continue;
         switch (s->kind) {
+        case PY_STMT_AUG_ASSIGN:
+            g |= 1u << CF_RT_GROUP_BIGINT;
+            break;
         case PY_STMT_RAISE:
         case PY_STMT_TRY:
             g |= (1u << CF_RT_GROUP_EXC);
@@ -219,6 +237,8 @@ uint32_t py_scan_core_groups(PyProgram *prog) {
     for (size_t mi = 0; mi < prog->mod_count; mi++) {
         g |= py_scan_stmts_groups(prog->mods[mi]->stmts, prog->mods[mi]->stmt_count, 0);
     }
+    /* Native exports and extension modules retain their fixed-width ABI. */
+    if (g_cf.lib_mode || (g_cf.cli_flags & CLI_VERILOG)) g &= ~(1u << CF_RT_GROUP_BIGINT);
     return g;
 }
 
@@ -331,6 +351,7 @@ typedef struct {
     /* Deferred nested/lambda bodies emitted after current function */
     PyFnEntry *cur_fn;
     /* Portable exception state (global flag, tag, msg ptr) + handler stack */
+    bool bigint;
     bool uses_exceptions;
     uint32_t exc_flag_off;
     uint32_t exc_tag_off;
@@ -365,8 +386,26 @@ static uint16_t emit_f64(double val) {
                      WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx);
 }
 
-static uint16_t ensure_f64(PyVal v) {
+static uint16_t integer_from_float(Lower *l, uint16_t wire) {
+    if (!l->bigint) return emit_node(OP_FTOI, FLAG_PURE, 0, wire, WIRE_NONE, WIRE_NONE, 0);
+    CType param = {.base = TY_F64};
+    int id = ensure_ext(l, "cfrt_bigint_from_float", 1, false, (CType){.base = TY_I64}, &param);
+    uint16_t arg = emit_node(OP_ARG, FLAG_FLOAT, 0, wire, WIRE_NONE, WIRE_NONE, 8);
+    g_cf.nodes[arg].next = UINT16_MAX;
+    l->core->has_calls = true;
+    return emit_node(OP_EXTERN_CALL, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+}
+
+static uint16_t ensure_f64(Lower *l, PyVal v) {
     if (v.kind == PYV_FLOAT) return v.wire;
+    if (l->bigint && v.kind == PYV_INT) {
+        CType param = {.base = TY_I64};
+        int id = ensure_ext(l, "cfrt_bigint_float", 1, false, (CType){.base = TY_F64}, &param);
+        uint16_t arg = emit_node(OP_ARG, 0, 0, v.wire, WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[arg].next = UINT16_MAX;
+        l->core->has_calls = true;
+        return emit_node(OP_EXTERN_CALL, FLAG_FLOAT, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+    }
     return emit_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.wire, WIRE_NONE, WIRE_NONE, 0);
 }
 
@@ -438,25 +477,25 @@ static bool is_imported_from(const PyModule *mod, const char *local_name, const 
 static bool lower_math_fn(Lower *l, const char *fn, const PyExpr *call, PyVal *out) {
     if (call->arg_count == 1) {
         if (!strcmp(fn, "sqrt")) {
-            uint16_t a = ensure_f64(lower_expr(l, call->args[0]));
+            uint16_t a = ensure_f64(l, lower_expr(l, call->args[0]));
             *out = (PyVal){emit_node(OP_FSQRT, FLAG_PURE | FLAG_FLOAT, 0, a, WIRE_NONE, WIRE_NONE, 0), PYV_FLOAT};
             return true;
         }
         if (!strcmp(fn, "fabs")) {
-            uint16_t a = ensure_f64(lower_expr(l, call->args[0]));
+            uint16_t a = ensure_f64(l, lower_expr(l, call->args[0]));
             *out = (PyVal){emit_node(OP_FABS, FLAG_PURE | FLAG_FLOAT, 0, a, WIRE_NONE, WIRE_NONE, 0), PYV_FLOAT};
             return true;
         }
         if (!strcmp(fn, "floor")) {
-            uint16_t a = ensure_f64(lower_expr(l, call->args[0]));
+            uint16_t a = ensure_f64(l, lower_expr(l, call->args[0]));
             uint16_t f = emit_node(OP_FFLOOR, FLAG_PURE | FLAG_FLOAT, 0, a, WIRE_NONE, WIRE_NONE, 0);
-            *out = (PyVal){emit_node(OP_FTOI, FLAG_PURE, 0, f, WIRE_NONE, WIRE_NONE, 0), PYV_INT};
+            *out = (PyVal){integer_from_float(l, f), PYV_INT};
             return true;
         }
         if (!strcmp(fn, "ceil") || !strcmp(fn, "trunc")) {
-            uint16_t a = ensure_f64(lower_expr(l, call->args[0]));
+            uint16_t a = ensure_f64(l, lower_expr(l, call->args[0]));
             uint16_t f = call_libm_1(l, fn, a);
-            *out = (PyVal){emit_node(OP_FTOI, FLAG_PURE, 0, f, WIRE_NONE, WIRE_NONE, 0), PYV_INT};
+            *out = (PyVal){integer_from_float(l, f), PYV_INT};
             return true;
         }
         static const char *const libm1[] = {
@@ -465,15 +504,15 @@ static bool lower_math_fn(Lower *l, const char *fn, const PyExpr *call, PyVal *o
         };
         for (size_t i = 0; libm1[i]; i++) {
             if (!strcmp(fn, libm1[i])) {
-                uint16_t a = ensure_f64(lower_expr(l, call->args[0]));
+                uint16_t a = ensure_f64(l, lower_expr(l, call->args[0]));
                 *out = (PyVal){call_libm_1(l, fn, a), PYV_FLOAT};
                 return true;
             }
         }
     } else if (call->arg_count == 2) {
         if (!strcmp(fn, "pow") || !strcmp(fn, "atan2") || !strcmp(fn, "hypot") || !strcmp(fn, "fmod")) {
-            uint16_t a = ensure_f64(lower_expr(l, call->args[0]));
-            uint16_t b = ensure_f64(lower_expr(l, call->args[1]));
+            uint16_t a = ensure_f64(l, lower_expr(l, call->args[0]));
+            uint16_t b = ensure_f64(l, lower_expr(l, call->args[1]));
             *out = (PyVal){call_libm_2(l, fn, a, b), PYV_FLOAT};
             return true;
         }
@@ -1008,8 +1047,8 @@ static void lower_stmts(Lower *l, PyStmt **stmts, size_t count);
 /* The bounded Python string representation used by this frontend is NUL
  * terminated. Read exactly one line, without consuming the next line, and
  * distinguish an empty line from EOF. No external Python runtime is needed. */
-static void input_error(Lower *l, const char *name, const char *message) {
-    if (l->exc_depth || l->cur_fn) {
+static void python_error(Lower *l, const char *name, const char *message) {
+    if (l->uses_exceptions && (l->exc_depth || l->cur_fn)) {
         emit_raise(l, exc_tag_for_name(name), emit_str_addr(message, strlen(message)));
     } else {
         char text[96];
@@ -1035,7 +1074,7 @@ static PyVal lower_input(Lower *l, const PyExpr *e) {
     uint32_t allocated = cf_new_label(0), top = cf_new_label(0), eof = cf_new_label(0),
              done = cf_new_label(0), room = cf_new_label(0), valid = cf_new_label(0);
     emit_node(OP_BRNZ, 0, 0, ptr, WIRE_NONE, WIRE_NONE, (int32_t)allocated);
-    input_error(l, "RuntimeError", "input allocation failed");
+    python_error(l, "RuntimeError", "input allocation failed");
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)allocated);
     emit_node(OP_FFLOP_WR, 0, 0, ptr, WIRE_NONE, WIRE_NONE, (int32_t)buf);
     emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)pos);
@@ -1047,11 +1086,11 @@ static PyVal lower_input(Lower *l, const PyExpr *e) {
     emit_node(OP_BRNZ, 0, 0, beyond, WIRE_NONE, WIRE_NONE, (int32_t)eof);
     emit_node(OP_BRNZ, 0, 0, emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, emit_i64('\n'), WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, (int32_t)done);
     emit_node(OP_BRNZ, 0, 0, ch, WIRE_NONE, WIRE_NONE, (int32_t)valid);
-    input_error(l, "ValueError", "NUL in input is not supported");
+    python_error(l, "ValueError", "NUL in input is not supported");
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)valid);
     uint16_t index = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
     emit_node(OP_BRNZ, 0, 0, emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, index, emit_i64(limit), WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, (int32_t)room);
-    input_error(l, "ValueError", "input line exceeds 4095 bytes");
+    python_error(l, "ValueError", "input line exceeds 4095 bytes");
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)room);
     index = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
     ptr = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)buf);
@@ -1062,7 +1101,7 @@ static PyVal lower_input(Lower *l, const PyExpr *e) {
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)eof);
     index = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)pos);
     emit_node(OP_BRNZ, 0, 0, index, WIRE_NONE, WIRE_NONE, (int32_t)done);
-    input_error(l, "EOFError", "EOF when reading a line");
+    python_error(l, "EOFError", "EOF when reading a line");
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
     return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)buf), PYV_STR};
 }
@@ -1180,6 +1219,71 @@ static uint16_t emit_bin_op_rhs(int op, uint16_t a, uint16_t b, const PyExpr *rh
     }
 }
 
+static uint16_t integer_fallback(Lower *l, uint16_t slow, int code, uint16_t a, uint16_t b,
+                                 uint16_t result, int comparison) {
+    unsigned slot = new_slot(l->core);
+    uint32_t done = cf_new_label(0);
+    emit_node(OP_FFLOP_WR, 0, 0, result, WIRE_NONE, WIRE_NONE, slot);
+    emit_node(OP_BRZ, 0, 0, slow, WIRE_NONE, WIRE_NONE, done);
+    uint16_t wide = call_ext_3(l, "cfrt_bigint_op", emit_i64(code), a, b);
+    if (comparison) wide = emit_cmp_op(comparison, wide, emit_i64(0));
+    emit_node(OP_FFLOP_WR, 0, 0, wide, WIRE_NONE, WIRE_NONE, slot);
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, slot);
+}
+
+/* Raw i64 arithmetic stays inline. Both operands and the result must be
+ * outside the handle range, even when the arithmetic itself did not wrap. */
+static uint16_t integer_op(Lower *l, int op, uint16_t a, uint16_t b, const PyExpr *rhs) {
+    if (!l->bigint) return emit_bin_op_rhs(op, a, b, rhs);
+    int code;
+    uint8_t native = 0;
+    switch (op) {
+    case PY_TOK_PLUS: code = '+'; native = OP_ADD; break;
+    case PY_TOK_MINUS: code = '-'; native = OP_SUB; break;
+    case PY_TOK_STAR: code = '*'; native = OP_MUL; break;
+    case PY_TOK_DBLSLASH: code = '/'; break;
+    case PY_TOK_PERCENT: code = '%'; break;
+    case PY_TOK_DBLSTAR: code = 'P'; break;
+    case PY_TOK_LSHIFT: code = 'L'; break;
+    case PY_TOK_RSHIFT: code = 'R'; break;
+    case PY_TOK_AMP: code = '&'; native = OP_AND; break;
+    case PY_TOK_PIPE: code = '|'; native = OP_OR; break;
+    case PY_TOK_CARET: code = '^'; native = OP_XOR; break;
+    default: return emit_bin_op_rhs(op, a, b, rhs);
+    }
+    if (!native && !(rhs && rhs->kind == PY_EXPR_INT && rhs->int_val > 0)) {
+        bool division = code == '/' || code == '%';
+        uint16_t valid = b;
+        if (!division) {
+            uint16_t sign = call_ext_3(l, "cfrt_bigint_op", emit_i64('C'), b, emit_i64(0));
+            valid = emit_cmp_op(PY_TOK_GE, sign, emit_i64(0));
+        }
+        uint32_t ok = cf_new_label(0);
+        emit_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+        if (division) python_error(l, "ZeroDivisionError", "integer division or modulo by zero");
+        else python_error(l, "ValueError", code == 'P' ? "negative integer exponent requires float" : "negative shift count");
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    }
+    if (!native) return call_ext_3(l, "cfrt_bigint_op", emit_i64(code), a, b);
+    uint16_t result = emit_node(native, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
+    uint16_t limit = emit_i64(INT64_MIN + (1LL << 32));
+    uint16_t slow = emit_cmp_op(PY_TOK_LT, a, limit);
+    slow = emit_node(OP_OR, FLAG_PURE, 0, slow, emit_cmp_op(PY_TOK_LT, b, limit), WIRE_NONE, 0);
+    slow = emit_node(OP_OR, FLAG_PURE, 0, slow, emit_cmp_op(PY_TOK_LT, result, limit), WIRE_NONE, 0);
+    if (native == OP_ADD || native == OP_SUB || native == OP_MUL)
+        slow = emit_node(OP_OR, FLAG_PURE, 0, slow, cf_ir_i64_overflow(native, a, b, result), WIRE_NONE, 0);
+    return integer_fallback(l, slow, code, a, b, result, 0);
+}
+
+static uint16_t integer_cmp(Lower *l, int op, uint16_t a, uint16_t b) {
+    if (!l->bigint) return emit_cmp_op(op, a, b);
+    uint16_t limit = emit_i64(INT64_MIN + (1LL << 32));
+    uint16_t slow = emit_node(OP_OR, FLAG_PURE, 0, emit_cmp_op(PY_TOK_LT, a, limit),
+                              emit_cmp_op(PY_TOK_LT, b, limit), WIRE_NONE, 0);
+    return integer_fallback(l, slow, 'C', a, b, emit_cmp_op(op, a, b), op);
+}
+
 static void emit_cond_branch(Lower *l, const PyExpr *cond,
                              uint32_t true_lbl, uint32_t false_lbl,
                              bool fallthrough_is_true) {
@@ -1258,6 +1362,10 @@ static PyVal lower_print_call(Lower *l, const PyExpr *call) {
                 uint16_t c = emit_node(OP_EXTERN_CALL, 0, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
                 g_cf.nodes[c].next = 1;
                 l->core->has_calls = true;
+            } else if (l->bigint && v.kind == PYV_INT) {
+                uint16_t text = call_ext_1(l, "cfrt_bigint_text", v.wire);
+                emit_printf_i64(l, i + 1 < call->arg_count ? "%s " : "%s\n", text);
+                call_ext_1(l, "free", text);
             } else {
                 emit_printf_i64(l, i + 1 < call->arg_count ? "%lld " : "%lld\n", v.wire);
             }
@@ -1474,6 +1582,10 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
     if (!e) return (PyVal){emit_i64(0), PYV_NONE};
     switch (e->kind) {
     case PY_EXPR_INT:
+        if (e->str_val) {
+            if (!l->bigint) cf_micro_diag_error_at(e->line, e->col, "integer exceeds native ABI");
+            return (PyVal){call_ext_1(l, "cfrt_bigint_parse", emit_str_addr(e->str_val, e->str_len)), PYV_INT};
+        }
         return (PyVal){emit_i64(e->int_val), PYV_INT};
     case PY_EXPR_FLOAT:
         return (PyVal){emit_f64(e->float_val), PYV_FLOAT};
@@ -1512,7 +1624,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                         PyLocal *loc = find_local(l, name_buf);
                         if (loc) {
                             uint16_t w = read_local_val(l, loc);
-                            uint16_t part = (loc->kind == PYV_STR) ? w : call_ext_1(l, "cfrt_so_from_i64", w);
+                            uint16_t part = (loc->kind == PYV_STR) ? w : call_ext_1(l, l->bigint ? "cfrt_bigint_text" : "cfrt_so_from_i64", w);
                             acc = call_ext_2(l, "cfrt_so_concat", acc, part);
                         }
                     }
@@ -1571,7 +1683,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             uint16_t cur = read_local_val(l, var);
             uint16_t stp = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
-            emit_node(OP_BRZ, 0, 0, emit_cmp_op(PY_TOK_LT, cur, stp), WIRE_NONE, WIRE_NONE, (int32_t)end);
+            emit_node(OP_BRZ, 0, 0, integer_cmp(l, PY_TOK_LT, cur, stp), WIRE_NONE, WIRE_NONE, (int32_t)end);
             if (e->c) {
                 emit_node(OP_BRZ, 0, 0, lower_bool_expr(l, e->c), WIRE_NONE, WIRE_NONE, (int32_t)cont);
             }
@@ -1581,7 +1693,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cont);
             uint16_t c2 = read_local_val(l, var);
             uint16_t inc = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
-            write_local_val(l, var, emit_node(OP_ADD, FLAG_PURE, 0, c2, inc, WIRE_NONE, 0));
+            write_local_val(l, var, integer_op(l, PY_TOK_PLUS, c2, inc, NULL));
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         } else {
@@ -1725,12 +1837,12 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         if (e->op == PY_TOK_MINUS) {
             if (v.kind == PYV_FLOAT)
                 return (PyVal){emit_node(OP_FNEG, FLAG_PURE | FLAG_FLOAT, 0, v.wire, WIRE_NONE, WIRE_NONE, 0), PYV_FLOAT};
-            return (PyVal){emit_node(OP_SUB, FLAG_PURE, 0, emit_i64(0), v.wire, WIRE_NONE, 0), PYV_INT};
+            return (PyVal){integer_op(l, PY_TOK_MINUS, emit_i64(0), v.wire, NULL), PYV_INT};
         }
         if (e->op == PY_TOK_PLUS)
             return v;
         if (e->op == PY_TOK_TILDE)
-            return (PyVal){emit_node(OP_XOR, FLAG_PURE, 0, v.wire, emit_i64(-1), WIRE_NONE, 0), PYV_INT};
+            return (PyVal){integer_op(l, PY_TOK_CARET, v.wire, emit_i64(-1), NULL), PYV_INT};
         if (e->op == PY_TOK_KW_NOT)
             return (PyVal){emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.wire, emit_i64(0), WIRE_NONE, 0), PYV_BOOL};
         return v;
@@ -1753,9 +1865,11 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             return (PyVal){call_ext_2(l, "cfrt_so_concat", a.wire, b.wire), PYV_STR};
         if (a.kind == PYV_STR && b.kind == PYV_INT && e->op == PY_TOK_STAR)
             return (PyVal){call_ext_2(l, "cfrt_so_repeat", a.wire, b.wire), PYV_STR};
+        if (e->op == PY_TOK_DBLSTAR && e->b->kind == PY_EXPR_UNARY && e->b->op == PY_TOK_MINUS)
+            return (PyVal){call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b)), PYV_FLOAT};
         if (e->op == PY_TOK_SLASH || a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
-            uint16_t fa = ensure_f64(a);
-            uint16_t fb = ensure_f64(b);
+            uint16_t fa = ensure_f64(l, a);
+            uint16_t fb = ensure_f64(l, b);
             if (e->op == PY_TOK_STAR) {
                 if (e->a->kind == PY_EXPR_FLOAT && e->a->float_val == 2.0)
                     return (PyVal){emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0, fb, fb, WIRE_NONE, 0), PYV_FLOAT};
@@ -1783,7 +1897,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             }
             return (PyVal){emit_node(fop, FLAG_PURE | FLAG_FLOAT, 0, fa, fb, WIRE_NONE, 0), PYV_FLOAT};
         }
-        return (PyVal){emit_bin_op_rhs(e->op, a.wire, b.wire, e->b), PYV_INT};
+        return (PyVal){integer_op(l, e->op, a.wire, b.wire, e->b), PYV_INT};
     }
     case PY_EXPR_CMP: {
         if (e->a->kind == PY_EXPR_IDENT && !strcmp(e->a->name, "__name__") &&
@@ -1824,7 +1938,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             uint16_t elem = call_ext_2(l, "cfrt_vec_get",
                                        emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)vec_slot), ci);
             uint16_t kv = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)key_slot);
-            emit_node(OP_BRZ, 0, 0, emit_cmp_op(PY_TOK_EQEQ, elem, kv), WIRE_NONE, WIRE_NONE, (int32_t)next);
+            emit_node(OP_BRZ, 0, 0, integer_cmp(l, PY_TOK_EQEQ, elem, kv), WIRE_NONE, WIRE_NONE, (int32_t)next);
             emit_node(OP_FFLOP_WR, 0, 0, emit_i64(1), WIRE_NONE, WIRE_NONE, (int32_t)res_slot);
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
@@ -1862,9 +1976,9 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             default: break;
             }
             return (PyVal){emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, cc,
-                                     ensure_f64(a), ensure_f64(b), WIRE_NONE, 0), PYV_BOOL};
+                                     ensure_f64(l, a), ensure_f64(l, b), WIRE_NONE, 0), PYV_BOOL};
         }
-        return (PyVal){emit_cmp_op(e->op, a.wire, b.wire), PYV_BOOL};
+        return (PyVal){integer_cmp(l, e->op, a.wire, b.wire), PYV_BOOL};
     }
     case PY_EXPR_BOOLOP: {
         unsigned slot = new_slot(l->core);
@@ -1916,12 +2030,12 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (!strcmp(name, "min") && e->arg_count == 2) {
                 uint16_t a = lower_expr(l, e->args[0]).wire;
                 uint16_t b = lower_expr(l, e->args[1]).wire;
-                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, a, b, emit_cmp_op(PY_TOK_LT, a, b), 0), PYV_INT};
+                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, a, b, integer_cmp(l, PY_TOK_LT, a, b), 0), PYV_INT};
             }
             if (!strcmp(name, "max") && e->arg_count == 2) {
                 uint16_t a = lower_expr(l, e->args[0]).wire;
                 uint16_t b = lower_expr(l, e->args[1]).wire;
-                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, a, b, emit_cmp_op(PY_TOK_GT, a, b), 0), PYV_INT};
+                return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, a, b, integer_cmp(l, PY_TOK_GT, a, b), 0), PYV_INT};
             }
             if (!strcmp(name, "sum") && e->arg_count == 1) {
                 uint16_t vec = lower_expr(l, e->args[0]).wire;
@@ -1938,7 +2052,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 uint16_t el = call_ext_2(l, "cfrt_vec_get",
                                          emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)vs), ci);
                 uint16_t cur = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)accs);
-                emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, cur, el, WIRE_NONE, 0),
+                emit_node(OP_FFLOP_WR, 0, 0, integer_op(l, PY_TOK_PLUS, cur, el, NULL),
                           WIRE_NONE, WIRE_NONE, (int32_t)accs);
                 emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ci, emit_i64(1), WIRE_NONE, 0),
                           WIRE_NONE, WIRE_NONE, (int32_t)is);
@@ -1958,7 +2072,11 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (!strcmp(name, "pow") && e->arg_count == 2) {
                 PyVal a = lower_expr(l, e->args[0]);
                 PyVal b = lower_expr(l, e->args[1]);
-                uint16_t res = call_libm_2(l, "pow", ensure_f64(a), ensure_f64(b));
+                if (e->args[1]->kind == PY_EXPR_UNARY && e->args[1]->op == PY_TOK_MINUS)
+                    return (PyVal){call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b)), PYV_FLOAT};
+                if (l->bigint && a.kind == PYV_INT && b.kind == PYV_INT)
+                    return (PyVal){integer_op(l, PY_TOK_DBLSTAR, a.wire, b.wire, NULL), PYV_INT};
+                uint16_t res = call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b));
                 if (a.kind == PYV_FLOAT || b.kind == PYV_FLOAT)
                     return (PyVal){res, PYV_FLOAT};
                 return (PyVal){emit_node(OP_FTOI, FLAG_PURE, 0, res, WIRE_NONE, WIRE_NONE, 0), PYV_INT};
@@ -1977,27 +2095,29 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)le);
                     return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)slot), PYV_STR};
                 }
-                if (a.kind == PYV_FLOAT) return (PyVal){call_ext_1(l, "cfrt_so_from_i64", emit_node(OP_FTOI, FLAG_PURE, 0, a.wire, WIRE_NONE, WIRE_NONE, 0)), PYV_STR};
-                return (PyVal){call_ext_1(l, "cfrt_so_from_i64", a.wire), PYV_STR};
+                if (a.kind == PYV_FLOAT) return (PyVal){call_ext_1(l, l->bigint ? "cfrt_bigint_text" : "cfrt_so_from_i64", integer_from_float(l, a.wire)), PYV_STR};
+                return (PyVal){call_ext_1(l, l->bigint ? "cfrt_bigint_text" : "cfrt_so_from_i64", a.wire), PYV_STR};
             }
             if (!strcmp(name, "abs") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
                 if (v.kind == PYV_FLOAT)
                     return (PyVal){emit_node(OP_FABS, FLAG_PURE | FLAG_FLOAT, 0, v.wire, WIRE_NONE, WIRE_NONE, 0), PYV_FLOAT};
+                if (l->bigint)
+                    return (PyVal){call_ext_3(l, "cfrt_bigint_op", emit_i64('A'), v.wire, emit_i64(0)), PYV_INT};
                 uint16_t neg = emit_node(OP_SUB, FLAG_PURE, 0, emit_i64(0), v.wire, WIRE_NONE, 0);
                 uint16_t is_neg = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, v.wire, emit_i64(0), WIRE_NONE, 0);
                 return (PyVal){emit_node(OP_MUX, FLAG_PURE, 0, neg, v.wire, is_neg, 0), PYV_INT};
             }
             if (!strcmp(name, "float") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
-                return (PyVal){ensure_f64(v), PYV_FLOAT};
+                return (PyVal){ensure_f64(l, v), PYV_FLOAT};
             }
             if (!strcmp(name, "int") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
                 if (v.kind == PYV_FLOAT)
-                    return (PyVal){emit_node(OP_FTOI, FLAG_PURE, 0, v.wire, WIRE_NONE, WIRE_NONE, 0), PYV_INT};
+                    return (PyVal){integer_from_float(l, v.wire), PYV_INT};
                 if (v.kind == PYV_STR)
-                    return (PyVal){call_ext_1(l, "atoll", v.wire), PYV_INT};
+                    return (PyVal){call_ext_1(l, l->bigint ? "cfrt_bigint_parse" : "atoll", v.wire), PYV_INT};
                 return (PyVal){v.wire, PYV_INT};
             }
             {
@@ -2067,7 +2187,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (!strcmp(name, "str") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
                 if (v.kind == PYV_STR) return v;
-                return (PyVal){call_ext_1(l, "cfrt_so_from_i64", v.wire), PYV_STR};
+                return (PyVal){call_ext_1(l, l->bigint ? "cfrt_bigint_text" : "cfrt_so_from_i64", v.wire), PYV_STR};
             }
             if (!strcmp(name, "open") && (e->arg_count == 1 || e->arg_count == 2)) {
                 uint16_t path_w = lower_expr(l, e->args[0]).wire;
@@ -2174,7 +2294,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 emit_node(OP_BRZ, 0, 0, emit_cmp_op(PY_TOK_GE, cj, emit_i64(0)), WIRE_NONE, WIRE_NONE, (int32_t)i_end);
                 uint16_t pv = call_ext_2(l, "cfrt_vec_get", emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)os), cj);
                 uint16_t kv = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)ks);
-                uint16_t cond = emit_cmp_op(rev ? PY_TOK_LT : PY_TOK_GT, pv, kv);
+                uint16_t cond = integer_cmp(l, rev ? PY_TOK_LT : PY_TOK_GT, pv, kv);
                 emit_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)i_end);
                 (void)call_ext_3(l, "cfrt_vec_set", emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)os),
                                  emit_node(OP_ADD, FLAG_PURE, 0, cj, emit_i64(1), WIRE_NONE, 0), pv);
@@ -2290,7 +2410,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                                                target->name, target->arity, e->arg_count);
                 }
                 bool arg_fp = (target->def && i < 32 && (target->def->param_float_mask & (1u << i)));
-                uint16_t av = arg_fp ? ensure_f64(avv) : avv.wire;
+                uint16_t av = arg_fp ? ensure_f64(l, avv) : avv.wire;
                 uint16_t arg = emit_node(OP_ARG, arg_fp ? FLAG_FLOAT : 0, (uint8_t)i, av, WIRE_NONE, WIRE_NONE, 8);
                 g_cf.nodes[arg].next = UINT16_MAX;
             }
@@ -2393,7 +2513,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (!strcmp(e->a->name, "dumps") && e->arg_count == 1) {
                 PyVal v = lower_expr(l, e->args[0]);
                 if (v.kind == PYV_STR) return (PyVal){call_ext_1(l, "cfrt_json_quote", v.wire), PYV_STR};
-                return (PyVal){call_ext_1(l, "cfrt_so_from_i64", v.wire), PYV_STR};
+                return (PyVal){call_ext_1(l, l->bigint ? "cfrt_bigint_text" : "cfrt_so_from_i64", v.wire), PYV_STR};
             }
             if (!strcmp(e->a->name, "get_str") && e->arg_count == 2)
                 return (PyVal){call_ext_2(l, "cfrt_json_get_str",
@@ -2649,6 +2769,7 @@ static int aug_to_bin(int op) {
     switch (op) {
     case PY_TOK_PLUSEQ:      return PY_TOK_PLUS;
     case PY_TOK_MINUSEQ:     return PY_TOK_MINUS;
+    case PY_TOK_DBLSTAREQ:   return PY_TOK_DBLSTAR;
     case PY_TOK_STAREQ:      return PY_TOK_STAR;
     case PY_TOK_SLASHEQ:     return PY_TOK_SLASH;
     case PY_TOK_DBLSLASHEQ:  return PY_TOK_DBLSLASH;
@@ -2779,7 +2900,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
             write_local_val(l, loc, call_ext_2(l, "cfrt_so_concat", cur, rhs.wire));
             return;
         }
-        uint16_t res = emit_bin_op_rhs(aug_to_bin(s->op), cur, rhs.wire, s->expr);
+        uint16_t res = integer_op(l, aug_to_bin(s->op), cur, rhs.wire, s->expr);
         write_local_val(l, loc, res);
         return;
     }
@@ -2953,7 +3074,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         uint16_t cur = read_local_val(l, idx);
         uint16_t stp = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
-        uint16_t cond = emit_cmp_op(PY_TOK_LT, cur, stp);
+        uint16_t cond = integer_cmp(l, PY_TOK_LT, cur, stp);
         emit_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE, (int32_t)end);
 
         l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = cont};
@@ -2963,7 +3084,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)cont);
         uint16_t cur2 = read_local_val(l, idx);
         uint16_t inc = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
-        uint16_t nxt = emit_node(OP_ADD, FLAG_PURE, 0, cur2, inc, WIRE_NONE, 0);
+        uint16_t nxt = integer_op(l, PY_TOK_PLUS, cur2, inc, NULL);
         write_local_val(l, idx, nxt);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
@@ -3072,6 +3193,7 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
             }
         }
     }
+    l.bigint = !native_library && (scan_groups & (1u << CF_RT_GROUP_BIGINT));
     if (native_library) {
         /* No module initializer can be silently skipped by the native linker. */
         for (size_t mi=0; mi<prog->mod_count; mi++) {
@@ -3402,6 +3524,7 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
             snprintf(line, sizeof(line), "%s\n", f->name);
             emit_printf_str(&l, line, strlen(line));
         }
+        if (l.bigint) call_ext_n(&l, "cfrt_bigint_clear", 0, NULL);
         emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
     } else if (root) {
         bool has_exec = false;
@@ -3419,6 +3542,7 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                 l.core->has_calls = true;
             }
         }
+        if (l.bigint && !l.has_ret) call_ext_n(&l, "cfrt_bigint_clear", 0, NULL);
         if (!l.has_ret) emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);
     } else {
         emit_node(OP_RET, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, 0);

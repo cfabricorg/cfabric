@@ -17,6 +17,7 @@ PHP, Wren, V, Rust) can reuse it directly:
 
 | Group | Source | Capabilities |
 | :--- | :--- | :--- |
+| `CF_RT_GROUP_BIGINT` | `src/runtime/bigint/bigint_core.c` | `cfrt_bigint_*` (integer promotion, arithmetic and conversions) |
 | `CF_RT_GROUP_EXC` | `src/runtime/exc/exc_core.{h,c}` | `cfrt_exc_*` (exception frame stack + unwind/GC-root hooks) |
 | `CF_RT_GROUP_VEC` | `src/runtime/vec/vec_core.c` | `cfrt_vec_*` (dynamic 64-bit vector + slicing) |
 | `CF_RT_GROUP_INTERN` | `src/runtime/str/intern_core.c` | `cfrt_intern_*` (string interning table) |
@@ -28,6 +29,29 @@ PHP, Wren, V, Rust) can reuse it directly:
 | `CF_RT_GROUP_JSON` | `src/runtime/json/json_core.c` | `cfrt_json_quote`, `cfrt_json_get_str`, `cfrt_json_get_i64` |
 
 Inspect all registered capabilities with `./cfabric --rt-list`.
+
+## Integer promotion
+
+Standalone native Python programs and the CLI JIT keep ordinary integers in
+one signed 64-bit slot. Addition, subtraction and multiplication check for
+overflow inline. The lowest 2³² signed values are reserved for handles, so
+integers in that interval also use the runtime. Results return to inline
+storage when they fit. For example, `(2 ** 100 + 7) - 2 ** 100` produces
+the inline integer `7`.
+
+The [shared arithmetic](../src/runtime/bigint/bigint.h) operates on a sign
+and 32-bit words. Its callers supply storage and lifetime management.
+TypeScript uses its existing boxes and constant folder. Python adjusts
+truncating division for floor division and divisor-signed remainders.
+For example, `-7 // 3` is `-3` and `-7 % 3` is `2`.
+
+Promoted values live until normal program shutdown. Long loops producing
+many large results can therefore consume substantial memory. The handle
+representation is internal to the program. Native exports, CPython extension
+and hybrid scalar entry points, and Verilog retain fixed-width integers.
+Dynamic negative exponents require a floating-point operand. Operations
+that use raw machine words, including dictionary keys and external library
+arguments, do not implement general arbitrary-precision semantics.
 
 ## Supported Language Features
 

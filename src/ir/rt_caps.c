@@ -312,6 +312,14 @@ static const char s_strops_core_unit[] =
 #include "strops_core_unit.inc"
 ;
 
+static const char s_bigint_core_unit[] =
+    "double strtod(const char *, char **);\n"
+    "void free(void *);\n"
+    "void *memcpy(void *, const void *, size_t);\n"
+    "void *memset(void *, int, size_t);\n"
+#include "bigint_core_unit.inc"
+;
+
 static const char s_rng_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -3536,6 +3544,41 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "String ops: first byte code point (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_STROPS,
     },
+    [CF_RT_CAP_BIGINT_OP] = {
+        .name = "cfrt_bigint_op", .ret_base = TY_I64,
+        .param_base = { TY_I64, TY_I64, TY_I64 }, .nparams = 3,
+        .summary = "Integer arithmetic with promotion (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT, .source = s_bigint_core_unit,
+    },
+    [CF_RT_CAP_BIGINT_PARSE] = {
+        .name = "cfrt_bigint_parse", .ret_base = TY_I64,
+        .param_base = { TY_I8 }, .param_ptr = { 1 }, .nparams = 1,
+        .summary = "Parse integer digits (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_TEXT] = {
+        .name = "cfrt_bigint_text", .ret_base = TY_I8, .ret_ptr = 1,
+        .param_base = { TY_I64 }, .nparams = 1,
+        .summary = "Format decimal integer (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_FLOAT] = {
+        .name = "cfrt_bigint_float", .ret_base = TY_F64,
+        .param_base = { TY_I64 }, .nparams = 1,
+        .summary = "Convert an integer to binary64 (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_FROM_FLOAT] = {
+        .name = "cfrt_bigint_from_float", .ret_base = TY_I64,
+        .param_base = { TY_F64 }, .nparams = 1,
+        .summary = "Truncate binary64 to an integer (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_CLEAR] = {
+        .name = "cfrt_bigint_clear", .ret_base = TY_I64,
+        .summary = "Release promoted integers (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
     [CF_RT_CAP_RNG_SEED] = {
         .name = "cfrt_rng_seed", .ret_base = TY_VOID,
         .param_base = { TY_U64 }, .param_ptr = { 0 }, .nparams = 1,
@@ -3695,6 +3738,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_INTERN] = s_intern_core_prelude,
     [CF_RT_GROUP_OBJ] = s_obj_core_prelude,
     [CF_RT_GROUP_STROPS] = s_strops_core_prelude,
+    [CF_RT_GROUP_BIGINT] = s_strops_core_prelude,
     [CF_RT_GROUP_RNG] = s_rng_core_prelude,
     [CF_RT_GROUP_HASH] = s_hash_core_prelude,
     [CF_RT_GROUP_RE] = s_re_core_prelude,

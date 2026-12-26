@@ -222,7 +222,7 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
                     else if (base == 16 && *p >= 'a' && *p <= 'f') d = 10 + *p - 'a';
                     else if (base == 16 && *p >= 'A' && *p <= 'F') d = 10 + *p - 'A';
                     if (d < 0 || d >= base) break;
-                    val = val * base + d;
+                    val = val < 0 || val > (INT64_MAX - d) / base ? -1 : val * base + d;
                     p++;
                 }
                 tv_push(out, (PyToken){.kind = PY_TOK_INT, .text = start, .len = (size_t)(p - start),
@@ -256,7 +256,8 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
                 int64_t val = 0;
                 for (const char *q = start; q < p; q++) {
                     if (*q == '_') continue;
-                    val = val * 10 + (*q - '0');
+                    int d = *q - '0';
+                    val = val < 0 || val > (INT64_MAX - d) / 10 ? -1 : val * 10 + d;
                 }
                 tv_push(out, (PyToken){.kind = PY_TOK_INT, .text = start, .len = (size_t)(p - start),
                                        .int_val = val, .line = line, .col = col});
@@ -326,6 +327,7 @@ void py_lex(const char *source, const char *path, PyTokenVec *out) {
         if (p[0] == '>' && p[1] == '>' && p[2] == '=') { tv_push(out, (PyToken){.kind = PY_TOK_RSHIFTEQ, .line = line, .col = col}); p += 3; continue; }
         if (p[0] == '-' && p[1] == '>') { tv_push(out, (PyToken){.kind = PY_TOK_ARROW, .line = line, .col = col}); p += 2; continue; }
         if (p[0] == '/' && p[1] == '/') { tv_push(out, (PyToken){.kind = PY_TOK_DBLSLASH, .line = line, .col = col}); p += 2; continue; }
+        if (p[0] == '*' && p[1] == '*' && p[2] == '=') { tv_push(out, (PyToken){.kind = PY_TOK_DBLSTAREQ, .line = line, .col = col}); p += 3; continue; }
         if (p[0] == '*' && p[1] == '*') { tv_push(out, (PyToken){.kind = PY_TOK_DBLSTAR, .line = line, .col = col}); p += 2; continue; }
         if (p[0] == '<' && p[1] == '<') { tv_push(out, (PyToken){.kind = PY_TOK_LSHIFT, .line = line, .col = col}); p += 2; continue; }
         if (p[0] == '>' && p[1] == '>') { tv_push(out, (PyToken){.kind = PY_TOK_RSHIFT, .line = line, .col = col}); p += 2; continue; }

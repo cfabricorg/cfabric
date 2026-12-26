@@ -245,7 +245,7 @@ from **2.02 → 0.12 ns/iter** (16.8×):
   `n - 1`, and fixes 64-bit double register allocation in `pnr.c` so ARM64/x64/
   RV64/s390x no longer skip odd FP registers.
 - **Unboxed 64-bit masked `bigint` locals (`TS_TYPE_BIGINT_U64`) & fast BigInt runtime**
-  ([bigint.h](../src/runtime/ts/bigint.h),
+  ([bigint.h](../src/runtime/bigint/bigint.h),
   [ts_bigint.c](../src/runtime/ts/ts_bigint.c),
   [expressions.inc](../src/frontend/ts/expressions.inc),
   [statements.inc](../src/frontend/ts/statements.inc),

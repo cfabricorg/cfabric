@@ -48,7 +48,8 @@ static CfTsBigInt *bi_new_small(void) {
 }
 
 #define bi_alloc_small bi_new_small
-#include "bigint.h"
+typedef CfTsBigInt CfBigInt;
+#include "../bigint/bigint.h"
 
 /* Numeric helpers return a null placeholder on the exceptional edge. The
  * frontend releases the arguments before branching to the nearest catch. */

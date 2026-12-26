@@ -12,6 +12,36 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("integer_promotion", """
+def factorial(n):
+    v = 1
+    for i in range(1, n + 1):
+        v *= i
+    return v
+
+x = 9223372036854775807
+print(x + 1, -x - 1, -x - 2, (x + 1) - x, x * x)
+print(-9223372036854775808 // -1, abs(-9223372036854775808))
+print(factorial(50))
+a = 1 << 130
+print(a == 2 ** 130, a > x, -a < 0, a >> 100, ~a, a ^ 14, a & x)
+print(-a // 3, -a % 3, a // -3, a % -3, -7 // 3, -7 % 3)
+print(int(float(a)), int(-9223372036854775808.0), int(1e40))
+print(-2 ** 130, pow(2, 130), 2 ** -3, float(a) > 0.0, a / a == 1)
+print(12345678901234567890123456789, 0xffff_ffff_ffff_ffff_ffff)
+print(int("10000000000000000000000000"), str(a), sum([a, a, 3]))
+a **= 2
+for i in range(a, a + 3):
+    print(i)
+try:
+    print(a // 0)
+except ZeroDivisionError:
+    print("zero")
+try:
+    print(a << -1)
+except ValueError:
+    print("shift")
+"""),
     ("hello", 'print("hello world")\n'),
     ("arith", "print(2 + 3 * 4)\nprint((2 + 3) * 4)\nprint(17 // 5)\nprint(17 % 5)\n"),
     ("unary_bitwise", "print(-7)\nprint(~0)\nprint(6 & 3)\nprint(6 | 3)\nprint(6 ^ 3)\nprint(1 << 4)\nprint(32 >> 2)\n"),

@@ -125,6 +125,10 @@ static PyExpr *parse_primary(Parser *p) {
         advance(p);
         PyExpr *e = new_expr(PY_EXPR_INT, t->line, t->col);
         e->int_val = t->int_val;
+        if (t->int_val < 0) {
+            e->str_val = dup_str(t->text, t->len);
+            e->str_len = t->len;
+        }
         return e;
     }
     if (t->kind == PY_TOK_FLOAT) {
@@ -353,6 +357,8 @@ static PyExpr *parse_postfix(Parser *p) {
     return e;
 }
 
+static PyExpr *parse_power(Parser *p);
+
 static PyExpr *parse_unary(Parser *p) {
     PyToken *t = peek(p);
     if (t->kind == PY_TOK_IDENT && t->len == 5 && !strncmp(t->text, "await", 5)) {
@@ -366,31 +372,31 @@ static PyExpr *parse_unary(Parser *p) {
         e->a = parse_unary(p);
         return e;
     }
-    return parse_postfix(p);
+    return parse_power(p);
 }
 
 static PyExpr *parse_power(Parser *p) {
-    PyExpr *left = parse_unary(p);
+    PyExpr *left = parse_postfix(p);
     if (peek(p)->kind == PY_TOK_DBLSTAR) {
         PyToken *t = advance(p);
         PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
         e->op = t->kind;
         e->a = left;
-        e->b = parse_power(p);
+        e->b = parse_unary(p);
         return e;
     }
     return left;
 }
 
 static PyExpr *parse_mul(Parser *p) {
-    PyExpr *left = parse_power(p);
+    PyExpr *left = parse_unary(p);
     while (peek(p)->kind == PY_TOK_STAR || peek(p)->kind == PY_TOK_SLASH ||
            peek(p)->kind == PY_TOK_DBLSLASH || peek(p)->kind == PY_TOK_PERCENT) {
         PyToken *t = advance(p);
         PyExpr *e = new_expr(PY_EXPR_BIN, t->line, t->col);
         e->op = t->kind;
         e->a = left;
-        e->b = parse_power(p);
+        e->b = parse_unary(p);
         left = e;
     }
     return left;
@@ -602,7 +608,7 @@ static void parse_suite(Parser *p, PyStmt ***out_body, size_t *out_count) {
 }
 
 static bool is_aug_assign(PyTokKind k) {
-    return k == PY_TOK_PLUSEQ || k == PY_TOK_MINUSEQ || k == PY_TOK_STAREQ ||
+    return k == PY_TOK_PLUSEQ || k == PY_TOK_MINUSEQ || k == PY_TOK_STAREQ || k == PY_TOK_DBLSTAREQ ||
            k == PY_TOK_SLASHEQ || k == PY_TOK_DBLSLASHEQ || k == PY_TOK_PERCENTEQ ||
            k == PY_TOK_AMPEQ || k == PY_TOK_PIPEEQ || k == PY_TOK_CARETEQ ||
            k == PY_TOK_LSHIFTEQ || k == PY_TOK_RSHIFTEQ;

@@ -54,7 +54,8 @@ static CfTsBigInt *bi_new(size_t words) {
 
 static void bi_drop(CfTsBigInt *b) { (void)b; }
 
-#include "../../runtime/ts/bigint.h"
+typedef CfTsBigInt CfBigInt;
+#include "../../runtime/bigint/bigint.h"
 
 enum {
     TS_NAME = 256, TS_NUM, TS_STRING, TS_CONSOLE, TS_FUNCTION, TS_EXPORT, TS_LET, TS_CONST, TS_RETURN,

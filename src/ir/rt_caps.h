@@ -225,6 +225,12 @@ typedef enum {
     CF_RT_CAP_SO_FROM_I64,
     CF_RT_CAP_SO_CHR,
     CF_RT_CAP_SO_ORD,
+    CF_RT_CAP_BIGINT_OP,
+    CF_RT_CAP_BIGINT_PARSE,
+    CF_RT_CAP_BIGINT_TEXT,
+    CF_RT_CAP_BIGINT_FLOAT,
+    CF_RT_CAP_BIGINT_FROM_FLOAT,
+    CF_RT_CAP_BIGINT_CLEAR,
     CF_RT_CAP_RNG_SEED,      /* reusable xoshiro256** PRNG */
     CF_RT_CAP_RNG_NEXT_U64,
     CF_RT_CAP_RNG_RANDINT,
@@ -308,12 +314,12 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_EXC = 9, CF_RT_GROUP_VEC = 10, CF_RT_GROUP_INTERN = 11,
        CF_RT_GROUP_OBJ = 12, CF_RT_GROUP_STROPS = 13, CF_RT_GROUP_RNG = 14,
        CF_RT_GROUP_HASH = 15, CF_RT_GROUP_RE = 16, CF_RT_GROUP_JSON = 17,
-       CF_RT_GROUP_ASYNC = 18,
+       CF_RT_GROUP_ASYNC = 18, CF_RT_GROUP_BIGINT = 19,
 #if CF_RT_HTTP
-       CF_RT_GROUP_HTTP = 19,
-       CF_RT_GROUP_COUNT = 20 };
+       CF_RT_GROUP_HTTP = 20,
+       CF_RT_GROUP_COUNT = 21 };
 #else
-       CF_RT_GROUP_COUNT = 19 };
+       CF_RT_GROUP_COUNT = 20 };
 #endif
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name
