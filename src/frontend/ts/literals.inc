@@ -131,6 +131,33 @@ static TsValue ascii_literal(TsParser *p, CfStr ascii) {
 
 static double decimal_literal(TsToken token) {
     char *end;
+    unsigned radix = token.text.len > 2 && token.text.ptr[0] == '0' ? bi_prefix(token.text.ptr[1]) : 0;
+    if (radix == 2 || radix == 8) {
+        /* Pack from the low end so strtod rounds the entire integer once,
+         * including bits beyond the precision of a double. */
+        char *buf = malloc(token.text.len + 1);
+        if (!buf) ts_die(token.line, "cannot allocate numeric literal");
+        char *out = buf + token.text.len;
+        *out = 0;
+        unsigned bits = 0, pending = 0;
+        for (size_t i = token.text.len; i > 2;) {
+            char c = token.text.ptr[--i];
+            if (c == '_') continue;
+            pending |= (unsigned)(c - '0') << bits;
+            bits += radix == 2 ? 1 : 3;
+            if (bits >= 4) {
+                *--out = "0123456789abcdef"[pending & 15];
+                pending >>= 4;
+                bits -= 4;
+            }
+        }
+        if (bits) *--out = "0123456789abcdef"[pending];
+        *--out = 'x';
+        *--out = '0';
+        double value = strtod(out, NULL);
+        free(buf);
+        return value;
+    }
     if (memchr(token.text.ptr, '_', token.text.len)) {
         char *digits = malloc(token.text.len + 1);
         if (!digits) ts_die(token.line, "cannot allocate numeric literal");

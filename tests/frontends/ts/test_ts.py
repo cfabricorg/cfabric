@@ -2371,6 +2371,10 @@ def test_parse_only():
 
 
 def test_namespace_imports():
+    run("--lang=ts", "-e", "console.log(0b001, 0B10_10, 0o700, 0O7_77, 0o400000000000000003)",
+        stdout="1 10 448 511 9007199254740996\n")
+    for literal in ("0b2", "0o8", "0b102", "0o78", "0b1_"):
+        run("--lang=ts", "-e", "const n = " + literal, expected=1)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         lib = root / "items.ts"

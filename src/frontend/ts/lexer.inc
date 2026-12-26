@@ -183,8 +183,6 @@ static void advance(TsLexer *lex) {
         if (*s == 'n') {
             kind = TS_BIGINT;
             s++;
-        } else if (radix == 2 || radix == 8) {
-            ts_die(line, "expected 'n' after BigInt digits");
         }
         if (kind == TS_NUM && radix == 10 && *s == '.') {
             s++;
