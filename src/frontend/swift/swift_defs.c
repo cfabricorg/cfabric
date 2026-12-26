@@ -31,8 +31,8 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             en->coding_key = 1;
             derived = 1;
         }
-        if (raw && sw_encoding_protocol(pname)) en->codable = 1;
-        if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
+        if (en && sw_encoding_protocol(pname)) en->codable = 1;
+        else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
         else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_find(p, pname);
@@ -420,6 +420,35 @@ static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
     return 1;
 }
 
+/* Capture only the Encodable witness. Other methods named encode still
+ * use ordinary method lowering. Resolve the body after layout. */
+static int sw_encoder_witness(SwiftParser *p, SwSave *body, char *name, int declare) {
+    SwLexer saved = p->lex;
+    if (!sw_accept_sym(p, "(") || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "to"))
+        goto ordinary;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) goto ordinary;
+    SwToken local = p->lex.t;
+    sw_next(&p->lex);
+    if (!sw_accept_sym(p, ":")) goto ordinary;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Encoder")) goto ordinary;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ")");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) sw_next(&p->lex);
+    if (declare) {
+        if (body->line) sw_die(local.line, "duplicate encode(to:) witness");
+        snprintf(name, 48, "%s", local.text);
+        *body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    }
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+    return 1;
+ordinary:
+    p->lex = saved;
+    return 0;
+}
+
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension);
 
 void sw_enum_def(SwiftParser *p) {
@@ -499,6 +528,8 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
+            if (!is_mutating && en->codable && !en->string_raw && !strcmp(mname, "encode") &&
+                sw_encoder_witness(p, &en->encoder_body, en->encoder_name, 1)) continue;
             if (sw_enum_method_index(en, mname) >= 0)
                 sw_die(mline, "duplicate method '%s'", mname);
             if (en->nmethods == SW_MAX_METHODS)
@@ -957,35 +988,6 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
     sw_expect_sym(p, "}");
 }
 
-/* Capture only the Encodable witness. Other methods named encode still
- * use ordinary method lowering. Resolve field and key names after layout. */
-static int sw_encoder_witness(SwiftParser *p, SwStruct *sd, int declare) {
-    SwLexer saved = p->lex;
-    if (!sw_accept_sym(p, "(") || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "to"))
-        goto ordinary;
-    sw_next(&p->lex);
-    if (p->lex.t.kind != SW_ID) goto ordinary;
-    SwToken local = p->lex.t;
-    sw_next(&p->lex);
-    if (!sw_accept_sym(p, ":")) goto ordinary;
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Encoder")) goto ordinary;
-    sw_next(&p->lex);
-    sw_expect_sym(p, ")");
-    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) sw_next(&p->lex);
-    if (declare) {
-        if (sd->encoder_body.line) sw_die(local.line, "duplicate encode(to:) witness");
-        snprintf(sd->encoder_name, sizeof(sd->encoder_name), "%s", local.text);
-        sd->encoder_body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
-    }
-    sw_skip_block(p);
-    (void)sw_accept_sym(p, ";");
-    return 1;
-ordinary:
-    p->lex = saved;
-    return 0;
-}
-
 /* A property can have an independent setter access level. */
 static int sw_struct_access(SwiftParser *p) {
     for (int i = 0; i < 2; i++) {
@@ -1023,7 +1025,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         char mname[48];
         snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 1)) return 1;
+        if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, &sd->encoder_body, sd->encoder_name, 1)) return 1;
         int previous = sw_struct_method_index(sd, mname);
         if (previous >= 0 && (sd->methods[previous].is_getter || sd->methods[previous].is_generic ||
             (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
@@ -1407,6 +1409,68 @@ static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_str
             if (k == *count) ids[(*count)++] = pr->parents[j];
         }
     }
+}
+
+/* A single-value switch can forward exactly one payload, or encode nil
+ * for a case without a payload. Validate every branch before lowering. */
+static void sw_resolve_enum_encoder(SwiftParser *p, SwEnum *en) {
+    SwSave body = en->encoder_body;
+    if (!body.line) sw_die(en->decl_line, "enum '%s' requires encode(to:)", en->name);
+    SwLexer saved = p->lex;
+    p->lex.pos = body.pos;
+    p->lex.line = body.line;
+    p->lex.t = body.t;
+    sw_expect_sym(p, "{");
+    sw_expect_word(p, "var");
+    SwToken container = p->lex.t;
+    if (container.kind != SW_ID) sw_die(container.line, "expected encoding container name");
+    sw_next(&p->lex);
+    sw_expect_sym(p, "=");
+    sw_expect_word(p, en->encoder_name);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "singleValueContainer");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    (void)sw_accept_sym(p, ";");
+    sw_expect_word(p, "switch");
+    sw_expect_word(p, "self");
+    sw_expect_sym(p, "{");
+    int seen[SW_MAX_ENUM_CASES] = {0};
+    while (!sw_accept_sym(p, "}")) {
+        sw_expect_word(p, "case");
+        sw_expect_sym(p, ".");
+        SwToken tag = p->lex.t;
+        if (tag.kind != SW_ID) sw_die(tag.line, "expected enum case");
+        int i = sw_enum_case_index(p, en, tag.text, tag.line);
+        if (seen[i]++) sw_die(tag.line, "duplicate encoding case '%s'", tag.text);
+        SwEnumCase *ec = &en->cases[i];
+        sw_next(&p->lex);
+        SwToken value = {0};
+        if (ec->nfields) {
+            if (ec->nfields != 1 || !sw_derivable_field(p, ec->field_types[0], 1))
+                sw_die(tag.line, "expected one encodable payload for '%s'", tag.text);
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "let");
+            value = p->lex.t;
+            if (value.kind != SW_ID || !strcmp(value.text, container.text) || !strcmp(value.text, "_"))
+                sw_die(value.line, "expected payload binding");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ")");
+        }
+        sw_expect_sym(p, ":");
+        sw_expect_word(p, "try");
+        sw_expect_word(p, container.text);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, ec->nfields ? "encode" : "encodeNil");
+        sw_expect_sym(p, "(");
+        if (ec->nfields) sw_expect_word(p, value.text);
+        sw_expect_sym(p, ")");
+        (void)sw_accept_sym(p, ";");
+    }
+    for (int i = 0; i < en->ncases; i++)
+        if (!seen[i]) sw_die(body.line, "missing encoding case '%s'", en->cases[i].name);
+    sw_expect_sym(p, "}");
+    p->lex = saved;
 }
 
 /* Direct keyed writes are a projection of stored fields. Reject other
@@ -1823,7 +1887,8 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0);
     for (int i = 0; i < p->enum_count; i++) {
         SwEnum *en = &p->enums[i];
-        sw_expand_protocols(p, en->protos, &en->nproto, en->string_raw || en->equatable);
+        sw_expand_protocols(p, en->protos, &en->nproto, en->string_raw || en->equatable || en->codable);
+        if (en->codable && !en->string_raw) sw_resolve_enum_encoder(p, en);
         if (!en->equatable) continue;
         for (int j = 0; j < en->ncases; j++) {
             SwEnumCase *ec = &en->cases[j];
@@ -3233,7 +3298,7 @@ void sw_struct_functions(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
-            if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 0)) continue;
+            if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, &sd->encoder_body, sd->encoder_name, 0)) continue;
             int mi = sw_struct_method_index(sd, mname);
             if (mi >= 0 && !sd->methods[mi].is_generic) {
                 while (mi < sd->nmethods && sd->method_signatures[mi].pos != p->lex.pos) mi++;
@@ -3327,6 +3392,8 @@ void sw_enum_functions(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
+            if (!is_mutating && en->codable && !en->string_raw && !strcmp(mname, "encode") &&
+                sw_encoder_witness(p, &en->encoder_body, en->encoder_name, 0)) continue;
             int mi = sw_enum_method_index(en, mname);
             if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
             SwFunc *m = &en->methods[mi];

@@ -258,6 +258,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     } while (progress);
     sw_validate_all_conformers(&p);
     sw_emit_equalities(&p);
+    sw_emit_json_encoders(&p);
     sw_emit_cap_bodies(&p);
 
     int64_t parsed = cf_now_ns();

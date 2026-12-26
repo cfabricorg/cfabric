@@ -299,6 +299,9 @@ typedef struct {
     int payload_nvals;
     int string_raw, coding_key, codable, equatable, decl_line;
     int emitting_print;
+    SwSave encoder_body;
+    char encoder_name[48];
+    unsigned json_core;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
@@ -860,6 +863,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);
 SwVal sw_unary(SwiftParser *p);
 void sw_emit_equalities(SwiftParser *p);
+void sw_emit_json_encoders(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
 SwVal sw_date_now(SwiftParser *p, int line);
 SwVal sw_date_init(SwiftParser *p, int line);

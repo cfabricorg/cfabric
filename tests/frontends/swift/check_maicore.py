@@ -139,6 +139,19 @@ print(JSONValue.array([table, .string("abc")]) == .array([reversed, .string("abc
         raise SystemExit(f"JSONValue traversal mismatch: expected {reference!r}, got {result!r}")
     print("JSONValue recursive traversal and equality matched swiftc", flush=True)
 
+    encoder = source.index("  public func encode(", end)
+    stop = source.index("  public static func object(", encoder)
+    main.write_text("import Foundation\npublic enum JSONValue: Encodable, Equatable, Sendable {\n" +
+                    source[start:end] + source[encoder:stop] + """}
+let row = JSONValue.array([.integer(20), .null, .number(2.5), .bool(true), .string("test")])
+let table = JSONValue.object(["row": row, "n": .array([])])
+FileHandle.standardOutput.write(try JSONEncoder().encode(table))
+""")
+    reference, result = compare_output(main, tmp, "json-encoder")
+    if json.loads("".join(result)) != json.loads("".join(reference)):
+        raise SystemExit(f"JSONValue encoding mismatch: expected {reference!r}, got {result!r}")
+    print("JSONValue single-value encoding matched swiftc", flush=True)
+
 
 def compare_provider_models(sources, tmp):
     source = (sources / "AgentModels.swift").read_text()

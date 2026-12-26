@@ -240,7 +240,22 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, unsigned success, i
         return;
     }
     if (t.kind == SW_T_ENUM) {
-        if (!p->enums[t.ref].codable) sw_die(line, "JSONEncoder requires a Codable string enum");
+        SwEnum *en = &p->enums[t.ref];
+        if (!en->codable) sw_die(line, "JSONEncoder requires a Codable string enum");
+        if (!en->string_raw) {
+            if (v.n + 2 > MAX_CALL_ARGS) sw_die(line, "too many enum encoding arguments");
+            if (!en->json_core) {
+                if (g_cf.core_count == MAX_CORES) sw_die(line, "too many encoding functions");
+                en->json_core = g_cf.core_count++;
+            }
+            uint16_t args[SW_MAX_WIRES + 2] = {data->w[0], data->w[1]};
+            for (int j = 0; j < v.n; j++) args[j + 2] = v.w[j];
+            uint16_t end = sw_call_flat(p, en->json_core, args, v.n + 2, SW_TYPE_INT, NULL, 0, line).w[0];
+            uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, end, sw_const(0), WIRE_NONE, 0);
+            sw_write_slot(success, sw_node(OP_AND, FLAG_PURE, 0, sw_read_slot(success), valid, WIRE_NONE, 0));
+            data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, end, data->w[1], valid, 0);
+            return;
+        }
         json_string(p, data, sw_enum_raw_string(p, v, line), line);
         return;
     }
@@ -288,4 +303,54 @@ SwVal sw_json_encode(SwiftParser *p, int line) {
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
     SwVal out = {.type = result, .n = 3, .w = {sw_read_slot(success), data.w[0], data.w[1]}};
     return sw_effect_result(p, out, p->try_mode, line);
+}
+
+/* Pass buffer and position down the tree. Each recursive call returns the
+ * next position or -1 on encoding failure. A case may enqueue another enum. */
+void sw_emit_json_encoders(SwiftParser *p) {
+    IPCore *saved = p->core;
+    int emitted[SW_MAX_ENUMS] = {0};
+    for (;;) {
+        int i = 0;
+        while (i < p->enum_count && (!p->enums[i].json_core || emitted[i])) i++;
+        if (i == p->enum_count) break;
+        emitted[i] = 1;
+        SwEnum *en = &p->enums[i];
+        int line = en->decl_line;
+        IPCore *core = &g_cf.cores[en->json_core];
+        cf_reset_core(core);
+        snprintf(core->name, sizeof(core->name), "__swift_json_%d", i);
+        core->is_static = core->is_defined = true;
+        core->ret_type = (CType){.base = TY_I64};
+        core->num_params = sw_type_nvals(p, en->type_id) + 2;
+        core->param_offset = cf_reserve_param_types(core->num_params);
+        for (int j = 0; j < core->num_params; j++) {
+            g_cf.param_types[core->param_offset + j] = (CType){.base = TY_I64};
+            (void)sw_new_slot(core);
+        }
+        p->core = core;
+        core->start_node = g_cf.node_count;
+        unsigned success = sw_new_slot(core);
+        sw_write_slot(success, sw_const(1));
+        uint16_t tag = sw_read_slot(2);
+        for (int j = 0; j < en->ncases; j++) {
+            SwEnumCase *ec = &en->cases[j];
+            uint32_t next = cf_new_label(line);
+            uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tag, sw_const(j), WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, match, WIRE_NONE, WIRE_NONE, next);
+            SwVal data = {.n = 2, .w = {sw_read_slot(0), sw_read_slot(1)}};
+            if (ec->nfields) {
+                int type = ec->field_types[0];
+                SwVal value = {.type = type, .n = sw_type_nvals(p, type)};
+                for (int k = 0; k < value.n; k++) value.w[k] = sw_read_slot(k + 3);
+                json_write(p, &data, value, success, line);
+            } else json_text(p, &data, "null", line);
+            uint16_t end = sw_node(OP_MUX, FLAG_PURE, 0, data.w[1], sw_const(-1), sw_read_slot(success), 0);
+            sw_node(OP_RET, 0, 0, end, WIRE_NONE, WIRE_NONE, 0);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        }
+        sw_node(OP_RET, 0, 0, sw_const(-1), WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+    }
+    p->core = saved;
 }

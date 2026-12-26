@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:116` declares `JSONValue`, a recursive enum with custom `Codable` methods. |
+| MaiCore | 147 | `AgentModels.swift:125` declares the enum initializer `JSONValue.init(json: Any)`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -59,9 +59,11 @@ also rejects extensions on a known actor.
    `AgentConversationContext.swift:16` until field layout. The build stops
    before checking the closure's schema edits or resolving the full
    recursive `JSONValue` model. A separate probe takes the seven case
-   declarations from `AgentModels.swift`, keeps `Equatable` and compares
-   nested arrays and objects with Apple Swift. It also checks a recursive
-   sum. The full enum still needs single-value encoding and decoding.
+   declarations from `AgentModels.swift` and compares recursive equality
+   and a recursive sum with Apple Swift. A second comparison includes the
+   original `encode(to:)` method and checks the resulting JSON for all seven
+   cases. The full enum still needs enum initializers, `Any`,
+   `JSONSerialization`, and single-value decoding with `JSONDecoder`.
    The initializer in `PluginRegistry.swift` also uses default arguments. The probe compares the
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
    declarations from `AgentModels.swift` against Apple Swift. It checks

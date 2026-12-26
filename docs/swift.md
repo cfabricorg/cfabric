@@ -274,7 +274,12 @@ comparison, construction and conversion using `timeIntervalSince1970` or
 up to 17 significant digits.
 
 With `import Foundation`, `try JSONEncoder().encode(value)` produces immutable
-`Data` for supported `Encodable` and `Codable` structs and string enums.
+`Data` for supported `Encodable` and `Codable` structs and enums.
+String enums encode their raw values. Other enums require an explicit
+`encode(to:)` that creates a single-value container and switches on
+`self`. Each case must forward its single bound payload with `try
+container.encode(value)` or call `try container.encodeNil()` for an
+empty case. Recursive arrays and dictionaries of these enums are supported.
 A default `JSONEncoder()` can also be stored in a variable or struct
 field and reused with `try encoder.encode(value)`. Configuration properties
 such as `dateEncodingStrategy` and `outputFormatting` are unsupported.

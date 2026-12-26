@@ -1403,6 +1403,39 @@ print("éA19".wholeMatch(of: /[0-9]+/) == nil)
     assert r.returncode == 0 and r.stdout == prefix + "\n", (r.stdout, r.stderr)
 
 
+def check_enum_encoder():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+enum Tree: Encodable {
+    case leaf(Double)
+    case nodes([Tree])
+    case empty
+    func encode(to e: Encoder) throws {
+        var c = e.singleValueContainer()
+        switch self {
+        case .empty: try c.encodeNil()
+        case .nodes(let items): try c.encode(items)
+        case .leaf(let x): try c.encode(x)
+        }
+    }
+}
+"""
+    r = compiler("--lang=swift", "-e", source + """
+let tree = Tree.nodes([.nodes([.leaf(1.5)]), .empty])
+let data = try JSONEncoder().encode(tree)
+let bad = Tree.nodes([.leaf(0.0 / 0.0)])
+let failed = try? JSONEncoder().encode(bad)
+if failed == nil { FileHandle.standardOutput.write(data) }
+""")
+    assert r.returncode == 0 and r.stdout == "[[1.5],null]", (r.stdout, r.stderr)
+    for invalid in [source.replace("case .empty: try c.encodeNil()", ""),
+                    source.replace("c.encode(x)", "c.encode(items)"),
+                    source.replace("case .leaf(let x): try c.encode(x)", "case .empty: try c.encodeNil()")]:
+        r = compiler("--lang=swift", "-e", invalid + "print(1)")
+        assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_json_collections():
     if sys.platform != "darwin":
         return
@@ -2608,6 +2641,7 @@ def run_fast_tier(s2_cases):
     check_multiline_strings()
     check_json_encoder()
     check_json_collections()
+    check_enum_encoder()
     check_trimming()
     check_static_members()
     check_explicit_initializers()
