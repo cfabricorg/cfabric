@@ -263,11 +263,23 @@ static TsValue operand(TsParser *p, uint8_t expected) {
     }
     if (take(p, TS_TYPEOF)) {
         TsToken name = p->lex.token;
-        if (name.kind == TS_NAME && js_class_file(files[p->file].path) && !find_binding(p->file, name.text) &&
-            !find_local(p, name.text) && !process_name(name.text) && !known_global(name.text) &&
-            !intrinsic_name(name.text) && peek_kind(p) != '.' && peek_kind(p) != '[' && peek_kind(p) != '(') {
-            advance(&p->lex);
-            return ascii_literal(p, CF_STR_LIT("undefined"));
+        /* Some globals are lowered directly at their call sites. Probing
+         * for those constructors must not require a first-class value. */
+        int next = name.kind == TS_NAME ? peek_kind(p) : 0;
+        if (name.kind == TS_NAME && !find_binding(p->file, name.text) && !find_local(p, name.text) &&
+            next != '.' && next != '[' && next != '(' && next != TS_OPTIONAL) {
+            bool ctor = cf_str_eq(name.text, CF_STR_LIT("Promise")) || cf_str_eq(name.text, CF_STR_LIT("Number")) ||
+                        cf_str_eq(name.text, CF_STR_LIT("Object")) || cf_str_eq(name.text, CF_STR_LIT("BigInt")) ||
+                        cf_str_eq(name.text, CF_STR_LIT("RegExp")) || cf_str_eq(name.text, CF_STR_LIT("Buffer"));
+            if (ctor || cf_str_eq(name.text, CF_STR_LIT("JSON")) || cf_str_eq(name.text, CF_STR_LIT("Math"))) {
+                advance(&p->lex);
+                return ascii_literal(p, ctor ? CF_STR_LIT("function") : CF_STR_LIT("object"));
+            }
+            if (js_class_file(files[p->file].path) && !process_name(name.text) &&
+                !known_global(name.text) && !intrinsic_name(name.text)) {
+                advance(&p->lex);
+                return ascii_literal(p, CF_STR_LIT("undefined"));
+            }
         }
         TsValue arg = coerce(p, tok.line, TS_TYPE_ANY, expression(p, PREC_UNARY));
         return call_builtin(p, CF_STR_LIT("__cf_ts_typeof"), TS_TYPE_STRING, &arg, 1);

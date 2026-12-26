@@ -3716,6 +3716,10 @@ def test_array_text():
 
 def test_global_functions():
     run("--lang=ts", "-e", """
+        function local(Promise: number) { return typeof Promise; }
+        console.log(typeof Promise, typeof JSON, typeof Number, typeof Math, local(1));
+    """, stdout="function object function object number\n")
+    run("--lang=ts", "-e", """
         const finite = isFinite;
         console.log(finite("42"), isFinite(null), isFinite(true), Number.isFinite("42"));
         console.log(isFinite(), isFinite(NaN), isFinite(Infinity), isFinite(-Infinity));
