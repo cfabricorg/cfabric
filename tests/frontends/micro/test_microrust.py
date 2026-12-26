@@ -2455,6 +2455,13 @@ def test_const_impl():
         fn main() -> i32 { let a: [i32; 1] = [1]; read(&a) }
     """, expect_fail=True)
     run_rs("""
+        fn main() -> i32 {
+            let a: [i32; 2] = [40, 2];
+            let (x, &y) = (a[0], &a[1]);
+            x + y - 42
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

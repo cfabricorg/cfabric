@@ -3035,6 +3035,7 @@ typedef struct {
     const char *bnames[8];
     size_t blens[8];
     bool bmut[8];
+    bool deref[8];
     size_t bcount;
 } RsTupleBindings;
 
@@ -3044,6 +3045,7 @@ static void tuple_pattern(RsParser *p, RsTupleBindings *pat) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many tuple bindings (max 8)");
         }
+        pat->deref[pat->bcount] = match(p, RS_TOK_AMP);
         pat->bmut[pat->bcount] = match(p, RS_TOK_MUT);
         RsTok btok = expect(p, RS_TOK_ID);
         pat->bnames[pat->bcount] = btok.text;
@@ -3080,6 +3082,13 @@ static void bind_tuple(RsParser *p, RsBlock *blk, RsTupleBindings *pat, RsTok to
         bs->u.let_s.name_len = pat->blens[bi];
         bs->u.let_s.type = RS_TY_INFER;
         bs->u.let_s.struct_id = -1;
+        if (pat->deref[bi]) {
+            RsExpr *read = rs_new_expr(&p->mod->arena, RS_EXPR_UNARY, tok.span);
+            read->u.unary.op = RS_UN_DEREF;
+            read->u.unary.operand = idx;
+            read->struct_id = -1;
+            idx = read;
+        }
         bs->u.let_s.init = idx;
         rs_block_push(&p->mod->arena, blk, bs);
         if (s_parse_local_count < 128) {
