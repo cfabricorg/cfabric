@@ -324,13 +324,19 @@ if (scalar @batch) {
     # Reuse a small window of reply queues. Only recycle a slot after
     # consuming its end marker, so a slow first file bounds later output.
     my @streams;
-    my $window = 8 * $jobs;
+    my $window = 32 * $jobs;
+    if ($window > 512) { $window = 512; }
+    if ($window > scalar @batch) { $window = scalar @batch; }
+    # Share a 64 MiB target across active files. Let a few large files
+    # scan further ahead without multiplying that allowance on wide trees.
+    my $depth = int(1024 / $window);
+    if ($depth > 256) { $depth = 256; }
     my $i = 0;
     while ($i < scalar @batch && ($count || $i < $window)) {
         if ($count) { $work->enqueue($i, $batch[$i]); }
         else {
             my $stream = Thread::Queue->new();
-            $stream->limit() = 32;
+            $stream->limit() = $depth;
             push @streams, $stream;
             $work->enqueue($stream, $batch[$i]);
         }
@@ -438,7 +444,8 @@ through 32, or use 0 (the default) for up to 12 workers. Workers take
 the next file from a shared queue as they finish. Plain and numbered searches
 print directly with one worker. With multiple workers the main thread drains
 chunks in file discovery order while the workers search. The window holds
-up to eight files per worker with up to 32 queued chunks per file.
+up to 32 files per worker and at most 512 files overall. They share a
+budget of 1024 queued chunks with at most 256 per file.
 A chunk ends at the first complete line reaching 64 KiB or at end of file.
 Counts are printed after all workers finish.
 B<-l>, B<-q>, B<-v>, B<-i> and B<-F> use the serial search loop.

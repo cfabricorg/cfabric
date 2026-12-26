@@ -458,7 +458,7 @@ def check(tmp):
     # unterminated record must not run into the following file's prefix.
     ordered = Path(tmp) / "ordered"
     ordered.mkdir()
-    for i in range(53):
+    for i in range(137):
         write(ordered, f"file{i}", "miss\n" if i % 3 == 0 else f"hit hit\nmiss\nhit {i}")
     (ordered / "binary").write_bytes(b"hit\0\n")
     paths = subprocess.check_output([search, "--no-ignore", "--files"], cwd=ordered, text=True).splitlines()
@@ -491,7 +491,7 @@ def check(tmp):
     for flags in ([], ["-n"]):
         baseline = subprocess.check_output([search, "--no-ignore", "-j", "1", *flags, "hit"],
                                            cwd=ordered, timeout=10)
-        r = subprocess.run([search, "--no-ignore", "-j", "2", *flags, "hit"], cwd=ordered,
+        r = subprocess.run([search, "--no-ignore", "-j", "4", *flags, "hit"], cwd=ordered,
                            capture_output=True, timeout=10)
         assert (r.returncode, r.stdout == baseline, r.stderr) == (0, True, b""), flags
         count += 1

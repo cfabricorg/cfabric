@@ -286,13 +286,16 @@ oversized records from the input buffer. It flushes a partial block at
 the end of each file. Interactive input keeps its ordinary line reads.
 
 Parallel searches use up to 12 workers by default. The main thread
-consumes chunks in file discovery order while the workers scan. A fixed
-window of eight files per worker limits how far producers can run ahead.
-Each file queue holds up to 32 chunks. The scanner can fuse a private
+consumes chunks in file discovery order while the workers scan. A window
+of 32 files per worker, capped at 512, limits how far producers can run ahead.
+The window divides 1024 queue slots among active files with a maximum
+of 256 per file. The scanner can fuse a private
 scalar append with a length check, enqueue and reset, as in
 `matching_lines` in [grep.pl](../examples/cfperl/grep.pl). A chunk ends
 with the record that reaches 64 KiB, so very long records can exceed
-that size. This bounds queued output for a given maximum record size.
+that size. This targets 64 MiB of queued output plus crossing records,
+in-flight chunks and worker scratch space. With `--no-free`, consumed
+messages remain allocated until exit.
 Waiting for earlier files can reduce parallelism on dense searches.
 Count mode (`-c`) stores only per-file results and prints them after joining.
 For numbered lines the scanner counts line breaks in skipped ranges
