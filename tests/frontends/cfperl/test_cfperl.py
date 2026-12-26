@@ -396,7 +396,7 @@ def check(tmp):
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
-    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line", "count_lf"):
+    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line", "count_lf", "job_pattern"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
     for args, lines, status in [
@@ -678,6 +678,38 @@ def check(tmp):
         my $b = threads->create("count_lines", "^a+", "{small}", "{big}");
         print $a->join(), " ", $b->join();
     ''', "3 1")
+    # Share immutable patterns across a batch, but keep the original
+    # case flags and honor parameter reassignment inside a worker.
+    run("thread_patterns", f'''
+        use threads;
+        sub scan {{
+            my ($path, $p, $change) = @_;
+            if ($change) {{ $p = "^a+"; }}
+            open INPUT, "<", $path or die "open";
+            my $n = 0;
+            while (my $line = <INPUT>) {{ if ($line =~ /$p/) {{ $n++; }} }}
+            close INPUT;
+            return $n;
+        }}
+        sub fold {{
+            my ($path, $p) = @_;
+            open INPUT, "<", $path or die "open";
+            my $n = 0;
+            while (my $line = <INPUT>) {{ if ($line =~ /$p/i) {{ $n++; }} }}
+            close INPUT;
+            return $n;
+        }}
+        my $pattern = "X$";
+        my $a = threads->create("scan", "{big}", $pattern, 0);
+        my $b = threads->create("fold", "{big}", $pattern);
+        my $c = threads->create("scan", "{big}", $pattern, 1);
+        my $d = threads->create("scan", "{small}", $pattern, 0);
+        print $b->join(), $d->join(), $a->join(), $c->join();
+        my $e = threads->create("fold", "{small}", $pattern);
+        print $e->join();
+        my $f = threads->create("scan", "{big}", "x$", 0);
+        print $f->join();
+    ''', "200112")
 
     generated = Path(tmp) / "mpl_dfa.inc"
     subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,

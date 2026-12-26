@@ -181,6 +181,13 @@ When a worker returns a large string on its own arena page, the parent
 can take ownership of that page at join time. By default, joining frees
 the remaining worker pages.
 
+When a worker scans blocks using a scalar pattern argument, the parent
+can compile that argument before launching the first worker. Workers
+with the same pattern bytes and case-folding flag share its immutable
+matcher and search plan. The parent keeps the plan alive until all jobs
+have joined. Different patterns and reassigned arguments fall back to
+the worker's local cache. No lock is needed in the matching loop.
+
 ### Counting and collecting matching lines
 
 With the dynamic value runtime, CFPerl can scan records in blocks and
@@ -194,7 +201,9 @@ while (my $s = <$fh>) { if ($s =~ /$pattern/) { push @matches, $s; } }
 ```
 
 Constant patterns generate a bounded matcher at compile time. Scalar
-patterns are prepared on the first input record. A single push of the
+patterns use the shared matcher when available. Otherwise the scanner
+prepares them on the first input record. Invalid patterns only report
+an error if a record reaches the match. A single push of the
 unmodified input line preserves its original line ending. When a subroutine
 only uses a private array for `chomp($s); push @out, $prefix, $s, "\n";`
 and ends in `return join("", @out);`, the scanner can append directly to

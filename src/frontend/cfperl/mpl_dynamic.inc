@@ -26,6 +26,8 @@ typedef struct {
     const char *entry_dir;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
+    unsigned sub_id, pattern_arg[MPL_MAX_FUNCS];
+    bool pattern_fold[MPL_MAX_FUNCS];
     unsigned serial, unit;
 } MplDynamic;
 
@@ -271,7 +273,11 @@ static const char *mpl_thread_create(MplDynamic *d, MplExpr *e) {
         if (mpl_is_list(e->args[i+1])) mpl_die(e->line, "only the final thread argument can be an array");
         mpl_add(&call, mpl_fmt("args%u[%u]=%s,", k, i, mpl_value(d, e->args[i+1])));
     }
-    mpl_add(&call, mpl_fmt("start_job(sub%u,%u,args%u,%s))", id, n, k, tail));
+    const char *plan = "0";
+    unsigned arg = d->pattern_arg[id];
+    if (arg && arg <= n)
+        plan = mpl_fmt("job_pattern(args%u[%u],%d)", k, arg-1, d->pattern_fold[id]);
+    mpl_add(&call, mpl_fmt("start_job(sub%u,%u,args%u,%s,%s))", id, n, k, tail, plan));
     return call.data;
 }
 
@@ -770,6 +776,19 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     if (match->b) {
         unsigned id = d->serial++;
         d->runtime_regex = d->count_pattern = true;
+        /* A thread creator can prepare a scalar parameter before launch.
+         * The worker checks its actual value and flags before borrowing. */
+        if (d->in_sub && !d->pattern_arg[d->sub_id]) {
+            MplSub *sub = &g_unit.prog->subs[d->sub_id];
+            for (unsigned j = 0; j < sub->nparams; j++) {
+                if (sub->params[j].ptr[0] != '$') break;
+                if (cf_str_eq(sub->params[j], match->b->text)) {
+                    d->pattern_arg[d->sub_id] = j+1;
+                    d->pattern_fold[d->sub_id] = !!(match->num & MPL_RE_FOLD);
+                    break;
+                }
+            }
+        }
         mpl_add(&d->globals, mpl_fmt("static MPL_TLS CountPattern pattern%u;\n", id));
         mpl_add(&d->body, mpl_fmt("Query q={&pattern%u,%s,%d,0};", id,
                                    mpl_value(d, match->b), !!(match->num & MPL_RE_FOLD)));
@@ -997,6 +1016,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     mpl_add(&d.globals, "static MPL_TLS V v__;\n");
     for (unsigned i = 0; i < p->nsubs; i++) {
         MplSub *sub = &p->subs[i];
+        d.sub_id = i;
         d.package = sub->package;
         d.unit = sub->unit;
         d.in_sub = d.arrays = true;
@@ -1067,8 +1087,10 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
     if (d.collect_lines) mpl_add(&code, mpl_collect_lines);
     if (d.format_lines) mpl_add(&code, mpl_format_lines);
+    if (p->threads || d.count_pattern) mpl_add(&code, "static MPL_TLS void *inherited_pattern;\n");
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
     if (p->threads) mpl_add(&code, mpl_threads);
+    if (p->threads && d.count_pattern) mpl_add(&code, mpl_job_pattern);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);
     if (subs.len) mpl_add(&code, subs.data);

@@ -472,9 +472,9 @@ typedef struct {
     CfReLiteral lit;
     int literal;
 } Pattern;
-static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
+static const char *compile_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
     Str *pat = bytes(pattern);
-    if (cache->pattern && equal((Str *)cache->pattern, pat)) return;
+    if (cache->pattern && equal((Str *)cache->pattern, pat)) return 0;
     /* A pattern itself can come from the reusable line buffer. */
     if (pat->ptr == line_buf) pat = (Str *)copy_bytes(pat->ptr, pat->len);
     cache->pattern = (V)pat;
@@ -495,11 +495,16 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shif
     if (!cache->literal) {
         if (!cache->d) cache->d = take(sizeof(CfReDfa));
         const char *err = cf_re_compile_plan(cache->d, p, len, fold, CF_RE_BYTES, shift);
-        if (err) {
-            fprintf(stderr, "invalid regex: %s\n", err);
-            exit(2);
-        }
+        if (err) { cache->pattern = 0; return err; }
         cf_re_expand(cache->d);
+    }
+    return 0;
+}
+static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
+    const char *err = compile_pattern(cache, pattern, fold, shift);
+    if (err) {
+        fprintf(stderr, "invalid regex: %s\n", err);
+        exit(2);
     }
 }
 static int match_span(Pattern *cache, const char *p, const char *end) {
@@ -724,7 +729,11 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
 static const char mpl_count_constant[] = MPL_COUNT_RECORDS("hit=span%u(p,next);");
 
 static const char mpl_count_pattern[] = MPL_C(
-typedef struct { Pattern re; CfReShift shift; } CountPattern;
+typedef struct { Pattern re; CfReShift shift; int fold; } CountPattern;
+static int same_pattern(CountPattern *plan, V pattern, int fold) {
+    if (!plan || !plan->re.pattern || plan->fold != fold || !pattern || (pattern & 3)) return 0;
+    return plan->re.pattern == pattern || equal((Str *)plan->re.pattern, (Str *)pattern);
+}
 typedef struct {
     CountPattern *cache;
     V pattern;
@@ -798,12 +807,15 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
 }
 static V count_pattern(void *ctx, const char *p, const char *end, int invert, Collector *out) {
     Query *q = ctx;
-    Pattern *cache = &q->cache->re;
-    CfReShift *shift = &q->cache->shift;
     if (!q->ready) {
-        prepare_pattern(cache, q->pattern, q->fold, shift);
+        CountPattern *shared = inherited_pattern;
+        if (same_pattern(shared, q->pattern, q->fold))
+            q->cache = shared;
+        else prepare_pattern(&q->cache->re, q->pattern, q->fold, &q->cache->shift);
         q->ready = 1;
     }
+    Pattern *cache = &q->cache->re;
+    CfReShift *shift = &q->cache->shift;
     CfReLiteral *lit = &cache->lit;
     if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len, out);
@@ -832,6 +844,7 @@ typedef struct Job {
     V (*fn)(V, V *);
     V id, n, result;
     V *args;
+    void *pattern;
     Page *owned;
 } Job;
 static MPL_TLS Job *pending;
@@ -839,6 +852,7 @@ static MPL_TLS V sequence;
 static void finish_jobs(void);
 static void *worker_main(void *arg) {
     Job *job = arg;
+    inherited_pattern = job->pattern;
     job->result = job->fn(job->n, job->args);
     finish_jobs();
     if (MPL_NO_FREE) return 0;
@@ -846,9 +860,10 @@ static void *worker_main(void *arg) {
     job->owned = pages;
     return 0;
 }
-static V start_job(V (*fn)(V, V *), V n, V *args, Array *tail) {
+static V start_job(V (*fn)(V, V *), V n, V *args, Array *tail, void *pattern) {
     Job *job = take(sizeof(Job));
     job->fn = fn;
+    job->pattern = pattern;
     job->n = n + (tail ? tail->len : 0);
     job->args = take((job->n+1)*sizeof(V));
     for (V i = 0; i < job->n; i++) {
@@ -897,6 +912,24 @@ static V join_job(V id) {
 }
 static void finish_jobs(void) {
     while (pending) join_job(pending->id);
+}
+);
+
+/* The parent's arena outlives every child. Leave its compiled plan
+ * immutable until all outstanding jobs have joined. Different arguments
+ * use the ordinary worker cache. Defer invalid-pattern errors until an
+ * actual input record reaches the match, as with a non-threaded loop. */
+static const char mpl_job_pattern[] = MPL_C(
+static MPL_TLS CountPattern *offered;
+static CountPattern *job_pattern(V pattern, int fold) {
+    if (!pattern || (pattern & 3)) return 0;
+    if (same_pattern(offered, pattern, fold)) return offered;
+    if (offered && pending) return 0;
+    if (!offered) offered = take(sizeof(CountPattern));
+    if (offered->fold != fold) offered->re.pattern = 0;
+    offered->fold = fold;
+    if (compile_pattern(&offered->re, pattern, fold, &offered->shift)) return 0;
+    return offered;
 }
 );
 
