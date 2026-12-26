@@ -981,8 +981,8 @@ static bool sum_register(const LocalVar *var) {
 /* For a unit-step half-open range, add or subtract a repeated term or
  * the counter itself. Neither modified local may be addressable, so even
  * a field read cannot alias the counter or the accumulator. */
-static bool try_synth_integer_sum(uint32_t start, uint32_t end, LocalVar *iv,
-                                  const Token *limit, LocalVar *bound) {
+static bool try_synth_range_sum(uint32_t start, uint32_t end, LocalVar *iv,
+                                const Token *limit, LocalVar *bound, bool *guarded) {
     if ((end - start != 4 && end - start != 6) || !sum_register(iv) ||
         g_cf.no_opt || g_cf.cli_no_opt || g_cf.par_threads ||
         (g_cf.cli_flags & (CLI_VERILOG | CLI_OVERFLOW | CLI_CHECKED)) ||
@@ -1000,6 +1000,23 @@ static bool try_synth_integer_sum(uint32_t start, uint32_t end, LocalVar *iv,
     }
     int id = cf_synth_find_local(tok_name(t));
     LocalVar *acc = id < 0 ? NULL : &s_locals[id];
+    if (acc && acc->type.base == TY_F64 && !ty_is_ptr_or_arr(acc->type) &&
+        !acc->type.volatile_quals && !acc->type.atomic_level && !acc->on_stack && acc->global_idx < 0 &&
+        end - start == 4 && t[1].kind == TOK_PLUSEQ && t[2].kind == TOK_IDENT &&
+        cf_synth_find_local(tok_name(t + 2)) == iv - s_locals && g_cf.target_arch != ARCH_RV64) {
+        /* Flush before the helper branches. On success the ordinary entry
+         * test sees iv == bound and skips the scalar fallback. */
+        flush_and_invalidate_flops();
+        uint16_t first = read_flop(iv->slot);
+        uint16_t last = bound ? read_flop(bound->slot) : emit_const_int(limit->val);
+        uint32_t scalar = alloc_label();
+        uint16_t sum = cf_ir_f64_series(first, last, read_flop(acc->slot), scalar);
+        write_flop(acc->slot, sum);
+        write_flop(iv->slot, last);
+        emit_block_label(scalar);
+        *guarded = true;
+        return true;
+    }
     if (!sum_register(acc) || acc == iv || acc == bound) return false;
 
     bool series = false;

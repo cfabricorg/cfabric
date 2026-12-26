@@ -1321,7 +1321,7 @@ static void try_emit_ts_count_sum(TsParser *p, bool counted) {
         !acc_loc || acc_loc->type != TY_F64 || acc_loc->cell ||
         !term || term->cell || term == acc_loc) return;
     if (term == iv_loc) {
-        if (key.ptr || limit.kind != TS_NAME || !ts_simd_enabled() || p->core->num_locals + 10 >= MAX_LOCALS)
+        if (key.ptr || g_cf.no_opt || g_cf.cli_no_opt || cf_safe_getenv("CF_NO_OPT"))
             return;
     } else if (key.ptr) {
         if (term->type != TS_TYPE_ANY || term->class_id) return;
@@ -1338,61 +1338,16 @@ static void try_emit_ts_count_sum(TsParser *p, bool counted) {
         bnd = constant(p, FLAG_NONNEG, (int64_t)n);
     }
     uint16_t iv0 = read_slot(p, TY_I64, iv_loc->slot);
-    uint16_t rem = op(p, OP_SUB, 0, bnd, iv0);
     if (term != iv_loc) {
-        emit_repeated_sum(p, iv_loc, acc_loc, term, key, bnd, rem);
+        emit_repeated_sum(p, iv_loc, acc_loc, term, key, bnd, op(p, OP_SUB, 0, bnd, iv0));
         return;
     }
-
-    /* Sum the counter itself with a 2x-unrolled f64x2 NEON/SSE2 loop. */
-    uint32_t lbl_vec = label(p), lbl_done = label(p);
-    branch(p, OP_BRZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, rem, constant(p, FLAG_NONNEG, 4), 0), lbl_done);
-
-    uint16_t nvec = op(p, OP_AND, 0, rem, constant(p, 0, -4));
-    uint16_t lim = op(p, OP_ADD, 0, iv0, nvec);
-    uint16_t iv0_f = op(p, OP_ITOF, FLAG_FLOAT, iv0, WIRE_NONE);
-    uint16_t iv1_f = op(p, OP_FADD, FLAG_FLOAT, iv0_f, number_value(p, 1.0).wire);
-    uint16_t v_i0 = emit(p, OP_VPACK2, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, iv0_f, iv1_f, 0);
-    uint16_t v_2 = emit(p, OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, number_value(p, 2.0).wire, WIRE_NONE, 0);
-    uint16_t v_i1 = emit(p, OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, v_i0, v_2, 0);
-    uint16_t vz = emit(p, OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, constant(p, FLAG_FLOAT, 0), WIRE_NONE, 0);
-
-    uint16_t va0_sl = vec_slot(p), va1_sl = vec_slot(p);
-    uint16_t vi0_sl = vec_slot(p), vi1_sl = vec_slot(p);
-    uint16_t k_sl = slot(p, TY_I64), lim_sl = slot(p, TY_I64);
-    emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, vz, WIRE_NONE, (int32_t)va0_sl);
-    emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, vz, WIRE_NONE, (int32_t)va1_sl);
-    emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, v_i0, WIRE_NONE, (int32_t)vi0_sl);
-    emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, v_i1, WIRE_NONE, (int32_t)vi1_sl);
-    write_slot(p, ts_value(TY_I64, iv0), k_sl);
-    write_slot(p, ts_value(TY_I64, lim), lim_sl);
-
-    branch(p, OP_LABEL, WIRE_NONE, lbl_vec);
-    {
-        uint16_t ac0 = emit(p, OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, (int32_t)va0_sl);
-        uint16_t ac1 = emit(p, OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, (int32_t)va1_sl);
-        uint16_t ci0 = emit(p, OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, (int32_t)vi0_sl);
-        uint16_t ci1 = emit(p, OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, (int32_t)vi1_sl);
-        uint16_t v_4 = emit(p, OP_VSPLAT, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, number_value(p, 4.0).wire, WIRE_NONE, 0);
-        ac0 = emit(p, OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, ac0, ci0, 0);
-        ac1 = emit(p, OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, ac1, ci1, 0);
-        ci0 = emit(p, OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, ci0, v_4, 0);
-        ci1 = emit(p, OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, ci1, v_4, 0);
-        emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, ac0, WIRE_NONE, (int32_t)va0_sl);
-        emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, ac1, WIRE_NONE, (int32_t)va1_sl);
-        emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, ci0, WIRE_NONE, (int32_t)vi0_sl);
-        emit(p, OP_FFLOP_WR, FLAG_FLOAT, 0, ci1, WIRE_NONE, (int32_t)vi1_sl);
-        uint16_t nk = op(p, OP_ADD, 0, read_slot(p, TY_I64, k_sl), constant(p, FLAG_NONNEG, 4));
-        write_slot(p, ts_value(TY_I64, nk), k_sl);
-        branch(p, OP_BRNZ, emit(p, OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, nk, read_slot(p, TY_I64, lim_sl), 0), lbl_vec);
-    }
-    uint16_t f0 = emit(p, OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, (int32_t)va0_sl);
-    uint16_t f1 = emit(p, OP_FFLOP_RD, FLAG_PURE | FLAG_FLOAT, 0, WIRE_NONE, WIRE_NONE, (int32_t)va1_sl);
-    uint16_t hsum = emit(p, OP_VHSUM, FLAG_PURE | FLAG_FLOAT, VEC_F64x2,
-                         emit(p, OP_VADD, FLAG_PURE | FLAG_FLOAT, VEC_F64x2, f0, f1, 0), WIRE_NONE, 0);
-    write_slot(p, ts_value(TY_F64, op(p, OP_FADD, FLAG_FLOAT, read_slot(p, TY_F64, acc_loc->slot), hsum)), acc_loc->slot);
-    write_slot(p, ts_value(TY_I64, read_slot(p, TY_I64, lim_sl)), iv_loc->slot);
-    branch(p, OP_LABEL, WIRE_NONE, lbl_done);
+    uint32_t scalar = label(p);
+    uint16_t seed = read_slot(p, TY_F64, acc_loc->slot);
+    uint16_t sum = cf_ir_f64_series(iv0, bnd, seed, scalar);
+    write_slot(p, ts_value(TY_F64, sum), acc_loc->slot);
+    write_slot(p, ts_value(TY_I64, bnd), iv_loc->slot);
+    branch(p, OP_LABEL, WIRE_NONE, scalar);
 }
 
 /* Bit-exact 2-wide f64x2 NEON/SSE2 vectorization for independent Mandelbrot-style

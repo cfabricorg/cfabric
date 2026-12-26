@@ -1180,6 +1180,26 @@ def test_inheritance():
         run("--lang=ts", "-e", prefix + code, expected=1, error=error)
 
 
+def test_counter_series():
+    source = """
+        function sum(i: number, stop: number, s: number): number {
+            while (i < stop) { s += i; i++; }
+            return s;
+        }
+        function fixed(): number {
+            let s = 0;
+            for (let j = 0; j < 11; ++j) s += j;
+            return s;
+        }
+        console.log(fixed(), sum(2,7,3), sum(-3,4,0), sum(9,4,5), sum(0,4.5,0));
+        console.log(sum(0,10,9007199254740992), sum(0,10,0.1), sum(0,10,Number.NaN));
+        console.log(sum(134217726,134217729,0), sum(134217726,134217728,0));
+    """
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, no_opt=no_opt,
+            stdout="55 23 0 5 10\n9007199254741032 45.1 NaN\n402653181 268435453\n")
+
+
 def test_repeated_field_sum():
     source = """
         function read(o: any): any { return o.amount; }
@@ -5114,6 +5134,7 @@ if __name__ == "__main__":
         test_templates()
         test_exceptions()
         test_classes()
+        test_counter_series()
         test_repeated_field_sum()
         test_scalar_objects()
         test_update_expressions()

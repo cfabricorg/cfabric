@@ -177,6 +177,18 @@ int main(void) {
     return 0;
 }
 """,
+    "15_double_counter_sum": r"""
+#include <stdio.h>
+static void sum(int i, int stop, double seed) {
+    for (; i < stop; ++i) seed += i;
+    printf("%d %.17g\n", i, seed);
+}
+int main(void) {
+    sum(2, 9, 3); sum(8, 2, 1); sum(-7, 4, 0); sum(0, 10, 0.1);
+    sum(0, 10, 9007199254740992.0); sum(134217726, 134217729, 0);
+    return 0;
+}
+""",
 }
 
 BENCHMARK_CODE = r"""

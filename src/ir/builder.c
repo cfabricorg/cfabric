@@ -59,6 +59,33 @@ uint16_t cf_ir_integer_series(uint16_t first, uint16_t count) {
     return cf_ir_append(OP_ADD, FLAG_PURE, 0, base, triangle, WIRE_NONE, 0);
 }
 
+/* Replace double += counter over [first, stop) only when every partial
+ * sum is exact. Unsigned guards also reject negative endpoints. The
+ * largest series is 2^53 - 2^26, leaving 2^26 for an integral seed.
+ * Keep the one-element [0,1) case scalar to preserve signed zero. */
+uint16_t cf_ir_f64_series(uint16_t first, uint16_t stop, uint16_t seed, uint32_t scalar) {
+    if (g_cf.node_count > MAX_NODES - 24u) cf_die(0, "netlist node limit exceeded");
+    const uint8_t fp = FLAG_PURE | FLAG_FLOAT;
+    uint16_t max = cf_ir_append(OP_CONST, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                cf_add_const(1LL << 27));
+    cf_ir_append(OP_BR_CMP, 0, CC_HI, stop, max, WIRE_NONE, scalar);
+    cf_ir_append(OP_BR_CMP, 0, CC_HS, first, stop, WIRE_NONE, scalar);
+    uint16_t small = cf_ir_append(OP_CMP_IMM, FLAG_PURE | FLAG_BOOL, CC_LT, stop, WIRE_NONE, WIRE_NONE, 2);
+    cf_ir_append(OP_BRNZ, 0, 0, small, WIRE_NONE, WIRE_NONE, scalar);
+    uint16_t limit = cf_ir_append(OP_CONST, fp, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                  cf_add_const(INT64_C(0x4190000000000000))); /* 2^26 */
+    uint16_t magnitude = cf_ir_append(OP_FABS, fp, 0, seed, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t fits = cf_ir_append(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_LE, magnitude, limit, WIRE_NONE, 0);
+    cf_ir_append(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, scalar);
+    uint16_t whole = cf_ir_append(OP_FFLOOR, fp, 0, seed, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t exact = cf_ir_append(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, whole, seed, WIRE_NONE, 0);
+    cf_ir_append(OP_BRZ, 0, 0, exact, WIRE_NONE, WIRE_NONE, scalar);
+    uint16_t count = cf_ir_append(OP_SUB, FLAG_PURE, 0, stop, first, WIRE_NONE, 0);
+    uint16_t delta = cf_ir_integer_series(first, count);
+    uint16_t value = cf_ir_append(OP_ITOF, fp, 0, delta, WIRE_NONE, WIRE_NONE, 0);
+    return cf_ir_append(OP_FADD, fp, 0, seed, value, WIRE_NONE, 0);
+}
+
 bool cf_ir_uses_arm_va_record(void) {
     return cf_abi_arch() == ARCH_ARM64 && !cf_target_darwin() && !cf_target_windows();
 }
