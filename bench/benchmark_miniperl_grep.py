@@ -1,6 +1,9 @@
-"""Warm single-file line counting with fixed patterns. Run from any directory."""
-from pathlib import Path
+"""Time complete searches on a snapshot of the tracked src/ tree.
+Use --single for a single concatenated C file and patterns fixed at build time.
+"""
+import argparse
 import os
+from pathlib import Path
 import random
 import shutil
 import statistics
@@ -10,32 +13,85 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, LC_ALL="C")
+SCRIPT = ROOT / "examples/miniperl/rg.pl"
+
+
+def snapshot(work):
+    paths = subprocess.check_output(["git", "ls-files", "-z", "--", "src"], cwd=ROOT)
+    total = files = 0
+    for raw in paths.split(b"\0"):
+        if not raw:
+            continue
+        rel = Path(os.fsdecode(raw))
+        src = ROOT / rel
+        if src.is_symlink() or not src.is_file():
+            continue
+        dest = work / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+        total += dest.stat().st_size
+        files += 1
+    subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+    subprocess.run(["git", "add", "-f", "src"], cwd=work, check=True)
+    print(f"{files} tracked files, {total / 2**20:.2f} MiB")
+    subprocess.run([ROOT / "cfabric", "--exe", "-o", "minirg", SCRIPT], check=True, cwd=work)
+
+
+def single_file(work):
+    path = work / "input.txt"
+    with path.open("wb") as out:
+        for src in sorted((ROOT / "src").rglob("*.c")):
+            data = src.read_bytes()
+            if b"\0" not in data:
+                out.write(data + b"\n")
+    print(f"{path.stat().st_size / 2**20:.2f} MiB of C sources")
+
+
+def commands(work, single, pattern):
+    if single:
+        script = work / "count.pl"
+        script.write_text('open my $fh, "<", "input.txt" or die "open failed";\n'
+                          'my $n = 0;\nwhile (<$fh>) { if (/' + pattern + '/) { $n++; } }\n'
+                          'print $n, "\\n";\n')
+        subprocess.run([ROOT / "cfabric", "--exe", "-o", "count", "count.pl"],
+                       check=True, cwd=work, env=ENV)
+        return {
+            "MiniPerl": ["./count"],
+            "Perl": ["perl", "count.pl"],
+            "rg": ["rg", "--no-config", "-c", pattern, "input.txt"],
+            "grep": ["grep", "-Ec", pattern, "input.txt"],
+            "git grep": ["git", "grep", "--no-index", "-h", "-c", "-E", pattern, "--", "input.txt"],
+        }
+    return {
+        "MiniPerl": ["./minirg", "-c", pattern, "src"],
+        "Perl": ["perl", SCRIPT, "-c", pattern, "src"],
+        "rg": ["rg", "--no-config", "-c", pattern, "src"],
+        "grep": ["grep", "-rEHc", pattern, "src"],
+        "git grep": ["git", "grep", "-c", "-E", pattern, "--", "src"],
+    }
+
+
+def counts(data, single):
+    if single:
+        return {b"input.txt": int(data)}
+    result = {}
+    for line in data.splitlines():
+        path, count = line.rsplit(b":", 1)
+        if int(count):
+            result[path] = int(count)
+    return result
 
 
 def main():
-    with tempfile.TemporaryDirectory() as work:
-        path = Path(work) / "input.txt"
-        with path.open("wb") as out:
-            for src in sorted((ROOT / "src").rglob("*.c")):
-                data = src.read_bytes()
-                if b"\0" not in data:
-                    out.write(data + b"\n")
-        print(f"{path.stat().st_size / 2**20:.2f} MiB of C sources")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--single", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        (single_file if args.single else snapshot)(work)
         for pattern in ("return", "^static ", "(return|break|continue)[ ;]"):
-            script = Path(work) / "count.pl"
-            script.write_text('open my $fh, "<", "input.txt" or die "open failed";\n'
-                              'my $n = 0;\nwhile (<$fh>) { if (/' + pattern + '/) { $n++; } }\n'
-                              'print $n, "\\n";\n')
-            subprocess.run([ROOT / "cfabric", "--exe", "-o", "count", "count.pl"],
-                           check=True, cwd=work, env=ENV)
-            commands = {
-                "MiniPerl": ["./count"],
-                "Perl": ["perl", "count.pl"],
-                "rg": ["rg", "--no-config", "-c", pattern, "input.txt"],
-                "grep": ["grep", "-Ec", pattern, "input.txt"],
-                "git grep": ["git", "grep", "--no-index", "-h", "-c", "-E", pattern, "--", "input.txt"],
-            }
-            names = [name for name, cmd in commands.items() if name == "MiniPerl" or shutil.which(cmd[0])]
+            cmds = commands(work, args.single, pattern)
+            names = [name for name, cmd in cmds.items() if name == "MiniPerl" or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             expected = None
             rng = random.Random(42)
@@ -43,15 +99,17 @@ def main():
                 rng.shuffle(names)
                 for name in names:
                     start = time.perf_counter()
-                    result = subprocess.check_output(commands[name], cwd=work, env=ENV)
+                    data = subprocess.check_output(cmds[name], cwd=work, env=ENV)
                     elapsed = time.perf_counter() - start
+                    result = counts(data, args.single)
                     if expected is None:
-                        expected = int(result)
-                    if int(result) != expected:
-                        raise ValueError((pattern, name, result, expected))
+                        expected = result
+                    if result != expected:
+                        diff = result.items() ^ expected.items()
+                        raise ValueError((pattern, name, sorted(diff)[:10]))
                     if trial:
                         timings[name].append(elapsed * 1000)
-            print(f"/{pattern}/  {expected} lines, median of 5 runs")
+            print(f"/{pattern}/  {sum(expected.values())} lines in {len(expected)} files, median of 5 runs")
             for name, times in timings.items():
                 print(f"  {name:10} {statistics.median(times):8.2f} ms")
 
