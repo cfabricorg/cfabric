@@ -5371,6 +5371,50 @@ static void macro_render(char **out, size_t *len, size_t *cap,
     }
 }
 
+/* Select before parsing items so inactive branches may contain declarations
+ * for other targets. The ordinary cfg evaluator handles each predicate. */
+static const char *macro_cfg_select(const char *open, bool items, char **out,
+                                    size_t *len, size_t *cap) {
+    char close = macro_close(*open);
+    const char *p = macro_space(open + 1);
+    bool selected = false;
+    while (*p && *p != close) {
+        RsLexer lex;
+        rs_lex_init(&lex, p);
+        RsTok tokens[256];
+        size_t count = 0;
+        while (lex.cur.kind != RS_TOK_FATARROW) {
+            if (lex.cur.kind == RS_TOK_EOF || count == sizeof(tokens) / sizeof(*tokens))
+                cf_micro_diag_error_at(lex.cur.span.line, lex.cur.span.col,
+                                       "invalid cfg_select predicate");
+            tokens[count++] = lex.cur;
+            madv(&lex);
+        }
+        RsCfgEval eval = {.toks = tokens, .count = count};
+        bool fallback = count == 1 && mg_text_eq(tokens[0].text, tokens[0].text_len, "_");
+        bool matches = fallback || cfg_eval_expr(&eval);
+        if (!fallback && eval.pos != count)
+            cfg_fail_at(&eval, cfg_peek(&eval), "unexpected token before =>");
+        p = macro_space(p + lex.pos);
+        bool block = *p == '{';
+        const char *end = block ? macro_boundary(p + 1, '}', false)
+                                : macro_boundary(p, close, true);
+        if (!*end || (block && *end != '}'))
+            cf_micro_diag_error_at(1, 1, "unterminated cfg_select branch");
+        if (matches && !selected) {
+            if (block && items) mb_grow_copy(out, len, cap, p + 1, (size_t)(end - p - 1));
+            else mb_grow_copy(out, len, cap, p, (size_t)(end - p) + block);
+            selected = true;
+        }
+        p = macro_space(end + block);
+        if (*p == ',') p = macro_space(p + 1);
+        else if (!block && *p != close)
+            cf_micro_diag_error_at(1, 1, "expected comma after cfg_select expression");
+    }
+    if (!*p) cf_micro_diag_error_at(1, 1, "unterminated cfg_select invocation");
+    return p + 1;
+}
+
 static bool macro_raw_id(const char *p) {
     return p[0] == 'r' && p[1] == '#' &&
            (isalpha((unsigned char)p[2]) || p[2] == '_');
@@ -5391,7 +5435,7 @@ static const char *macro_decl_name(const char *p) {
 }
 
 static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope) {
-    if (!strstr(src, "macro") && (!scope->count || !strchr(src, '!'))) return src;
+    if (!strstr(src, "macro") && !strstr(src, "cfg_select!") && (!scope->count || !strchr(src, '!'))) return src;
     /* Inherited rules are immutable. Allocate a private table on first write. */
     RsMacroRule *rules = scope->rules;
     size_t rule_count = scope->count;
@@ -5521,6 +5565,17 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
         if (start != p) {
             mb_grow_copy(&out, &olen, &ocap, start, (size_t)(p - start));
             continue;
+        }
+        const char *select = p;
+        if (!strncmp(p, "crate::", 7)) select += 7;
+        else if (!strncmp(p, "core::", 6)) select += 6;
+        if (!strncmp(select, "cfg_select!", 11)) {
+            const char *open = macro_space(select + 11);
+            if (macro_close(*open)) {
+                p = macro_cfg_select(open, brace_depth == module_depth, &out, &olen, &ocap);
+                did_expand = true;
+                continue;
+            }
         }
         /* Check if current identifier matches a macro call `name!(...)` */
         if (isalpha((unsigned char)*p) || *p == '_') {

@@ -1738,6 +1738,20 @@ def test_union():
         assert message in err, err
 
 
+def test_cfg_select():
+    run_rs("""
+        crate::cfg_select! {
+            any() => { mod missing; }
+            all(not(any()), all()) => { fn value() -> i32 { 40 } }
+            _ => { fn value() -> i32 { 0 } }
+        }
+        fn main() -> i32 {
+            let v = cfg_select! { any() => 0, _ => 2 };
+            value() + v - 42
+        }
+    """)
+
+
 def test_const_impl():
     run_rs("""
         #[cfg(target_pointer_width = "64")]
@@ -2653,6 +2667,7 @@ def main():
     test_env_macro()
     test_opaque_types()
     test_union()
+    test_cfg_select()
     test_const_impl()
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()
