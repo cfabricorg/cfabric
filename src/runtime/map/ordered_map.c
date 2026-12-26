@@ -145,3 +145,16 @@ void *cfrt_omap_val_at(void *handle, uint64_t index) {
     if (!map || index >= map->count) return 0;
     return (void *)(map->vals + (size_t)index * map->val_size);
 }
+
+static uint64_t cf_omap_u64_hash(const void *key) {
+    uint64_t x = *(const uint64_t *)key;
+    return x * 11400714819323198485ull;
+}
+
+static int cf_omap_u64_eq(const void *a, const void *b) {
+    return *(const uint64_t *)a == *(const uint64_t *)b;
+}
+
+void *cfrt_omap_u64_create(void) {
+    return cfrt_omap_create(8u, 8u, cf_omap_u64_hash, cf_omap_u64_eq);
+}

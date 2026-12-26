@@ -11,10 +11,23 @@ typedef struct CfPkgProfile {
     size_t flag_count;
 } CfPkgProfile;
 
+typedef enum {
+    CFPKG_DEP_PATH,
+    CFPKG_DEP_REGISTRY,
+    CFPKG_DEP_GIT
+} CfPkgDependencySource;
+
 typedef struct {
     char *name;
     char *path;
     char *package; /* optional real package name (dependency rename) */
+    CfPkgDependencySource source;
+    char *version; /* version requirement (registry/git, optional for path) */
+    char *git;
+    char *git_branch;
+    char *git_tag;
+    char *git_rev;
+    char *registry;
     int optional;
     int default_features;
     char **features;
@@ -70,6 +83,8 @@ typedef struct CfPkgManifest {
     int use_cmake;     /* explicit package.toolchain = "cmake" */
     char *build_script_path; /* explicit build script path, or NULL */
     int build_disabled;      /* package.build = false */
+    int is_proc_macro;       /* Cargo proc-macro crate (not compiled by cfabric) */
+    int lax_features;        /* external Cargo crate: ignore target-absent feature refs */
     char *bin_name; /* first binary target (compat mirror) */
     char *bin_path;
     char *lib_name;

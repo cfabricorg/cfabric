@@ -280,6 +280,23 @@ typedef enum {
     CF_RT_CAP_HTTP_DISPATCH,
     CF_RT_CAP_HTTP_SERVE,
 #endif
+    CF_RT_CAP_BUF_NEW,     /* allocate a growable element/byte buffer */
+    CF_RT_CAP_BUF_FREE,    /* free a growable buffer */
+    CF_RT_CAP_BUF_LEN,     /* element count */
+    CF_RT_CAP_BUF_CAP,     /* allocated capacity */
+    CF_RT_CAP_BUF_DATA,    /* raw backing pointer */
+    CF_RT_CAP_BUF_CLEAR,   /* reset length to zero */
+    CF_RT_CAP_BUF_PUSH,    /* append one element by pointer */
+    CF_RT_CAP_BUF_POP,     /* pop one element into optional output pointer */
+    CF_RT_CAP_BUF_GET,     /* pointer to element at index, or NULL */
+    CF_RT_CAP_BUF_PUSH_BYTES, /* append raw bytes (elem_size == 1) */
+    CF_RT_CAP_BUF_MAP_NEW,     /* allocate a byte-keyed hash map */
+    CF_RT_CAP_BUF_MAP_INSERT,  /* insert/replace, reports replaced */
+    CF_RT_CAP_BUF_MAP_GET,     /* value pointer by key or NULL */
+    CF_RT_CAP_BUF_MAP_REMOVE,  /* remove by key into optional out */
+    CF_RT_CAP_BUF_MAP_LEN,     /* entry count */
+    CF_RT_CAP_BUF_MAP_CLEAR,   /* drop all entries */
+    CF_RT_CAP_OMAP_U64_CREATE, /* ordered u64->u64 map convenience constructor */
 
     CF_RT_CAP_COUNT
 } CfRtCap;
@@ -326,9 +343,11 @@ enum { CF_RT_GROUP_C = 0, CF_RT_GROUP_TS = 1, CF_RT_GROUP_LISP = 2,
        CF_RT_GROUP_ASYNC = 18, CF_RT_GROUP_BIGINT = 19,
 #if CF_RT_HTTP
        CF_RT_GROUP_HTTP = 20,
-       CF_RT_GROUP_COUNT = 21 };
+       CF_RT_GROUP_BUF = 21,
+       CF_RT_GROUP_COUNT = 22 };
 #else
-       CF_RT_GROUP_COUNT = 20 };
+       CF_RT_GROUP_BUF = 20,
+       CF_RT_GROUP_COUNT = 21 };
 #endif
 
 /* The C symbol a CORE capability's unit defines. Equals the capability name

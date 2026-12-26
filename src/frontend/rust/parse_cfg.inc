@@ -50,6 +50,30 @@ void rs_set_cfg_specs(const char *const *specs, size_t count) {
     }
 }
 
+void rs_add_cfg_spec(const char *spec) {
+    static char buf[RS_CFG_MAX_SPECS][168];
+    const char *arr[RS_CFG_MAX_SPECS];
+    int n = 0;
+    for (int i = 0; i < s_cfg_count; i++) {
+        if (s_cfg_specs[i].has_value)
+            snprintf(buf[n], sizeof(buf[n]), "%s=\"%s\"", s_cfg_specs[i].key,
+                     s_cfg_specs[i].value);
+        else
+            snprintf(buf[n], sizeof(buf[n]), "%s", s_cfg_specs[i].key);
+        arr[n] = buf[n];
+        n++;
+    }
+    if (n < RS_CFG_MAX_SPECS) arr[n++] = spec;
+    rs_set_cfg_specs(arr, (size_t)n);
+}
+
+static int rs_cfg_value_eq(const char *value, size_t vlen,
+                           const char *expected) {
+    if (!value || !expected) return 0;
+    size_t elen = strlen(expected);
+    return elen == vlen && memcmp(value, expected, vlen) == 0;
+}
+
 static const char *rs_cfg_arch(void) {
     switch (g_cf.target_arch) {
     case ARCH_ARM64: return "aarch64";
@@ -80,14 +104,76 @@ static const char *rs_cfg_os(void) {
     }
 }
 
-static int mg_crate_cfg_match(const char *key, size_t klen, const char *value,
-                              size_t vlen, int has_value);
+static int rs_cfg_builtin_match(const char *key, size_t klen,
+                                const char *value, size_t vlen,
+                                int has_value) {
+    const char *os = rs_cfg_os();
+    const char *family = !os ? "unix" : !strcmp(os, "windows") ? "windows" :
+                         g_cf.target_arch == ARCH_WASM ? "wasm" : "unix";
+    const char *arch = rs_cfg_arch();
+    const char *vendor = os && !strcmp(os, "macos") ? "apple" : "unknown";
+    const char *endian = cf_target_big_endian() ? "big" : "little";
+    const char *env = g_cf.target_os == CF_OS_WINDOWS ? "msvc" :
+                      g_cf.target_os == CF_OS_LINUX ? "gnu" : "";
+    const char *ptr_width = cf_ptr_size() == 8 ? "64" :
+                            cf_ptr_size() == 4 ? "32" : "16";
+    if (!has_value) {
+        if (rs_cfg_value_eq(key, klen, "unix"))
+            return strcmp(family, "unix") == 0;
+        if (rs_cfg_value_eq(key, klen, "windows"))
+            return strcmp(family, "windows") == 0;
+        if (rs_cfg_value_eq(key, klen, "debug_assertions"))
+            return 0;
+        if ((rs_cfg_value_eq(key, klen, "target_has_atomic")) ||
+            (rs_cfg_value_eq(key, klen, "target_has_atomic_load_store")) ||
+            (rs_cfg_value_eq(key, klen, "target_has_atomic_equal_alignment")))
+            return g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64;
+        return 0;
+    }
+    if (rs_cfg_value_eq(key, klen, "target_os"))
+        return os && rs_cfg_value_eq(value, vlen, os);
+    if (rs_cfg_value_eq(key, klen, "target_family"))
+        return rs_cfg_value_eq(value, vlen, family);
+    if (rs_cfg_value_eq(key, klen, "target_arch"))
+        return arch && rs_cfg_value_eq(value, vlen, arch);
+    if (rs_cfg_value_eq(key, klen, "target_env"))
+        return rs_cfg_value_eq(value, vlen, env);
+    if (rs_cfg_value_eq(key, klen, "target_vendor"))
+        return rs_cfg_value_eq(value, vlen, vendor);
+    if (rs_cfg_value_eq(key, klen, "target_endian"))
+        return rs_cfg_value_eq(value, vlen, endian);
+    if (rs_cfg_value_eq(key, klen, "target_feature")) {
+        if (arch && strcmp(arch, "aarch64") == 0)
+            return rs_cfg_value_eq(value, vlen, "neon") ||
+                   rs_cfg_value_eq(value, vlen, "fp") ||
+                   rs_cfg_value_eq(value, vlen, "asimd");
+        if (arch && strcmp(arch, "x86_64") == 0)
+            return rs_cfg_value_eq(value, vlen, "sse2");
+        return 0;
+    }
+    if (rs_cfg_value_eq(key, klen, "target_pointer_width"))
+        return rs_cfg_value_eq(value, vlen, ptr_width);
+    if ((rs_cfg_value_eq(key, klen, "target_has_atomic")) ||
+        (rs_cfg_value_eq(key, klen, "target_has_atomic_load_store")) ||
+        (rs_cfg_value_eq(key, klen, "target_has_atomic_equal_alignment"))) {
+        if (!(g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64))
+            return 0;
+        if (rs_cfg_value_eq(value, vlen, "ptr")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "8")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "16")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "32")) return 1;
+        if (rs_cfg_value_eq(value, vlen, "64")) return 1;
+        return 0;
+    }
+    if (rs_cfg_value_eq(key, klen, "panic"))
+        return rs_cfg_value_eq(value, vlen, "unwind");
+    return 0;
+}
 
 static int rs_cfg_match(const char *key, size_t klen, const char *value,
                         size_t vlen, int has_value) {
-    if (mg_crate_cfg_match(key, klen, value, vlen, has_value)) return 1;
     /* `test` is enabled by the test harness build. */
-    if (!has_value && klen == 4 && memcmp(key, "test", 4) == 0 &&
+    if (!has_value && rs_cfg_value_eq(key, klen, "test") &&
         s_cfg_test_mode)
         return 1;
     for (int i = 0; i < s_cfg_count; i++) {
@@ -99,45 +185,25 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
             memcmp(spec->value, value, vlen) == 0)
             return 1;
     }
-    const char *os = rs_cfg_os();
-    const char *family = !os ? NULL : !strcmp(os, "windows") ? "windows" :
-                         g_cf.target_arch == ARCH_WASM ? "wasm" : "unix";
-    const char *actual = NULL;
-#define CFG_KEY(k) (klen == sizeof(k) - 1 && !memcmp(key, k, klen))
-    /* The native AArch64 and x86-64 backends implement atomic memory
-     * operations for scalar widths through 64 bits. */
-    if ((CFG_KEY("target_has_atomic") || CFG_KEY("target_has_atomic_load_store") ||
-         CFG_KEY("target_has_atomic_equal_alignment")) &&
-        (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64)) {
-        return !has_value || (vlen == 3 && !memcmp(value, "ptr", 3)) ||
-               (vlen == 1 && *value == '8') ||
-               (vlen == 2 && (!memcmp(value, "16", 2) || !memcmp(value, "32", 2) ||
-                              !memcmp(value, "64", 2)));
-    }
-    if (!has_value)
-        return family && strlen(family) == klen && !memcmp(key, family, klen);
-    if (CFG_KEY("target_pointer_width"))
-        actual = cf_ptr_size() == 8 ? "64" : cf_ptr_size() == 4 ? "32" : "16";
-    else if (CFG_KEY("target_endian")) actual = cf_target_big_endian() ? "big" : "little";
-    else if (CFG_KEY("target_arch")) actual = rs_cfg_arch();
-    else if (CFG_KEY("target_os")) actual = os;
-    else if (CFG_KEY("target_family")) actual = family;
-    else if (CFG_KEY("target_vendor") && os && !strcmp(os, "macos")) actual = "apple";
-#undef CFG_KEY
-    return actual && strlen(actual) == vlen && !memcmp(actual, value, vlen);
+    return rs_cfg_builtin_match(key, klen, value, vlen, has_value);
 }
 
 typedef struct {
+    const RsTok *toks;
+    size_t count;
+    size_t pos;
     RsLexer *lex;
     int failed;
 } RsCfgEval;
 
 static const RsTok *cfg_peek(const RsCfgEval *e) {
-    return &e->lex->cur;
+    if (e->lex) return &e->lex->cur;
+    return e->pos < e->count ? &e->toks[e->pos] : NULL;
 }
 
 static void cfg_advance(RsCfgEval *e) {
-    rs_lex_next(e->lex);
+    if (e->lex) { rs_lex_next(e->lex); return; }
+    if (e->pos < e->count) e->pos++;
 }
 
 static void cfg_fail_at(RsCfgEval *e, const RsTok *tok, const char *message) {
@@ -183,8 +249,14 @@ static int cfg_eval_list(RsCfgEval *e, int is_all) {
 
 static int cfg_eval_expr(RsCfgEval *e) {
     const RsTok *tok = cfg_peek(e);
-    if (cfg_match_kind(e, RS_TOK_TRUE)) return 1;
-    if (cfg_match_kind(e, RS_TOK_FALSE)) return 0;
+    if (tok && tok->kind == RS_TOK_TRUE) {
+        cfg_advance(e);
+        return 1;
+    }
+    if (tok && tok->kind == RS_TOK_FALSE) {
+        cfg_advance(e);
+        return 0;
+    }
     if (!tok || tok->kind != RS_TOK_ID) {
         cfg_fail_at(e, tok, "expected identifier");
         return 0;
@@ -227,6 +299,29 @@ static int cfg_eval_expr(RsCfgEval *e) {
     return rs_cfg_match(key, klen, NULL, 0, 0);
 }
 
+static int rs_cfg_eval_tokens(const RsTok *toks, size_t count) {
+    RsCfgEval eval;
+    memset(&eval, 0, sizeof(eval));
+    eval.toks = toks;
+    eval.count = count;
+    if (!cfg_match_kind(&eval, RS_TOK_LPAREN)) {
+        cfg_fail_at(&eval, cfg_peek(&eval), "expected '(' after cfg");
+        return 0;
+    }
+    int value = cfg_eval_expr(&eval);
+    if (eval.failed) return 0;
+    (void)cfg_match_kind(&eval, RS_TOK_COMMA);
+    if (!cfg_match_kind(&eval, RS_TOK_RPAREN)) {
+        cfg_fail_at(&eval, cfg_peek(&eval), "expected ')'");
+        return 0;
+    }
+    if (eval.pos != eval.count) {
+        cfg_fail_at(&eval, cfg_peek(&eval), "unexpected trailing tokens");
+        return 0;
+    }
+    return value;
+}
+
 static int rs_cfg_eval_attribute(RsLexer *lex) {
     RsCfgEval eval = {.lex = lex};
     if (!cfg_match_kind(&eval, RS_TOK_LPAREN)) {
@@ -235,6 +330,7 @@ static int rs_cfg_eval_attribute(RsLexer *lex) {
     }
     int value = cfg_eval_expr(&eval);
     if (eval.failed) return 0;
+    (void)cfg_match_kind(&eval, RS_TOK_COMMA);
     if (!cfg_match_kind(&eval, RS_TOK_RPAREN)) {
         cfg_fail_at(&eval, cfg_peek(&eval), "expected ')'");
         return 0;

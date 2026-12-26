@@ -12,6 +12,9 @@ int cfpkg_read_file(const char *path, char **data, size_t *length,
                     char *error, size_t error_size);
 int cfpkg_write_file(const char *path, const char *data, size_t length,
                      char *error, size_t error_size);
+/* Writes a file via a temporary sibling and atomic rename. */
+int cfpkg_write_file_atomic(const char *path, const char *data, size_t length,
+                            char *error, size_t error_size);
 int cfpkg_mkdir_p(const char *path, char *error, size_t error_size);
 /* Removes a file or directory recursively. A missing path succeeds. */
 int cfpkg_remove_tree(const char *path, char *error, size_t error_size);

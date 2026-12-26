@@ -1710,6 +1710,19 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                     n->in2 == WIRE_NONE) {
                     abi_cand = is_fp ? (uint8_t)32u : 0u; /* x0/d0 or rax/xmm0 */
                 }
+                /* ARM64 emitters use d0..d2 and x6/x7 as scratch for spilled
+                 * operands/results and some memory ops.  A coalesced OP_ARG /
+                 * OP_RET value stays live in its ABI register across later
+                 * nodes, so it must not occupy one of those scratch registers:
+                 * e.g. the arg0 producer in d0 was clobbered while computing
+                 * the next argument (raytracer shadow-ray origin). */
+                if (target_arch == ARCH_ARM64 && abi_cand != REG_NONE) {
+                    if (is_fp) {
+                        if (REG_FP_NUM(abi_cand) < 3u) abi_cand = REG_NONE;
+                    } else if (abi_cand == 6u || abi_cand == 7u) {
+                        abi_cand = REG_NONE;
+                    }
+                }
                 if (abi_cand != REG_NONE && live_until[abi_cand] <= i &&
                     pnr_comb_reg_free(abi_cand, i, is_fp ? active_fp_comb : active_int_comb,
                                       is_fp ? n_active_fp_comb : n_active_int_comb,

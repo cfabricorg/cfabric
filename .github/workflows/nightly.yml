@@ -159,3 +159,19 @@ jobs:
 
       - name: Metal target tests
         run: make test-gpu
+
+  # Rust specification conformance (lccc rust-spec-conformance, pinned in
+  # tests/frontends/rust/run_spec.py).  Reports only: the suite is a progress
+  # metric, so a miss should not turn the nightly red.
+  rust-spec:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build compiler and package tool
+        run: make all cfpkg
+
+      - name: Run the pinned conformance suite
+        continue-on-error: true
+        run: make test-rust-spec

@@ -47,6 +47,15 @@ static char lex_advance(RsLexer *lex) {
 static void lex_skip_ws_and_comments(RsLexer *lex) {
     for (;;) {
         char c = lex_peek(lex);
+        /* Skip a UTF-8 BOM (EF BB BF), normally only at file start. */
+        if ((unsigned char)c == 0xEF &&
+            (unsigned char)lex_peek_at(lex, 1) == 0xBB &&
+            (unsigned char)lex_peek_at(lex, 2) == 0xBF) {
+            lex_advance(lex);
+            lex_advance(lex);
+            lex_advance(lex);
+            continue;
+        }
         if (isspace((unsigned char)c)) {
             lex_advance(lex);
             continue;
@@ -136,12 +145,59 @@ static int digit_val(char c) {
     return -1;
 }
 
+/* Length of the valid UTF-8 sequence starting at s, or 0 if invalid. */
+static size_t lex_utf8_seq_len(const unsigned char *s) {
+    unsigned b0 = s[0];
+    if (b0 < 0x80) return 1;
+    if (b0 >= 0xc2 && b0 <= 0xdf)
+        return (s[1] & 0xc0) == 0x80 ? 2 : 0;
+    if (b0 >= 0xe0 && b0 <= 0xef) {
+        unsigned lo = b0 == 0xe0 ? 0xa0 : 0x80;
+        unsigned hi = b0 == 0xed ? 0x9f : 0xbf;
+        if (s[1] < lo || s[1] > hi) return 0;
+        return (s[2] & 0xc0) == 0x80 ? 3 : 0;
+    }
+    if (b0 >= 0xf0 && b0 <= 0xf4) {
+        unsigned lo = b0 == 0xf0 ? 0x90 : 0x80;
+        unsigned hi = b0 == 0xf4 ? 0x8f : 0xbf;
+        if (s[1] < lo || s[1] > hi) return 0;
+        if ((s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80) return 0;
+        return 4;
+    }
+    return 0;
+}
+
+static void lex_validate_utf8(const char *src) {
+    const unsigned char *s = (const unsigned char *)src;
+    int line = 1, col = 1;
+    size_t i = 0;
+    while (s[i]) {
+        size_t len = lex_utf8_seq_len(s + i);
+        if (len == 0) {
+            cf_micro_diag_error_at(line, col, "invalid UTF-8 in source file");
+            return;
+        }
+        if (s[i] == '\n') {
+            line++;
+            col = 1;
+        } else {
+            col++;
+        }
+        i += len;
+    }
+}
+
 void rs_lex_init(RsLexer *lex, const char *src) {
     lex->src = src ? src : "";
     lex->pos = 0;
     lex->line = 1;
     lex->col = 1;
     memset(&lex->cur, 0, sizeof(lex->cur));
+    lex_validate_utf8(lex->src);
+    /* A leading hashbang (`#!/...`) is not a Rust token; `#![` is an inner
+     * attribute and must not be skipped. */
+    if (lex->src[0] == '#' && lex->src[1] == '!' && lex->src[2] != '[')
+        while (lex_peek(lex) && lex_advance(lex) != '\n') { }
     rs_lex_next(lex);
 }
 
@@ -258,9 +314,44 @@ void rs_lex_next(RsLexer *lex) {
         tok.span.len = lex->pos - tok.span.pos;
         tok.kind = RS_TOK_INT;
         tok.int_val = ch_val;
-        tok.suffix_type = is_byte ? RS_TY_U8 : RS_TY_INFER;
+        tok.suffix_type = is_byte ? RS_TY_U8 : RS_TY_U32;
         lex->cur = tok;
         return;
+    }
+
+    if (c == 'r' || (c == 'b' && lex_peek_at(lex, 1) == 'r')) {
+        bool is_byte = (c == 'b');
+        size_t base = is_byte ? 2 : 1;
+        size_t hashes = 0;
+        while (lex_peek_at(lex, (int)(base + hashes)) == '#') hashes++;
+        if (lex_peek_at(lex, (int)(base + hashes)) == '"') {
+            for (size_t i = 0; i < base + hashes + 1; i++) lex_advance(lex);
+            size_t str_start = lex->pos;
+            while (lex_peek(lex)) {
+                if (lex_peek(lex) == '"') {
+                    size_t found = 1;
+                    while (found <= hashes &&
+                           lex_peek_at(lex, (int)found) == '#')
+                        found++;
+                    if (found > hashes) break;
+                }
+                lex_advance(lex);
+            }
+            if (lex_peek(lex) != '"') {
+                cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                       "unterminated raw string literal");
+            }
+            tok.text = lex->src + str_start;
+            tok.text_len = lex->pos - str_start;
+            tok.int_val = tok.text_len;
+            lex_advance(lex);
+            for (size_t i = 0; i < hashes; i++) lex_advance(lex);
+            tok.span.len = lex->pos - tok.span.pos;
+            tok.kind = is_byte ? RS_TOK_BSTR : RS_TOK_STR;
+            tok.is_raw = true;
+            lex->cur = tok;
+            return;
+        }
     }
 
     if (c == 'b' && lex_peek_at(lex, 1) == '"') {
@@ -432,15 +523,16 @@ void rs_lex_next(RsLexer *lex) {
         else tok.kind = RS_TOK_COLON;
         break;
     case ';': tok.kind = RS_TOK_SEMI; break;
-    case '@': tok.kind = RS_TOK_AT; break;
-    case '$': tok.kind = RS_TOK_DOLLAR; break;
     case '#': tok.kind = RS_TOK_HASH; break;
     case '~': tok.kind = RS_TOK_TILDE; break;
+    case '@': tok.kind = RS_TOK_AT; break;
+    case '$': tok.kind = RS_TOK_DOLLAR; break;
     case '?': tok.kind = RS_TOK_QUESTION; break;
     case '.':
         if (n == '.') {
             lex_advance(lex);
             if (lex_peek(lex) == '=') { lex_advance(lex); tok.kind = RS_TOK_DOTDOTEQ; }
+            else if (lex_peek(lex) == '.') { lex_advance(lex); tok.kind = RS_TOK_DOTDOTEQ; }
             else tok.kind = RS_TOK_DOTDOT;
         } else {
             tok.kind = RS_TOK_DOT;

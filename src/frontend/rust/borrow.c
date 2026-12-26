@@ -1,6 +1,7 @@
 #include "internal.h"
 #include "diag.h"
 #include <string.h>
+#include <stdlib.h>
 
 typedef enum {
     RS_STATE_UNINIT = 0,
@@ -11,23 +12,114 @@ typedef enum {
 typedef struct {
     bool is_mut;
     bool is_copy;
+    bool indirect_mut;
     RsInitState state;
 } RsBorrowSlot;
 
+static const char *s_borrow_fn = "";
+static RsFn *s_borrow_cur_fn;
 typedef struct {
     const RsModule *mod;
     RsBorrowSlot slots[256];
     size_t count;
+    bool terminated;
 } RsBorrowCtx;
 
 /* Use the checker's binding indices for both the live-state table and
  * alias checks. Only the small state table is copied at branch points. */
-static void push_slot(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, RsInitState state) {
+/* Whether values of this type are Copy: structs need a Copy derive,
+ * enums/tuples need every payload/element to be Copy. (Option<T>
+ * holding a non-Copy T must move, not copy, or drop counts double.) */
+static bool borrow_type_is_copy(const RsModule *mod, RsTypeKind ty, int sid,
+                                int depth) {
+
+    if (!mod || depth > 8 || rs_type_is_unresolved(ty)) return true;
+
+    if (ty == RS_TY_STRUCT) {
+
+        if (sid < 0 || (size_t)sid >= mod->struct_count) return false;
+
+        return mod->structs[sid].derive_copy;
+
+    }
+
+    if (ty == RS_TY_ENUM) {
+
+        if (sid < 0 || (size_t)sid >= mod->enum_count) return true;
+
+        const RsEnumDef *ed = &mod->enums[sid];
+
+        for (size_t vi = 0; vi < ed->variant_count; vi++) {
+
+            const RsEnumVariant *ev = &ed->variants[vi];
+
+            if (!ev->has_payload) continue;
+
+            if (ev->payload_type_param) continue;
+
+            if (ev->is_struct_variant) {
+
+                for (size_t fi = 0; fi < ev->field_count; fi++)
+                    if (!borrow_type_is_copy(mod, ev->fields[fi].type,
+                                             ev->fields[fi].struct_id,
+                                             depth + 1))
+                        return false;
+
+            } else if (!borrow_type_is_copy(mod, ev->payload_type,
+                                            ev->payload_struct_id,
+                                            depth + 1))
+                return false;
+
+        }
+
+        return true;
+
+    }
+
+    if (ty == RS_TY_TUPLE) {
+
+        if (sid < 0 || (size_t)sid >= mod->tuple_count) return true;
+
+        const RsTupleDef *td = &mod->tuples[sid];
+
+        for (size_t ti = 0; ti < td->count; ti++)
+            if (!borrow_type_is_copy(mod, td->types[ti], td->struct_ids[ti],
+                                     depth + 1))
+                return false;
+
+        return true;
+
+    }
+
+    return true;
+
+}
+
+
+
+static void push_slot_full(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, int sid,
+                           RsInitState state) {
     if (ctx->count >= sizeof(ctx->slots) / sizeof(ctx->slots[0]))
         cf_micro_diag_error_at(0, 0, "too many local bindings in scope");
+    bool indirect = rs_type_is_unresolved(ty);
+    if (ty == RS_TY_PTR && ctx->mod && sid >= 0 &&
+        (size_t)sid < ctx->mod->ptr_count)
+        indirect = ctx->mod->ptrs[sid].is_mut;
+    else if (ty == RS_TY_SLICE && ctx->mod && sid >= 0 &&
+             (size_t)sid < ctx->mod->slice_count)
+        indirect = ctx->mod->slices[sid].is_mut;
+    bool is_copy = ty != RS_TY_STRUCT;
+    if ((ty == RS_TY_STRUCT || ty == RS_TY_ENUM || ty == RS_TY_TUPLE) &&
+        ctx->mod)
+        is_copy = borrow_type_is_copy(ctx->mod, ty, sid, 0);
     ctx->slots[ctx->count++] = (RsBorrowSlot){
-        .is_mut = is_mut, .is_copy = ty != RS_TY_STRUCT, .state = state
+        .is_mut = is_mut, .is_copy = is_copy,
+        .indirect_mut = indirect, .state = state
     };
+}
+
+static void push_slot(RsBorrowCtx *ctx, bool is_mut, RsTypeKind ty, RsInitState state) {
+    push_slot_full(ctx, is_mut, ty, -1, state);
 }
 
 static void check_live(const RsBorrowSlot *s, const char *name, size_t len, RsSpan span) {
@@ -55,6 +147,9 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
                expr_mentions_var(e->u.binary.rhs, binding);
     case RS_EXPR_CAST:
         return expr_mentions_var(e->u.cast.expr, binding);
+    case RS_EXPR_RANGE:
+        return expr_mentions_var(e->u.range_expr.lo, binding) ||
+               expr_mentions_var(e->u.range_expr.hi, binding);
     case RS_EXPR_FIELD:
         return expr_mentions_var(e->u.field.base, binding);
     case RS_EXPR_TUPLE_INDEX:
@@ -65,6 +160,8 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
                expr_mentions_var(e->u.index.hi, binding);
     case RS_EXPR_BORROW:
         return expr_mentions_var(e->u.borrow.expr, binding);
+    case RS_EXPR_AWAIT:
+        return expr_mentions_var(e->u.await_expr.expr, binding);
     case RS_EXPR_TRY:
         return expr_mentions_var(e->u.try_expr.expr, binding);
     case RS_EXPR_METHOD_CALL:
@@ -74,6 +171,7 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
         }
         return false;
     case RS_EXPR_CALL:
+        if (expr_mentions_var(e->u.call.callee_expr, binding)) return true;
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             if (expr_mentions_var(e->u.call.args.items[i], binding)) return true;
         }
@@ -83,18 +181,138 @@ static bool expr_mentions_var(const RsExpr *e, unsigned binding) {
     }
 }
 
+static bool expr_conflicts_receiver_borrow(const RsExpr *e, unsigned binding,
+                                           const char *rname, size_t rlen) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_VAR:
+        return !e->constant && e->binding == binding &&
+               e->u.var.len == rlen && memcmp(e->u.var.name, rname, rlen) == 0;
+    case RS_EXPR_BORROW:
+        return e->u.borrow.is_mut &&
+               expr_mentions_var(e->u.borrow.expr, binding);
+    case RS_EXPR_CALL:
+        for (size_t i = 0; i < e->u.call.args.count; i++)
+            if (expr_conflicts_receiver_borrow(e->u.call.args.items[i], binding,
+                                               rname, rlen))
+                return true;
+        return false;
+    case RS_EXPR_METHOD_CALL:
+        for (size_t i = 0; i < e->u.method_call.args.count; i++)
+            if (expr_conflicts_receiver_borrow(e->u.method_call.args.items[i],
+                                               binding, rname, rlen))
+                return true;
+        return false;
+    case RS_EXPR_BINARY:
+        return expr_conflicts_receiver_borrow(e->u.binary.lhs, binding, rname, rlen) ||
+               expr_conflicts_receiver_borrow(e->u.binary.rhs, binding, rname, rlen);
+    case RS_EXPR_UNARY:
+        return expr_conflicts_receiver_borrow(e->u.unary.operand, binding, rname, rlen);
+    case RS_EXPR_CAST:
+        return expr_conflicts_receiver_borrow(e->u.cast.expr, binding, rname, rlen);
+    case RS_EXPR_RANGE:
+        return expr_conflicts_receiver_borrow(e->u.range_expr.lo, binding, rname, rlen) ||
+               expr_conflicts_receiver_borrow(e->u.range_expr.hi, binding, rname, rlen);
+    case RS_EXPR_IF:
+        return expr_conflicts_receiver_borrow(e->u.if_expr.cond, binding, rname, rlen);
+    case RS_EXPR_TRY:
+        return expr_conflicts_receiver_borrow(e->u.try_expr.expr, binding, rname, rlen);
+    default:
+        return false;
+    }
+}
+
+static void pattern_bind_slots(RsBorrowCtx *ctx, const RsExpr *lo,
+                               bool is_mut) {
+    if (!lo) return;
+    if (lo->kind == RS_EXPR_BORROW) {
+        pattern_bind_slots(ctx, lo->u.borrow.expr, is_mut || lo->u.borrow.is_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_BINARY) {
+        pattern_bind_slots(ctx, lo->u.binary.lhs, is_mut);
+        pattern_bind_slots(ctx, lo->u.binary.rhs, is_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_AT_PATTERN) {
+        const char *nm = lo->u.at_pattern.name;
+        size_t nl = lo->u.at_pattern.name_len;
+        if (!(nl == 1 && nm[0] == '_'))
+            push_slot(ctx, is_mut || lo->u.at_pattern.is_mut,
+                      RS_TY_INFER, RS_STATE_INIT);
+        pattern_bind_slots(ctx, lo->u.at_pattern.subpat,
+                           is_mut || lo->u.at_pattern.is_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_VAR) {
+        if (!(lo->u.var.len == 1 && lo->u.var.name[0] == '_'))
+            push_slot(ctx, is_mut || lo->binding_mut,
+                      lo->binding_ref ? RS_TY_PTR : RS_TY_INFER, RS_STATE_INIT);
+        return;
+    }
+    if (lo->kind == RS_EXPR_PATH) {
+        if (lo->u.path.is_struct_lit) {
+            for (size_t k = 0; k < lo->u.path.field_count; k++)
+                pattern_bind_slots(ctx, lo->u.path.fields[k].value, is_mut);
+        } else if (lo->u.path.is_call) {
+            for (size_t k = 0; k < lo->u.path.args.count; k++)
+                pattern_bind_slots(ctx, lo->u.path.args.items[k], is_mut);
+        }
+        return;
+    }
+    if (lo->kind == RS_EXPR_STRUCT_LIT) {
+        for (size_t k = 0; k < lo->u.struct_lit.field_count; k++)
+            pattern_bind_slots(ctx, lo->u.struct_lit.fields[k].value, is_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_TUPLE_LIT) {
+        for (size_t k = 0; k < lo->u.tuple_lit.elems.count; k++)
+            pattern_bind_slots(ctx, lo->u.tuple_lit.elems.items[k], is_mut);
+        return;
+    }
+    if (lo->kind == RS_EXPR_ARRAY_LIT) {
+        for (size_t k = 0; k < lo->u.array_lit.elems.count; k++)
+            pattern_bind_slots(ctx, lo->u.array_lit.elems.items[k], is_mut);
+    }
+    if (lo->kind == RS_EXPR_VEC_LIT && !lo->u.vec_lit.is_repeat) {
+        for (size_t k = 0; k < lo->u.vec_lit.elems.count; k++)
+            pattern_bind_slots(ctx, lo->u.vec_lit.elems.items[k], is_mut);
+    }
+}
+
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume);
 
+static void copy_slot_states(RsBorrowCtx *dst, const RsBorrowCtx *src, size_t n) {
+    for (size_t i = 0; i < n && i < 256; i++)
+        dst->slots[i].state = src->slots[i].state;
+}
+
 static void join_states(RsBorrowCtx *dst, const RsBorrowCtx *a, const RsBorrowCtx *b, size_t n) {
+    /* One path may terminate via return/break/continue; only reachable paths
+     * contribute to the joined state. */
+    if (a->terminated || b->terminated) {
+        if (a->terminated && b->terminated) {
+            copy_slot_states(dst, a, n);
+            dst->terminated = true;
+        } else {
+            const RsBorrowCtx *live = a->terminated ? b : a;
+            copy_slot_states(dst, live, n);
+            dst->terminated = false;
+        }
+        return;
+    }
+    RsBorrowCtx a_copy = *a;
+    const RsBorrowCtx *src_a = &a_copy;
     for (size_t i = 0; i < n; i++) {
-        if (a->slots[i].state == RS_STATE_INIT && b->slots[i].state == RS_STATE_INIT) {
+        if (src_a->slots[i].state == RS_STATE_INIT && b->slots[i].state == RS_STATE_INIT) {
             dst->slots[i].state = RS_STATE_INIT;
-        } else if (a->slots[i].state == RS_STATE_MOVED || b->slots[i].state == RS_STATE_MOVED) {
+        } else if (src_a->slots[i].state == RS_STATE_MOVED || b->slots[i].state == RS_STATE_MOVED) {
             dst->slots[i].state = RS_STATE_MOVED;
         } else {
             dst->slots[i].state = RS_STATE_UNINIT;
         }
     }
+    dst->terminated = false;
 }
 
 static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
@@ -105,14 +323,40 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_BOOL:
     case RS_EXPR_STR:
     case RS_EXPR_BSTR:
+    case RS_EXPR_DEFAULT:
+        break;
+    case RS_EXPR_AT_PATTERN:
+        borrow_expr(ctx, e->u.at_pattern.subpat, false);
         break;
     case RS_EXPR_VAR: {
         if (e->constant) break;
+        bool is_fn = false;
+        for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+            if (ctx->mod->fns[fi].name_len == e->u.var.len &&
+                memcmp(ctx->mod->fns[fi].name, e->u.var.name, e->u.var.len) == 0) {
+                is_fn = true;
+                break;
+            }
+        }
+        if (is_fn) break;
+        if (e->binding == (unsigned)-1) break;
+        if (e->u.var.len > 5 &&
+            memcmp(e->u.var.name, "_rs_m", 5) == 0)
+            break;
         RsBorrowSlot *slot = &ctx->slots[e->binding];
         check_live(slot, e->u.var.name, e->u.var.len, e->span);
         if (consume && !slot->is_copy) {
             e->moves = true;
             slot->state = RS_STATE_MOVED;
+            /* A by-value closure capture moved out of the body makes
+             * the closure FnOnce: calling it consumes the closure
+             * value, whose capture fields must not drop again. */
+            if (s_borrow_cur_fn && s_borrow_cur_fn->closure_cap_count > 0 &&
+                e->binding < s_borrow_cur_fn->param_count &&
+                e->binding >= s_borrow_cur_fn->param_count -
+                                  s_borrow_cur_fn->closure_cap_count &&
+                !s_borrow_cur_fn->params[e->binding].is_ref)
+                s_borrow_cur_fn->closure_moves_capture = true;
         }
         break;
     }
@@ -126,17 +370,52 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_CAST:
         borrow_expr(ctx, e->u.cast.expr, false);
         break;
-    case RS_EXPR_CALL:
-        for (size_t i = 0; i < e->u.call.args.count; i++) {
-            borrow_expr(ctx, e->u.call.args.items[i], true);
-        }
+    case RS_EXPR_RANGE:
+        borrow_expr(ctx, e->u.range_expr.lo, false);
+        borrow_expr(ctx, e->u.range_expr.hi, false);
         break;
+    case RS_EXPR_CALL: {
+        size_t cap_count = 0;
+        size_t call_arity = 0;
+        if (e->callee && e->callee->closure_cap_count > 0) {
+            cap_count = e->callee->closure_cap_count;
+            if (e->callee->param_count >= cap_count)
+                call_arity = e->callee->param_count - cap_count;
+        }
+        for (size_t i = 0; i < e->u.call.args.count; i++) {
+            bool consume_arg = !(cap_count > 0 && i >= call_arity);
+            /* write! borrows its writer mutably; it is not moved. */
+            if (i == 0 && e->u.call.name_len == 14 &&
+                memcmp(e->u.call.name, "__cf_write_fmt", 14) == 0)
+                consume_arg = false;
+            if (e->callee && i < e->callee->param_count &&
+                (e->callee->params[i].is_ref ||
+                 e->callee->params[i].is_closure_capture))
+                consume_arg = false;
+            borrow_expr(ctx, e->u.call.args.items[i], consume_arg);
+        }
+        if (e->u.call.callee_expr)
+            borrow_expr(ctx, e->u.call.callee_expr,
+                        e->callee && e->callee->closure_moves_capture);
+        if ((e->callee && e->callee->ret_never) ||
+            (!e->callee && e->u.call.name &&
+             memmem(e->u.call.name, e->u.call.name_len, "panic", 5)))
+            ctx->terminated = true;
+        break;
+    }
     case RS_EXPR_PRINTLN:
         for (size_t i = 0; i < e->u.println.args.count; i++) {
             borrow_expr(ctx, e->u.println.args.items[i], false);
         }
         break;
     case RS_EXPR_IF: {
+        if (e->u.if_expr.cond && e->u.if_expr.cond->kind == RS_EXPR_BOOL) {
+            if (e->u.if_expr.cond->u.bool_val)
+                borrow_block(ctx, &e->u.if_expr.then_blk, consume);
+            else if (e->u.if_expr.has_else)
+                borrow_block(ctx, &e->u.if_expr.else_blk, consume);
+            break;
+        }
         borrow_expr(ctx, e->u.if_expr.cond, false);
         size_t base = ctx->count;
         RsBorrowCtx then_ctx = *ctx;
@@ -165,6 +444,15 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_ARRAY_REPEAT:
         borrow_expr(ctx, e->u.array_repeat.val, false);
         break;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            borrow_expr(ctx, e->u.vec_lit.repeat_val, false);
+            borrow_expr(ctx, e->u.vec_lit.repeat_count, false);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                borrow_expr(ctx, e->u.vec_lit.elems.items[i], true);
+        }
+        break;
     case RS_EXPR_INDEX:
         borrow_expr(ctx, e->u.index.base, false);
         borrow_expr(ctx, e->u.index.index, false);
@@ -173,39 +461,80 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
     case RS_EXPR_PATH:
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) {
-                borrow_expr(ctx, e->u.path.args.items[i], true);
+                bool consume_arg = true;
+                if (e->callee && i < e->callee->param_count &&
+                    (e->callee->params[i].is_ref ||
+                     e->callee->params[i].is_closure_capture))
+                    consume_arg = false;
+                borrow_expr(ctx, e->u.path.args.items[i], consume_arg);
             }
         }
+        if (e->u.path.is_struct_lit) {
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                borrow_expr(ctx, e->u.path.fields[i].value, true);
+            }
+        }
+        if (e->callee && e->callee->ret_never) ctx->terminated = true;
         break;
     case RS_EXPR_MATCH: {
+        const RsExpr *subject = e->u.match_expr.subject;
+        const RsExpr *subject_base = subject;
+        while (subject_base && subject_base->kind == RS_EXPR_UNARY &&
+               subject_base->u.unary.op == RS_UN_DEREF)
+            subject_base = subject_base->u.unary.operand;
+        bool subject_mut_ref = subject_base &&
+            ((subject_base->kind == RS_EXPR_BORROW &&
+              subject_base->u.borrow.is_mut) ||
+             (subject_base->type == RS_TY_PTR && subject_base->struct_id >= 0 &&
+              (size_t)subject_base->struct_id < ctx->mod->ptr_count &&
+              ctx->mod->ptrs[subject_base->struct_id].is_mut) ||
+             (subject_base->kind == RS_EXPR_METHOD_CALL &&
+              ((subject_base->u.method_call.name_len >= 4 &&
+                memcmp(subject_base->u.method_call.name +
+                           subject_base->u.method_call.name_len - 4,
+                       "_mut", 4) == 0) ||
+               (subject_base->u.method_call.name_len == 4 &&
+                memcmp(subject_base->u.method_call.name, "lock", 4) == 0) ||
+               (subject_base->u.method_call.name_len == 8 &&
+                memcmp(subject_base->u.method_call.name, "try_lock", 8) == 0))));
+        if (subject_mut_ref) RS_SHIM(RS_SHIM_BORROW_MATCH_ERGONOMICS, subject->span);
         borrow_expr(ctx, e->u.match_expr.subject, false);
         size_t base = ctx->count;
         RsBorrowCtx merged = *ctx;
         for (size_t i = 0; i < e->u.match_expr.arm_count; i++) {
             const RsMatchArm *arm = &e->u.match_expr.arms[i];
             RsBorrowCtx arm_ctx = *ctx;
-            /* Pattern bindings shadow outer names for the guard and body. */
+            /* Pattern bindings shadow outer names for the guard and body.
+             * Matching through a mutable reference makes the bound inner
+             * value usable mutably (match ergonomics). */
             for (size_t j = 0; j < arm->pat_count; j++) {
                 const RsMatchPat *pat = &arm->pats[j];
-                if (pat->bind_name)
-                    push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
-                if (pat->lo && pat->lo->kind == RS_EXPR_ARRAY_LIT) {
-                    const RsExprList *items = &pat->lo->u.array_lit.elems;
-                    for (size_t k = 0; k < items->count; k++) {
-                        const RsExpr *el = items->items[k];
-                        if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_'))
-                            push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
+                if (pat->bind_name) {
+                    RsTypeKind bty = RS_TY_INFER;
+                    int bsid = -1;
+                    if (subject->type == RS_TY_ENUM && subject->struct_id >= 0 &&
+                        (size_t)subject->struct_id < ctx->mod->enum_count &&
+                        pat->lo && pat->lo->kind == RS_EXPR_PATH) {
+                        const RsEnumDef *sed = &ctx->mod->enums[subject->struct_id];
+                        int vid = rs_find_enum_variant(sed,
+                                                       pat->lo->u.path.member,
+                                                       pat->lo->u.path.member_len);
+                        if (vid >= 0) {
+                            bty = sed->variants[vid].payload_type;
+                            bsid = sed->variants[vid].payload_struct_id;
+                        }
                     }
+                    if (pat->bind_ref || e->u.match_expr.subject_ref) {
+                        push_slot_full(&arm_ctx, subject_mut_ref || pat->bind_mut,
+                                       RS_TY_PTR, -1, RS_STATE_INIT);
+                    } else {
+                        push_slot_full(&arm_ctx, subject_mut_ref || pat->bind_mut,
+                                       bty, bsid, RS_STATE_INIT);
+                    }
+                } else {
+                    pattern_bind_slots(&arm_ctx, pat->lo, subject_mut_ref);
                 }
                 if (pat->rest_name) push_slot(&arm_ctx, false, RS_TY_SLICE, RS_STATE_INIT);
-                if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT) {
-                    const RsExprList *items = &pat->lo->u.tuple_lit.elems;
-                    for (size_t k = 0; k < items->count; k++) {
-                        const RsExpr *el = items->items[k];
-                        if (el->kind == RS_EXPR_VAR && !(el->u.var.len == 1 && el->u.var.name[0] == '_'))
-                            push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
-                    }
-                }
             }
             if (arm->guard) borrow_expr(&arm_ctx, arm->guard, false);
             borrow_expr(&arm_ctx, arm->body, consume);
@@ -227,12 +556,21 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                                  ctx->mod->ptrs[recv->struct_id].is_mut);
             if (!recv_mut_ptr && (recv->constant || !ctx->slots[recv->binding].is_mut)) {
                 cf_micro_diag_error_at(e->span.line, e->span.col,
-                                       "cannot borrow immutable variable '%.*s' as mutable",
-                                       (int)recv->u.var.len, recv->u.var.name);
+                                       "cannot borrow immutable variable '%.*s' as mutable (fn=%s type=%d/%d is_mut=%d ptr_mut=%d)",
+                                       (int)recv->u.var.len, recv->u.var.name,
+                                       s_borrow_fn ? s_borrow_fn : "",
+                                       (int)recv->type, recv->struct_id,
+                                       recv->binding < ctx->count ?
+                                           (int)ctx->slots[recv->binding].is_mut : -1,
+                                       recv->type == RS_TY_PTR && recv->struct_id >= 0 &&
+                                       (size_t)recv->struct_id < ctx->mod->ptr_count ?
+                                           (int)ctx->mod->ptrs[recv->struct_id].is_mut : -1);
             }
             for (size_t i = 0; i < e->u.method_call.args.count; i++) {
                 const RsExpr *arg = e->u.method_call.args.items[i];
-                if (expr_mentions_var(arg, recv->binding)) {
+                if (expr_conflicts_receiver_borrow(arg, recv->binding,
+                                                   recv->u.var.name,
+                                                   recv->u.var.len)) {
                     cf_micro_diag_error_at(arg->span.line, arg->span.col,
                                            "cannot borrow '%.*s' as mutable because it is also borrowed in argument",
                                            (int)recv->u.var.len, recv->u.var.name);
@@ -241,8 +579,14 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         }
         borrow_expr(ctx, recv, !is_ref);
         for (size_t i = 0; i < e->u.method_call.args.count; i++) {
-            borrow_expr(ctx, e->u.method_call.args.items[i], true);
+            bool consume_arg = true;
+            if (e->callee && i + 1 < e->callee->param_count &&
+                (e->callee->params[i + 1].is_ref ||
+                 e->callee->params[i + 1].is_closure_capture))
+                consume_arg = false;
+            borrow_expr(ctx, e->u.method_call.args.items[i], consume_arg);
         }
+        if (e->callee && e->callee->ret_never) ctx->terminated = true;
         break;
     }
     case RS_EXPR_TUPLE_LIT:
@@ -257,18 +601,46 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         const RsExpr *base = e->u.borrow.expr;
         while (base->kind == RS_EXPR_INDEX || base->kind == RS_EXPR_FIELD)
             base = base->kind == RS_EXPR_INDEX ? base->u.index.base : base->u.field.base;
-        if (e->u.borrow.is_mut && base->kind == RS_EXPR_VAR) {
-            bool mutable = base->type == RS_TY_SLICE ? ctx->mod->slices[base->struct_id].is_mut :
-                           base->type == RS_TY_PTR ? (base->struct_id >= 0 &&
-                                                      (size_t)base->struct_id < ctx->mod->ptr_count &&
-                                                      ctx->mod->ptrs[base->struct_id].is_mut) :
-                           !base->constant && ctx->slots[base->binding].is_mut;
+        bool base_is_fn = false;
+        if (base->kind == RS_EXPR_VAR) {
+            for (size_t fi = 0; fi < ctx->mod->fn_count; fi++) {
+                if (ctx->mod->fns[fi].name_len == base->u.var.len &&
+                    memcmp(ctx->mod->fns[fi].name, base->u.var.name,
+                           base->u.var.len) == 0) {
+                    base_is_fn = true;
+                    break;
+                }
+            }
+        }
+        if (e->u.borrow.is_mut && base->kind == RS_EXPR_VAR && !base_is_fn &&
+            base->binding != (unsigned)-1) {
+            bool slot_mut = !base->constant && base->binding < ctx->count &&
+                            (ctx->slots[base->binding].is_mut ||
+                             ctx->slots[base->binding].indirect_mut);
+            bool mutable = base->type == RS_TY_SLICE
+                               ? (slot_mut || ctx->mod->slices[base->struct_id].is_mut)
+                               : base->type == RS_TY_PTR
+                                     ? slot_mut || (base->struct_id >= 0 &&
+                                                    (size_t)base->struct_id < ctx->mod->ptr_count &&
+                                                    ctx->mod->ptrs[base->struct_id].is_mut)
+                                     : slot_mut;
             if (!mutable)
-                cf_micro_diag_error_at(e->span.line, e->span.col, "cannot borrow immutable variable as mutable");
+                cf_micro_diag_error_at(e->span.line, e->span.col,
+                                       "cannot borrow immutable variable as mutable (fn=%s var=%.*s type=%d/%d slot_mut=%d ptr_mut=%d)",
+                                       s_borrow_fn ? s_borrow_fn : "",
+                                       (int)base->u.var.len, base->u.var.name,
+                                       (int)base->type, base->struct_id,
+                                       (int)slot_mut,
+                                       base->type == RS_TY_PTR && base->struct_id >= 0 &&
+                                       (size_t)base->struct_id < ctx->mod->ptr_count
+                                           ? (int)ctx->mod->ptrs[base->struct_id].is_mut : -1);
         }
         borrow_expr(ctx, e->u.borrow.expr, false);
         break;
     }
+    case RS_EXPR_AWAIT:
+        borrow_expr(ctx, e->u.await_expr.expr, false);
+        break;
     case RS_EXPR_TRY:
         borrow_expr(ctx, e->u.try_expr.expr, true);
         break;
@@ -276,19 +648,105 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
         borrow_expr(ctx, e->u.assert_expr.cond, false);
         break;
     case RS_EXPR_SIZEOF:
+    case RS_EXPR_ALIGNOF:
+    case RS_EXPR_OFFSETOF:
+        break;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        borrow_expr(ctx, e->u.sizeof_val.expr, false);
         break;
     }
 }
 
+static bool borrow_expr_is_mut_place(const RsExpr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case RS_EXPR_METHOD_CALL: {
+        const char *mn = e->u.method_call.name;
+        size_t ml = e->u.method_call.name_len;
+        return (ml >= 4 && memcmp(mn + ml - 4, "_mut", 4) == 0) ||
+               (ml == 4 && memcmp(mn, "lock", 4) == 0) ||
+               (ml == 8 && memcmp(mn, "try_lock", 8) == 0) ||
+               (ml == 7 && memcmp(mn, "get_mut", 7) == 0) ||
+               (ml == 6 && memcmp(mn, "as_mut", 6) == 0) ||
+               (ml == 10 && memcmp(mn, "as_pin_mut", 10) == 0) ||
+               (ml == 7 && memcmp(mn, "project", 7) == 0);
+    }
+    case RS_EXPR_BORROW:
+        return e->u.borrow.is_mut;
+    case RS_EXPR_FIELD:
+        return borrow_expr_is_mut_place(e->u.field.base);
+    case RS_EXPR_TUPLE_INDEX:
+        return borrow_expr_is_mut_place(e->u.tuple_index.base);
+    case RS_EXPR_INDEX:
+        return borrow_expr_is_mut_place(e->u.index.base);
+    default:
+        return false;
+    }
+}
+
+/* Conservative scan: any break statement anywhere in the body means
+ * the loop may fall through (inner-loop breaks included). */
+static bool borrow_block_has_break(const RsBlock *blk) {
+
+    for (size_t i = 0; i < blk->count; i++) {
+
+        const RsStmt *s = blk->items[i];
+
+        if (s->kind == RS_STMT_BREAK) return true;
+
+        if (s->kind == RS_STMT_BLOCK &&
+            borrow_block_has_break(&s->u.block_s))
+            return true;
+
+        if (s->kind == RS_STMT_IF &&
+            (borrow_block_has_break(&s->u.if_s.then_blk) ||
+             (s->u.if_s.has_else &&
+              borrow_block_has_break(&s->u.if_s.else_blk))))
+            return true;
+
+        if (s->kind == RS_STMT_WHILE &&
+            borrow_block_has_break(&s->u.while_s.body))
+            return true;
+
+        if (s->kind == RS_STMT_FOR &&
+            borrow_block_has_break(&s->u.for_s.body))
+            return true;
+
+        if (s->kind == RS_STMT_LOOP &&
+            borrow_block_has_break(&s->u.loop_s.body))
+            return true;
+
+    }
+
+    return false;
+
+}
+
+
+
 static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
+    if (ctx->terminated) return;
     switch (s->kind) {
     case RS_STMT_LET:
         borrow_expr(ctx, s->u.let_s.init, true);
-        push_slot(ctx, s->u.let_s.is_mut, s->u.let_s.type,
-                  s->u.let_s.init ? RS_STATE_INIT : RS_STATE_UNINIT);
+        push_slot_full(ctx, s->u.let_s.is_mut || borrow_expr_is_mut_place(s->u.let_s.init),
+                       s->u.let_s.type, s->u.let_s.struct_id,
+                       s->u.let_s.init ? RS_STATE_INIT : RS_STATE_UNINIT);
         break;
     case RS_STMT_ASSIGN: {
         borrow_expr(ctx, s->u.assign_s.value, true);
+        if (s->u.assign_s.global_assign) break;
+        if (s->u.assign_s.generic_target) {
+            borrow_expr(ctx, s->u.assign_s.target, false);
+            if (s->binding < ctx->count) {
+                RsBorrowSlot *slot = &ctx->slots[s->binding];
+                if (s->u.assign_s.op != RS_ASSIGN_EQ)
+                    check_live(slot, s->u.assign_s.name,
+                               s->u.assign_s.name_len, s->span);
+            }
+            break;
+        }
         if (s->u.assign_s.is_deref) {
             borrow_expr(ctx, s->u.assign_s.deref_target, false);
             break;
@@ -298,7 +756,8 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         if (s->u.assign_s.field || s->u.assign_s.index || s->u.assign_s.op != RS_ASSIGN_EQ) {
             check_live(slot, s->u.assign_s.name, s->u.assign_s.name_len, s->span);
         } else {
-            if (!slot->is_mut && slot->state != RS_STATE_UNINIT) {
+            if (!slot->is_mut && !slot->indirect_mut &&
+                slot->state != RS_STATE_UNINIT) {
                 cf_micro_diag_error_at(s->span.line, s->span.col,
                                        "cannot assign to immutable variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);
@@ -313,6 +772,8 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_RETURN:
         if (s->u.ret_expr) borrow_expr(ctx, s->u.ret_expr, true);
+        RS_SHIM(RS_SHIM_BORROW_TERMINATED_FLOW, s->span);
+        ctx->terminated = true;
         break;
     case RS_STMT_IF: {
         borrow_expr(ctx, s->u.if_s.cond, false);
@@ -332,6 +793,10 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         RsBorrowCtx body_ctx = *ctx;
         borrow_block(&body_ctx, &s->u.while_s.body, false);
         join_states(ctx, ctx, &body_ctx, base);
+        if (s->u.while_s.cond && s->u.while_s.cond->kind == RS_EXPR_BOOL &&
+            s->u.while_s.cond->u.bool_val &&
+            !borrow_block_has_break(&s->u.while_s.body))
+            ctx->terminated = true;
         break;
     }
     case RS_STMT_FOR: {
@@ -348,7 +813,10 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         size_t base = ctx->count;
         RsBorrowCtx body_ctx = *ctx;
         borrow_block(&body_ctx, &s->u.loop_s.body, false);
-        join_states(ctx, ctx, &body_ctx, base);
+        copy_slot_states(ctx, &body_ctx, base);
+        /* A loop with no break never falls through: following code
+         * is unreachable (liveness-assign-imm-local-after-loop). */
+        ctx->terminated = !borrow_block_has_break(&s->u.loop_s.body);
         break;
     }
     case RS_STMT_BLOCK:
@@ -356,6 +824,8 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
         break;
     case RS_STMT_BREAK:
     case RS_STMT_CONTINUE:
+        RS_SHIM(RS_SHIM_BORROW_TERMINATED_FLOW, s->span);
+        ctx->terminated = true;
         break;
     }
 }
@@ -363,24 +833,56 @@ static void borrow_stmt(RsBorrowCtx *ctx, const RsStmt *s) {
 static void borrow_block(RsBorrowCtx *ctx, const RsBlock *blk, bool consume) {
     size_t saved = ctx->count;
     for (size_t i = 0; i < blk->count; i++) {
+        if (ctx->terminated) break;
         borrow_stmt(ctx, blk->items[i]);
     }
-    if (blk->tail) {
+    if (blk->tail && !ctx->terminated) {
         borrow_expr(ctx, blk->tail, consume);
     }
     ctx->count = saved;
 }
 
-void rs_borrow_check_module(RsModule *mod) {
-    for (size_t i = 0; i < mod->fn_count; i++) {
-        const RsFn *fn = &mod->fns[i];
-        RsBorrowCtx ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.mod = mod;
-        for (size_t j = 0; j < fn->param_count; j++) {
-            const RsParam *p = &fn->params[j];
-            push_slot(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type, RS_STATE_INIT);
+static void borrow_check_fn(RsModule *mod, const RsFn *fn) {
+    s_borrow_fn = fn->name;
+    s_borrow_cur_fn = (RsFn *)fn;
+    RsBorrowCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.mod = mod;
+    for (size_t j = 0; j < fn->param_count; j++) {
+        const RsParam *p = &fn->params[j];
+        push_slot_full(&ctx, p->is_mut, p->is_ref ? RS_TY_PTR : p->type,
+                       p->struct_id, RS_STATE_INIT);
+    }
+    borrow_block(&ctx, &fn->body, true);
+}
+
+static bool borrow_is_closure_fn(const RsFn *fn) {
+    return fn->name_len >= 12 && memcmp(fn->name, "_rs_closure_", 12) == 0;
+}
+
+void rs_borrow_check_crate(RsModule *mod, int crate) {
+    /* Closures first so closure_moves_capture is known at call sites. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            const RsFn *fn = &mod->fns[i];
+            if ((pass == 0) != borrow_is_closure_fn(fn)) continue;
+            if (fn->is_test && !mod->test_mode) continue;
+            if (!rs_module_crate_active(fn->module_id)) continue;
+            if (rs_module_crate_index(fn->module_id) != crate) continue;
+            borrow_check_fn(mod, fn);
         }
-        borrow_block(&ctx, &fn->body, true);
+    }
+}
+
+void rs_borrow_check_module(RsModule *mod) {
+    /* Closures first so closure_moves_capture is known at call sites. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < mod->fn_count; i++) {
+            if ((pass == 0) != borrow_is_closure_fn(&mod->fns[i])) continue;
+            if (mod->fns[i].is_test && !mod->test_mode) continue;
+            if (mod->fns[i].type_param_count > 0) continue;
+            if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+            borrow_check_fn(mod, &mod->fns[i]);
+        }
     }
 }

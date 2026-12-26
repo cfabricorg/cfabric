@@ -20,6 +20,9 @@ typedef struct CfPkgPackageNode {
     const char *language;
     const char *root;          /* absolute package root directory */
     const char *source_path;   /* absolute crate root source file */
+    const char *source_kind;   /* "path", "registry" or "git" */
+    const char *source_git;    /* git URL/source for git deps, else NULL */
+    const char *source_rev;    /* resolved git revision, else NULL */
     int is_lib;                /* library crate node (vs binary root) */
     const struct CfPkgManifest *manifest;
     const char *const *dep_names; /* normalized crate names of direct deps */
@@ -53,8 +56,16 @@ typedef struct CfPkgBuildRequest {
     const char *const *env_names;  /* build-script rustc-env values */
     const char *const *env_values;
     size_t env_count;
+    /* Per-graph-node closure hashes (crate tree + features + deps), used by
+     * the Rust provider to key per-crate object caches. */
+    const char *const *node_hashes;
     int check_only;
     int test_mode;
+    /* Optional per-crate check cache integration (Rust provider). */
+    const char *const *trusted_crates;
+    size_t trusted_crate_count;
+    const char *check_status_path;
+    int watch;
 } CfPkgBuildRequest;
 
 typedef struct CfPkgProvider {

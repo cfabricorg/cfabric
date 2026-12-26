@@ -546,6 +546,15 @@ static uint32_t load_fp_op(uint16_t w, uint32_t scratch_d) {
         else                      a_frame_mem(A_LDR_D, scratch_d, off, 0);
         return scratch_d;
     }
+    if (n->reg < 32) {
+        /* The value lives in a GPR (an integer constant or a bit-cast). Move
+         * its bits into a scratch FP register; the FP op then consumes it. */
+        if (n->flags & FLAG_F32)
+            emit32(0x1E270000u | ((uint32_t)n->reg << 5) | scratch_d); /* fmov sd, wN */
+        else
+            emit32(0x9E670000u | ((uint32_t)n->reg << 5) | scratch_d); /* fmov dd, xN */
+        return scratch_d;
+    }
     return REG_FP_NUM(n->reg);
 }
 
@@ -3738,15 +3747,22 @@ static void emit_one_core_arm64(IPCore *core) {
                             bool ok_pair = true;
                             uint32_t rt1 = 0, rt2 = 0;
                             if (fp_mk) {
-                                bool sp1 = (g_cf.nodes[n->in2].reg == REG_SPILLED);
-                                bool sp2 = (g_cf.nodes[n2->in2].reg == REG_SPILLED);
-                                uint32_t raw1 = sp1 ? 0u : (uint32_t)REG_FP_NUM(g_cf.nodes[n->in2].reg);
-                                uint32_t raw2 = sp2 ? 1u : (uint32_t)REG_FP_NUM(g_cf.nodes[n2->in2].reg);
-                                if ((sp1 && !sp2 && raw2 == 0u) || (sp2 && !sp1 && raw1 == 1u)) {
+                                if ((g_cf.nodes[n->in2].op == OP_CONST &&
+                                     !(g_cf.nodes[n->in2].flags & FLAG_FLOAT)) ||
+                                    (g_cf.nodes[n2->in2].op == OP_CONST &&
+                                     !(g_cf.nodes[n2->in2].flags & FLAG_FLOAT)))
                                     ok_pair = false;
-                                } else {
-                                    rt1 = load_fp_op(n->in2, 0);
-                                    rt2 = load_fp_op(n2->in2, 1);
+                                bool sp1 = ok_pair && (g_cf.nodes[n->in2].reg == REG_SPILLED);
+                                if (ok_pair) {
+                                    bool sp2 = (g_cf.nodes[n2->in2].reg == REG_SPILLED);
+                                    uint32_t raw1 = sp1 ? 0u : (uint32_t)REG_FP_NUM(g_cf.nodes[n->in2].reg);
+                                    uint32_t raw2 = sp2 ? 1u : (uint32_t)REG_FP_NUM(g_cf.nodes[n2->in2].reg);
+                                    if ((sp1 && !sp2 && raw2 == 0u) || (sp2 && !sp1 && raw1 == 1u)) {
+                                        ok_pair = false;
+                                    } else {
+                                        rt1 = load_fp_op(n->in2, 0);
+                                        rt2 = load_fp_op(n2->in2, 1);
+                                    }
                                 }
                             } else {
                                 bool z1 = !(g_cf.nodes[n->in2].flags & FLAG_FLOAT) &&
@@ -3784,7 +3800,20 @@ static void emit_one_core_arm64(IPCore *core) {
             uint32_t base = s_arm_frame_fold[i] ? 31u : load_int_op(n->in0, 8);
             int32_t  mem_off = s_arm_frame_fold[i] ? s_arm_frame_off[i] : n->imm;
             if (mk == MEM_F32 || mk == MEM_F64) {
-                uint32_t ds = load_fp_op(n->in2, 0);
+                uint32_t ds;
+                const Node *vn = &g_cf.nodes[n->in2];
+                if (vn->op == OP_CONST && !(vn->flags & FLAG_FLOAT)) {
+                    uint64_t val = (uint64_t)g_cf.consts[vn->imm];
+                    if (val == 0) {
+                        emit32((mk == MEM_F32 ? 0x1E2703E0u : 0x9E6703E0u)); /* fmov s0/d0, xzr */
+                    } else {
+                        a_mov_imm64(8, val);
+                        emit32((mk == MEM_F32 ? 0x1E270000u : 0x9E670000u) | (8u << 5)); /* fmov s0/d0, w8/x8 */
+                    }
+                    ds = 0;
+                } else {
+                    ds = load_fp_op(n->in2, 0);
+                }
                 emit_arm_mem_op(true, mk, ds, base, n->in1, sc, mem_off);
             } else if (!(g_cf.nodes[n->in2].flags & FLAG_FLOAT) &&
                        g_cf.nodes[n->in2].op == OP_CONST &&

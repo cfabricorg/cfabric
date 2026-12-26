@@ -11,9 +11,86 @@ The Rust frontend (`CF_FRONTEND_RUST`) lowers the checked Rust AST directly into
 
 make test-rust
 python3 bench/bench_rust_vs_rustc.py
+python3 bench/bench_c_vs_rust.py     # C vs Rust four-way example matrix
 ```
 
 To build and test just the Rust frontend, run `make FRONTENDS=rust test-rust` in a clean checkout. This build excludes the C frontend and legacy micro-language translators.
+
+## Specification Conformance
+
+[`lccc-project/rust-spec-conformance`](https://github.com/lccc-project/rust-spec-conformance)
+measures the frontend against the Rust Reference (the basis of the Rust
+Specification). The suite is pinned at `b7179cb` (2025-07-23) and fetched into
+the gitignored `build/rust-spec-conformance`; every suite file becomes a
+`[[bin]]` target of a generated `cfabric.toml`, so cfpkg is the runner:
+
+```sh
+make fetch-rust-spec   # clone the pinned revision (network)
+make test-rust-spec    # run every suite file through cfpkg
+```
+
+`run-pass` / `run-fail` files go through `cfpkg test` (one process per
+`#[test]`, `#[should_panic]` aware); `compile-only` / `compile-fail` files go
+through `cfpkg check`. Results are per file, matching the suite's own metric.
+
+Current result: **50/50 active files pass** (5 files are `//@ skip`).
+
+| Category | Passing |
+| :--- | ---: |
+| `run-pass` | 22/22 |
+| `run-fail` | 1/1 |
+| `compile-only` | 14/14 |
+| `compile-fail` | 13/13 |
+
+### ctrs
+
+[`brson/ctrs`](https://github.com/brson/ctrs) ("Conformance Tests for Rust")
+is a much larger corpus of 2015-era Rust tests (3149 single-file programs
+grouped by version and source: `run-pass`, `doc`, `doc-core`, `doc-std`,
+`doc-collections`, `rust-by-example`, `rust-rosetta`, `pretty`,
+`too-many-lists`). It is pinned at `cd0a46b` and fetched into the gitignored
+`build/ctrs-conformance`:
+
+```sh
+make fetch-ctrs                  # clone the pinned revision (network)
+make test-ctrs-run-pass          # capped 1.1.0/run-pass sample (CTRS_LIMIT=500)
+make test-ctrs CTRS_ARGS="--version 1.1.0 --group run-pass --limit 50 -v"
+```
+
+`tests/frontends/rust/run_ctrs.py` mirrors the corpus's own `run.py`: each
+selected file becomes a `[[bin]]` target of a generated `cfabric.toml` at the
+checkout root (`build = false`, because the corpus ships its own `build.rs`),
+then `cfpkg run` must exit 0. Files with `// ctrs-test-only` go through
+`cfpkg test`; `// ctrs-broken` files are skipped. `--version`, `--group`,
+`--name` (substring), and `--limit` select a subset, and every run writes
+`build/ctrs-report.json` with the per-file result plus a normalized failure
+signature, so progress is comparable between runs. `--min-pass N` turns the
+pass count into a gate.
+
+Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
+**500/500**; the full 1269 selected files of
+`1.1.0/run-pass` score **1267/1269** (2 failures at the last full
+measure, `build/ctrs-full-1267.json`; mostly runtime
+assertion failures plus a few crashes and missing-std-surface errors;
+the 2 remaining failures are `issue-2895`/`type-sizes`, whose
+expectations are 2015-era layouts that modern rustc also diverges
+from, accepted under the modern-layout target).
+This corpus is not a target to pass
+completely - many tests exercise std APIs or pre-1.0 syntax the frontend
+does not implement on purpose. The value is in the repeating causes; the
+top signatures are runtime assertion failures, crashes
+(`exit 139`/`132`/`134`), and missing std surface.
+
+Known gaps surfaced by ctrs, in rough order of impact:
+
+- `String` stores just a data pointer and its length is recovered with
+  `strlen`, so slicing (`&s[..]`) and embedded NULs are partial.
+- `std::env::vars_os`/`var_os` iteration and `std::process::Command`
+  are not implemented.
+- Generic `Deref<Target = U>` bound inference and HRTB trait-object
+  dispatch are incomplete.
+- DST struct definitional coatings (unsized trailing fields) are not
+  represented; `Box<[T]>` indexing autoderefs incorrectly.
 
 ## Architecture
 
@@ -55,6 +132,8 @@ The lowerer declares all function signatures before emitting bodies, so forward 
 
 The following measurements and optimization notes describe the former C99 emitter. Run `python3 bench/bench_rust_vs_rustc.py` to measure the current pipeline.
 
+The five flagship C examples in `examples/c/` also have line-for-line Rust ports in `bench/rust/` (`raytracer`, `sort_merge`, `sort_quick`, `sudoku`, `sudoku_dlx`) and a four-way C-vs-Rust matrix (CFabric C, Clang `-O3` C, CFabric Rust, `rustc -O`): see [`performance.md` §5.7](performance.md#57-c-vs-rust-the-same-five-examples).
+
 All 15 unmodified zero-crate workloads in `bench/rust/` produced byte-for-byte identical stdout across `cfabric` JIT, `cfabric -o`, `rustc -C opt-level=0`, and `rustc -O` (`-C overflow-checks=no`) on Apple Silicon (warmed-up median of 5 runs):
 
 | Workload | Output | `cfabric` compile | `rustc -O` compile | `cfabric` run | `rustc -O` run | Ratio (`cf/rsO`) | `cf` / `rsO` bin |
@@ -91,4 +170,4 @@ All 15 unmodified zero-crate workloads in `bench/rust/` produced byte-for-byte i
 
 ## Limitations
 
-No Cargo registry/crates.io fetching, full `std`, lifetimes/NLL, or `dyn Trait` (multi-arm `macro_rules!`, `panic!`, `todo!`, `unimplemented!`, and local `cfpkg import-cargo` for `no_std` crates such as `tinyvec` are supported). Block-scoped `use`, rename dependencies, and re-exporting private items are not supported yet; module files follow `foo.rs` / `foo/mod.rs` with nested directories. The crate graph mode expects a line-oriented file (`root <crate>`, `crate <name> <path>`, `dep <from> <to>`); cfabric libraries have no standalone artifact yet (libraries compile as part of a dependent binary/single TU).
+Crates.io sparse-index fetching and `.crate` downloads are handled by cfpkg (offline caches remain supported via `CFPKG_OFFLINE=1`); full `std`, lifetimes/NLL, `dyn Trait` coverage remains partial (multi-arm `macro_rules!`, `panic!`, `todo!`, `unimplemented!`, and local `cfpkg import-cargo` for `no_std` crates such as `tinyvec` are supported). Block-scoped `use`, rename dependencies, and re-exporting private items are not supported yet; module files follow `foo.rs` / `foo/mod.rs` with nested directories. The crate graph mode expects a line-oriented file (`root <crate>`, `crate <name> <path>`, `dep <from> <to>`); cfabric libraries have no standalone artifact yet (libraries compile as part of a dependent binary/single TU).

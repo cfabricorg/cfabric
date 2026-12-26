@@ -632,6 +632,24 @@ All notable changes to CFabric are recorded here. The format follows
   calls, struct/union `va_arg`, and overlapping pointer initializers in the
   object writer.
 
+- **AArch64 C codegen: ABI argument clobbered by emitter scratch**: PnR's
+  4b-abi coalescing could park an FP argument producer directly in `d0` (or an
+  integer one in `x6`/`x7`), but the ARM64 emitter uses `d0..d2` and `x6`/`x7`
+  as scratch for spilled operands/results of later argument expressions. In
+  `examples/c/raytracer.c` the shadow-ray origin in `d0` was overwritten while
+  evaluating the next arguments, so shadow tests missed and 4,211 of 64,000
+  floor pixels rendered unshadowed (`25364125` vs the correct `25701928`).
+  ARM64 ABI coalescing now skips those scratch registers; `raytracer.c` matches
+  Clang byte-for-byte on ARM64 (JIT and `-o`), and the 53-program differential
+  suite still passes.
+- **Rust frontend: large `static mut` arrays, slice-element field assignment,
+  and static-array index typing**: static arrays over 8 KiB silently lost
+  their inline storage (writes vanished, reads returned 0); field assignment
+  through an indexed `&mut [Struct]` parameter wrote through the `(data, len)`
+  descriptor instead of the data pointer; and the index expression of a
+  `static mut` array assignment was never type-checked, so a nested read like
+  `A[B[i] as usize] = v` lowered to index 0. All three fixed with regression
+  tests in `tests/frontends/micro/test_microrust.py`.
 - **AArch64 object-only ELF/Mach-O links**: reset stale `init_core_id` /
   `main_core_id` state in the shared Mach-O/ELF merge path so linking only
   `.o` files no longer calls text offset 0 as a synthetic global initializer

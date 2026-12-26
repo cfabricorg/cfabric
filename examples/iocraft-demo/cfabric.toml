@@ -1,0 +1,12 @@
+[package]
+name = "iocraft-demo"
+version = "0.1.0"
+language = "rust"
+kind = "bin"
+
+[[bin]]
+name = "iocraft-demo"
+path = "src/main.rs"
+
+[dependencies]
+iocraft = { version = "0.9.7", default-features = false }

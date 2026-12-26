@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """cfpkg tests: CLI, manifest/build/run, deps/tests/targets, workspaces/cache, cargo import."""
+import hashlib
+import io
 import json
 import os
 import re
@@ -11,6 +13,8 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path
+
+os.environ.setdefault("CFPKG_OFFLINE", "1")
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN_DIR = Path(os.environ.get("CFPKG_TEST_BIN_DIR", ROOT)).resolve()
@@ -405,10 +409,10 @@ def test_build_failures():
         ("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"ruby\"\n",
          "unsupported language"),
         (simple_manifest(extra="edition = \"2021\"\n"), "unknown key 'package.edition'"),
-        (simple_manifest(extra="[dependencies]\nutil = { path = \"../util\", version = \"1\" }\n"),
-         "unknown key 'dependencies.util.version'"),
+        (simple_manifest(extra="[dependencies]\nutil = { path = \"../util\", bogus = \"1\" }\n"),
+         "unknown key 'dependencies.util.bogus'"),
         (simple_manifest(extra="[dependencies]\nutil = \"../util\"\n"),
-         "must be a table with a path key"),
+         "must be a table with path, version or git"),
         (simple_manifest(extra="[features]\nffi = [\"missing\"]\n"),
          "unknown feature 'missing'"),
         (simple_manifest(extra="[target.wasm]\nbackend = \"jvm\"\n"),
@@ -459,6 +463,73 @@ def write_lib(root, name, source, deps=""):
     )
     (root / "cfabric.toml").write_text(manifest)
     (root / "src" / "lib.rs").write_text(source)
+
+
+
+def write_cargo_lib(root, name, version, source, lib_path=None, deps=""):
+    root.mkdir(parents=True, exist_ok=True)
+    src_dir = (root / Path(lib_path).parent) if lib_path else (root / "src")
+    src_dir.mkdir(parents=True, exist_ok=True)
+    lib_file = root / (lib_path or "src/lib.rs")
+    lib_file.write_text(source)
+    manifest = (
+        "[package]\n"
+        f'name = "{name}"\n'
+        f'version = "{version}"\n'
+        + deps
+    )
+    if lib_path:
+        manifest += f'\n[lib]\npath = "{lib_path}"\n'
+    (root / "Cargo.toml").write_text(manifest)
+
+
+def write_crate_archive(cache_dir, name, version, source, deps=""):
+    """Write a minimal Cargo .crate archive without invoking cargo."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    path = cache_dir / f"{name}-{version}.crate"
+    manifest = (
+        "[package]\n"
+        f'name = "{name}"\n'
+        f'version = "{version}"\n'
+        + deps
+    ).encode()
+    files = {
+        "Cargo.toml": manifest,
+        "src/lib.rs": source.encode(),
+    }
+    with tarfile.open(path, "w:gz") as tar:
+        for rel, data in files.items():
+            info = tarfile.TarInfo(f"{name}-{version}/{rel}")
+            info.size = len(data)
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def cargo_sparse_path(name):
+    n = len(name)
+    if n == 1:
+        return f"1/{name}"
+    if n == 2:
+        return f"2/{name}"
+    if n == 3:
+        return f"3/{name[0]}/{name}"
+    return f"{name[:2]}/{name[2:4]}/{name}"
+
+
+def add_online_index_line(index_dir, name, version, crate_path, yanked=False):
+    index_file = index_dir / cargo_sparse_path(name)
+    index_file.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "name": name,
+        "vers": version,
+        "deps": [],
+        "cksum": hashlib.sha256(crate_path.read_bytes()).hexdigest(),
+        "features": {},
+        "yanked": yanked,
+    }
+    with index_file.open("a") as handle:
+        handle.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
 def write_app(root, name, source, deps=""):
@@ -1116,6 +1187,110 @@ def test_cache_lockfile_and_dep_rebuild():
         res = run(["check"], cwd=app)
         assert res.returncode == 0, res.stderr
         assert "Fresh app v0.1.0 (dev)" in res.stderr
+
+
+def test_graph_and_check_cache():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg-home"
+        env = dict(os.environ, CFPKG_HOME=str(home), CFPKG_OFFLINE="1",
+                   CFPKG_ASSUME_DEPS_CHECKED="0")
+        env.pop("CFPKG_NO_CACHE", None)
+        write_lib(tmp / "base", "base",
+                  "pub fn value() -> i32 { 10 }\n")
+        app = tmp / "app"
+        write_app(
+            app, "app",
+            "fn main() -> i32 { println!(\"{}\", base::value()); 0 }\n",
+            deps='\n[dependencies]\nbase = { path = "../base" }\n',
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        graph_dir = home / "cache" / "graphs"
+        check_dir = home / "cache" / "checks"
+        assert len(list(graph_dir.glob("*.graph"))) == 1
+        assert len(list(check_dir.glob("*.ok"))) == 1
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "status " in graph_text
+        assert "trusted " not in graph_text
+        ok_file = next(check_dir.glob("*.ok"))
+        assert "cfpkg-check-v1" in ok_file.read_text()
+        assert "cfabric " in ok_file.read_text()
+
+        # Force the compiler invocation again: the resolved target graph must
+        # come from the graph cache and the dependency from the check cache.
+        shutil.rmtree(app / "target" / "cfg" / "fingerprints")
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert "Checking app v0.1.0 (dev)" in res.stderr
+        assert len(list(graph_dir.glob("*.graph"))) == 1
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted base\n" in graph_text
+
+        # Changing the dependency tree/source invalidates its cached checksum;
+        # a newly introduced type error must still be reported.
+        (tmp / "base" / "src" / "lib.rs").write_text(
+            "pub fn value() -> i32 { missing_symbol }\n"
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        assert "undefined variable 'missing_symbol'" in res.stderr
+        assert len(list(graph_dir.glob("*.graph"))) >= 2
+
+
+def test_assume_deps_checked_and_failure_progress():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg-home"
+        env = dict(os.environ, CFPKG_HOME=str(home), CFPKG_OFFLINE="1",
+                   CFPKG_ASSUME_DEPS_CHECKED="0")
+        env.pop("CFPKG_NO_CACHE", None)
+        write_lib(tmp / "d1", "d1", "pub fn a() -> i32 { 1 }\n")
+        write_lib(tmp / "d2", "d2", "pub fn b() -> i32 { missing_symbol }\n")
+        app = tmp / "app"
+        write_app(
+            app, "app", "fn main() -> i32 { d1::a() + d2::b() }\n",
+            deps=('\n[dependencies]\n'
+                  'd1 = { path = "../d1" }\n'
+                  'd2 = { path = "../d2" }\n'),
+        )
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        assert "missing_symbol" in res.stderr
+        check_dir = home / "cache" / "checks"
+        ok_files = list(check_dir.glob("*.ok"))
+        assert len(ok_files) == 1
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted " not in graph_text
+
+        # The dependency that completed before the failure is now cached.
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted d1\n" in graph_text
+
+        # Simulate a stale cfabric identity in the cache entry. By default the
+        # dependency is rechecked; the explicit dev flag reuses it.
+        ok_file = ok_files[0]
+        text = ok_file.read_text()
+        lines = text.splitlines()
+        lines[1] = "cfabric stale-id"
+        ok_file.write_text("\n".join(lines) + "\n")
+        res = run(["check", "--assume-deps-checked"], cwd=app, env=env)
+        assert res.returncode != 0
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted d1\n" in graph_text
+
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode != 0
+        graph_text = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "trusted d1\n" not in graph_text
+
+        # Fixing the second dependency lets it complete and enter the cache.
+        (tmp / "d2" / "src" / "lib.rs").write_text("pub fn b() -> i32 { 2 }\n")
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert len(list(check_dir.glob("*.ok"))) == 2
 
 
 def test_workspace_restore_failure():
@@ -3209,7 +3384,7 @@ def test_import_cargo_unsupported_and_best_effort():
             "\n"
             "[dependencies]\n"
             'serde = "1.0"\n'
-            'gitdep = { git = "https://example.com/gitdep.git" }\n'
+            'gitdep = { git = "https://example.com/gitdep.git", rev = "abc123" }\n'
             'local = { path = "../local" }\n'
             "\n"
             "[dev-dependencies]\n"
@@ -3221,18 +3396,17 @@ def test_import_cargo_unsupported_and_best_effort():
         cargo_before = (tmp / "Cargo.toml").read_text()
         res = run(["import-cargo"], cwd=tmp)
         assert res.returncode != 0
-        assert "crates.io dependency 'serde' is not supported" in res.stderr
-        assert "git dependencies are not supported" in res.stderr
-        assert "crates.io dependency 'tokio' is not supported" in res.stderr
         assert "build-dependencies are not supported" in res.stderr
+        assert "crates.io dependency" not in res.stderr
+        assert "git dependencies are not supported" not in res.stderr
         assert not (tmp / "cfabric.toml").exists()
 
         res = run(["import-cargo", "--dry-run", "--best-effort"], cwd=tmp)
         assert res.returncode == 0, res.stderr
-        assert '# serde = "1.0"  # TODO:' in res.stdout
-        assert '# gitdep = { ... }  # TODO:' in res.stdout
+        assert 'serde = { version = "1.0" }' in res.stdout
+        assert 'gitdep = { git = "https://example.com/gitdep.git", rev = "abc123" }' in res.stdout
         assert 'local = { path = "../local" }' in res.stdout
-        assert '# tokio = "1"  # TODO:' in res.stdout
+        assert 'tokio = { version = "1" }' in res.stdout
         assert "# TODO: build-dependencies are not supported yet" in res.stdout
         assert "warning:" in res.stderr
         assert not (tmp / "cfabric.toml").exists()
@@ -3241,50 +3415,620 @@ def test_import_cargo_unsupported_and_best_effort():
         assert res.returncode == 0, res.stderr
         manifest = (tmp / "cfabric.toml").read_text()
         assert "Best-effort conversion" in manifest
-        assert '# serde = "1.0"  # TODO:' in manifest
+        assert 'serde = { version = "1.0" }' in manifest
+        assert 'gitdep = { git = "https://example.com/gitdep.git", rev = "abc123" }' in manifest
         assert (tmp / "Cargo.toml").read_text() == cargo_before
 
-        # Best-effort must prune feature entries referencing dropped deps so
-        # the generated manifest stays valid for metadata/tree/check.
+        # Best-effort must still prune feature entries that reference dropped
+        # dependencies so the generated manifest stays valid for metadata/tree.
         feat_proj = tmp / "feat_proj"
         (feat_proj / "src").mkdir(parents=True)
         (feat_proj / "src" / "lib.rs").write_text("pub fn ok() -> i32 { 0 }\n")
         (feat_proj / "Cargo.toml").write_text(
             '[package]\nname = "feat_proj"\nversion = "0.1.0"\n'
-            '[dependencies]\n'
-            'serde_core = { version = "1.0", optional = true }\n'
-            'gitdep = { git = "https://example.com/g.git", optional = true }\n'
-            '[dev-dependencies]\n'
-            'criterion = "0.5"\n'
+            '[build-dependencies]\n'
+            'cc = "1"\n'
             '[features]\n'
             'default = []\n'
             'alloc = []\n'
-            'serde = ["dep:serde_core", "alloc"]\n'
-            'weak = ["gitdep?/extra"]\n'
-            'bench_extra = ["criterion/real_blackbox"]\n'
-            'bare_opt = ["serde_core"]\n'
+            'bench_extra = ["cc/real_blackbox"]\n'
         )
         res = run(["import-cargo", "--best-effort"], cwd=feat_proj)
         assert res.returncode == 0, res.stderr
-        assert "unavailable dependency 'serde_core'" in res.stderr
-        assert "unavailable dependency 'gitdep'" in res.stderr
-        assert "unavailable dependency 'criterion'" in res.stderr
+        assert "unavailable dependency 'cc'" in res.stderr
         generated = (feat_proj / "cfabric.toml").read_text()
-        assert 'serde = ["alloc"]' in generated
-        assert 'weak = []' in generated
         assert 'bench_extra = []' in generated
-        assert 'bare_opt = []' in generated
         non_comment = "\n".join(
             line for line in generated.split("[features]")[1].splitlines()
             if not line.lstrip().startswith("#")
         )
-        assert "dep:serde_core" not in non_comment
-        assert "gitdep?/extra" not in non_comment
-        assert "criterion/real_blackbox" not in non_comment
+        assert "cc/real_blackbox" not in non_comment
         meta = run(["metadata", "--format-version", "1"], cwd=feat_proj)
         assert meta.returncode == 0, meta.stderr
         tree = run(["tree"], cwd=feat_proj)
         assert tree.returncode == 0, tree.stderr
+
+
+def test_vendor_registry_dependencies():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_cargo_lib(tmp / "app" / "vendor" / "helper-1.2.0", "helper", "1.2.0",
+                        "pub fn value() -> i32 { 40 }\n")
+        write_cargo_lib(tmp / "app" / "vendor" / "helper-1.3.0", "helper", "1.3.0",
+                        "pub fn value() -> i32 { 42 }\n")
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", helper::value()); 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "^1.2" }\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        lock = (app / "cfpkg.lock").read_text()
+        assert 'source = "registry"' in lock
+        assert 'name = "helper"' in lock
+        res = run(["tree"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "helper v1.3.0" in res.stdout
+        res = run(["metadata", "--format-version", "1"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        meta = json.loads(res.stdout)
+        names = {p["name"]: p for p in meta["packages"]}
+        assert "helper" in names and names["helper"]["version"] == "1.3.0"
+
+        # No vendor/cache candidate: clear offline diagnostic.
+        app2 = tmp / "app2"
+        write_app(app2, "app2", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "1.2" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(tmp / "empty-home")
+        res = run(["build"], cwd=app2, env=env)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+
+
+def test_crate_archive_registry_dependencies():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg_home"
+        cache = home / "registry" / "cache" / "index.crates.io-test"
+        write_crate_archive(cache, "helper", "1.2.0", "pub fn value() -> i32 { 40 }\n")
+        archive = write_crate_archive(cache, "helper", "1.3.0", "pub fn value() -> i32 { 42 }\n")
+        archive_bytes = archive.read_bytes()
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", helper::value()); 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "^1.2" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        extracted = home / "registry" / "src" / "cfabric-archives" / "helper-1.3.0"
+        assert (extracted / "Cargo.toml").is_file()
+        assert (extracted / "src" / "lib.rs").is_file()
+        assert archive.read_bytes() == archive_bytes
+        assert not (home / "registry" / "src" / "cfabric-archives" / "helper-1.2.0").exists()
+
+        # Cargo's archive cache is also available behind the read-only opt-in.
+        cargo_home = tmp / "cargo_home"
+        cargo_cache = cargo_home / "registry" / "cache" / "idx"
+        other_archive = write_crate_archive(
+            cargo_cache, "other", "2.0.0", "pub fn val() -> i32 { 7 }\n")
+        other_bytes = other_archive.read_bytes()
+        app2 = tmp / "app2"
+        write_app(app2, "app2",
+                  "fn main() -> i32 { println!(\"{}\", other::val()); 0 }\n",
+                  deps='\n[dependencies]\nother = { version = "2.0" }\n')
+        env2 = os.environ.copy()
+        env2["CFPKG_HOME"] = str(tmp / "archive_home")
+        env2["HOME"] = str(tmp / "nohome2")
+        env2["CARGO_HOME"] = str(cargo_home)
+        env2.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["build"], cwd=app2, env=env2)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+        env2["CFPKG_USE_CARGO_CACHE"] = "1"
+        res = run(["run"], cwd=app2, env=env2)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+        assert other_archive.read_bytes() == other_bytes
+        assert (tmp / "archive_home" / "registry" / "src" / "cfabric-archives" /
+                "other-2.0.0" / "Cargo.toml").is_file()
+
+
+def test_crate_archive_security():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        home = tmp / "cfpkg_home"
+        cache = home / "registry" / "cache" / "idx"
+        cache.mkdir(parents=True)
+        # Symlink entries are rejected.
+        bad_link = cache / "linked-1.0.0.crate"
+        with tarfile.open(bad_link, "w:gz") as tar:
+            manifest = b'[package]\nname = "linked"\nversion = "1.0.0"\n'
+            info = tarfile.TarInfo("linked-1.0.0/Cargo.toml")
+            info.size = len(manifest)
+            tar.addfile(info, io.BytesIO(manifest))
+            link = tarfile.TarInfo("linked-1.0.0/src")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../outside"
+            tar.addfile(link)
+        app = tmp / "app"
+        write_app(app, "app", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nlinked = { version = "1.0" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        res = run(["build"], cwd=app, env=env)
+        assert res.returncode != 0
+        assert "unsupported tar entry type" in res.stderr
+
+        # Path traversal is rejected before extracting outside the temp tree.
+        bad_path = cache / "escape-1.0.0.crate"
+        with tarfile.open(bad_path, "w:gz") as tar:
+            manifest = b'[package]\nname = "escape"\nversion = "1.0.0"\n'
+            info = tarfile.TarInfo("escape-1.0.0/Cargo.toml")
+            info.size = len(manifest)
+            tar.addfile(info, io.BytesIO(manifest))
+            evil = b"owned"
+            info = tarfile.TarInfo("escape-1.0.0/../../escaped.txt")
+            info.size = len(evil)
+            tar.addfile(info, io.BytesIO(evil))
+        app2 = tmp / "app2"
+        write_app(app2, "app2", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nescape = { version = "1.0" }\n')
+        res = run(["build"], cwd=app2, env=env)
+        assert res.returncode != 0
+        assert "unsafe or unexpected path" in res.stderr
+        assert not (tmp / "escaped.txt").exists()
+
+        # Corrupt gzip trailers are rejected (no checksum bypass).
+        good = cache / "tampered-1.0.0.crate"
+        write_crate_archive(cache, "tampered", "1.0.0", "pub fn x() -> i32 { 1 }\n")
+        data = bytearray(good.read_bytes())
+        data[-8] ^= 0xff
+        good.write_bytes(data)
+        app3 = tmp / "app3"
+        write_app(app3, "app3", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\ntampered = { version = "1.0" }\n')
+        res = run(["build"], cwd=app3, env=env)
+        assert res.returncode != 0
+        assert "gzip CRC32 mismatch" in res.stderr
+
+
+def test_lock_graph_renamed_dependency_avoids_crate_name_collision():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp / "serde", "serde", "pub fn value() -> i32 { 1 }\n")
+        write_lib(tmp / "serde_core", "serde_core", "pub fn value() -> i32 { 2 }\n")
+        semver = tmp / "semver"
+        semver.mkdir(parents=True)
+        (semver / "src").mkdir()
+        (semver / "src" / "lib.rs").write_text("pub fn value() -> i32 { 3 }\n")
+        (semver / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "semver"\n'
+            'version = "1.0.0"\n'
+            "[dependencies]\n"
+            'serde = { package = "serde_core", path = "../serde_core", optional = true }\n')
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{} {}\", serde::value(), semver::value()); 0 }\n",
+                  deps=(
+                      "\n[dependencies]\n"
+                      'serde = { path = "../serde" }\n'
+                      'semver = { path = "../semver" }\n'
+                  ))
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "1 3\n"
+
+
+def test_dependency_feature_union_across_repeated_edges():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        write_lib(tmp / "extra", "extra", "pub fn value() -> i32 { 42 }\n")
+        write_lib(
+            tmp / "util", "util",
+            '#[cfg(feature = "extra")]\n'
+            "pub fn value() -> i32 { extra::value() }\n"
+            '#[cfg(not(feature = "extra"))]\n'
+            "pub fn value() -> i32 { 1 }\n",
+            deps=(
+                "\n[dependencies]\n"
+                'extra = { path = "../extra", optional = true }\n'
+                "\n[features]\n"
+                'extra = ["dep:extra"]\n'
+            ),
+        )
+        write_lib(
+            tmp / "mid", "mid", "pub fn value() -> i32 { 2 }\n",
+            deps='\n[dependencies]\nutil = { path = "../util" }\n',
+        )
+        app = tmp / "app"
+        write_app(
+            app, "app",
+            'fn main() -> i32 { println!("{}", util::value()); 0 }\n',
+            deps=(
+                "\n[dependencies]\n"
+                'mid = { path = "../mid" }\n'
+                'util = { path = "../util", features = ["extra"] }\n'
+            ),
+        )
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+
+def test_self_dev_dependency_is_ignored():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        app = tmp / "app"
+        write_app(app, "app", 'fn main() -> i32 { println!("ok"); 0 }\n',
+                  deps='\n[dev-dependencies]\napp = { path = "." }\n')
+        res = run(["tree"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert "app v0.1.0" in res.stdout
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "ok\n"
+
+
+def test_external_target_dependency_and_implicit_feature():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        dep = tmp / "app" / "vendor" / "parking-2.0.0"
+        dep.mkdir(parents=True)
+        (dep / "src").mkdir()
+        (dep / "src" / "lib.rs").write_text("pub fn val() -> i32 { 5 }\n")
+        (dep / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "parking"\n'
+            'version = "2.0.0"\n')
+        user = tmp / "app" / "vendor" / "listener-1.0.0"
+        user.mkdir(parents=True)
+        (user / "src").mkdir()
+        (user / "src" / "lib.rs").write_text("pub fn value() -> i32 { parking::val() }\n")
+        (user / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "listener"\n'
+            'version = "1.0.0"\n'
+            "[features]\n"
+            'default = ["std", "extra"]\n'
+            'std = ["parking"]\n'
+            'extra = ["missing-target-dep/feat"]\n'
+            "[target.'cfg(not(target_family = \"wasm\"))'.dependencies.parking]\n"
+            'version = "2.0.0"\n'
+            "optional = true\n"
+            "[target.'cfg(windows)'.dependencies.missingwin]\n"
+            'version = "9.9.9"\n')
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", listener::value()); 0 }\n",
+                  deps='\n[dependencies]\nlistener = { version = "1.0" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(tmp / "empty-home")
+        env["HOME"] = str(tmp / "nohome")
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "5\n"
+
+
+def test_proc_macro_path_dependency_is_skipped():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        macros = tmp / "macros"
+        macros.mkdir(parents=True)
+        (macros / "src").mkdir()
+        (macros / "src" / "lib.rs").write_text("compile_error!(\"not compiled\");\n")
+        (macros / "Cargo.toml").write_text(
+            "[package]\n"
+            'name = "macros"\n'
+            'version = "0.1.0"\n'
+            "[lib]\n"
+            "proc-macro = true\n")
+        app = tmp / "app"
+        write_app(app, "app",
+                  'fn main() -> i32 { println!("ok"); 0 }\n',
+                  deps='\n[dependencies]\nmacros = { path = "../macros" }\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "ok\n"
+        graph = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "crate macros" not in graph
+
+
+def test_online_registry_fetch():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        mock_index = tmp / "mock-index"
+        mock_crates = tmp / "mock-crates"
+        for version, value, yanked in [
+            ("1.2.0", 40, False),
+            ("1.3.0", 42, False),
+            ("1.4.0", 99, True),
+        ]:
+            crate = write_crate_archive(
+                mock_crates / "helper", "helper", version,
+                f"pub fn value() -> i32 {{ {value} }}\n")
+            add_online_index_line(mock_index, "helper", version, crate, yanked)
+
+        home = tmp / "cfpkg_home"
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        env["CFPKG_OFFLINE"] = "0"
+        env["CFPKG_INDEX_URL"] = f"file://{mock_index}"
+        env["CFPKG_CRATES_URL"] = f"file://{mock_crates}"
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        env.pop("CFPKG_CURL", None)
+
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", helper::value()); 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "^1.2" }\n')
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        cached = home / "registry" / "cache" / "cfabric-online" / "helper-1.3.0.crate"
+        assert cached.is_file()
+        extracted = home / "registry" / "src" / "cfabric-archives" / "helper-1.3.0"
+        assert (extracted / "Cargo.toml").is_file()
+        assert not (home / "registry" / "cache" / "cfabric-online" /
+                    "helper-1.4.0.crate").exists()
+
+        # Once cached, the extracted archive remains usable offline.
+        env_offline = env.copy()
+        env_offline["CFPKG_OFFLINE"] = "1"
+        env_offline["CFPKG_INDEX_URL"] = "file:///definitely/missing"
+        res = run(["run"], cwd=app, env=env_offline)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        # Downloaded checksums are verified against the sparse index.
+        bad_crate = write_crate_archive(
+            mock_crates / "badsum", "badsum", "1.0.0",
+            "pub fn value() -> i32 { 7 }\n")
+        index_file = mock_index / cargo_sparse_path("badsum")
+        index_file.parent.mkdir(parents=True, exist_ok=True)
+        wrong = "0" * 64
+        index_file.write_text(json.dumps({
+            "name": "badsum", "vers": "1.0.0", "deps": [],
+            "cksum": wrong, "features": {}, "yanked": False,
+        }, separators=(",", ":")) + "\n")
+        app2 = tmp / "app2"
+        write_app(app2, "app2",
+                  "fn main() -> i32 { println!(\"{}\", badsum::value()); 0 }\n",
+                  deps='\n[dependencies]\nbadsum = { version = "1.0" }\n')
+        res = run(["build"], cwd=app2, env=env)
+        assert res.returncode != 0
+        assert "checksum mismatch for downloaded crate" in res.stderr
+        assert not (home / "registry" / "cache" / "cfabric-online" /
+                    "badsum-1.0.0.crate").exists()
+        assert bad_crate.is_file()
+
+        # CFPKG_OFFLINE disables network fetches entirely.
+        app3 = tmp / "app3"
+        write_app(app3, "app3", "fn main() -> i32 { 0 }\n",
+                  deps='\n[dependencies]\nonlynear = { version = "1.0" }\n')
+        res = run(["build"], cwd=app3, env=env_offline)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+
+
+def test_manifest_source_validation():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        cases = [
+            ('helper = { path = "../x", git = "../y" }\n', "path and git are mutually exclusive"),
+            ('helper = { git = "../x", branch = "a", tag = "b" }\n', "mutually exclusive"),
+            ('helper = { }\n', "is missing a source"),
+            ('helper = { version = "" }\n', "empty version requirement"),
+        ]
+        for i, (dep, needle) in enumerate(cases):
+            app = tmp / f"app{i}"
+            write_app(app, "app", "fn main() -> i32 { 0 }\n",
+                      deps="\n[dependencies]\n" + dep)
+            res = run(["check"], cwd=app)
+            assert res.returncode != 0
+            assert needle in res.stderr, res.stderr
+
+
+def test_cfpkg_home_and_cargo_cache_fallback():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        cargo_source = "pub fn value() -> i32 { 41 }\n"
+        home = tmp / "cfpkg_home"
+        write_cargo_lib(home / "registry" / "src" / "index" / "helper-1.0.0",
+                        "helper", "1.0.0", cargo_source)
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", helper::value() + 1); 0 }\n",
+                  deps='\n[dependencies]\nhelper = { version = "1.0.0" }\n')
+        env = os.environ.copy()
+        env["CFPKG_HOME"] = str(home)
+        env["HOME"] = str(tmp / "nohome")
+        env.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["run"], cwd=app, env=env)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+        # CARGO_HOME is opt-in and requires .cargo-ok.
+        cargo_home = tmp / "cargo_home"
+        crate_dir = cargo_home / "registry" / "src" / "idx" / "other-2.0.0"
+        write_cargo_lib(crate_dir, "other", "2.0.0", "pub fn val() -> i32 { 7 }\n")
+        (crate_dir / ".cargo-ok").write_text("")
+        app2 = tmp / "app2"
+        write_app(app2, "app2",
+                  "fn main() -> i32 { println!(\"{}\", other::val()); 0 }\n",
+                  deps='\n[dependencies]\nother = { version = "2.0.0" }\n')
+        env2 = os.environ.copy()
+        env2["CFPKG_HOME"] = str(tmp / "empty_cfpkg")
+        env2["HOME"] = str(tmp / "nohome2")
+        env2["CARGO_HOME"] = str(cargo_home)
+        env2.pop("CFPKG_USE_CARGO_CACHE", None)
+        res = run(["build"], cwd=app2, env=env2)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+        env2["CFPKG_USE_CARGO_CACHE"] = "1"
+        res = run(["run"], cwd=app2, env=env2)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "7\n"
+
+        # Missing .cargo-ok must not be trusted from CARGO_HOME.
+        (crate_dir / ".cargo-ok").unlink()
+        res = run(["build"], cwd=app2, env=env2)
+        assert res.returncode != 0
+        assert "not available offline" in res.stderr
+
+
+def test_registry_checksum_and_symlink_security():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        crate_dir = tmp / "app" / "vendor" / "secure"
+        write_cargo_lib(crate_dir, "secure", "1.0.0", "pub fn value() -> i32 { 9 }\n")
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", secure::value()); 0 }\n",
+                  deps='\n[dependencies]\nsecure = { version = "1.0.0" }\n')
+        lib_hash = hashlib.sha256((crate_dir / "src" / "lib.rs").read_bytes()).hexdigest()
+        cargo_hash = hashlib.sha256((crate_dir / "Cargo.toml").read_bytes()).hexdigest()
+        checksum = (
+            '{"files":{"Cargo.toml":"%s","src/lib.rs":"%s"},"package":null}'
+            % (cargo_hash, lib_hash)
+        )
+        (crate_dir / ".cargo-checksum.json").write_text(checksum)
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "9\n"
+
+        (crate_dir / "src" / "lib.rs").write_text("pub fn value() -> i32 { 99 }\n")
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "checksum mismatch" in res.stderr
+
+        # Fix checksum, then reject symlink inside external dependency.
+        lib_hash2 = hashlib.sha256((crate_dir / "src" / "lib.rs").read_bytes()).hexdigest()
+        (crate_dir / ".cargo-checksum.json").write_text(
+            '{"files":{"Cargo.toml":"%s","src/lib.rs":"%s"},"package":null}'
+            % (cargo_hash, lib_hash2))
+        outside = tmp / "outside.txt"
+        outside.write_text("secret")
+        (crate_dir / "link").symlink_to(outside)
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "symlink" in res.stderr
+
+
+def test_local_git_dependencies():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        repo = tmp / "gitdep"
+        write_cargo_lib(repo, "gitdep", "0.1.0", "pub fn val() -> i32 { 41 }\n")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", gitdep::val() + 1); 0 }\n",
+                  deps=f'\n[dependencies]\ngitdep = {{ git = "../gitdep", rev = "{rev}" }}\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        lock = (app / "cfpkg.lock").read_text()
+        assert 'source = "git"' in lock
+        assert f'rev = "{rev}"' in lock
+
+        # Add a second commit and ask for the old revision: local checkout
+        # must not be mutated or silently accepted.
+        (repo / "src" / "lib.rs").write_text("pub fn val() -> i32 { 99 }\n")
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "second"], cwd=repo, check=True)
+        res = run(["build"], cwd=app)
+        assert res.returncode != 0
+        assert "check it out explicitly" in res.stderr
+
+
+def test_external_crate_features_and_workspace_vendor():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        inner = tmp / "app" / "vendor" / "inner-1.0.0"
+        write_cargo_lib(inner, "inner", "1.0.0", "pub fn val() -> i32 { 40 }\n")
+        outer = tmp / "app" / "vendor" / "outer-2.0.0"
+        write_cargo_lib(
+            outer, "outer", "2.0.0",
+            '#[cfg(feature = "magic")]\n'
+            "pub fn value() -> i32 { 1 }\n"
+            '#[cfg(not(feature = "magic"))]\n'
+            "pub fn value() -> i32 { inner::val() + 2 }\n",
+            deps='\n[dependencies]\ninner = { version = "1.0", optional = true }\n'
+                 '[features]\ndefault = ["dep:inner"]\nmagic = []\n')
+        app = tmp / "app"
+        write_app(app, "app",
+                  "fn main() -> i32 { println!(\"{}\", outer::value()); 0 }\n",
+                  deps='\n[dependencies]\nouter = { version = "^2.0" }\n')
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+        graph = (app / "target" / "cfg" / "rust-crates.txt").read_text()
+        assert "dep outer inner" in graph
+
+        # Workspace root vendor/ applies to member packages.
+        ws = tmp / "ws"
+        (ws / "crates" / "app" / "src").mkdir(parents=True)
+        (ws / "cfabric.toml").write_text('[workspace]\nmembers = ["crates/*"]\n')
+        write_cargo_lib(ws / "vendor" / "helper", "helper", "1.0.0",
+                        "pub fn val() -> i32 { 42 }\n")
+        (ws / "crates" / "app" / "cfabric.toml").write_text(
+            '[package]\nname = "app"\nversion = "0.1.0"\n'
+            'language = "rust"\nkind = "bin"\n'
+            '[dependencies]\nhelper = { version = "1.0" }\n')
+        (ws / "crates" / "app" / "src" / "main.rs").write_text(
+            'fn main() -> i32 { println!("{}", helper::val()); 0 }\n')
+        res = run(["run", "-p", "app"], cwd=ws)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
+
+def test_import_cargo_registry_and_git_build():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        repo = tmp / "gitdep"
+        write_cargo_lib(repo, "gitdep", "0.1.0", "pub fn val() -> i32 { 1 }\n")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+        app = tmp / "app"
+        (app / "src").mkdir(parents=True)
+        write_cargo_lib(app / "vendor" / "helper", "helper", "1.2.0",
+                        "pub fn value() -> i32 { 40 }\n")
+        (app / "Cargo.toml").write_text(
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"
+            "[dependencies]\n"
+            'helper = "1.2.0"\n'
+            'gitdep = { git = "../gitdep" }\n'
+        )
+        (app / "src" / "main.rs").write_text(
+            "fn main() -> i32 { println!(\"{}\", helper::value() + gitdep::val() + 1); 0 }\n"
+        )
+        res = run(["import-cargo"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        manifest = (app / "cfabric.toml").read_text()
+        assert 'helper = { version = "1.2.0" }' in manifest
+        assert 'gitdep = { git = "../gitdep" }' in manifest
+        res = run(["run"], cwd=app)
+        assert res.returncode == 0, res.stderr
+        assert res.stdout == "42\n"
+
 
 
 def test_examples_cfpkg_demo():
@@ -4020,6 +4764,8 @@ def main():
         test_test_harness,
         test_targets_wasm_and_verilog,
         test_cache_lockfile_and_dep_rebuild,
+        test_graph_and_check_cache,
+        test_assume_deps_checked_and_failure_progress,
         test_workspace_restore_failure,
         test_workspaces,
         test_multiple_binary_targets,
@@ -4046,6 +4792,21 @@ def main():
         test_import_cargo_dependency_features,
         test_import_cargo_target_specific_deps_and_default_members,
         test_import_cargo_build_scripts,
+        test_vendor_registry_dependencies,
+        test_manifest_source_validation,
+        test_cfpkg_home_and_cargo_cache_fallback,
+        test_crate_archive_registry_dependencies,
+        test_crate_archive_security,
+        test_dependency_feature_union_across_repeated_edges,
+        test_self_dev_dependency_is_ignored,
+        test_lock_graph_renamed_dependency_avoids_crate_name_collision,
+        test_external_target_dependency_and_implicit_feature,
+        test_proc_macro_path_dependency_is_skipped,
+        test_online_registry_fetch,
+        test_registry_checksum_and_symlink_security,
+        test_external_crate_features_and_workspace_vendor,
+        test_local_git_dependencies,
+        test_import_cargo_registry_and_git_build,
         test_examples_cfpkg_demo,
         test_examples_cargo_import_demo,
         test_profile_options,

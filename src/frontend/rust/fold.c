@@ -12,13 +12,25 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
         if (e->constant) {
             const RsConstDef *cd = &ctx->consts[e->constant - 1];
             const RsExpr *v = cd->value;
-            if (v && (v->kind == RS_EXPR_INT || v->kind == RS_EXPR_FLOAT || v->kind == RS_EXPR_BOOL)) {
+            /* Mutable statics have storage that writes update at
+             * runtime; substituting the initializer would read the
+             * initial value forever (e.g. !RAN folded to true after
+             * RAN was set). Only true constants fold. */
+            if (!cd->is_static && v && (v->kind == RS_EXPR_INT || v->kind == RS_EXPR_FLOAT || v->kind == RS_EXPR_BOOL)) {
                 RsExpr *c = rs_alloc(&ctx->arena, sizeof(*c));
                 *c = *v;
                 c->span = e->span;
+                /* Keep the provenance: `&CONST` still needs the constant's
+                 * identity, so lowering must not treat this as a plain
+                 * rvalue. */
+                c->constant = e->constant;
                 if (v->kind == RS_EXPR_INT && cd->type != RS_TY_INFER) {
                     c->type = cd->type;
                     c->u.int_lit.suffix = cd->type;
+                }
+                if (v->kind == RS_EXPR_FLOAT && cd->type != RS_TY_INFER) {
+                    c->type = cd->type;
+                    c->u.float_lit.suffix = cd->type;
                 }
                 return c;
             }
@@ -147,6 +159,15 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
     case RS_EXPR_ARRAY_REPEAT:
         e->u.array_repeat.val = fold_expr(ctx, e->u.array_repeat.val);
         return e;
+    case RS_EXPR_VEC_LIT:
+        if (e->u.vec_lit.is_repeat) {
+            e->u.vec_lit.repeat_val = fold_expr(ctx, e->u.vec_lit.repeat_val);
+            e->u.vec_lit.repeat_count = fold_expr(ctx, e->u.vec_lit.repeat_count);
+        } else {
+            for (size_t i = 0; i < e->u.vec_lit.elems.count; i++)
+                e->u.vec_lit.elems.items[i] = fold_expr(ctx, e->u.vec_lit.elems.items[i]);
+        }
+        return e;
     case RS_EXPR_INDEX:
         e->u.index.base = fold_expr(ctx, e->u.index.base);
         e->u.index.index = fold_expr(ctx, e->u.index.index);
@@ -156,6 +177,11 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
         if (e->u.path.is_call) {
             for (size_t i = 0; i < e->u.path.args.count; i++) {
                 e->u.path.args.items[i] = fold_expr(ctx, e->u.path.args.items[i]);
+            }
+        }
+        if (e->u.path.is_struct_lit) {
+            for (size_t i = 0; i < e->u.path.field_count; i++) {
+                e->u.path.fields[i].value = fold_expr(ctx, e->u.path.fields[i].value);
             }
         }
         return e;
@@ -187,8 +213,14 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
     case RS_EXPR_TUPLE_INDEX:
         e->u.tuple_index.base = fold_expr(ctx, e->u.tuple_index.base);
         return e;
+    case RS_EXPR_AT_PATTERN:
+        e->u.at_pattern.subpat = fold_expr(ctx, e->u.at_pattern.subpat);
+        return e;
     case RS_EXPR_BORROW:
         e->u.borrow.expr = fold_expr(ctx, e->u.borrow.expr);
+        return e;
+    case RS_EXPR_AWAIT:
+        e->u.await_expr.expr = fold_expr(ctx, e->u.await_expr.expr);
         return e;
     case RS_EXPR_TRY:
         e->u.try_expr.expr = fold_expr(ctx, e->u.try_expr.expr);
@@ -197,6 +229,12 @@ static RsExpr *fold_expr(RsModule *ctx, RsExpr *e) {
         e->u.assert_expr.cond = fold_expr(ctx, e->u.assert_expr.cond);
         return e;
     case RS_EXPR_SIZEOF:
+    case RS_EXPR_ALIGNOF:
+    case RS_EXPR_OFFSETOF:
+        return e;
+    case RS_EXPR_SIZEOF_VAL:
+    case RS_EXPR_ALIGN_VAL:
+        e->u.sizeof_val.expr = fold_expr(ctx, e->u.sizeof_val.expr);
         return e;
     default:
         return e;
@@ -211,6 +249,8 @@ static void fold_stmt(RsModule *ctx, RsStmt *s) {
     case RS_STMT_ASSIGN:
         if (s->u.assign_s.is_deref)
             s->u.assign_s.deref_target = fold_expr(ctx, s->u.assign_s.deref_target);
+        if (s->u.assign_s.generic_target)
+            s->u.assign_s.target = fold_expr(ctx, s->u.assign_s.target);
         if (s->u.assign_s.index) s->u.assign_s.index = fold_expr(ctx, s->u.assign_s.index);
         s->u.assign_s.value = fold_expr(ctx, s->u.assign_s.value);
         break;
@@ -254,9 +294,31 @@ static void fold_block(RsModule *ctx, RsBlock *blk) {
     if (blk->tail) blk->tail = fold_expr(ctx, blk->tail);
 }
 
-void rs_fold_module(RsModule *mod) {
-    for (size_t i = 0; i < mod->const_count; i++)
+void rs_fold_crate(RsModule *mod, int crate) {
+    for (size_t i = 0; i < mod->const_count; i++) {
+        if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
+        if (rs_module_crate_index(mod->consts[i].module_id) != crate) continue;
         mod->consts[i].value = fold_expr(mod, mod->consts[i].value);
-    for (size_t i = 0; i < mod->fn_count; i++)
+    }
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        const RsFn *fn = &mod->fns[i];
+        if (fn->is_test && !mod->test_mode) continue;
+        if (fn->type_param_count > 0) continue;
+        if (!rs_module_crate_active(fn->module_id)) continue;
+        if (rs_module_crate_index(fn->module_id) != crate) continue;
         fold_block(mod, &mod->fns[i].body);
+    }
+}
+
+void rs_fold_module(RsModule *mod) {
+    for (size_t i = 0; i < mod->const_count; i++) {
+        if (!rs_module_crate_active(mod->consts[i].module_id)) continue;
+        mod->consts[i].value = fold_expr(mod, mod->consts[i].value);
+    }
+    for (size_t i = 0; i < mod->fn_count; i++) {
+        if (mod->fns[i].is_test && !mod->test_mode) continue;
+        if (mod->fns[i].type_param_count > 0) continue;
+        if (!rs_module_crate_active(mod->fns[i].module_id)) continue;
+        fold_block(mod, &mod->fns[i].body);
+    }
 }

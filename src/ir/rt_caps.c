@@ -139,6 +139,27 @@ static const char s_utf8_core_unit[] =
 #include "utf8_core_unit.inc"
 ;
 
+static const char s_buf_core_prelude[] =
+    "#ifndef CF_RT_BASIC_TYPES\n"
+    "#define CF_RT_BASIC_TYPES\n"
+    "#ifdef _WIN64\n"
+    "typedef unsigned long long size_t;\n"
+    "#else\n"
+    "typedef unsigned long size_t;\n"
+    "#endif\n"
+    "typedef _Bool bool;\n"
+    "typedef unsigned int uint32_t;\n"
+    "typedef unsigned long long uint64_t;\n"
+    "#endif\n"
+    "void *calloc(size_t n, size_t size);\n"
+    "void *realloc(void *ptr, size_t size);\n"
+    "void free(void *ptr);\n"
+    "void abort(void);\n";
+
+static const char s_buf_core_unit[] =
+#include "buf_core_unit.inc"
+;
+
 static const char s_ic_core_prelude[] =
     "#ifndef CF_RT_BASIC_TYPES\n"
     "#define CF_RT_BASIC_TYPES\n"
@@ -2744,6 +2765,16 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .kind       = CF_RT_KIND_CORE,
         .group      = CF_RT_GROUP_MAP,
     },
+    [CF_RT_CAP_OMAP_U64_CREATE] = {
+        .name       = "cfrt_omap_u64_create",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .nparams    = 0,
+        .summary    = "Map: create an ordered u64->u64 map (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_MAP,
+    },
     [CF_RT_CAP_UTF8_COUNT] = {
         .name       = "cfrt_utf8_count",
         .ret_base   = TY_U64,
@@ -3777,6 +3808,188 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
     },
 #endif
 #endif
+    [CF_RT_CAP_BUF_NEW] = {
+        .name       = "cfrt_buf_new",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Buffer: allocate a growable element/byte buffer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+        .source     = s_buf_core_unit,
+    },
+    [CF_RT_CAP_BUF_FREE] = {
+        .name       = "cfrt_buf_free",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Buffer: free a growable buffer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_LEN] = {
+        .name       = "cfrt_buf_len",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Buffer: element count (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_CAP] = {
+        .name       = "cfrt_buf_cap",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Buffer: allocated capacity (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_DATA] = {
+        .name       = "cfrt_buf_data",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Buffer: raw backing pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_CLEAR] = {
+        .name       = "cfrt_buf_clear",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Buffer: reset length to zero (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_PUSH] = {
+        .name       = "cfrt_buf_push",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Buffer: append one element by pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_POP] = {
+        .name       = "cfrt_buf_pop",
+        .ret_base   = TY_I32,
+        .param_base = { TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1 },
+        .nparams    = 2,
+        .summary    = "Buffer: pop one element into optional output pointer (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_GET] = {
+        .name       = "cfrt_buf_get",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 0 },
+        .nparams    = 2,
+        .summary    = "Buffer: pointer to element at index or NULL (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_PUSH_BYTES] = {
+        .name       = "cfrt_buf_push_bytes",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "Buffer: append raw bytes (elem_size == 1) (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_MAP_NEW] = {
+        .name       = "cf_map_new",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_U64, TY_U64 },
+        .param_ptr  = { 0, 0 },
+        .nparams    = 2,
+        .summary    = "Map: allocate a byte-keyed hash map (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_MAP_INSERT] = {
+        .name       = "cf_map_insert",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_VOID, TY_U64, TY_VOID, TY_VOID },
+        .param_ptr  = { 1, 1, 0, 1, 1 },
+        .nparams    = 5,
+        .summary    = "Map: insert/replace entry, returns replaced flag (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_MAP_GET] = {
+        .name       = "cf_map_get",
+        .ret_base   = TY_VOID,
+        .ret_ptr    = 1,
+        .param_base = { TY_VOID, TY_VOID, TY_U64 },
+        .param_ptr  = { 1, 1, 0 },
+        .nparams    = 3,
+        .summary    = "Map: value pointer by key or NULL (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_MAP_REMOVE] = {
+        .name       = "cf_map_remove",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID, TY_VOID, TY_U64, TY_VOID },
+        .param_ptr  = { 1, 1, 0, 1 },
+        .nparams    = 4,
+        .summary    = "Map: remove by key into optional out (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_MAP_LEN] = {
+        .name       = "cf_map_len",
+        .ret_base   = TY_U64,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Map: entry count (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
+    [CF_RT_CAP_BUF_MAP_CLEAR] = {
+        .name       = "cf_map_clear",
+        .ret_base   = TY_VOID,
+        .param_base = { TY_VOID },
+        .param_ptr  = { 1 },
+        .nparams    = 1,
+        .summary    = "Map: drop all entries (CORE)",
+        .verilog_ok = false,
+        .kind       = CF_RT_KIND_CORE,
+        .group      = CF_RT_GROUP_BUF,
+    },
 };
 
 /* Declarations shared by every capability in a group. Each capability's own
@@ -3792,6 +4005,7 @@ static const char *const s_group_prelude[] = {
     [CF_RT_GROUP_STR] = s_utf8_core_prelude,
     [CF_RT_GROUP_IC] = s_ic_core_prelude,
     [CF_RT_GROUP_WREN] = s_wren_aux_core_prelude,
+    [CF_RT_GROUP_BUF] = s_buf_core_prelude,
     [CF_RT_GROUP_EXC] = s_exc_core_prelude,
     [CF_RT_GROUP_VEC] = s_vec_core_prelude,
     [CF_RT_GROUP_INTERN] = s_intern_core_prelude,
