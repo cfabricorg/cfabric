@@ -195,6 +195,8 @@ and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument
 class construction. Typed fields and initializer parameters can also default
 to a payload-free enum case such as `status: Status = .active`. Omitted
 constructor arguments create fresh instances.
+A struct initializer can delegate with a single `self.init(...)` call.
+The target evaluates field defaults. Cyclic delegation is rejected.
 Struct initializers can overload by argument labels, including `_` and
 separate external and local names. Calls must select a unique signature
 after accounting for omitted defaults. Type-only overloads and arbitrary

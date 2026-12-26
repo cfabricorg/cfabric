@@ -227,7 +227,7 @@ static int sw_init_matches(SwLexer lex, SwInitializer *init) {
     return lex.t.kind == SW_SYM && !strcmp(lex.t.text, ")");
 }
 
-static SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int line) {
+SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int delegating, int line) {
     uint16_t args[MAX_CALL_ARGS];
     unsigned n = 0;
     SwInitializer *init = sd->initializers;
@@ -239,6 +239,14 @@ static SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int line) {
             init = candidate;
         }
         if (!init) sw_die(line, "no matching initializer for '%s'", sd->name);
+    }
+    if (delegating) {
+        SwInitializer *caller = sd->initializers;
+        while (caller && &g_cf.cores[caller->core] != p->core) caller = caller->next;
+        if (!caller) sw_die(line, "self.init outside a struct initializer");
+        for (SwInitializer *target = init; target; target = target->delegate)
+            if (target == caller) sw_die(line, "cyclic initializer delegation in '%s'", sd->name);
+        caller->delegate = init;
     }
     for (int i = 0; i < init->nparams; i++) {
         int type = init->types[i];
@@ -2090,7 +2098,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_struct_find(p, tok.text)) {
             SwStruct *sd = sw_struct_find(p, tok.text);
             sw_next(&p->lex);
-            if (sd->initializers) return sw_explicit_init(p, sd, line);
+            if (sd->initializers) return sw_explicit_init(p, sd, 0, line);
             SwVal init;
             memset(&init, 0, sizeof(init));
             init.type = sd->type_id;

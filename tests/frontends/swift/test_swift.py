@@ -1733,6 +1733,24 @@ print(chat.isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_delegating_initializers():
+    source = """struct ID {
+    let rawValue: String
+    init(stringLiteral value: String) { self.init(value) }
+    init(_ value: String) { self.init(rawValue: value) }
+    init(rawValue: String, prefix: String = "id-") { self.rawValue = prefix + rawValue }
+}
+print(ID(stringLiteral: "hi").rawValue)
+print(ID("bye").rawValue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "id-hi\nid-bye\n", (r.stdout, r.stderr)
+    for body in ("init() { self.init() }",
+                 "init() { self.init(1) }; init(_ value: Int) { self.init() }"):
+        r = compiler("--lang=swift", "-e", "struct Cycle { " + body + " }")
+        assert r.returncode != 0 and "cyclic initializer delegation" in r.stderr, r.stderr
+
+
 def check_initializer_labels():
     r = compiler("--lang=swift", "-e", """struct Marker: Equatable {
     init() {}
@@ -2383,6 +2401,7 @@ def run_fast_tier(s2_cases):
     check_discardable_result()
     check_private_setters()
     check_struct_getters()
+    check_delegating_initializers()
     check_initializer_labels()
     check_enum_nested_types()
     check_nested_structs()

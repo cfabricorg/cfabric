@@ -863,6 +863,23 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     int saved_owner = p->static_owner;
     p->static_owner = sd->type_id;
     sw_expect_sym(p, "{");
+    /* Delegation returns the complete value. Only the target initializer
+     * evaluates stored-property defaults. */
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
+        SwLexer saved = p->lex;
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, ".") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, "(");
+            result = sw_explicit_init(p, sd, 1, line);
+            (void)sw_accept_sym(p, ";");
+            sw_expect_sym(p, "}");
+            p->static_owner = saved_owner;
+            sw_emit_return(p, 1, result, line);
+            return;
+        }
+        p->lex = saved;
+    }
     for (int i = 0; i < sd->nfields; i++) {
         if (sd->defaults[i].kind == SW_EOF) continue;
         SwVal value = sw_struct_default(p, sd, i, line);

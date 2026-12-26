@@ -226,7 +226,7 @@ typedef struct {
 } SwGenericType;
 
 typedef struct SwInitializer {
-    struct SwInitializer *next;
+    struct SwInitializer *next, *delegate;
     unsigned core;
     SwSave signature, body;
     int nparams, flat;
@@ -715,6 +715,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm, const int *arg
 void sw_instantiate_generic_type_method(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_kind, int owner_index, int method_index, SwFunc *m, int line);
 void sw_instantiate_generic_type_init(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_index, SwFunc *m, int line);
 int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt, const int *args, int nargs, int line);
+SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int delegating, int line);
 SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line);
 SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi);
 SwVal sw_read_var(SwiftParser *p, SwVar *v);
