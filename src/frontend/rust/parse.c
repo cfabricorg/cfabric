@@ -4942,6 +4942,47 @@ static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, si
     (*buf)[*len] = '\0';
 }
 
+static char macro_close(char open) {
+    return open == '(' ? ')' : open == '[' ? ']' : open == '{' ? '}' : 0;
+}
+
+/* Return the matching delimiter, or a top-level comma for one argument.
+ * Comments and strings may contain delimiters that are not tokens. */
+static const char *macro_boundary(const char *p, char close, bool argument) {
+    size_t depth = 0;
+    while (*p) {
+        if (!depth && (*p == close || (argument && *p == ','))) break;
+        if (*p == '"') {
+            p++;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) p++;
+                p++;
+            }
+            if (*p) p++;
+        } else if (*p == '\'' && p[1] && p[2] == '\'') {
+            p += 3;
+        } else if (p[0] == '/' && p[1] == '/') {
+            while (*p && *p != '\n') p++;
+        } else if (p[0] == '/' && p[1] == '*') {
+            p += 2;
+            size_t comments = 1;
+            while (*p && comments) {
+                if (p[0] == '/' && p[1] == '*') { comments++; p += 2; }
+                else if (p[0] == '*' && p[1] == '/') { comments--; p += 2; }
+                else p++;
+            }
+        } else {
+            if (macro_close(*p)) depth++;
+            else if (*p == ')' || *p == ']' || *p == '}') {
+                if (!depth) break;
+                depth--;
+            }
+            p++;
+        }
+    }
+    return p;
+}
+
 static bool macro_raw_id(const char *p) {
     return p[0] == 'r' && p[1] == '#' &&
            (isalpha((unsigned char)p[2]) || p[2] == '_');
@@ -5074,18 +5115,15 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                 }
                 if (*p == ')') p++;
-                while (*p && *p != '{') p++;
-                if (*p == '{') p++;
-                const char *bs = p;
-                int depth = 1;
-                while (*p && depth > 0) {
-                    if (*p == '{') depth++;
-                    else if (*p == '}') depth--;
-                    if (depth > 0) p++;
-                }
-                r.body = bs;
-                r.body_len = (size_t)(p - bs);
-                if (*p == '}') p++;
+                while (isspace((unsigned char)*p)) p++;
+                if (!single && p[0] == '=' && p[1] == '>') p += 2;
+                while (isspace((unsigned char)*p)) p++;
+                char close = macro_close(*p);
+                if (!close) continue;
+                r.body = ++p;
+                p = macro_boundary(p, close, false);
+                r.body_len = (size_t)(p - r.body);
+                if (*p == close) p++;
                 if (!enabled) {
                     if (single) break;
                     continue;
@@ -5116,7 +5154,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             const char *is = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t il = (size_t)(p - is);
-            if (*p == '!' && p[1] == '(') {
+            const char *open = p;
+            if (*open == '!') {
+                open++;
+                while (isspace((unsigned char)*open)) open++;
+            }
+            if (*p == '!' && macro_close(*open)) {
                 bool name_known = false;
                 for (size_t ri = 0; ri < rule_count; ri++) {
                     if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0) {
@@ -5125,25 +5168,22 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     }
                 }
                 if (name_known) {
-                    p += 2; /* skip '!(' */
+                    char close = macro_close(*open);
+                    p = open + 1;
                     const char *args[8];
                     size_t arg_lens[8];
                     size_t ac = 0;
-                    while (*p && *p != ')') {
-                        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-                        if (*p == ')') break;
+                    while (*p && *p != close) {
+                        while (isspace((unsigned char)*p)) p++;
+                        if (!*p || *p == close) break;
                         const char *as = p;
-                        int pd = 0;
-                        while (*p) {
-                            if (*p == '(') pd++;
-                            else if (*p == ')') { if (pd == 0) break; pd--; }
-                            else if (*p == ',' && pd == 0) break;
-                            p++;
-                        }
-                        if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(p - as); ac++; }
-                        if (*p == ',') p++;
+                        p = macro_boundary(p, close, true);
+                        if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(p - as); }
+                        ac++;
+                        if (*p != ',') break;
+                        p++;
                     }
-                    if (*p == ')') p++;
+                    if (*p == close) p++;
                     int matched = -1;
                     for (size_t ri = 0; ri < rule_count; ri++) {
                         if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0 &&

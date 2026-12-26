@@ -992,6 +992,15 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def { ($name:ident) => (fn $name() -> i32 { 40 }); }
+        macro_rules! add { ($a:expr, $b:expr) => [($a) + ($b)]; }
+        def! { answer }
+        fn main() -> i32 {
+            println!("{}", add![answer(), /* ] */ 2]);
+            0
+        }
+    """, "42")
+    run_rs("""
         #[cfg(feature = "disabled")]
         macro_rules! result { () => { 0 }; }
         macro_rules! result { () => { 42 }; }
