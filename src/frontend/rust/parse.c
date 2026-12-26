@@ -4955,6 +4955,28 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
                         }
                     }
                 } else {
+                    /* A fixed array borrow is one pointer. Preserve the length
+                     * in the parameter type, unlike a dynamically sized slice. */
+                    RsLexer scan = p->lex;
+                    if (mmatch(&scan, RS_TOK_AMP)) {
+                        (void)mmatch(&scan, RS_TOK_LABEL);
+                        bool mutable = mmatch(&scan, RS_TOK_MUT);
+                        RsLexer array = scan;
+                        if (mmatch(&scan, RS_TOK_LBRACKET)) {
+                            int depth = 1;
+                            while (depth && mcur(&scan)->kind != RS_TOK_EOF) {
+                                if (depth == 1 && mcur(&scan)->kind == RS_TOK_SEMI) {
+                                    p->lex = array;
+                                    is_ref = true;
+                                    is_mut = mutable;
+                                    break;
+                                }
+                                if (mcur(&scan)->kind == RS_TOK_LBRACKET) depth++;
+                                if (mcur(&scan)->kind == RS_TOK_RBRACKET) depth--;
+                                madv(&scan);
+                            }
+                        }
+                    }
                     pty = parse_type_full(p, &psid, &pety, &pesid, &palen);
                 }
             }

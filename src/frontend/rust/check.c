@@ -1480,6 +1480,23 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->elem_type = sd->elem_type;
         e->elem_struct_id = sd->elem_struct_id;
     }
+    if (e->callee) {
+        size_t first = e->kind == RS_EXPR_METHOD_CALL ? 1 : 0;
+        const RsExprList *args = first ? &e->u.method_call.args :
+                                 e->kind == RS_EXPR_PATH ? &e->u.path.args :
+                                 e->kind == RS_EXPR_CALL ? &e->u.call.args : NULL;
+        for (size_t i = first; args && i < e->callee->param_count && i - first < args->count; i++) {
+            const RsParam *param = &e->callee->params[i];
+            if (!param->is_ref || param->type != RS_TY_ARRAY) continue;
+            const RsExpr *arg = args->items[i - first];
+            if (arg->kind != RS_EXPR_BORROW || (param->is_mut && !arg->u.borrow.is_mut))
+                cf_micro_diag_error_at(arg->span.line, arg->span.col, "expected matching fixed array borrow");
+            const RsExpr *base = arg->u.borrow.expr;
+            if (base->type != RS_TY_ARRAY || base->array_len != param->array_len ||
+                base->elem_type != param->elem_type || base->elem_struct_id != param->elem_struct_id)
+                cf_micro_diag_error_at(arg->span.line, arg->span.col, "fixed array reference type mismatch");
+        }
+    }
     if (e->callee && e->callee->is_unsafe && !ctx->unsafe_context)
         cf_micro_diag_error_at(e->span.line, e->span.col,
                                "call to unsafe function requires an unsafe block");
@@ -1788,7 +1805,10 @@ void rs_check_module(RsModule *mod) {
         for (size_t j = 0; j < fn->param_count; j++) {
             const RsParam *p = &fn->params[j];
             bool can_mut = p->is_mut;
-            if (p->type == RS_TY_SLICE && p->struct_id >= 0 &&
+            if (p->type == RS_TY_ARRAY) {
+                push_sym_full(&ctx, p->name, p->name_len, can_mut, p->type,
+                              p->struct_id, p->elem_type, p->elem_struct_id, p->array_len, p->span);
+            } else if (p->type == RS_TY_SLICE && p->struct_id >= 0 &&
                 (size_t)p->struct_id < mod->slice_count) {
                 const RsSliceDef *sd = &mod->slices[p->struct_id];
                 push_sym_full(&ctx, p->name, p->name_len, can_mut, p->type,

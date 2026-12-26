@@ -2442,6 +2442,19 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        fn set(a: &mut [i32; 2]) { a[1] = 42; }
+        fn read(a: &[i32; 2]) -> i32 { a[1] }
+        fn main() -> i32 {
+            let mut a: [i32; 2] = [1, 2];
+            set(&mut a);
+            read(&a) - 42
+        }
+    """)
+    run_rs("""
+        fn read(a: &[i32; 2]) -> i32 { a[1] }
+        fn main() -> i32 { let a: [i32; 1] = [1]; read(&a) }
+    """, expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

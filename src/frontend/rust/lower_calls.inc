@@ -140,7 +140,9 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
     for (unsigned i = 0; i < fn->param_count; i++) {
         const RsParam *p = &fn->params[i];
         const RsExpr *e = recv && !i ? recv : args->items[i - (recv != NULL)];
-        Type t = type(p->type, p->struct_id);
+        Type t = param_type(p);
+        if (p->is_ref && t.kind == RS_TY_ARRAY && e->kind == RS_EXPR_BORROW)
+            e = e->u.borrow.expr;
         Value v = typed_expr(l, e, t);
         if (p->is_ref && !record(l, t)) {
             Wire tmp = frame(l, t);
