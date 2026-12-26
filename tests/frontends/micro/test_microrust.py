@@ -10135,7 +10135,54 @@ def test_general_replace_in_drop_no_double_drop():
     run_rs(src, expect_out="E drop B d=5 flag=1\nE drop B d=5 flag=0\ndrop D(5)\ndrop D(99)\ndone")
 
 
+def test_general_large_static_array_storage():
+    # static mut arrays larger than the old 8 KiB cap keep real inline
+    # storage: writes persist and reads return the written values.
+    src = (
+        "static mut A: [i64; 1200] = [0i64; 1200];\n"
+        "fn main() {\n"
+        "    unsafe { A[0] = 7; A[1199] = 9; }\n"
+        "    let x = unsafe { A[0] };\n"
+        "    unsafe { println!(\"{} {} {}\", x, A[1199], A[500]); }\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="7 9 0")
+
+
+def test_general_slice_param_field_assign():
+    # a[i].field = v through a &mut [Struct] parameter indexes the slice's
+    # data pointer, not its (data, len) descriptor.
+    src = (
+        "#[derive(Clone, Copy)]\n"
+        "struct P { x: i32, y: i32 }\n"
+        "fn set(a: &mut [P], i: usize, v: i32) { a[i].x = v; a[i].y = v + 1; }\n"
+        "fn main() {\n"
+        "    let mut v: Vec<P> = vec![P { x: 0, y: 0 }; 4];\n"
+        "    set(&mut v, 2, 5);\n"
+        "    println!(\"{} {} {}\", v[0].x, v[2].x, v[2].y);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="0 5 6")
+
+
+def test_general_global_array_index_expr():
+    # The index expression of a static mut array assignment is type-checked,
+    # so a nested static-array read in the index keeps its runtime value.
+    src = (
+        "static mut COL: [i64; 4] = [0i64; 4];\n"
+        "static mut SZ: [i64; 4] = [0i64; 4];\n"
+        "fn main() {\n"
+        "    unsafe { COL[1] = 3; SZ[(COL[1]) as usize] = 22; }\n"
+        "    println!(\"{} {}\", unsafe { SZ[0] }, unsafe { SZ[3] });\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="0 22")
+
+
 def main():
+    test_general_large_static_array_storage()
+    test_general_slice_param_field_assign()
+    test_general_global_array_index_expr()
     test_general_string_add()
     test_general_refcell_field_borrow_push()
     test_general_placeholder_vec_index_debug()

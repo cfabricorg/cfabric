@@ -987,6 +987,16 @@ static void lvalue_addr(Lower *l, const RsExpr *e, Wire *out_addr,
     if (e->kind == RS_EXPR_INDEX) {
         lvalue_addr(l, e->u.index.base, out_addr, out_off, out_type);
         Wire idx = expression(l, e->u.index.index).w;
+        if (out_type->kind == RS_TY_SLICE) {
+            /* A slice variable/parameter holds a (data, len) descriptor;
+             * index its data pointer, not the descriptor itself. */
+            Type el = element(l, *out_type);
+            Wire data = load(scalar(RS_TY_PTR), offset(*out_addr, *out_off), 0);
+            *out_addr = indexed(l, data, el, idx);
+            *out_off = 0;
+            *out_type = el;
+            return;
+        }
         if (out_type->kind == RS_TY_PTR && out_type->id >= 0 &&
             (size_t)out_type->id < l->mod->ptr_count &&
             l->mod->ptrs[out_type->id].elem_type == RS_TY_STRUCT &&
@@ -4177,7 +4187,11 @@ void rs_lower_module(RsModule *mod, const char *path) {
                 l.evaluating[followed5[fi5]] = false;
             if (!count5 || bad5 || !arr2) continue;
             unsigned esz5 = layout(&l, el2).size;
-            if (!esz5 || count5 > 8192 / esz5) continue;
+            /* The initializer table grows dynamically and the data arena is
+             * 64 MiB, so static arrays can be well above 8 KiB; capping at
+             * 8 KiB silently dropped storage for larger tables (writes
+             * disappeared and reads returned 0). Keep a 1 MiB sanity bound. */
+            if (!esz5 || count5 > (1u << 20) / esz5) continue;
             size_t bytes5 = (size_t)esz5 * count5;
             size_t alloc5 = (bytes5 + 7) & ~(size_t)7;
             if (!alloc5) alloc5 = 8;

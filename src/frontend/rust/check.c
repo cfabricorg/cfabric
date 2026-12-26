@@ -19647,6 +19647,11 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 if (vty == RS_TY_ENUM || vty == RS_TY_STRUCT)
                     contextualize_expr(ctx->mod, s->u.assign_s.value, vty, vsid);
                 check_expr(ctx, s->u.assign_s.value);
+                /* Type the index expression too: without this a nested read
+                 * such as `ARRAY[OTHER[i] as usize] = v` is left untyped and
+                 * lowers to index 0. */
+                if (s->u.assign_s.index)
+                    check_index(ctx, s->u.assign_s.index);
                 s->u.assign_s.global_assign = true;
                 s->binding = (unsigned)gcid;
                 break;
