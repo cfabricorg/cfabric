@@ -60,6 +60,9 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (sw_nested_name(p, name, scoped)) name = scoped;
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
+    if (!strcmp(name, "Any")) return sw_type_intern(p, SW_T_ANY, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "NSNull"))
+        return sw_type_intern(p, SW_T_NSNULL, 0, 0);
     if (p->imports_foundation && !strcmp(name, "JSONEncoder"))
         return sw_type_intern(p, SW_T_JSON_ENCODER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Data"))
@@ -116,6 +119,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     }
     if (t->kind == SW_T_OPTIONAL || t->kind == SW_T_EFFECT_RESULT)
         return 1 + sw_type_nvals(p, t->inner);
+    if (t->kind == SW_T_ANY) return 3; /* concrete type and up to two payload words */
     if (t->kind == SW_T_PROTOCOL) return 2;
     if (t->kind == SW_T_ENUM) {
         SwEnum *en = &p->enums[t->ref];
@@ -453,6 +457,20 @@ SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line) {
 
 
 
+/* Keep JSON scalars and immutable collection views inline. The type
+ * index distinguishes Bool from Int and NSNull from a missing optional. */
+int sw_any_payload(SwiftParser *p, int type) {
+    if (type < 0) return 0;
+    SwType t = p->types[type];
+    switch (t.kind) {
+    case SW_T_INT: case SW_T_BOOL: case SW_T_DOUBLE: case SW_T_STRING:
+    case SW_T_NSNULL: return 1;
+    case SW_T_VALUE_ARRAY: return p->types[t.inner].kind == SW_T_ANY;
+    case SW_T_DICT: return t.ref == SW_TYPE_STRING && p->types[t.inner].kind == SW_T_ANY;
+    default: return 0;
+    }
+}
+
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_VOID)
         sw_die(line, "a Void array method result cannot be used as a value");
@@ -492,6 +510,13 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_ANY) {
+        if (!sw_any_payload(p, v.type) || v.n != sw_type_nvals(p, v.type))
+            sw_die(line, "unsupported conversion to Any");
+        v = sw_copy_aggregate_field(p, v, v.type, line);
+        return (SwVal){.type = want, .n = 3,
+                       .w = {sw_const(v.type), v.w[0], v.n == 2 ? v.w[1] : sw_const(0)}};
+    }
     if (wt->kind == SW_T_STRUCT && v.type == SW_TYPE_STRING && v.string_literal) {
         SwInitializer *init = p->structs[wt->ref].string_literal_init;
         if (init) return sw_call_flat(p, init->core, v.w, v.n, want, NULL, 0, line);
@@ -722,7 +747,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     if (elem >= 0) {
         switch (p->types[elem].kind) {
         case SW_T_BOOL: case SW_T_STRING: case SW_T_URL: case SW_T_UUID: case SW_T_UINT64:
-        case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE:
+        case SW_T_STRUCT: case SW_T_ENUM: case SW_T_DOUBLE: case SW_T_ANY:
             return sw_type_intern(p, SW_T_VALUE_ARRAY, 0, elem);
         default: break;
         }
@@ -731,7 +756,7 @@ int sw_array_type(SwiftParser *p, int elem, int line) {
     return -1;
 }
 
-int sw_parse_type(SwiftParser *p) {
+int sw_parse_base_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     int t;
@@ -944,6 +969,13 @@ int sw_parse_type(SwiftParser *p) {
             }
         }
     }
+    sw_nest_leave(p);
+    return t;
+}
+
+int sw_parse_type(SwiftParser *p) {
+    int line = p->lex.t.line;
+    int t = sw_parse_base_type(p);
     while (p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
             !strcmp(p->lex.t.text, "??"))) {
@@ -954,7 +986,6 @@ int sw_parse_type(SwiftParser *p) {
         t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
         if (twice) t = sw_type_intern(p, SW_T_OPTIONAL, 0, t);
     }
-    sw_nest_leave(p);
     return t;
 }
 
@@ -964,6 +995,8 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     if (t < 0) { snprintf(out, cap, "Unknown"); return; }
     SwType *ty = &p->types[t];
     if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
+    else if (ty->kind == SW_T_ANY) snprintf(out, cap, "Any");
+    else if (ty->kind == SW_T_NSNULL) snprintf(out, cap, "NSNull");
     else if (ty->kind == SW_T_DOUBLE) snprintf(out, cap, "Double");
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");

@@ -277,6 +277,12 @@ comparison, construction and conversion using `timeIntervalSince1970` or
 `Double`. Default JSON encoding writes seconds since 2001-01-01 UTC with
 up to 17 significant digits.
 
+The supported subset of `Any` holds `Int`, `Double`, `Bool`, `String`,
+Foundation `NSNull()`, `[Any]` and `[String: Any]`. Use explicit collection
+annotations for mixed literals. Values retain their concrete type for
+`is` and `as?` checks. Numeric bridging and arbitrary Swift objects are
+unsupported.
+
 With `import Foundation`, `try JSONEncoder().encode(value)` produces immutable
 `Data` for supported `Encodable` and `Codable` structs and enums.
 String enums encode their raw values. Other enums require an explicit

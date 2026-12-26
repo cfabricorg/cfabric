@@ -812,6 +812,53 @@ print(tokens == [Token.text("two"), Token.number(2)])
     assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
 
 
+def check_json_any():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+enum Value: Equatable {
+    case integer(Int)
+    case nothing
+    init(json: Any) {
+        guard let value = json as? Int else {
+            self = .nothing
+            return
+        }
+        self = .integer(value)
+    }
+}
+func inspect(_ json: Any) {
+    if let row = json as? [Any] {
+        print(row.count, row[0] is Bool, row[1] is Double)
+        if let n = row[2] as? String { print(n) }
+    }
+    if let map = json as? [String: Any] {
+        if let item = map["a"] { print(item is NSNull) }
+        if let item = map["b"] { print(item is Int, item is Bool) }
+    }
+}
+let row: [Any] = [true, 2.5, "ok"]
+let map: [String: Any] = ["a": NSNull(), "b": 42, "c": row]
+inspect(row)
+inspect(map)
+print(Value(json: 23) == .integer(23), Value(json: false) == .nothing)
+let x = "text" as Any
+print(x is String, x is Double)
+print(x as? Int ?? 7, x is String ? 1 : 0)
+"""
+    expected = "3 true true\nok\ntrue\ntrue false\ntrue true\ntrue false\n7 1\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "any"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for invalid in ["let x: Any = nil", "struct X {}\nlet x: Any = X()"]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_enum_initializers():
     source = """enum Value: Equatable {
     case integer(Int)
@@ -2641,6 +2688,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
     check_enum_initializers()
+    check_json_any()
     check_recursive_equality()
     check_enum_defaults()
     check_struct_capacity()

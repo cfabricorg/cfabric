@@ -1411,7 +1411,7 @@ SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line) {
 
 
 
-SwVal sw_array_literal(SwiftParser *p) {
+static SwVal sw_array_literal(SwiftParser *p, int context) {
     int line = p->lex.t.line;
     if (p->in_actor_method)
         sw_die(line, "arrays in actor methods are not in the S6a subset");
@@ -1438,7 +1438,8 @@ SwVal sw_array_literal(SwiftParser *p) {
         SwVal item = sw_expr(p, 1);
         if (!n && sw_accept_sym(p, ":")) {
             SwVal value = sw_expr(p, 1);
-            int type = sw_dict_type(p, item.type, value.type, line);
+            int type = context >= 0 && p->types[context].kind == SW_T_DICT ?
+                       context : sw_dict_type(p, item.type, value.type, line);
             SwVar temp = {.type = type, .n = 2, .is_var = 1};
             for (int j = 0; j < 2; j++) {
                 temp.slots[j] = sw_new_slot(p->core);
@@ -1456,6 +1457,8 @@ SwVal sw_array_literal(SwiftParser *p) {
             dict.lv_var = NULL;
             return dict;
         }
+        if (context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY)
+            item = sw_convert(p, item, p->types[context].inner, line);
         if (item.type < 0) sw_die(line, "array element needs a concrete type");
         if (n && item.type != items[0].type) sw_die(line, "array elements have different types");
         items[n++] = sw_copy_aggregate_field(p, item, item.type, line);
@@ -1753,6 +1756,10 @@ static SwVal sw_option_element(SwiftParser *p, int type, int line) {
 }
 
 SwVal sw_typed_expr(SwiftParser *p, int type) {
+    if (type >= 0 && sw_any_payload(p, type) && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, "[") && (p->types[type].kind == SW_T_VALUE_ARRAY ||
+                                        p->types[type].kind == SW_T_DICT))
+        return sw_array_literal(p, type);
     if (!sw_is_option_set(p, type)) return sw_expr(p, 1);
     int line = p->lex.t.line;
     if (!sw_accept_sym(p, "[")) return sw_option_element(p, type, line);
@@ -1807,7 +1814,7 @@ SwVal sw_primary(SwiftParser *p) {
         return v;
     }
     if (tok.kind == SW_SYM && !strcmp(tok.text, "["))
-        return sw_array_literal(p);
+        return sw_array_literal(p, -1);
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
         sw_next(&p->lex);
         SwVal first = sw_expr(p, 1);
@@ -1984,6 +1991,11 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date"))
             return sw_date_init(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "NSNull") && sw_accept_sym(p, "(")) {
+            sw_expect_sym(p, ")");
+            return (SwVal){.type = sw_type_intern(p, SW_T_NSNULL, 0, 0),
+                           .n = 1, .w = {sw_const(0)}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             /* Only the default configuration is supported. Encoding is
@@ -3295,12 +3307,39 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int line) {
     return result;
 }
 
+static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
+    int line = p->lex.t.line;
+    int test = !strcmp(p->lex.t.text, "is");
+    sw_next(&p->lex);
+    int conditional = !test && sw_accept_sym(p, "?");
+    /* A following ?? or ternary ? belongs to the expression. */
+    int type = sw_parse_base_type(p);
+    if (!test && !conditional && p->types[type].kind == SW_T_ANY)
+        return sw_convert(p, value, type, line);
+    if (value.type < 0 || p->types[value.type].kind != SW_T_ANY ||
+        !sw_any_payload(p, type) || (!test && !conditional))
+        sw_die(line, "expected an Any type check or conditional cast");
+    uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
+                             sw_const(type), WIRE_NONE, 0);
+    if (test) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {match}};
+    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type),
+                    .n = 1 + sw_type_nvals(p, type), .w = {match}};
+    for (int j = 1; j < result.n; j++)
+        result.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, value.w[j], sw_const(0), match, 0);
+    return result;
+}
+
 SwVal sw_expr(SwiftParser *p, int minprec) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
     SwVal left = sw_unary(p);
     int shifted = 0;
     for (;;) {
+        if (minprec <= 5 && p->lex.t.kind == SW_ID &&
+            (!strcmp(p->lex.t.text, "is") || !strcmp(p->lex.t.text, "as"))) {
+            left = sw_any_cast(p, left);
+            continue;
+        }
         if (p->lex.t.kind != SW_SYM) break;
         /* Combine adjacent angle brackets only in expressions. Nested
          * generic type arguments still see separate closing tokens. */
