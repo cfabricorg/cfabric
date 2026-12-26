@@ -558,6 +558,27 @@ print(y == y)
     assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_discardable_result():
+    source = """struct Workspace {
+    private(set) var selected: Int
+    @discardableResult
+    public mutating func selectChat(id: Int) -> Bool {
+        self.selected = id
+        return true
+    }
+}
+var ws = Workspace(selected: 1)
+ws.selectChat(id: 3)
+print(ws.selected)
+print(ws.selectChat(id: 4))
+print(ws.selected)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\ntrue\n4\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "struct Bad { @discardableResult var id: Int }")
+    assert r.returncode != 0 and "requires a function or initializer" in r.stderr, r.stderr
+
+
 def check_private_setters():
     source = """public struct Workspace {
     public private(set) var selected: Int
@@ -1171,6 +1192,7 @@ def run_fast_tier(s2_cases):
     check_memberwise_defaults()
     check_field_defaults()
     check_custom_equality()
+    check_discardable_result()
     check_private_setters()
     check_struct_getters()
     check_initializer_labels()

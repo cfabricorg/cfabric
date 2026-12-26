@@ -1782,13 +1782,31 @@ static void sw_expect_word(SwiftParser *p, const char *word) {
 
 /* A compilation unit has one visibility domain. */
 void sw_access_modifier(SwiftParser *p) {
-    if (p->lex.t.kind != SW_ID) return;
+    /* Unused call results do not produce diagnostics in CFabric. */
+    int discardable = 0;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "discardableResult")) {
+            discardable = 1;
+            sw_next(&look);
+            p->lex = look;
+        }
+    }
+    if (!discardable && p->lex.t.kind != SW_ID) return;
     const char *word = p->lex.t.text;
     if (!strcmp(word, "public") || !strcmp(word, "internal") ||
         !strcmp(word, "private") || !strcmp(word, "fileprivate")) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)
             sw_die(p->lex.t.line, "expected declaration after access modifier");
+    }
+    if (discardable) {
+        SwLexer look = p->lex;
+        if (look.t.kind == SW_ID && (!strcmp(look.t.text, "mutating") || !strcmp(look.t.text, "static")))
+            sw_next(&look);
+        if (look.t.kind != SW_ID || (strcmp(look.t.text, "func") && strcmp(look.t.text, "init")))
+            sw_die(look.t.line, "@discardableResult requires a function or initializer");
     }
 }
 
