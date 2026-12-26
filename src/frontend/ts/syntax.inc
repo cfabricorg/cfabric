@@ -373,7 +373,8 @@ static void syntax_condition(TsParser *p) {
 }
 
 static bool syntax_variables(TsParser *p, bool loop) {
-    bool hoist = p->hoists && (p->lex.token.kind == TS_VAR || (!loop && p->hoists->depth == 1 && p->has_closures));
+    bool hoist = p->hoists && (p->lex.token.kind == TS_VAR || (!loop && p->hoists->depth == 1 &&
+                 p->has_closures && js_class_file(files[p->file].path)));
     bool constant = take(p, TS_CONST);
     if (!constant && !take(p, TS_LET) && !take(p, TS_VAR)) return false;
     bool first = true;
@@ -573,8 +574,10 @@ static void syntax_statement(TsParser *p) {
         advance(&p->lex);
         take(p, '*');
         TsToken name = name_token(p);
-        hoist_variable(p, name);
-        record_local_function(p, start);
+        if (js_class_file(files[p->file].path)) {
+            hoist_variable(p, name);
+            record_local_function(p, start);
+        }
         skip_parameters_and_body(p);
     } else if (take(p, TS_IF)) {
         syntax_condition(p);

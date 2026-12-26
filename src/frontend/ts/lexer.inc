@@ -301,6 +301,7 @@ static void skip_to_closing(TsParser *p, int open, int close) {
     while (p->lex.token.kind) {
         int kind = p->lex.token.kind;
         if (p->registering && open == '{') {
+            if (kind == TS_VAR) p->saw_var = true;
             if (kind == '(') {
                 if (paren_depth < 32) paren_owner[paren_depth] = (uint16_t)prev_kind;
                 paren_depth++;

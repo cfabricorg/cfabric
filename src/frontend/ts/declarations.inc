@@ -107,8 +107,9 @@ static uint32_t register_callable(TsParser *p, TsToken name, uint32_t class_id, 
     p->saw_arguments = p->saw_receiver = p->saw_await = p->saw_closure = false;
     p->capture_names = 0;
     p->write_names = 0;
-    p->saw_write = false;
+    p->saw_write = p->saw_var = false;
     skip_body(p);
+    functions[id].has_var = p->saw_var;
     functions[id].capture_names = p->capture_names;
     functions[id].write_names = p->write_names;
     functions[id].borrow_params = !p->saw_write && !p->saw_closure && !js_class_file(files[p->file].path);

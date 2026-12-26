@@ -278,7 +278,7 @@ static bool scan_bigint_u64_local(TsParser *p, CfStr target) {
 }
 
 static void declaration(TsParser *p, bool loop) {
-    bool hoisted = p->lex.token.kind == TS_VAR && js_class_file(files[p->file].path);
+    bool hoisted = p->lex.token.kind == TS_VAR;
     bool read_only = take(p, TS_CONST);
     if (!read_only && !take(p, TS_VAR)) expect(p, TS_LET, "'let'");
     do {

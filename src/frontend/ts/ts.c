@@ -103,7 +103,7 @@ typedef struct {
     uint32_t receiver_class, next_variant, result_class;
     uint8_t required;
     uint16_t parameter_properties;
-    bool expression_name;
+    bool expression_name, has_var;
     bool rest, async, generator, contains_await, has_closures, dynamic, arguments, borrow_params;
     uint64_t capture_names;
     uint64_t write_names;
@@ -221,7 +221,7 @@ typedef struct {
     bool generator_body;
     uint32_t resume_label, resume_index;
     bool async_body, saw_await, saw_closure, saw_receiver, saw_arguments, has_closures, in_closure;
-    bool saw_write;
+    bool saw_write, saw_var;
     unsigned borrowed_params;
     uint64_t capture_names;
     uint64_t write_names;

@@ -9,6 +9,7 @@ static void skip_parameters_and_body(TsParser *p) {
     expect(p, '(', "'(' before parameters");
     skip_to_closing(p, '(', ')');
     expect(p, ')', "')' after parameters");
+    if (take(p, ':')) parse_type(p, true, false, false);
     skip_body(p);
 }
 
@@ -34,7 +35,7 @@ static void declare_local_function(TsParser *p, TsToken name) {
 }
 
 static void hoist_js_locals(TsParser *p) {
-    if (!js_class_file(files[p->file].path)) return;
+    if (!js_class_file(files[p->file].path) && !functions[p->core - g_cf.cores].has_var) return;
     TsLexer body = p->lex;
     TsHoists locals = {0};
     p->hoists = &locals;

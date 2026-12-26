@@ -17,6 +17,7 @@ static void save_frame(TsParser *p, TsValue frame, uint32_t state) {
 static TsValue generator_factory(TsParser *p) {
     uint32_t id = callback_core(p, p->lex, 0);
     closures[id].resume = true;
+    functions[id].has_var = functions[p->core - g_cf.cores].has_var;
     functions[id].has_closures = p->has_closures;
     functions[id].class_id = p->method_class;
     if (p->local_count > sizeof(captures)/sizeof(*captures) - capture_count)

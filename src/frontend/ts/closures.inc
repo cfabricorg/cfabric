@@ -107,6 +107,7 @@ static TsValue make_inline_closure(TsParser *p, bool expression_name) {
             TsLocal *local = find_local(p, lex.token.text);
             if (local && !cf_str_eq(local->name, inner)) used[local - p->locals] = true;
         }
+        if (lex.token.kind == TS_VAR) functions[id].has_var = true;
         prev = lex.token.kind;
         advance(&lex);
     }

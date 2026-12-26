@@ -3135,6 +3135,21 @@ def test_module_expressions():
         run(program=exe, stdout="6\n")
 
 
+def test_scoped_var():
+    run("--lang=ts", "-e", """
+        function read(flag: boolean) {
+            console.log(value);
+            if (flag) { var value = 1; } else { var value = 2; }
+            var value;
+            function nested(): number { var value = 3; return value; }
+            return value + nested();
+        }
+        console.log(read(true), read(false));
+        const cb = (n: number) => { if (n) { var x = n; } return x; };
+        console.log(cb(8), cb(0));
+    """, stdout="undefined\nundefined\n4 5\n8 undefined\n")
+
+
 def test_declaration_lists():
     source = """
         var first, count = 1, pair = [count, 2], total = pair[0] + pair[1];
@@ -5330,6 +5345,7 @@ if __name__ == "__main__":
         test_commonjs_placeholders()
         test_commonjs()
         test_wrapped_modules()
+        test_scoped_var()
         test_declaration_lists()
         test_module_expressions()
         test_node_path()
