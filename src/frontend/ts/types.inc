@@ -193,7 +193,8 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         if (!native_spec) {
             if (!binding && cf_str_eq(tok.text, CF_STR_LIT("NodeJS")) && take(p, '.')) {
                 TsToken key = name_token(p);
-                if (cf_str_eq(key.text, CF_STR_LIT("ProcessEnv"))) return TS_TYPE_ANY;
+                if (cf_str_eq(key.text, CF_STR_LIT("ProcessEnv")) ||
+                    cf_str_eq(key.text, CF_STR_LIT("Platform"))) return TS_TYPE_ANY;
                 ts_die(key.line, "unsupported NodeJS type '%.*s'", CF_STR_FMT(key.text));
             }
             if (!binding && cf_str_eq(tok.text, CF_STR_LIT("ReturnType")) && take(p, '<')) {

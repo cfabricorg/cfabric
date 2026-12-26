@@ -3643,6 +3643,10 @@ def test_deno_cli():
 
 def test_process_args():
     run("--lang=ts", "-e", """
+        function platform(value: NodeJS.Platform): boolean { return value === "darwin"; }
+        console.log(platform("darwin"), platform("linux"));
+    """, stdout="true false\n")
+    run("--lang=ts", "-e", """
         process.on("exit", (code) => console.log(code, process.exitCode));
         queueMicrotask(() => console.log("late"));
         process.exit(3);
