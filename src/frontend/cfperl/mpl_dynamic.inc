@@ -325,6 +325,18 @@ static const char *mpl_bytes(MplDynamic *d, MplExpr *e) {
     return mpl_fmt(mpl_known_string(d, e) ? "((Str *)(%s))" : "bytes(%s)", mpl_value(d, e));
 }
 
+/* No concatenated bytes escape a length query. Evaluate each operand
+ * once, keeping the same byte counts for embedded NULs and undef. */
+static const char *mpl_length(MplDynamic *d, MplExpr *e) {
+    if (e->kind == MPL_E_STR) return mpl_fmt("((size_t)%zu)", e->text.len);
+    if (e->kind == MPL_E_OP && MPL_IS(e->text, ".")) {
+        const char *a = mpl_length(d, e->a), *b = mpl_length(d, e->b);
+        return mpl_fmt("(%s+%s)", a, b);
+    }
+    if (mpl_known_string(d, e)) return mpl_fmt("(%s->len)", mpl_bytes(d, e));
+    return mpl_fmt("byte_length(%s)", mpl_value(d, e));
+}
+
 static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     CfStr f = e->text;
     MplExpr *a = e->nargs ? e->args[0] : NULL;
@@ -402,7 +414,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("run_command(%s,%d)", mpl_value(d, a), MPL_IS(f, "qx"));
         }
         if (MPL_IS(f, "scalar")) return mpl_value(d, a);
-        if (MPL_IS(f, "length")) return mpl_fmt("integer(%s->len)", mpl_bytes(d, a));
+        if (MPL_IS(f, "length")) return mpl_fmt("integer(%s)", mpl_length(d, a));
         if (MPL_IS(f, "defined")) return mpl_fmt("integer((%s)!=0)", mpl_value(d, a));
         if (MPL_IS(f, "int")) return mpl_fmt("integer((V)number(%s))", mpl_value(d, a));
     }
@@ -513,7 +525,7 @@ static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
             if (mpl_known_string(d, e->args[0]) || mpl_native_counter(d, e->args[0])) return "1";
             return mpl_fmt("((%s)!=0)", mpl_value(d, e->args[0]));
         }
-        if (MPL_IS(op, "length")) return mpl_fmt("(%s->len!=0)", mpl_bytes(d, e->args[0]));
+        if (MPL_IS(op, "length")) return mpl_fmt("(%s!=0)", mpl_length(d, e->args[0]));
         if (MPL_IS(op, "scalar")) return mpl_condition(d, e->args[0]);
     }
     if (mpl_is_list(e)) return mpl_fmt("((%s)->len!=0)", mpl_items(d, e));

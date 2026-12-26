@@ -86,6 +86,15 @@ static Str *bytes(V v) {
     s->len = snprintf((char *)(s+1), 32, "%lld", (long long)(v >> 1));
     return s;
 }
+/* length() only needs the decimal width, not an owned conversion. */
+static size_t byte_length(V v) {
+    if (!(v & 1)) return bytes(v)->len;
+    V n = v >> 1;
+    size_t width = 1;
+    if (n < 0) { width++; n = -n; }
+    while (n >= 10) { n /= 10; width++; }
+    return width;
+}
 /* Consumed immediately by a single C call. Do not retain across calls. */
 static const char *cstr(V v) {
     Str *s = bytes(v);

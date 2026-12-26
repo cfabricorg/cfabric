@@ -1153,6 +1153,14 @@ def check(tmp):
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    lengths = write(tmp, "lengths.pl", r"""
+        my @a = (0, 10, -123, "a\0b", undef);
+        for my $v (@a) { print length($v), length("[" . $v . "]"), " "; }
+        my $n = 9;
+        if (length("" . $n++)) { print $n; }
+        print length(undef . "");
+    """)
+    streams(lengths, "", "13 24 46 35 02 100", "")
     line_types = write(tmp, "line_types.pl", r"""
         my $pat = "a";
         while (my $line = <STDIN>) {
