@@ -22,6 +22,17 @@ All notable changes to CFabric are recorded here. The format follows
 
 ### Added
 
+- **V frontend: the Vinix kernel compiles to an object file.** x86-64
+  `asm volatile amd64 { … }` blocks (register/memory/flags operands,
+  `rip`-relative operands, numeric and named labels), freestanding C
+  header bridges (textual `#define`/enum constant fallback when host
+  probes cannot compile kernel headers, hosted-preamble skipping for
+  shadowed headers, extern declarations for V-only `fn C.` functions),
+  by-value C struct eightbyte expansion for foreign parameters and
+  exports, and whole-program fixes for large multi-module inputs
+  (array descriptors, mutable arguments, address-of paths, or-block
+  discards). See "Compiling Vinix" in
+  [src/frontend/v/ROADMAP.md](src/frontend/v/ROADMAP.md#compiling-vinix).
 - **Sega Saturn target (`--arch=saturn`)**: a new Hitachi **SH-2 (SH7604)**
   backend (`src/arch/bitstream_sh2.c`, `sh2_enc.c`) emitting 16-bit
   big-endian SuperH code with delay-slot branches, hardware multiply and

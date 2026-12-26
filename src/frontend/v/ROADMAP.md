@@ -1098,6 +1098,28 @@ The fixed byte arrays in the Base64 datablock unions share storage with the
 corresponding integer fields.
 VTK's terminal backend uses C types and constants from system headers.
 
+## Compiling Vinix
+
+CFabric compiles the [Vinix](https://github.com/vinixorg/vinix) kernel
+(x86-64) to a relocatable object. Use the Makefile-filtered source tree
+from a native Vinix build (`make -C kernel obj/blob.c.o` generates
+`kernel/obj/vsrc`, which excludes files for other architectures), then:
+
+```sh
+VROOT=/path/to/vinix/build-tools/v-kernel ./cfabric --lang=v -c -o vinix.o \
+    -I vinix/kernel/c -I vinix/kernel/c/lwip/include \
+    -I vinix/kernel/freestnd-c-hdrs -I vinix/kernel \
+    vinix/kernel/obj/vsrc
+```
+
+This exercises x86-64 `asm volatile amd64 { … }` blocks (register,
+memory and flags operands, `rip`-relative operands, and numeric or
+named labels), freestanding C header bridges, and by-value C struct
+arguments and exports. Scope is the kernel object only: linking the
+full kernel image additionally needs V-mangled alias symbols for the
+few V functions that Vinix C code references directly
+(`event__trigger`, `krandom__fill`, `time__monotonic_ns`).
+
 ## Upstream tests
 
 Large V programs lower completed functions in batches so they can exceed
@@ -1157,8 +1179,10 @@ compiler diagnostics, and tooling.
    multiple select arms and preserve the original lock when converting
    shared structs to shared interfaces. Cover each change with upstream
    tests.
-2. **C interoperability.** Extend the C ABI to by-value structs and
-   richer callback signatures.
+2. **C interoperability.** By-value structs already expand across the
+   C ABI for foreign parameters and exports; extend that to results
+   and richer callback signatures, and emit V-mangled aliases for
+   functions that C code references directly (see "Compiling Vinix").
 3. **V strings and data.** Improve slice aliasing and array ownership
    across calls. Extend constant initializers and interpolation formats.
    Keep conversions to C strings and pointers explicit.
