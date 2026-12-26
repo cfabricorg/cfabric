@@ -4941,6 +4941,11 @@ static void mb_grow_copy(char **buf, size_t *len, size_t *cap, const char *s, si
     (*buf)[*len] = '\0';
 }
 
+static bool macro_raw_id(const char *p) {
+    return p[0] == 'r' && p[1] == '#' &&
+           (isalpha((unsigned char)p[2]) || p[2] == '_');
+}
+
 /* Recognize the declaration prefix without consuming ordinary pub items. */
 static const char *macro_decl_name(const char *p) {
     if (!strncmp(p, "pub", 3)) {
@@ -5002,6 +5007,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             const char *start = p;
             p = decl ? decl : p + 12;
             while (isspace((unsigned char)*p)) p++;
+            if (macro_raw_id(p)) p += 2;
             const char *ns = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t nl = (size_t)(p - ns);
@@ -5080,6 +5086,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         }
         /* Check if current identifier matches a macro call `name!(...)` */
         if (isalpha((unsigned char)*p) || *p == '_') {
+            const char *original = p;
+            if (macro_raw_id(p)) p += 2;
             const char *is = p;
             while (isalnum((unsigned char)*p) || *p == '_') p++;
             size_t il = (size_t)(p - is);
@@ -5120,7 +5128,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         }
                     }
                     if (matched < 0) {
-                        mb_grow_copy(&out, &olen, &ocap, is, (size_t)(p - is));
+                        mb_grow_copy(&out, &olen, &ocap, original, (size_t)(p - original));
                         continue;
                     }
                     const RsMacroRule *r = &rules[matched];
@@ -5154,7 +5162,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     continue;
                 }
             }
-            mb_grow_copy(&out, &olen, &ocap, is, il);
+            mb_grow_copy(&out, &olen, &ocap, original, (size_t)(p - original));
             continue;
         }
         mb_grow_copy(&out, &olen, &ocap, p, 1);

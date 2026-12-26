@@ -992,6 +992,14 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! r#try { ($x:expr) => { $x + 1 }; }
+        fn main() -> i32 {
+            let r#type = 20;
+            println!("{}", r#try!(r#type) + try!(20));
+            0
+        }
+    """, "42")
+    run_rs("""
         pub macro twice($x:expr) { ($x) * 2 }
         pub(crate) macro choose {
             () => { 2 },
