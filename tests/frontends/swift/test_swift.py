@@ -314,6 +314,28 @@ print(store.read(input).title)
 
 
 def check_dictionary_layout():
+    source = """struct Context {
+    struct Revision {
+        let providerState: [String: JSONValue]?
+        let entries: [Int: Entry]
+    }
+}
+enum JSONValue { case integer(Int) }
+struct Entry { let value: Int }
+let row = Context.Revision(providerState: ["key": JSONValue.integer(42)], entries: [1: Entry(value: 13)])
+let state = row.providerState!
+switch state["key"]! {
+case .integer(let n): print(n)
+}
+print(row.entries[1]!.value)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n13\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("[Int: Entry]", "[Double: Entry]"))
+    assert r.returncode > 0 and "unsupported dictionary key type" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "struct Table { let values: [String: Missing]? }")
+    assert r.returncode > 0 and "unknown type 'Missing'" in r.stderr, r.stderr
+
     source = """struct Record {
     let run: Event
     let name: String

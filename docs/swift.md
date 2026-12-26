@@ -115,6 +115,10 @@ an entry. The subset includes `count`, `isEmpty`, `removeValue(forKey:)`,
 `removeAll()` and iteration over `values`. `Array(d.values)` captures a
 snapshot for iteration and does not provide general array operations.
 
+A stored struct field can refer to a dictionary value type declared later,
+including in another file. For example, `let state: [String: JSONValue]?`
+can precede the declaration of `JSONValue`. The key type must already be known.
+
 Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.

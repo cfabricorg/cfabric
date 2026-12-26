@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentConversationContext.swift:16` uses `[String: JSONValue]?` before the declaration of `JSONValue`. |
+| MaiCore | 147 | `AgentDebugLog.swift:6` uses Foundation’s `URL` type. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -57,8 +57,11 @@ also rejects extensions on a known actor.
    compares the unchanged array against Apple Swift with reduced models
    and stand-ins for `recallDefinition` and `messagesParameter`. The declaration
    pass also accepts the nested struct and enum at lines 556 and 672.
-   Later declarations still block checking the closure's schema edits. The initializer in `PluginRegistry.swift` also uses
-   default arguments. `AgentModels.swift:13` needs string-literal conversion
+   CFabric defers the value type of `[String: JSONValue]?` in
+   `AgentConversationContext.swift:16` until field layout. The build stops
+   before checking the closure's schema edits or resolving the full
+   recursive `JSONValue` model. The initializer in `PluginRegistry.swift`
+   also uses default arguments. `AgentModels.swift:13` needs string-literal conversion
    to `ProviderID`. Other failures include failable initializers,
    raw strings and generic static methods.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)

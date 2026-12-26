@@ -238,7 +238,7 @@ typedef struct {
     int pending_layout, laying_out;
     struct {
         char name[48];
-        int line, optionals, array;
+        int line, optionals, array, dict_key;
     } deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];

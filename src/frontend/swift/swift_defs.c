@@ -620,17 +620,28 @@ static int sw_derivable_field(SwiftParser *p, int type, int coding) {
  * until layout, without inserting a provisional type into the type table. */
 static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
     SwLexer look = p->lex;
-    int array = look.t.kind == SW_SYM && !strcmp(look.t.text, "[");
-    if (array) sw_next(&look);
+    int bracketed = look.t.kind == SW_SYM && !strcmp(look.t.text, "[");
+    int dict_key = -1;
+    if (bracketed) sw_next(&look);
     SwToken token = look.t;
-    if (token.kind != SW_ID || sw_named_type(p, token.text) >= 0 ||
+    if (token.kind != SW_ID) return sw_parse_type(p);
+    sw_next(&look);
+    if (bracketed && look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+        dict_key = sw_named_type(p, token.text);
+        if (dict_key < 0) return sw_parse_type(p);
+        sw_next(&look);
+        token = look.t;
+        if (token.kind != SW_ID) return sw_parse_type(p);
+        sw_next(&look);
+    }
+    int array = bracketed && dict_key < 0;
+    if (sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
         !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);
     if (strlen(token.text) >= sizeof(sd->deferred[i].name))
         sw_die(token.line, "type name is too long");
-    sw_next(&look);
-    if (array) {
+    if (bracketed) {
         if (look.t.kind != SW_SYM || strcmp(look.t.text, "]")) return sw_parse_type(p);
         sw_next(&look);
     }
@@ -644,13 +655,14 @@ static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
     }
     if (sd->deferred[i].line) {
         if (strcmp(sd->deferred[i].name, token.text) || sd->deferred[i].optionals != depth ||
-            sd->deferred[i].array != array)
+            sd->deferred[i].array != array || sd->deferred[i].dict_key != dict_key)
             sw_die(token.line, "initializer type differs from field '%s'", sd->fields[i].name);
     } else {
         strcpy(sd->deferred[i].name, token.text);
         sd->deferred[i].line = token.line;
         sd->deferred[i].optionals = depth;
         sd->deferred[i].array = array;
+        sd->deferred[i].dict_key = dict_key;
     }
     return -1;
 }
@@ -668,6 +680,8 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
             if (sw_is_protocol(p, type) && p->protocols[p->types[type].ref].nassocs)
                 sw_die(sd->deferred[i].line, "protocol with associated types cannot be stored");
             if (sd->deferred[i].array) type = sw_array_type(p, type, sd->deferred[i].line);
+            if (sd->deferred[i].dict_key >= 0)
+                type = sw_dict_type(p, sd->deferred[i].dict_key, type, sd->deferred[i].line);
             for (int j = 0; j < sd->deferred[i].optionals; j++)
                 type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
             sd->fields[i].type = type;
