@@ -203,7 +203,7 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     }
     const CfPkgTomlValue *package = package_entry->value;
     static const char *allowed[] = {"name", "version", "language", "kind",
-                                    "build", "toolchain", "pkg-config", NULL};
+                                    "build", "toolchain", "pkg-config", "frameworks", NULL};
     for (size_t i = 0; i < package->as.table.count; i++) {
         CfPkgTomlEntry *entry = &package->as.table.entries[i];
         int ok = 0;
@@ -298,6 +298,23 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
             if (!*name || *name == '-' || strpbrk(name, "\r\n") ||
                 strspn(name, " \t,") == strlen(name)) {
                 fail(ctx, pc->line, pc->column, "invalid package.pkg-config entry '%s'", name);
+                return 0;
+            }
+        }
+    }
+    CfPkgTomlEntry *fw = find_entry(package, "frameworks");
+    if (fw) {
+        if (manifest->use_cc || manifest->use_make || manifest->use_configure ||
+            manifest->use_meson || manifest->use_cmake || manifest->use_cargo) {
+            fail(ctx, fw->line, fw->column, "package.frameworks requires the cfabric toolchain");
+            return 0;
+        }
+        if (!extract_string_array(ctx, fw->value, "package.frameworks",
+                                  &manifest->frameworks, &manifest->framework_count))
+            return 0;
+        for (size_t i = 0; i < manifest->framework_count; i++) {
+            if (!cfpkg_valid_package_name(manifest->frameworks[i])) {
+                fail(ctx, fw->line, fw->column, "invalid framework name '%s'", manifest->frameworks[i]);
                 return 0;
             }
         }
@@ -1434,6 +1451,9 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     for (size_t i = 0; i < manifest->pkg_config_count; i++)
         free(manifest->pkg_config[i]);
     free(manifest->pkg_config);
+    for (size_t i = 0; i < manifest->framework_count; i++)
+        free(manifest->frameworks[i]);
+    free(manifest->frameworks);
     free(manifest->build_script_path);
     free(manifest->bin_name);
     free(manifest->bin_path);

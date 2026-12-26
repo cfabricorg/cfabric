@@ -1,0 +1,9 @@
+[package]
+name = "Dice"
+version = "0.1.0"
+language = "swift"
+frameworks = ["Security"]
+
+[[bin]]
+name = "Dice"
+path = "dice.swift"

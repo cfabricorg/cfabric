@@ -3920,6 +3920,12 @@ static int build_with_packages(const CfPkgProvider *provider, const CfPkgBuildRe
             profile.flags[profile.flag_count++] = "--pkg";
             profile.flags[profile.flag_count++] = m->pkg_config[j];
         }
+        if (!request->check_only && !strcmp(request->build_kind, "bin")) {
+            for (size_t j = 0; j < m->framework_count; j++) {
+                profile.flags[profile.flag_count++] = "-framework";
+                profile.flags[profile.flag_count++] = m->frameworks[j];
+            }
+        }
     }
     CfPkgBuildRequest build = *request;
     build.profile = &profile;
@@ -3953,8 +3959,14 @@ static int do_build(const CfPkgManifest *manifest,
         check_only = 1;
     }
     size_t pkg_count = 0;
-    for (size_t i = 0; i < graph->node_count; i++)
-        pkg_count += graph->nodes[i].manifest->pkg_config_count;
+    for (size_t i = 0; i < graph->node_count; i++) {
+        const CfPkgManifest *m = graph->nodes[i].manifest;
+        if (m->framework_count && strcmp(backend, "native")) {
+            errorf("package.frameworks requires a native target");
+            return 1;
+        }
+        pkg_count += m->pkg_config_count + m->framework_count;
+    }
     if (pkg_count && strcmp(backend, "native")) {
         errorf("package.pkg-config requires a native target");
         return 1;

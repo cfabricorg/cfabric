@@ -3685,11 +3685,28 @@ def test_watch_workspace_members():
             proc.wait(timeout=10)
 
 
+def test_frameworks():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for name in ("cfabric.toml", "dice.swift"):
+            shutil.copy(ROOT / "examples/swift" / name, root)
+        if sys.platform == "darwin":
+            r = run(["check"], root)
+            assert r.returncode == 0, r.stderr
+            r = run(["run"], root)
+            assert r.returncode == 0 and int(r.stdout) in range(1, 7), r.stderr
+        manifest = root / "cfabric.toml"
+        manifest.write_text(manifest.read_text().replace("Security", "-bad"))
+        r = run(["check"], root)
+        assert r.returncode != 0 and "invalid framework name" in r.stderr, r.stderr
+
+
 def main():
     if not CFPKG.is_file():
         print(f"missing cfpkg binary: {CFPKG} (run: make cfpkg)", file=sys.stderr)
         return 1
     tests = [
+        test_frameworks,
         test_version,
         test_help,
         test_help_command,
