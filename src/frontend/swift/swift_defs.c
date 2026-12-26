@@ -1324,6 +1324,48 @@ static void sw_resolve_extensions(SwiftParser *p) {
     p->lex = saved;
 }
 
+/* Reserve a core immediately but leave the signature untouched until the
+ * parameter and result types have complete layouts across all files. */
+static void sw_defer_class_member(SwiftParser *p, SwFunc *m, const char *name, int line) {
+    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many class methods");
+    sw_store_callable(m, name, g_cf.core_count++, NULL, NULL, 0, 0, 0);
+    m->body_pos = p->lex.pos;
+    m->body_line = p->lex.line;
+    m->body_tok = p->lex.t;
+    sw_expect_sym(p, "(");
+    while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+        sw_next(&p->lex);
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+}
+
+static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
+    if (cd->from_generic) return;
+    SwLexer saved = p->lex;
+    for (int i = cd->has_init ? -1 : 0; i < cd->nmethods; i++) {
+        SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
+        if (m->is_generic || m->is_getter) continue;
+        p->lex.pos = m->body_pos;
+        p->lex.line = m->body_line;
+        p->lex.t = m->body_tok;
+        unsigned nparams = 0;
+        m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
+                                     m->body_line, &m->nil_defaults, NULL);
+        m->nparams = (int)nparams;
+        m->has_result = p->sig_has_result;
+        if (m->flat_arity + 1 > MAX_CALL_ARGS)
+            sw_die(m->body_line, "too many flattened parameters in method '%s'", m->name);
+        if (i < 0 && m->has_result) sw_die(m->body_line, "init cannot declare a return type");
+        if (i < 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT)
+            sw_die(m->body_line, "async or throwing initializers are unsupported");
+        m->body_pos = p->lex.pos;
+        m->body_line = p->lex.line;
+        m->body_tok = p->lex.t;
+        sw_expect_sym(p, "{");
+    }
+    p->lex = saved;
+}
+
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);
@@ -1362,6 +1404,8 @@ void sw_resolve_protocols(SwiftParser *p) {
     }
     sw_resolve_extensions(p);
     sw_resolve_functions(p);
+    for (int i = 0; i < p->class_count; i++)
+        sw_resolve_class_members(p, &p->classes[i]);
     for (int i = 0; i < p->struct_count; i++)
         sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
@@ -1752,24 +1796,8 @@ void sw_class_def(SwiftParser *p) {
                                           (int)(cd - p->classes), -1, 0, iline);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            unsigned defaults;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults, NULL);
-            if (flat + 1 > MAX_CALL_ARGS)
-                sw_die(iline, "too many flattened parameters in init of '%s'", cd->name);
-            if (ret_type != 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))
-                sw_die(iline, "init cannot declare a return type");
             cd->has_init = 1;
-            sw_store_callable(&cd->init, "init", g_cf.core_count++, params, ptypes,
-                              nparams, 0, flat);
-            if (p->types[ret_type].kind == SW_T_EFFECT_RESULT)
-                sw_die(iline, "async or throwing initializers are unsupported");
-            cd->init.nil_defaults = defaults;
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
+            sw_defer_class_member(p, &cd->init, "init", iline);
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
             sw_next(&p->lex);
@@ -1788,20 +1816,7 @@ void sw_class_def(SwiftParser *p) {
                                           cd->nmethods - 1, 0, mline);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            unsigned defaults;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults, NULL);
-            if (flat + 1 > MAX_CALL_ARGS)
-                sw_die(mline, "too many flattened parameters in method '%s'", mname);
-            SwFunc *m = &cd->methods[cd->nmethods++];
-            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
-                              nparams, ret_type, flat);
-            m->nil_defaults = defaults;
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
+            sw_defer_class_member(p, &cd->methods[cd->nmethods++], mname, mline);
         } else {
             sw_die(p->lex.t.line,
                    "expected a field, init or func in class '%s'", cd->name);
@@ -2465,14 +2480,11 @@ void sw_class_functions(SwiftParser *p) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            unsigned defaults;
-            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, iline, &defaults, NULL);
-            sw_check_callable_sig(&cd->init, ptypes, nparams, ret_type, iline);
-            sw_emit_class_callable(p, cd, &cd->init, params, ptypes, nparams, iline, -1);
+            SwFunc *m = &cd->init;
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes, m->nparams, iline, -1);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
@@ -2488,15 +2500,10 @@ void sw_class_functions(SwiftParser *p) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            unsigned defaults;
-            (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults, NULL);
-            m->has_result = p->sig_has_result;
-            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
-            sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline, -1);
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            sw_emit_class_callable(p, cd, m, m->pnames, m->ptypes, m->nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
         } else {
             sw_die(p->lex.t.line, "expected a field, init or func in class '%s'",

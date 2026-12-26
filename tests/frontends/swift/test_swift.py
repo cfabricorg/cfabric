@@ -237,6 +237,24 @@ print(run(accept))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_class_signatures():
+    source = """final class Store {
+    var id: Int
+    init(_ row: Row) { self.id = row.id }
+    func read(_ row: Row) -> Row { row }
+}
+struct Row { let id: Int; let title: String }
+let input = Row(id: 7, title: "test")
+let store = Store(input)
+print(store.id)
+print(store.read(input).title)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\ntest\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("init(_ row: Row)", "init(_ row: Row) -> Int"))
+    assert r.returncode != 0 and "init cannot declare a return type" in r.stderr, r.stderr
+
+
 def check_dictionary_layout():
     source = """struct Record {
     let run: Event
@@ -1387,6 +1405,7 @@ def run_fast_tier(s2_cases):
     check_uuid_sets()
     check_string_sets()
     check_function_references()
+    check_class_signatures()
     check_dictionary_layout()
     check_dictionaries()
     check_json_encoder()

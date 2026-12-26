@@ -36,8 +36,8 @@ Pass consecutive Swift paths in declaration order, for example
 `./cfabric -o app Index.swift main.swift`. The driver reads up to 256 files
 (4 MiB combined) into one compilation unit. A struct field can refer to
 a later named type directly, as an optional or as an array element.
-Concrete struct methods, getters, static methods and free functions can
-refer to later types in their signatures. Other declarations, including
+Concrete struct methods and getters, class methods and initializers,
+static methods and free functions can refer to later types in their signatures. Other declarations, including
 generic signatures, can require dependencies to appear first. Recursive value layouts are rejected.
 Diagnostics identify the original path and line. Use `--` before program
 arguments that end in `.swift`. This mode shares a single visibility scope
