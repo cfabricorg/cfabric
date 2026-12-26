@@ -1057,7 +1057,8 @@ static void duplicate(ForthStack *stack, unsigned depth, ForthToken token) {
 
 static void require_hosted(ForthToken token) {
     if ((g_cf.cli_flags & (CLI_BARE_METAL | CLI_VERILOG)) ||
-        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_RV64))
+        (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64 &&
+         g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32))
         cf_die(token.line, "tforth: '%.*s' requires a hosted native target", CF_STR_FMT(token.text));
 }
 
@@ -1281,7 +1282,25 @@ static void emit_operator(ForthBody *body, ForthToken token, ForthTokenKind prim
     ForthValue right = pop_type(&body->stack, FORTH_I64, token);
     ForthValue left = pop_type(&body->stack, FORTH_I64, token);
     ForthValue result = new_value(body, primitive >= FORTH_EQ ? FORTH_BOOL : FORTH_I64, token);
-    if (primitive <= FORTH_MOD) require_checked_arithmetic(token);
+    if (primitive <= FORTH_MOD && !body->direct && g_cf.target_arch == ARCH_RV32) {
+        /* RV32 lowers long long to two limbs. Check before the operation:
+         * a trap on either individual limb would reject valid carries. */
+        require_hosted(token);
+        emit("{ long long a = __tf_v%u, b = __tf_v%u;\n"
+             "long long max = 9223372036854775807LL, min = -max - 1LL;\n", left.id, right.id);
+        if (primitive == FORTH_ADD)
+            emit("if ((b > 0 && a > max - b) || (b < 0 && a < min - b)) abort();\n");
+        else if (primitive == FORTH_SUB)
+            emit("if ((b < 0 && a > max + b) || (b > 0 && a < min + b)) abort();\n");
+        else if (primitive == FORTH_MUL)
+            emit("unsigned long long x = a, y = b, limit = max;\n"
+                 "if (a < 0) x = 0ULL - x;\nif (b < 0) y = 0ULL - y;\n"
+                 "if ((a < 0) != (b < 0)) limit = limit + 1ULL;\n"
+                 "if (y && x > limit / y) abort();\n");
+        else
+            emit("if (b == 0 || (a == min && b == -1LL)) abort();\n");
+        emit("}\n");
+    } else if (primitive <= FORTH_MOD) require_checked_arithmetic(token);
     if (body->direct) {
         static const uint8_t arithmetic[] = {OP_ADD, OP_SUB, OP_MUL, OP_SDIV, OP_SMOD};
         static const uint8_t comparisons[] = {CC_EQ, CC_NE, CC_LT, CC_LE, CC_GT, CC_GE};
