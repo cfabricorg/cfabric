@@ -140,7 +140,7 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
         uint8_t e[24] = {0};
         link_store(e, name_off, 4, be);
         e[is64 ? 4 : 12] = info;
-        if (t->machine == CF_LINK_EM_S390) e[5] = s->visibility;
+        e[is64 ? 5 : 13] = s->visibility;
         link_store(e + (is64 ? 6 : 14), shndx, 2, be);
         link_store(e + (is64 ? 8 : 4), s->addr, is64 ? 8 : 4, be);
         link_store(e + (is64 ? 16 : 8), s->size, is64 ? 8 : 4, be);
