@@ -580,9 +580,12 @@ S2 additions:
   default field values and construction beyond the instance bounds are
   diagnosed. There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
-- Arrays of `String`, `Bool`, `UInt64`, `UUID` and concrete struct values use
-  immutable storage in the field arena. They support indexing, `count`,
-  `isEmpty`, iteration, printing and equality for equatable elements.
+- Arrays of `String`, `Bool`, `UInt64`, `UUID`, file `URL`, concrete structs and
+  enums use immutable storage in the field arena. They support indexing,
+  `count`, `isEmpty`, iteration and equality for equatable elements. An enum
+  can contain an array of its own type, such as `case branch([Tree])`.
+  Recursive enum values support traversal through pattern matching.
+  Printing and synthesized comparisons of recursive enums are unsupported.
   A typed empty array can use `[]`. Only integer arrays support mutation.
 - arrays (S6a/S6b/S6c/S6d/S6e/S6f): bounded `[Int]` values, array literals such as
   `[1, 2, 3]`, explicit `[Int]` annotations, `.count`, dynamic subscript reads

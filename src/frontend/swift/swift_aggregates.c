@@ -1287,6 +1287,9 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     if (sw_is_enum(p, type) && p->enums[p->types[type].ref].has_payload) {
         SwEnum *en = &p->enums[p->types[type].ref];
         if (!en->equatable) sw_die(line, "enum payload comparison requires Equatable");
+        if (en->emitting_equality)
+            sw_die(line, "recursive enum equality is unsupported for '%s'", en->name);
+        en->emitting_equality = 1;
         /* Only the selected case has valid payload words. In particular a
          * string address can overlap an integer in a different case. */
         unsigned result = sw_new_slot(p->core);
@@ -1315,6 +1318,7 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
         }
         sw_write_slot(result, sw_const(1));
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        en->emitting_equality = 0;
         return sw_read_slot(result);
     }
     if (sw_is_struct(p, type) && p->structs[p->types[type].ref].equatable) {

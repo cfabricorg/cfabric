@@ -58,8 +58,11 @@ also rejects extensions on a known actor.
    CFabric defers the value type of `[String: JSONValue]?` in
    `AgentConversationContext.swift:16` until field layout. The build stops
    before checking the closure's schema edits or resolving the full
-   recursive `JSONValue` model. The initializer in `PluginRegistry.swift`
-   also uses default arguments. The probe compares the
+   recursive `JSONValue` model. A separate probe takes the seven case
+   declarations from `AgentModels.swift` and sums integers in nested
+   arrays and objects. It omits conformances and custom methods. The full
+   enum still needs recursive equality, single-value encoding and decoding.
+   The initializer in `PluginRegistry.swift` also uses default arguments. The probe compares the
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
    declarations from `AgentModels.swift` against Apple Swift. It checks
    string literals, description, JSON bytes, dictionary lookup, set

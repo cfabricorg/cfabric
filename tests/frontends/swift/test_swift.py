@@ -764,6 +764,35 @@ print(w.take(k) ?? -1)
         assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
 
 
+def check_enum_arrays():
+    source = """enum Tree {
+    case leaf(Int)
+    case branch([Tree])
+}
+func total(_ tree: Tree) -> Int {
+    switch tree {
+    case .leaf(let n): return n
+    case .branch(let children):
+        var sum = 0
+        for child in children { sum = sum + total(child) }
+        return sum
+    }
+}
+let tree = Tree.branch([.branch([.leaf(1)]), .branch([]), .leaf(41)])
+print(total(tree))
+enum Token: Equatable { case text(String), number(Int) }
+let tokens = [Token.text("one"), Token.number(2)]
+print(tokens == [Token.text("one"), Token.number(2)])
+print(tokens == [Token.text("two"), Token.number(2)])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\ntrue\nfalse\n", (r.stdout, r.stderr)
+    for expr in ("tree", "tree == tree"):
+        bad = source.replace("enum Tree {", "enum Tree: Equatable {") + "print(" + expr + ")"
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "recursive enum" in r.stderr, r.stderr
+
+
 def check_enum_defaults():
     source = """struct Goal {
     enum Status: String { case paused, active }
@@ -2460,6 +2489,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_enum_arrays()
     check_enum_defaults()
     check_struct_capacity()
     check_function_capacity()

@@ -297,6 +297,7 @@ typedef struct {
     int has_payload;
     int payload_nvals;
     int string_raw, coding_key, codable, equatable, decl_line;
+    int emitting_print, emitting_equality;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];

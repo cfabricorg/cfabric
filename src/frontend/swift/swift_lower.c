@@ -903,6 +903,8 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     if (t->kind != SW_T_ENUM) sw_die(line, "cannot print this Swift type");
     /* Payload-free and payload enums print the case name and its values. */
     SwEnum *en = &p->enums[t->ref];
+    if (en->emitting_print) sw_die(line, "printing recursive enum '%s' is unsupported", en->name);
+    en->emitting_print = 1;
     uint32_t done = cf_new_label(line);
     for (int ci = 0; ci < en->ncases; ci++) {
         SwEnumCase *ec = &en->cases[ci];
@@ -948,6 +950,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         }
     }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
+    en->emitting_print = 0;
 }
 
 

@@ -104,6 +104,37 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
+def compare_json_payloads(sources, tmp):
+    source = (sources / "AgentModels.swift").read_text()
+    start = source.index("  case object(", source.index("public enum JSONValue:"))
+    end = source.index("\n  public init(", start)
+    # Isolate the original case list from the custom encoder and decoder.
+    main = tmp / "main.swift"
+    main.write_text("enum JSONValue {\n" + source[start:end] + """}
+func total(_ value: JSONValue) -> Int {
+    switch value {
+    case .integer(let n): return n
+    case .array(let items):
+        var sum = 0
+        for item in items { sum = sum + total(item) }
+        return sum
+    case .object(let map):
+        var sum = 0
+        for item in map.values { sum = sum + total(item) }
+        return sum
+    default: return 0
+    }
+}
+let row = JSONValue.array([.integer(20), .null, .integer(1)])
+let table = JSONValue.object(["row": row, "n": .integer(10)])
+print(total(.array([row, table, .array([])])))
+""")
+    reference, result = compare_output(main, tmp, "json-payloads")
+    if result != reference or result != ["52"]:
+        raise SystemExit(f"JSONValue traversal mismatch: expected {reference!r}, got {result!r}")
+    print("JSONValue cases with a recursive traversal matched swiftc", flush=True)
+
+
 def compare_provider_models(sources, tmp):
     source = (sources / "AgentModels.swift").read_text()
     start = source.index("public struct ProviderID:")
@@ -393,6 +424,7 @@ def main():
         compare_record(core, tmp)
         compare_goal_prompt(core, tmp)
         compare_provider_models(core, tmp)
+        compare_json_payloads(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
