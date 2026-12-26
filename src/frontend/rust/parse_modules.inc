@@ -842,19 +842,8 @@ static int mg_lookup_path(int from_module, const char *const *segs,
                           char *err, size_t errsz);
 static int mg_visible(unsigned vis, int home, int from_module);
 
-/* Macro bindings remain separate from value and type declarations. An
- * explicit use may bring both a normal item and a macro into scope. */
-static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
-    if (use->is_glob || !use->seg_count) return false;
+static bool mg_import_macro_from(RsModule *mod, RsMgUse *use, int target, bool through_glob) {
     size_t last = use->seg_count - 1;
-    int target = use->module;
-    if (last) {
-        char err[192];
-        RsMgResolved path;
-        if (mg_lookup_path(use->module, use->segs, use->lens, last, &path,
-                           err, sizeof(err)) != 1 || path.kind != RS_MG_ITEM_MODULE) return false;
-        target = path.target_module;
-    }
     RsMacroScope *source = &s_mg.modules[target]->macros;
     RsMacroScope *dest = &s_mg.modules[use->module]->macros;
     RsMacroRule *rules = NULL;
@@ -881,11 +870,41 @@ static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
         rule.reexport = true;
         rules[n++] = rule;
     }
+    if (!rules && last && !through_glob) {
+        /* A private value or module may shadow another value, while a
+         * public glob still supplies the macro namespace. */
+        for (int i = 0; i < s_mg.use_count; i++) {
+            RsMgUse *glob = &s_mg.uses[i];
+            if (!glob->is_glob || glob->module != target ||
+                !mg_visible(glob->pub_vis, target, use->module)) continue;
+            RsMgResolved path;
+            char err[192];
+            if (mg_lookup_path(target, glob->segs, glob->lens, glob->seg_count,
+                               &path, err, sizeof(err)) == 1 && path.kind == RS_MG_ITEM_MODULE &&
+                mg_import_macro_from(mod, use, path.target_module, true)) return true;
+        }
+    }
     if (!rules) return false;
     dest->rules = rules;
     dest->count = n;
     use->has_macro = true;
     return true;
+}
+
+/* Macro bindings remain separate from value and type declarations. An
+ * explicit use may bring both a normal item and a macro into scope. */
+static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
+    if (use->is_glob || !use->seg_count) return false;
+    size_t last = use->seg_count - 1;
+    int target = use->module;
+    if (last) {
+        char err[192];
+        RsMgResolved path;
+        if (mg_lookup_path(use->module, use->segs, use->lens, last, &path,
+                           err, sizeof(err)) != 1 || path.kind != RS_MG_ITEM_MODULE) return false;
+        target = path.target_module;
+    }
+    return mg_import_macro_from(mod, use, target, false);
 }
 
 static void mg_scan_module(RsModule *mod, int module_id) {
@@ -1400,7 +1419,8 @@ static void mg_resolve_imports(RsModule *mod) {
             int rc = mg_lookup_path(use->module, use->segs, use->lens,
                                     use->seg_count, &target, error,
                                     sizeof(error));
-            if (rc == 0 && use->has_macro) {
+            if (rc <= 0 && !use->has_macro) (void)mg_import_macro(mod, use);
+            if (rc <= 0 && use->has_macro) {
                 use->resolved = 1;
                 progress++;
                 remaining--;

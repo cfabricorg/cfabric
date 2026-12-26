@@ -1721,6 +1721,16 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in {
+            "main.rs": "mod defs; mod prelude; use prelude::value; fn main() -> i32 { value!() - 42 }",
+            "defs.rs": "pub macro value() { 42 }",
+            "prelude.rs": "mod value {} pub use crate::defs::*;",
+        }.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+
     run_rs("""
         mod api {
             pub fn map() -> i32 { 40 }
