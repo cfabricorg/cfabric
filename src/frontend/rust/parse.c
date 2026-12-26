@@ -5435,7 +5435,7 @@ static const char *macro_decl_name(const char *p) {
 }
 
 static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope) {
-    if (!strstr(src, "macro") && !strstr(src, "cfg_select!") && (!scope->count || !strchr(src, '!'))) return src;
+    if (!strstr(src, "macro") && !strstr(src, "cfg_select!") && !strstr(src, "cfg") && (!scope->count || !strchr(src, '!'))) return src;
     /* Inherited rules are immutable. Allocate a private table on first write. */
     RsMacroRule *rules = scope->rules;
     size_t rule_count = scope->count;
@@ -5500,6 +5500,28 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
              * bodies. They must not replace the frontend implementations. */
             if (builtin) enabled = 0;
             p += mcur(&attrs)->span.pos;
+            /* A disabled item macro must disappear before its output can
+             * introduce any declarations, including multiple items. */
+            if (!enabled && !builtin && brace_depth == module_depth &&
+                mcur(&attrs)->kind == RS_TOK_ID) {
+                madv(&attrs);
+                while (mmatch(&attrs, RS_TOK_COLONCOLON) &&
+                       mcur(&attrs)->kind == RS_TOK_ID) madv(&attrs);
+                if (mmatch(&attrs, RS_TOK_BANG)) {
+                    const char *open = start + mcur(&attrs)->span.pos;
+                    if (macro_close(*open)) {
+                        const char *end = macro_boundary(open + 1, macro_close(*open), false);
+                        if (*end) {
+                            p = end + 1;
+                            if (*open != '{' && *macro_space(p) == ';') p = macro_space(p) + 1;
+                            for (const char *q = start; q < p; q++)
+                                if (*q == '\n') mb_grow_copy(&out, &olen, &ocap, q, 1);
+                            mb_grow_copy(&out, &olen, &ocap, " ", 1);
+                            continue;
+                        }
+                    }
+                }
+            }
         }
         const char *decl = macro_decl_name(p);
         if (decl || !strncmp(p, "macro_rules!", 12)) {

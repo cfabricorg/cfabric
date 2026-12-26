@@ -1804,6 +1804,18 @@ def test_const_impl():
 
 
 def test_cfg_skip_and_extern_crate():
+    run_rs("""
+        #[cfg(feature = "disabled")]
+        compile_error!("disabled");
+        #[cfg(any())] other::unknown! { [()] }
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("""
+        macro_rules! many { () => { fn first() {} fn second() {} } }
+        #[cfg(any())] many!();
+        fn second() {}
+        fn main() -> i32 { 0 }
+    """)
     for trait, impl, fail in [("unsafe", "unsafe", False), ("unsafe", "", True),
                               ("", "unsafe", True)]:
         result = run_rs(f"""
