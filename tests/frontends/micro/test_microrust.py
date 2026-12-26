@@ -3402,6 +3402,14 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        mod methods {
+            use crate::Later;
+            impl Later { pub fn read(&self) -> i32 { self.value } }
+        }
+        struct Later { value: i32 }
+        fn main() -> i32 { let n = Later { value: 42 }; n.read() - 42 }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
