@@ -178,6 +178,15 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
     CfReSequence seq = cf_re_choices(&r, 0, d->anchored || d->end);
     if (r.error) return r.error;
     if (r.p != r.end) return "unexpected closing parenthesis";
+    /* With no end anchor, acceptance is final. No successor of an
+     * accepting state can be observed by a boolean search. */
+    if (seq.empty && !d->end) {
+        d->initial = 128;
+        d->count = d->width = 1;
+        d->next[0] = 0;
+        memset(d->classes, 0, sizeof(d->classes));
+        return NULL;
+    }
     uint64_t accept = UINT64_C(1) << r.atoms;
     cf_re_link(&r, seq.last, accept);
     uint64_t start = seq.first | (seq.empty ? accept : 0);
@@ -198,6 +207,10 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
             uint64_t hits = states[s] & columns[k];
             for (unsigned i = 0; hits; i++, hits >>= 1)
                 if (hits & 1) next |= r.follow[i];
+            if (!d->end && (next & accept)) {
+                d->next[s * d->width + k] = 128;
+                continue;
+            }
             unsigned t = 0;
             while (t < d->count && states[t] != next) t++;
             if (t == d->count) {

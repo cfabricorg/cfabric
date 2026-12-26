@@ -449,6 +449,13 @@ def check(tmp):
         print "f" if "42" =~ /^\d+$/ && "42\n\n" !~ /^\d+$/;
         print "g" if 12 / 3 == 4;
     """, "abcdefg")
+    run("regex_accept", r"""
+        my $pat = "([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])";
+        print "a" if "ab" =~ /([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])/;
+        print "b" if "xxb" =~ /$pat/ && "xx" !~ /$pat/;
+        print "c" if "" =~ /(a[ab][ab][ab][ab][ab][ab][ab][ab])?/;
+        print "d" if "ab" =~ /^(a|ab)$/ && "ax" !~ /^(a|ab)$/;
+    """, "abcd")
     for pattern in ("[z-a]", "[abc", "a**", "(abc", r"\1", "a" * 64 + "+", "(a|b)*a" + "." * 9):
         r = compiler("--lang=cfperl", "-e", f'print "x" if "abc" =~ /{pattern}/;')
         assert r.returncode != 0 and "invalid regex" in r.stderr, (pattern, r)
