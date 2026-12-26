@@ -3718,6 +3718,14 @@ void cf_bitstream_emit_x64(void) {
 /* Resolve the absolute addresses that a Windows image layout determines.  The
  * caller supplies the virtual addresses of the text/data/string sections and a
  * resolver for imported symbols (the address of their import thunk). */
+static void x64_localize_got(uint8_t *text, uint32_t len, uint32_t off) {
+    if (off < 2 || off > len || len - off < 4 ||
+        (text[off - 1] & 0xc7) != 0x05 ||
+        (text[off - 2] != 0x8b && text[off - 2] != 0x8d))
+        cf_die(0, "x64: invalid RIP-relative GOT load");
+    text[off - 2] = 0x8d; /* MOV -> LEA, preserving ModRM */
+}
+
 void cf_x64_patch_image_ex(uint64_t text_va, uint64_t data_va, uint64_t string_va,
                            bool strings_in_data, uint64_t (*import_va)(const char *),
                            uint64_t (*import_got_va)(const char *)) {
@@ -4130,8 +4138,7 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
                         fx.kind = found->is_code ? XFIX_IMAGE_CODE64 : XFIX_ABS_DATA;
                         fx.target_id = found->offset;
                     } else {
-                        if (fx.patch_off >= 1 && text[fx.patch_off - 1] == 0x8B)
-                            text[fx.patch_off - 1] = 0x8D;
+                        x64_localize_got(text, final_text_len, fx.patch_off);
                         fx.kind = found->is_code ? XFIX_PC_CODE_LOCAL : XFIX_PC_DATA_LOCAL;
                         fx.target_id = found->offset;
                     }
