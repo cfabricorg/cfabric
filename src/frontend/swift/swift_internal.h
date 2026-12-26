@@ -90,7 +90,8 @@ typedef struct {
 
 
 typedef struct {
-    char name[48];
+    char name[SW_FUNCTION_NAME_SIZE];
+    int static_owner;
     int ntypes;
     char tnames[SW_MAX_GEN_PARAMS][48];
     int nparams;
@@ -109,7 +110,7 @@ typedef struct {
     int method_index;
     int is_mutating;
     unsigned actor_nil_defaults;
-    char actor_labels[16][48];
+    char param_labels[16][48];
     /* S8d: protocol constraints per type parameter. */
     int nconstraints[SW_MAX_GEN_PARAMS];
     int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];

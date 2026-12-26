@@ -362,12 +362,26 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
     return best;
 }
 
-static SwFunc *sw_static_callable(SwiftParser *p, const SwToken *member) {
+static SwVal sw_generic_call(SwiftParser *p, SwGeneric *g, int line) {
+    SwVal args[16];
+    char labels[16][48];
+    unsigned n = 0;
+    sw_labeled_args(p, args, &n, line, labels);
+    if (g->static_owner && n == (unsigned)g->nparams)
+        for (unsigned i = 0; i < n; i++)
+            if (strcmp(labels[i], g->param_labels[i]))
+                sw_die(line, "expected argument label '%s' for '%s'", g->param_labels[i], g->name);
+    SwFunc *inst = sw_generic_instantiate(p, g, args, n, line);
+    return sw_call(p, inst, args, n, line);
+}
+
+static SwFunc *sw_static_callable(SwiftParser *p, const SwToken *member, SwGeneric **generic) {
     if (!p->static_owner) return NULL;
     char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
     sw_type_display(p, p->static_owner, owner, sizeof(owner));
     if (strlen(owner) + strlen(member->text) + 1 >= sizeof(qualified)) return NULL;
     sw_static_name(qualified, sizeof(qualified), owner, member);
+    if (generic) *generic = sw_generic(p, qualified);
     return sw_func(p, qualified);
 }
 
@@ -1066,12 +1080,12 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
     unsigned count = 0, next = 0;
     sw_labeled_args(p, supplied, &count, line, labels);
     for (int i = 0; i < g->nparams; i++) {
-        if (next < count && !strcmp(g->actor_labels[i], labels[next]))
+        if (next < count && !strcmp(g->param_labels[i], labels[next]))
             args[i] = supplied[next++];
         else if (g->actor_nil_defaults & (1u << i))
             args[i] = (SwVal){.type = SW_TYPE_NIL};
         else
-            sw_die(line, "expected argument '%s' for '%s'", g->actor_labels[i], g->name);
+            sw_die(line, "expected argument '%s' for '%s'", g->param_labels[i], g->name);
     }
     if (next != count) sw_die(line, "unexpected argument for '%s'", g->name);
     *nargs = g->nparams;
@@ -2193,6 +2207,8 @@ SwVal sw_primary(SwiftParser *p) {
                     sw_static_name(qualified, sizeof(qualified), tok.text, &member);
                     SwFunc *method = sw_func(p, qualified);
                     if (method) return sw_named_call(p, method, member.line);
+                    SwGeneric *generic = sw_generic(p, qualified);
+                    if (generic) return sw_generic_call(p, generic, member.line);
                 }
                 if (!en) sw_die(line, "unknown static member '%s.%s'", tok.text, member.text);
                 int ci = sw_enum_case_index(p, en, member.text, member.line);
@@ -2294,15 +2310,10 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_value_call_method(p, self->type, sd->name, &sd->methods[mi],
                                                 sw_read_var(p, self), line);
             }
-            SwFunc *f = sw_static_callable(p, &tok);
-            SwGeneric *g = f ? NULL : sw_generic(p, tok.text);
-            if (g) {
-                SwVal args[64];
-                unsigned nargs = 0;
-                sw_parse_call_args(p, args, &nargs, tok.line);
-                SwFunc *inst = sw_generic_instantiate(p, g, args, nargs, tok.line);
-                return sw_call(p, inst, args, nargs, tok.line);
-            }
+            SwGeneric *g = NULL;
+            SwFunc *f = sw_static_callable(p, &tok, &g);
+            if (!f && !g) g = sw_generic(p, tok.text);
+            if (g) return sw_generic_call(p, g, tok.line);
             if (!f) f = sw_func(p, tok.text);
             if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
             return sw_named_call(p, f, tok.line);
@@ -2312,7 +2323,7 @@ SwVal sw_primary(SwiftParser *p) {
             if (p->static_owner) {
                 SwStaticLet *item = sw_static_let(p, p->static_owner, tok.text);
                 if (item) return sw_static_value(p, item, line);
-                SwFunc *getter = sw_static_callable(p, &tok);
+                SwFunc *getter = sw_static_callable(p, &tok, NULL);
                 if (getter && getter->is_getter) return sw_named_call(p, getter, line);
             }
             SwVar *self = sw_find_var(p, "self");

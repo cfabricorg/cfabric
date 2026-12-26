@@ -1291,6 +1291,29 @@ print(Paths.directory.path)
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
+def check_static_generics():
+    decl = """enum Search {
+    static let offset = 2
+    static func size<T: Collection>(_ names: T, plus extra: Int) -> Int where T.Element == String {
+        return names.count + extra + offset
+    }
+    static func via<T: Collection>(_ names: T) -> Int where T.Element == String {
+        return size(names, plus: 4)
+    }
+}
+"""
+    source = decl + """print(Search.size(["a","b"], plus: 1), Search.via(["abc"]))
+let names: Set<String> = ["one"]
+print(Search.size(names, plus: 0))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 7\n3\n", (r.stdout, r.stderr)
+    for args, error in [('1, plus: 1', "does not conform"), ('[1], plus: 1', "where equality"),
+                        ('["x"], wrong: 1', "argument label")]:
+        r = compiler("--lang=swift", "-e", decl + f"print(Search.size({args}))")
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_characters():
     source = """enum Prefix {
     static let marker: Character = "💡"
@@ -3156,6 +3179,7 @@ def run_fast_tier(s2_cases):
     check_function_capacity()
     check_type_capacity()
     check_static_getters()
+    check_static_generics()
     check_characters()
     check_tuple_labels()
     check_callback_defaults()

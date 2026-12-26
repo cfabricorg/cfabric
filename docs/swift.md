@@ -786,6 +786,11 @@ S2 additions:
   existing `+` diagnostic; `swiftc` would require a constraint on `T`). Each
   instance is an ordinary core in the netlist, so native and RTL need no special
   lowering, and unused generic definitions emit nothing.
+- Static generic functions on concrete structs and enums specialize at the
+  call site and can reference sibling static members. Arrays, sets and
+  strings satisfy the built-in `Collection` constraint, including equality
+  checks on `T.Element`. Only operations supported by the concrete type are
+  available in the specialized body.
 - generic methods (S8b): `func name<T>(...)` on concrete structs, enums and
   classes, including `mutating` struct/enum methods and class methods. Type
   arguments are inferred from the method arguments and instances are memoized

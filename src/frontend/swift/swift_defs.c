@@ -1422,8 +1422,9 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               char labels[16][48], int allow_effects) {
     unsigned default_mask = 0;
     SwGeneric *actor = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
+    if (actor && (actor->owner_kind == SW_GENERIC_ACTOR || actor->static_owner))
+        labels = actor->param_labels;
     if (actor && actor->owner_kind != SW_GENERIC_ACTOR) actor = NULL;
-    if (actor) labels = actor->actor_labels;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         sw_die(p->lex.t.line,
                "generic methods are only supported on concrete structs, enums and classes in the S8b subset");
@@ -3010,7 +3011,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
         sw_die(line, "duplicate function '%s'", name.text);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-        if (owner) sw_die(line, "generic static methods are unsupported");
+        if (owner && sw_func(p, name.text)) sw_die(line, "duplicate function '%s'", name.text);
         sw_declare_generic_function(p, name, line);
         return;
     }

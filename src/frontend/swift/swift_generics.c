@@ -33,8 +33,22 @@ void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line) {
 
 
 
+static int sw_collection_element(SwiftParser *p, int type) {
+    SwType *ty = &p->types[type];
+    switch (ty->kind) {
+    case SW_T_ARRAY: return SW_TYPE_INT;
+    case SW_T_VALUE_ARRAY: case SW_T_SET: return ty->inner;
+    case SW_T_STRING: return sw_type_intern(p, SW_T_CHARACTER, 0, 0);
+    default: return -1;
+    }
+}
+
 int sw_find_alias_type(SwiftParser *p, int type_id, const char *name) {
     if (type_id < 0) return -1;
+    if (!strcmp(name, "Element")) {
+        int elem = sw_collection_element(p, type_id);
+        if (elem >= 0) return elem;
+    }
     SwType *ty = &p->types[type_id];
     if (ty->kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[ty->ref];
@@ -77,6 +91,8 @@ int sw_find_param_assoc(SwiftParser *p, int ncon,
 
 int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     if (type_id < 0) return 0;
+    if (!strcmp(p->protocols[proto_idx].name, "Collection") &&
+        sw_collection_element(p, type_id) >= 0) return 1;
     if (!strcmp(p->protocols[proto_idx].name, "Encodable"))
         return sw_derivable_field(p, type_id, 1);
     SwType *ty = &p->types[type_id];
@@ -911,12 +927,14 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_find(p, pn);
-        if (!pr && !strcmp(pn, "Encodable")) {
+        if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection"))) {
             /* The first use may be a constraint before any conformances. */
             if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
             int idx = p->protocol_count++;
             pr = &p->protocols[idx];
             strcpy(pr->name, pn);
+            if (!strcmp(pn, "Collection"))
+                strcpy(pr->assoc_names[pr->nassocs++], "Element");
             pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
         }
         if (!pr)
@@ -1930,6 +1948,7 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     snprintf(g->name, sizeof(g->name), "%s", name.text);
     g->line = line;
 
+    if (strchr(name.text, '.')) g->static_owner = p->type_scope;
     sw_parse_type_param_list(p, g, name.text, line);
     p->generic_decl = gi;
     p->inout_allowed = 1;
@@ -2110,10 +2129,14 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
     p->lex.t = g->body_tok;
     if (g->owner_kind == 0) {
         char core_name[96];
-        snprintf(core_name, sizeof(core_name), "__generic_%s_%d", g->name, idx);
+        snprintf(core_name, sizeof(core_name), "__generic_%d_%.40s", idx, g->name);
+        int saved_owner = p->static_owner, saved_scope = p->type_scope;
+        if (g->static_owner) p->static_owner = p->type_scope = g->static_owner;
         sw_emit_free_function_body(p, g->name, core_name, f->core, g->pnames,
                                    f->ptypes, (unsigned)g->nparams, f->ret_type,
                                    f->flat_arity, f->inout_mask, g->has_result, g->line, NULL);
+        p->static_owner = saved_owner;
+        p->type_scope = saved_scope;
     } else if (g->owner_kind == 1) {
         SwStruct *sd = &p->structs[g->owner_index];
         sw_emit_value_callable(p, sd->name, sd->type_id, f, g->pnames,
