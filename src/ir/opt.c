@@ -2130,11 +2130,23 @@ static int flop_slot_index(const uint16_t *slots, uint32_t nslots, int32_t slot)
     return -1;
 }
 
+/* Definition-point snapshots of FFLOP_RD values, recorded by the
+ * transfer/rewrite walks in fold_flop_consts as they pass each read.
+ * A read wire's value is the slot state at the read, not the state at a
+ * later consuming write in the same block (the slot may be rewritten in
+ * between: `x = *p; p = 0; y = x` must see the old x).  While these are
+ * active, flop_wire_value/cond_of_wire resolve FFLOP_RD leaves through
+ * the snapshot and treat unrecorded reads conservatively (NAC/unknown). */
+static FlopVal *s_rd_snap;
+static uint8_t *s_rd_snap_ok;
+static uint8_t *s_rd_snap_cond;
+
 static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
                                      const uint16_t *slots, uint32_t nslots, int depth) {
     FlopVal r = {2, 0};
     if (w == WIRE_NONE || depth > 8) return r;
-    const Node *n = &g_cf.nodes[resolve_copy(w)];
+    uint16_t rw = resolve_copy(w);
+    const Node *n = &g_cf.nodes[rw];
     if (n->flags & FLAG_FLOAT) return r;
     if (n->op == OP_CONST) {
         r.st = 1;
@@ -2142,6 +2154,12 @@ static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
         return r;
     }
     if (n->op == OP_FFLOP_RD && n->imm >= 0) {
+        if (s_rd_snap) {
+            /* Value at the read's definition point, recorded by the walk;
+             * an unrecorded read is treated as NAC, never re-evaluated
+             * against a later slot state. */
+            return s_rd_snap_ok[rw] ? s_rd_snap[rw] : r;
+        }
         int idx = flop_slot_index(slots, nslots, n->imm);
         if (idx >= 0) return state[idx];
         return r;
@@ -2232,6 +2250,8 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
     const Node *n = &g_cf.nodes[w];
     if (n->flags & FLAG_FLOAT) return 0;
     if (n->op == OP_FFLOP_RD && n->imm >= 0) {
+        if (s_rd_snap_ok && s_rd_snap_ok[w]) return s_rd_snap_cond[w];
+        if (s_rd_snap) return 0;
         int idx = flop_slot_index(slots, nslots, n->imm);
         if (idx < 0) return 0;
         uint8_t c = cond[idx];
@@ -2411,6 +2431,21 @@ static void fold_flop_consts(IPCore *core) {
             cnt = 1 + g_cf.switch_tables[last->imm].count;
         else
             cnt = (b + 1 < nbb) ? 1 : 0;
+        /* Asm-goto label targets are successors of any block containing
+         * the asm chunk (the emitted asm branches to them, but no IR
+         * branch node does); omitting the edge makes meets unsound. */
+        for (uint32_t i = bs; i < be; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op != OP_ASM_SECTION_DATA) continue;
+            if (n->imm < 0 || (uint32_t)n->imm >= g_cf.asmsec_chunk_count) continue;
+            const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[n->imm];
+            for (uint32_t ri = 0; ri < ch->nreloc; ri++) {
+                const CfAsmSecReloc *r = &g_cf.asmsec_relocs[ch->reloc_start + ri];
+                if (r->sym_kind != CF_ASMSEC_SYM_IRLABEL || r->sym_id >= MAX_LABELS) continue;
+                uint32_t pos = s_opt_lbl_pos[r->sym_id];
+                if (pos >= start && pos < end) cnt++;
+            }
+        }
         succ_off[b + 1] = succ_off[b] + cnt;
     }
     bool succ_complete = true;
@@ -2464,6 +2499,18 @@ static void fold_flop_consts(IPCore *core) {
             if (op != OP_JMP && b + 1 < nbb) dst[nt++] = b + 1;
         } else if (op != OP_RET && op != OP_CORE_TAIL && b + 1 < nbb) {
             dst[nt++] = b + 1;
+        }
+        for (uint32_t i = bs; i < be; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op != OP_ASM_SECTION_DATA) continue;
+            if (n->imm < 0 || (uint32_t)n->imm >= g_cf.asmsec_chunk_count) continue;
+            const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[n->imm];
+            for (uint32_t ri = 0; ri < ch->nreloc; ri++) {
+                const CfAsmSecReloc *r = &g_cf.asmsec_relocs[ch->reloc_start + ri];
+                if (r->sym_kind != CF_ASMSEC_SYM_IRLABEL || r->sym_id >= MAX_LABELS) continue;
+                uint32_t pos = s_opt_lbl_pos[r->sym_id];
+                if (pos >= start && pos < end) dst[nt++] = bb_of[pos - start];
+            }
         }
         (void)nt;
     }
@@ -2655,9 +2702,16 @@ static void fold_flop_consts(IPCore *core) {
         }
         free(stack);
     }
+    /* Definition-point snapshots for FFLOP_RD wires (see s_rd_snap). */
+    s_rd_snap = malloc((size_t)end * sizeof(*s_rd_snap));
+    s_rd_snap_ok = calloc(end, 1);
+    s_rd_snap_cond = calloc(end, 1);
+    if (!s_rd_snap || !s_rd_snap_ok || !s_rd_snap_cond)
+        cf_die(0, "out of memory in flop const propagation");
     /* Fixpoint: propagate OUT states into successor IN states (meet). */
     bool converged = false;
     for (uint32_t iter = 0; iter <= nbb + 1 && !converged; iter++) {
+        memset(s_rd_snap_ok, 0, end);
         converged = true;
         for (uint32_t b = 0; b < nbb; b++) {
             if (!bb_reach[b]) continue;
@@ -2672,6 +2726,14 @@ static void fold_flop_consts(IPCore *core) {
             for (uint32_t i = bs; i < be; i++) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
+                if (n->op == OP_FFLOP_RD && n->imm >= 0) {
+                    int ridx = flop_slot_index(s_flop_slots, nslots, n->imm);
+                    if (ridx >= 0) {
+                        s_rd_snap[i] = out[ridx];
+                        s_rd_snap_ok[i] = 1;
+                        if (cond_on) s_rd_snap_cond[i] = cout[ridx] == 3 ? 0 : cout[ridx];
+                    }
+                }
                 /* A tracked wire's condition is only valid between its
                  * definition and the branch that reads it in execution
                  * order.  Reset at every redefinition (loads, ALU ops);
@@ -2747,6 +2809,7 @@ static void fold_flop_consts(IPCore *core) {
         }
     }
     if (converged && succ_complete) {
+        memset(s_rd_snap_ok, 0, end);
         for (uint32_t b = 0; b < nbb; b++) {
             if (!bb_reach[b]) continue;
             uint32_t bs = leaders[b], be = (b + 1 < nbb) ? leaders[b + 1] : end;
@@ -2759,6 +2822,14 @@ static void fold_flop_consts(IPCore *core) {
             for (uint32_t i = bs; i < be; i++) {
                 Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
+                if (n->op == OP_FFLOP_RD && n->imm >= 0) {
+                    int ridx = flop_slot_index(s_flop_slots, nslots, n->imm);
+                    if (ridx >= 0) {
+                        s_rd_snap[i] = work[ridx];
+                        s_rd_snap_ok[i] = 1;
+                        if (cond_on) s_rd_snap_cond[i] = cond_work[ridx] == 3 ? 0 : cond_work[ridx];
+                    }
+                }
                 if (cond_on && n_pure_call_keys && ir_node_may_write_mem(n, start, end))
                     for (uint32_t pk = 0; pk < n_pure_call_keys; pk++)
                         cond_work[nslots + (uint32_t)pure_call_keys[pk]] = 0;
@@ -2809,6 +2880,8 @@ static void fold_flop_consts(IPCore *core) {
     free(cond_in); free(cond_out); free(cond_work); free(cond_adj); free(bc_idx); free(slot_wire);
     free(pure_call_keys);
     free(is_pure_key);
+    free(s_rd_snap); free(s_rd_snap_ok); free(s_rd_snap_cond);
+    s_rd_snap = NULL; s_rd_snap_ok = NULL; s_rd_snap_cond = NULL;
 }
 
 static void pass_fold_pure_consts(IPCore *core) {
@@ -3003,6 +3076,14 @@ static void pass_prune_unreachable(IPCore *core) {
             if (pos >= start && pos < end) s_unreach_stack[sp++] = pos;
         }
     }
+    /* Asm-goto / asm label references live only in asm-section chunk
+     * relocs (no IR branch node points at them), so their blocks look
+     * unreachable from the entry even though the emitted asm jumps to
+     * them.  The traversal below treats OP_ASM_SECTION_DATA as a branch
+     * edge to those labels (only when the asm statement itself is
+     * reached, so const-folded dead arms containing asm-gotos stay
+     * dead), or the arm they name (e.g. _static_cpu_has's t_no) is
+     * pruned away entirely. */
     while (sp) {
         uint32_t i = s_unreach_stack[--sp];
         if (i >= end || s_unreach_seen[i]) continue;
@@ -3014,6 +3095,20 @@ static void pass_prune_unreachable(IPCore *core) {
             continue;
         }
         switch (op) {
+        case OP_ASM_SECTION_DATA: {
+            if (i + 1 < end) s_unreach_stack[sp++] = i + 1;
+            if (n->imm >= 0 && (uint32_t)n->imm < g_cf.asmsec_chunk_count) {
+                const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[n->imm];
+                for (uint32_t ri = 0; ri < ch->nreloc; ri++) {
+                    const CfAsmSecReloc *r = &g_cf.asmsec_relocs[ch->reloc_start + ri];
+                    if (r->sym_kind != CF_ASMSEC_SYM_IRLABEL) continue;
+                    if (r->sym_id >= MAX_LABELS) continue;
+                    uint32_t pos = s_opt_lbl_pos[r->sym_id];
+                    if (pos >= start && pos < end) s_unreach_stack[sp++] = pos;
+                }
+            }
+            continue;
+        }
         case OP_JMP:
             break;
         case OP_RET: case OP_CORE_TAIL:

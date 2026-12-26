@@ -232,6 +232,7 @@ typedef struct {
     bool     fixed_reg;     /* constraint pinned the register */
     bool     is_mem;        /* constraint resolved to a memory operand */
     bool     is_imm;        /* constraint resolved to an immediate operand */
+    bool     imm_regvalued; /* "i" operand staged in a register (address value) */
     int      flag_cc;       /* "=@cc<cond>" flag output: condition index, or -1 */
     int      tie;           /* matching constraint "N": share operand N's register, -1 = none */
     CfStr    name;          /* [name] from the constraint, if any */
@@ -743,6 +744,30 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
     if (text->ptr[0] == '$') {
         text->ptr++;
         text->len--;
+        /* Numeric label as an immediate address: $1f / $2b (iret_to_self's
+         * `pushq $1f`).  The b/f suffix is not part of the number. */
+        {
+            CfStr probe = *text;
+            unsigned num = 0;
+            bool anyd = false;
+            while (probe.len && asm_digit(probe)) {
+                num = num * 10u + (unsigned)(*probe.ptr++ - '0');
+                probe.len--;
+                anyd = true;
+            }
+            if (anyd && probe.len >= 1 && (probe.ptr[0] == 'b' || probe.ptr[0] == 'f') &&
+                (probe.len == 1 || isspace((unsigned char)probe.ptr[1]))) {
+                out->kind = X86A_LABEL;
+                out->imm64 = num;
+                out->imm = probe.ptr[0] == 'f' ? 1 : -1;
+                out->abs_disp = true;
+                out->seg = seg;
+                out->indirect = indirect;
+                text->ptr += 1;
+                text->len--;
+                return true;
+            }
+        }
         /* Unary sign/complement prefixes: $~0xfa1e0ff3 (ibt.h endbr patch). */
         char unary[4];
         unsigned nunary = 0;
@@ -784,10 +809,10 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
     if (text->len >= 3 && text->ptr[0] == '%' &&
         (text->ptr[2] == '[' || asm_digit(cf_str(text->ptr + 2, 1))) &&
         strchr("cxkabwq lhz", text->ptr[1]) && text->ptr[1] != ' ') {
-        /* %a is GCC's "print the address" modifier: for the operand forms
-         * cfabric stages (register or address-in-register) the plain
-         * reference is the same token. (asm-goto sites using %a are
-         * rejected later with a clearer error.) */
+        /* %a is GCC's "print the address" modifier: for register-staged
+         * operands the plain reference is the same token, except for
+         * register-valued "i" operands, where the address becomes a
+         * memory dereference through the staging register (below). */
         char mod = text->ptr[1];
         text->ptr += 2;
         text->len -= 2;
@@ -884,6 +909,19 @@ static bool x86_asm_operand(CfStr *text, const X86AsmOperand *ops, unsigned coun
                 out->has_index = false;
             }
             return true;
+        }
+        if (mod == 'a' && ops[index].imm_regvalued && out->kind == X86A_REG) {
+            /* %a on a register-valued "i" operand: GCC substitutes the
+             * constant address textually, which the assembler reads as a
+             * memory operand.  The staged register holds that address, so
+             * encode a plain dereference through it (testb %[bitnum],
+             * %a[cap_byte] in _static_cpu_has must test the capability
+             * byte in memory, not the low byte of its address). */
+            out->kind = X86A_MEM;
+            out->has_index = false;
+            out->has_disp = false;
+            out->rip_rel = false;
+            out->abs_disp = false;
         }
         if (mod != 'a')
             out->size = mod == 'b' || mod == 'h' ? 1 : mod == 'w' ? 2 : mod == 'q' ? 3
@@ -1893,6 +1931,7 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
                  * template prints it with %c (rip_rel_ptr idiom): treat it
                  * as a plain register input. */
                 op->is_imm = false;
+                op->imm_regvalued = true;
             } else {
                 op->arg.kind = X86A_IMM;
                 op->arg.imm64 = g_cf.consts[nd->imm];
@@ -2977,8 +3016,11 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
                 pendrefs[npendref].name = a->sym;
                 pendrefs[npendref].dir = a->imm;
                 pendrefs[npendref].seq = occ_seq;
-                pendrefs[npendref].extra = -9;
-                pendrefs[npendref].is_branch = 1;
+                /* $1f-style absolute imm32 (abs_disp) is not a branch
+                 * displacement: resolve as ABS32S_LABEL (sentinel 32,
+                 * R_X86_64_32S like GAS imm32), not PC32. */
+                pendrefs[npendref].extra = a->abs_disp ? 32 : -9;
+                pendrefs[npendref].is_branch = a->abs_disp ? 0 : 1;
                 npendref++;
             } else if (a->kind == X86A_MEM && a->rip_rel && a->sym.len) {
                 TmpReloc tr;
@@ -3106,11 +3148,16 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
         tr.target_off = toff;
         tr.addend = pr->ladd2;
         if (pr->is_branch) {
-            tr.type = CF_ASMSEC_PC32_LABEL;
+            /* A branch displacement is relative to the end of the 4-byte
+             * field, so its PC32 addend needs the -4 that PC32_BRANCH
+             * applies in the writer (PC32_LABEL is for data references
+             * like `.long label - .`, which must not subtract it). */
+            tr.type = CF_ASMSEC_PC32_BRANCH;
         } else if (pr->extra == -1) {
             tr.type = CF_ASMSEC_PC32_LABEL;
         } else {
-            tr.type = pr->extra == 8 ? CF_ASMSEC_ABS64_LABEL : CF_ASMSEC_ABS32_LABEL;
+            tr.type = pr->extra == 8 ? CF_ASMSEC_ABS64_LABEL
+                    : pr->extra == 32 ? CF_ASMSEC_ABS32S_LABEL : CF_ASMSEC_ABS32_LABEL;
         }
         STREAM_RELOC(&streams[pr->stream], tr);
     }
@@ -3220,8 +3267,9 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
      * segments (and spuriously die when their offsets exceed them). */
     for (uint32_t i = segments_reloc_base; i < g_cf.asmsec_reloc_count; i++) {
         CfAsmSecReloc *gr = &g_cf.asmsec_relocs[i];
-        if (gr->type != CF_ASMSEC_PC32_LABEL && gr->type != CF_ASMSEC_ABS32_LABEL &&
-            gr->type != CF_ASMSEC_ABS64_LABEL)
+        if (gr->type != CF_ASMSEC_PC32_LABEL && gr->type != CF_ASMSEC_PC32_BRANCH &&
+            gr->type != CF_ASMSEC_ABS32_LABEL && gr->type != CF_ASMSEC_ABS64_LABEL &&
+            gr->type != CF_ASMSEC_ABS32S_LABEL)
             continue;
         /* sym_id currently holds the synth-local stream index; segments
          * were recorded in flush order with (stream, seg_end, chunk).

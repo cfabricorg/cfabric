@@ -927,6 +927,7 @@ enum CfAsmSecRelocType {
     CF_ASMSEC_PC32_STRING,     /* PC32 to a string-pool offset */
     CF_ASMSEC_ABS32_STRING,    /* R_X86_64_32 to a string-pool offset */
     CF_ASMSEC_PC64_STRING,     /* PC64 to a string-pool offset */
+    CF_ASMSEC_ABS32S_LABEL,    /* R_X86_64_32S to a label (imm32 operand) */
 };
 enum CfAsmSecSymKind { CF_ASMSEC_SYM_NONE = 0, CF_ASMSEC_SYM_CORE, CF_ASMSEC_SYM_GLOBAL, CF_ASMSEC_SYM_EXTERN,
                        CF_ASMSEC_SYM_IRLABEL, CF_ASMSEC_SYM_PARAM, CF_ASMSEC_SYM_STRING };

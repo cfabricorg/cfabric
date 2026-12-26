@@ -622,7 +622,17 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
             uint16_t sa = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
             LVal slv = { LV_MEM, 0, sa, WIRE_NONE, 0, 0, pty };
-            emit_mem_store(slv, args[p]);
+            /* A struct argument wire is the ADDRESS of the caller's object
+             * (see lval_to_rval); storing the wire itself would leave that
+             * address where the object belongs, so member reads would see
+             * the caller's stack address instead of the field value.  Copy
+             * the object contents, as the standalone prologue does.  Complex
+             * arguments already take the object-copy path in emit_mem_store. */
+            if (ty_is_struct(pty) && !cf_type_is_complex(pty))
+                emit_object_copy(sa, args[p], cf_type_size(pty),
+                                 volatile_mem_aux(pty), 0);
+            else
+                emit_mem_store(slv, args[p]);
         } else {
             bool is_fp = ty_is_float(pty);
             uint16_t slot = cf_add_core_slot(s_cur_core, (FlopSlot){
@@ -723,7 +733,9 @@ static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal
  * where the condition is typically `!IS_ENABLED(...)` — an LNOT of a
  * constant rather than a bare OP_CONST). */
 bool synth_const_wire_value(uint16_t w, int64_t *out, int depth) {
-    if (w == WIRE_NONE || depth > 8) return false;
+    /* Depth guard only (wires form a forward DAG): long constant chains
+     * such as REQUIRED_MASK0's OR-of-shifts need ~15 levels here. */
+    if (w == WIRE_NONE || depth > 256) return false;
     const Node *n = &g_cf.nodes[w];
     if (n->flags & FLAG_FLOAT) return false;
     int64_t a = 0, b = 0;
@@ -757,6 +769,27 @@ bool synth_const_wire_value(uint16_t w, int64_t *out, int depth) {
         *out = n->op == OP_AND ? (a & b) : n->op == OP_OR ? (a | b) :
                n->op == OP_XOR ? (a ^ b) : n->op == OP_ADD ? a + b :
                n->op == OP_SUB ? a - b : a * b;
+        return true;
+    case OP_SHL: case OP_LSR: case OP_ASR:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        if (!synth_const_wire_value(n->in1, &b, depth + 1)) return false;
+        if (b < 0 || b >= 64) return false;
+        *out = n->op == OP_SHL ? (int64_t)((uint64_t)a << b) :
+               n->op == OP_LSR ? (int64_t)((uint64_t)a >> b) :
+               (int64_t)(a >> b);
+        return true;
+    case OP_SHL_IMM: case OP_LSR_IMM: case OP_ASR_IMM:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        if (n->aux < 0 || n->aux >= 64) return false;
+        *out = n->op == OP_SHL_IMM ? (int64_t)((uint64_t)a << n->aux) :
+               n->op == OP_LSR_IMM ? (int64_t)((uint64_t)a >> n->aux) :
+               (int64_t)(a >> n->aux);
+        return true;
+    case OP_AND_IMM: case OP_ADD_IMM: case OP_SUB_IMM:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        if (n->imm < 0 || (uint32_t)n->imm >= g_cf.const_count) return false;
+        b = g_cf.consts[n->imm];
+        *out = n->op == OP_AND_IMM ? (a & b) : n->op == OP_ADD_IMM ? a + b : a - b;
         return true;
     case OP_CMP:
         if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;

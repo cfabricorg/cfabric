@@ -32,6 +32,7 @@ static CF_SCRATCH(uint32_t, s_last_hot_branch, MAX_LABELS);
 static CF_SCRATCH(uint8_t, s_fp_raw, MAX_NODES);
 
 static CF_SCRATCH(uint32_t, s_call_pref, MAX_NODES);
+static CF_SCRATCH(uint32_t, s_asmstage_pref, MAX_NODES);
 static CF_SCRATCH(uint8_t, s_in_call_loop, MAX_NODES);
 static CF_SCRATCH(uint8_t, s_loop_depth, MAX_NODES);
 static CF_SCRATCH(uint32_t, s_cold_origin, MAX_NODES);
@@ -508,6 +509,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     /* Step 1: Compute last use, call prefixes, and label positions. */
     bool arm = target_arch == ARCH_ARM64;
     uint32_t call_cnt = 0;
+    uint32_t asmstage_cnt = 0;
     core->has_calls        = 0;
     core->num_extra_flops  = 0;
     core->used_callee_mask = 0;
@@ -565,11 +567,14 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                  * a bare compiler barrier does not. Track the difference
                  * so only truly clobbering asm forces spills below. */
                 if (n->op == OP_X86_ASM_STAGE || n->op == OP_X86_ASM_STORE ||
-                    n->op == OP_ASM_BYTES || n->op == OP_ASM_FIXED)
+                    n->op == OP_ASM_BYTES || n->op == OP_ASM_FIXED) {
                     has_asm_stage = true;
+                    asmstage_cnt++;
+                }
             }
         }
         s_call_pref[i] = call_cnt;
+        s_asmstage_pref[i] = asmstage_cnt;
     }
 
     /* FP values whose frame slot the emitter uses as multi-word scratch (and
@@ -1602,9 +1607,13 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         /* Wires live across register-clobbering inline asm (x86-64 staging
          * writes physical registers directly, bypassing allocation) must
          * not sit in a register the staging pool can touch. r12-r15 are
-         * never staged, so try them first; otherwise spill to memory. */
+         * never staged, so try them first; otherwise spill to memory.
+         * The crossing test is per-wire (a clobbering asm stage strictly
+         * between definition and last use), not merely before the first
+         * asm in the core: a wire defined between two asm statements and
+         * used after the second must be protected too. */
         if (target_arch == ARCH_X64 && !is_fp && has_asm_stage &&
-            asm_first != UINT32_MAX && i < asm_first && end_use >= asm_first) {
+            asm_first != UINT32_MAX && s_asmstage_pref[end_use] > s_asmstage_pref[i]) {
             bool got = false;
             for (int k = 1; k < 5 && !got; k++) {
                 uint8_t cand = X64_CALLEE_INT[k];

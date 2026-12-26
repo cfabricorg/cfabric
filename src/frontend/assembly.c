@@ -743,7 +743,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "popf"))   { x86_emit(out, 0x9D); return true; }
     if (x86_asm_is(m, "leave"))  { x86_emit(out, 0xC9); return true; }
     if (x86_asm_is(m, "ret") && nargs == 0) { x86_emit(out, 0xC3); return true; }
-    if (x86_asm_is(m, "iret"))   { x86_emit(out, 0xCF); return true; }
+    if (x86_asm_is(m, "iret"))   { if (size == 3 || (mode64 && size == 0)) x86_emit(out, 0x48); x86_emit(out, 0xCF); return true; }
     if (x86_asm_is(m, "syscall")){ x86_emit(out, 0x0F); x86_emit(out, 0x05); return true; }
     if (x86_asm_is(m, "sysret")) { x86_emit(out, 0x0F); x86_emit(out, 0x07); return true; }
     if (x86_asm_is(m, "sysenter")){ x86_emit(out, 0x0F); x86_emit(out, 0x34); return true; }
@@ -787,6 +787,12 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "push") || x86_asm_is(m, "pop")) {
         bool push = x86_asm_is(m, "push");
         if (!a0) return false;
+        if (a0->kind == X86A_LABEL && a0->abs_disp) {
+            /* pushq $1f: imm32 placeholder patched by the caller's pendref. */
+            if (!push) return false;
+            x86_emit(out, 0x68); x86_emit32(out, 0);
+            return true;
+        }
         if (a0->kind == X86A_IMM) {
             if (!push) return false;
             if (a0->imm >= -128 && a0->imm <= 127) {
@@ -848,6 +854,22 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             x86_emit(out, (uint8_t)(0xB8 + (a1->reg & 7)));
             for (int i = 0; i < 8; i++) x86_emit(out, (uint8_t)(a0->imm64 >> (8 * i)));
             return true;
+        }
+        if (a0->kind == X86A_LABEL && a0->abs_disp && a1->kind == X86A_REG) {
+            /* movq $1f, %reg: imm32 placeholder patched by the caller's pendref. */
+            if (mode64 && size == 3) {
+                x86_prefix(out, mode64, 3, 0, NULL, a1);
+                x86_emit(out, 0xC7); x86_emit_modrm(out, 0, a1->reg);
+                x86_emit32(out, 0);
+                return true;
+            }
+            if (size == 0) {
+                x86_prefix(out, mode64, size, 0, NULL, a1);
+                x86_emit(out, (uint8_t)(0xB8 + (a1->reg & 7)));
+                x86_emit32(out, 0);
+                return true;
+            }
+            return false;
         }
         if (a0->kind == X86A_IMM && a1->kind == X86A_REG) {
             if (mode64 && size == 3) {

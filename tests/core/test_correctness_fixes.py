@@ -1778,6 +1778,158 @@ suffix %s %c\n", TEXT, symbol);
             return 0;
         }
     """
+
+    # A struct-by-value argument to a synth-inlined callee is an address
+    # wire internally; binding it must copy the object, not store the
+    # address.  Covered for a named local, a dereferenced pointer, and
+    # a struct param forwarded to another by-value helper (the kernel
+    # pgtable walk shape: p4d_pgtable(*p4d) -> p4d_val(p) / mask(p)).
+    out["struct_by_value_inline"] = r"""
+        #include <stdio.h>
+        typedef union { unsigned long v; } entry_t;
+        static inline unsigned long val(entry_t p) { return p.v; }
+        static inline unsigned long maskf(entry_t p) {
+            return (val(p) & 0x80UL) ? 0xfffffffffffff000UL : 0x0000fffffffff000UL;
+        }
+        static inline unsigned long pgtable(entry_t p) { return val(p) & maskf(p); }
+        static unsigned long table[512];
+        int main(void) {
+            entry_t named; named.v = 0x12345087UL;
+            printf("%lx %lx %lx\n", pgtable(named), val(named), maskf(named));
+            table[511] = 0xabcdef000087UL;
+            entry_t *ptr = &((entry_t *)table)[511];
+            printf("%lx %lx\n", pgtable(*ptr), pgtable(*(&((entry_t *)table)[511])));
+            return 0;
+        }
+    """
+
+    # An asm-goto-only target block has no IR branch pointing at it (the
+    # reference lives in an asm-section reloc), so unreachable pruning must
+    # seed it as a root or the arm vanishes and the asm jumps to offset 0.
+    out["asm_goto_label_arms"] = r"""
+        #include <stdio.h>
+        __attribute__((noinline)) int wrap(int v) {
+            __asm__ goto("test %[x], %[x]\n\t"
+                     "jz %l[no]\n\t"
+                     "jmp %l[yes]\n\t"
+                     : : [x] "r" (v) : : yes, no);
+        yes:
+            return 111;
+        no:
+            return 222;
+        }
+        __attribute__((noinline)) int wrap1(int v) {
+            __asm__ goto("test %[x], %[x]\n\tjz %l[no]\n\t"
+                     : : [x] "r" (v) : : no);
+            return 333;
+        no:
+            return 444;
+        }
+        int main(void) {
+            printf("%d %d %d %d\n", wrap(1), wrap(0), wrap1(5), wrap1(0));
+            return 0;
+        }
+    """
+
+    # Same, but with the asm-goto inside an always_inline helper whose
+    # arms return values to the caller: flop-const propagation must see
+    # the asm-goto edges or it folds the merge to the fallthrough arm's
+    # constant and both paths behave identically.
+    out["asm_goto_inline_arms"] = r"""
+        #include <stdio.h>
+        static unsigned char cap;
+        static inline __attribute__((always_inline)) int has_it(void) {
+            __asm__ goto("testb %[bitnum], %a[cap]\n\t"
+                         "jnz %l[t_yes]\n\t"
+                         "jmp %l[t_no]\n\t"
+                         : : [bitnum] "i" (0x40), [cap] "i" (&cap) : : t_yes, t_no);
+        t_yes:
+            return 1;
+        t_no:
+            return 0;
+        }
+        __attribute__((noinline)) int sync_like(void) {
+            if (has_it()) return 10;
+            return 20;
+        }
+        int main(void) {
+            cap = 0x40; printf("%d ", sync_like());
+            cap = 0x00; printf("%d ", sync_like());
+            cap = 0x80; printf("%d\n", sync_like());
+            return 0;
+        }
+    """
+
+    # Flop constant propagation must evaluate an FFLOP_RD wire at its
+    # definition point, not against the slot state at a later consuming
+    # write in the same block: `chg_nr = chg_idx; chg_idx = 0;` followed by
+    # a loop bounded by chg_nr folded the bound to the *new* 0.
+    out["flop_read_snapshot"] = r"""
+        #include <stdio.h>
+        static int arr[8] = {3,0,5,2,0,7,1,4};
+        static int dummy[16];
+        static __attribute__((noinline)) void extsort(int *a, int n) { (void)a; (void)n; }
+        __attribute__((noinline)) int upd(int n) {
+          unsigned int chg_idx = 0;
+          for (unsigned int i = 0; i < (unsigned)n; i++) {
+            if (arr[i]) { dummy[chg_idx] = i; chg_idx++; dummy[chg_idx] = i * 10; chg_idx++; }
+          }
+          unsigned int chg_nr = chg_idx;
+          extsort(dummy, chg_nr);
+          int sum = 0;
+          for (chg_idx = 0; chg_idx < chg_nr; chg_idx++) {
+            int cur = dummy[chg_idx];
+            (void)cur;
+            for (int k = 0; k < (int)(chg_idx % 3); k++) sum += dummy[k];
+            sum += (int)chg_idx;
+          }
+          return sum + (int)chg_nr;
+        }
+        int main(void) { printf("%d\n", upd(8)); return 0; }
+    """
+
+    # __builtin_constant_p of a ternary whose condition is constant and
+    # whose selected arm is constant must itself fold (the cpu_has shape:
+    # `__builtin_constant_p(bit) && REQUIRED_MASK_BIT_SET(bit) ? 1 :
+    # test_cpu_cap(...)`), even though the unselected arm calls a function.
+    out["builtin_constant_p_fold"] = r"""
+        #include <stdio.h>
+        static int calls;
+        static int slow(int x) { calls++; return x; }
+        int main(void) {
+            int v = __builtin_constant_p(
+                (__builtin_constant_p(0) &&
+                 (((0 >> 5) == 0) && (1UL << (0 & 31) & 0x7008169UL)) ? 1 : slow(0)))
+                ? 111 : slow(0);
+            printf("%d %d\n", v, calls);
+            return 0;
+        }
+    """
+
+    # %a[cap] on a register-valued "i" operand must dereference the
+    # staged address register (GCC substitutes the address textually,
+    # yielding a memory operand); encoding it as the register itself
+    # tested the low byte of the address instead of the capability byte.
+    out["asm_goto_percent_a"] = r"""
+        #include <stdio.h>
+        static unsigned char cap;
+        __attribute__((noinline)) int wrap(void) {
+            __asm__ goto("testb %[bitnum], %a[cap]\n\t"
+                         "jnz %l[yes]\n\t"
+                         "jmp %l[no]\n\t"
+                         : : [bitnum] "i" (0x40), [cap] "i" (&cap) : : yes, no);
+        yes:
+            return 111;
+        no:
+            return 222;
+        }
+        int main(void) {
+            cap = 0x40; printf("%d ", wrap());
+            cap = 0x00; printf("%d ", wrap());
+            cap = 0x80; printf("%d\n", wrap());
+            return 0;
+        }
+    """
     return out
 
 
@@ -2103,9 +2255,11 @@ def main():
                       % (name, expected, ops, got.returncode))
                 fails += 1
 
-        # --- pure asm-goto call elimination (object level) ---
-        # GCC CSEs __pure calls: `if (!pure()) pure() ? trap() : ...` must
-        # leave no reference to trap, while the live form must keep it.
+        # --- pure asm-goto calls (object level) ---
+        # Both forms keep the trap reference, matching GCC -O2: the first
+        # evaluation synth-inlines the asm, the second stays a call, and
+        # no sound CSE equates them.  (An earlier expectation of elimination
+        # here rested on asm-goto arms being pruned as unreachable.)
         if shutil.which("nm"):
             pure_hdr = r"""
                 static unsigned char cap_byte;
@@ -2129,7 +2283,7 @@ def main():
                         if ((ia32 || !use_it()) && !save_like()) r = 1;
                         return r;
                     }
-                """, False),
+                """, True),
                 ("pure_live", pure_hdr + r"""
                     int main(void) {
                         int r = 0;
@@ -2189,6 +2343,89 @@ def main():
                 if bad:
                     print("  [FAIL] zglob: %d .text references to "
                           ".discard.addressable" % bad)
+                    fails += 1
+
+        # --- cross-section numeric-label branch addend ---
+        # `jmp 6f` where label 6 is defined in a .pushsection side section
+        # (the kernel ALTERNATIVE_TERNARY/_static_cpu_has shape) must emit
+        # a PC32 reloc with addend label_off-4; emitting label_off landed
+        # 4 bytes into the aux stub at boot (#UD in sync_core).
+        if shutil.which("readelf"):
+            src = r"""
+                static unsigned char capbyte;
+                __attribute__((used)) int f(void) {
+                    asm goto("jmp 6f\n\t"
+                             ".pushsection .altinstr_aux,\"ax\"\n\t"
+                             "6:\n\t"
+                             " testb %[bitnum], %a[cap]\n\t"
+                             " jnz %l[yes]\n\t"
+                             " jmp %l[no]\n\t"
+                             ".popsection\n\t"
+                             : : [bitnum] "i" (0x40), [cap] "i" (&capbyte)
+                             : : yes, no);
+                yes: return 1;
+                no: return 0;
+                }
+            """
+            path = os.path.join(td, "aux6.c")
+            obj = os.path.join(td, "aux6.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] aux6: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                rel = run(["readelf", "-r", obj], cwd=td).stdout
+                m = re.search(r"R_X86_64_PC32\s+\S+\s+\.altinstr_aux\s+([+-])\s+(\d+)",
+                              rel)
+                addend = (int(m.group(2)) if m.group(1) == "+" else -int(m.group(2))) \
+                    if m else None
+                if addend != -4:
+                    print("  [FAIL] aux6: .altinstr_aux PC32 addend=%r want=-4"
+                          % (addend,))
+                    fails += 1
+
+        # --- $1f numeric-label immediates and iretq encoding ---
+        # `pushq $1f` must push the address of label 1 (imm32 + ABS32
+        # reloc), not the literal 1; `iretq` must carry REX.W (48 cf).
+        if shutil.which("objdump"):
+            src = r"""
+                __attribute__((used)) void do_iret(void) {
+                    unsigned int tmp;
+                    __asm__ volatile (
+                        "mov %%ss, %0\n\t"
+                        "pushq %q0\n\t"
+                        "pushq %%rsp\n\t"
+                        "addq $8, (%%rsp)\n\t"
+                        "pushfq\n\t"
+                        "mov %%cs, %0\n\t"
+                        "pushq %q0\n\t"
+                        "pushq $1f\n\t"
+                        "iretq\n\t"
+                        "1:\n"
+                        : "=r" (tmp) : : "cc", "memory");
+                }
+            """
+            path = os.path.join(td, "push1f.c")
+            obj = os.path.join(td, "push1f.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] push1f: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                dis = run(["objdump", "-dr", obj], cwd=td).stdout
+                ok_push = re.search(r"push\s+\$0x0\s*\n\s*\d+:\s+R_X86_64_32S?\s+\.text\+0x[0-9a-f]+", dis) is not None
+                ok_iret = re.search(r"\b48 cf\b.*\biretq\b", dis) is not None
+                if not (ok_push and ok_iret):
+                    print("  [FAIL] push1f: push_abs32=%s iretq_rexw=%s"
+                          % (ok_push, ok_iret))
                     fails += 1
 
         # --- prel32 fs-asm fixups and numeric-label addends ---

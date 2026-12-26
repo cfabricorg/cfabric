@@ -2553,7 +2553,8 @@ int cf_x64_write_elf_object(const char *path) {
                 unsigned type = 0;
                 int64_t addend = r->addend;
                 if (r->type == CF_ASMSEC_PC32_LABEL || r->type == CF_ASMSEC_ABS32_LABEL ||
-                    r->type == CF_ASMSEC_ABS64_LABEL || r->type == CF_ASMSEC_PC32_BRANCH) {
+                    r->type == CF_ASMSEC_ABS64_LABEL || r->type == CF_ASMSEC_PC32_BRANCH ||
+                    r->type == CF_ASMSEC_ABS32S_LABEL) {
                     int32_t tei = r->target_chunk != 0xFFFFFFFFu ? chunk_emitted[r->target_chunk] : -1;
                     if (tei < 0) cf_die(0, "asm section reloc target chunk was not emitted");
                     const CfAsmSecEmitted *tem = &g_cf.asmsec_emitted[tei];
@@ -2567,6 +2568,7 @@ int cf_x64_write_elf_object(const char *path) {
                     addend += (int64_t)chunk_base[r->target_chunk] + r->target_off;
                     if (r->type == CF_ASMSEC_PC32_BRANCH) addend -= 4;
                     type = r->type == CF_ASMSEC_ABS64_LABEL ? R_X86_64_64
+                         : r->type == CF_ASMSEC_ABS32S_LABEL ? R_X86_64_32S
                          : r->type == CF_ASMSEC_ABS32_LABEL ? R_X86_64_32
                          : R_X86_64_PC32;
                 } else if (r->type == CF_ASMSEC_ABS64_STRING) {

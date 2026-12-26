@@ -1306,6 +1306,7 @@ static ConstInt int_constant(uint64_t bits, CType type) {
 }
 
 static ConstInt parse_const_cond(bool evaluate);
+static ConstInt parse_const_prec(int min_prec, bool evaluate);
 
 static void check_const_signed_range(ConstInt value, unsigned width, int line) {
     int64_t max = signed_maximum(width);
@@ -1575,16 +1576,7 @@ static ConstInt parse_const_generic(bool evaluate) {
  * argument is a compile-time constant when it mentions no object, calls
  * no function and reads/writes no memory (sizeof operands are constant by
  * definition). Conservative: a non-constant verdict is always safe. */
-static int builtin_constant_p_arg(void) {
-    uint32_t start = cf_token_pos;
-    uint32_t depth = 1, close = start;
-    for (;;) {
-        uint16_t k = g_cf.tokens[close].kind;
-        if (k == TOK_EOF) cf_die((int)cur_line(), "unterminated __builtin_constant_p argument");
-        if (k == TOK_LPAREN) depth++;
-        else if (k == TOK_RPAREN && --depth == 0) break;
-        close++;
-    }
+static bool token_range_is_const(uint32_t start, uint32_t close) {
     bool is_const = true;
     for (uint32_t i = start; i < close && is_const; i++) {
         const Token *t = &g_cf.tokens[i];
@@ -1624,6 +1616,73 @@ static int builtin_constant_p_arg(void) {
             break;
         }
     }
+    return is_const;
+}
+
+/* Token range folds to a compile-time constant: either it is tokenwise
+ * constant, or it is a ternary whose condition folds and whose selected
+ * arm folds (kernel cpu_has: `__builtin_constant_p(bit) &&
+ * REQUIRED_MASK_BIT_SET(bit) ? 1 : test_cpu_cap(c, bit)` must fold to 1
+ * for FPU so static_cpu_has selects the constant arm and dead
+ * math-emulation arms disappear, as with GCC). */
+static bool token_range_folds_const(uint32_t start, uint32_t close) {
+    if (start >= close) return true;
+    if (token_range_is_const(start, close)) return true;
+    /* Strip parentheses wrapping the whole range. */
+    if (g_cf.tokens[start].kind == TOK_LPAREN) {
+        uint32_t depth = 0;
+        for (uint32_t i = start; i < close; i++) {
+            uint16_t k = g_cf.tokens[i].kind;
+            if (k == TOK_LPAREN) depth++;
+            else if (k == TOK_RPAREN && --depth == 0)
+                return i == close - 1 && token_range_folds_const(start + 1, close - 1);
+        }
+        return false;
+    }
+    /* Find a top-level ternary. */
+    uint32_t quest = UINT32_MAX, colon = UINT32_MAX;
+    int depth = 0;
+    unsigned nest = 0;
+    for (uint32_t i = start; i < close; i++) {
+        uint16_t k = g_cf.tokens[i].kind;
+        if (k == TOK_LPAREN || k == TOK_LBRACK || k == TOK_LBRACE) depth++;
+        else if (k == TOK_RPAREN || k == TOK_RBRACK || k == TOK_RBRACE) depth--;
+        else if (depth == 0 && k == TOK_QUEST) {
+            if (quest == UINT32_MAX) quest = i;
+            else nest++;
+        } else if (depth == 0 && k == TOK_COLON && quest != UINT32_MAX) {
+            if (nest == 0) { colon = i; break; }
+            nest--;
+        }
+    }
+    if (quest == UINT32_MAX || colon == UINT32_MAX) return false;
+    if (!token_range_folds_const(start, quest)) return false;
+    /* Evaluate the (foldable) condition with the constant parser.  Its
+     * token range is token-const or folds, so it cannot die on a
+     * non-constant identifier in the taken path. */
+    uint32_t saved = cf_token_pos;
+    cf_token_pos = start;
+    ConstInt cond = parse_const_prec(1, true);
+    cf_token_pos = saved;
+    bool take = const_truth(cond);
+    if (colon == quest + 1)   /* GNU omitted middle operand */
+        return take ? token_range_folds_const(start, quest)
+                    : token_range_folds_const(colon + 1, close);
+    return take ? token_range_folds_const(quest + 1, colon)
+                : token_range_folds_const(colon + 1, close);
+}
+
+static int builtin_constant_p_arg(void) {
+    uint32_t start = cf_token_pos;
+    uint32_t depth = 1, close = start;
+    for (;;) {
+        uint16_t k = g_cf.tokens[close].kind;
+        if (k == TOK_EOF) cf_die((int)cur_line(), "unterminated __builtin_constant_p argument");
+        if (k == TOK_LPAREN) depth++;
+        else if (k == TOK_RPAREN && --depth == 0) break;
+        close++;
+    }
+    bool is_const = token_range_folds_const(start, close);
     cf_token_pos = close + 1;
     return is_const;
 }

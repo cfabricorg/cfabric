@@ -81,6 +81,7 @@ typedef uint64_t Elf64_Off;
 #define R_X86_64_PC32 2
 #define R_X86_64_GOTPCREL 9
 #define R_X86_64_32 10
+#define R_X86_64_32S 11
 #define R_X86_64_PC64 24
 #define R_X86_64_DTPMOD64 16
 #define R_X86_64_DTPOFF64 17
