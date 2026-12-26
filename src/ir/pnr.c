@@ -104,23 +104,10 @@ static const uint8_t ARM_FP_PIN[8]      = { 32+8, 32+9, 32+10, 32+11, 32+12, 32+
 static const uint8_t ARM_CALLER_FP[12]  = { 32+16, 32+17, 32+18, 32+19, 32+20, 32+21, 32+22, 32+23,
                                             32+24, 32+25, 32+26, 32+27 };
 static const uint8_t ARM_LEAF_FP[5]     = { 32+7, 32+6, 32+5, 32+4, 32+3 }; /* pure-leaf non-vec only */
-/* Vector slots.  q4..q7 is all the corpus needs: with CF_PNR_CHECK's `vec=`/
- * `vec_hi=` columns, 15_simd_autovec creates SEVEN vector slots in one core and
- * still colours every one of them inside q4..q7, because their live ranges do
- * not overlap; no program in the suite or the test corpus ever spills a vector
- * slot past q7.  A wider pool (q4..q7 + d24..d30) was tried and stayed
- * byte-identical everywhere, i.e. it was capacity with no consumer, so it is not
- * carried.  Vector slots DO pin what they take (`pinned_fp_mask`): that is a
- * correctness invariant, not tuning - once the pool grows, an unpinned vector
- * slot and a combinational wire can be handed the same register. */
-static const uint8_t ARM_VEC_ORDER[4]   = { 32+4, 32+5, 32+6, 32+7 };
-/* 128-bit values need a 16-byte spill slot so the upper lane survives. */
-static bool pnr_op_is_vec(uint8_t op) {
-    return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
-           op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
-           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
-           op == OP_VPACK2 || op == OP_VFCMP_LE;
-}
+/* Keep four dedicated registers, then borrow up to four from the
+ * temporary pool for loops with several invariant vectors. All are
+ * caller-saved and removed from the temporary pool when pinned. */
+static const uint8_t ARM_VEC_ORDER[] = { 32+4, 32+5, 32+6, 32+7, 32+28, 32+29, 32+30, 32+31 };
 static const uint8_t ARM_FP_COMB[16]    = { 32+16, 32+17, 32+18, 32+19, 32+20, 32+21, 32+22, 32+23,
                                             32+24, 32+25, 32+26, 32+27, 32+28, 32+29, 32+30, 32+31 };
 
@@ -1014,7 +1001,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                  * only way to exercise the 128-bit spill path from a test. */
                 const bool no_vec_pin = cf_safe_getenv("CF_NO_VEC_PIN") != NULL;
                 if (!slot_cross_call[s] && !no_vec_pin) {
-                    for (int k = 0; k < 4; k++) {
+                    for (size_t k = 0; k < sizeof(ARM_VEC_ORDER); k++) {
                         uint8_t r = ARM_VEC_ORDER[k];
                         if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
                                                   slot_first, slot_last, slot_used)) {
@@ -1677,14 +1664,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         if ((target_arch == ARCH_ARM64 || target_arch == ARCH_X64) &&
             i < main_end && end_use > i && s_call_pref[end_use] == s_call_pref[i] &&
             n->op != OP_LABEL_ADDR) {
-            bool is_vec = false;
-            if (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
-                n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
-                n->op == OP_VBIT || n->op == OP_VMIN || n->op == OP_VMAX ||
-                n->op == OP_VCMPEQZ || n->op == OP_VPADAL ||
-                n->op == OP_VPACK2 || n->op == OP_VFCMP_LE)
-                is_vec = true;
-            if (!is_vec) {
+            if (!cf_wire_is_vec(core, n)) {
                 uint8_t abi_cand = REG_NONE;
                 if (s_first_use[i] == end_use) {
                     const Node *un = &g_cf.nodes[end_use];
@@ -1746,12 +1726,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             target_arch != ARCH_ARM32 && target_arch != ARCH_PPC32 &&
             target_arch != ARCH_RV32) {
             bool cal_got = false;
-            bool is_vec = (n->op == OP_VLOAD || n->op == OP_VADD || n->op == OP_VSUB ||
-                           n->op == OP_VMUL || n->op == OP_VFMA || n->op == OP_VSPLAT ||
-                           n->op == OP_VBIT || n->op == OP_VMIN || n->op == OP_VMAX ||
-                           n->op == OP_VCMPEQZ || n->op == OP_VPADAL ||
-                n->op == OP_VPACK2 || n->op == OP_VFCMP_LE);
-            if (!is_vec && (target_arch == ARCH_ARM64 || target_arch == ARCH_RV64 ||
+            if (!cf_wire_is_vec(core, n) && (target_arch == ARCH_ARM64 || target_arch == ARCH_RV64 ||
                             (target_arch == ARCH_X64 && !is_fp))) {
                 const uint8_t *pool = NULL;
                 int pool_cnt = 0;
@@ -1801,7 +1776,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 }
             }
             if (cal_got) continue;
-            const uint16_t sp_need = pnr_op_is_vec(n->op) ? 2u : 1u;
+            const uint16_t sp_need = cf_wire_is_vec(core, n) ? 2u : 1u;
             uint16_t sp_slot = 0;
             bool reused = false;
             for (uint16_t sp = 0; sp_need == 1u && sp < num_spills && sp < 256u; sp++) {
@@ -1992,7 +1967,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             }
         }
         /* 4e: Belady farthest-use eviction in hot loops when all combinational regs are full */
-        if (!got && !fp_pair_wire && i < main_end && g_cf_node_heat[i] >= 10u && !pnr_op_is_vec(n->op)) {
+        if (!got && !fp_pair_wire && i < main_end && g_cf_node_heat[i] >= 10u && !cf_wire_is_vec(core, n)) {
             bool fp_arrays = is_fp && !fp_shared_file;
             int32_t *f_arr = fp_arrays ? fp_free_at : int_free_at;
             int32_t *o_arr = fp_arrays ? fp_owner   : int_owner;
@@ -2006,7 +1981,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
                 int32_t ow = o_arr[r];
                 if (ow < (int32_t)start || ow >= (int32_t)i) continue;
                 const Node *on = &g_cf.nodes[ow];
-                if ((on->flags & FLAG_DEAD) || on->reg != c_arr[r] || pnr_op_is_vec(on->op)) continue;
+                if ((on->flags & FLAG_DEAD) || on->reg != c_arr[r] || cf_wire_is_vec(core, on)) continue;
                 if (f_arr[r] <= best_end || s_last_use[ow] >= main_end) continue;
                 if (g_cf_node_heat[ow] > g_cf_node_heat[i]) continue;
                 /* Ensure no other live node between ow and i shares c_arr[r] */
@@ -2049,7 +2024,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         }
         if (!got) {
 ppc_spill_only:;
-            const uint16_t sp_need = pnr_op_is_vec(n->op) ? 2u : 1u;
+            const uint16_t sp_need = cf_wire_is_vec(core, n) ? 2u : 1u;
             uint16_t sp_slot = 0;
             bool reused = false;
             for (uint16_t sp = 0; sp_need == 1u && sp < num_spills && sp < 256u; sp++) {

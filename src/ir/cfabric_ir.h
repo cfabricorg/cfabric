@@ -1002,6 +1002,17 @@ typedef struct {
     uint32_t     origin_line;
 } IPCore;
 
+/* Slot reads inherit their width from the slot. The allocator and
+ * emitters must agree on whether a spill preserves all 128 bits. */
+static inline bool cf_wire_is_vec(const IPCore *core, const Node *n) {
+    uint8_t op = n->op;
+    if (op == OP_FFLOP_RD) return core->slots[n->imm].is_vec;
+    return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
+           op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
+           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
+           op == OP_VPACK2 || op == OP_VFCMP_LE;
+}
+
 static inline bool cf_core_has_body(const IPCore *core) {
     return core->is_defined && core->start_node < core->end_node;
 }

@@ -793,7 +793,10 @@ static bool pass_licm(IPCore *core) {
         }
 
         /* Kind 2: Pure Loop-Invariant Computation (ALU/FP on invariant leaf inputs) */
-        if (n->op == OP_MUL || n->op == OP_FMUL || n->op == OP_FDIV || n->op == OP_FSQRT ||
+        /* Only carry full-width vector values across call-free loops.
+         * A scalar ABI save would preserve just half of a NEON vector. */
+        bool splat = n->op == OP_VSPLAT && g_cf.target_arch == ARCH_ARM64 && !loops[inner].has_call;
+        if (splat || n->op == OP_MUL || n->op == OP_FMUL || n->op == OP_FDIV || n->op == OP_FSQRT ||
             n->op == OP_FADD || n->op == OP_FSUB || n->op == OP_SHL_IMM ||
             n->op == OP_ASR_IMM || n->op == OP_LSR_IMM || n->op == OP_DSP_ADD_SHL ||
             n->op == OP_ITOF || n->op == OP_UTOF || n->op == OP_FABS ||
@@ -805,7 +808,7 @@ static bool pass_licm(IPCore *core) {
             bool ok0 = licm_is_inv_leaf(n->in0, &loops[inner], core, first_wr, &l0_op, &l0_fl, &l0_imm);
             bool ok1 = (n->in1 == WIRE_NONE) ||
                        licm_is_inv_leaf(n->in1, &loops[inner], core, first_wr, &l1_op, &l1_fl, &l1_imm);
-            if (ok0 && ok1 && (l0_op == OP_FFLOP_RD || l1_op == OP_FFLOP_RD)) {
+            if (ok0 && ok1 && (splat || l0_op == OP_FFLOP_RD || l1_op == OP_FFLOP_RD)) {
                 int target_L = inner;
                 for (int L = 0; L < n_loops; L++) {
                     if (i > loops[L].hdr && i < loops[L].back &&
@@ -814,7 +817,7 @@ static bool pass_licm(IPCore *core) {
                         bool o0 = licm_is_inv_leaf(n->in0, &loops[L], core, first_wr, &t0, &t0f, &t0i);
                         bool o1 = (n->in1 == WIRE_NONE) ||
                                   licm_is_inv_leaf(n->in1, &loops[L], core, first_wr, &t1, &t1f, &t1i);
-                        if (o0 && o1) target_L = L;
+                        if (o0 && o1 && (!splat || !loops[L].has_call)) target_L = L;
                     }
                 }
                 bool is_fp = (n->flags & FLAG_FLOAT) != 0;
@@ -829,7 +832,7 @@ static bool pass_licm(IPCore *core) {
                     }
                 }
                 if (hit < 0 && n_hoists < 16 && core->num_locals < MAX_LOCALS &&
-                    licm_budget_ok(&loops[target_L], is_fp)) {
+                    (splat ? loops[target_L].live_fp < 8 : licm_budget_ok(&loops[target_L], is_fp))) {
                     hit = n_hoists++;
                     LicmHoist *hs = &hoists[hit];
                     memset(hs, 0, sizeof(*hs));
@@ -844,7 +847,7 @@ static bool pass_licm(IPCore *core) {
                     hs->l1_op    = (n->in1 == WIRE_NONE) ? 0 : l1_op;
                     hs->l1_fl    = l1_fl; hs->l1_imm = l1_imm;
                     uint16_t sl = cf_add_core_slot(core, (FlopSlot){
-                        .is_fp = is_fp, .is_f32 = (n->flags & FLAG_F32) != 0,
+                        .is_fp = is_fp, .is_vec = splat, .is_f32 = (n->flags & FLAG_F32) != 0,
                     });
                     cf_flop_count(core, is_fp);
                     hs->h_slot = sl;

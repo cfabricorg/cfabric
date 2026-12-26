@@ -482,15 +482,7 @@ static void a_frame_mem_q(uint32_t op, uint32_t reg, uint32_t off, uint32_t outg
     a_stack_mem_q(op, reg, a_frame_base(), a_frame_offset(off, outgoing));
 }
 
-/* Which values are 128 bits wide.  A spilled vector needs LDR/STR Q (16 bytes)
- * rather than LDR/STR D (8): the D form silently drops the upper lane, so a
- * spilled vector slot or wire used to read garbage instead of its own value. */
-static bool arm_op_is_vec(uint8_t op) {
-    return op == OP_VLOAD || op == OP_VSPLAT || op == OP_VADD || op == OP_VSUB ||
-           op == OP_VMUL || op == OP_VFMA || op == OP_VBIT || op == OP_VMIN ||
-           op == OP_VMAX || op == OP_VCMPEQZ || op == OP_VPADAL ||
-           op == OP_VPACK2 || op == OP_VFCMP_LE;
-}
+static const IPCore *s_arm_core;
 
 static void a_frame_mem(uint32_t op, uint32_t reg, uint32_t off, uint32_t outgoing) {
     a_stack_mem(op, reg, a_frame_base(), a_frame_offset(off, outgoing));
@@ -542,7 +534,7 @@ static uint32_t load_fp_op(uint16_t w, uint32_t scratch_d) {
     Node *n = &g_cf.nodes[w];
     if (n->reg == REG_SPILLED) {
         uint32_t off = s_spill_base + (uint32_t)n->next * 8u;
-        if (arm_op_is_vec(n->op)) a_frame_mem_q(A_LDR_Q, scratch_d, off, 0);
+        if (cf_wire_is_vec(s_arm_core, n)) a_frame_mem_q(A_LDR_Q, scratch_d, off, 0);
         else                      a_frame_mem(A_LDR_D, scratch_d, off, 0);
         return scratch_d;
     }
@@ -611,7 +603,7 @@ static uint32_t dst_fp_reg(const Node *n, uint32_t scratch_d) {
 static void store_fp_dst(const Node *n, uint32_t d) {
     if (n->reg == REG_SPILLED) {
         uint32_t off = s_spill_base + (uint32_t)n->next * 8u;
-        if (arm_op_is_vec(n->op)) a_frame_mem_q(A_STR_Q, d, off, 0);
+        if (cf_wire_is_vec(s_arm_core, n)) a_frame_mem_q(A_STR_Q, d, off, 0);
         else                      a_frame_mem(A_STR_D, d, off, 0);
     }
 }
@@ -1987,6 +1979,7 @@ static void arm64_emit_link_call(ExternFn *ef) {
 }
 
 static void emit_one_core_arm64(IPCore *core) {
+    s_arm_core = core;
     uint32_t core_idx = (uint32_t)(core - g_cf.cores);
     if ((g_cf.cli_flags & (CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS)) ==
         (CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS) && (s_off & 4u))
@@ -2071,7 +2064,7 @@ static void emit_one_core_arm64(IPCore *core) {
     }
     for (uint32_t vi = core->start_node; vi < core->end_node; vi++) {
         const Node *vn = &g_cf.nodes[vi];
-        if (vn->reg == REG_SPILLED && arm_op_is_vec(vn->op)) {
+        if (vn->reg == REG_SPILLED && cf_wire_is_vec(core, vn)) {
             uint32_t off = s_spill_base + (uint32_t)vn->next * 8u;
             if ((off & 15u) != 0u) {
                 cf_die(0, "vector wire w%u spills to 0x%x, not 16-byte aligned", vi, off);

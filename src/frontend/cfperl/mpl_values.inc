@@ -844,12 +844,20 @@ typedef struct {
 static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end) {
     size_t off = plan->distance;
     const unsigned char *a = plan->head, *b = plan->tail;
-    while ((size_t)(end-p) >= 16+off) {
-        unsigned i = plan->branches == 3 ?
-            __builtin_cf_first_pair16(p, p+off, a[0], b[0], a[1], b[1], a[2], b[2]) :
-            __builtin_cf_first_pair16(p, p+off, a[0], b[0], a[1], b[1], a[2], b[2], a[3], b[3]);
-        if (i < 16) return p+i;
-        p += 16;
+    unsigned a0 = a[0], b0 = b[0], a1 = a[1], b1 = b[1], a2 = a[2], b2 = b[2];
+    if (plan->branches == 3) {
+        while ((size_t)(end-p) >= 16+off) {
+            unsigned i = __builtin_cf_first_pair16(p, p+off, a0, b0, a1, b1, a2, b2);
+            if (i < 16) return p+i;
+            p += 16;
+        }
+    } else {
+        unsigned a3 = a[3], b3 = b[3];
+        while ((size_t)(end-p) >= 16+off) {
+            unsigned i = __builtin_cf_first_pair16(p, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
+            if (i < 16) return p+i;
+            p += 16;
+        }
     }
     return p;
 }

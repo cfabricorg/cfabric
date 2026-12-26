@@ -54,6 +54,38 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    out["loop_pair_broadcasts"] = r"""
+        #include <stdio.h>
+        static int scan(const unsigned char *p, int n, int a, int b, int c, int d) {
+            for (int i = 0; i + 17 <= n; i += 16) {
+        #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
+                int j = __builtin_cf_first_pair16(p+i, p+i+1, a, b, c, d, 255, 0, 'x', 'y');
+                if (j < 16) return i+j;
+        #else
+                for (int j = i; j < i+16; j++) {
+                    int x = p[j], y = p[j+1];
+                    if ((x == (unsigned char)a && y == (unsigned char)b) ||
+                        (x == c && y == d) || (x == 255 && !y) ||
+                        (x == 'x' && y == 'y')) return j;
+                }
+        #endif
+            }
+            return -1;
+        }
+        int main(void) {
+            unsigned char buf[129] = {0};
+            int keys[8] = {1, 2, 3, 4, 255, 0, 'x', 'y'};
+            for (int i = 0; i < 128; i++) {
+                int k = (i / 8) % 4;
+                buf[i] = keys[2*k];
+                buf[i+1] = keys[2*k+1];
+                printf("%d ", scan(buf, 129, 257, -254, 3, 4));
+                buf[i] = buf[i+1] = 0;
+            }
+            return 0;
+        }
+    """
+
     out["byte_pair_lanes"] = r"""
         #include <stdio.h>
         static int first(unsigned char *p, unsigned char *q, int x, int y) {

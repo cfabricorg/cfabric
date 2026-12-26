@@ -2643,8 +2643,9 @@ static ExprVal synth_first_pair16(uint32_t line) {
         ExprVal x = synth_assign();
         expect_tok(TOK_COMMA, "',' between bytes");
         ExprVal y = synth_assign();
-        bytes[n++] = coerce_wire(x.wire, x.type, make_type(TY_U8));
-        bytes[n++] = coerce_wire(y.wire, y.type, make_type(TY_U8));
+        /* VSPLAT.16B reads just the low byte of an integer. */
+        bytes[n++] = ty_is_float(x.type) ? coerce_wire(x.wire, x.type, make_type(TY_U8)) : x.wire;
+        bytes[n++] = ty_is_float(y.type) ? coerce_wire(y.wire, y.type, make_type(TY_U8)) : y.wire;
     } while (n < 8 && peek_kind() == TOK_COMMA);
     expect_tok(TOK_RPAREN, "')' after byte pairs");
     uint8_t vec = FLAG_PURE | FLAG_FLOAT;
