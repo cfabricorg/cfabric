@@ -28,8 +28,27 @@ are marker conformances only. CFabric does not verify thread safety or actor
 isolation. Static enum functions use qualified calls such as `Index.get(1)`.
 A guard can bind optionals and must have a single return in its else block.
 Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
+The `UInt64` subset includes `min`, `max`, unsigned division, remainder,
+comparisons and decimal printing. Numeric literal syntax is still limited
+to the nonnegative signed 64-bit range before applying unary minus.
 Integer ranges support `contains`, and ternary expressions evaluate only the
 selected arm.
+
+To compare the unmodified MaiCore list index resolver with Apple Swift
+and collect the first diagnostic for each Swift file, run the opt-in check
+from the repository root with a trusted pmai checkout.
+
+```sh
+python3 tests/frontends/swift/check_maicore.py ../pmai --scan
+```
+
+The scan compiles files in isolation, so a missing type can mean its
+declaration lives in another file. To find the first error across the full
+target, pass the sources together.
+
+```sh
+./cfabric -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
+```
 
 ## macOS frameworks and C calls
 
@@ -155,8 +174,10 @@ S2 additions:
   `a.field`), class optionals, and identity `===` / `!==`. Objects are allocated
   from a bounded 512-word bump arena in the global data segment, with field
   access through the existing volatile 64-bit memory path; there is no
-  deallocation or ARC. Inheritance, protocols, static/class methods and
-  default field values are not in the S4a subset and are diagnosed.
+  deallocation or ARC. Class fields can default to nonnegative integer
+  literals, Bool literals or a fresh macOS `NSLock()`. A class with defaults
+  for every field can omit its initializer. Inheritance and class methods
+  remain unsupported.
 - protocols (S4b/S4c/S4d, class/struct/enum conformers): `protocol P { func f(...) -> T
   ... }` declarations with method requirements; `class C: P, Q { ... }`,
   `struct S: P { ... }` and `enum E: P { ... }` conformance validation (all
