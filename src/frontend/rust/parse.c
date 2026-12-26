@@ -5263,6 +5263,11 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             mg_text_eq(kind, (size_t)(pat - kind), "item")) {
             /* The final item may contain commas in generic headers. */
             arg = end;
+        } else if (mg_text_eq(kind, (size_t)(pat - kind), "block")) {
+            if (*arg != '{') return false;
+            arg = macro_boundary(arg + 1, '}', false);
+            if (arg >= end) return false;
+            arg++;
         } else if (lifetime) {
             if (*arg != '\'' || arg + 1 >= end ||
                 (!isalpha((unsigned char)arg[1]) && arg[1] != '_')) return false;

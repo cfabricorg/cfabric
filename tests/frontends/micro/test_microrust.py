@@ -1022,6 +1022,15 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def {
+            ($($name:ident -> $ret:ty $body:block;)+) => {
+                $(fn $name() -> $ret $body)+
+            }
+        }
+        def! { a -> i32 { 40 }; b -> i32 { 2 }; }
+        fn main() -> i32 { a() + b() - 42 }
+    """)
+    run_rs("""
         macro_rules! wrap { ($item:item) => { $item } }
         wrap! { fn first<A,B>(x: A, y: B) -> A { x } }
         fn main() -> i32 { first(42, 2) - 42 }
