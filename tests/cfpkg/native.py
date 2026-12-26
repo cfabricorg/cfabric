@@ -22,7 +22,22 @@ def test_native():
     Path("src/skip.c").write_text("#error excluded\n")
     Path("demo.c").write_text("int add(void); int main(void) { return add(); }\n")
     manifest = Path("cfabric.toml")
+    Path("options.toml").write_text("""
+[vars]
+NUMBER = "10"
+[build]
+defines = ["NUMBER=${NUMBER}"]
+[toolchain.alternate]
+cc = "cc"
+os = "fixture"
+arch = "testcpu"
+[platform.fixture]
+defines = ["PLATFORM"]
+[arch.testcpu]
+defines = ["CPU"]
+""")
     manifest.write_text("""
+include = ["options.toml"]
 [package]
 name = "demo"
 version = "1.0.0"
@@ -69,6 +84,11 @@ depends = ["loop"]
     Path("src/nested/value.h").write_text("#define VALUE 123\n")
     result = run("run", "--explain", "-j", "2", expected=123)
     assert "add.c" in result.stderr and "-c demo.c" not in result.stderr
+    with manifest.open("a") as f:
+        f.write('[probe.HAVE_PUTS]\nheaders = ["stdio.h"]\nfunction = "puts"\n')
+    Path("demo.c").write_text("#if !HAVE_PUTS || !defined(CPU) || !defined(PLATFORM)\n"
+                              "#error configuration\n#endif\nint main(void){return NUMBER;}\n")
+    run("run", "--target", "alternate", NUMBER="17", expected=17)
 
 
 if __name__ == "__main__":

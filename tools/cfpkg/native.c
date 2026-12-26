@@ -1,3 +1,4 @@
+#define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "native.h"
 #include "graph.h"
@@ -10,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 typedef CfPkgTomlValue Table;
@@ -157,6 +159,128 @@ static char *replace(char *text, char *key, char *replacement) {
     return fmt("%s%s", result, text);
 }
 
+/* Fragments contribute disjoint tables or append to arrays. Scalar
+ * conflicts are errors, so configuration does not depend on hidden overrides. */
+static void merge(Table *dst, Table *src) {
+    if (src->kind != CFPKG_TOML_TABLE) die("expected a manifest table");
+    for (size_t i = 0; i < src->as.table.count; i++) {
+        CfPkgTomlEntry e = src->as.table.entries[i];
+        Table *old = get(dst,e.key);
+        if (!old) {
+            if (cfpkg_toml_table_set(dst,e.key,e.value)) die("cannot merge %s",e.key);
+        } else if (old->kind == CFPKG_TOML_TABLE) merge(old,e.value);
+        else if (old->kind == CFPKG_TOML_ARRAY && e.value->kind == CFPKG_TOML_ARRAY) {
+            for (size_t j = 0; j < e.value->as.array.count; j++)
+                if (cfpkg_toml_array_append(old,e.value->as.array.items[j])) die("cannot append %s",e.key);
+        } else die("duplicate fragment key '%s'",e.key);
+    }
+}
+
+static void fragments(void) {
+    Words includes = list(root,"include");
+    each(i,includes) {
+        char *path = relative(includes.v[i]), *text, error[256];
+        size_t length;
+        Table *part = NULL;
+        CfPkgTomlError err;
+        if (cfpkg_read_file(path,&text,&length,error,sizeof(error))) die("%s",error);
+        if (cfpkg_toml_parse(text,length,&part,&err)) die("%s:%d: %s",path,err.line,err.message);
+        free(text);
+        if (get(part,"include") || get(part,"package")) die("nested include or package in %s",path);
+        merge(root,part);
+    }
+}
+
+static void variables(Table *t, Table *vars) {
+    if (t->kind == CFPKG_TOML_TABLE) {
+        for (size_t i = 0; i < t->as.table.count; i++) {
+            CfPkgTomlEntry e = t->as.table.entries[i];
+            if (e.value != vars && !same(e.key,"command")) variables(e.value,vars);
+        }
+    } else if (t->kind == CFPKG_TOML_ARRAY) {
+        for (size_t i = 0; i < t->as.array.count; i++) variables(t->as.array.items[i],vars);
+    } else if (t->kind == CFPKG_TOML_STRING && strstr(string(t),"${")) {
+        char *s = string(t);
+        for (size_t i = 0; i < vars->as.table.count; i++) {
+            char *key = vars->as.table.entries[i].key;
+            s = replace(s,fmt("${%s}",key),getenv(key));
+        }
+        t->as.string.data = s;
+        t->as.string.length = strlen(s);
+    }
+}
+
+static Table *platform, *architecture, *toolchain;
+static Words probe_flags;
+
+static void configure(void) {
+    struct utsname host;
+    if (uname(&host)) die("cannot identify host");
+    Table *vars = get(root,"vars");
+    if (vars) {
+        if (vars->kind != CFPKG_TOML_TABLE) die("expected [vars]");
+        for (size_t i = 0; i < vars->as.table.count; i++) {
+            CfPkgTomlEntry e = vars->as.table.entries[i];
+            if (setenv(e.key,string(e.value),0)) die("invalid variable '%s'",e.key);
+        }
+        variables(root,vars);
+    }
+    toolchain = get(get(root,"toolchain"),target);
+    if (!same(target,"host") && !toolchain) die("unknown toolchain '%s'",target);
+    char *os = value(toolchain,"os",same(host.sysname,"Darwin") ? "macos" : "linux");
+    char *arch = value(toolchain,"arch",host.machine);
+    suffix = same(os,"macos") ? "dylib" : "so";
+    platform = get(get(root,"platform"),os);
+    architecture = get(get(root,"arch"),arch);
+    cc = env("CC", value(toolchain,"cc","cc"));
+    ar = env("AR", value(toolchain,"ar","ar"));
+    if (!*cc || !*ar) die("empty compiler or archiver");
+}
+
+static void probes(void) {
+    Table *tests = get(root,"probe");
+    if (!tests) return;
+    if (tests->kind != CFPKG_TOML_TABLE) die("expected [probe.NAME]");
+    for (size_t i = 0; i < tests->as.table.count; i++) {
+        CfPkgTomlEntry e = tests->as.table.entries[i];
+        char *macro = label(e.key);
+        if (plan.dry) { fprintf(stderr,"Probe %s\n",macro); continue; }
+        char tmp[] = "/tmp/cfpkg-probe-XXXXXX";
+        if (!mkdtemp(tmp)) die("cannot create probe directory");
+        char *src = fmt("%s/test.c",tmp), *exe = fmt("%s/test",tmp);
+        FILE *f = fopen(src,"w");
+        if (!f) die("cannot create probe source");
+        Words headers = list(e.value,"headers");
+        each(j,headers) fprintf(f,"#include <%s>\n",headers.v[j]);
+        char *function = value(e.value,"function",NULL);
+        if (function) fprintf(f,"void (*volatile symbol)(void) = (void (*)(void)) %s;\n",function);
+        fputs("int main(void) { return 0; }\n",f);
+        if (fclose(f)) die("cannot write probe");
+        Words args = {0}, ld = {0}, pkgs = {0};
+        split(&args,cc);
+        options(build,&args,&ld,&pkgs);
+        options(platform,&args,&ld,&pkgs);
+        options(architecture,&args,&ld,&pkgs);
+        options(toolchain,&args,&ld,&pkgs);
+        options(e.value,&args,&ld,&pkgs);
+        split(&args,env("CPPFLAGS",""));
+        split(&args,env("CFLAGS",""));
+        pkg_flags(&args,pkgs,"--cflags");
+        push(&args,src);
+        push(&args,"-o");
+        push(&args,exe);
+        extend(&args,ld);
+        pkg_flags(&args,pkgs,"--libs");
+        split(&args,env("LDFLAGS",""));
+        int ok = !cfpkg_run_process(args.v);
+        unlink(src);
+        unlink(exe);
+        rmdir(tmp);
+        fprintf(stderr,"Probe %s: %s\n",macro,ok ? "yes" : "no");
+        push(&probe_flags,fmt("-D%s=%d",macro,ok));
+    }
+}
+
 static char *quoted(Words w, int first) {
     char *result = "";
     each(i, w) {
@@ -247,6 +371,7 @@ static void database(char *dir) {
 static char *object(char *source, Words flags) {
     Words args = {0};
     split(&args, cc);
+    if (!args.n) die("empty compiler command");
     extend(&args, flags);
     extend(&args, list(get(get(root, "file"), source), "flags"));
     CfPkgSha256 hash;
@@ -290,9 +415,21 @@ static void artifact(Table *t, char *kind) {
     extend(&a->deps, list(t,"depends"));
     push(&lookup(&plan, executable ? "build" : "lib")->deps, a->name);
     Words sources = paths(t, "sources"), exclude = paths(t, "exclude");
-    if (!get(t,"sources")) expand(&sources, value(t, "path", executable ? "src/main.c" : "src/lib.c"));
+    Words groups = list(t,"groups");
+    each(g,groups) {
+        Table *group = get(get(root,"group"),groups.v[g]);
+        if (!group) die("unknown source group '%s'",groups.v[g]);
+        Words extra = paths(group,"sources");
+        each(j,extra) if (!contains(sources,extra.v[j])) push(&sources,extra.v[j]);
+        extend(&exclude,paths(group,"exclude"));
+    }
+    if (!groups.n && !get(t,"sources")) expand(&sources, value(t, "path", executable ? "src/main.c" : "src/lib.c"));
     Words flags = {0}, ld = {0}, packages = list(package, "pkg-config");
     options(build, &flags, &ld, &packages);
+    options(platform, &flags, &ld, &packages);
+    options(architecture, &flags, &ld, &packages);
+    options(toolchain, &flags, &ld, &packages);
+    extend(&flags,probe_flags);
     options(profile, &flags, &ld, &packages);
     options(t, &flags, &ld, &packages);
     split(&flags, env("CPPFLAGS", ""));
@@ -365,6 +502,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     }
     if (chdir(dir)) die("cannot enter %s", dir);
     if (!same(value(package,"language","c"),"c")) die("cc requires language = c");
+    fragments();
     char *name = label(value(package, "name", NULL));
     build = get(root, "build");
     check = same(command, "check");
@@ -404,8 +542,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     profile = get(get(root,"profile"), profile_name);
     if (!profile && !same(profile_name,"dev") && !same(profile_name,"release"))
         die("unknown profile '%s'", profile_name);
-    cc = env("CC", "cc");
-    ar = env("AR", "ar");
+    configure();
     action(&plan, "build");
     action(&plan, "lib");
     push(&lookup(&plan, "build")->deps, "lib");
@@ -416,6 +553,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
             puts(tasks->as.table.entries[j].key);
         return 0;
     }
+    probes();
     targets(get(root,"lib"), 1);
     targets(get(root,"bin"), 0);
     if (!get(root,"bin") && !get(root,"lib")) artifact(NULL, same(value(package,"kind","bin"),"lib") ? "static" : "bin");
