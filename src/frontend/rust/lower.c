@@ -87,6 +87,7 @@ typedef struct {
      * separate list to drop temps still owned at panic time. */
     struct TempReg all_temps[512];
     unsigned all_temp_count;
+    Wire temp_spill_base; /* addr spill cells in jmp_buf slack */
     Wire temp_live_base;
     bool in_cleanup; /* emitting unwind-cleanup drops: no nested
                         setjmp guards in drop glue */
@@ -3086,8 +3087,13 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         /* Live-flag cells for expression temporaries, allocated
          * before setjmp like live_base so the address wire is
          * already valid at setjmp time and survives longjmp. */
-        l->temp_live_base = stack_bytes(l, (64 + 15) * 8, 8);
-        for (unsigned li9 = 0; li9 < 64 + 15; li9++)
+        l->temp_live_base = stack_bytes(l, 64 * 8, 8);
+        /* Temp address spill cells live in the jmp_buf slack. */
+        l->temp_spill_base = offset(panic_jb_pre, 256);
+        for (unsigned li9 = 0; li9 < 15; li9++)
+            store(scalar(RS_TY_PTR),
+                  offset(l->temp_spill_base, li9 * 8), 0, num(0));
+        for (unsigned li9 = 0; li9 < 64; li9++)
             store(scalar(RS_TY_USIZE),
                   offset(l->temp_live_base, li9 * 8), 0, num(0));
         l->temp_count = 0;

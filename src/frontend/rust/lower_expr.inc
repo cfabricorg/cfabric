@@ -1722,6 +1722,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
     if (vid < 0) return default_value(l, t);
     if (!ed->has_any_payload) return value(t, num(vid));
     Wire dest = frame(l, t);
+    copy_bytes(dest, WIRE_NONE, layout(l, t).size);
     tag_store(l, dest, t, num(vid));
     const RsEnumVariant *v = &ed->variants[vid];
     bool payload_struct = v->has_payload && v->payload_type == RS_TY_STRUCT &&

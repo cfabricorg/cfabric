@@ -2487,7 +2487,7 @@ static void temp_register(Lower *l, Wire addr, Type t) {
         l->temps[idx].addr_idx = l->all_temp_count;
         if (l->all_temp_count < 15)
             store(scalar(RS_TY_PTR),
-                  offset(l->temp_live_base, (64 + l->all_temp_count) * 8),
+                  offset(l->temp_spill_base, l->all_temp_count * 8),
                   0, addr);
         l->all_temps[l->all_temp_count++] = l->temps[idx];
     }
@@ -2571,8 +2571,8 @@ static void temp_cleanup_all(Lower *l) {
         struct TempReg *tr = &l->all_temps[i];
         unsigned done = label();
         Wire addr9 = load(scalar(RS_TY_PTR),
-                          offset(l->temp_live_base,
-                                 (64 + tr->addr_idx) * 8), 0);
+                          offset(l->temp_spill_base,
+                                 tr->addr_idx * 8), 0);
         branch(OP_BRNZ, cmp(CC_EQ, addr9, num(0)), done);
         if (!(tr->live_idx < 64 && seen9[tr->live_idx])) {
             if (tr->live_idx < 64) seen9[tr->live_idx] = true;
