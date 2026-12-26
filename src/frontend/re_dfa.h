@@ -342,7 +342,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->pairs = 0;
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
-        if ((options & CF_RE_BYTES) && !d->anchored && seq.required)
+        if ((options & CF_RE_BYTES) && seq.required)
             cf_re_required_key(shift, &r, seq);
         if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2)
             cf_re_prefix_pairs(shift, &r, seq);

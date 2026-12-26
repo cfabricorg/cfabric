@@ -732,6 +732,12 @@ def check(tmp):
                     "(ab|xy)+$", "(a(b|c)|xy)", "(ab?|xy)q?", "(ab|xy)?", "(ab|xy|zz|cd|ac)"):
         hits = [line for line in branches.splitlines(True) if re.search(pattern, line)]
         streams(collect, branches, "|".join(["first", "second", *hits]), "", args=[pattern])
+    # The scanner switches to ordinary records when almost every line
+    # has the key. Keep the match on either side of the switch.
+    dense = " #if\n" * 10 + "miss\n #skip\n #if\n" * 50 + "#else"
+    for pattern in ("^ *#(if|else)", " *#(if|else)", "(if|else)$"):
+        hits = [line for line in dense.splitlines(True) if re.search(pattern, line)]
+        streams(collect, dense, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""
         my @hits;
         while (<STDIN>) { if (/ok/) { push @hits, $_; } }

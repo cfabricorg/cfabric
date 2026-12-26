@@ -759,13 +759,18 @@ static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
     }
     return 0;
 }
+static V count_records(Pattern *cache, const char *p, const char *end, int invert, Collector *out) {
+) MPL_COUNT_RECORDS("hit=match_span(cache,p,next);") MPL_C(
 /* Search complete blocks for mandatory bytes, then verify the candidate
  * record with the full matcher. No key contains a record separator. */
 static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end, Collector *out) {
     V hits = 0;
+    const char *base = p;
+    unsigned candidates = 0;
     size_t len = plan->key_len;
     while (p < end) {
-        const char *hit = plan->pairs ? find_pair(plan, p, end) : find_bytes(p, end-p, (const char *)plan->key, len);
+        const char *hit = MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
+                          find_bytes(p, end-p, (const char *)plan->key, len);
         if (!hit) break;
         const char *nl = memchr(hit, 10, end-hit);
         const char *next = nl ? nl+1 : end;
@@ -775,6 +780,11 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
             if (out) out->save(out->array, hit, next-hit);
         }
         p = next;
+        /* Dense keys (for example a field present on every log line)
+         * cost extra searches and backwards walks. Finish this block
+         * directly if candidates are less than 128 bytes apart on average. */
+        if (++candidates == 8 && p-base < 1024)
+            return hits+count_records(cache, p, end, 0, out);
     }
     return hits;
 }
@@ -789,12 +799,16 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     CfReLiteral *lit = &cache->lit;
     if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len, out);
-    if (!invert && !cache->literal && (shift->key_len >= 2 || (MPL_WORD_SEARCH && shift->pairs)))
+    if (!invert && !cache->literal && (!cache->d.anchored || !cache->d.first_byte) &&
+        (shift->key_len >= 2 || (MPL_WORD_SEARCH && shift->pairs) ||
+         (shift->key_len && (cache->d.first_byte || (cache->d.anchored && !cache->d.end)))))
         return count_candidates(cache, shift, p, end, out);
     /* LF must reset the state. Explicit LF requires record bounds. */
     if (!invert && !cache->literal && shift->starts && !shift->mask[10])
         return count_shift(p, end, shift->mask, shift->starts, shift->ends, out);
-) MPL_COUNT_RECORDS("hit=match_span(cache,p,next);");
+    return count_records(cache, p, end, invert, out);
+}
+);
 #undef MPL_COUNT_RECORDS
 
 /* Each worker owns a value arena, regex caches and a line buffer. Calls copy

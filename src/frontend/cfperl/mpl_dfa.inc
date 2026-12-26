@@ -342,7 +342,7 @@
 "        shift->pairs = 0;\n"
 "        if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))\n"
 "            cf_re_pack_shift(shift, &r, seq);\n"
-"        if ((options & CF_RE_BYTES) && !d->anchored && seq.required)\n"
+"        if ((options & CF_RE_BYTES) && seq.required)\n"
 "            cf_re_required_key(shift, &r, seq);\n"
 "        if ((options & CF_RE_BYTES) && !d->anchored && shift->key_len < 2)\n"
 "            cf_re_prefix_pairs(shift, &r, seq);\n"
