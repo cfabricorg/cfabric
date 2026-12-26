@@ -1096,6 +1096,10 @@ static const char mpl_queues[] =
 typedef struct Item { Page page; struct Item *next; V value; Str str; } Item;
 typedef struct Queue {
     pthread_mutex_t lock;
+    pthread_cond_t changed;
+    size_t count, waiters;
+    V limit;
+    void *owner;
     Item *head, *tail;
     Page *retained;
     struct Queue *next;
@@ -1103,7 +1107,8 @@ typedef struct Queue {
 static MPL_TLS Queue *queues;
 static V new_queue(void) {
     Queue *q = take(sizeof(Queue));
-    if (pthread_mutex_init(&q->lock, 0)) exit(2);
+    if (pthread_mutex_init(&q->lock, 0) || pthread_cond_init(&q->changed, 0)) exit(2);
+    q->owner = &queues;
     q->next = queues;
     queues = q;
     return (V)q + 6;
@@ -1112,14 +1117,56 @@ static Queue *queue_ref(V v) {
     if ((v & 7) != 6) { fprintf(stderr,"expected a Thread::Queue object\n"); exit(2); }
     return (Queue *)(v-6);
 }
+static void queue_wait(Queue *q) {
+    q->waiters++;
+    if (pthread_cond_wait(&q->changed, &q->lock)) exit(2);
+    q->waiters--;
+}
+static void queue_unlock(Queue *q) {
+    if (q->waiters) pthread_cond_broadcast(&q->changed);
+    pthread_mutex_unlock(&q->lock);
+}
+static V queue_limit(V id, V value, int set) {
+    Queue *q = queue_ref(id);
+    pthread_mutex_lock(&q->lock);
+    if (set) {
+        double n = number(value);
+        if (!(n >= 0 && n <= 1073741823) || n != (int)n) exit(2);
+        q->limit = value ? integer((V)n) : 0;
+    }
+    V result = q->limit;
+    queue_unlock(q);
+    return result;
+}
+static void queue_send(Queue *q, Item *first, Item *last, size_t n, Page *owned) {
+    pthread_mutex_lock(&q->lock);
+    /* A batch admitted below the limit enters atomically, even when it
+     * crosses the limit. Waiting never holds up a consumer. */
+    while (q->limit > 1 && q->count >= (size_t)(q->limit >> 1)) queue_wait(q);
+    while (owned) {
+        Page *page = owned;
+        owned = page->prev;
+        page->prev = q->retained;
+        q->retained = page;
+    }
+    if (q->tail) q->tail->next = first;
+    else q->head = first;
+    q->tail = last;
+    q->count += n;
+    queue_unlock(q);
+}
 static V enqueue(V id, V *values, size_t n) {
     Queue *q = queue_ref(id);
     Item *first = 0, *last = 0;
     Page *owned = 0;
     for (size_t i = 0; i < n; i++) {
         V v = values[i];
-        if ((v & 3) == 2) { fprintf(stderr,"queues require scalar values\n"); exit(2); }
-        Str *s = v && !(v & 1) ? (Str *)v : 0;
+        /* A reply queue is safe only when both handles have the same
+         * lifetime. A worker cannot publish its own queue to its parent. */
+        if ((v & 3) == 2 && ((v & 7) != 6 || queue_ref(v)->owner != q->owner)) {
+            fprintf(stderr,"queues require scalars or queues with the same owner\n"); exit(2);
+        }
+        Str *s = v && !(v & 3) ? (Str *)v : 0;
         /* A standalone string can keep its backing page. Queue
          * references flow only from parent to child, so the creator
          * outlives every producer and consumer, including saved views. */
@@ -1146,43 +1193,51 @@ static V enqueue(V id, V *values, size_t n) {
         else first = item;
         last = item;
     }
-    if (first) {
-        pthread_mutex_lock(&q->lock);
-        while (owned) {
-            Page *page = owned;
-            owned = page->prev;
-            page->prev = q->retained;
-            q->retained = page;
-        }
-        if (q->tail) q->tail->next = first;
-        else q->head = first;
-        q->tail = last;
-        pthread_mutex_unlock(&q->lock);
-    }
+    if (first) queue_send(q, first, last, n, owned);
     return 0;
 }
-static V dequeue_nb(V id, V *dest, size_t n) {
+static Item *queue_pop(V id, size_t n, int wait) {
     Queue *q = queue_ref(id);
-    V first = 0;
     pthread_mutex_lock(&q->lock);
+    while (wait && !q->head) queue_wait(q);
+    Item *first = q->head, *last = 0;
+    while (n && q->head) {
+        last = q->head;
+        q->head = last->next;
+        q->count--;
+        n--;
+    }
+    if (!q->head) q->tail = 0;
+    if (last) last->next = 0;
+    queue_unlock(q);
+    return first;
+}
+static V dequeue(V id, V *dest, size_t n, int wait) {
+    Item *item = queue_pop(id, n, wait);
+    V first = item ? item->value : 0;
     for (size_t i = 0; i < n; i++) {
-        Item *item = q->head;
+        if (dest) dest[i] = item ? item->value : 0;
         if (item) {
-            q->head = item->next;
-            if (!q->head) q->tail = 0;
             item->page.prev = pages;
             pages = &item->page;
-            if (!i) first = item->value;
+            item = item->next;
         }
-        if (dest) dest[i] = item ? item->value : 0;
     }
-    pthread_mutex_unlock(&q->lock);
     return first;
+}
+/* Only a lexical consumed by print alone may bypass the consumer arena. */
+static int print_queued(V id) {
+    Item *item = queue_pop(id, 1, 1);
+    int more = truth(item->value);
+    if (more) output(stdout, item->value);
+    if (!MPL_NO_FREE) free(item);
+    return more;
 }
 static void finish_queues(void) {
     while (queues) {
         Queue *q = queues;
         queues = q->next;
+        pthread_cond_destroy(&q->changed);
         pthread_mutex_destroy(&q->lock);
         while (q->retained) {
             Page *page = q->retained;

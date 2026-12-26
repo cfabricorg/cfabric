@@ -316,8 +316,10 @@ static const char *mpl_thread_create(MplDynamic *d, MplExpr *e) {
 static const char *mpl_method(MplDynamic *d, MplExpr *e) {
     if (g_unit.prog->queues) {
         bool create = MPL_IS(e->text, "new") && e->a->kind == MPL_E_STR && MPL_IS(e->a->text, "Thread::Queue");
-        if (MPL_IS(e->text, "dequeue_nb") && !e->nargs)
-            return mpl_fmt("dequeue_nb(%s,0,1)", mpl_value(d, e->a));
+        if (!e->nargs && (MPL_IS(e->text, "dequeue_nb") || MPL_IS(e->text, "dequeue")))
+            return mpl_fmt("dequeue(%s,0,1,%d)", mpl_value(d, e->a), MPL_IS(e->text, "dequeue"));
+        if (!e->nargs && MPL_IS(e->text, "limit"))
+            return mpl_fmt("queue_limit(%s,0,0)", mpl_value(d, e->a));
         if (create || MPL_IS(e->text, "enqueue")) {
             if (create && !e->nargs) return "new_queue()";
             unsigned k = d->serial++;
@@ -619,6 +621,9 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         return mpl_fmt("change(&%s,%d,%d)", mpl_access(d, e->a, true),
                        MPL_IS(op, "++") ? 1 : -1, (int)e->num);
     case MPL_E_ASSIGN: {
+        if (g_unit.prog->queues && MPL_IS(op, "=") && e->a->kind == MPL_E_METHOD &&
+            !e->a->nargs && MPL_IS(e->a->text, "limit"))
+            return mpl_fmt("queue_limit(%s,%s,1)", mpl_value(d, e->a->a), mpl_value(d, e->b));
         const char *dest = mpl_access(d, e->a, true), *src = mpl_value(d, e->b);
         if (MPL_IS(op, "=")) return mpl_fmt("(%s=%s)", dest, src);
         if (MPL_IS(op, ".=")) {
@@ -1138,6 +1143,33 @@ static bool mpl_bounded_counter(MplStmt *init, MplStmt *loop) {
     return mpl_counter_body(loop->body, loop->nbody, init->text, up, &step) && step;
 }
 
+/* A scalar consumed by print and an optional constant flag update cannot
+ * escape. A normal dequeue must keep its value alive for later aliases. */
+static bool mpl_print_queue(MplDynamic *d, MplStmt *loop) {
+    MplExpr *e = loop->e;
+    if (!g_unit.prog->queues || e->kind != MPL_E_ASSIGN || !MPL_IS(e->text, "=") ||
+        e->a->kind != MPL_E_VAR || !e->a->num || e->a->text.ptr[0] != '$' ||
+        e->b->kind != MPL_E_METHOD || !MPL_IS(e->b->text, "dequeue") || e->b->nargs ||
+        e->b->a->kind != MPL_E_VAR || cf_str_eq(e->b->a->text, e->a->text) ||
+        loop->nbody != 1) return false;
+    MplStmt *block = loop->body[0];
+    if (block->kind != MPL_S_BLOCK || !block->nbody || block->nbody > 2) return false;
+    MplStmt *print = block->body[0];
+    if (print->kind != MPL_S_PRINT || print->handle.len || !MPL_IS(print->text, "print") ||
+        !print->e || print->e->kind != MPL_E_VAR || !cf_str_eq(print->e->text, e->a->text)) return false;
+    MplExpr *flag = NULL;
+    if (block->nbody == 2) {
+        if (block->body[1]->kind != MPL_S_EXPR) return false;
+        flag = block->body[1]->e;
+        if (flag->kind != MPL_E_ASSIGN || !MPL_IS(flag->text, "=") || flag->b->kind != MPL_E_NUM ||
+            flag->a->kind != MPL_E_VAR || flag->a->text.ptr[0] != '$' ||
+            cf_str_eq(flag->a->text, e->a->text)) return false;
+    }
+    mpl_add(&d->body, mpl_fmt("while(print_queued(%s)){%s;}\n", mpl_value(d, e->b->a),
+                              flag ? mpl_value(d, flag) : ""));
+    return true;
+}
+
 static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool global) {
     MplCode *out = &d->body;
     for (unsigned i = 0; i < count; i++) {
@@ -1152,7 +1184,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             if (g_unit.prog->queues && e && e->kind == MPL_E_METHOD && MPL_IS(e->text, "dequeue_nb") &&
                 e->nargs == 1 && e->args[0]->kind == MPL_E_NUM && e->args[0]->num == s->nnames) {
                 unsigned k = d->serial++;
-                mpl_add(out, mpl_fmt("V batch%u[%u];dequeue_nb(%s,batch%u,%u);\n",
+                mpl_add(out, mpl_fmt("V batch%u[%u];dequeue(%s,batch%u,%u,0);\n",
                                      k, s->nnames, mpl_value(d, e->a), k, s->nnames));
                 for (unsigned j = 0; j < s->nnames; j++) {
                     if (s->names[j].ptr[0] != '$') mpl_die(s->line, "dequeue_nb expects scalar destinations");
@@ -1207,6 +1239,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_WHILE: case MPL_S_IF: {
             bool loop = s->kind == MPL_S_WHILE;
             MplCount scan;
+            if (loop && mpl_print_queue(d, s)) break;
             /* Keep interactive print loops on getline. A block read can
              * otherwise wait for more input before emitting a response. */
             if (loop && mpl_count_loop(d, s, NULL, &scan) && !scan.printing) {
@@ -1236,10 +1269,11 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                 d->borrowed_name = e->a->text;
             }
             const char *cond;
+            if (loop && e->kind == MPL_E_ASSIGN && e->a->kind == MPL_E_VAR && e->a->num)
+                mpl_declare(d, e->a->text, false);
             if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", mpl_value(d, e));
             else if (loop && e->kind == MPL_E_ASSIGN &&
                      (e->b->kind == MPL_E_READ || e->b->kind == MPL_E_READDIR)) {
-                if (e->a->kind == MPL_E_VAR && e->a->num) mpl_declare(d, e->a->text, false);
                 cond = mpl_fmt("(%s!=0)", mpl_value(d, e));
             } else cond = mpl_condition(d, e);
             mpl_add(out, mpl_fmt("%s(%s){\n", loop ? "while" : "if", cond));

@@ -749,6 +749,40 @@ def check(tmp):
         print $done->dequeue_nb();
         print defined($work->dequeue_nb()) ? "extra" : "empty";
     """, "11a!b!" + "".join(f"{i}!" for i in range(2, 80)) + "lastempty")
+    # The producer hands off a reply queue and sends batches larger than
+    # its limit. A saved scalar must survive later destructive reads.
+    run("thread_bounded", r"""
+        use threads;
+        use Thread::Queue;
+        sub produce {
+            my ($work) = @_;
+            my $reply = $work->dequeue();
+            $reply->enqueue("saved");
+            my $n = 1;
+            while ($n < 51) {
+                $reply->enqueue($n, ".");
+                $n++;
+            }
+            $reply->enqueue(undef);
+            return 1;
+        }
+        my $reply = Thread::Queue->new();
+        $reply->limit() = 1;
+        my $work = Thread::Queue->new($reply);
+        my $w = threads->create("produce", $work);
+        my $saved = $reply->dequeue();
+        my $seen = 0;
+        while (my $part = $reply->dequeue()) { print $part; $seen = 1; }
+        print $saved, $seen, $reply->limit(), $w->join();
+    """, "".join(f"{i}." for i in range(1, 51)) + "saved111")
+    run("thread_dequeue_alias", r"""
+        use threads;
+        use Thread::Queue;
+        my $q = Thread::Queue->new("a", "b", "0", "last");
+        my @saved;
+        while (my $x = $q->dequeue()) { push @saved, $x; }
+        print @saved, $q->dequeue();
+    """, "ablast")
     run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
     run("thread_append", r"""
         use threads;

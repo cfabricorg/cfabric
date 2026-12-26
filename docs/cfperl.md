@@ -205,6 +205,16 @@ is atomic. Missing items are `undef`. The creating thread owns the queue
 until its children finish. Queue entries retain the bytes they carry
 after the producer exits.
 
+Use `$q->dequeue()` to wait for one item. Set `$q->limit() = 2;` to make
+producers wait when two or more items are pending. A batch that starts
+below the limit enters together. A zero limit removes the bound.
+A queue can carry another queue created by the same thread, so a worker
+can receive a job and its reply queue in one operation. Drain bounded
+queues before joining their producers. For example, a producer can send
+nonempty text chunks followed by `undef`. The consumer can print and
+release each chunk in `while (my $part = $q->dequeue()) { print $part; }`.
+Like any Perl truth test this also stops at the string `"0"` or a numeric zero.
+
 When a worker scans blocks using a scalar pattern argument, the parent
 can compile that argument before launching the first worker. Workers
 with the same pattern bytes and case-folding flag share its immutable
