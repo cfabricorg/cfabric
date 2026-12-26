@@ -1178,6 +1178,8 @@ typedef struct {
     bool      object_ir_batched;
     bool      function_gc_prepared;
     bool      function_gc_keep_exports; /* standalone runtime unit linked into another image */
+    char      (*runtime_roots)[CF_IDENT_SIZE]; /* imports of the program being linked */
+    uint32_t  runtime_root_count;
     bool      partial_object_ir;
     bool      object_batching;   /* CF_OBJECT_JOBS requested on x86-64 */
     uint8_t   unit_state;        /* CFUnitState */
@@ -2069,7 +2071,7 @@ uint32_t cf_x64_fixup_count(void);
 uint32_t cf_x64_label_offset(uint32_t id);
 uint32_t cf_rv64_label_offset(uint32_t id);
 int      cf_rv64_write_elf_object(const char *path);
-int      cf_rv64_write_elf_executable(const char *path);
+int      cf_rv64_write_elf_executable(const char *path, const char *runtime);
 int      cf_rv64_write_elf_shared(const char *path, const char *soname);
 int      cf_rv64_link_files(const char *const *paths, int count, const char *out_path,
                             bool shared);
@@ -2098,7 +2100,7 @@ int      cf_x86_write_elf_executable(const char *path);
 int      cf_x86_link_elf_files(const char *const *paths, int count, const char *out_path,
                                bool shared);
 int      cf_x86_write_elf_shared(const char *path, const char *soname);
-int      cf_elf32_hosted_write(const char *path);
+int      cf_elf32_hosted_write(const char *path, const char *runtime);
 int      cf_elf32_hosted_write_shared(const char *path, const char *soname);
 int      cf_elf32_hosted_link_files(const char *const *paths, int count, const char *out_path,
                                     bool shared);

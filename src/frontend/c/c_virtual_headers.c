@@ -2257,6 +2257,13 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
                 "extern void *stdout;\n"
                 "extern void *stderr;\n"
             );
+            /* The Wasm host passes opaque stream handles directly. There is
+             * no libc data segment containing the three FILE pointers. */
+            if (g_cf.target_arch == ARCH_WASM) {
+                DEFINE_MACRO("stdin",  "((FILE *)1)");
+                DEFINE_MACRO("stdout", "((FILE *)2)");
+                DEFINE_MACRO("stderr", "((FILE *)3)");
+            }
         }
     } else if (cf_str_eq(hdr, CF_STR_LIT("wchar.h"))) {
         if (!s_vhdr_seen[25]) {
@@ -2412,23 +2419,26 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
             DEFINE_HOST_INT(ELIBMAX);
             DEFINE_HOST_INT(ELIBEXEC);
 #endif
-#if defined(__ANDROID__)
-            EMIT_DECLS(vdecl_errno, "extern int *__errno(void);\n");
-            DEFINE_MACRO("errno", "(*__errno())");
-#elif defined(__linux__)
-            EMIT_DECLS(vdecl_errno_2, "extern int *__errno_location(void);\n");
-            DEFINE_MACRO("errno", "(*__errno_location())");
-#elif defined(__APPLE__)
-            /* errno is (*__error()) on Darwin: the accessor is the portable
-             * thing to declare, and the symbol itself is not linkable there. */
-            EMIT_DECLS(vdecl_errno_3,
-                "extern int errno;\n"
-                "extern int *__error(void);\n"
-            );
-            if (g_cf.cli_flags & CLI_HOSTED_OBJ) DEFINE_MACRO("errno", "(*__error())");
-#else
-            EMIT_DECLS(vdecl_errno_types, "extern int errno;\n");
+            /* A cross-compiled CORE unit must use the target libc accessor. */
+            bool android = g_cf.target_platform && !strcmp(g_cf.target_platform, "android");
+#ifdef __ANDROID__
+            if (!g_cf.target_platform && g_cf.target_os == HOST_OS) android = true;
 #endif
+            if (android) {
+                EMIT_DECLS(vdecl_errno, "extern int *__errno(void);\n");
+                DEFINE_MACRO("errno", "(*__errno())");
+            } else if (g_cf.target_os == CF_OS_LINUX) {
+                EMIT_DECLS(vdecl_errno_2, "extern int *__errno_location(void);\n");
+                DEFINE_MACRO("errno", "(*__errno_location())");
+            } else if (cf_target_darwin()) {
+                EMIT_DECLS(vdecl_errno_3,
+                    "extern int errno;\n"
+                    "extern int *__error(void);\n"
+                );
+                if (g_cf.cli_flags & CLI_HOSTED_OBJ) DEFINE_MACRO("errno", "(*__error())");
+            } else {
+                EMIT_DECLS(vdecl_errno_types, "extern int errno;\n");
+            }
         }
     } else if (cf_str_eq(hdr, CF_STR_LIT("ctype.h"))) {
         if (!s_vhdr_seen[6]) {

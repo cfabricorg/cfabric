@@ -7,6 +7,7 @@
 #include "arch/object.h"
 #include "arch/arm32_enc.h"
 #include "frontend/frontend.h"
+#include "rt_core.h"
 #include "util.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1382,11 +1383,12 @@ static int h32_write_exec(H32Agg *agg, const char *path, bool shared, const char
 }
 
 
-int cf_elf32_hosted_write(const char *path) {
+int cf_elf32_hosted_write(const char *path, const char *runtime) {
     H32Agg agg;
     memset(&agg, 0, sizeof(agg));
     if (h32_snapshot(&agg)) { h32_free(&agg); return 1; }
-    int rc = h32_write_exec(&agg, path, false, NULL);
+    if (runtime) cf_rt_core_compile_elf(runtime);
+    int rc = runtime && h32_snapshot(&agg) ? 1 : h32_write_exec(&agg, path, false, NULL);
     h32_free(&agg);
     return rc;
 }

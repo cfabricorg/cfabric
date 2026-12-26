@@ -99,4 +99,8 @@ int64_t cf_rt_core_ns(void);
  * compiling. */
 void cf_rt_core_set_supported(int on);
 
+/* Compile a second translation unit after the ELF writer has saved the
+ * program. The writer appends its relocations to the same image. */
+void cf_rt_core_compile_elf(const char *unit);
+
 #endif

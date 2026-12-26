@@ -57,6 +57,8 @@ const char *cf_function_gc_root(uint32_t index) {
 }
 
 bool cf_function_gc_is_explicit_root(const char *name) {
+    for (uint32_t i = 0; i < g_cf.runtime_root_count; i++)
+        if (!strcmp(name, g_cf.runtime_roots[i])) return true;
     for (uint32_t i = 0; i < s_root_count; i++)
         if (!strcmp(name, s_roots[i])) return true;
     return false;
@@ -329,7 +331,7 @@ void cf_function_gc_prepare(bool c_initializers) {
  * all bodies before emitting any batch so cross-batch calls remain live. */
 void cf_function_gc_prepare_batches(bool c_initializers, const Node *const *body_nodes) {
     if (g_cf.function_gc_prepared || !(g_cf.cli_flags & CLI_GC_FUNCTIONS) ||
-        (g_cf.cli_flags & CLI_HOSTED_OBJ) || cf_target_gpu()) return;
+        ((g_cf.cli_flags & CLI_HOSTED_OBJ) && !g_cf.runtime_roots) || cf_target_gpu()) return;
     g_cf.function_gc_prepared = true;
     index_globals();
     bool single = !s_units;

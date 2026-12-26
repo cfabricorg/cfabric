@@ -633,7 +633,8 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
     if (ty_is_wide_int(to)) {
         if (ty_is_float(from)) {
             bool signed_wide = !ty_is_unsigned(to);
-            if (signed_wide && !cf_target_8086() && g_cf.target_arch != ARCH_X86)
+            if (signed_wide && !cf_target_8086() && g_cf.target_arch != ARCH_X86 &&
+                g_cf.target_arch != ARCH_RV32)
                 cf_die((int)cur_line(), "signed wide integer from floating point is not implemented yet");
             /* hi = trunc(d / 2^lb); lo = trunc(d - hi*2^lb).  Both halves are
              * in the word's unsigned range, which FTOU handles.  For a signed
@@ -697,11 +698,13 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
                 if (!ty_is_f32(to)) return d;
                 return coerce_wire(d, make_type(TY_F64), to);
             }
-            if (!ty_is_unsigned(from))
+            bool signed_rv32 = g_cf.target_arch == ARCH_RV32 && !ty_is_unsigned(from);
+            if (!ty_is_unsigned(from) && !signed_rv32)
                 cf_die((int)cur_line(), "floating point from a signed wide integer is not implemented yet");
             /* hi and lo are exact as doubles; hi*2^lb + lo rounds once. */
             uint16_t lo = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, wide_ld(w, 0), WIRE_NONE, WIRE_NONE, 0);
-            uint16_t hi = emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, wide_ld(w, hi_off), WIRE_NONE, WIRE_NONE, 0);
+            uint8_t high_op = signed_rv32 ? OP_ITOF : OP_UTOF;
+            uint16_t hi = emit_node(high_op, FLAG_PURE | FLAG_FLOAT, 0, wide_ld(w, hi_off), WIRE_NONE, WIRE_NONE, 0);
             double scale_val = lb == 32 ? 4294967296.0 : 65536.0;
             uint64_t scale_bits;
             memcpy(&scale_bits, &scale_val, 8);
@@ -726,12 +729,12 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
                                         emit_node(OP_SHL_IMM, FLAG_PURE, 21, vlo, WIRE_NONE, WIRE_NONE, 0),
                                         WIRE_NONE, WIRE_NONE, 0);
             ylo = emit_node(OP_OR, FLAG_PURE, 0, ylo, sticky, WIRE_NONE, 0);
-            uint16_t yhi = emit_node(OP_LSR_IMM, FLAG_PURE, 11, vhi, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t yhi = emit_node(signed_rv32 ? OP_ASR_IMM : OP_LSR_IMM, FLAG_PURE, 11, vhi, WIRE_NONE, WIRE_NONE, 0);
             uint16_t scale11 = emit_const_f64(0x40A0000000000000LL);  /* 2^11 */
             uint16_t dro = emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0,
                                      emit_node(OP_FADD, FLAG_PURE | FLAG_FLOAT, 0,
                                                emit_node(OP_FMUL, FLAG_PURE | FLAG_FLOAT, 0,
-                                                         emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, yhi,
+                                                         emit_node(high_op, FLAG_PURE | FLAG_FLOAT, 0, yhi,
                                                                    WIRE_NONE, WIRE_NONE, 0),
                                                          scale, WIRE_NONE, 0),
                                                emit_node(OP_UTOF, FLAG_PURE | FLAG_FLOAT, 0, ylo,
@@ -744,6 +747,11 @@ static uint16_t convert_wide(uint16_t w, CType from, CType to) {
             uint32_t keep = alloc_label();
             uint16_t small = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, vhi,
                                        emit_const_int(0x200000), WIRE_NONE, 0);
+            if (signed_rv32) {
+                uint16_t negative_small = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, vhi,
+                                                    emit_const_int(-0x200000), WIRE_NONE, 0);
+                small = emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, small, negative_small, WIRE_NONE, 0);
+            }
             emit_node(OP_BRNZ, 0, 0, small, WIRE_NONE, WIRE_NONE, (int32_t)keep);
             emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_F64, 0), wide_addr(slot), WIRE_NONE, dro, 0);
             emit_label(keep);
@@ -937,7 +945,7 @@ static ExprVal wide_binary(uint16_t op, ExprVal lhs, ExprVal rhs) {
     CType wt = cf_wide_int_type(ty_is_unsigned(lhs.type) || ty_is_unsigned(rhs.type));
     uint16_t a = convert_wide(lhs.wire, lhs.type, wt);
     uint16_t b = convert_wide(rhs.wire, rhs.type, wt);
-    if ((op == TOK_SLASH || op == TOK_PERCENT) && ty_is_wide_int(lhs.type)) {
+    if (op == TOK_SLASH || op == TOK_PERCENT) {
         bool sgn = !ty_is_unsigned(wt);
         CType uw = cf_wide_int_type(true);
         /* Work on magnitudes selected with branches (a MUX over handles would

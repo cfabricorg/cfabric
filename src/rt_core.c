@@ -52,6 +52,26 @@ int64_t cf_rt_core_ns(void) { return s_unit_ns; }
 
 void cf_rt_core_set_supported(int on) { s_core_supported = on ? 1 : 0; }
 
+void cf_rt_core_compile_elf(const char *unit) {
+    uint32_t flags = g_cf.cli_flags, libs = g_cf.required_libraries;
+    if (CF_DEBUG) cf_debug_end();
+    g_cf.cli_flags = (flags & ~(CLI_HOSTED_EXE | CLI_DEBUG)) | CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS;
+    /* A runtime unit can also define unrelated services (e.g. subprocess
+     * support in the TS prelude). Only the program's imports are roots.
+     * The C frontend reuses the extern table, so save the names first. */
+    g_cf.runtime_roots = calloc(g_cf.extern_count + 1, sizeof(*g_cf.runtime_roots));
+    if (!g_cf.runtime_roots) cf_die(0, "cannot save runtime imports");
+    g_cf.runtime_root_count = g_cf.extern_count;
+    for (uint32_t i = 0; i < g_cf.extern_count; i++)
+        strcpy(g_cf.runtime_roots[i], g_cf.externs[i].name);
+    cf_frontend_compile(CF_LANG_C, unit, "<cfrt core>");
+    free(g_cf.runtime_roots);
+    g_cf.runtime_roots = NULL;
+    g_cf.runtime_root_count = 0;
+    g_cf.cli_flags = flags;
+    g_cf.required_libraries |= libs;
+}
+
 int cf_rt_core_available(void) {
     /* Compiling CORE source needs the native pipeline and a host to run on:
      * the RTL, bare-metal and bytecode targets have no link step to bind a
@@ -59,14 +79,15 @@ int cf_rt_core_available(void) {
     if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_EMIT_ONLY))
         return 0;
     if (g_cf.target_arch != HOST_ARCH || g_cf.target_os != HOST_OS) {
-        /* Cross-target hosted objects/executables for the native arm64/x64
-         * Linux and Darwin writers compile CORE C with the same native
-         * pipeline; other targets (RTL, bare metal, bytecode, Windows) keep
-         * the host-only restriction. */
+        /* Cross-target image writers compile the runtime as target code.
+         * Never try to bind it into a host JIT on behalf of a cross build. */
         bool hosted_native = (g_cf.target_arch == ARCH_ARM64 ||
                               g_cf.target_arch == ARCH_X64) &&
                              (g_cf.target_os == CF_OS_LINUX ||
                               g_cf.target_os == CF_OS_DARWIN);
+        if ((g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_RV32) &&
+            g_cf.target_os == CF_OS_LINUX && (g_cf.cli_flags & CLI_HOSTED))
+            hosted_native = true;
         if (!hosted_native) return 0;
     }
     if (s_core_supported >= 0) return s_core_supported;

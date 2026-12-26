@@ -2500,9 +2500,7 @@ static char *core_runtime_symbols_text(uint32_t groups, bool all_externs) {
     return unit;
 }
 
-static int capture_core_object(const char *input, const char *source_text,
-                               CfLanguage lang, int kind, void **out_object) {
-    *out_object = NULL;
+static char *selected_core_unit(const char *input, const char *source_text, CfLanguage lang) {
     char *unit = NULL;
     uint32_t groups = core_runtime_groups_for_lang(lang);
     if (groups) {
@@ -2512,7 +2510,14 @@ static int capture_core_object(const char *input, const char *source_text,
     } else if (lang != CF_LANG_PYTHON) {
         unit = core_runtime_text(input, source_text, lang);
     }
+    return unit;
+}
+
+static int capture_core_object(const char *input, const char *source_text,
+                               CfLanguage lang, int kind, void **out_object) {
+    *out_object = NULL;
     if (!g_cf.jit_slab_base && cf_fabric_init_output() != 0) return 1;
+    char *unit = selected_core_unit(input, source_text, lang);
     if (!unit) return 1;
     int saved_main = g_cf.main_core_id;
     uint32_t saved_libs = g_cf.required_libraries;
@@ -2702,6 +2707,21 @@ static int write_hosted(const char *input, const char *output, bool object,
                          !(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
                          internal_pkg_n == 0 && native_root_count() == 0;
     bool self_ok = pending && hosted_image_language(pending->lang) && !pending->rt_core;
+    /* The browser guest has no external assembler or linker. All frontends
+     * emitting ordinary relocatable IR can use the RISC-V ELF writers. */
+    bool riscv = self_contained_elf_rv64_exe() ||
+                 (self_contained_elf32_exe() && g_cf.target_arch == ARCH_RV32);
+    if (riscv && pending && !object && !g_linker_force_system && !has_package_libs() &&
+        !native_root_count() && !(g_self_contained_shared && pending->rt_core)) {
+        self_ok = true;
+#if CF_FRONTEND_V
+        if (host_lang == CF_LANG_V) {
+            size_t count;
+            v_link_artifacts(&count);
+            self_ok = !count && !v_header_bridge_units();
+        }
+#endif
+    }
 #if CF_FRONTEND_V && defined(__APPLE__) && defined(__aarch64__)
     if (!object && pending && pending->lang == CF_LANG_V && self_contained_macho_exe())
         self_ok = v_macho_executable();
@@ -2781,6 +2801,11 @@ static int write_hosted(const char *input, const char *output, bool object,
     if (pre) snprintf(binary, sizeof(binary), "%s", pending->binary);
     else snprintf(binary, sizeof(binary), "%s/program", temp_dir);
 
+    char *runtime = NULL;
+    if ((elf_rv64 || elf32_image) && pending->rt_core) {
+        runtime = selected_core_unit(input, pending->source, host_lang);
+        if (!runtime) cf_die(0, "cannot assemble the RISC-V runtime unit");
+    }
     int rc;
     if (elf_x64_shared) {
         rc = cf_x64_write_elf_shared(binary, output);
@@ -2791,7 +2816,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
     } else if (elf_rv64) {
-        rc = cf_rv64_write_elf_executable(binary);
+        rc = cf_rv64_write_elf_executable(binary, runtime);
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
     } else if (elf_shared) {
@@ -2811,7 +2836,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
     } else if (elf32_image) {
-        rc = cf_elf32_hosted_write(binary);
+        rc = cf_elf32_hosted_write(binary, runtime);
         if (rc == 0) chmod(binary, 0755);
         if (CF_DEBUG) cf_debug_end();
     } else if (elf_image) {
@@ -2997,6 +3022,7 @@ static int write_hosted(const char *input, const char *output, bool object,
         if (core_object[0]) unlink(core_object);
         unlink(object_path);
     }
+    free(runtime);
     rc = publish_output(rc, binary, output);
     unlink(binary);
     rmdir(temp_dir);
@@ -5090,11 +5116,11 @@ static int run_cli(int argc, char **argv) {
 
     /* Only JIT programs bind the TS runtime by address. Freestanding
      * images cannot call into the compiler's slab. */
-    bool ts_jit = rt_lang == CF_LANG_TS && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
-                  (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
+    bool native_jit = !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
+                      g_cf.target_arch == HOST_ARCH && g_cf.target_os == HOST_OS;
+    bool ts_jit = rt_lang == CF_LANG_TS && native_jit;
     if (ts_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
-    bool py_jit = rt_lang == CF_LANG_PYTHON && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
-                  (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
+    bool py_jit = (rt_lang == CF_LANG_PYTHON || rt_lang == CF_LANG_MICROPYTHON) && native_jit;
     if (py_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
     /* Only opt in frontends whose hosted builds never execute generated
      * code. HolyC #exe and embedded runtime paths still need a JIT slab. */
@@ -5107,6 +5133,10 @@ static int run_cli(int argc, char **argv) {
     }
 
     CfLanguage lang = rt_lang == CF_LANG_AUTO ? input_language(input_arg) : rt_lang;
+#if CF_FRONTEND_PYTHON
+    /* Both spellings use the direct Python frontend and its runtime. */
+    if (lang == CF_LANG_MICROPYTHON) lang = CF_LANG_PYTHON;
+#endif
     if (lang == CF_LANG_WRENNATIVE) {
         g_cf.allow_buffer_growth = !cf_safe_enabled();
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
@@ -5200,9 +5230,7 @@ static int run_cli(int argc, char **argv) {
 #if CF_FRONTEND_C
         /* Executables bind a second object, while the JIT binds by address. */
         cf_rt_core_set_supported(!object || lang == CF_LANG_WRENNATIVE);
-        if (lang == CF_LANG_RUST && !object &&
-            g_cf.target_arch != ARCH_WASM &&
-            !(g_cf.cli_flags & (CLI_EMIT_ONLY | CLI_VERILOG)))
+        if (lang == CF_LANG_RUST && native_jit && !(g_cf.cli_flags & CLI_EMIT_ONLY))
             cf_rt_core_prepare_group(CF_RT_GROUP_BUF, "<rust runtime>");
         else if ((lang == CF_LANG_C || lang == CF_LANG_RUST) && !(g_cf.cli_flags & CLI_HOSTED))
             cf_rt_core_prepare(source, (g_cf.cli_flags & CLI_INLINE_CODE) ? "<inline>" : input_arg);
@@ -5223,7 +5251,7 @@ static int run_cli(int argc, char **argv) {
         rust_set_part(g_rust_part_index, g_rust_part_count);
 #endif
 #if CF_FRONTEND_PYTHON
-        python_set_jit_mode(py_jit ? 1 : 0);
+        python_set_jit_mode(py_jit);
         python_set_pkg_graph_path(g_py_pkg_graph);
         python_set_test_mode(g_py_test_mode);
 #endif
@@ -5246,7 +5274,7 @@ static int run_cli(int argc, char **argv) {
         for (uint32_t i = 0; i < g_cf.extern_count; i++) {
             const char *name = g_cf.externs[i].name;
             if (strncmp(name, "__cf_ts_", 8)) continue;
-            if (object)
+            if (object && g_cf.target_arch != ARCH_RV64 && g_cf.target_arch != ARCH_RV32)
                 cf_die(0, "TypeScript needs two objects for '%s' (the program and its compiled "
                           "runtime); use --exe rather than -c", name);
             pending.rt_core = true;

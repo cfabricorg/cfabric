@@ -240,8 +240,11 @@ uint32_t py_scan_core_groups(PyProgram *prog) {
     for (size_t mi = 0; mi < prog->mod_count; mi++) {
         g |= py_scan_stmts_groups(prog->mods[mi]->stmts, prog->mods[mi]->stmt_count, 0);
     }
-    /* Native exports and extension modules retain their fixed-width ABI. */
-    if (g_cf.lib_mode || (g_cf.cli_flags & CLI_VERILOG)) g &= ~(1u << CF_RT_GROUP_BIGINT);
+    /* The tagged bigint runtime needs a native link and 64-bit handles.
+     * Keep standalone Wasm modules on the fixed-width numeric ABI. */
+    if (g_cf.lib_mode || (g_cf.cli_flags & CLI_VERILOG) ||
+        g_cf.target_arch == ARCH_WASM || g_cf.target_arch == ARCH_RV32)
+        g &= ~(1u << CF_RT_GROUP_BIGINT);
     return g;
 }
 

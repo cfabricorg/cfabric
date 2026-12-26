@@ -11,6 +11,7 @@
 #include "cf_elf.h"
 #include "dwarf.h"
 #include "frontend/frontend.h"
+#include "rt_core.h"
 #include "util.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1441,7 +1442,7 @@ static int rv64_write_elf_image(Rv64Agg *agg, const char *path, bool shared,
     return ok ? 0 : 1;
 }
 
-int cf_rv64_write_elf_executable(const char *path) {
+int cf_rv64_write_elf_executable(const char *path, const char *runtime) {
     Rv64Agg agg;
     memset(&agg, 0, sizeof(agg));
     if (rv64_snapshot(&agg)) { rv64_free_agg(&agg); return 1; }
@@ -1449,7 +1450,9 @@ int cf_rv64_write_elf_executable(const char *path) {
     cf_dwarf_init(&dbg);
     bool debug = (g_cf.cli_flags & CLI_DEBUG) != 0;
     if (debug) cf_dwarf_build(&dbg, 0);
-    int rc = rv64_write_elf_image(&agg, path, false, NULL, debug ? &dbg : NULL);
+    if (runtime) cf_rt_core_compile_elf(runtime);
+    int rc = runtime && rv64_snapshot(&agg) ? 1 :
+             rv64_write_elf_image(&agg, path, false, NULL, debug ? &dbg : NULL);
     if (debug) cf_dwarf_free(&dbg);
     rv64_free_agg(&agg);
     return rc;
