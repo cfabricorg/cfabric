@@ -1338,7 +1338,11 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
         if (sym->n_sect) {
             bool ext = (sym->n_type & N_EXT) != 0;
             int existing = ext ? mx_merge_find(acc, name, true) : -1;
-            if (existing >= 0) {
+            if (existing >= 0 && (sym->n_desc & N_WEAK_DEF)) {
+                sym_map[i] = (uint32_t)existing;
+                continue;
+            }
+            if (existing >= 0 && !(acc->symbols[existing].n_desc & N_WEAK_DEF)) {
                 fprintf(stderr, "cfabric: duplicate symbol '%s' across objects\n", name);
                 free(sym_map);
                 return false;
@@ -1346,7 +1350,8 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
             /* A definition arriving after an earlier object's undefined
              * reference reuses that symbol entry so already-recorded
              * relocations become bound to this definition. */
-            int pending = ext ? mx_merge_find(acc, name, false) : -1;
+            int pending = existing >= 0 ? existing :
+                          ext ? mx_merge_find(acc, name, false) : -1;
             uint32_t id;
             if (pending >= 0) {
                 id = (uint32_t)pending;
