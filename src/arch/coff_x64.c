@@ -210,6 +210,19 @@ static void write_reloc(FILE *out, uint32_t offset, uint32_t symbol, uint16_t ty
 }
 
 static void write_object(CoffObject *obj, const char *path) {
+    /* Relocations retain logical IDs until the final on-disk order is known. */
+    uint32_t *order = malloc(obj->symbol_count * sizeof(*order));
+    if (!order) cf_die(0, "cannot order COFF symbols");
+    uint32_t count = 0, index = 0;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        for (uint32_t id = 0; id < obj->symbol_count; id++) {
+            CoffSym *sym = &obj->symbols[id];
+            if ((sym->storage != 3) != pass) continue;
+            order[count++] = id;
+            sym->index = index;
+            index += 1 + sym->aux;
+        }
+    }
     uint32_t offset = 20u + obj->section_count * 40u;
     for (uint32_t i = 0; i < obj->section_count; i++) {
         CoffSection *section = &obj->sections[i];
@@ -270,7 +283,7 @@ static void write_object(CoffObject *obj, const char *path) {
     }
     cf_write_zeros(out, symbol_offset - offset);
     for (uint32_t i = 0; i < obj->symbol_count; i++) {
-        const CoffSym *sym = &obj->symbols[i];
+        const CoffSym *sym = &obj->symbols[order[i]];
         uint8_t bytes[18] = {0};
         write_symbol_name(bytes, sym->name);
         put32(bytes + 8, sym->value);
@@ -294,6 +307,7 @@ static void write_object(CoffObject *obj, const char *path) {
             fwrite(bytes, 1, sizeof(bytes), out);
         }
     }
+    free(order);
     uint8_t string_size[4];
     put32(string_size, (uint32_t)s_string_len + 4u);
     fwrite(string_size, 1, sizeof(string_size), out);
