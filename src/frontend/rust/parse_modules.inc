@@ -867,6 +867,10 @@ static bool mg_import_macro_from(RsModule *mod, RsMgUse *use, int target, bool t
             rules = rs_alloc(&mod->arena, (n + source->count) * sizeof(*rules));
             if (n) memcpy(rules, dest->rules, n * sizeof(*rules));
         }
+        if (mg_text_eq(use->alias, use->alias_len, "_")) {
+            use->has_macro = true;
+            return false;
+        }
         rule.name = use->alias;
         rule.name_len = use->alias_len;
         if (!rule.reexport) rule.def_crate = s_mg.modules[target]->crate;
@@ -1487,6 +1491,14 @@ static void mg_resolve_imports(RsModule *mod) {
                     cf_micro_diag_error_at(use->line, use->col, "%s", error);
                 }
                 use->target_module = target.target_module;
+                use->resolved = 1;
+                progress++;
+                remaining--;
+                continue;
+            }
+            /* An anonymous import requires resolution and privacy checks
+             * but does not bind the identifier _ in the module. */
+            if (mg_text_eq(use->alias, use->alias_len, "_")) {
                 use->resolved = 1;
                 progress++;
                 remaining--;

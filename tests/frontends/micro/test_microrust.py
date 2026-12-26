@@ -1722,6 +1722,13 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        mod api { pub trait A {} pub trait B {} }
+        use api::{A as _, B as _};
+        fn main() -> i32 { 0 }
+    """)
+    error = run_rs("use crate::missing as _; fn main() {}", expect_fail=True)
+    assert "unresolved import" in error, error
+    run_rs("""
         use self::Code::*;
         enum Code { Good, Bad }
         fn check(c: Code) -> i32 { match c { Good => 0, Bad => 1 } }
