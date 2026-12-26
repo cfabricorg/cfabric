@@ -314,10 +314,66 @@ common dependency and build directories. Exclusion globs with a slash match
 project-relative paths. Other globs match individual names. Explicit files
 bypass the exclusions.
 
-Both TOML files use the same sections. Use `indent = "tabs"` for hard tabs or
-`indent = 4` for four spaces. A language section overrides the global setting,
-and `--indent tabs` or `--indent N` overrides both. Space counts range from 1
-to 16. The alternative `indent-width` takes 0 for tabs.
+#### Choosing a style
+
+Run `cfpkg fmt --list-styles` to see the available presets and their scope.
+Try a preset on a single file or check a mixed-language tree.
+
+```sh
+cfpkg fmt --style allman --stdout main.c
+cfpkg fmt --style=compact --stdout src/app.ts
+cfpkg fmt --style idiomatic --check src
+```
+
+| Shared preset | Effect |
+| :--- | :--- |
+| `default` | Keep each language's built-in defaults. |
+| `tabs`, `spaces2`, `spaces4` | Set indentation to tabs, two spaces or four spaces. |
+| `compact` | Use two spaces. The non-C formatter preserves existing comma and assignment spacing. |
+| `readable` | Use four spaces and normalize spacing where the language allows it. |
+| `idiomatic` | Use tabs for Go and V, two spaces for JavaScript, TypeScript, Ruby and Lua, and four spaces for most other languages. |
+
+C presets model selected conventions of each style. The native formatter
+uses soft column limits at argument and expression boundaries.
+
+| C preset | Layout |
+| :--- | :--- |
+| `knr` | Four spaces and attached opening braces. |
+| `allman` | Four spaces with opening braces on their own lines. |
+| `linux` | Tabs, case labels aligned with their switch, 80 columns. |
+| `llvm` | Two spaces, 80 columns. |
+| `google` | Two spaces, pointer stars next to the type, 80 columns. |
+| `radare2` or `r2` | Tabs, distinct call and signature spacing, 140 columns. |
+
+Both TOML files use the same sections. A project can select a shared style
+and override it for individual languages. During mixed directory scans a C
+preset affects only C files. Pairing `--style linux` with `--lang python`
+is an error. Use a single section per language, including aliases such as
+`ts` and `typescript`.
+
+```toml
+[fmt]
+style = "idiomatic"
+
+[fmt.c]
+style = "radare2"
+
+[fmt.ts]
+style = "compact"
+space-after-comma = true
+```
+
+The formatter selects the first available preset from `--style`, the language
+section, the global `[fmt]` section and `default`. It then applies explicit
+global rules followed by language-specific rules. For example, the TypeScript
+section above restores comma spacing while retaining compact assignment spacing.
+
+Use `indent = "tabs"` for hard tabs or `indent = 4` for four spaces.
+`--indent tabs` and `--indent N` take precedence over all built-in settings.
+Space counts range from 1 to 16. The alternative `indent-width` takes 0 for
+tabs. Use `--no-config` to try an unmodified preset.
+
+#### Customizing individual rules
 
 ```toml
 [fmt]
@@ -343,9 +399,8 @@ space-after-comma = true
 
 The built-in C formatter classifies tokens before laying out code. The
 `radare2` preset (alias `r2`) formats `int f(int x)`, `f (x)`, and `x? a: b`
-and aligns case labels with their switch. `--style` selects a C preset
-(`default` or `radare2`) before individual rule overrides. No external
-formatter is required. C rules can also be set in the following groups.
+and aligns case labels with their switch. No external formatter is required.
+C rules can also be set in the following groups.
 
 | Area | Additional options |
 | :--- | :--- |
