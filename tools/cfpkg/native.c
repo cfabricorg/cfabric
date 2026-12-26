@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "native.h"
+#include "commands.h"
 #include "manifest.h"
 #include "graph.h"
 #include "toml.h"
@@ -808,6 +809,15 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         return -1;
     }
     if (argc == 3 && (same(argv[2], "--help") || same(argv[2], "-h"))) return -1;
+    if (same(command, "build")) {
+        for (int j = 2; j < argc; j++) {
+            if (!same(argv[j], "--watch")) continue;
+            cfpkg_toml_free(root);
+            root = package = NULL;
+            free(dir);
+            return cfpkg_watch_build(argc, argv);
+        }
+    }
     if (chdir(dir)) die("cannot enter %s", dir);
     keys(package, " name version language kind toolchain pkg-config ");
     if (!cfpkg_valid_package_name(value(package, "name", ""))) die("invalid package.name");

@@ -3480,6 +3480,88 @@ def test_cfabric_override_and_run_args():
         assert "unexpected argument" in res.stderr
 
 
+def test_watch_providers():
+    # Keep logs outside the package. Generated database files and in-tree Make
+    # outputs must not cause another build while the sources are idle.
+    for provider in ("cc", "make", "python", "ts"):
+        with tempfile.TemporaryDirectory() as work:
+            parent = Path(work)
+            app = parent / "app"
+            src = app / "src"
+            src.mkdir(parents=True)
+            log = parent / "log"
+            if provider in ("cc", "make"):
+                lang = "c"
+                tool = f'toolchain = "{provider}"\n'
+            else:
+                lang = provider
+                tool = ""
+            manifest = app / "cfabric.toml"
+            manifest.write_text('[package]\nname = "demo"\nversion = "1.0.0"\n'
+                                f'language = "{lang}"\n{tool}')
+            args = [CFPKG, "b", "--watch"]
+            if provider == "cc":
+                args += ["-j2", "--compile-commands", "-nf", "trace"]
+                with manifest.open("a") as f:
+                    f.write('[features]\ntrace = []\n')
+                source = src / "value.h"
+                source.write_text("#define VALUE 13\n")
+                (src / "main.c").write_text('#include "value.h"\n'
+                    '#ifndef CFPKG_FEATURE_TRACE\n#error missing feature\n#endif\n'
+                    'int main(void) { return VALUE; }\n')
+                artifact = app / "target/host/dev/bin/demo"
+            elif provider == "make":
+                source = src / "main.c"
+                source.write_text("first")
+                (app / "Makefile").write_text("all:\n\t@cat src/main.c >> output\n")
+                artifact = app / "output"
+            else:
+                ext = "py" if provider == "python" else "ts"
+                source = src / f"main.{ext}"
+                source.write_text("first")
+                compiler = parent / "compiler"
+                compiler.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                                    "Path(sys.argv[sys.argv.index('-o') + 1]).write_text("
+                                    f"Path({str(source)!r}).read_text())\n")
+                compiler.chmod(0o755)
+                args += ["--cfabric", compiler]
+                artifact = app / "target/host/dev/bin/demo"
+
+            def wait_for(predicate):
+                deadline = time.monotonic() + 10
+                while not predicate():
+                    assert proc.poll() is None and time.monotonic() < deadline, log.read_text()
+                    time.sleep(.04)
+
+            with log.open("w") as out:
+                proc = subprocess.Popen(args, cwd=app, stdout=out, stderr=out, start_new_session=True)
+            try:
+                wait_for(artifact.exists)
+                if provider == "cc":
+                    db = app / "compile_commands.json"
+                    stamp = db.stat().st_mtime_ns
+                    time.sleep(1.1)
+                    assert db.stat().st_mtime_ns == stamp, log.read_text()
+                    source.write_text("#error broken\n")
+                    wait_for(lambda: "build failed; waiting for changes" in log.read_text())
+                    source.write_text("#define VALUE 42\n")
+                    wait_for(lambda: log.read_text().count(" -o target/host/dev/bin/demo") >= 2)
+                    wait_for(lambda: artifact.exists() and os.access(artifact, os.X_OK)
+                             and subprocess.run([artifact]).returncode == 42)
+                else:
+                    wait_for(lambda: artifact.read_text() == "first")
+                    source.write_text("edited")
+                    expected = "firstedited" if provider == "make" else "edited"
+                    wait_for(lambda: artifact.read_text() == expected)
+                    if provider == "make":
+                        time.sleep(1.1)
+                        assert artifact.read_text() == expected, log.read_text()
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGINT)
+                proc.wait(timeout=10)
+
+
 def test_build_watch():
     # Keep compiler fixtures/logs outside the watched tree. A fake compiler
     # isolates scheduling and cache behaviour from the Rust frontend.
@@ -3763,6 +3845,7 @@ def main():
         test_version,
         test_help,
         test_help_command,
+        test_watch_providers,
         test_build_watch,
         test_watch_build_script_input,
         test_watch_workspace_members,

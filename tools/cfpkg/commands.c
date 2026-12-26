@@ -7,6 +7,7 @@
 
 #include "cfpkg.h"
 #include "manifest.h"
+#include "native.h"
 #include "provider.h"
 #include "sha256.h"
 #include "util.h"
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2104,6 +2106,7 @@ static int sha_hash_tree(CfPkgSha256 *ctx, const char *root,
     for (size_t i = 0; i < names.count && status == 0; i++) {
         const char *name = names.items[i];
         int at_root = !rel || !rel[0];
+        if (watch && at_root && !strcmp(name, "compile_commands.json")) continue;
         if (!strcmp(name, "target") || !strcmp(name, "cfpkg.lock")) {
             if (at_root) continue;
             char *manifest = join_path(dir_path, "cfabric.toml");
@@ -5080,12 +5083,6 @@ static int dispatch_single(CmdKind kind, int argc, char **argv,
                            const BuildOptions *opts, const char *argv0) {
     LoadedPackage pkg;
     if (load_build_package(&pkg) != 0) return 1;
-    if (opts->watch && (external_toolchain(pkg.manifest) ||
-                        (pkg.manifest->use_cargo && !opts->cfabric))) {
-        errorf("--watch requires the CFabric toolchain");
-        free_loaded(&pkg);
-        return 2;
-    }
     if (external_toolchain(pkg.manifest)) {
         if (opts->cfabric) {
             errorf("the %s toolchain does not support --cfabric",
@@ -5563,31 +5560,47 @@ static int watch_script_inputs(const char *target_base, const DirList *packages,
     return 0;
 }
 
-static int watch_build(int argc, char **argv, const BuildOptions *opts,
-                       const char *argv0) {
+/* Start each build with fresh provider state. In particular, native graph
+ * construction can exit on invalid input, and the next edit must recover. */
+static int watch_once(int argc, char **argv) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) {
+        errorf("cannot start build: %s", strerror(errno));
+        return 1;
+    }
+    if (!pid) {
+        int status = cfpkg_native(argc, argv, "build");
+        if (status < 0) status = cfpkg_cmd_build(argc, argv, argv[0]);
+        exit(status);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return 1;
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+int cfpkg_watch_build(int argc, char **argv) {
+    int count = 2;
+    for (int i = 2; i < argc; i++)
+        if (strcmp(argv[i], "--watch")) argv[count++] = argv[i];
+    argv[count] = NULL;
+    argc = count;
     char error[512];
     char *root = cfpkg_find_package_root(error, sizeof(error));
     if (!root) {
         errorf("%s", error);
         return 1;
     }
-    CfPkgManifest *initial = NULL;
-    if (load_manifest_at(root, &initial, error, sizeof(error)) == 0) {
-        int unsupported = external_toolchain(initial) ||
-                          (initial->use_cargo && !opts->cfabric);
-        cfpkg_manifest_free(initial);
-        if (unsupported) {
-            errorf("--watch requires the CFabric toolchain");
-            free(root);
-            return 2;
-        }
-    }
     fprintf(stderr, "    Watching %s (Ctrl-C to stop)\n", root);
     for (;;) {
         DirList packages = {0}, scripts = {0};
         CfPkgManifest *m = NULL;
         char *ws = NULL;
+        int external = 0;
         if (load_manifest_at(root, &m, error, sizeof(error)) == 0) {
+            external = external_toolchain(m);
             ws = discover_workspace_root(root, m);
             cfpkg_manifest_free(m);
         }
@@ -5607,11 +5620,16 @@ static int watch_build(int argc, char **argv, const BuildOptions *opts,
             int status = 1;
             if (manifest_path && cfpkg_is_regular_file(manifest_path) &&
                 chdir(root) == 0)
-                status = dispatch_command(CMD_BUILD, argc, argv, opts, argv0);
+                status = watch_once(argc, argv);
             else
                 errorf("package manifest not found");
             free(manifest_path);
             if (status) fprintf(stderr, "cfpkg: build failed; waiting for changes\n");
+            /* Make and configure-style tools can rewrite arbitrary files
+             * in the source tree. Baseline those outputs after the build,
+             * retaining the pre-build snapshot of declared source paths. */
+            if (external && watch_snapshot(&packages, before, error, sizeof(error)) != 0)
+                rc = -1;
             /* Newly discovered rerun-if-changed inputs are not themselves
              * a change. Check the original snapshots before adding them. */
             DirList discovered = {0};
@@ -5669,7 +5687,7 @@ int cfpkg_cmd_build(int argc, char **argv, const char *argv0) {
         fputs(build_help, stdout);
         return 0;
     }
-    if (opts.watch) return watch_build(argc, argv, &opts, argv0);
+    if (opts.watch) return cfpkg_watch_build(argc, argv);
     return dispatch_command(CMD_BUILD, argc, argv, &opts, argv0);
 }
 
