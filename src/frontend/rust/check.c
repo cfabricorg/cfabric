@@ -1174,6 +1174,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             int eid = ctx->mod->ptrs[recv->struct_id].elem_struct_id;
             tname = ctx->mod->enums[eid].name;
             tlen = ctx->mod->enums[eid].name_len;
+        } else if (ctx->mod->primitive_impls &&
+                   recv->type >= RS_TY_BOOL && recv->type <= RS_TY_F64) {
+            tname = rs_type_name(recv->type);
+            tlen = strlen(tname);
         } else {
             cf_micro_diag_error_at(e->span.line, e->span.col,
                                    "method call on non-struct/enum receiver");

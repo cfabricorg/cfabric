@@ -2244,6 +2244,15 @@ def test_cfg_select():
 
 
 def test_const_impl():
+    run_rs("""
+        #![no_core]
+        #![rustc_coherence_is_core]
+        impl i32 {
+            fn increment(self) -> Self { self + 1 }
+        }
+        fn main() -> i32 { let n: i32 = 41; n.increment() - 42 }
+    """)
+    run_rs("impl i32 { fn test(self) {} } fn main() {}", expect_fail=True)
     run_rs("#![no_core] fn main() -> i32 { 0 }")
     error = run_rs("#![no_core] fn f(x: Option<i32>) {} fn main() {}", expect_fail=True)
     assert "unknown type" in error, error

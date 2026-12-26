@@ -630,6 +630,8 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
     size_t resolved_len = 0;
     int resolved_kind = 0; /* RS_MG_ITEM_ALIAS when an alias */
     if (is_self_type) {
+        RsTypeKind primitive = rs_parse_type_name(s_impl_self_name, s_impl_self_len);
+        if (primitive != RS_TY_INFER) return primitive;
         resolved_name = s_impl_self_name;
         resolved_len = s_impl_self_len;
         resolved_kind = RS_MG_ITEM_STRUCT;
@@ -3293,6 +3295,16 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (is_inner && mg_text_eq(id.text, id.text_len, "rustc_coherence_is_core")) {
+            int crate = mg_module_crate(s_parse_module_id);
+            if (s_parse_module_id != mg_crate_root_module(crate) || !s_mg.crates[crate].no_core)
+                cf_micro_diag_error_at(id.span.line, id.span.col,
+                                       "primitive impls require a no_core crate root");
+            expect(p, RS_TOK_RBRACKET);
+            s_mg.crates[crate].coherence_core = true;
+            p->mod->primitive_impls = true;
+            continue;
+        }
         if (is_inner && mg_text_eq(id.text, id.text_len, "no_core") &&
             s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
             expect(p, RS_TOK_RBRACKET);
@@ -4119,6 +4131,12 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     if (trc < 0)
         cf_micro_diag_error_at(itok.span.line, itok.span.col, "%s",
                                err[0] ? err : "invalid impl type");
+    if (!is_trait_impl && !is_unsafe && trc == 0 && target_path.count == 1 &&
+        s_mg.crates[mg_module_crate(s_parse_module_id)].coherence_core &&
+        rs_parse_type_name(target_path.segs[0], target_path.lens[0]) != RS_TY_INFER) {
+        parse_impl_body(p, target_path.segs[0], target_path.lens[0]);
+        return;
+    }
     if (trc == 0 ||
         (target.kind != RS_MG_ITEM_STRUCT && target.kind != RS_MG_ITEM_ENUM))
         cf_micro_diag_error_at(itok.span.line, itok.span.col,
@@ -4466,7 +4484,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
                 int eid = rs_find_enum(p->mod, prefix, prefix_len);
                 if (sid >= 0) { pty = RS_TY_STRUCT; psid = sid; }
                 else if (eid >= 0) { pty = RS_TY_ENUM; psid = eid; }
-                else {
+                else if ((pty = rs_parse_type_name(prefix, prefix_len)) == RS_TY_INFER) {
                     cf_micro_diag_error_at(pname.span.line, pname.span.col,
                                            "unknown impl type '%.*s'",
                                            (int)prefix_len, prefix);

@@ -81,7 +81,7 @@ typedef struct {
     unsigned long deps_mask;
     const char *cfg[RS_CFG_MAX_SPECS];
     size_t cfg_count;
-    bool no_core;
+    bool no_core, coherence_core;
 } RsMgCrate;
 
 typedef struct {

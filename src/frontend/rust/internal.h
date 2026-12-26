@@ -616,6 +616,7 @@ typedef struct {
 
 typedef struct {
     RsArena arena;
+    bool primitive_impls;
     RsConstDef *consts;
     size_t const_count;
     size_t const_cap;
