@@ -28,6 +28,7 @@ static void print_help(FILE *out) {
           "  metadata         Print package metadata as JSON\n"
           "  add              Add a path dependency to cfabric.toml\n"
           "  remove           Remove a dependency from cfabric.toml\n"
+          "  distcheck        Build and verify an extracted release\n"
           "  dist             Create a versioned source release and checksum\n"
           "  package          Create a source archive for a standalone package\n"
           "  install          Build and install package binaries\n"
@@ -122,7 +123,7 @@ int main(int argc, char **argv) {
             return cfpkg_cmd_metadata(sub_argc, sub_argv);
         if (!strcmp(cmd, "add")) return cfpkg_cmd_add(sub_argc, sub_argv);
         if (!strcmp(cmd, "remove")) return cfpkg_cmd_remove(sub_argc, sub_argv);
-        if (!strcmp(cmd, "dist")) return cfpkg_cmd_dist(sub_argc, sub_argv);
+        if (!strcmp(cmd, "dist") || !strcmp(cmd, "distcheck")) return cfpkg_cmd_dist(sub_argc, sub_argv);
         if (!strcmp(cmd, "package"))
             return cfpkg_cmd_package(sub_argc, sub_argv);
         if (!strcmp(cmd, "install"))
@@ -169,7 +170,7 @@ int main(int argc, char **argv) {
     if (!strcmp(arg, "metadata")) return cfpkg_cmd_metadata(argc, argv);
     if (!strcmp(arg, "add")) return cfpkg_cmd_add(argc, argv);
     if (!strcmp(arg, "remove")) return cfpkg_cmd_remove(argc, argv);
-    if (!strcmp(arg, "dist")) return cfpkg_cmd_dist(argc, argv);
+    if (!strcmp(arg, "dist") || !strcmp(arg, "distcheck")) return cfpkg_cmd_dist(argc, argv);
     if (!strcmp(arg, "package")) return cfpkg_cmd_package(argc, argv);
     if (!strcmp(arg, "install")) return cfpkg_cmd_install(argc, argv, argv[0]);
     if (!strcmp(arg, "import-swiftpm")) return cfpkg_cmd_import_swiftpm(argc, argv);

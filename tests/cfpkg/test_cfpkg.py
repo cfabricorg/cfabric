@@ -2596,6 +2596,24 @@ def test_dist():
             assert tar.getnames() == expected
 
 
+def test_distcheck():
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        write_project(root, simple_manifest(extra='toolchain = "cc"\n').replace('"rust"', '"c"')
+                      + '[task.test]\ncommand = "{out}/bin/demo"\n', None)
+        src = root / "src/main.c"
+        src.write_text("int main(void) { return 0; }\n")
+        result = run(["distcheck", "--test", "-j2"], cwd=root)
+        assert result.returncode == 0 and "Verified demo-0.1.0" in result.stdout, result
+        assert not (root / "target/host").exists()
+        src.write_text('int main(void) { return 1; }\n')
+        result = run(["distcheck", "--test"], cwd=root)
+        assert result.returncode and "distcheck failed" in result.stderr, result
+        src.write_text('#include "missing.h"\n')
+        result = run(["distcheck"], cwd=root)
+        assert result.returncode and "distcheck failed" in result.stderr, result
+
+
 def test_package_archive():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3953,6 +3971,7 @@ def main():
         test_tree_and_metadata,
         test_add_and_remove_commands,
         test_dist,
+        test_distcheck,
         test_package_archive,
         test_install_command,
         test_build_scripts,

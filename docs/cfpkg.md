@@ -169,6 +169,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg metadata [options]` | Print Cargo-style JSON metadata |
 | `cfpkg add <dep> --path <dir>` | Add/update a path dependency |
 | `cfpkg remove <dep>` | Remove a dependency |
+| `cfpkg distcheck [--test]` | Build and verify a freshly extracted distribution |
 | `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
@@ -441,6 +442,15 @@ and submodules are rejected. Outside a checkout root, it collects regular
 files from the project tree, skipping build outputs such as `target/`,
 `build/` and `dist/`. Review the list before distributing, especially for
 private files. No dependencies outside the project are copied automatically.
+
+### `cfpkg distcheck`
+
+Run `cfpkg distcheck` to create the release, extract it with `tar` into a
+temporary directory, build it and run `clean`. Native cc projects also
+install into a temporary staging directory and uninstall from it. Pass
+`--test` to run the package test command after building, or `-j4` to use
+four parallel jobs for cc builds. The release archive remains in place.
+This runs the project's own commands with your normal permissions.
 
 ### `cfpkg package`
 

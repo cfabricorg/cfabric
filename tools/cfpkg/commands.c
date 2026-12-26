@@ -8104,17 +8104,83 @@ done:
     return rc;
 }
 
+/* Only extract the archive we just created. Build from the extracted
+ * directory so that missing files cannot be supplied by the source tree. */
+static int dist_check(const char *argv0, const char *archive, const char *prefix,
+                      int native, int test, char *jobs) {
+    char tmp[] = "/tmp/cfpkg-distcheck-XXXXXX";
+    if (!mkdtemp(tmp)) {
+        errorf("cannot create distcheck directory: %s", strerror(errno));
+        return 1;
+    }
+    char *program = strchr(argv0, '/') ? normalize_abs_path(argv0) : dup_text(argv0, strlen(argv0));
+    char *source = join_path(tmp, prefix), *stage = join_path(tmp, "stage");
+    char *extract[] = {"tar", "-xf", (char *)archive, "-C", tmp, NULL};
+    int status = 1;
+    if (!program || !source || !stage || cfpkg_run_process(extract) != 0) {
+        errorf("cannot extract release '%s'", archive);
+        goto done;
+    }
+    fflush(NULL);
+    pid_t pid = fork();
+    if (!pid) {
+        if (chdir(source)) _exit(1);
+        char *build[] = {program, "build", jobs, NULL};
+        char *tests[] = {program, "test", jobs, NULL};
+        char *install[] = {program, "install", "--prefix", "/usr", "--destdir", stage, jobs, NULL};
+        char *uninstall[] = {program, "uninstall", "--prefix", "/usr", "--destdir", stage, NULL};
+        char *clean[] = {program, "clean", NULL};
+        if (cfpkg_run_process(build) ||
+            (test && cfpkg_run_process(tests)) ||
+            (native && (cfpkg_run_process(install) || cfpkg_run_process(uninstall))) ||
+            cfpkg_run_process(clean)) _exit(1);
+        _exit(0);
+    }
+    if (pid > 0) {
+        int result;
+        pid_t waited;
+        do waited = waitpid(pid, &result, 0); while (waited < 0 && errno == EINTR);
+        if (waited == pid && WIFEXITED(result)) status = WEXITSTATUS(result);
+    }
+done:
+    free(program);
+    free(source);
+    free(stage);
+    char error[512];
+    if (cfpkg_remove_tree(tmp, error, sizeof(error))) {
+        errorf("%s", error);
+        status = 1;
+    }
+    if (status) errorf("distcheck failed for %s", prefix);
+    else printf("Verified %s\n", prefix);
+    return status;
+}
+
 int cfpkg_cmd_dist(int argc, char **argv) {
-    int list = 0;
+    int check = !strcmp(argv[1], "distcheck");
+    int list = 0, test = 0;
+    char *jobs = NULL;
     const char *dest = NULL;
     for (int i = 2; i < argc; i++) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) {
-            puts("Usage: cfpkg dist [--list] [--output FILE.tar.gz|FILE.tar]\n"
+            if (check) puts("Usage: cfpkg distcheck [--test] [-jN] [--output FILE.tar.gz|FILE.tar]\n"
+                            "Build a fresh source release in a temporary directory.");
+            else puts("Usage: cfpkg dist [--list] [--output FILE.tar.gz|FILE.tar]\n"
                  "Create a versioned source release and SHA-256 checksum in target/dist.");
             return 0;
         }
-        if (!strcmp(arg, "--list")) list = 1;
+        if (!check && !strcmp(arg, "--list")) list = 1;
+        else if (check && !strcmp(arg, "--test")) test = 1;
+        else if (check && !strncmp(arg, "-j", 2)) {
+            const char *n = arg + 2;
+            if (!*n && i + 1 < argc && argv[i + 1][0] != '-') n = argv[++i];
+            if (strspn(n, "0123456789") != strlen(n)) {
+                errorf("expected -j or -jN");
+                return 2;
+            }
+            jobs = fmt("-j%s", n);
+        }
         else if ((!strcmp(arg, "--output") || !strcmp(arg, "-o")) && i + 1 < argc)
             dest = argv[++i];
         else if (!strncmp(arg, "--output=", 9)) dest = arg + 9;
@@ -8136,6 +8202,13 @@ int cfpkg_cmd_dist(int argc, char **argv) {
         cfpkg_manifest_free(m);
         free(root);
         return 1;
+    }
+    if (jobs && !m->use_cc) {
+        errorf("-j requires a native cc build");
+        cfpkg_manifest_free(m);
+        free(root);
+        free(jobs);
+        return 2;
     }
     char *prefix = fmt("%s-%s", m->name, m->version);
     char *output = dest ? normalize_abs_path(dest) : fmt("%s/target/dist/%s.tar.gz", root, prefix);
@@ -8168,8 +8241,9 @@ int cfpkg_cmd_dist(int argc, char **argv) {
         }
         printf("Created %s and %s.sha256\n", output, output);
     }
-    rc = 0;
+    rc = check ? dist_check(argv[0], output, prefix, m->use_cc, test, jobs) : 0;
 done:
+    free(jobs);
     pkg_entries_free(&files);
     free(output);
     free(prefix);
