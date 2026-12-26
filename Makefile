@@ -1086,6 +1086,11 @@ endif
 ifeq ($(UNAME_S),Darwin)
     SELFHOST_FLAGS += -D__APPLE__=1 -D__MACH__=1
 endif
+ifeq ($(UNAME_M),x86_64)
+    # Large compiler sources exceed one IR pool. On x86-64, serial object
+    # batching is opt-in. The self-host harness already parallelizes files.
+    test-selfhost: export CF_OBJECT_JOBS ?= 1
+endif
 test-selfhost: $(TARGET)
 	python3 tests/selfhost/test_selfhost.py --cc ./$(TARGET) \
 	    --cflags '$(SELFHOST_FLAGS)' --smoke tests/programs/01_arith_and_unsigned.c \

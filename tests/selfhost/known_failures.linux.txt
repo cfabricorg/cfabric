@@ -5,10 +5,4 @@
 # compiles; `make test-selfhost` names the stale entries.  Regenerate with
 # the same arguments `make test-selfhost` uses plus --update.
 
-src/arch/bitstream_arm64.c  # cfabric: line 3657: Flip-Flop slot overflow
-src/frontend/c/c_synth.c  # cfabric: line 464: netlist node overflow (max 65534) in par_candidate_accesses
-src/frontend/ts/ts.c  # cfabric: line 464: netlist node overflow (max 65534) in scan_loop_stmt
-src/frontend/v/v.c  # cfabric: line 6596: netlist node overflow (max 65534) in operand
-src/ir/opt.c  # cfabric: line 1053: netlist node overflow (max 65534) in pass_cfg_peephole
-src/ir/rt_caps.c  # cfabric: cfrt_lisp_vm:198: string literal exceeds 65535 bytes
-src/micro/micro_wren_native.c  # cfabric: line 4147: string literal exceeds 65535 bytes
+src/frontend/v/v.c  # cfabric: line 315: expected type specifier
