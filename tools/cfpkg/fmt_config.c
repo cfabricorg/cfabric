@@ -54,7 +54,7 @@ int fmt_indent_arg(const char *arg) {
     return (int)width;
 }
 
-int fmt_indent(Value *table, int fallback) {
+static int fmt_indent(Value *table, int fallback) {
     Value *v = get(table, "indent");
     Value *width = get(table, "indent-width");
     if (v && width) die("specify only one of indent and indent-width per table");
@@ -94,7 +94,28 @@ static const struct { const char *name; size_t offset; int max; } rules[] = {
 #undef RULE
 };
 
-static void apply(CStyle *style, Value *table, int global) {
+FmtLanguage *fmt_language(FmtConfig *cfg, const char *name) {
+    for (size_t i = 0; i < cfpkg_provider_count(); i++)
+        if (!strcmp(cfg->languages[i].name, name)) return &cfg->languages[i];
+    die("unknown formatter language '%s'", name);
+    return NULL;
+}
+
+static char **command(Value *v) {
+    if (!v) return NULL;
+    if (v->kind != CFPKG_TOML_ARRAY || !v->as.array.count)
+        die("formatter command must be a nonempty argument array");
+    Words args = {0};
+    for (size_t i = 0; i < v->as.array.count; i++) {
+        Value *item = v->as.array.items[i];
+        string(item, "command");
+        push(&args, item->as.string.data);
+    }
+    if (!*args.v[0]) die("formatter command requires an executable");
+    return args.v;
+}
+
+static void apply(FmtConfig *cfg, Value *table, int global) {
     if (!table) return;
     if (table->kind != CFPKG_TOML_TABLE) die("expected a formatter table");
     for (size_t i = 0; i < table->as.table.count; i++) {
@@ -109,13 +130,16 @@ static void apply(CStyle *style, Value *table, int global) {
         }
         if (global && cfpkg_language_name(e.key)) {
             if (e.value->kind != CFPKG_TOML_TABLE) die("expected [fmt.%s]", e.key);
+            FmtLanguage *lang = fmt_language(cfg, cfpkg_language_name(e.key));
+            if (lang->settings) die("duplicate formatter settings for '%s'", lang->name);
+            lang->settings = e.value;
             continue;
         }
         size_t j = 0;
         for (; j < sizeof(rules) / sizeof(*rules); j++)
             if (!strcmp(e.key, rules[j].name)) break;
         if (j == sizeof(rules) / sizeof(*rules)) die("unknown formatter option '%s'", e.key);
-        int *field = (int *)((char *)style + rules[j].offset);
+        int *field = (int *)((char *)&cfg->c + rules[j].offset);
         int max = rules[j].max;
         if (max) {
             if (e.value->kind != CFPKG_TOML_INTEGER || e.value->as.integer < 0 ||
@@ -162,7 +186,22 @@ FmtConfig fmt_config(const char *file, const char *style, const char *start, int
         cfg.c.member_pointers = cfg.c.attributed_prototypes = cfg.c.macro_bodies = 1;
         cfg.c.multiply_parens = 0;
     } else if (strcmp(style, "default")) die("unknown C style '%s'", style);
-    apply(&cfg.c, cfg.settings, 1);
-    apply(&cfg.c, c, 0);
+    /* Resolve and validate every table before any file can be written. */
+    for (size_t i = 0; i < cfpkg_provider_count(); i++)
+        cfg.languages[i].name = cfpkg_provider_at(i)->language;
+    apply(&cfg, cfg.settings, 1);
+    apply(&cfg, c, 0);
+    int indent = fmt_indent(cfg.settings, -1);
+    for (size_t i = 0; i < cfpkg_provider_count(); i++) {
+        FmtLanguage *lang = &cfg.languages[i];
+        lang->command = command(get(lang->settings, "command"));
+        int width = fmt_indent(lang->settings, indent);
+        if (!strcmp(lang->name, "c")) {
+            if (width >= 0) cfg.c.indent = width;
+        } else {
+            lang->layout = fmt_layout(lang->name, lang->settings);
+            if (width >= 0) lang->layout.indent = width;
+        }
+    }
     return cfg;
 }

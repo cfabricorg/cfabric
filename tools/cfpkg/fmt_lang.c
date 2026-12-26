@@ -6,11 +6,6 @@
 /* Shared lexical layout for the non-C frontends. Preserve line boundaries:
  * indentation, automatic semicolons and fixed source columns are significant
  * in different languages. Only opt into rules shared by a syntax family. */
-typedef struct {
-    const char *comment;
-    int commas, assignment, trim, indent, braces, block_comments;
-} Layout;
-
 static int among(const char *lang, const char *names) {
     size_t n = strlen(lang);
     for (const char *p = names; *p; ) {
@@ -21,8 +16,8 @@ static int among(const char *lang, const char *names) {
     return 0;
 }
 
-static Layout layout(const char *lang, CfPkgTomlValue *settings) {
-    Layout l = {.trim = 1, .indent = -1};
+FmtLayout fmt_layout(const char *lang, CfPkgTomlValue *settings) {
+    FmtLayout l = {.trim = 1, .indent = -1};
     if (among(lang, "fab python micropython ruby micronim microjulia micromojo micror cfperl"))
         l.comment = "#";
     else if (among(lang, "lua microlua microada")) l.comment = "--";
@@ -44,7 +39,8 @@ static Layout layout(const char *lang, CfPkgTomlValue *settings) {
     }
     if (settings) for (size_t i = 0; i < settings->as.table.count; i++) {
         CfPkgTomlEntry e = settings->as.table.entries[i];
-        if (!strcmp(e.key, "indent") || !strcmp(e.key, "indent-width")) continue;
+        if (!strcmp(e.key, "indent") || !strcmp(e.key, "indent-width") ||
+            !strcmp(e.key, "command")) continue;
         if (e.value->kind != CFPKG_TOML_BOOL) die("fmt.%s.%s must be boolean", lang, e.key);
         if (!strcmp(e.key, "space-after-comma")) l.commas = e.value->as.boolean;
         else if (!strcmp(e.key, "space-around-assignment")) l.assignment = e.value->as.boolean;
@@ -83,9 +79,9 @@ static int opaque(const char *src, const char *lang) {
 }
 
 void format_language(FILE *out, const char *src, const char *lang,
-                     CfPkgTomlValue *settings, int indent) {
-    Layout l = layout(lang, settings);
-    if (indent >= 0 && !among(lang, "dynamo microfortran")) l.indent = indent;
+                     FmtLayout l, int indent) {
+    if (indent >= 0) l.indent = indent;
+    if (among(lang, "dynamo microfortran")) l.indent = -1;
     size_t levels[256] = {0};
     int nesting = 0;
     const char *p = src;

@@ -2,6 +2,7 @@
 #define CFPKG_FMT_H
 #include <stdio.h>
 #include "toml.h"
+#include "provider.h"
 typedef struct {
     int indent, calls, controls, signatures, prototypes, casts, ternary_before;
     int ternary_after, cases, labels, brace_line, initializer_spaces;
@@ -11,17 +12,31 @@ typedef struct {
 } CStyle;
 
 typedef struct {
+    const char *comment;
+    int commas, assignment, trim, indent, braces, block_comments;
+} FmtLayout;
+
+typedef struct {
+    const char *name;
+    CfPkgTomlValue *settings;
+    char **command;
+    FmtLayout layout;
+} FmtLanguage;
+
+typedef struct {
     char *root;
     CfPkgTomlValue *settings;
     const char *language;
     CStyle c;
+    FmtLanguage languages[CFPKG_PROVIDER_MAX];
 } FmtConfig;
 
 FmtConfig fmt_config(const char *file, const char *style, const char *start, int no_config);
 int fmt_indent_arg(const char *arg);
-int fmt_indent(CfPkgTomlValue *table, int fallback);
+FmtLanguage *fmt_language(FmtConfig *cfg, const char *name);
+FmtLayout fmt_layout(const char *lang, CfPkgTomlValue *settings);
 void format_language(FILE *out, const char *src, const char *lang,
-                     CfPkgTomlValue *settings, int indent);
+                     FmtLayout layout, int indent);
 void format_c(FILE *out, const char *src, const CStyle *style);
 int cfpkg_cmd_fmt(int argc, char **argv);
 #endif

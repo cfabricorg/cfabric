@@ -12,10 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const struct { const char *name, *ext; } languages[] = {
-#define CFPKG_LANG(name, ext, ...) {name, ext},
-#include "languages.def"
-#undef CFPKG_LANG
+static const struct { const char *name, *ext; } extra_extensions[] = {
     {"c", ".h"}, {"c", ".inc"}, {"microcpp", ".hpp"}, {"microcpp", ".cc"},
     {"microcpp", ".cxx"}, {"asm", ".S"}, {"asm", ".asm"}, {"ts", ".tsx"},
     {"microjs", ".jsx"}, {"microjs", ".mjs"}, {"cfperl", ".pm"}, {NULL, NULL}
@@ -30,8 +27,13 @@ typedef struct {
 
 static const char *detect(const char *path) {
     const char *ext = strrchr(path, '.');
-    if (ext) for (size_t i = 0; languages[i].name; i++)
-        if (!strcmp(ext, languages[i].ext)) return languages[i].name;
+    if (!ext) return NULL;
+    for (size_t i = 0; i < cfpkg_provider_count(); i++) {
+        const CfPkgProvider *p = cfpkg_provider_at(i);
+        if (!strcmp(ext, p->source_ext)) return p->language;
+    }
+    for (size_t i = 0; extra_extensions[i].name; i++)
+        if (!strcmp(ext, extra_extensions[i].ext)) return extra_extensions[i].name;
     return NULL;
 }
 
@@ -106,43 +108,35 @@ static char *read_stdin(size_t *size) {
     return data;
 }
 
-static CfPkgTomlValue *language_settings(FmtConfig *cfg, const char *lang) {
-    CfPkgTomlValue *table = cfg->settings;
-    if (!table) return NULL;
-    for (size_t i = 0; i < table->as.table.count; i++) {
-        CfPkgTomlEntry e = table->as.table.entries[i];
-        const char *name = cfpkg_language_name(e.key);
-        if (name && !strcmp(name, lang)) return e.value;
-    }
-    return NULL;
-}
-
-static void filter(FILE *out, CfPkgTomlValue *cmd, const char *src, size_t length) {
-    if (cmd->kind != CFPKG_TOML_ARRAY || !cmd->as.array.count)
-        die("formatter command must be a nonempty argument array");
-    Words args = {0};
-    for (size_t i = 0; i < cmd->as.array.count; i++) {
-        CfPkgTomlValue *v = cmd->as.array.items[i];
-        if (v->kind != CFPKG_TOML_STRING || strlen(v->as.string.data) != v->as.string.length)
-            die("expected a string in formatter command");
-        push(&args, v->as.string.data);
-    }
+static void filter(FILE *out, char **args, const char *src, size_t length) {
     /* A seekable input avoids deadlock with filters that write before reading. */
     FILE *input = tmpfile();
     if (!input || fwrite(src, 1, length, input) != length || fseek(input, 0, SEEK_SET))
         die("cannot prepare formatter input");
     char *result = NULL;
     size_t size;
-    int status = cfpkg_run_filter(args.v, fileno(input), &result, &size);
+    int status = cfpkg_run_filter(args, fileno(input), &result, &size);
     fclose(input);
-    if (status) die("formatter '%s' failed (status %d)", args.v[0], status);
-    if ((length && !size) || memchr(result, 0, size)) die("invalid output from '%s'", args.v[0]);
+    if (status) die("formatter '%s' failed (status %d)", args[0], status);
+    if ((length && !size) || memchr(result, 0, size)) die("invalid output from '%s'", args[0]);
     fwrite(result, 1, size, out);
     free(result);
-    free(args.v);
 }
 
-static void format_file(Options *o, char *path) {
+static FmtLanguage *file_language(Options *o, char *path) {
+    const char *name = o->lang ? o->lang : detect(path);
+    const char *package = o->config.language;
+    if (!o->lang && package && !strcmp(cfpkg_language_ext(package), cfpkg_language_ext(name)))
+        name = package;
+    FmtLanguage *lang = fmt_language(&o->config, name);
+    if (lang->command) {
+        if (o->indent >= 0) die("--indent cannot override an external formatter");
+        if (!o->external) die("fmt.%s.command requires --external for trusted projects", name);
+    }
+    return lang;
+}
+
+static void format_file(Options *o, char *path, FmtLanguage *lang) {
     int stream = !strcmp(path, "-");
     char *src, *result, error[512];
     size_t length, size;
@@ -151,26 +145,16 @@ static void format_file(Options *o, char *path) {
     if (memchr(src, 0, length)) die("%s: binary input", path);
     FILE *out = open_memstream(&result, &size);
     if (!out) die("cannot allocate output buffer");
-    const char *lang = o->lang ? o->lang : detect(path);
-    const char *package = o->config.language;
-    if (!o->lang && package && !strcmp(cfpkg_language_ext(package), cfpkg_language_ext(lang)))
-        lang = package;
-    CfPkgTomlValue *settings = language_settings(&o->config, lang);
-    CfPkgTomlValue *cmd = cfpkg_toml_table_get(settings, "command");
-    int indent = fmt_indent(settings, fmt_indent(o->config.settings, -1));
-    if (o->indent >= 0) indent = o->indent;
-    if (cmd) {
-        if (o->indent >= 0) die("--indent cannot override an external formatter");
-        if (!o->external) die("fmt.%s.command requires --external for trusted projects", lang);
-        filter(out, cmd, src, length);
-    } else if (!strcmp(lang, "c")) {
+    if (lang->command) {
+        filter(out, lang->command, src, length);
+    } else if (!strcmp(lang->name, "c")) {
         CStyle style = o->config.c;
-        if (indent >= 0) style.indent = indent;
+        if (o->indent >= 0) style.indent = o->indent;
         const char *ext = strrchr(path, '.');
         if (!ext || strcmp(ext, ".h")) style.preserve_header_expressions = 0;
         format_c(out, src, &style);
     } else {
-        format_language(out, src, lang, settings, indent);
+        format_language(out, src, lang->name, lang->layout, o->indent);
     }
     if (ferror(out) || fclose(out)) die("cannot format %s", path);
     if (o->print || (stream && !o->check)) {
@@ -211,8 +195,12 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
                  "  --list-languages  Show language IDs and extensions");
             return 0;
         } else if (!strcmp(s, "--list-languages")) {
-            for (size_t j = 0; languages[j].name; j++)
-                printf("%s %s\n", languages[j].name, languages[j].ext);
+            for (size_t j = 0; j < cfpkg_provider_count(); j++) {
+                const CfPkgProvider *p = cfpkg_provider_at(j);
+                printf("%s %s\n", p->language, p->source_ext);
+            }
+            for (size_t j = 0; extra_extensions[j].name; j++)
+                printf("%s %s\n", extra_extensions[j].name, extra_extensions[j].ext);
             return 0;
         } else if (!strcmp(s, "--check")) o.check = 1;
         else if (!strcmp(s, "--external")) o.external = 1;
@@ -245,9 +233,13 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
     }
     if (o.print && o.files.n != 1) die("--stdout requires one file");
     if (o.files.n) qsort(o.files.v, o.files.n, sizeof(char *), compare_paths);
+    FmtLanguage **selected = calloc(o.files.n, sizeof(*selected));
+    if (o.files.n && !selected) die("out of memory");
+    for (size_t i = 0; i < o.files.n; i++) selected[i] = file_language(&o, o.files.v[i]);
     for (size_t i = 0; i < o.files.n; i++) {
         if (i && !strcmp(o.files.v[i], o.files.v[i - 1])) continue;
-        format_file(&o, o.files.v[i]);
+        format_file(&o, o.files.v[i], selected[i]);
     }
+    free(selected);
     return o.check && o.changed;
 }
