@@ -86,7 +86,8 @@ static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
         if (!strcmp(names[i], "std")) {
             static const struct { const char *name, *dir; } support[] = {
                 {"libc", "libc"}, {"unwind", "unwind"}, {"cfg_if", "cfg-if"},
-                {"std_detect", "std_detect"}, {"hashbrown", "hashbrown"}
+                {"std_detect", "std_detect"}, {"hashbrown", "hashbrown"},
+                {"rustc_demangle", "rustc-demangle"}
             };
             int have_libc = 0;
             for (size_t j = 0; j < sizeof(support) / sizeof(support[0]); j++) {
