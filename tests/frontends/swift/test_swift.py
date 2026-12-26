@@ -544,6 +544,14 @@ print(await log.record(Event.item(Ref())))"""
     assert r.returncode != 0 and "unsupported actor enum argument payload" in r.stderr, r.stderr
 
 
+def check_actor_capacity():
+    source = "\n".join(f"actor A{i} {{ func id() -> Int {{ {i} }} }}" for i in range(32))
+    r = compiler("--lang=swift", "-e", source + "\nlet a = A31()\nprint(await a.id())")
+    assert r.returncode == 0 and r.stdout == "31\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "\nactor Extra {}")
+    assert r.returncode != 0 and "at most 32 actors" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3475,6 +3483,7 @@ def run_fast_tier(s2_cases):
     check_actor_enum_results()
     check_value_array_append()
     check_actor_events()
+    check_actor_capacity()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

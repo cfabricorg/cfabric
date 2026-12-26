@@ -615,7 +615,8 @@ S2 additions:
   `deinit` runs once per initialized instance. Skipped and failed initializers
   get no cleanup. This lifetime follows CFabric's fixed construction sites
   and can outlast the final Swift reference. Each construction site gets its own
-  hardware instance (up to four per actor declaration and eight total): actor
+  hardware instance (up to four per actor declaration and eight total).
+  A unit can declare 32 actor types. Actor
   values carry the instance id, aliases (`let b = a`) share that instance, and
   each instance has a dedicated mailbox and flattened state slots in the shared
   `__actor_dispatch` FSMD. The dispatcher scans ready mailboxes from a rotating

@@ -532,7 +532,7 @@ typedef struct {
     int protocol_count;
     SwProtocol protocols[SW_MAX_PROTOCOLS];
     int actor_count;
-    SwActor actors[SW_MAX_ACTORS];
+    SwActor *actors;
     int actor_dispatch_core;
     int actor_reply_ready;
     uint32_t actor_reply_off;
