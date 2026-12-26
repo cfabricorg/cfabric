@@ -9,6 +9,8 @@ typedef struct {
     int preserve_header_expressions, preserve_macro_calls, unary_parens;
     int member_pointers, attributed_prototypes, macro_bodies, multiply_parens;
     int pointer_left, pointer_right, continuation, condition, width;
+    int indent_extern, indent_unbraced, negation_parens;
+    const char **foreach_macros, **tight_calls, **type_names;
 } CStyle;
 
 typedef struct {

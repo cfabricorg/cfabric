@@ -37,12 +37,23 @@ static const char *detect(const char *path) {
     return NULL;
 }
 
-static int skip(Options *o, const char *path, const char *name) {
-    CfPkgTomlValue *patterns = cfpkg_toml_table_get(o->config.settings, "exclude");
-    for (size_t i = 0; patterns && i < patterns->as.array.count; i++) {
+static int matches(Options *o, const char *key, const char *path, int fallback) {
+    CfPkgTomlValue *patterns = cfpkg_toml_table_get(o->config.settings, key);
+    if (!patterns) return fallback;
+    const char *root = o->config.root;
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    if (root && !strncmp(path, root, strlen(root)) && path[strlen(root)] == '/')
+        path += strlen(root) + 1;
+    for (size_t i = 0; i < patterns->as.array.count; i++) {
         const char *pattern = patterns->as.array.items[i]->as.string.data;
         if (!fnmatch(pattern, strchr(pattern, '/') ? path : name, 0)) return 1;
     }
+    return 0;
+}
+
+static int skip(Options *o, const char *path, const char *name) {
+    if (matches(o, "exclude", path, 0)) return 1;
     const char *dirs[] = {"target", "build", "dist", "vendor", "third_party",
                           "node_modules", "__pycache__", "venv", NULL};
     if (*name == '.') return 1;
@@ -58,20 +69,24 @@ static void collect(Options *o, char *path, int explicit) {
         if (explicit) {
             path = realpath(path, NULL);
             if (!path) die("cannot resolve directory");
+        } else {
+            /* A nested checkout may have its own style. A worktree or a
+             * submodule can have a .git file instead of a directory. */
+            char *git = fmt("%s/.git", path);
+            int nested = !lstat(git, &st);
+            free(git);
+            if (nested) return;
         }
         DIR *dir = opendir(path);
         if (!dir) die("%s: %s", path, strerror(errno));
         struct dirent *entry;
         while ((entry = readdir(dir))) {
             char *child = fmt("%s/%s", path, entry->d_name);
-            const char *relative = child;
-            const char *root = o->config.root;
-            if (root && !strncmp(child, root, strlen(root)) && child[strlen(root)] == '/')
-                relative += strlen(root) + 1;
-            if (!skip(o, relative, entry->d_name)) collect(o, child, 0);
+            if (!skip(o, child, entry->d_name)) collect(o, child, 0);
         }
         closedir(dir);
     } else if (S_ISREG(st.st_mode)) {
+        if (!explicit && !matches(o, "include", path, 1)) return;
         const char *lang = detect(path);
         if (explicit && !lang && !o->lang) die("%s: unknown language, use --lang", path);
         if (explicit || (lang && (!o->lang || !strcmp(lang, o->lang) ||

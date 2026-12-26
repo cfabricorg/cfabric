@@ -100,6 +100,131 @@ def test_c_control_flow():
     assert run(*opts, src=expected) == expected
 
 
+def test_radare2_layout():
+    opts = ["--no-config", "--style", "r2", "--lang", "c", "-"]
+    src = r'''#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct Item { HtPP*map; } Item;
+SDB_API int f(Item*ptr,int n) CHECK(1,2);
+int test(int x) {
+if (x &&
+y) {
+ls_foreach(l,it,s) {
+if(!(s=lookup(it))){goto fail;}
+}
+}
+for(;x;x--)
+if (x)
+*p = sizeof (int) * 2;
+else if (y)
+b();
+else
+c();
+do
+again();
+while (x);
+return x && \
+   check(x);
+fail:return -1;
+}
+#ifdef __cplusplus
+}
+#endif
+'''
+    expected = r'''#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct Item {
+	HtPP *map;
+} Item;
+SDB_API int f(Item *ptr, int n) CHECK(1, 2);
+int test(int x) {
+	if (x &&
+		y) {
+		ls_foreach (l, it, s) {
+			if (! (s = lookup (it))) {
+				goto fail;
+			}
+		}
+	}
+	for (; x; x--)
+		if (x)
+			*p = sizeof (int) * 2;
+		else if (y)
+			b ();
+		else
+			c ();
+	do
+		again ();
+	while (x);
+	return x && \
+		check (x);
+fail:
+	return -1;
+}
+#ifdef __cplusplus
+}
+#endif
+'''
+    assert run(*opts, src=src) == expected
+    assert run(*opts, src=expected) == expected
+    long_call = "emit (" + ", ".join(["value"] * 30) + ");"
+    assert long_call in run(*opts, src="void f(){" + long_call + "}")
+    split = "int f(){return split\\\nname;}\n"
+    assert run(*opts, src=split) == split
+    # A preset specifies spacing, but only the project knows its loop macros.
+    ordinary = "void f(){ls_foreach(x)\nuse_(x);}"
+    assert run(*opts, src=ordinary) == "void f() {\n\tls_foreach (x)\n\tuse_ (x);\n}\n"
+    nested = "void f(){for(;;)\nswitch(x){case 0:break;}\ng();}"
+    assert run(*opts, src=nested) == (
+        "void f() {\n\tfor (;;)\n\t\tswitch (x) {\n\t\tcase 0:\n\t\t\tbreak;\n\t\t}\n\tg ();\n}\n")
+
+
+def test_format_scope():
+    config = Path("cfpkg-fmt.toml")
+    config.write_text('''[fmt]
+include = ["src/*.c", "*.h"]
+exclude = ["src/generated.c"]
+[fmt.c]
+style = "radare2"
+indent-extern-blocks = true
+foreach-macros = ["EACH"]
+tight-calls = ["WRAP", "TYPE"]
+type-names = ["item", "TYPE"]
+space-after-negation-before-parens = false
+''')
+    Path("src/nested").mkdir(parents=True)
+    Path("src/nested/.git").mkdir()
+    Path("src/worktree").mkdir()
+    Path("src/worktree/.git").write_text("gitdir: ../elsewhere\n")
+    ignored = ["other.c", "src/generated.c", "src/nested/test.h", "src/worktree/test.h"]
+    for path in ignored:
+        Path(path).write_text("int x=1;")
+    c, h = Path("src/test.c"), Path("test.h")
+    c.write_text("void f(){item*p=WRAP(x);EACH(x)\nuse_(!(x));\ndone();}")
+    h.write_text('extern "C" {int f(void);}')
+    run()
+    assert c.read_text() == (
+        "void f() {\n\titem *p = WRAP(x);\n\tEACH (x)\n\t\tuse_ (!(x));\n\tdone ();\n}\n")
+    assert h.read_text() == 'extern "C" {\n\tint f(void);\n}\n'
+    assert run("--lang", "c", "-", src="TYPE(item)*p=(TYPE(item)*)q;") == (
+        "TYPE(item) *p = (TYPE(item) *)q;\n")
+    assert run("--lang", "c", "-", src="#define F(x) WRAP (x)") == "#define F(x) WRAP(x)\n"
+    assert all(Path(path).read_text() == "int x=1;" for path in ignored)
+    run("--check")
+    run("other.c", "src/nested")
+    assert Path("other.c").read_text() == Path("src/nested/test.h").read_text() == "int x = 1;\n"
+    config.write_text('[fmt.c]\nindent-unbraced = false\n')
+    assert run("--lang", "c", "-", src="void f(){if(x)\ng();}") == (
+        "void f() {\n    if (x)\n    g();\n}\n")
+    for bad in ('include = true', 'include = [1]', 'foreach-macros = "each"',
+                'foreach-macros = ["each()"]', 'type-names = ["2bad"]', 'tight-calls = [false]',
+                'indent-extern-blocks = 0'):
+        config.write_text("[fmt]\n" + bad + "\n")
+        run(status=1)
+
+
 def test_styles():
     presets = {"default", "tabs", "spaces2", "spaces4", "compact", "readable", "idiomatic",
                "knr", "allman", "linux", "llvm", "google", "radare2"}
@@ -268,10 +393,14 @@ if __name__ == "__main__":
         os.chdir(tmp)
         test_c()
         test_c_control_flow()
+        test_radare2_layout()
         test_languages()
         test_styles()
         test_project()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         test_style_config()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        test_format_scope()
     print("ok - cfpkg fmt")

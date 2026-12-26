@@ -4,6 +4,7 @@
 #include "graph.h"
 #include "provider.h"
 #include "util.h"
+#include <ctype.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,7 +91,7 @@ static const Preset presets[] = {
     {"linux",     "Tabs, switch-aligned cases and 80 columns", LINUX, 0, 1},
     {"llvm",      "Two spaces, right-bound pointers and 80 columns", LLVM, 2, 1},
     {"google",    "Two spaces, left-bound pointers and 80 columns", GOOGLE, 2, 1},
-    {"radare2",   "Tabs, spaced calls, tight signatures and 140 columns (alias r2)", RADARE2, 0, 1},
+    {"radare2",   "Tabs, spaced calls, tight signatures and no column limit (alias r2)", RADARE2, 0, 1},
 };
 
 void fmt_list_styles(void) {
@@ -119,6 +120,7 @@ static const Preset *table_preset(Value *table, const char *lang, const Preset *
 
 static CStyle c_style(const Preset *p) {
     CStyle s = {.indent = p->indent < 0 ? 4 : p->indent,
+                .indent_extern = 1, .indent_unbraced = 1,
                 .multiply_parens = 1, .controls = 1, .ternary_before = 1, .ternary_after = 1,
                 .cases = 1, .pointer_left = 1, .continuation = 1, .condition = 2};
     switch (p->profile) {
@@ -135,7 +137,9 @@ static CStyle c_style(const Preset *p) {
     case RADARE2:
         s.cases = s.ternary_before = 0;
         s.calls = s.initializer_spaces = 1;
-        s.width = 140;
+        s.indent_extern = 0;
+        s.negation_parens = 1;
+        s.condition = 1;
         s.preserve_header_expressions = s.preserve_macro_calls = s.unary_parens = 1;
         s.member_pointers = s.attributed_prototypes = s.macro_bodies = 1;
         s.multiply_parens = 0;
@@ -176,6 +180,9 @@ static const struct { const char *name; size_t offset; int max; } rules[] = {
     RULE("space-after-ternary", ternary_after, 0),
     RULE("indent-cases", cases, 0),
     RULE("indent-labels", labels, 0),
+    RULE("indent-extern-blocks", indent_extern, 0),
+    RULE("indent-unbraced", indent_unbraced, 0),
+    RULE("space-after-negation-before-parens", negation_parens, 0),
     RULE("braces-on-new-line", brace_line, 0),
     RULE("spaces-in-initializers", initializer_spaces, 0),
     RULE("preserve-header-expressions", preserve_header_expressions, 0),
@@ -211,6 +218,20 @@ static char **command(Value *v) {
     return args.v;
 }
 
+static const char **identifiers(Value *v, const char *key) {
+    if (v->kind != CFPKG_TOML_ARRAY) die("fmt.%s must be an array", key);
+    const char **names = calloc(v->as.array.count + 1, sizeof(*names));
+    if (!names) die("out of memory");
+    for (size_t j = 0; j < v->as.array.count; j++) {
+        names[j] = string(v->as.array.items[j], key);
+        const unsigned char *p = (const unsigned char *)names[j];
+        if (!isalpha(*p) && *p != '_') die("fmt.%s expects C identifiers", key);
+        while (isalnum(*p) || *p == '_') p++;
+        if (*p) die("fmt.%s expects C identifiers", key);
+    }
+    return names;
+}
+
 static void apply(FmtConfig *cfg, Value *table, int global) {
     if (!table) return;
     if (table->kind != CFPKG_TOML_TABLE) die("expected a formatter table");
@@ -218,10 +239,19 @@ static void apply(FmtConfig *cfg, Value *table, int global) {
         CfPkgTomlEntry e = table->as.table.entries[i];
         if (!strcmp(e.key, "indent") || !strcmp(e.key, "indent-width")) continue;
         if (!strcmp(e.key, "style") || (!global && !strcmp(e.key, "command"))) continue;
-        if (global && !strcmp(e.key, "exclude")) {
-            if (e.value->kind != CFPKG_TOML_ARRAY) die("fmt.exclude must be an array");
+        if (global && (!strcmp(e.key, "exclude") || !strcmp(e.key, "include"))) {
+            if (e.value->kind != CFPKG_TOML_ARRAY) die("fmt.%s must be an array", e.key);
             for (size_t j = 0; j < e.value->as.array.count; j++)
-                string(e.value->as.array.items[j], "exclude");
+                string(e.value->as.array.items[j], e.key);
+            continue;
+        }
+        const char ***names = NULL;
+        if (!strcmp(e.key, "foreach-macros")) names = &cfg->c.foreach_macros;
+        if (!strcmp(e.key, "tight-calls")) names = &cfg->c.tight_calls;
+        if (!strcmp(e.key, "type-names")) names = &cfg->c.type_names;
+        if (names) {
+            free(*names);
+            *names = identifiers(e.value, e.key);
             continue;
         }
         if (global && cfpkg_language_name(e.key)) {

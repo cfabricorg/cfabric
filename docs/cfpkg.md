@@ -431,10 +431,14 @@ discovery starts there. With multiple paths or stdin it starts in the current
 directory. The nearest directory containing `cfpkg-fmt.toml` or `cfabric.toml`
 wins, with the standalone file taking priority in the same directory.
 `--config PATH` chooses a file explicitly. `--no-config` bypasses discovery and
-requires explicit input. Directory scans skip symlinks, hidden entries and
-common dependency and build directories. Exclusion globs with a slash match
-project-relative paths. Other globs match individual names. Explicit files
-bypass the exclusions.
+requires explicit input. Directory scans skip symlinks, hidden entries, nested
+Git checkouts and common dependency and build directories. Pass a nested
+checkout as an explicit path to format it. Set `[fmt].include` to limit
+directory scans to matching files. The default includes all recognized files.
+`exclude` skips matching files or directories and takes precedence over
+`include`. Patterns with a slash match project-relative paths and `*` can
+span directories. Other patterns match individual names. Explicit files
+bypass both lists.
 
 #### Choosing a style
 
@@ -465,7 +469,7 @@ uses soft column limits at argument and expression boundaries.
 | `linux` | Tabs, case labels aligned with their switch, 80 columns. |
 | `llvm` | Two spaces, 80 columns. |
 | `google` | Two spaces, pointer stars next to the type, 80 columns. |
-| `radare2` or `r2` | Tabs, distinct call and signature spacing, 140 columns. |
+| `radare2` or `r2` | Hard tabs, one level for continuations, switch-aligned cases, no column limit. |
 
 Both TOML files use the same sections. A project can select a shared style
 and override it for individual languages. During mixed directory scans a C
@@ -500,6 +504,7 @@ tabs. Use `--no-config` to try an unmodified preset.
 ```toml
 [fmt]
 indent = 4
+include = ["src/*.c", "include/*.h", "src/*.ts"]
 exclude = ["generated", "src/tables/*.c"]
 
 [fmt.c]
@@ -510,6 +515,11 @@ space-before-definitions = false
 space-before-prototypes = false
 space-before-controls = true
 indent-cases = false
+indent-extern-blocks = false
+indent-unbraced = true
+foreach-macros = ["each_item", "each_item_safe"]
+tight-calls = ["WRAP", "TYPE_"]
+type-names = ["item", "counter"]
 space-before-ternary = false
 space-after-ternary = true
 column-limit = 140
@@ -521,7 +531,9 @@ space-after-comma = true
 
 The built-in C formatter classifies tokens before laying out code. The
 `radare2` preset (alias `r2`) formats `int f(int x)`, `f (x)`, and `x? a: b`
-and aligns case labels with their switch. No external formatter is required.
+and leaves declarations inside an `extern "C"` wrapper at their normal depth.
+It preserves C tokens, so it indents unbraced statements without adding braces.
+No external formatter is required.
 C rules can also be set in the following groups.
 
 | Area | Additional options |
@@ -530,6 +542,23 @@ C rules can also be set in the following groups.
 | Declarations | `space-before-pointer`, `space-after-pointer`, `space-around-member-declarators`, `space-before-attributed-prototypes` |
 | Expressions | `space-after-casts`, `space-after-sign-before-parens`, `space-after-multiply-before-parens`, `preserve-header-expressions` |
 | Macros | `format-macro-bodies`, `preserve-macro-calls`. Spliced definitions, stringification and token pasting are preserved. |
+
+`indent-extern-blocks` adds a level inside `extern "C"` or `extern "C++"`.
+`indent-unbraced` indents a control statement's body when it starts on the
+next line. Both default to true, except that `radare2` turns off
+`indent-extern-blocks`. The preset enables `space-after-negation-before-parens`
+for expressions such as `! (a && b)` and `~ (x | y)`.
+
+Projects can supply lists of C identifiers. Each list defaults to empty
+and a language-specific list replaces the global list.
+
+* `foreach-macros` gives loop macros the spacing and indentation of control
+  statements, including unbraced loop bodies.
+* `tight-calls` keeps named calls tight, such as `WRAP(x)`, even with
+  `space-before-calls` enabled.
+* `type-names` identifies typedefs and macros that expand to types. For
+  example, listing `item` and `TYPE_` lets the formatter distinguish
+  `item *p` and `TYPE_(item) *p` from multiplication.
 
 Other frontends use conservative lexical formatting. They preserve line
 boundaries and support `trim-trailing-whitespace`, `space-after-comma` and
