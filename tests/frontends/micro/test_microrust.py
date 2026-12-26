@@ -1022,6 +1022,16 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        mod types { pub struct Entry { pub value: i32 } }
+        macro_rules! def {
+            { $name:ident = $t:ty; $($attr:tt)* } => {
+                $($attr)* fn $name(x: $t) -> i32 { x.value }
+            };
+        }
+        def! { read = types::Entry; #[inline] }
+        fn main() -> i32 { read(types::Entry { value: 42 }) - 42 }
+    """)
+    run_rs("""
         macro_rules! def {
             ($(($($name:ident)*) => $v:expr),*) => {
                 $($(fn $name() -> i32 { $v })*)*
