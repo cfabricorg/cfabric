@@ -699,6 +699,50 @@ static int sw_struct_access(SwiftParser *p) {
     return 0;
 }
 
+static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
+    int is_mutating = 0;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
+        is_mutating = 1;
+        sw_next(&p->lex);
+        if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
+            sw_die(p->lex.t.line, "expected 'func' after 'mutating' in struct '%s'", sd->name);
+    }
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+        int mline = p->lex.t.line;
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID)
+            sw_die(mline, "expected a struct method name");
+        char mname[48];
+        snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 1)) return 1;
+        int previous = sw_struct_method_index(sd, mname);
+        if (previous >= 0 && (sd->methods[previous].is_getter || sd->methods[previous].is_generic ||
+            (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
+            sw_die(mline, "duplicate method '%s'", mname);
+        if (sd->nmethods == SW_MAX_STRUCT_METHODS)
+            sw_die(mline, "too many methods in struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+            SwFunc *m = &sd->methods[sd->nmethods++];
+            sw_declare_generic_method(p, m, mname, 1, (int)(sd - p->structs),
+                                      sd->nmethods - 1, is_mutating, mline);
+            return 1;
+        }
+        if (g_cf.core_count >= MAX_CORES) sw_die(mline, "too many struct methods");
+        sd->method_signatures[sd->nmethods] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        SwFunc *m = &sd->methods[sd->nmethods++];
+        sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
+        m->is_mutating = is_mutating;
+        sw_expect_sym(p, "(");
+        while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+            sw_next(&p->lex);
+        sw_skip_block(p);
+        (void)sw_accept_sym(p, ";");
+        return 1;
+    }
+    return 0;
+}
+
 void sw_struct_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
@@ -763,46 +807,7 @@ void sw_struct_def(SwiftParser *p) {
                                sd->alias_types, line);
             continue;
         }
-        int is_mutating = 0;
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating")) {
-            is_mutating = 1;
-            sw_next(&p->lex);
-            if (!(p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")))
-                sw_die(p->lex.t.line, "expected 'func' after 'mutating' in struct '%s'", sd->name);
-        }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
-            int mline = p->lex.t.line;
-            sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID)
-                sw_die(mline, "expected a struct method name");
-            char mname[48];
-            snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
-            sw_next(&p->lex);
-            if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 1)) continue;
-            int previous = sw_struct_method_index(sd, mname);
-            if (previous >= 0 && (sd->methods[previous].is_getter || sd->methods[previous].is_generic ||
-                (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
-                sw_die(mline, "duplicate method '%s'", mname);
-            if (sd->nmethods == SW_MAX_STRUCT_METHODS)
-                sw_die(mline, "too many methods in struct '%s'", sd->name);
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
-                SwFunc *m = &sd->methods[sd->nmethods++];
-                sw_declare_generic_method(p, m, mname, 1, (int)(sd - p->structs),
-                                          sd->nmethods - 1, is_mutating, mline);
-                continue;
-            }
-            if (g_cf.core_count >= MAX_CORES) sw_die(mline, "too many struct methods");
-            sd->method_signatures[sd->nmethods] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
-            SwFunc *m = &sd->methods[sd->nmethods++];
-            sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
-            m->is_mutating = is_mutating;
-            sw_expect_sym(p, "(");
-            while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
-                sw_next(&p->lex);
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
-            continue;
-        }
+        if (sw_declare_struct_method(p, sd)) continue;
         if (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let")))
             sw_die(p->lex.t.line, "expected 'var', 'let' or 'func' in struct");
@@ -1581,8 +1586,17 @@ static int sw_constrained_extension(SwiftParser *p, int declare) {
     return 1;
 }
 
+/* A plain extension may appear before the struct or protocol it extends.
+ * Replay its declarations after collecting the top-level type names. */
 void sw_extension_def(SwiftParser *p) {
     if (sw_constrained_extension(p, 1)) return;
+    if (p->plain_extension_count == SW_MAX_FUNCS)
+        sw_die(p->lex.line, "too many extensions");
+    p->plain_extensions[p->plain_extension_count++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    sw_skip_definition(p);
+}
+
+static void sw_declare_extension(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
     if (p->lex.t.kind != SW_ID)
@@ -1591,6 +1605,20 @@ void sw_extension_def(SwiftParser *p) {
     snprintf(pname, sizeof(pname), "%s", p->lex.t.text);
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    SwStruct *sd = sw_struct_find(p, pname);
+    if (sd) {
+        SwStruct *outer = p->struct_scope;
+        p->struct_scope = sd;
+        sw_expect_sym(p, "{");
+        while (!sw_accept_sym(p, "}")) {
+            sw_access_modifier(p);
+            if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
+            if (sw_declare_struct_method(p, sd)) continue;
+            sw_die(p->lex.t.line, "expected a method in struct extension");
+        }
+        p->struct_scope = outer;
+        return;
+    }
     SwProtocol *pr = sw_protocol_find(p, pname);
     if (!pr) {
         if (sw_struct_find(p, pname) || sw_class_find(p, pname) ||
@@ -1670,6 +1698,18 @@ void sw_extension_def(SwiftParser *p) {
 }
 
 
+
+void sw_collect_extensions(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    for (int i = 0; i < p->plain_extension_count; i++) {
+        SwSave ext = p->plain_extensions[i];
+        p->lex.pos = ext.pos;
+        p->lex.line = ext.line;
+        p->lex.t = ext.t;
+        sw_declare_extension(p);
+    }
+    p->lex = saved;
+}
 
 /* Parse the same restricted initializers in declaration and body scans.
  * NSLock is constructed for each allocation, never shared by the class. */
@@ -2294,6 +2334,12 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
 
 void sw_extension_functions(SwiftParser *p) {
     if (sw_constrained_extension(p, 0)) return;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind == SW_ID && sw_struct_find(p, look.t.text)) {
+        sw_struct_functions(p);
+        return;
+    }
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
     if (p->lex.t.kind != SW_ID)

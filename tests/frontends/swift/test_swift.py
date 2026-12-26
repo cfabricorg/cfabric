@@ -724,6 +724,27 @@ def check_struct_method_limit():
             assert r.returncode != 0 and "too many methods in struct" in r.stderr, r.stderr
 
 
+def check_struct_extensions():
+    source = """extension Record {
+    static func recovering(_ n: Int) -> Record { Record(id: n) }
+    mutating func update(_ n: Int) { self.id = n }
+}
+struct Record {
+    private(set) var id: Int
+}
+extension Record {
+    func matches(_ other: Record) -> Bool { self.id == other.id }
+}
+var a = Record.recovering(7)
+let b = Record.recovering(42)
+print(a.matches(b))
+a.update(42)
+print(a.matches(b))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_constrained_extensions():
     source = """extension FileStore where Chat == AgentChat {
     func summary() -> String { self.chat.title }
@@ -1416,6 +1437,7 @@ def run_fast_tier(s2_cases):
     check_field_defaults()
     check_custom_equality()
     check_struct_method_limit()
+    check_struct_extensions()
     check_constrained_extensions()
     check_method_overloads()
     check_discardable_result()
@@ -1648,8 +1670,8 @@ def run_fast_tier(s2_cases):
          "mutating protocol extension methods are not in the S4d subset"),
         ("extension Q { func f() -> Int { return 1 } }\nprint(1)",
          "unknown protocol 'Q' in extension"),
-        ("struct S {}; extension S { func f() -> Int { return 1 } }; print(1)",
-         "extensions on concrete types are not in the S4d subset"),
+        ("struct S {}; extension S { var stored: Int }; print(1)",
+         "expected a method in struct extension"),
         ("struct S { func f(_ a: inout [Int]) { } }; print(1)",
          "'inout' parameters are only supported on free functions"),
         ("protocol P { func f(_ a: inout [Int]) }; print(1)",

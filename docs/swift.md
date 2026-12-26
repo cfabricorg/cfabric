@@ -121,7 +121,11 @@ membership with `contains`, `count`, `isEmpty`,
 iteration and order-independent equality. Construction removes duplicates
 by linear search in bounded storage. Iteration order is unspecified.
 
-## Constrained extensions
+## Extensions
+
+A concrete struct extension can add static functions and instance methods,
+including mutating methods. The extension may appear before the struct.
+Stored properties are unsupported in extensions.
 
 An extension of a generic struct may add instance methods under one
 `where T == ConcreteType` or `where T: Protocol` requirement. The extension

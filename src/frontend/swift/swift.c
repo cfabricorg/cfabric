@@ -77,6 +77,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+    sw_collect_extensions(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];
         if (pr->unresolved_line)

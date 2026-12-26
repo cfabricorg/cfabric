@@ -445,6 +445,8 @@ typedef struct {
     /* S8c: generic type templates, instances and active type-parameter map. */
     SwSave extensions[SW_MAX_FUNCS];
     int extension_count;
+    SwSave plain_extensions[SW_MAX_FUNCS];
+    int plain_extension_count;
     SwGenericType gen_types[SW_MAX_GEN_TYPES];
     int gen_type_count;
     int generic_type_decl;  /* type template declaration being parsed, or -1 */
@@ -865,6 +867,7 @@ void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, Sw
 int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int line);
 void sw_protocol_def(SwiftParser *p);
 void sw_resolve_protocols(SwiftParser *p);
+void sw_collect_extensions(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);
 void sw_class_def(SwiftParser *p);
 void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line);
