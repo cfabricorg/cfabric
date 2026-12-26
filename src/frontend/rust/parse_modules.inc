@@ -1304,7 +1304,9 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
             continue;
         int found = mg_lookup_scope_depth(from_module, use->target_module, name,
                                           len, out, call, depth + 1, err, errsz);
-        if (found != 0) return found;
+        /* A private member of a glob source is not part of its exports.
+         * Other glob sources may still supply a visible declaration. */
+        if (found > 0) return found;
     }
     if (out) memset(out, 0, sizeof(*out));
     return 0;
