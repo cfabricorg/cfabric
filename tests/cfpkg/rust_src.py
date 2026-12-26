@@ -1,7 +1,7 @@
 """Compile standalone upstream core modules through the source sysroot."""
 import os
 from pathlib import Path
-import sys
+import argparse
 import tempfile
 
 from test_cfpkg import run, simple_manifest, write_project
@@ -57,6 +57,51 @@ fn main() -> i32 {
         print("ok - std support crate dependencies")
 
 
+def stage(library, target, caches):
+    """Assemble a separate source tree from local, lockfile-pinned archives."""
+    import hashlib
+    import io
+    import tarfile
+    import tomllib
+
+    packages = tomllib.loads((library / "Cargo.lock").read_text())["package"]
+    archives = {}
+    for name in ("cfg-if", "hashbrown", "libc", "rustc-demangle"):
+        matches = [p for p in packages if p["name"] == name and "checksum" in p]
+        if len(matches) != 1:
+            raise SystemExit(f"expected a unique registry package for {name}")
+        package = matches[0]
+        stem = f"{name}-{package['version']}"
+        filename = stem + ".crate"
+        archive = next((d / filename for d in caches if (d / filename).is_file()), None)
+        if not archive:
+            raise SystemExit(f"missing {filename} in --cache directories")
+        data = archive.read_bytes()
+        if hashlib.sha256(data).hexdigest() != package["checksum"]:
+            raise SystemExit(f"checksum mismatch for {archive}")
+        archives[name] = (stem, data)
+
+    target.mkdir()
+    with tempfile.TemporaryDirectory(dir=target) as td:
+        for name, (stem, data) in archives.items():
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as crate:
+                crate.extractall(td, filter="data")
+            (Path(td) / stem).rename(target / name)
+    for name in ("core", "alloc", "std", "std_detect", "unwind",
+                 "compiler-builtins", "portable-simd", "stdarch"):
+        (target / name).symlink_to((library / name).resolve(strict=True))
+    print(f"CFABRIC_RUST_SRC={target.resolve()}")
+
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("library", type=Path)
+    parser.add_argument("--stage", type=Path, help="assemble a new library tree instead of running tests")
+    parser.add_argument("--cache", nargs="+", type=Path, help="local directories of .crate archives")
+    args = parser.parse_args()
+    if args.stage:
+        if not args.cache:
+            parser.error("--stage requires --cache")
+        stage(args.library, args.stage, args.cache)
+    else:
+        main(args.library)

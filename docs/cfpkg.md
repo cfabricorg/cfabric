@@ -220,12 +220,23 @@ modules are visible immediately.
 When loading `std`, the provider also looks for `libc/src/lib.rs`,
 `unwind/src/lib.rs`, `std_detect/src/lib.rs`, `hashbrown/src/lib.rs` and
 `cfg-if/src/lib.rs`, plus `rustc-demangle/src/lib.rs`. The last two crates
-are imported as `cfg_if` and `rustc_demangle`. To supply the external `libc` source,
-use a separate source tree with a `libc` directory or symlink matching the
-version in the Rust library lockfile. The provider does not download crates.
+are imported as `cfg_if` and `rustc_demangle`. The provider does not download crates.
 
-This only supplies source resolution. The frontend cannot yet compile
-the full upstream Rust 1.95 library or resolve its external dependencies.
+For Rust 1.95, assemble a separate tree using Python 3.12+ and local
+`.crate` archives for these four registry packages. The helper verifies
+their versions and SHA-256 checksums against `library/Cargo.lock` and
+links the existing source directories without modifying the installation.
+Run from the CFabric checkout with `LIBRARY` pointing to rust-src's
+`library` directory and `CACHE` to a directory of archives. Additional
+cache directories can follow `"$CACHE"`. The destination must be new.
+
+```sh
+python3 tests/cfpkg/rust_src.py "$LIBRARY" --stage "$PWD/rust-library" --cache "$CACHE"
+export CFABRIC_RUST_SRC="$PWD/rust-library"
+```
+
+This supplies sources for the current import graph. The frontend cannot
+yet compile the full upstream Rust 1.95 library.
 To exercise an unmodified upstream module in isolation, run
 `python3 tests/cfpkg/rust_src.py /absolute/path/to/library` from this repository.
 
