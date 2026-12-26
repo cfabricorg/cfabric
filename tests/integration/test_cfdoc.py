@@ -1,4 +1,6 @@
 """Exercise the installed-style CLI against a workspace and a local dependency."""
+import base64
+import gzip
 import json
 from pathlib import Path
 import re
@@ -60,3 +62,30 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--css", root / "absent", app, ok=False)
     run(root, ok=False)
 print("CFDoc package boundaries, queries, source links and output formats OK")
+
+# Use a tracked-style file list, including C fragments and a declaration-only API.
+with tempfile.TemporaryDirectory() as tmp:
+    project = Path(tmp)
+    (project / "cfabric.toml").write_text(
+        '[package]\nname = "sample"\nversion = "1.0.0"\nlanguage = "c"\nkind = "lib"\n')
+    (project / "src").mkdir()
+    (project / "src/lib.c").write_text("int excluded(void) { return 1; }\n")
+    (project / "api.h").write_text("/** Read <b> & </section>. */\nint read_count(void);\n")
+    (project / "body.inc").write_text("static int inner(void) { return 0; }\n")
+    files = b"api.h\0body.inc\0"
+    args = [DOC, "--outline", "--files0"]
+    data = subprocess.check_output(args + ["--format", "json", project], input=files)
+    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner"]
+    assert subprocess.run(args + [project], input=b"../outside.c\0", capture_output=True).returncode
+    subprocess.run(args + ["-o", project / "raw", project], input=files, check=True, stdout=subprocess.PIPE)
+    sys.path.insert(0, str(ROOT / "tools"))
+    from cfdoc_pack import pack
+    pack((project / "raw/index.html").read_text(), project / "packed")
+    page = (project / "packed/index.html").read_text()
+    assert "excluded" not in page and "static int inner" not in page
+    assert "data-names='inner'" in page
+    part = (project / "packed/part-0.js").read_text()
+    unpacked = gzip.decompress(base64.b64decode(part.split("'")[1])).decode()
+    assert "&lt;/section&gt;" in unpacked and "static int inner" in unpacked
+    assert "excluded" not in unpacked
+print("CFDoc file selection, C outlines and offline compression OK")

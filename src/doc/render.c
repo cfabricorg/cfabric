@@ -120,7 +120,15 @@ void render_text(FILE *out, Module *modules, const char *title, bool info) {
     }
 }
 
-static void source(FILE *out, Module *m, unsigned i) {
+static void source(FILE *out, Module *m, unsigned i, bool compact) {
+    /* Keep large projects readable offline without creating two DOM nodes
+     * per line up front. The viewer adds line links when opening a listing. */
+    if (compact) {
+        fputs("<details><summary>Source code</summary><pre data-raw>\n", out);
+        escape(out, m->source);
+        fputs("</pre></details>", out);
+        return;
+    }
     fputs("<details><summary>Source code</summary><pre>", out);
     unsigned n = 0;
     char *p = m->source;
@@ -148,12 +156,14 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
           "</style>",
           out);
     if (custom) fputs("<link rel='stylesheet' href='custom.css'>", out);
-    fputs("<body><nav><a class='brand' href='#top'><b>λ</b> CFDoc</a><input type='search' aria-label='Filter "
+    fputs("<body><nav><a class='brand' href='#top'>CFDoc</a><input type='search' aria-label='Filter "
           "modules and symbols' placeholder='Search API…'><small>Packages</small>",
           out);
     const char *last = "";
     unsigned i = 0, packages = 0, count = 0;
+    size_t bytes = 0;
     for (Module *m = modules; m; m = m->next) {
+        bytes += strlen(m->source);
         if (strcmp(last, m->package)) {
             packages++;
             last = m->package;
@@ -172,9 +182,9 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
     fputs("</nav><main id='top'><header><small>API reference</small><h1>", out);
     escape(out, title);
     fprintf(out,
-            "</h1>%u packages &nbsp; / &nbsp; %u modules &nbsp; / &nbsp; %u symbols</header><p hidden "
+            "</h1>%u package%s &nbsp; / &nbsp; %u modules &nbsp; / &nbsp; %u symbols</header><p hidden "
             "id='empty'>No matches</p>",
-            packages, i, count);
+            packages, packages == 1 ? "" : "s", i, count);
     i = 0;
     for (Module *m = modules; m; m = m->next) {
         fprintf(out, "<section id='m%u'><small>%s · %s</small><h2>", ++i, m->language, m->analysis);
@@ -200,17 +210,10 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
             }
             fputs("</article>", out);
         }
-        source(out, m, i);
+        source(out, m, i, bytes > 1024 * 1024);
         fputs("</section>", out);
     }
     fputs("</main><script>"
-          "const input=document.querySelector('input'), "
-          "sections=[...document.querySelectorAll('section')],files=document.querySelectorAll('.file');"
-          "input.oninput=()=>{let q=input.value.toLowerCase(); sections.forEach((s,i)=>{"
-          "files[i].hidden=s.hidden=!s.textContent.toLowerCase().includes(q)});"
-          "document.getElementById('empty').hidden=sections.some(s=>!s.hidden)};"
-          "function jump(){const e=document.getElementById(location.hash.slice(1));if(!e)return;"
-          "const d=e.closest('details');if(d){d.open=true;e.scrollIntoView({block:'center'})}}"
-          "addEventListener('hashchange',jump);jump()</script></body></html>\n",
-          out);
+#include "doc/view.inc"
+          "</script></body></html>\n", out);
 }

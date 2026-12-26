@@ -52,6 +52,9 @@ Run `cfabric lsp` for the experimental stdio language server. See
 
 ## Source documentation (`cfdoc`)
 
+Run `make docs` to browse CFabric itself at `build/cfdoc/index.html`.
+Keep the compressed `part-*.js` files alongside the index.
+
 Generate a searchable offline API and source browser for the polyglot example.
 
 ```sh

@@ -1,5 +1,28 @@
 # CFDoc
 
+## Browse CFabric itself
+
+Run `make docs` in a Git checkout and open `build/cfdoc/index.html`. Keep the
+`part-*.js` files next to it. The page uses JavaScript and the browser's gzip
+decoder to open one group of modules at a time, including over `file://`.
+Search matches file paths and symbol names. The initial view shows the public
+API in `include/cfabric.h`.
+
+The target uses Git and Python 3's standard library. It selects tracked sources
+in `src`, `include`, `tools`, `examples`, `bench`, `benchmarks` and `tests`,
+including nested examples. Generated build products, third-party trees and
+untracked local experiments stay out. The index represents the working copy.
+
+- `--files0` reads NUL-separated paths from standard input, relative to a
+  single root package. Use it with `git ls-files -z` instead of `--deps`.
+- `--outline` uses text extraction for C throughout the tree. It recognizes
+  ordinary unindented function definitions and header prototypes, including
+  split parameter lists. It can miss macros and complex declarators and can
+  include inactive conditional branches. C fragments in `.inc` always use
+  this mode. These results are marked `outline`.
+
+## Document another package
+
 Build with `make cfdoc` on macOS or Linux. This also builds `cfpkg`.
 The two programs can live side by side or on PATH. Run this demo from the checkout.
 
@@ -57,7 +80,7 @@ up to 8 MiB each. Every indexed file counts as a module.
 - **compiler** covers C function definitions when the C frontend is enabled.
   Signatures and comments are extracted from nearby text. Macros and split
   declarations may fall back to the body line.
-- **outline** marks simple line-based declarations in Python, TypeScript,
+- **outline** marks C text outlines and simple line-based declarations in Python, TypeScript,
   JavaScript, Rust and V. Nested scopes, strings, multi-line declarations and
   multiple methods on one line can give incomplete or incorrect results.
 - **source** covers files without indexed declarations, including other languages.

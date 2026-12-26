@@ -302,6 +302,16 @@ CFDOC_OBJS := build/doc/main.o build/doc/render.o build/index/catalog.o $(filter
 cfdoc: $(CFDOC_OBJS) | $(CFPKG_TARGET)
 	$(CC) $(CFLAGS) -o $@ $(CFDOC_OBJS) $(LDFLAGS)
 
+.PHONY: docs
+docs: cfdoc
+	git ls-files -z -- include src tools bench benchmarks examples tests > build/cfdoc-files
+	python3 tools/cfdoc_pack.py build/cfdoc < build/cfdoc-files
+
+build/doc/render.o: build/doc/view.inc
+build/doc/view.inc: src/doc/view.js
+	@mkdir -p $(@D)
+	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< > $@
+
 $(TARGET): $(CLI_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(CLI_OBJS) $(LDFLAGS)
 
