@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
-    bool file_tests, runtime_regex, command_lines, count_lines;
+    bool binary_io, file_tests, runtime_regex, command_lines, count_lines;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -169,6 +169,10 @@ static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
     }
     if (e->kind != MPL_E_INDEX) mpl_die(e->line, "expected a scalar or indexed element");
     const char *key = mpl_value(d, e->a);
+    if (e->num && MPL_IS(e->text, "$ENV")) {
+        if (write) mpl_die(e->line, "environment access is read-only");
+        return mpl_fmt("environment(%s)", key);
+    }
     if (e->num)
         return mpl_fmt(write ? "(*bucket(&%s,%s,1))->value" : "get(&%s,%s)",
                        mpl_name(d, e->text, '%'), key);
@@ -234,9 +238,38 @@ static const char *mpl_method(MplDynamic *d, MplExpr *e) {
     return mpl_invoke(d, e, i);
 }
 
+static const char *mpl_dyn_stream(CfStr s) {
+    if (MPL_IS(s, "STDIN")) return "stdin";
+    if (MPL_IS(s, "STDERR")) return "stderr";
+    if (!s.len || MPL_IS(s, "STDOUT")) return "stdout";
+    return mpl_fmt("fp_%.*s", (int)s.len - (s.ptr[0] == '$'), s.ptr + (s.ptr[0] == '$'));
+}
+
 static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     CfStr f = e->text;
     MplExpr *a = e->nargs ? e->args[0] : NULL;
+    if (MPL_IS(f, "read") && e->nargs == 3 && a->kind == MPL_E_VAR) {
+        d->binary_io = true;
+        return mpl_fmt("read_bytes(%s,&%s,%s)", mpl_dyn_stream(a->text),
+                       mpl_access(d, e->args[1], true), mpl_value(d, e->args[2]));
+    }
+    if (MPL_IS(f, "unpack") && e->nargs == 2 && a->kind == MPL_E_STR) {
+        CfStr fmt = a->text;
+        unsigned offset = 0;
+        size_t i = 0;
+        if (fmt.len && fmt.ptr[0] == 'x') {
+            i++;
+            while (i < fmt.len && fmt.ptr[i] >= '0' && fmt.ptr[i] <= '9') {
+                if (offset > 100000000) mpl_die(e->line, "unpack offset too large");
+                offset = 10*offset + fmt.ptr[i++] - '0';
+            }
+            if (i == 1) offset = 1;
+        }
+        if (i+1 != fmt.len || !strchr("CnN", fmt.ptr[i])) mpl_die(e->line, "expected [xN]C, n or N in unpack");
+        unsigned width = fmt.ptr[i] == 'C' ? 1 : fmt.ptr[i] == 'n' ? 2 : 4;
+        d->binary_io = true;
+        return mpl_fmt("unpack_uint(%s,%u,%u)", mpl_value(d, e->args[1]), offset, width);
+    }
     if (MPL_IS(f, "index") && e->nargs == 2)
         return mpl_fmt("find_text(%s,%s)", mpl_value(d, a), mpl_value(d, e->args[1]));
     if (MPL_IS(f, "bless") && e->nargs == 2) {
@@ -289,7 +322,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("run_command(%s,%d)", mpl_value(d, a), MPL_IS(f, "qx"));
         }
         if (MPL_IS(f, "scalar")) return mpl_value(d, a);
-        if (MPL_IS(f, "length")) return mpl_fmt("integer(strlen(text(%s)))", mpl_value(d, a));
+        if (MPL_IS(f, "length")) return mpl_fmt("integer(byte_length(%s))", mpl_value(d, a));
         if (MPL_IS(f, "defined")) return mpl_fmt("integer((%s)!=0)", mpl_value(d, a));
         if (MPL_IS(f, "int")) return mpl_fmt("integer((V)number(%s))", mpl_value(d, a));
     }
@@ -306,13 +339,6 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
             return mpl_invoke(d, e, i);
     }
     mpl_die(e->line, "unknown function or wrong arguments for '%.*s'", CF_STR_FMT(f));
-}
-
-static const char *mpl_dyn_stream(CfStr s) {
-    if (MPL_IS(s, "STDIN")) return "stdin";
-    if (MPL_IS(s, "STDERR")) return "stderr";
-    if (!s.len || MPL_IS(s, "STDOUT")) return "stdout";
-    return mpl_fmt("fp_%.*s", (int)s.len - (s.ptr[0] == '$'), s.ptr + (s.ptr[0] == '$'));
 }
 
 static const char *mpl_value(MplDynamic *d, MplExpr *e) {
@@ -656,6 +682,7 @@ static void mpl_dynamic_program(MplProgram *p) {
                               "static V read_name(void *dir){char *p=%s(dir);return p?string(p+%u):0;}\n",
                               mpl_inode64() ? "opendir$INODE64" : "opendir", symbol, symbol, offset));
     }
+    if (d.binary_io) mpl_add(&code, mpl_binary_io);
     if (d.lines) mpl_add(&code, mpl_lines);
     if (d.shell) mpl_add(&code, mpl_shell);
     if (d.command_lines) mpl_add(&code, mpl_command_lines);

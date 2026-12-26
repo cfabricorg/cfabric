@@ -514,7 +514,8 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
             else mpl_expect_sym(lex, "]");
         } else if (mpl_is_sym(lex, "(")) {
             e->kind = MPL_E_CALL;
-            if (MPL_IS(e->text, "index")) lex->dynamic = true;
+            if (MPL_IS(e->text, "index") || MPL_IS(e->text, "read") || MPL_IS(e->text, "unpack"))
+                lex->dynamic = true;
             mpl_parse_args(lex, e);
         } else if (MPL_IS(e->text, "shift") && (mpl_is_sym(lex, ";") || mpl_is_sym(lex, "}") ||
                    mpl_is_sym(lex, ")") || mpl_is_sym(lex, ","))) {

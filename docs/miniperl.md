@@ -83,6 +83,12 @@ Use trusted command strings. [shell.pl](../examples/miniperl/shell.pl)
 works under stock Perl too. [pipe.pl](../examples/miniperl/pipe.pl)
 uses native `popen`, `fgetc` and `pclose` to process one byte at a time.
 
+For binary input, `read($fh, $buf, $n)` stores up to `$n` bytes. `length`
+and scalar `unpack` retain embedded zeroes in these buffers. The supported
+templates are `C`, `n` and `N` for one byte or big-endian 16/32-bit values,
+optionally preceded by a byte skip such as `x4N`. Other string operations
+remain NUL-terminated. Read environment variables with `$ENV{NAME}`.
+
 ### Regular expressions
 
 A bare pattern searches `$_`. Use `=~` or `!~` to test another scalar.
@@ -129,7 +135,11 @@ Choose `-i` for ASCII case folding or `-F` for a literal search. Use `--` before
 a pattern beginning with a dash. The optional path is a single file or a
 repository-relative directory.
 
-By default Git supplies tracked and non-ignored untracked paths. Use
+By default the script searches tracked and non-ignored untracked paths.
+At the repository root it reads ordinary Git v2 indexes in Perl. When every
+candidate is tracked, or when `--tracked` is requested, no Git process is
+needed. Other formats, Git environment overrides and undecided ignore rules
+fall back to `git ls-files`. Use
 `--tracked` for tracked files only, `--hidden` to include dotfiles, or
 `--no-ignore` to walk the directory without Git. The directory walker also
 runs outside Git and skips `.git`. Directory searches skip symlinks. Content

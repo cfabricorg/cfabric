@@ -46,7 +46,53 @@ if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs > 32 ||
     exit 2;
 }
 
+# A regular v2 index can prove every candidate is tracked. Only Git can
+# decide which untracked paths survive all local and global ignore rules.
+my %tracked_path;
+my @ordered;
+my $checking = 0;
+sub load_index {
+    if (!-d ".git" || !-f ".git/index" || !-f ".git/HEAD") { return 0; }
+    if (defined($ENV{GIT_DIR}) || defined($ENV{GIT_WORK_TREE}) ||
+        defined($ENV{GIT_INDEX_FILE})) { return 0; }
+    open my $idx, "<", ".git/index" or die "Cannot open Git index\n";
+    my $buf;
+    my $ok = 0;
+    if (read($idx, $buf, 12) == 12 && unpack("N", $buf) == 0x44495243 &&
+        unpack("x4N", $buf) == 2) {
+        my $left = unpack("x8N", $buf);
+        while ($left > 0) {
+            if (read($idx, $buf, 62) != 62) { last; }
+            my $len = unpack("x60n", $buf);
+            if (!$len || $len >= 4095) { last; }
+            my $name;
+            if (read($idx, $name, $len) != $len) { last; }
+            my $pad = 8 - (62 + $len) % 8;
+            if (read($idx, $buf, $pad) != $pad || unpack("C", $buf) != 0) { last; }
+            push @ordered, $name;
+            $tracked_path{$name} = scalar @ordered;
+            $left--;
+        }
+        # A split index may omit entries stored in a separate shared index.
+        # Only skip optional extensions (uppercase signature), then require
+        # the ordinary 20-byte trailer.
+        while (!$left) {
+            my $got = read($idx, $buf, 20);
+            if ($got != 20) { last; }
+            my $extra;
+            if (read($idx, $extra, 1) == 0) { $ok = 1; last; }
+            my $tag = unpack("C", $buf);
+            my $size = unpack("x4N", $buf);
+            if ($tag < 65 || $tag > 90 || $size < 13 || $size > 1048576) { last; }
+            if (read($idx, $buf, $size - 13) != $size - 13) { last; }
+        }
+    }
+    close $idx;
+    return $ok;
+}
+
 my @files;
+my %present;
 sub walk {
     my ($dir) = @_;
     opendir my $dh, $dir or die "Cannot open directory\n";
@@ -55,8 +101,16 @@ sub walk {
         if (!$hidden && $name =~ /^\./) { next; }
         my $file = $dir eq "." ? $name : $dir . "/" . $name;
         if (-l $file) { next; }
-        if (-d _) { walk($file); }
-        elsif (-f _) { push @files, $file; }
+        if (-d _) {
+            my $verify = $checking;
+            walk($file);
+            if ($verify && !$checking) { last; }
+        }
+        elsif (-f _) {
+            if (!$checking) { push @files, $file; }
+            elsif ($tracked_path{$file}) { $present{$file} = 1; }
+            elsif (!$tracked) { $checking = 0; last; }
+        }
     }
     closedir $dh;
 }
@@ -72,11 +126,21 @@ elsif ($root =~ /^(\/|\.\.)/) {
     exit 2;
 }
 else {
-    if ($tracked) { @files = `git -c core.quotepath=false ls-files --cached`; }
-    else { @files = `git -c core.quotepath=false ls-files --cached --others --exclude-standard 2>/dev/null`; }
-    if ($? == 0) { $git = 1; }
-    elsif ($tracked) { exit 2; }
-    else { walk($root); }
+    if ($root !~ /^\.\// && $root !~ /\/$/ && load_index()) {
+        $checking = 1;
+        walk($root);
+    }
+    if ($checking) {
+        for my $path (@ordered) {
+            if ($present{$path}) { push @files, $path; }
+        }
+    } else {
+        if ($tracked) { @files = `git -c core.quotepath=false ls-files --cached`; }
+        else { @files = `git -c core.quotepath=false ls-files --cached --others --exclude-standard 2>/dev/null`; }
+        if ($? == 0) { $git = 1; }
+        elsif ($tracked) { exit 2; }
+        else { walk($root); }
+    }
 }
 
 # Each thread owns a chunk of paths. Joining in launch order preserves

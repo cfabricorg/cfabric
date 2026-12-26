@@ -281,6 +281,30 @@ def check(tmp):
         assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
         count += 1
 
+    # A clean v2 subtree and --tracked must work even without a Git executable.
+    subprocess.run(["git", "update-index", "--index-version=2"], cwd=tree, check=True)
+    env = dict(os.environ, PATH=str(tree))
+    for arg in ("lib", "--tracked"):
+        r = subprocess.run([search, "--files", arg], cwd=tree, env=env, text=True,
+                           capture_output=True, timeout=10)
+        assert r.returncode == 0 and r.stdout == "lib/source.c\n", r
+        count += 1
+    # Other index encodings use Git and retain its ignore semantics.
+    subprocess.run(["git", "update-index", "--index-version=4"], cwd=tree, check=True)
+    r = subprocess.run([search, "-c", "error:"], cwd=tree, text=True, capture_output=True, timeout=10)
+    assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["lib/source.c:1", "new file:1"], r
+    count += 1
+    raw = Path(tmp) / "raw"
+    raw.write_bytes(bytes.fromhex("00010203ff00"))
+    run("binary_read", f'''
+        open my $fh, "<", "{raw}" or die "open";
+        my $buf;
+        my $n = read($fh, $buf, 8);
+        print $n, " ", length($buf), " ", unpack("N",$buf), " ", unpack("x4n",$buf);
+        print " short" unless defined(unpack("x5n",$buf));
+        close $fh;
+    ''', "6 6 66051 65280 short")
+
     # Native threads run ordinary named subs, including non-search work.
     run("thread_values", r"""
         use threads;

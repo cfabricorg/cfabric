@@ -48,6 +48,14 @@ static char *text(V v) {
     snprintf(buf, 32, "%lld", (long long)(v >> 1));
     return buf;
 }
+static V environment(V name) {
+    const char *s = getenv(text(name));
+    return s ? string(s) : 0;
+}
+static size_t byte_length(V v) {
+    if ((v & 7) == 4) return ((uint32_t *)v)[-1];
+    return strlen(text(v));
+}
 static double number(V v) {
     if (v & 1) return v >> 1;
     if (!v) return 0;
@@ -270,6 +278,31 @@ static V ref_name(V v) {
 static char *class_name(V v) {
     if ((v & 3) == 2) return text(object(v)->package);
     return text(v);
+}
+);
+
+/* read() buffers have an explicit length before the bytes. Arena payloads
+ * start on eight-byte boundaries, leaving bit 2 to identify these strings. */
+static const char mpl_binary_io[] = MPL_C(
+static V read_bytes(FILE *fp, V *dest, V count) {
+    double size = number(count);
+    if (!(size >= 0 && size <= 1073741823)) exit(2);
+    size_t n = (size_t)size;
+    uint32_t *len = take(n + 5);
+    char *buf = (char *)(len + 1);
+    size_t got = fread(buf, 1, n, fp);
+    buf[got] = 0;
+    *len = got;
+    *dest = (V)buf;
+    return ferror(fp) ? 0 : integer(got);
+}
+static V unpack_uint(V data, size_t offset, unsigned width) {
+    const unsigned char *p = (const unsigned char *)text(data);
+    size_t len = byte_length(data);
+    if (offset > len || width > len-offset) return 0;
+    uint32_t value = 0;
+    for (unsigned i = 0; i < width; i++) value = (value << 8) | p[offset+i];
+    return integer(value);
 }
 );
 
