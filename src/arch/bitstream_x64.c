@@ -3757,9 +3757,10 @@ void cf_x64_patch_image_ex(uint64_t text_va, uint64_t data_va, uint64_t string_v
             int is_code = 0;
             uint32_t off = 0;
             uint64_t got = 0;
-            if (cf_link_lookup_off(name, &is_code, &off))
+            if (cf_link_lookup_off(name, &is_code, &off)) {
+                x64_localize_got(g_cf.jit_buf, g_cf.jit_len, poff);
                 got = (is_code ? text_va : data_va) + off;
-            else {
+            } else {
                 if (!import_got_va) cf_die(0, "image writer: no GOT resolver");
                 got = import_got_va(name);
             }
