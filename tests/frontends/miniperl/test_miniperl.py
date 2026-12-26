@@ -265,7 +265,8 @@ def check(tmp):
     for args, lines, status in [
         (["-c", "-j", "1", "error:"], ["lib/source.c:1", "new file:1"], 0),
         (["-c", "-j", "4", "error:"], ["lib/source.c:1", "new file:1"], 0),
-        (["-c", "-j", "0", "error:"], [], 2),
+        (["-c", "-j", "0", "error:"], ["lib/source.c:1", "new file:1"], 0),
+        (["-c", "-j", "33", "error:"], [], 2),
         (["-c", "absent"], [], 1),
         (["-i", "-c", "^error:"], ["lib/source.c:2", "new file:1"], 0),
         (["-n", "--tracked", "(read|write)$"], ["lib/source.c:2:Error: read", "lib/source.c:3:error: write"], 0),

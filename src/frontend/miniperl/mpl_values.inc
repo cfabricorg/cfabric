@@ -435,7 +435,7 @@ static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int inver
 /* Workers borrow immutable paths and a prepared pattern. Only the caller
  * touches the MiniPerl value pool. Stripes own disjoint result slots. */
 static const char mpl_parallel_counts[] =
-    "#include <pthread.h>\n"
+    "#include <pthread.h>\n#include <unistd.h>\n"
     MPL_C(
 typedef struct {
     Pattern *pattern;
@@ -466,8 +466,13 @@ static void *scan_worker(void *arg) {
 static Array *count_matches(V pattern, V jobs, Array *files) {
     V n = files->len;
     V workers = (V)number(jobs);
+    if (!workers) {
+        workers = sysconf(_SC_NPROCESSORS_ONLN);
+        if (workers < 1) workers = 1;
+        if (workers > 32) workers = 32;
+    }
     if (workers < 1 || workers > 32) {
-        fprintf(stderr, "expected 1 to 32 workers\n");
+        fprintf(stderr, "expected 0 to 32 workers\n");
         exit(2);
     }
     Pattern compiled = {0};

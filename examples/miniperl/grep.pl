@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # Run from the repository root. All command strings are constant.
 my $usage = 'usage: grep.pl [-j N] [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
-my $jobs = 6;
+my $jobs = 0;
 my $numbers = 0;
 my $count = 0;
 my $list = 0;
@@ -37,7 +37,7 @@ while (scalar @ARGV) {
 }
 my $pattern = $files_only ? "" : shift @ARGV;
 my $root = scalar @ARGV ? shift @ARGV : ".";
-if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs < 1 || $jobs > 32 ||
+if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs > 32 ||
     !defined($pattern) || !defined($filter) || scalar @ARGV ||
     ($tracked && $all) || ($fold && $fixed)) {
     print STDERR $usage, "\n";

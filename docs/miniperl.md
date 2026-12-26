@@ -137,8 +137,9 @@ searches skip files classified as binary by `-B`. Git output is line-oriented, s
 Git-quoted filenames are unsupported.
 It does not process ripgrep-specific ignore files or glob options.
 
-For plain `-c`, compiled grep.pl uses up to six workers. Set `-j N` to choose
-1–32. The MiniPerl extension `my @counts = cfabric::count_matches($pattern,
+For plain `-c`, compiled grep.pl defaults to one worker per online CPU,
+capped at 32 and at the number of files. Set `-j N` to choose 1–32 workers
+or `-j 0` for automatic selection. The MiniPerl extension `my @counts = cfabric::count_matches($pattern,
 $jobs, @files);` shares one read-only pattern, reads each file once and
 returns counts in input order. A NUL among the first 8192 bytes yields zero.
 An unreadable file yields -1. Workers share a single allocation split into
