@@ -438,6 +438,51 @@ static MplNumber mpl_number_kind(MplExpr *e) {
     return MPL_DYNAMIC;
 }
 
+/* Emit a predicate directly when the consumer only branches. In value
+ * context && and || still have to return the selected original scalar. */
+static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
+    CfStr op = e->text;
+    if (e->kind == MPL_E_UNARY && MPL_IS(op, "!"))
+        return mpl_fmt("(!(%s))", mpl_condition(d, e->a));
+    if (e->kind == MPL_E_OP) {
+        if (MPL_IS(op, "&&") || MPL_IS(op, "||")) {
+            const char *left = mpl_condition(d, e->a);
+            return mpl_fmt("((%s)%.*s(%s))", left, CF_STR_FMT(op), mpl_condition(d, e->b));
+        }
+        if (MPL_IS(op, "eq") || MPL_IS(op, "ne")) {
+            const char *a = mpl_value(d, e->a), *b = mpl_value(d, e->b);
+            return mpl_fmt("(%sequal(bytes(%s),bytes(%s)))", MPL_IS(op, "eq") ? "" : "!", a, b);
+        }
+        if (mpl_comparison(op)) {
+            MplNumber left = mpl_number_kind(e->a), right = mpl_number_kind(e->b);
+            const char *a = mpl_value(d, e->a), *b = mpl_value(d, e->b);
+            if (left && right && (left == MPL_SMALL || right == MPL_SMALL))
+                return mpl_fmt("(((V)(%s)>>1)%.*s((V)(%s)>>1))", a, CF_STR_FMT(op), b);
+            return mpl_fmt("(number(%s)%.*snumber(%s))", a, CF_STR_FMT(op), b);
+        }
+    }
+    if (e->kind == MPL_E_MATCH) {
+        const char *subject = e->a ? mpl_value(d, e->a) : "v__";
+        const char *negate = e->num & MPL_RE_NEGATE ? "!" : "";
+        if (e->b) {
+            d->runtime_regex = true;
+            unsigned id = d->serial++;
+            mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
+            const char *hit = mpl_fmt("search_pattern(&pattern%u,%s,%s,%d)", id,
+                                      mpl_value(d, e->b), subject, !!(e->num & MPL_RE_FOLD));
+            return *negate ? mpl_fmt("(!(%s))", hit) : hit;
+        }
+        return mpl_fmt("(%smatch%u(%s))", negate, mpl_regex(d, e, false), subject);
+    }
+    if (e->kind == MPL_E_CALL && e->nargs == 1) {
+        if (MPL_IS(op, "defined")) return mpl_fmt("((%s)!=0)", mpl_value(d, e->args[0]));
+        if (MPL_IS(op, "length")) return mpl_fmt("(bytes(%s)->len!=0)", mpl_value(d, e->args[0]));
+        if (MPL_IS(op, "scalar")) return mpl_condition(d, e->args[0]);
+    }
+    if (mpl_is_list(e)) return mpl_fmt("((%s)->len!=0)", mpl_items(d, e));
+    return mpl_fmt("truth(%s)", mpl_value(d, e));
+}
+
 static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     if (!e) return "0";
     if (mpl_is_list(e)) return mpl_fmt("integer((%s)->len)", mpl_items(d, e));
@@ -461,19 +506,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_READ:
         d->lines = true;
         return mpl_fmt("%s(%s)", e == d->borrowed_read ? "borrow_line" : "read_line", mpl_dyn_stream(op));
-    case MPL_E_MATCH: {
-        const char *subject = e->a ? mpl_value(d, e->a) : "v__";
-        const char *negate = e->num & MPL_RE_NEGATE ? "!" : "";
-        if (e->b) {
-            d->runtime_regex = true;
-            unsigned id = d->serial++;
-            mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
-            const char *hit = mpl_fmt("search_pattern(&pattern%u,%s,%s,%d)", id,
-                                      mpl_value(d, e->b), subject, !!(e->num & MPL_RE_FOLD));
-            return *negate ? mpl_fmt("integer(!truth(%s))", hit) : hit;
-        }
-        return mpl_fmt("integer(%smatch%u(%s))", negate, mpl_regex(d, e, false), subject);
-    }
+    case MPL_E_MATCH: return mpl_fmt("integer(%s)", mpl_condition(d, e));
     case MPL_E_METHOD: return mpl_method(d, e);
     case MPL_E_FIELD: return mpl_access(d, e, false);
     case MPL_E_HASHREF: {
@@ -512,27 +545,21 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
             }
             return mpl_fmt("file_test(%s,'%c')", mpl_value(d, e->a), op.ptr[1]);
         }
-        if (MPL_IS(op, "!")) return mpl_fmt("integer(!truth(%s))", mpl_value(d, e->a));
+        if (MPL_IS(op, "!")) return mpl_fmt("integer(%s)", mpl_condition(d, e));
         if (MPL_IS(op, "~")) return mpl_fmt("integer(~(V)number(%s))", mpl_value(d, e->a));
         return mpl_fmt("numeric(%cnumber(%s))", op.ptr[0], mpl_value(d, e->a));
     case MPL_E_TERNARY:
-        return mpl_fmt("(truth(%s)?%s:%s)", mpl_value(d, e->a), mpl_value(d, e->b), mpl_value(d, e->c));
+        return mpl_fmt("((%s)?%s:%s)", mpl_condition(d, e->a), mpl_value(d, e->b), mpl_value(d, e->c));
     case MPL_E_OP: {
+        if (mpl_comparison(op) || MPL_IS(op, "eq") || MPL_IS(op, "ne"))
+            return mpl_fmt("integer(%s)", mpl_condition(d, e));
         const char *a = mpl_value(d, e->a), *b = mpl_value(d, e->b);
         if (MPL_IS(op, ".")) return mpl_fmt("cat(%s,%s)", a, b);
-        if (MPL_IS(op, "eq") || MPL_IS(op, "ne"))
-            return mpl_fmt("integer(%sequal(bytes(%s),bytes(%s)))", MPL_IS(op, "eq") ? "" : "!", a, b);
         if (MPL_IS(op, "&&") || MPL_IS(op, "||")) {
             char *tmp = mpl_fmt("temp%u", d->serial++);
             mpl_add(&d->body, mpl_fmt("V %s;\n", tmp));
             return mpl_fmt("(truth(%s=%s)?%s:%s)", tmp, a, MPL_IS(op, "&&") ? b : tmp,
                            MPL_IS(op, "&&") ? tmp : b);
-        }
-        if (mpl_comparison(op)) {
-            MplNumber left = mpl_number_kind(e->a), right = mpl_number_kind(e->b);
-            if (left && right && (left == MPL_SMALL || right == MPL_SMALL))
-                return mpl_fmt("integer(((V)(%s)>>1)%.*s((V)(%s)>>1))", a, CF_STR_FMT(op), b);
-            return mpl_fmt("integer(number(%s)%.*snumber(%s))", a, CF_STR_FMT(op), b);
         }
         if (MPL_IS(op, "%")) return mpl_fmt("integer((V)number(%s)%%(V)number(%s))", a, b);
         if (MPL_IS(op, "**")) mpl_die(e->line, "exponentiation is unsupported with dynamic values");
@@ -966,13 +993,13 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                 e->a->kind == MPL_E_VAR && e->a->num && e->b->kind == MPL_E_READ &&
                 mpl_line_body(s->body, s->nbody))
                 d->borrowed_read = e->b;
-            const char *cond = mpl_value(d, e);
-            if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", cond);
+            const char *cond;
+            if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", mpl_value(d, e));
             else if (loop && e->kind == MPL_E_ASSIGN &&
                      (e->b->kind == MPL_E_READ || e->b->kind == MPL_E_READDIR)) {
                 if (e->a->kind == MPL_E_VAR && e->a->num) mpl_declare(d, e->a->text, false);
-                cond = mpl_fmt("(%s!=0)", cond);
-            } else cond = mpl_fmt("truth(%s)", cond);
+                cond = mpl_fmt("(%s!=0)", mpl_value(d, e));
+            } else cond = mpl_condition(d, e);
             mpl_add(out, mpl_fmt("%s(%s){\n", loop ? "while" : "if", cond));
             mpl_statements(d, s->body, s->nbody, false);
             mpl_add(out, "}\n");

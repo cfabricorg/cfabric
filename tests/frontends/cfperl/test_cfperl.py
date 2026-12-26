@@ -1153,6 +1153,17 @@ def check(tmp):
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    predicates = write(tmp, "predicates.pl", r"""
+        my @a = ("0", "abc");
+        my $pattern = "^a";
+        my $n = 0;
+        if (scalar @a && !$a[0] && $a[1] =~ /$pattern/ && ++$n) { print "yes"; }
+        if (!defined($a[2]) || ++$n) { print $n; }
+        print $a[1] !~ /$pattern/, $a[1] =~ /$pattern/;
+        my $v = $a[0] || $a[1];
+        print $v, length($v) ? "!" : "?";
+    """)
+    streams(predicates, "", "yes101abc!", "")
     resizing = write(tmp, "resizing.pl", r"""
         my @items = (1, 2, 3, 4);
         for my $item (@items) {

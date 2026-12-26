@@ -564,10 +564,10 @@ static int match_span(Pattern *cache, const char *p, const char *end) {
     if (lit->end) return !memcmp(end-lit->len, lit->text, lit->len);
     return !lit->len || find_bytes(p, n, lit->text, lit->len) != 0;
 }
-static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
+static int search_pattern(Pattern *cache, V pattern, V subject, int fold) {
     prepare_pattern(cache, pattern, fold, 0);
     Str *s = bytes(subject);
-    return integer(match_span(cache, s->ptr, s->ptr+s->len));
+    return match_span(cache, s->ptr, s->ptr+s->len);
 }
 );
 
