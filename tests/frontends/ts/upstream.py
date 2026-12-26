@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Compare local upstream applications and tests with their native runtimes."""
+import argparse
+import difflib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+COMPILER = ROOT / "cfabric"
+
+# fast-json-stable-stringify 2.1.0 uses only these two Tape methods. Execute
+# the unmodified tests under both runtimes and enforce their assertion plans.
+TAPE = """
+module.exports = function test(name, fn) {
+    var count = 0, expected = -1;
+    fn({
+        plan: function (n) { expected = n; },
+        equal: function (a, b) {
+            if (a !== b) throw new Error(name + ": " + a + " != " + b);
+            count++;
+        }
+    });
+    if (expected !== count) throw new Error(name + ": assertion count " + count);
+    console.log("ok", name, count);
+};
+"""
+
+
+def run(*args, cwd):
+    result = subprocess.run(args, cwd=cwd, timeout=30, capture_output=True,
+                            env=dict(os.environ, DENO_DIR=str(cwd / ".deno")))
+    if result.returncode:
+        raise RuntimeError(f"{args} exited {result.returncode}\n{result.stderr.decode(errors='replace')}")
+    return result.stdout
+
+
+def compare(work, source, reference, cases):
+    exe = work / "native"
+    run(COMPILER, "--lang=ts", "--exe", "-o", exe, source, cwd=work)
+    matched = []
+    for args in cases:
+        expected = run(*reference, source, *args, cwd=work)
+        if not expected:
+            raise RuntimeError(f"No reference output from {source} {args}")
+        for command in [(COMPILER, "--lang=ts", source), (exe,)]:
+            actual = run(*command, *args, cwd=work)
+            if actual != expected:
+                diff = difflib.diff_bytes(difflib.unified_diff, expected.splitlines(True),
+                                            actual.splitlines(True))
+                raise RuntimeError(f"{command} {args}\n" + b"".join(diff).decode(errors="replace"))
+        matched.append(expected)
+    return matched
+
+
+def utfmt(work, repo):
+    text = work / "mixed text.txt"
+    text.write_text("<italic>Hi</italic> 東京 🚀 <bold>123</bold>\n", encoding="utf-8")
+    cases = [(), (repo / "examples/text.utfmt",), (text,)]
+    compare(work, repo / "ts/main.ts", ["deno", "run", "--cached-only", "--no-config",
+                                        f"--allow-read={repo},{work}"], cases)
+    print(f"utfmt passed {len(cases)} CLI cases")
+
+
+def stable(work, package):
+    manifest = json.loads((package / "package.json").read_text())
+    if (manifest["name"], manifest["version"]) != ("fast-json-stable-stringify", "2.1.0"):
+        raise ValueError("Expected fast-json-stable-stringify 2.1.0")
+    dest = work / manifest["name"]
+    tape = dest / "node_modules/tape"
+    tape.mkdir(parents=True)
+    (tape / "index.js").write_text(TAPE)
+    for name in ("package.json", "index.js"):
+        shutil.copyfile(package / name, dest / name)
+    for folder in ("test", "example"):
+        (dest / folder).mkdir()
+        for source in sorted((package / folder).glob("*.js")):
+            shutil.copyfile(source, dest / folder / source.name)
+    tests = sorted((dest / "test").glob("*.js"))
+    examples = sorted((dest / "example").glob("*.js"))
+    if len(tests) != 4 or len(examples) != 4:
+        raise ValueError("Expected four upstream test files and four examples")
+    total = 0
+    for source in tests:
+        output, = compare(work, source, ["node"], [()])
+        total += sum(line.startswith(b"ok ") for line in output.splitlines())
+    if total != 16:
+        raise RuntimeError(f"Expected 16 tests, got {total}")
+    for source in examples:
+        compare(work, source, ["node"], [()])
+    print(f"{manifest['name']} passed {total} tests and {len(examples)} examples")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--utfmt", type=Path, help="utfmt checkout with ts/main.ts")
+    parser.add_argument("--stable", type=Path, help="fast-json-stable-stringify 2.1.0 package")
+    args = parser.parse_args()
+    if not any(vars(args).values()):
+        parser.error("select an upstream checkout with --utfmt or --stable")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp).resolve()
+        if args.utfmt:
+            utfmt(work, args.utfmt.resolve())
+        if args.stable:
+            stable(work, args.stable.resolve())
+
+
+if __name__ == "__main__":
+    main()
