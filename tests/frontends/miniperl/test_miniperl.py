@@ -202,6 +202,50 @@ def check(tmp):
 
     streams(examples / "stdin.pl", "", "", "Lines read: 0\n")
     streams(examples / "stdin.pl", "first\n\nlast", "1: first\n2: \n3: last", "Lines read: 3\n")
+    modules = Path(tmp) / "Local"
+    modules.mkdir()
+    helper = write(modules, "Value.pm", """
+        package Local::Value;
+        my $n = 40;
+        sub next_value { return ++$n; }
+        1;
+    """)
+    log = write(modules, "Log.pm", r"""
+        package Local::Log;
+        require "Value.pm";
+        print "init ";
+        sub valid { my ($s) = @_; return $s =~ /^(ok|yes)$/i; }
+        sub number { return Local::Value::next_value(); }
+        sub name { return __PACKAGE__; }
+        1;
+    """)
+    script = write(tmp, "modules.pl", r"""
+        my $n = 7;
+        print "start ";
+        require Local::Log;
+        require "./Local/Log.pm";
+        require Local::Value;
+        print Local::Log::name(), " ", Local::Log::number(), " ", Local::Value::next_value(), " ", $n;
+        print " yes" if Local::Log::valid("OK");
+    """)
+    expected = "start init Local::Log 41 42 7 yes"
+    r = compiler(script)
+    assert r.returncode == 0 and r.stdout == expected, r
+    exe = Path(tmp) / "modules"
+    r = compiler("--exe", "-o", exe, script)
+    assert r.returncode == 0, r
+    Path(helper).unlink()
+    Path(log).unlink()
+    assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    count += 2
+    write(modules, "Bad.pm", "package Local::Bad; 0;")
+    write(modules, "Loop.pm", 'require "./Loop.pm"; 1;')
+    for target, diagnostic in [("Local::Bad", "must end with 1"), ("Local::Loop", "circular require"),
+                               ("Local::Absent", "cannot load module"), ("$name", "constant file path")]:
+        r = compiler(write(tmp, "bad_require.pl", f"require {target};"))
+        assert r.returncode != 0 and diagnostic in r.stderr, r
+        count += 1
+
     regex = write(tmp, "regex.pl", r"""
         while (<STDIN>) {
             print $_ if /^(err(or)?|warn):\s+[a-z_]+\/\d+$/i && $_ !~ /ignore/;

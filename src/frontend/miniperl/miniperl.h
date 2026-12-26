@@ -86,6 +86,8 @@ typedef enum {
 typedef struct MplStmt MplStmt;
 struct MplStmt {
     MplStmtKind kind;
+    unsigned unit;
+    CfStr package;
     int line;
     int decl_my;          /* for MPL_S_DECL */
     MplExpr *e;
@@ -104,6 +106,7 @@ struct MplStmt {
 
 typedef struct {
     CfStr name, package;
+    unsigned unit;
     CfStr *params;
     unsigned nparams;
     bool inferred;
@@ -137,7 +140,7 @@ static inline MplExtern *mpl_external(MplExtern *head, CfStr name) {
     return NULL;
 }
 
-void mpl_parse(CfStr source, MplProgram *out);
+void mpl_parse(CfStr source, const char *path, MplProgram *out);
 void *mpl_alloc(size_t bytes);
 void mpl_release(void);
 

@@ -21,7 +21,7 @@ typedef struct {
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
-    unsigned serial;
+    unsigned serial, unit;
 } MplDynamic;
 
 static char *mpl_fmt(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -93,6 +93,9 @@ static char *mpl_name(MplDynamic *d, CfStr s, char sigil) {
     if (sigil == '%') d->hashes = true;
     if (sigil == '@') d->arrays = true;
     if (sigil == '@' && (MPL_IS(s, "@ARGV") || MPL_IS(s, "$ARGV"))) d->argv = true;
+    if (d->unit && !MPL_IS(s, "$_") && !MPL_IS(s, "@_") && !MPL_IS(s, "@ARGV") && !MPL_IS(s, "$ARGV"))
+        return mpl_fmt("u%u_%c_%.*s", d->unit, sigil == '%' ? 'h' : sigil == '@' ? 'a' : 'v',
+                       (int)s.len - 1, s.ptr + 1);
     return mpl_fmt("%c_%.*s", sigil == '%' ? 'h' : sigil == '@' ? 'a' : 'v',
                    (int)s.len - 1, s.ptr + 1);
 }
@@ -238,9 +241,16 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         if (MPL_IS(f, "defined")) return mpl_fmt("integer((%s)!=0)", mpl_value(d, a));
         if (MPL_IS(f, "int")) return mpl_fmt("integer((V)number(%s))", mpl_value(d, a));
     }
+    CfStr package = d->package, name = f;
+    for (size_t j = f.len; j > 1; j--) {
+        if (f.ptr[j-1] != ':') continue;
+        package = cf_str(f.ptr, j-2);
+        name = cf_str(f.ptr+j, f.len-j);
+        break;
+    }
     for (unsigned i = 0; i < g_unit.prog->nsubs; i++) {
         MplSub *sub = &g_unit.prog->subs[i];
-        if (cf_str_eq(f, sub->name) && cf_str_eq(d->package, sub->package))
+        if (cf_str_eq(name, sub->name) && cf_str_eq(package, sub->package))
             return mpl_invoke(d, e, i);
     }
     mpl_die(e->line, "unknown function or wrong arguments for '%.*s'", CF_STR_FMT(f));
@@ -355,6 +365,10 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
     MplCode *out = &d->body;
     for (unsigned i = 0; i < count; i++) {
         MplStmt *s = stmts[i];
+        if (global) {
+            d->unit = s->unit;
+            d->package = s->package;
+        }
         MplExpr *e = s->e;
         switch (s->kind) {
         case MPL_S_DECL:
@@ -496,6 +510,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     for (unsigned i = 0; i < p->nsubs; i++) {
         MplSub *sub = &p->subs[i];
         d.package = sub->package;
+        d.unit = sub->unit;
         d.in_sub = d.arrays = true;
         mpl_add(&d.globals, mpl_fmt("static V sub%u(V n,V *args);\n", i));
         mpl_add(&d.body, mpl_fmt("static V sub%u(V n,V *args){Array a__={args,n,n};\n", i));

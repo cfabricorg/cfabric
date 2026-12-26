@@ -130,6 +130,36 @@ before its parent. [objects.pl](../examples/miniperl/objects.pl) demonstrates
 overrides, an inherited constructor and chaining. The example runs under
 both CFabric and stock Perl.
 
+### Local modules
+
+A top-level `require Local::Log;` loads `Local/Log.pm` relative to the entry
+script. A quoted path such as `require "./Value.pm";` is relative to the file
+containing the directive. For example, put this in `Local/Log.pm`.
+
+```perl
+package Local::Log;
+sub important {
+    my ($line) = @_;
+    return $line =~ /^(error|warn):/i;
+}
+1;
+```
+
+The entry script can call the function by its qualified name.
+
+```perl
+require Local::Log;
+while (<STDIN>) {
+    print $_ if Local::Log::important($_);
+}
+```
+
+CFabric reads these files at compile time. The first require of each
+normalized path runs its initializer at that point in the program.
+Standalone executables need no module files at runtime. End each module
+with `1;`. Circular dependencies are rejected. This subset has no dynamic
+require, `@INC` search, `use` imports or CPAN loader.
+
 ### Calling C
 
 `extern sub` and `extern struct` are CFabric extensions. The declaration
@@ -191,14 +221,15 @@ grow on demand. The small console backends use fixed storage for up to
 ./cfabric --arch=z80 -o /tmp/fact-z80.com examples/miniperl/factorials.pl
 ```
 
-Mixed values, hashes, objects and shell capture use CFabric's built-in C
+Mixed values, hashes, objects, modules, explicit regex tests and shell capture
+use CFabric's built-in C
 frontend to compile native helpers. They require a hosted target and a
 build with the C frontend enabled. This path keeps allocated values until
 program exit. Long-running loops that construct many strings or objects
 can therefore consume substantial memory. The direct IR path uses
 word-sized integer division and a 1,024-byte buffer per stored concatenation.
 
-This subset omits `eval`, modules, multiple inheritance,
+This subset omits `eval`, multiple inheritance,
 destructors, autoloading and full Perl context and coercion rules. Programs using
 typed extern declarations currently require the direct IR path.
 

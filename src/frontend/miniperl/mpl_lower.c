@@ -1062,7 +1062,7 @@ void mpl_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     static MplProgram prog;
     memset(&g_unit, 0, sizeof(g_unit));
-    mpl_parse(cf_str_cstr(source), &prog);
+    mpl_parse(cf_str_cstr(source), path, &prog);
     g_unit.prog = &prog;
 
     cf_reset_ir();
