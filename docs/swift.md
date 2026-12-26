@@ -66,6 +66,9 @@ selected arm.
 
 ## Probing the pmai REPL
 
+The [pmai build report](swift-pmai.md) tracks the first failures, the
+Swift module boundary and the working hybrid build on macOS.
+
 From the repository root, use a trusted sibling checkout. The first command
 compiles the local Swift targets of the `pmai` product separately with CFabric.
 The second also groups first diagnostics from individual files by target and

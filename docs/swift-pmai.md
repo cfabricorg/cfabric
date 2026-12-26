@@ -1,0 +1,99 @@
+# Building the pmai REPL with CFabric
+
+CFabric cannot build the complete Swift REPL yet. On arm64 macOS, Apple
+Swift 6.4.2 compiled all 147 MaiCore sources into a library object. CFabric
+stopped at the same declaration with pmai revisions `1832ea10` and
+`12f18e26`. The two revisions also gave the same first diagnostics across
+the other local targets.
+
+## Reproduce the build probes
+
+```sh
+make cfabric
+python3 tests/frontends/swift/check_maicore.py ../pmai --repl --scan
+./cfabric -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
+```
+
+The [probe](../tests/frontends/swift/check_maicore.py) feeds each target's
+unmodified sources to CFabric in sorted path order. The `pmai` executable
+starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
+`MaiCLI.run()` in `Startup/CLIStartup.swift` and `runREPL` in
+`REPL/REPLLoop.swift`.
+
+| Target | Swift files | First failure |
+| --- | ---: | --- |
+| MaiCore | 147 | `AgentContextTools.swift:283` initializes a static constant with `ToolGroupDefinition(...)`. |
+| MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
+| MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
+
+Across all 15 local Swift targets, 0 compiled as complete units. Ten stopped
+at an unsupported module import. The 395 Swift files alone occupy 4.89 MB,
+exceeding both the 256-file and 4 MiB limits of a single compilation unit.
+The count excludes the C targets and external packages.
+
+In isolation, only `ListIndex.swift` compiled in MaiCore. The other five
+accepted files across the package were four Windows implementations and an
+AVFoundation implementation with their bodies excluded by conditional
+compilation. Of the 119 MaiCLI files, 110 stopped at imports. These are first
+errors only. For example, 16 MaiCore files refer to `AgentRuntime` in an
+extension without its declaration present. The type is an actor in
+`AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
+also rejects extensions on a known actor.
+
+## Work needed for a native build
+
+1. **Compile a library and import its public declarations.** Start with
+   `ListIndex.resolve` called from a separate target. On macOS, `nm -g`
+   on CFabric's standalone `ListIndex.o` shows only `_main`. Apple Swift
+   exports the mangled resolver and type metadata with `-parse-as-library`.
+   A CFabric module needs a library mode, exported symbols, type information
+   and import resolution. Reusing SwiftPM objects also requires compatible
+   calling conventions and value layouts, or explicit C bridges.
+2. **Handle static initialization and model declarations.** The first
+   MaiCore failure needs one-time construction of a stored value. Its
+   arguments include sibling constants, concatenated strings and
+   `Set(toolNames)`. The initializer in `PluginRegistry.swift` also uses
+   default arguments. `AgentModels.swift:13` needs string-literal conversion
+   to `ProviderID`. Other failures include failable initializers, nested
+   declarations in enums, raw strings and generic static methods.
+3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
+   allow 32 structs, 32 enums, four actor types and 64 free or static
+   functions per unit. MaiCore alone has over 190 top-level struct
+   declarations in the source before conditional compilation. The REPL
+   also needs growing collections, long strings and managed lifetimes for
+   history, callbacks and tasks. Four MaiCore files already hit the
+   1,024-byte literal limit as their first error.
+4. **Support the host APIs and package dependencies.** Startup reads
+   `CommandLine.arguments` and `ProcessInfo.processInfo.environment`.
+   MaiCore needs Foundation types such as `URL`, `Date` and `FileManager`,
+   plus JSON decoding. The package imports C modules including
+   `CMaiTerminal` and `CMaiWinHTTP`, and Swift dependencies including
+   Crypto, NIO, QRCodeGenerator and Forwiroh.
+5. **Execute concurrent work.** Inline `await` can run the entry wrapper.
+   The actual `run()` is `@MainActor`. The loop stores tasks while it
+   processes input. `AgentChangeSignal.swift:26` races notification against
+   a deadline using `withThrowingTaskGroup`, then cancels outstanding work.
+   This needs scheduling, isolation, captured closures, cancellation and
+   error propagation. An offline turn using `HelloProvider` is a useful
+   first end-to-end check.
+
+## Checks that work today
+
+On macOS, run the source comparisons with a trusted checkout. For a hybrid
+executable, the second command reuses a Swift Build debug build of `pmai`.
+Omit `--reuse` to run `make repl-build` in the sibling checkout first.
+
+```sh
+python3 tests/frontends/swift/check_maicore.py ../pmai
+python3 tools/build_pmai.py ../pmai --reuse
+build/pmai/pmai --version
+```
+
+The comparisons cover 97 list-index cases, 48 chat-title cases, enum
+properties, JSON encoding and selected chat and notification declarations.
+The [hybrid build](../tools/build_pmai.py) compiles the terminal and process
+C objects with CFabric. SwiftPM supplies the Swift objects and `swiftc`
+links the executable. An interactive offline session printed the version,
+answered through the hello provider and exited with `/exit`.
+The separate `repl-compaction-smoke.py` test timed out at different prompts
+on the hybrid and original SwiftPM executables. Compaction remains unverified.
