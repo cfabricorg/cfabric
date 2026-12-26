@@ -229,7 +229,7 @@ endif
         demo-gameboy-web demo-gameboy-web-serve fpga-mosaic netlist-graph \
         doom-progress doom-link doom-graph doom-run doom-play doom-wad
 
-all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET)
+all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfdoc
 
 lib: $(LIB_TARGET)
 
@@ -297,6 +297,11 @@ endif
 # hand-written two-header prerequisite list would have silently missed.
 -include $(CLI_OBJS:.o=.d) $(LIB_OBJS:.o=.d) $(X64_CLI_OBJS:.o=.d) $(X64_LIB_OBJS:.o=.d)
 
+CFDOC_OBJS := build/doc/main.o build/doc/render.o build/index/catalog.o $(filter-out build/main.o build/lsp/server.o,$(CLI_OBJS))
+-include build/doc/main.d build/doc/render.d build/index/catalog.d
+cfdoc: $(CFDOC_OBJS) | $(CFPKG_TARGET)
+	$(CC) $(CFLAGS) -o $@ $(CFDOC_OBJS) $(LDFLAGS)
+
 $(TARGET): $(CLI_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(CLI_OBJS) $(LDFLAGS)
 
@@ -345,6 +350,7 @@ test: all x64
 	$(MAKE) test-checked
 	$(MAKE) test-cfpkg
 	$(MAKE) test-lsp
+	$(MAKE) test-cfdoc
 	python3 tests/frontends/vala/test_vala.py
 	$(if $(filter v,$(FRONTENDS)),python3 tests/frontends/v/test_v.py)
 	$(if $(filter rust,$(FRONTENDS)),python3 tests/frontends/micro/test_microrust.py)
@@ -954,6 +960,10 @@ test-swift-all: all
 	python3 tests/frontends/swift/test_swift.py --tier all --jobs $(SWIFT_TEST_JOBS)
 test-rust: all
 	python3 tests/frontends/micro/test_microrust.py
+.PHONY: test-cfdoc
+test-cfdoc: cfdoc
+	python3 tests/integration/test_cfdoc.py "$(filter c,$(FRONTENDS))"
+
 # Protocol tests use the ordinary CLI, and exercise C and TypeScript when enabled.
 .PHONY: test-lsp
 test-lsp: $(TARGET) $(CFPKG_TARGET)
@@ -1061,6 +1071,7 @@ test-portable: all
 	$(MAKE) test-sched
 	$(MAKE) test-cfpkg
 	$(MAKE) test-lsp
+	$(MAKE) test-cfdoc
 	python3 tests/test_jvm_target.py
 	python3 tests/jvm_diff.py
 	python3 tests/frontends/vala/test_vala.py
@@ -1348,7 +1359,7 @@ demo-juggler-ham: tigr_cocoa
 	./tigr_cocoa --define JUGGLER_HAM=1 $(JUGGLER_PARTS) --cart examples/c/juggler/juggler_cart.c
 
 clean:
-	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfabric-x64 libcfabric-x64.dylib \
+	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfdoc cfabric-x64 libcfabric-x64.dylib \
 	       tigr_sdl tigr_cocoa doom_mac \
 	       tigr_demo.ppm juggler.ppm prog.wasm doom_frame.ppm cf_hosted_surface.tmp
 
@@ -1418,6 +1429,7 @@ install: all
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/include
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/lib/pkgconfig
 	$(INSTALL) -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
+	$(INSTALL) -m 755 cfdoc $(DESTDIR)$(PREFIX)/bin/cfdoc
 	$(INSTALL) -m 755 $(CFPKG_TARGET) $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET)
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
 	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h
@@ -1430,6 +1442,7 @@ endif
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(TARGET) \
+	      $(DESTDIR)$(PREFIX)/bin/cfdoc \
 	      $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET) \
 	      $(DESTDIR)$(PREFIX)/include/cfabric.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-ts.h \

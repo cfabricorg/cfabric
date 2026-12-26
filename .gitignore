@@ -10,6 +10,7 @@ pgodata/
 /SMELLS.md
 cfabric
 /cfpkg
+/cfdoc
 cfabric-x64
 libcfabric.dylib
 libcfabric-x64.dylib

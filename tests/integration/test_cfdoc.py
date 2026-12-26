@@ -1,0 +1,62 @@
+"""Exercise the installed-style CLI against a workspace and a local dependency."""
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+DOC = ROOT / "cfdoc"
+has_c = len(sys.argv) < 2 or sys.argv[1] == "c"
+
+
+def run(*args, ok=True):
+    result = subprocess.run([DOC, *args], capture_output=True, text=True, timeout=30)
+    assert (result.returncode == 0) == ok, result
+    return result.stdout
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp) / "quoted project"
+    shutil.copytree(ROOT / "examples/cfpkg_polyglot_demo", root,
+                    ignore=shutil.ignore_patterns("target", "cfpkg.lock"))
+    app = root / "app"
+    out = root / "docs"
+    assert len(json.loads(run("query", "modules", app))) == 2
+    assert len(json.loads(run("--deps", "query", "modules", app))) == 4
+    quote, = json.loads(run("query", "methods", "Spec", app))
+    assert quote["name"] == "quote" and quote["analysis"] == "outline"
+    assert json.loads(run("query", "methods", "Other", app)) == []
+    (app / "extra.py").write_text("class Example:\n    # <script> & hello\n    def walk(self): pass\n")
+    (app / "skip.py").symlink_to(app / "extra.py")
+    (app / "target").mkdir()
+    (app / "target/generated.py").write_text("class Generated: pass\n")
+    assert {s["name"] for s in json.loads(run("query", "classes", app))} == {"Example", "Spec"}
+    walk, = json.loads(run("query", "methods", "Example", app))
+    assert walk["line"] == 3 and walk["comment"] == "<script> & hello"
+    if has_c:
+        (app / "odd.c").write_text("/** Twice. */\nint twice(\n    int n)\n{ return n+n; }\n")
+        (app / "bad.c").write_text("int unfinished(\n")
+        twice, = json.loads(run("query", "functions", app))
+        assert twice["analysis"] == "compiler" and twice["line"] == 2
+        assert twice["comment"] == "Twice." and "int n)" in twice["signature"]
+        assert any(m["analysis"] == "failed" for m in json.loads(run("query", "modules", app)))
+    rows = json.loads(run("--deps", "--format", "json", app))
+    assert any(s["name"] == "py_quote" and "fixed fee" in s["comment"] for s in rows)
+    theme = root / "theme.css"
+    theme.write_text(":root { --accent: red }")
+    run("--deps", "--css", theme, "-o", out, app)
+    assert (out / "custom.css").read_bytes() == theme.read_bytes()
+    html = (out / "index.html").read_text()
+    assert "custom.css" in html and "&lt;script&gt; &amp; hello" in html
+    assert set(re.findall("href='#([^']+)'", html)) <= set(re.findall("id='([^']+)'", html))
+    run("--deps", "--format", "markdown", "-o", out, app)
+    assert "Spec.quote" in (out / "index.md").read_text()
+    run("--deps", "--format", "info", "-o", out, app)
+    assert "Node: Module 1" in (out / "index.info").read_text()
+    run("--format", "invalid", app, ok=False)
+    run("--css", root / "absent", app, ok=False)
+    run(root, ok=False)
+print("CFDoc package boundaries, queries, source links and output formats OK")
