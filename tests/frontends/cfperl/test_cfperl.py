@@ -544,6 +544,18 @@ def check(tmp):
         print join(":", sort @parts), $a . $b;
     """)
     streams(spans, "a\0ba\0a", "321122!a\0a:a\0ba\0ba\0a", "")
+    # Check every byte lane, including adjacent equal endpoints and
+    # embedded NULs. Repeated false hits must leave the tail searchable.
+    offsets = write(tmp, "offsets.pl", r"""
+        my $needle = <STDIN>;
+        chomp($needle);
+        while (my $s = <STDIN>) { print index($s, $needle), "\n"; }
+    """)
+    for needle in ("ab", "a\0a", "needle"):
+        collision = needle[0] + "x" * (len(needle) - 2) + needle[-1]
+        rows = ["x" * i + needle + "y" * 10 for i in range(8)]
+        rows += [collision * 10 + needle, "x" * 17 + needle, "missing", ""]
+        streams(offsets, "\n".join([needle, *rows, ""]), "".join(f"{r.find(needle)}\n" for r in rows), "")
     # Decode a literal too long for the DFA scratch space. An embedded NUL
     # must also work in a nonliteral scalar pattern and a Shift-And mask.
     binary_pattern = write(tmp, "binary_pattern.pl", r"""

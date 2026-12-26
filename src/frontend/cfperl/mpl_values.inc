@@ -131,10 +131,41 @@ static int compare(V a, V b) {
     int order = memcmp(x->ptr, y->ptr, x->len < y->len ? x->len : y->len);
     return order ? order : (x->len > y->len) - (x->len < y->len);
 }
+/* Test eight starts per word using the first and last byte of a
+ * bounded needle. The first marked lane is exact on little endian.
+ * Fall back for a short tail or repeated endpoint collisions. */
+static const char *find_bytes(const char *p, size_t n, const char *text, size_t len) {
+    if (!len) return p;
+    if (len > n) return 0;
+    if (len == 1) return memchr(p, (unsigned char)*text, n);
+    if (MPL_WORD_SEARCH && len <= 64 && n >= len+7) {
+        uint64_t ones = 0x0101010101010101ULL;
+        uint64_t first = ones * (unsigned char)text[0];
+        uint64_t last = ones * (unsigned char)text[len-1];
+        unsigned misses = 0;
+        const char *limit = p + n - (len+7);
+        const char *end = p+n;
+        do {
+            uint64_t x, y;
+            memcpy(&x, p, 8);
+            memcpy(&y, p+len-1, 8);
+            uint64_t z = (x ^ first) | (y ^ last);
+            uint64_t mask = (z-ones) & ~z & 0x8080808080808080ULL;
+            if (mask) {
+                unsigned i = __builtin_ctzll(mask) >> 3;
+                if (len == 2 || !memcmp(p+i, text, len)) return p+i;
+                p += i+1;
+                if (++misses == 4) break;
+            } else p += 8;
+        } while (p <= limit);
+        n = end-p;
+    }
+    return memmem(p, n, text, len);
+}
 static V find_text(V haystack, V needle) {
     Str *s = bytes(haystack), *t = bytes(needle);
     if (!t->len) return integer(0);
-    const char *p = memmem(s->ptr, s->len, t->ptr, t->len);
+    const char *p = find_bytes(s->ptr, s->len, t->ptr, t->len);
     return integer(p ? p-s->ptr : -1);
 }
 static V cat(V a, V b) {
@@ -473,7 +504,7 @@ static int match_span(Pattern *cache, const char *p, const char *end) {
     if (lit->anchored)
         return (!lit->end || n == lit->len) && !memcmp(p, lit->text, lit->len);
     if (lit->end) return !memcmp(end-lit->len, lit->text, lit->len);
-    return !lit->len || memmem(p, n, lit->text, lit->len) != 0;
+    return !lit->len || find_bytes(p, n, lit->text, lit->len) != 0;
 }
 static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
     prepare_pattern(cache, pattern, fold, 0);
@@ -528,37 +559,8 @@ static const char *finish_match(Collector *out, const char *base, const char *p,
 static V count_literal(const char *p, const char *end, const char *text, size_t len, Collector *out) {
     const char *base = p;
     V hits = 0;
-    /* Check eight possible starts at once. A zero byte in z means both
-     * endpoints agree. Verify the whole needle before counting the line.
-     * memcpy allows unaligned input. Both loads stay inside the block. */
-    if (len >= 2 && len <= 64) {
-        uint64_t ones = 0x0101010101010101ULL;
-        uint64_t first = ones * (unsigned char)text[0];
-        uint64_t last = ones * (unsigned char)text[len-1];
-        unsigned misses = 0;
-        while ((size_t)(end-p) >= len+7) {
-            uint64_t x, y;
-            memcpy(&x, p, 8);
-            memcpy(&y, p+len-1, 8);
-            uint64_t z = (x ^ first) | (y ^ last);
-            if (!((z-ones) & ~z & 0x8080808080808080ULL)) {
-                p += 8;
-                misses = 0;
-                continue;
-            }
-            const char *hit = memmem(p, len+7, text, len);
-            if (!hit) {
-                p += 8;
-                if (++misses == 4) break;
-                continue;
-            }
-            hits++;
-            p = finish_match(out, base, hit+len, end);
-            misses = 0;
-        }
-    }
     while (p < end) {
-        const char *hit = memmem(p, end-p, text, len);
+        const char *hit = find_bytes(p, end-p, text, len);
         if (!hit) break;
         hits++;
         p = finish_match(out, base, hit+len, end);

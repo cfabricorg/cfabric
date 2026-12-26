@@ -74,7 +74,7 @@ static bool mpl_literal_bytes(CfReLiteral *lit, CfStr pattern) {
 static void mpl_literal_match(MplCode *code, CfReLiteral lit) {
     const char *value = mpl_quoted(cf_str(lit.text, lit.len));
     if (!lit.anchored && !lit.end) {
-        mpl_add(code, mpl_fmt("return memmem(p,end-p,%s,%zu)!=0;}\n", value, lit.len));
+        mpl_add(code, mpl_fmt("return find_bytes(p,end-p,%s,%zu)!=0;}\n", value, lit.len));
     } else {
         mpl_add(code, "size_t n=end-p;");
         if (lit.end) mpl_add(code, "if(n && p[n-1]==10)n--;");
@@ -933,6 +933,7 @@ static void mpl_dynamic_program(MplProgram *p) {
         d.arrays = true;
         mpl_add(&code, "#define MPL_TLS _Thread_local\nstatic void finish_jobs(void);\n#define MPL_FINISH() finish_jobs()\n");
     } else mpl_add(&code, "#define MPL_TLS\n#define MPL_FINISH() ((void)0)\n");
+    mpl_add(&code, cf_target_big_endian() ? "#define MPL_WORD_SEARCH 0\n" : "#define MPL_WORD_SEARCH 1\n");
     mpl_add(&code, mpl_values);
     if (d.objects) d.hashes = true;
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);
