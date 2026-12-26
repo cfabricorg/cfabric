@@ -528,10 +528,12 @@ def check(tmp):
     # Interior probes can collide or span a line break. Only complete
     # literals and complete alternatives count, even on a vector boundary.
     needles = ("eXZe", "iQQi", "s99s", "a55a")
-    records = [b"eXZx" * 2048, b"eX", b"Ze", b"xQQy", b"eXZe eXZe"]
+    records = [b"eXZx" * 2048, b"eX", b"Ze", b"xQQy", b"eXZe eXZe",
+               b"eXZe" + b"!" * 60000 + b"iQQia", b"eXZe" + b"a" * 80000, b"s99s!s99s"]
     records.extend(b"." * i + needles[i % 4].encode() for i in range(128))
     (corpus / "probes").write_bytes(b"\n".join(records))
-    for pat in ("eXZe", "eXZe|iQQi|s99s", "(eXZe|iQQi|s99s|a55a)$", "[ae]XZe"):
+    for pat in ("eXZe", "eXZe|iQQi|s99s", "(eXZe|iQQi|s99s|a55a)$",
+                "(eXZe|iQQi|s99s)[abc]+$", "(eXZe|iQQi|s99s).*a$", "[ae]XZe"):
         expected = b"".join(f"probes:{i}:".encode() + s + b"\n"
                             for i, s in enumerate(records, 1) if re.search(pat.encode(), s))
         r = subprocess.run([search, "-n", pat, "probes"], cwd=corpus, capture_output=True, timeout=10)

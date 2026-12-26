@@ -903,6 +903,28 @@ static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end
     }
     return p;
 }
+/* A prefix plan is unanchored and nonempty. As soon as the expanded
+ * DFA returns to its start state no partial match survives, so resume
+ * the vector filter even in the middle of a long record. */
+static V count_prefixes(CfReDfa *d, CfReShift *plan, const char *p, const char *end, Collector *out) {
+    const char *base = p;
+    V hits = 0;
+    while (p < end) {
+        p = skip_prefixes(plan, p, end);
+        unsigned state = d->initial;
+        do {
+            unsigned c = (unsigned char)*p++;
+            state = d->next[((state & 127) << 8) + c];
+            if (state >= 128 && (!d->end || c == 10 || p == end || *p == 10)) {
+                hits++;
+                p = finish_match(out, base, p-1, end);
+                break;
+            }
+            if (c == 10) break;
+        } while (p < end && state != d->initial);
+    }
+    return hits;
+}
 ) "#endif\n" MPL_C(
 static V count_shift(const char *p, const char *end, const uint32_t *mask,
                      uint32_t starts, uint32_t ends, Collector *out) {
@@ -963,28 +985,16 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
     const char *base = p;
     unsigned candidates = 0;
     size_t len = plan->key_len;
-    int prefix = 0;
-) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-    prefix = plan->distance != 0;
-) "#endif\n" MPL_C(
     while (p < end) {
-        const char *hit;
-) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
-        if (prefix) hit = skip_prefixes(plan, p, end);
-        else
-) "#endif\n" MPL_C(
-            hit = MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
-                  find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
+        const char *hit = MPL_WORD_SEARCH && plan->pairs ? find_pair(plan, p, end) :
+            find_probed(p, end-p, (const char *)plan->key, len, plan->probe_a, plan->probe_b);
         if (!hit) break;
         const char *nl = memchr(hit, 10, end-hit);
         const char *next = nl ? nl+1 : end;
-        if (!prefix) while (hit > p && hit[-1] != 10) hit--;
+        while (hit > p && hit[-1] != 10) hit--;
         if (match_span(cache, hit, next)) {
             hits++;
-            if (out) {
-                if (prefix) while (hit > p && hit[-1] != 10) hit--;
-                out->save(out->array, hit, next-hit);
-            }
+            if (out) out->save(out->array, hit, next-hit);
         }
         p = next;
         /* Dense keys (for example a field present on every log line)
@@ -1015,7 +1025,7 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     CfReDfa *d = cache->d;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
     if (!invert && !cache->literal && shift->distance)
-        return count_candidates(cache, shift, p, end, out);
+        return count_prefixes(d, shift, p, end, out);
 ) "#endif\n" MPL_C(
     if (!invert && !cache->literal && (!d->anchored || !d->first_byte) &&
         (shift->key_len >= 2 || (MPL_WORD_SEARCH && shift->pairs) ||
