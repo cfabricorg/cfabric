@@ -599,6 +599,7 @@ typedef struct {
     size_t name_len;
     size_t param_count;
     RsSpan span;
+    bool is_unsafe;
 } RsTraitMethodSig;
 
 typedef struct {

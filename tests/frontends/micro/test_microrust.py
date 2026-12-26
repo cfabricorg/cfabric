@@ -2264,6 +2264,19 @@ def test_const_impl():
     run_rs("fn main() -> i32 { { const N: i32 = 1; } N }", expect_fail=True)
     run_rs("fn main() -> i32 { let n = 2; const N: i32 = n; N }", expect_fail=True)
     run_rs("""
+        trait Convert { unsafe fn convert(self) -> i32; }
+        struct Number { n: i32 }
+        impl Convert for Number { unsafe fn convert(self) -> i32 { self.n } }
+        fn main() -> i32 { let n = Number { n: 42 }; unsafe { return n.convert() - 42; } }
+    """)
+    error = run_rs("""
+        trait Convert { unsafe fn convert(self) -> i32; }
+        struct Number { n: i32 }
+        impl Convert for Number { fn convert(self) -> i32 { self.n } }
+        fn main() {}
+    """, expect_fail=True)
+    assert "safety differs" in error, error
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

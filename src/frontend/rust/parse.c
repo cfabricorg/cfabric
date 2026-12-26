@@ -3934,6 +3934,7 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many trait methods (max 32)");
         }
+        bool unsafe_method = munsafe_fn(&p->lex);
         RsTok fn_tok = expect(p, RS_TOK_FN);
         RsTok mname = expect(p, RS_TOK_ID);
         expect(p, RS_TOK_LPAREN);
@@ -3959,6 +3960,7 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
             .name = mname.text,
             .name_len = mname.text_len,
             .param_count = pcount,
+            .is_unsafe = unsafe_method,
             .span = fn_tok.span
         };
     }

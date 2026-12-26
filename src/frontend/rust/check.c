@@ -1674,6 +1674,10 @@ void rs_check_module(RsModule *mod) {
                                        (int)ti->type_len, ti->type_name,
                                        (int)sig->name_len, sig->name);
             }
+            if (fn->is_unsafe != sig->is_unsafe)
+                cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                                       "method '%.*s' safety differs from trait declaration",
+                                       (int)sig->name_len, sig->name);
             if (fn->param_count != sig->param_count) {
                 cf_micro_diag_error_at(fn->span.line, fn->span.col,
                                        "method '%.*s::%.*s' has %zu parameter(s), trait '%.*s' expects %zu",
