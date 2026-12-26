@@ -609,6 +609,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
             char name[CF_IDENT_SIZE];
             int is_code = 0;
             uint32_t value = 0;
+            if (!cf_link_symbol_selected(i)) continue;
             uint32_t body = 0;
             cf_link_sym_get(i, name, sizeof(name), &is_code, &value, &body);
             if (!is_code && body) continue; /* TLS extent, not ordinary data */

@@ -1766,6 +1766,7 @@ void     cf_link_plan_set(int tus, int jobs);
 int      cf_link_plan_jobs(void);
 int      cf_link_plan_tus(void);
 int      cf_link_slab_shared(void);
+bool     cf_link_symbol_selected(uint32_t i);
 uint32_t cf_link_sym_count(void);
 void     cf_link_sym_get(uint32_t i, char *name, size_t cap,
                          int *is_code, uint32_t *value, uint32_t *body_value);

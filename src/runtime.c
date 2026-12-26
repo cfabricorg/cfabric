@@ -930,14 +930,15 @@ void cf_link_check_definitions(void) {
     }
 }
 
-/* Lowest index whose name matches; code_only skips data symbols.  Returns -1. */
+/* Prefer strong definitions, then the earliest input of equal rank. */
 static int link_find(const char *name, int code_only) {
     link_index_sync();
     int found = -1;
     for (uint32_t e = link_state->sym_head[link_hash(name) & (CF_LINK_HASH_BUCKETS - 1)];
          e; e = link_state->sym_next[e - 1]) {
         const CfLinkSym *sy = &link_state->syms[e - 1];
-        if (strcmp(sy->name, name) == 0 && (!code_only || sy->is_code))
+        if (strcmp(sy->name, name) == 0 && (!code_only || sy->is_code) &&
+            (found < 0 || sy->strong >= link_state->syms[found].strong))
             found = (int)(e - 1);   /* keep scanning: last hit is the lowest index */
     }
     return found;
@@ -995,6 +996,10 @@ void cf_link_record_reloc(uint32_t patch_off, const char *name) {
 /* Read-only views of the link tables, used by the parallel linker to import a
  * forked worker's symbols and relocations.  The structs themselves stay private
  * to this file. */
+bool cf_link_symbol_selected(uint32_t i) {
+    return i < link_state->sym_count && link_find(link_state->syms[i].name, 0) == (int)i;
+}
+
 uint32_t cf_link_sym_count(void) { return link_state->sym_count; }
 
 void cf_link_sym_get(uint32_t i, char *name, size_t cap,
