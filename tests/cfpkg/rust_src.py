@@ -45,12 +45,12 @@ fn main() -> i32 {
             "cfg-if": "#[macro_export] macro_rules! result { () => { 1 } }",
             "libc": "pub fn value() -> i32 { 40 }",
             "unwind": "extern crate libc; pub fn code() -> i32 { crate::libc::value() + 1 }",
-            "std": "extern crate unwind as unw; pub fn answer() -> i32 { rustc_demangle::check(unw::code()) + cfg_if::result!() + std_detect::code() - hashbrown::code() }",
+            "std": "extern crate unwind as unw; #[cfg(backtrace_in_libstd)] pub fn answer() -> i32 { rustc_demangle::check(unw::code()) + cfg_if::result!() + std_detect::code() - hashbrown::code() }",
         }.items():
             directory = lib / name / "src"
             directory.mkdir(parents=True)
             (directory / "lib.rs").write_text(body)
-        write_project(root, simple_manifest(), "fn main() -> i32 { std::answer() - 42 }")
+        write_project(root, simple_manifest(), "#[cfg(not(backtrace_in_libstd))] fn main() -> i32 { std::answer() - 42 }")
         result = run(["run"], root, dict(os.environ, CFABRIC_RUST_SRC=str(lib)))
         if result.returncode:
             raise SystemExit(result.stderr + result.stdout)

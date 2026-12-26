@@ -119,6 +119,8 @@ static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
             }
         }
         text_append(buf, "crate %s %s\n", names[i], path);
+        if (!strcmp(names[i], "std"))
+            text_append(buf, "cfg std backtrace_in_libstd\n");
         for (size_t j = 0; j < i; j++)
             text_append(buf, "dep %s %s\n", names[i], names[j]);
         for (size_t j = 0; j < graph->node_count; j++) {

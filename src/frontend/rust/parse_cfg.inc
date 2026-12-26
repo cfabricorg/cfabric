@@ -80,8 +80,12 @@ static const char *rs_cfg_os(void) {
     }
 }
 
+static int mg_crate_cfg_match(const char *key, size_t klen, const char *value,
+                              size_t vlen, int has_value);
+
 static int rs_cfg_match(const char *key, size_t klen, const char *value,
                         size_t vlen, int has_value) {
+    if (mg_crate_cfg_match(key, klen, value, vlen, has_value)) return 1;
     /* `test` is enabled by the test harness build. */
     if (!has_value && klen == 4 && memcmp(key, "test", 4) == 0 &&
         s_cfg_test_mode)

@@ -79,6 +79,8 @@ typedef struct {
     size_t name_len;
     int root_module;
     unsigned long deps_mask;
+    const char *cfg[RS_CFG_MAX_SPECS];
+    size_t cfg_count;
 } RsMgCrate;
 
 typedef struct {
@@ -191,6 +193,21 @@ static int mg_find_crate(const char *name, size_t len) {
 static int mg_module_crate(int module) {
     if (module < 0 || module >= s_mg.module_count) return 0;
     return s_mg.modules[module]->crate;
+}
+
+static int mg_crate_cfg_match(const char *key, size_t klen, const char *value,
+                              size_t vlen, int has_value) {
+    int id = mg_module_crate(s_parse_module_id);
+    if (id < 0) return 0;
+    RsMgCrate *crate = &s_mg.crates[id];
+    for (size_t i = 0; i < crate->cfg_count; i++) {
+        const char *spec = crate->cfg[i];
+        if (strncmp(spec, key, klen)) continue;
+        if (!has_value && !spec[klen]) return 1;
+        if (has_value && spec[klen] == '=' &&
+            mg_text_eq(value, vlen, spec + klen + 1)) return 1;
+    }
+    return 0;
 }
 
 static int mg_crate_root_module(int crate) {
@@ -960,6 +977,8 @@ static void mg_scan_variants(RsModule *mod, int parent, RsLexer lex) {
 }
 
 static void mg_scan_module(RsModule *mod, int module_id) {
+    int saved_module = s_parse_module_id;
+    s_parse_module_id = module_id;
     RsMgModule *module = s_mg.modules[module_id];
     if (!module->pending && module->parent >= 0)
         module->macros = s_mg.modules[module->parent]->macros;
@@ -1260,6 +1279,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                                "unexpected token %s at module scope",
                                rs_tok_name(tok.kind));
     }
+    s_parse_module_id = saved_module;
     s_mg_diag_path = prev_path;
     s_mg_diag_source = prev_source;
     if (prev_path && prev_source)
@@ -1773,6 +1793,20 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
             crates[crate_lines].path = mg_arena_copy(&mod->arena, cursor, strlen(cursor));
             crates[crate_lines].root_module = -1;
             crate_lines++;
+            continue;
+        }
+        if (!strcmp(keyword, "cfg")) {
+            char *name = mg_next_word(&cursor);
+            char *spec = mg_next_word(&cursor);
+            int i = 0;
+            while (name && i < crate_lines && strcmp(crates[i].name, name)) i++;
+            if (!name || !spec || mg_next_word(&cursor) || i == crate_lines ||
+                s_mg.crates[i].cfg_count >= RS_CFG_MAX_SPECS) {
+                fclose(file);
+                cf_micro_diag_error_at(1, 1, "invalid cfg line in crate graph");
+            }
+            RsMgCrate *crate = &s_mg.crates[i];
+            crate->cfg[crate->cfg_count++] = mg_arena_copy(&mod->arena, spec, strlen(spec));
             continue;
         }
         if (!strcmp(keyword, "dep")) {
