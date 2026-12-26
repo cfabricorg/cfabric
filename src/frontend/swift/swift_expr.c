@@ -1193,14 +1193,26 @@ void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id,
 
 
 
+static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
+                                    SwVal *args, unsigned nargs, int line);
+
 static void sw_actor_publish_shared(SwiftParser *p, SwActor *ac, int id, int line) {
     for (int i = 0; i < ac->nfields; i++) {
         if (!(ac->nonisolated_mask & (1u << i))) continue;
-        SwClass *cd = &p->classes[p->types[ac->fields[i].type].ref];
+        SwType type = p->types[ac->fields[i].type];
         SwVal args[16];
-        SwVal obj = sw_make_class(p, cd, args, 0, line);
+        uint16_t ref;
+        if (type.kind == SW_T_ACTOR) {
+            /* Dispatch is serial. Complete the child request on the caller
+             * before the parent can run, never from inside its handler. */
+            int child = ac->inst[id].child_id[i];
+            (void)sw_actor_initialize(p, &p->actors[type.ref], child, args, 0, ac->child_line[i]);
+            ref = sw_const(child);
+        } else {
+            ref = sw_make_class(p, &p->classes[type.ref], args, 0, line).w[0];
+        }
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), sw_glob_addr(ac->shared_off[i]),
-                WIRE_NONE, obj.w[0], id * 8);
+                WIRE_NONE, ref, id * 8);
     }
 }
 

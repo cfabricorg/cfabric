@@ -603,6 +603,40 @@ print(await a.limit(), await b.limit(), await Index.shared.limit(), offset(), of
     assert r.returncode != 0 and "zero-argument init" in r.stderr, r.stderr
 
 
+def check_actor_children():
+    source = """actor Runtime {
+    static let shared = Runtime()
+    let sources = Sources()
+}
+actor Sources {
+    let index: Index = Index()
+}
+actor Index {
+    var count: Int
+    init(capacity: Int = 32_000_000) { self.count = capacity }
+    func add(_ n: Int) -> Int { self.count = count + n; return count }
+}
+let separate = Index(capacity: 3)
+let a = Runtime()
+let b = Runtime.shared
+let alias = a.sources.index
+print(await alias.add(4), await b.sources.index.add(2))
+print(await a.sources.index.add(1), await separate.add(6))
+print(await Runtime.shared.sources.index.add(1), await Runtime.shared.sources.index.add(1))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "32000004 32000002\n32000005 9\n32000003 32000004\n", (r.stdout, r.stderr)
+    for bad, error in [
+        ("actor A { let b = B() }; actor B { let a = A() }", "recursive actor field"),
+        ("actor A { let b = B() }; actor B { init(_ n: Int) {} }", "zero-argument init"),
+        ("actor A { let b = Missing() }", "expected a child actor"),
+        ("actor A { let b = B() }; actor B { init() throws {} }", "nonthrowing"),
+        (source.replace("let b = Runtime.shared", "let b = Runtime()"), "at most 8 actor instances"),
+    ]:
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3537,6 +3571,7 @@ def run_fast_tier(s2_cases):
     check_actor_capacity()
     check_actor_registry()
     check_actor_init_defaults()
+    check_actor_children()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

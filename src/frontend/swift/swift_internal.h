@@ -412,6 +412,7 @@ typedef struct {
     unsigned initialized_slot;
     char static_name[48];
     unsigned ready_slot; /* main-side lazy initialization guard */
+    int child_id[SW_MAX_FIELDS];
     int state_slots[SW_MAX_WIRES];
     uint32_t handler_label;
     uint32_t method_labels[SW_MAX_METHODS + 1];
@@ -432,6 +433,8 @@ typedef struct {
     SwSave deinit_body;
     unsigned nonisolated_mask;
     uint32_t shared_off[SW_MAX_FIELDS];
+    char child_name[SW_MAX_FIELDS][48];
+    int child_line[SW_MAX_FIELDS];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
     /* Each specialized method has its own mailbox ID and type bindings. */

@@ -1089,8 +1089,40 @@ SwActorInstance *sw_actor_reserve(SwiftParser *p, SwActor *ac, int line) {
     return inst;
 }
 
+static void sw_actor_resolve_children(SwiftParser *p, SwActor *ac, int *state) {
+    int index = (int)(ac - p->actors);
+    if (state[index] == 2) return;
+    state[index] = 1;
+    for (int i = 0; i < ac->nfields; i++) {
+        int line = ac->child_line[i];
+        if (!line) continue;
+        SwActor *child = sw_actor_find(p, ac->child_name[i]);
+        if (!child) sw_die(line, "expected a child actor type '%s'", ac->child_name[i]);
+        if (state[child - p->actors] == 1) sw_die(line, "recursive actor field initialization");
+        if (child->has_init && (child->init.default_mask != (1u << child->init.nparams) - 1 ||
+            p->types[child->init.ret_type].kind == SW_T_EFFECT_RESULT))
+            sw_die(line, "child actor '%s' requires a nonthrowing zero-argument init", child->name);
+        ac->fields[i].type = child->type_id;
+        sw_actor_resolve_children(p, child, state);
+    }
+    state[index] = 2;
+}
+
+static void sw_actor_reserve_children(SwiftParser *p, SwActor *ac, SwActorInstance *inst) {
+    for (int i = 0; i < ac->nfields; i++) {
+        if (!ac->child_line[i]) continue;
+        SwActor *child = &p->actors[p->types[ac->fields[i].type].ref];
+        SwActorInstance *nested = sw_actor_reserve(p, child, ac->child_line[i]);
+        inst->child_id[i] = (int)(nested - child->inst);
+        sw_actor_reserve_children(p, child, nested);
+    }
+}
+
 void sw_actor_discover_instances(SwiftParser *p) {
     if (p->actor_count == 0) return;
+    int state[SW_MAX_ACTORS] = {0};
+    for (int i = 0; i < p->actor_count; i++)
+        sw_actor_resolve_children(p, &p->actors[i], state);
     p->lex.pos = 0;
     p->lex.line = 1;
     memset(&p->lex.t, 0, sizeof(p->lex.t));
@@ -1122,6 +1154,13 @@ void sw_actor_discover_instances(SwiftParser *p) {
         }
         sw_next(&p->lex);
     }
+    /* Preserve the static and top-level prefix used by next_construct.
+     * Newly reserved children are visited recursively, never as roots. */
+    int roots[SW_MAX_ACTORS];
+    for (int i = 0; i < p->actor_count; i++) roots[i] = p->actors[i].ninstances;
+    for (int i = 0; i < p->actor_count; i++)
+        for (int k = 0; k < roots[i]; k++)
+            sw_actor_reserve_children(p, &p->actors[i], &p->actors[i].inst[k]);
 }
 
 

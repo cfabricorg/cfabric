@@ -2716,27 +2716,60 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
 
 
 
-/* Shared class references live outside the actor's mutable state. The
- * constructor publishes one pointer per handle before sending init. */
-static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line) {
-    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "nonisolated class fields require a native target");
-    int type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
-    sw_expect_sym(p, "=");
-    SwClass *cd = p->lex.t.kind == SW_ID ? sw_class_find(p, p->lex.t.text) : NULL;
-    SwProtocol *sendable = sw_protocol_find(p, "Sendable");
-    if (!cd || !sendable || !sw_type_conforms(p, cd->type_id, (int)(sendable - p->protocols)))
-        sw_die(line, "nonisolated let requires a Sendable class constructor");
-    if (type >= 0 && type != cd->type_id) sw_die(line, "actor field initializer type mismatch");
+/* An immutable child handle can name an actor declared in a later file. */
+static int sw_actor_child_initializer(SwLexer look) {
+    if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+        sw_next(&look);
+        if (look.t.kind != SW_ID) return 0;
+        sw_next(&look);
+    }
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "=")) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return 0;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return 0;
+    sw_next(&look);
+    return look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
+}
+
+/* The caller publishes an immutable reference per handle before sending init. */
+static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line, int child) {
+    if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "shared actor fields require a native target");
+    int fi = ac->nfields;
+    int type;
+    if (child) {
+        SwToken annotation = {0};
+        if (sw_accept_sym(p, ":")) {
+            annotation = p->lex.t;
+            sw_next(&p->lex);
+        }
+        sw_expect_sym(p, "=");
+        if (annotation.kind && strcmp(annotation.text, p->lex.t.text))
+            sw_die(line, "actor field initializer type mismatch");
+        if (strlen(p->lex.t.text) >= sizeof(ac->child_name[fi]))
+            sw_die(line, "child actor name too long");
+        strcpy(ac->child_name[fi], p->lex.t.text);
+        ac->child_line[fi] = line;
+        type = SW_TYPE_INVALID; /* resolved before instance discovery */
+    } else {
+        type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
+        sw_expect_sym(p, "=");
+        SwClass *cd = p->lex.t.kind == SW_ID ? sw_class_find(p, p->lex.t.text) : NULL;
+        SwProtocol *sendable = sw_protocol_find(p, "Sendable");
+        if (!cd || !sendable || !sw_type_conforms(p, cd->type_id, (int)(sendable - p->protocols)))
+            sw_die(line, "nonisolated let requires a Sendable class constructor");
+        if (type >= 0 && type != cd->type_id) sw_die(line, "actor field initializer type mismatch");
+        type = cd->type_id;
+    }
     sw_next(&p->lex);
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
-    int fi = ac->nfields;
     char name[64];
     snprintf(name, sizeof(name), "__swift_actor_shared_%d_%d", ac->type_id, fi);
     ac->shared_off[fi] = sw_global_alloc(p, name, 8 * SW_MAX_ACTOR_INSTANCES, 8, (CType){.base = TY_I64});
     ac->nonisolated_mask |= 1u << fi;
     ac->default_mask |= 1u << fi;
-    return cd->type_id;
+    return type;
 }
 
 void sw_actor_def(SwiftParser *p) {
@@ -2835,7 +2868,9 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "too many fields in actor '%s'", ac->name);
             if (sw_actor_field_index(ac, fname) >= 0 || sw_actor_method_index(ac, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            int ftype = shared ? sw_actor_shared_field(p, ac, fline)
+            int child = !shared && is_let && sw_actor_child_initializer(p->lex);
+            shared |= child;
+            int ftype = shared ? sw_actor_shared_field(p, ac, fline, child)
                                : sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (is_let) sw_die(fline, "computed property requires var");

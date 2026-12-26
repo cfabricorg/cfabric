@@ -647,7 +647,12 @@ S2 additions:
   `Int` defaults, including for static instances. Free and static functions
   also accept integer and Boolean literal defaults.
   Each such declaration reserves a mailbox and initializes
-  its state once on first access. Actor construction, static instance access,
+  its state once on first access. An immutable field such as
+  `let sources = Sources()` reserves a child mailbox per parent instance
+  on native targets. The caller initializes children before sending the
+  parent initializer, including when a child type is declared later.
+  Cycles and throwing child initializers are rejected. Child handles
+  count toward both instance limits. Explicit construction, static instance access,
   method calls and `async let` require top-level code. Actor
   fields are isolated from the caller; calling a method on `self`, actor
   inheritance/protocol conformance,
