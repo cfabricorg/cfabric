@@ -745,7 +745,7 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx, int type, S
 void sw_switch(SwiftParser *p);
 void sw_async_let_stmt(SwiftParser *p, int line);
 void sw_for(SwiftParser *p);
-int sw_new_lvalue_ahead(const SwLexer *lex);
+int sw_assignment_ahead(const SwLexer *lex, int direct);
 SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang);
 void sw_stmt(SwiftParser *p);
 void sw_parse_protocol_constraints(SwiftParser *p, int *ncon, int constraints[SW_MAX_CONSTRAINTS], int line);

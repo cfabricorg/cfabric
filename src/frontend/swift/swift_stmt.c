@@ -978,7 +978,7 @@ void sw_for(SwiftParser *p) {
  * with fields/subscripts) need the lvalue descriptor before evaluating the
  * RHS. A small lexer lookahead selects that path without disturbing the
  * existing direct-variable assignment fast paths. */
-int sw_new_lvalue_ahead(const SwLexer *lex) {
+int sw_assignment_ahead(const SwLexer *lex, int direct) {
     SwLexer tmp = *lex;
     if (tmp.t.kind != SW_ID) return 0;
     sw_next(&tmp);
@@ -1011,10 +1011,12 @@ int sw_new_lvalue_ahead(const SwLexer *lex) {
     }
     if (tmp.t.kind != SW_SYM) return 0;
     if (!strcmp(tmp.t.text, "="))
-        return saw_bang || (saw_field && saw_subscript);
+        return direct || saw_bang || (saw_field && saw_subscript);
+    if (!strcmp(tmp.t.text, "&+=") || !strcmp(tmp.t.text, "&-=") || !strcmp(tmp.t.text, "&*="))
+        return 1;
     if (!strcmp(tmp.t.text, "+=") || !strcmp(tmp.t.text, "-=") ||
         !strcmp(tmp.t.text, "*=") || !strcmp(tmp.t.text, "/="))
-        return saw_bang || saw_field;
+        return direct || saw_bang || saw_field;
     return 0;
 }
 
@@ -1027,11 +1029,17 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
         sw_die(p->lex.t.line, "expected a variable in assignment");
     SwToken name = p->lex.t;
     SwVar *plain = sw_find_var(p, name.text);
-    if (!plain) sw_die(name.line, "unknown variable '%s'", name.text);
-    if (plain->is_pending)
-        sw_die(name.line, "cannot assign to async let value '%s'", plain->name);
-    SwVal v = sw_read_var(p, plain);
-    sw_next(&p->lex);
+    SwVal v;
+    if (!plain) {
+        v = sw_primary(p);
+        if (!v.lv_mem) sw_die(name.line, "cannot assign to '%s'", name.text);
+        *saw_field = 1;
+    } else {
+        if (plain->is_pending)
+            sw_die(name.line, "cannot assign to async let value '%s'", name.text);
+        v = sw_read_var(p, plain);
+        sw_next(&p->lex);
+    }
     for (;;) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
             int line = p->lex.t.line;
@@ -1284,7 +1292,8 @@ void sw_stmt(SwiftParser *p) {
         return;
     }
     /* S12: force-unwrapped/field/subscript lvalue chains. */
-    if (tok.kind == SW_ID && sw_new_lvalue_ahead(&p->lex)) {
+    if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
+            !sw_find_var(p, tok.text) && sw_find_var(p, "self"))) {
         int saw_field = 0, saw_bang = 0;
         SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang);
         SwVar *rootv = sw_find_var(p, tok.text);
@@ -1320,6 +1329,20 @@ void sw_stmt(SwiftParser *p) {
             SwVal value = sw_expr(p, 1);
             (void)sw_accept_sym(p, ";");
             sw_lv_store_value(p, lv, value, line);
+            return;
+        }
+        if (p->lex.t.kind == SW_SYM &&
+            (!strcmp(p->lex.t.text, "&+=") || !strcmp(p->lex.t.text, "&-=") ||
+             !strcmp(p->lex.t.text, "&*="))) {
+            if (lv.type != SW_TYPE_INT && p->types[lv.type].kind != SW_T_UINT64)
+                sw_die(tok.line, "wrapping assignment requires Int or UInt64");
+            if (!lv.lv_mem && (!lv.lv_var || !lv.lv_var->is_var))
+                sw_die(tok.line, "wrapping assignment requires a mutable variable");
+            char op[] = {p->lex.t.text[1], 0};
+            sw_next(&p->lex);
+            SwVal rhs = sw_convert(p, sw_expr(p, 1), lv.type, tok.line);
+            sw_lv_store_value(p, lv, sw_binary(p, lv, op, rhs, tok.line), tok.line);
+            (void)sw_accept_sym(p, ";");
             return;
         }
         if (p->lex.t.kind == SW_SYM &&

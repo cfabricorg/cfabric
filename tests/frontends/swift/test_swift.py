@@ -150,6 +150,22 @@ print(job ?? -1)
 
 
 def check_properties():
+    r = compiler("--lang=swift", "-e", """final class State {
+    var count: UInt64 = 0
+    var names: [Int: String] = [:]
+    func update() {
+        count &-= 1
+        names[1] = "one"
+    }
+}
+let s = State()
+s.update()
+print(s.count)
+print(s.names[1] ?? "missing")
+s.count &+= 1
+print(s.count)""")
+    assert r.returncode == 0 and r.stdout == "18446744073709551615\none\n0\n", (r.stdout, r.stderr)
+
     r = compiler("--lang=swift", "-e", """class Meter {
     var count = 3
     var doubled: Int { count * 2 }

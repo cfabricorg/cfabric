@@ -318,7 +318,7 @@ void sw_next(SwLexer *l) {
         t->kind = SW_STR;
         return;
     }
-    static const char *three[] = {"===", "!==", "..<", "...", NULL};
+    static const char *three[] = {"===", "!==", "..<", "...", "&+=", "&-=", "&*=", NULL};
     for (int i = 0; three[i]; i++) {
         if (l->src[l->pos] == three[i][0] && l->src[l->pos + 1] == three[i][1] &&
             l->src[l->pos + 2] == three[i][2]) {
