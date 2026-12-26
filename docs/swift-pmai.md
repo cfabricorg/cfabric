@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentPrompts.swift:395` declares the generic static method `resolvedName<Names: Collection>`. |
+| MaiCore | 147 | `AgentRunBudget.swift:25` declares `nonisolated let changes = AgentChangeSignal()`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -40,11 +40,21 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches the 30th sorted source file. This measures
+The declaration scan reaches the 33rd sorted source file. This measures
 the location of the first error. CFabric has yet to resolve all declarations
-or check the method bodies. The next signature constrains `Names.Element`
-to `String`. Its body uses `contains`, `filter` and Foundation's
-`caseInsensitiveCompare` to distinguish a unique match from an ambiguous one.
+or check the method bodies. The declaration pass accepts the generic
+static method `resolvedName<Names: Collection>` in `AgentPrompts.swift`,
+including `Names.Element == String`. Instantiating its original body with
+`[String]` still fails at `names.contains(requested)`. It also uses
+`filter` and Foundation's `caseInsensitiveCompare`. Both high-bit
+`UInt64` seeds in the following UUID extension now parse.
+
+`RunBudget` uses scalar actor defaults, computed properties, a restricted
+setter, `TokenUsage` arguments and a `ContinuousClock.now` default. Native
+tests cover these features with reduced models. The next field needs a
+shared class instance readable outside actor isolation. The existing
+mailbox handles isolated calls. Queued arguments are copied at send time,
+so a mutable capture can differ from Swift's scheduled child task.
 
 The declaration pass accepts the `Task<AgentResult, Error>` field in
 `AgentProcessTools.Launch`. Supported task expressions run immediately.
