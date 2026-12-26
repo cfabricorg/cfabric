@@ -585,6 +585,7 @@ typedef struct {
     size_t variant_count;
     bool has_any_payload;
     bool forward_decl;
+    struct RsEnumArgs *pending_args;
     RsSpan span;
 } RsEnumDef;
 

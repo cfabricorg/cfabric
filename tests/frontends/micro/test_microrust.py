@@ -2462,6 +2462,24 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        fn unwrap(n: Later<i32>) -> i32 {
+            match n { Later::Value(x) => x, Later::Empty => 0 }
+        }
+        enum Later<T> { Empty, Value(T) }
+        fn main() -> i32 { unwrap(Later::<i32>::Value(42)) - 42 }
+    """)
+    run_rs("""
+        fn read_raw(n: Later) {}
+        fn read(n: Later<i32>) {}
+        enum Later<T> { A(T) }
+        fn main() {}
+    """, expect_fail=True)
+    run_rs("""
+        fn read(n: Later<i32>) {}
+        enum Later<T, U> { A(T), B(U) }
+        fn main() {}
+    """, expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

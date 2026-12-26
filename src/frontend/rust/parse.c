@@ -300,6 +300,45 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     return idx;
 }
 
+typedef struct RsEnumArgs {
+    int template_id;
+    RsTypeKind types[4], elements[4];
+    int sids[4], element_ids[4];
+    size_t lengths[4];
+} RsEnumArgs;
+
+static void fill_enum_instance(RsModule *mod, RsEnumDef *inst,
+                               const RsEnumDef *tpl, const RsEnumArgs *arg) {
+    inst->pending_args = NULL;
+    inst->variant_count = tpl->variant_count;
+    inst->has_any_payload = tpl->has_any_payload;
+    inst->span = tpl->span;
+    if (tpl->variant_count > 0) {
+        inst->variants = (RsEnumVariant *)rs_alloc(&mod->arena, tpl->variant_count * sizeof(RsEnumVariant));
+        for (size_t i = 0; i < tpl->variant_count; i++) {
+            inst->variants[i] = tpl->variants[i];
+            if (tpl->variants[i].payload_type_param) {
+                for (size_t k = 0; k < tpl->type_param_count; k++) {
+                    if (tpl->type_params[k].len == tpl->variants[i].payload_type_param_len &&
+                        memcmp(tpl->type_params[k].name, tpl->variants[i].payload_type_param,
+                               tpl->variants[i].payload_type_param_len) == 0) {
+                        inst->variants[i].payload_type = arg->types[k];
+                        inst->variants[i].payload_struct_id = arg->sids[k];
+                        if (arg->types[k] == RS_TY_ARRAY) {
+                            inst->variants[i].payload_elem_type = arg->elements[k];
+                            inst->variants[i].payload_elem_struct_id = arg->element_ids[k];
+                            inst->variants[i].payload_array_len = arg->lengths[k];
+                        }
+                        inst->variants[i].payload_type_param = NULL;
+                        inst->variants[i].payload_type_param_len = 0;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
 static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
                                     const RsTypeKind *args, const int *arg_sids,
                                     size_t arg_count, RsSpan span) {
@@ -326,32 +365,20 @@ static int instantiate_generic_enum(RsModule *mod, int tpl_eid,
     memset(&inst, 0, sizeof(inst));
     inst.name = mangled;
     inst.name_len = mlen;
-    inst.variant_count = tpl->variant_count;
-    inst.has_any_payload = tpl->has_any_payload;
-    inst.span = tpl->span;
-    if (tpl->variant_count > 0) {
-        inst.variants = (RsEnumVariant *)rs_alloc(&mod->arena, tpl->variant_count * sizeof(RsEnumVariant));
-        for (size_t i = 0; i < tpl->variant_count; i++) {
-            inst.variants[i] = tpl->variants[i];
-            if (tpl->variants[i].payload_type_param) {
-                for (size_t k = 0; k < tpl->type_param_count; k++) {
-                    if (tpl->type_params[k].len == tpl->variants[i].payload_type_param_len &&
-                        memcmp(tpl->type_params[k].name, tpl->variants[i].payload_type_param,
-                               tpl->variants[i].payload_type_param_len) == 0) {
-                        inst.variants[i].payload_type = args[k];
-                        inst.variants[i].payload_struct_id = arg_sids[k];
-                        if (args[k] == RS_TY_ARRAY) {
-                            inst.variants[i].payload_elem_type = s_last_arg_elem_types[k];
-                            inst.variants[i].payload_elem_struct_id = s_last_arg_elem_sids[k];
-                            inst.variants[i].payload_array_len = s_last_arg_arr_lens[k];
-                        }
-                        inst.variants[i].payload_type_param = NULL;
-                        inst.variants[i].payload_type_param_len = 0;
-                        break;
-                    }
-                }
-            }
-        }
+    RsEnumArgs values = {.template_id = tpl_eid};
+    for (size_t i = 0; i < arg_count; i++) {
+        values.types[i] = args[i];
+        values.sids[i] = arg_sids[i];
+        values.elements[i] = s_last_arg_elem_types[i];
+        values.element_ids[i] = s_last_arg_elem_sids[i];
+        values.lengths[i] = s_last_arg_arr_lens[i];
+    }
+    if (tpl->forward_decl) {
+        inst.pending_args = rs_alloc(&mod->arena, sizeof(values));
+        *inst.pending_args = values;
+        inst.span = span;
+    } else {
+        fill_enum_instance(mod, &inst, tpl, &values);
     }
     int idx = (int)mod->enum_count;
     push_enum(mod, inst);
@@ -703,7 +730,8 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_STRUCT;
     }
     int eid = rs_find_enum(p->mod, resolved_name, resolved_len);
-    if (eid < 0 && resolved_kind == RS_MG_ITEM_ENUM && cur(p)->kind != RS_TOK_LT) {
+    bool reserve_enum = eid < 0 && resolved_kind == RS_MG_ITEM_ENUM;
+    if (reserve_enum) {
         /* Reserve a stable index for a later definition in the module graph. */
         eid = (int)p->mod->enum_count;
         push_enum(p->mod, (RsEnumDef){
@@ -712,10 +740,13 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         });
     }
     if (eid >= 0) {
-        if (p->mod->enums[eid].type_param_count > 0) {
+        bool forward = p->mod->enums[eid].forward_decl;
+        if (p->mod->enums[eid].type_param_count > 0 || (forward && cur(p)->kind == RS_TOK_LT)) {
             RsTypeKind args[4];
             int arg_sids[4];
             size_t ac = parse_type_arg_list(p, args, arg_sids, NULL);
+            if (reserve_enum)
+                p->mod->enums[eid].type_param_count = ac;
             eid = instantiate_generic_enum(p->mod, eid, args, arg_sids, ac, id.span);
         }
         if (out_struct_id) *out_struct_id = eid;
@@ -4168,10 +4199,16 @@ static void parse_enum(RsParser *p) {
     }
     int prior = rs_find_enum(p->mod, ed.name, ed.name_len);
     if (prior >= 0 && p->mod->enums[prior].forward_decl) {
-        if (tp_count)
+        if (tp_count != p->mod->enums[prior].type_param_count)
             cf_micro_diag_error_at(name.span.line, name.span.col,
-                                   "forward reference requires enum type arguments");
+                                   "forward enum reference has wrong type argument count");
         p->mod->enums[prior] = ed;
+        for (size_t i = 0; i < p->mod->enum_count; i++) {
+            RsEnumDef *inst = &p->mod->enums[i];
+            const RsEnumArgs *args = inst->pending_args;
+            if (args && args->template_id == prior)
+                fill_enum_instance(p->mod, inst, &ed, args);
+        }
     } else {
         push_enum(p->mod, ed);
     }
