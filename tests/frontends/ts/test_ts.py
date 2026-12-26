@@ -4394,6 +4394,16 @@ alive 0
 
 
 def test_module_variables():
+    templates = """
+        type Split<T> = T extends `${infer Head}_${infer Tail}` ? [Head,Tail] : never;
+        type Key = `item.${number}`;
+        function id<T>(value: T): T { return value; }
+        type Id = typeof id<Key>;
+        const key: Key = "item.7";
+        console.log(id(key));
+    """
+    run("--parse-only", "--lang=ts", "-e", templates)
+    run("--lang=ts", "-e", templates, stdout="item.7\n")
     overload = """
         function read<T>(x: T): T;
         function read(x: string): string;

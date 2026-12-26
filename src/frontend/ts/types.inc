@@ -161,6 +161,21 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
     TsToken tok = p->lex.token;
     if (allow_void && take(p, TS_VOID)) return TY_VOID;
     if (!native_spec && take(p, TS_THIS)) return TS_TYPE_ANY;
+    if (!native_spec && take(p, TS_TEMPLATE_HEAD)) {
+        enter(p);
+        do { parse_type(p, false, false, false); } while (take(p, TS_TEMPLATE_MIDDLE));
+        expect(p, TS_TEMPLATE_END, "'}' in template literal type");
+        p->depth--;
+        return TS_TYPE_STRING;
+    }
+    if (!native_spec && tok.kind == TS_TEMPLATE_END && *tok.text.ptr == '`') {
+        advance(&p->lex);
+        return TS_TYPE_STRING;
+    }
+    if (!native_spec && peek_kind(p) == TS_NAME && take_word(p, CF_STR_LIT("infer"))) {
+        name_token(p);
+        return TS_TYPE_ANY;
+    }
     if (!native_spec && take(p, TS_TYPEOF)) {
         if (take(p, TS_IMPORT)) {
             expect(p, '(', "'(' after typeof import");
@@ -168,6 +183,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
             expect(p, ')', "')' after import type");
         } else if (!take(p, TS_THIS)) name_token(p);
         while (take(p, '.')) name_token(p);
+        erased_type_arguments(p);
         return TS_TYPE_ANY;
     }
     if (!native_spec && take_word(p, CF_STR_LIT("keyof"))) {
