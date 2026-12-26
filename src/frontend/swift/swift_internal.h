@@ -15,7 +15,7 @@
 #include <string.h>
 
 
-typedef enum { SW_EOF, SW_ID, SW_INT, SW_STR, SW_SYM } SwKind;
+typedef enum { SW_EOF, SW_ID, SW_INT, SW_STR, SW_SYM, SW_REGEX } SwKind;
 
 
 typedef struct {
@@ -23,7 +23,7 @@ typedef struct {
     char text[96];
     long long value;      /* integer value, or the character count for SW_STR */
     int interp;           /* SW_STR: chunk ends with '\(' / literal has '\(...)' */
-    int raw_pos;          /* SW_STR with interp: source index of first content char */
+    int raw_pos;          /* SW_STR or SW_REGEX: source index of first content char */
     int line;
 } SwToken;
 
@@ -55,7 +55,7 @@ typedef struct {
 
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
-    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
+    SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING, SW_T_REGEX,
     SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_DICT, SW_T_VALUES,
     SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_DATA, SW_T_VALUE_ARRAY, SW_T_SET
 } SwTKind;
@@ -782,6 +782,8 @@ SwVal sw_zip_predicate(SwiftParser *p, int line);
 uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line);
 SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix, int suffix, int line);
 SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle, int line);
+SwVal sw_regex_literal(SwiftParser *p, SwToken token);
+SwVal sw_string_regex(SwiftParser *p, SwVal text, int type, const char *method, int line);
 SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line);
 SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line);
 SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from, SwVal to, int line);

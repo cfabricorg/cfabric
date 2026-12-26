@@ -1567,6 +1567,10 @@ static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
+    if (tok.kind == SW_REGEX) {
+        sw_next(&p->lex);
+        return sw_regex_literal(p, tok);
+    }
     if (tok.kind == SW_STR)
         return sw_string_literal_expr(p, tok);
     if (sw_accept_sym(p, "$")) {
@@ -2209,15 +2213,20 @@ SwVal sw_postfix(SwiftParser *p) {
                                         !strcmp(field, "hasSuffix"), line);
                 continue;
             }
-            if (!strcmp(field, "contains")) {
+            if (!strcmp(field, "contains") || !strcmp(field, "starts") ||
+                !strcmp(field, "firstMatch") || !strcmp(field, "wholeMatch")) {
                 if (!is_call)
-                    sw_die(line, "String method 'contains' must be called");
+                    sw_die(line, "String method '%s' must be called", field);
                 SwVal args[64];
                 unsigned nargs = 0;
                 sw_parse_call_args(p, args, &nargs, line);
                 if (nargs != 1)
-                    sw_die(line, "'contains' expects 1 argument, got %u",
-                           nargs);
+                    sw_die(line, "'%s' expects 1 argument, got %u", field, nargs);
+                if (args[0].type >= 0 && p->types[args[0].type].kind == SW_T_REGEX) {
+                    v = sw_string_regex(p, v, args[0].type, field, line);
+                    continue;
+                }
+                if (strcmp(field, "contains")) sw_die(line, "'%s' requires a regex literal", field);
                 SwVal needle = sw_convert(p, args[0], SW_TYPE_STRING, line);
                 v = sw_string_contains(p, v, needle, line);
                 continue;

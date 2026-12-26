@@ -272,8 +272,35 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
     if (depth) sw_die(stack[depth - 1].line, "unterminated #if");
 }
 
+/* Keep grouping, quotes and escapes opaque to the declaration pass too.
+ * The extended delimiter allows unescaped slashes in paths. */
+static void sw_lex_regex(SwLexer *l, int extended) {
+    SwToken *t = &l->t;
+    l->pos += 1 + extended;
+    t->kind = SW_REGEX;
+    t->raw_pos = l->pos;
+    for (;;) {
+        unsigned char c = l->src[l->pos];
+        if (!c || c == '\n' || c == '\r') sw_die(l->line, "unterminated regex literal");
+        if (c >= 128) sw_die(l->line, "regex literals require ASCII");
+        if (c == '/' && (!extended || l->src[l->pos + 1] == '#')) {
+            t->value = l->pos - t->raw_pos;
+            l->pos += 1 + extended;
+            return;
+        }
+        l->pos++;
+        if (c == '\\') {
+            unsigned char next = l->src[l->pos];
+            if (!next || next == '\n' || next == '\r') sw_die(l->line, "unterminated regex literal");
+            if (next >= 128) sw_die(l->line, "regex literals require ASCII");
+            l->pos++;
+        }
+    }
+}
+
 void sw_next(SwLexer *l) {
     SwToken *t = &l->t;
+    int operand = t->kind == SW_SYM && t->text[1] == 0 && strchr("(=,:", t->text[0]);
     memset(t, 0, sizeof(*t));
     for (;;) {
         while (l->src[l->pos] == ' ' || l->src[l->pos] == '\t' ||
@@ -299,6 +326,10 @@ void sw_next(SwLexer *l) {
     t->line = l->line;
     char c = l->src[l->pos];
     if (!c) { t->kind = SW_EOF; return; }
+    if ((c == '/' && operand) || (c == '#' && l->src[l->pos + 1] == '/')) {
+        sw_lex_regex(l, c == '#');
+        return;
+    }
     if (sw_is_id_start(c)) {
         int n = 0;
         while (sw_is_id(l->src[l->pos])) {

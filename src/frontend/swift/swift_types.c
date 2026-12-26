@@ -84,6 +84,7 @@ int sw_type_lookup(SwiftParser *p, const char *name, int line) {
 int sw_type_nvals(SwiftParser *p, int type) {
     if (type < 0) return 1;
     SwType *t = &p->types[type];
+    if (t->kind == SW_T_REGEX) return 0; /* The literal is known at compile time. */
     if (t->kind == SW_T_PARAM || t->kind == SW_T_ASSOC ||
         t->kind == SW_T_ASSOC_PARAM)
         return 1;
@@ -905,6 +906,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
+    else if (ty->kind == SW_T_REGEX) snprintf(out, cap, "Regex");
     else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_CLOCK) snprintf(out, cap, "ContinuousClock");
     else if (ty->kind == SW_T_INSTANT) snprintf(out, cap, "ContinuousClock.Instant");

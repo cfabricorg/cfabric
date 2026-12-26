@@ -89,6 +89,30 @@ Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.
 
+## Regular expressions
+
+Use Swift 6 regex literals with the frontend's bounded ASCII strings.
+Literals can appear directly in a call or in a `let` binding. The extended
+delimiter `#/.../#` allows unescaped slashes.
+
+```swift
+let token = /(?i)[a-z]+\d+/
+let path = "src/Foo42.swift"
+print(path.contains(token))
+print(path.starts(with: #/src//#))
+print(path.firstMatch(of: token) != nil)
+print("Foo42".wholeMatch(of: token) != nil)
+```
+
+The compiler uses string operations for plain patterns and embeds tables
+from the shared regexp compiler for other searches. The subset includes
+`^` and `$`, dot, character classes and ranges, `\d`, `\s`, `\w` and their
+negations, grouping, alternation, `*`, `+`, `?` and a leading `(?i)`.
+Group alternatives inside anchors, as in `/^(cat|dog)$/`. The table compiler
+allows up to 63 consuming atoms and 127 live states. Unsupported patterns
+produce a compile error. `firstMatch` and `wholeMatch` require an immediate
+`== nil` or `!= nil` check. Match objects and captures are unavailable.
+
 ## String and UUID sets
 
 Immutable `Set<String>` and macOS Foundation `Set<UUID>` values support

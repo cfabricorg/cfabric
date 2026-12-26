@@ -70,6 +70,7 @@
   "strings_methods": "true\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nCFABRIC\ncfabric\nABC123!\nabc123!\n0\ntrue\ntrue\nabcd\nabcdef\n6\nxabcdef\nXABCDEF\nprefix\ncfABRIC\n",
   "strings_ops": "111111\n9\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\n3\ntrue\ntrue\ntrue\nfalse\n",
   "strings_print": "Hello, CFabric\nhello\ncfabric\ntab\tend\nline1\nline2\nquote\"slash\\done\n x\n42 mixed\n7 true\n",
+  "strings_regex": "true false false false\ntrue false false\ntrue true\ntrue true false\ntrue true\ntrue true true\ntrue false false\ntrue true 4\n",
   "strings_rtl": 231111,
   "struct": 35,
   "struct_return": 44,

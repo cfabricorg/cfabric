@@ -1571,6 +1571,11 @@ def run_fast_tier(s2_cases):
         ("let s = \"a\"; print(s.contains(\"a\", \"b\"))",
          "'contains' expects 1 argument, got 2"),
         ("let s = \"a\"; print(s.contains(1))", "type mismatch"),
+        ('print("abc".contains(/abc))', "unterminated regex literal"),
+        ('print("abc".contains(/[z-a]/))', "invalid character range"),
+        ('let bad = /[a-z/', "unclosed character class"),
+        ('print("abc".contains(/(?=ab)/))', "invalid or unsupported regex"),
+        ('print("abc".firstMatch(of: /abc/))', "requires a comparison with nil"),
         ("let s = \"a\"; print(s.contains)",
          "String method 'contains' must be called"),
         ("let s = \"a\"; print(s.uppercased(1))",
@@ -1734,6 +1739,13 @@ def run_fast_tier(s2_cases):
         r = compiler("--lang=swift", "-e", source)
         assert r.returncode == 0 and r.stdout == expected_text(want), \
             (name, r.returncode, r.stdout, r.stderr)
+
+    # A standalone executable must carry the initialized DFA tables too.
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "strings_regex"
+        r = compiler("--exe", "-o", exe, fixture_path("strings_regex"))
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == s2_cases["strings_regex"][1]
 
     # S8a: unconstrained type parameters are checked per instantiation, so
     # requiring no Swift constraints makes `+` usable for Int and String
