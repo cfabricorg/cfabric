@@ -58,12 +58,38 @@ SwVal sw_task_value(SwiftParser *p, SwStaticLet *item, int bind, int line) {
     if (!bind) return old;
     for (int i = 0; i < old.n; i++) store_word(base, i * 8, value.w[i]);
     (void)word(p, "return");
-    p->in_task_binding++;
+    int failure = -1, mode = p->try_mode;
+    int *outer = p->task_failure;
+    p->task_failure = &failure;
+    p->try_mode = 0;
     SwVal result = sw_expr(p, 1);
-    p->in_task_binding--;
+    p->try_mode = mode;
+    p->task_failure = outer;
     (void)sw_accept_sym(p, ";");
     sw_expect_sym(p, "}");
+    if (failure >= 0) {
+        /* Join success and cancellation before restoring the binding.
+         * Propagation then targets the enclosing scope's cleanup. */
+        if (result.type == SW_TYPE_VOID)
+            result = (SwVal){.type = sw_type_intern(p, SW_T_UNIT, 0, 0), .n = 1, .w = {sw_const(0)}};
+        if (result.type < 0 || result.n >= SW_MAX_WIRES)
+            sw_die(line, "invalid throwing task-local result");
+        unsigned slots[SW_MAX_WIRES];
+        uint32_t done = cf_new_label(line);
+        for (int i = 0; i <= result.n; i++) {
+            slots[i] = sw_new_slot(p->core);
+            sw_write_slot(slots[i], i ? result.w[i-1] : sw_const(1));
+        }
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, failure);
+        for (int i = 0; i <= result.n; i++) sw_write_slot(slots[i], sw_const(0));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        result.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, result.type);
+        result.n++;
+        for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
+    }
     for (int i = 0; i < old.n; i++) store_word(base, i * 8, old.w[i]);
+    if (failure >= 0) return sw_effect_result(p, result, mode, line);
     result.lv_var = NULL;
     result.lv_mem = 0;
     return result;
@@ -118,8 +144,13 @@ SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
 }
 
 void sw_cancel(SwiftParser *p, int line) {
-    if (p->in_task_binding || p->in_locked_body || p->in_continuation)
+    if (p->in_locked_body || p->in_continuation)
         sw_die(line, "cannot throw out of a nonthrowing closure");
+    if (p->task_failure) {
+        if (*p->task_failure < 0) *p->task_failure = (int)cf_new_label(line);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *p->task_failure);
+        return;
+    }
     if (p->in_top_level) {
         uint16_t code = sw_const(1);
         CType status = {.base = TY_I32};

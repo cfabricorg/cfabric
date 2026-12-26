@@ -487,7 +487,8 @@ typedef struct {
     int in_top_level;
     int in_continuation;
     int in_locked_body;
-    int awaiting, try_mode, in_task_binding;
+    int awaiting, try_mode;
+    int *task_failure;
     int loop_depth;
     int in_actor_method;
     int in_mutating_method;

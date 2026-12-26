@@ -291,7 +291,33 @@ print(Policy.count)
         native = compiler("-o", exe, path)
         assert native.returncode == 0, native.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    throwing = """enum Context {
+    @TaskLocal static var id = 2
+}
+func read(_ fail: Bool) async throws -> Int {
+    print(Context.id)
+    if fail { throw CancellationError() }
+    return Context.id
+}
+func nested(_ fail: Bool) async throws -> Int {
+    return try await Context.$id.withValue(5) {
+        try await Context.$id.withValue(7) { try await read(fail) }
+    }
+}
+let good = try? await nested(false)
+print(good ?? -1)
+print(Context.id)
+let bad = try? await nested(true)
+print(bad ?? -1)
+print(Context.id)
+let direct = try? await Context.$id.withValue(9) { try await read(true) }
+print(direct ?? -1)
+print(Context.id)
+"""
+    r = compiler("--lang=swift", "-e", throwing)
+    assert r.returncode == 0 and r.stdout == "7\n7\n2\n7\n-1\n2\n9\n-1\n2\n", (r.stdout, r.stderr)
     for invalid, error in (
+        (throwing.replace("direct = try? await", "direct = await"), "requires try"),
         ("enum Scope { @TaskLocal static var value: Int }", "needs a default"),
         ("struct Scope { @TaskLocal var name: String? }", "expected 'static'"),
         ("enum Scope { static let id = 1 }; print(Scope.$id)", "expected a task-local property"),

@@ -205,7 +205,8 @@ Decoding and the Foundation binary ABI are unsupported.
 An `@TaskLocal static var` can have a nil optional default or an integer
 or Boolean literal default. `Scope.$current.withValue(value) { expression }`
 binds the property for nested calls and restores its previous value on
-exit. Async calls execute inline. The implementation uses one binding per
+exit, including when a throwing call propagates cancellation. Async calls
+execute inline. The implementation uses one binding per
 key and does not support concurrent tasks or programs with actors.
 
 ## Async functions and checked continuations
