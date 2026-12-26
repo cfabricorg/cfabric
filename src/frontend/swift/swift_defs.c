@@ -21,7 +21,8 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         sw_next(&p->lex);
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
-        int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname);
+        int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
+                      (!strcmp(kind, "struct") && !strcmp(pname, "ExpressibleByStringLiteral"));
         SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
         int raw = en && en->string_raw;
         if (raw && !strcmp(pname, "CodingKey")) {
@@ -221,6 +222,8 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
     SwVal value = body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : sw_primary(p);
+    if (value.string_literal && sw_is_struct(p, item->type))
+        value = sw_convert(p, value, item->type, line);
     if (value.type == SW_TYPE_EMPTY_ARRAY || sw_is_array(p, item->type)) {
         value = sw_convert(p, value, item->type, line);
         value.type = item->type; /* [Int] literals carry their own capacity. */
@@ -281,6 +284,15 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         }
     }
     sw_expect_sym(p, "=");
+    if (!declare) {
+        SwStaticLet *item = sw_static_let(p, owner, member.text);
+        if (!item) sw_die(member.line, "missing static initializer");
+        if (item->init_core) {
+            sw_emit_static_init(p, item);
+            (void)sw_accept_sym(p, ";");
+            return 1;
+        }
+    }
     int minus = sw_accept_sym(p, "-");
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
@@ -300,7 +312,13 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             type = annotation;
         if (minus) literal.value = -literal.value;
     } else if (!minus && literal.kind == SW_STR && !literal.interp) {
-        type = SW_TYPE_STRING;
+        if (sw_is_struct(p, annotation) || (deferred.line && !deferred_array)) {
+            /* The initializer signature may appear after the constant. */
+            literal.kind = SW_STATIC_INIT;
+            literal.value = p->nstatic_lets;
+            if (deferred.line) strcpy(literal.text, deferred.text);
+            type = !strcmp(deferred.text, "Self") ? owner : annotation;
+        } else type = SW_TYPE_STRING;
     } else if (!minus && literal.kind == SW_ID &&
                (!strcmp(literal.text, "true") || !strcmp(literal.text, "false"))) {
         type = SW_TYPE_BOOL;
@@ -311,13 +329,6 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             sw_die(literal.line, "expected a literal, call or immediate closure in static let");
         if (closure && annotation < 0 && !deferred.line)
             sw_die(literal.line, "static closure initializer requires a result type");
-        if (!declare) {
-            SwStaticLet *item = sw_static_let(p, owner, member.text);
-            if (!item || !item->init_core) sw_die(member.line, "missing static initializer");
-            sw_emit_static_init(p, item);
-            (void)sw_accept_sym(p, ";");
-            return 1;
-        }
         /* Parse initializer expressions after all files have supplied their types. */
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
@@ -1704,6 +1715,14 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
         for (int j = 0; j < sd->nproto; j++) {
             const char *name = p->protocols[sd->protos[j]].name;
+            if (!strcmp(name, "ExpressibleByStringLiteral")) {
+                for (SwInitializer *init = sd->initializers; init; init = init->next)
+                    if (init->nparams == 1 && !strcmp(init->labels[0], "stringLiteral") &&
+                        init->types[0] == SW_TYPE_STRING)
+                        sd->string_literal_init = init;
+                if (!sd->string_literal_init)
+                    sw_die(sd->decl_line, "'%s' requires init(stringLiteral: String)", sd->name);
+            }
             if (sw_encoding_protocol(name)) sd->codable = 1;
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }

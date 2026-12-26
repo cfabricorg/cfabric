@@ -195,6 +195,10 @@ and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument
 class construction. Typed fields and initializer parameters can also default
 to a payload-free enum case such as `status: Status = .active`. Omitted
 constructor arguments create fresh instances.
+Concrete structs conforming to `ExpressibleByStringLiteral` can implement
+`init(stringLiteral: String)` to convert a plain string literal in a typed
+binding, a static constant or a function argument. Interpolated strings and
+values already bound as `String` do not receive this conversion.
 A struct initializer can delegate with a single `self.init(...)` call.
 The target evaluates field defaults. Cyclic delegation is rejected.
 Struct initializers can overload by argument labels, including `_` and

@@ -487,6 +487,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_STRUCT && v.type == SW_TYPE_STRING && v.string_literal) {
+        SwInitializer *init = p->structs[wt->ref].string_literal_init;
+        if (init) return sw_call_flat(p, init->core, v.w, v.n, want, NULL, 0, line);
+    }
     if (wt->kind == SW_T_SET && v.array_literal) return sw_make_set(p, want, v, line);
     if (want == SW_TYPE_DOUBLE && v.type == SW_TYPE_INT && v.integer_literal) {
         uint16_t fp = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);

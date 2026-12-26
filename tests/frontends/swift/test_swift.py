@@ -1733,6 +1733,31 @@ print(chat.isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_string_literal_initializers():
+    source = """enum Defaults { static let label: ID = "later" }
+struct ID: ExpressibleByStringLiteral {
+    static let first: ID = "hello"
+    static let second: Self = "world"
+    let raw: String
+    init(stringLiteral value: String) { self.raw = "id-" + value }
+}
+func read(_ value: ID) -> String { value.raw }
+let direct: ID = "direct"
+print(ID.first.raw, ID.second.raw, ID.first.raw)
+print(read("arg"), direct.raw)
+print(Defaults.label.raw)
+"""
+    expected = "id-hello id-world id-hello\nid-arg id-direct\nid-later\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for bad in (source.replace(": ExpressibleByStringLiteral", ""),
+                source.replace("stringLiteral value", "other value"),
+                source + 'let text = "plain"; let invalid: ID = text',
+                source + r'let invalid: ID = "value \(1)"'):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_delegating_initializers():
     source = """struct ID {
     let rawValue: String
@@ -2401,6 +2426,7 @@ def run_fast_tier(s2_cases):
     check_discardable_result()
     check_private_setters()
     check_struct_getters()
+    check_string_literal_initializers()
     check_delegating_initializers()
     check_initializer_labels()
     check_enum_nested_types()

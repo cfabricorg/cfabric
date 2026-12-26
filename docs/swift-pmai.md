@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:13` assigns a string literal to a `ProviderID` static constant. |
+| MaiCore | 147 | `AgentModels.swift:41` exceeds the 32-struct limit at `ProviderDescriptor`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -59,8 +59,8 @@ also rejects extensions on a known actor.
    `AgentConversationContext.swift:16` until field layout. The build stops
    before checking the closure's schema edits or resolving the full
    recursive `JSONValue` model. The initializer in `PluginRegistry.swift`
-   also uses default arguments. `AgentModels.swift:13` needs string-literal conversion
-   to `ProviderID`. Other failures include failable initializers,
+   also uses default arguments. The declaration pass accepts the
+   `ProviderID` string literals in `AgentModels.swift`. Other failures include failable initializers,
    raw strings and generic static methods. The computed static getter in
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.

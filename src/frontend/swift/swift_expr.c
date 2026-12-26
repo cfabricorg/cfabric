@@ -1737,8 +1737,11 @@ SwVal sw_primary(SwiftParser *p) {
         sw_next(&p->lex);
         return sw_regex_literal(p, tok);
     }
-    if (tok.kind == SW_STR)
-        return sw_string_literal_expr(p, tok);
+    if (tok.kind == SW_STR) {
+        SwVal value = sw_string_literal_expr(p, tok);
+        value.string_literal = !tok.interp;
+        return value;
+    }
     if (sw_accept_sym(p, "$")) {
         if (p->lex.t.kind != SW_INT || p->lex.t.value > 1)
             sw_die(line, "expected $0 or $1 in a zip predicate");

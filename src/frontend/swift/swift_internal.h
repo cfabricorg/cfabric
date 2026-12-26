@@ -247,7 +247,7 @@ typedef struct {
     unsigned equality_core;
     int pending_layout, laying_out;
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
-    SwInitializer *initializers;
+    SwInitializer *initializers, *string_literal_init;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     unsigned char private_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
@@ -326,7 +326,7 @@ typedef struct {
     int lv_byte_off;        /* byte offset from lv_base */
     int observer_owner, observer_field;
     int integer_literal; /* 0 for expressions, +1 or -1 for literal sign */
-    int array_literal;
+    int string_literal, array_literal;
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
 
