@@ -608,7 +608,7 @@ enum NetOp {
 
     /* Addresses & Typed Memory */
     OP_STACK_ADDR,    /* imm = offset within core's local_mem frame */
-    OP_GLOB_ADDR,     /* imm = byte offset within g_cf.data_arena */
+    OP_GLOB_ADDR,     /* imm = data arena byte offset, aux = initializer destination */
     OP_STR_ADDR,      /* imm = byte offset within g_cf.str_pool */
     OP_CORE_ADDR,     /* imm = core_id -> runtime JIT code pointer */
     OP_MEM_LD,        /* in0 = base, in1 = idx/WIRE_NONE, imm = off, aux = MEM_AUX */
@@ -1559,6 +1559,26 @@ static inline uint32_t cf_code_owner(uint32_t offset) {
 static inline uint32_t cf_global_definition(uint32_t id) {
     while (g_cf.globals[id].replacement) id = g_cf.globals[id].replacement - 1;
     return id;
+}
+
+static inline int32_t cf_global_at_offset(uint32_t offset) {
+    uint32_t lo = 0, hi = g_cf.global_count;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (g_cf.globals[mid].data_off <= offset) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return -1;
+    uint32_t idx = lo - 1;
+    while (idx > 0 && g_cf.globals[idx].data_off == g_cf.globals[lo - 1].data_off &&
+           (g_cf.globals[idx].replacement || g_cf.globals[idx].byte_size == 0)) {
+        idx--;
+    }
+    uint32_t def = cf_global_definition(idx);
+    const GlobalVar *gv = &g_cf.globals[def];
+    if (gv->byte_size == 0 || offset < gv->data_off || offset >= gv->data_off + gv->byte_size)
+        return -1;
+    return (int32_t)def;
 }
 
 static inline bool cf_preemptible_function(const IPCore *core) {

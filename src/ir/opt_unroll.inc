@@ -954,7 +954,7 @@ static void pass_hoist_global_addrs(IPCore *core) {
                 if (jit_win) {
                     elig = 1;
                 } else {
-                    int32_t gid = cf_opt_glob_id((uint32_t)n->imm);
+                    int32_t gid = cf_global_at_offset((uint32_t)n->imm);
                     if (gid >= 0 && g_cf.globals[gid].in_static_bss) elig = 1;
                 }
             }
@@ -982,7 +982,7 @@ static void pass_hoist_global_addrs(IPCore *core) {
         int     n_cand = 0;
         for (uint32_t i = start; i < end && n_cand < 64; i++) {
             if (!s_glob_elig[i] || s_dsp_uses[i] == 0) continue;
-            int32_t gid = obj_bss_win ? cf_opt_glob_id((uint32_t)g_cf.nodes[i].imm) : -1;
+            int32_t gid = obj_bss_win ? cf_global_at_offset((uint32_t)g_cf.nodes[i].imm) : -1;
             int32_t coord = obj_bss_win ? (int32_t)g_cf.globals[gid].static_bss_off : g_cf.nodes[i].imm;
             bool dup = false;
             for (int k = 0; k < n_cand; k++) {
@@ -1020,7 +1020,7 @@ static void pass_hoist_global_addrs(IPCore *core) {
                 uint16_t w = n->in0;
                 if (!s_glob_elig[w] || s_dsp_uses[w] == 0) continue;
                 int32_t w_coord = obj_bss_win
-                    ? (int32_t)g_cf.globals[cf_opt_glob_id((uint32_t)g_cf.nodes[w].imm)].static_bss_off
+                    ? (int32_t)g_cf.globals[cf_global_at_offset((uint32_t)g_cf.nodes[w].imm)].static_bss_off
                     : g_cf.nodes[w].imm;
                 int64_t disp = (int64_t)n->imm + ((int64_t)w_coord - (int64_t)A);
                 uint8_t mk = MEM_AUX_KIND(n->aux);
@@ -1065,7 +1065,7 @@ static void pass_hoist_global_addrs(IPCore *core) {
                     n->in0 != WIRE_NONE && n->in0 >= start && n->in0 < end &&
                     s_glob_elig[n->in0] && s_dsp_uses[n->in0] > 0) {
                     int32_t w_coord = obj_bss_win
-                        ? (int32_t)g_cf.globals[cf_opt_glob_id((uint32_t)g_cf.nodes[n->in0].imm)].static_bss_off
+                        ? (int32_t)g_cf.globals[cf_global_at_offset((uint32_t)g_cf.nodes[n->in0].imm)].static_bss_off
                         : g_cf.nodes[n->in0].imm;
                     int64_t disp = (int64_t)n->imm + ((int64_t)w_coord - (int64_t)best_base);
                     uint8_t mk = MEM_AUX_KIND(n->aux);
@@ -1101,7 +1101,7 @@ static void pass_hoist_global_addrs(IPCore *core) {
                         n.in0 != WIRE_NONE && n.in0 >= start && n.in0 < end &&
                         s_glob_elig[n.in0] && s_dsp_uses[n.in0] > 0) {
                         int32_t w_coord = obj_bss_win
-                            ? (int32_t)g_cf.globals[cf_opt_glob_id((uint32_t)g_cf.nodes[n.in0].imm)].static_bss_off
+                            ? (int32_t)g_cf.globals[cf_global_at_offset((uint32_t)g_cf.nodes[n.in0].imm)].static_bss_off
                             : g_cf.nodes[n.in0].imm;
                         n.imm += w_coord - best_base;
                     }

@@ -538,26 +538,6 @@ static uint8_t opt_eval_width(uint32_t idx, const uint8_t *slot_width) {
 
 static bool s_globals_hoisted = false;
 
-static int32_t cf_opt_glob_id(uint32_t offset) {
-    uint32_t lo = 0, hi = g_cf.global_count;
-    while (lo < hi) {
-        uint32_t mid = lo + (hi - lo) / 2;
-        if (g_cf.globals[mid].data_off <= offset) lo = mid + 1;
-        else hi = mid;
-    }
-    if (!lo) return -1;
-    uint32_t idx = lo - 1;
-    while (idx > 0 && g_cf.globals[idx].data_off == g_cf.globals[lo - 1].data_off &&
-           (g_cf.globals[idx].replacement || g_cf.globals[idx].byte_size == 0)) {
-        idx--;
-    }
-    uint32_t def = cf_global_definition(idx);
-    const GlobalVar *gv = &g_cf.globals[def];
-    if (gv->byte_size == 0 || offset < gv->data_off || offset >= gv->data_off + gv->byte_size)
-        return -1;
-    return (int32_t)def;
-}
-
 static void cf_layout_static_bss(void) {
     static uint8_t s_glob_has_init[MAX_GLOBALS];
     g_cf.static_bss_size = 0;
@@ -573,7 +553,7 @@ static void cf_layout_static_bss(void) {
     uint32_t init_count = 0;
     const GlobalInit *inits = cf_global_initializers(&init_count);
     for (uint32_t i = 0; i < init_count; i++) {
-        int32_t gid = cf_opt_glob_id(inits[i].data_off);
+        int32_t gid = cf_global_at_offset(inits[i].data_off);
         if (gid >= 0) s_glob_has_init[gid] = 1;
     }
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
@@ -623,7 +603,7 @@ static void cf_compute_global_addr_taken(void) {
                 bool direct_mem = (n->op == OP_MEM_LD || n->op == OP_MEM_ST) &&
                                   k == 0 && w != n->in1 && w != n->in2;
                 if (!direct_mem) {
-                    int32_t gid = cf_opt_glob_id((uint32_t)wn->imm);
+                    int32_t gid = cf_global_at_offset((uint32_t)wn->imm);
                     if (gid >= 0) g_cf.globals[gid].addr_taken = 1;
                 }
             }
@@ -659,8 +639,8 @@ static bool mem_bases_disjoint(uint16_t b1, uint16_t idx1, int32_t off1, uint8_t
         if (a1 + (int64_t)w1 <= a2 || a2 + (int64_t)w2 <= a1) return true;
     }
     if (n1->op == OP_GLOB_ADDR && n2->op == OP_GLOB_ADDR) {
-        int32_t g1 = cf_opt_glob_id((uint32_t)n1->imm);
-        int32_t g2 = cf_opt_glob_id((uint32_t)n2->imm);
+        int32_t g1 = cf_global_at_offset((uint32_t)n1->imm);
+        int32_t g2 = cf_global_at_offset((uint32_t)n2->imm);
         if (g1 >= 0 && g2 >= 0) {
             if (g1 != g2) return true;
             if (idx1 == WIRE_NONE && idx2 == WIRE_NONE) {
@@ -672,12 +652,12 @@ static bool mem_bases_disjoint(uint16_t b1, uint16_t idx1, int32_t off1, uint8_t
     }
     if (!s_globals_hoisted && cf_object_batch_is_whole_tu() && !cf_arm64_object_pipeline_active()) {
         if (n1->op == OP_GLOB_ADDR && n2->op != OP_GLOB_ADDR) {
-            int32_t g1 = cf_opt_glob_id((uint32_t)n1->imm);
+            int32_t g1 = cf_global_at_offset((uint32_t)n1->imm);
             if (g1 >= 0 && g_cf.globals[g1].is_static && !g_cf.globals[g1].addr_taken)
                 return true;
         }
         if (n2->op == OP_GLOB_ADDR && n1->op != OP_GLOB_ADDR) {
-            int32_t g2 = cf_opt_glob_id((uint32_t)n2->imm);
+            int32_t g2 = cf_global_at_offset((uint32_t)n2->imm);
             if (g2 >= 0 && g_cf.globals[g2].is_static && !g_cf.globals[g2].addr_taken)
                 return true;
         }

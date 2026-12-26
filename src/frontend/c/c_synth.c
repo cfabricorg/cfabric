@@ -3298,7 +3298,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             if (preinit_scalars && init->sym_kind == INIT_VALUE) continue;
             if (!preinit_scalars && cf_init_is_tls(init->data_off)) continue;
             if (!cf_function_gc_init_live(init->data_off)) continue;
-            uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 0,
+            /* A discarded definition must only initialize its own storage.
+             * Values used by the initializer still resolve through the linker. */
+            uint16_t ga = emit_node(OP_GLOB_ADDR, FLAG_PURE, 1,
                                     WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)init->data_off);
             uint8_t mk = init->mem_kind;
             if (cf_target_8086() && init->sym_kind == INIT_VALUE &&

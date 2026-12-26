@@ -2909,6 +2909,20 @@ static void emit_one_core_x64(IPCore *core) {
             if ((s_win64 || s_image) && !x64_native_object()) {
                 uint32_t off = (uint32_t)n->imm + (cf_link_active() ? g_cf.data_base : 0u);
                 x_mov_fixup64(rd, XFIX_ABS_DATA, off);
+                if (s_win64 && cf_link_active() && !n->aux) {
+                    int32_t id = cf_global_at_offset((uint32_t)n->imm);
+                    if (id >= 0) {
+                        const GlobalVar *var = &g_cf.globals[id];
+                        if (!var->is_static && strncmp(var->name, "__sl_", 5) &&
+                            (var->weak || !var->has_init)) {
+                            /* Keep the symbol and intra-object addend until all
+                             * translation units have published definitions. */
+                            X64Fixup *fx = &s_fixups[s_fix_cnt - 1];
+                            snprintf(fx->extern_name, sizeof(fx->extern_name), "%s", var->name);
+                            fx->target_id = (uint32_t)n->imm - var->data_off;
+                        }
+                    }
+                }
             } else if (x64_native_object()) {
                 x_object_addr(rd, CF_OBJ_GLOBAL, (uint32_t)n->imm);
             } else {
@@ -3740,6 +3754,12 @@ void cf_x64_patch_image_ex(uint64_t text_va, uint64_t data_va, uint64_t string_v
         switch (s_fixups[i].kind) {
         case XFIX_ABS_DATA:
             addr = data_va + s_fixups[i].target_id;
+            if (s_fixups[i].extern_name[0]) {
+                uint32_t base;
+                if (!cf_link_lookup_off(s_fixups[i].extern_name, NULL, &base))
+                    cf_die(0, "missing linked global '%s'", s_fixups[i].extern_name);
+                addr += base;
+            }
             break;
         case XFIX_ABS_STRING:
             addr = strings_in_data ? data_va + s_fixups[i].target_id
@@ -4145,6 +4165,7 @@ int cf_x64_link_objects(void *const *objects, int count, const char *out_path,
                 if (found) {
                     if (fx.kind == XFIX_ABS_EXTERN) {
                         fx.kind = found->is_code ? XFIX_IMAGE_CODE64 : XFIX_ABS_DATA;
+                        fx.extern_name[0] = '\0'; /* already resolved */
                         fx.target_id = found->offset;
                     } else {
                         x64_localize_got(text, final_text_len, fx.patch_off);

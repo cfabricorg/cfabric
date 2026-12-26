@@ -164,13 +164,24 @@ int c(int x) {return b(x);}
     assert "Name: real_fn\n" in symbols and "Name: _real_fn" not in symbols
     assert "Search: Alias" in symbols and "Section: IMAGE_SYM_ABSOLUTE" in symbols
 
-    def entry(path):
+    def text_layout(path):
         image = path.read_bytes()
         pe = struct.unpack_from("<I", image, 60)[0]
         rva = struct.unpack_from("<I", image, pe + 40)[0]
         text = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
         base, _, raw = struct.unpack_from("<III", image, text + 12)
-        return image[raw + rva - base:][:32]
+        return image, pe, raw - base, rva
+
+    def entry(path):
+        image, _, delta, rva = text_layout(path)
+        return image[delta + rva:][:32]
+
+    def export_rvas(path):
+        exports = run([LLVM_READOBJ, "--coff-exports", path]).stdout
+        pairs = re.findall(r"Name: (\w+)\s+RVA: (0x\w+)", exports)
+        rvas = {k: int(v, 16) for k, v in pairs}
+        assert len(rvas) == len(pairs)
+        return rvas
 
     pointers = "int g=4; int *p[600]={" + ",".join(["&g"] * 600) + "};"
     arm = build("aarch64", "pages.dll", pointers, "-shared")
@@ -190,16 +201,25 @@ int c(int x) {return b(x);}
     assert entry(x64).startswith(bytes.fromhex("83 fa 01 0f 85"))
 
     weak, strong = root / "weak.c", root / "strong.c"
-    weak.write_text("int g __attribute__((weak))=7;")
-    strong.write_text("int g=42;")
+    weak.write_text("int g __attribute__((weak))=7; int weak_read(void){return g;}")
+    strong.write_text("int g=42; int strong_read(void){return g;}")
+    caller = root / "caller.c"
+    caller.write_text("extern int g; int via_extern(void){return g;}")
     for inputs in ((weak, strong), (strong, weak)):
         dll = root / "link.dll"
-        p = run([CFABRIC, "--target=x86_64-windows", "--link", "-shared", *inputs, "-o", dll])
+        p = run([CFABRIC, "--target=x86_64-windows", "--link", "-shared", *inputs, caller, "-o", dll])
         assert p.returncode == 0, p.stderr
-        assert run([LLVM_READOBJ, "--coff-exports", dll]).stdout.count("Name: g\n") == 1
+        rvas = export_rvas(dll)
+        image, pe, delta, _ = text_layout(dll)
+        base = struct.unpack_from("<Q", image, pe + 48)[0]
+        address = struct.pack("<Q", base + rvas["g"])
+        for name in ("weak_read", "strong_read", "via_extern"):
+            start = delta + rvas[name]
+            assert address in image[start:start+12], name
+        # Three readers and only the winning initializer address this storage.
+        assert image.count(address) == 4
     weak.write_text("int __attribute__((weak)) f(void){return 11;}")
     strong.write_text("int f(void){return 22;}")
-    caller = root / "caller.c"
     caller.write_text("int f(void); int use(void){return f();}")
     for target in ("i386-linux", "i386-windows"):
         p = run([CFABRIC, "--target=" + target, "--link", "-shared", strong, strong, "-o", dll])
@@ -207,13 +227,9 @@ int c(int x) {return b(x);}
     for inputs in ((weak, strong), (strong, weak)):
         p = run([CFABRIC, "--target=i386-windows", "--link", "-shared", *inputs, caller, "-o", dll])
         assert p.returncode == 0, p.stderr
-        exports = run([LLVM_READOBJ, "--coff-exports", dll]).stdout
-        rvas = {k: int(v, 16) for k, v in re.findall(r"Name: (\w+)\s+RVA: (0x\w+)", exports)}
-        image = dll.read_bytes()
-        pe = struct.unpack_from("<I", image, 60)[0]
-        text = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
-        base, _, raw = struct.unpack_from("<III", image, text + 12)
-        fn, use = (raw + rvas[name] - base for name in ("f", "use"))
+        rvas = export_rvas(dll)
+        image, _, delta, _ = text_layout(dll)
+        fn, use = (delta + rvas[name] for name in ("f", "use"))
         assert bytes.fromhex("b8 16 00 00 00") in image[fn:fn+40]
         call = image.index(b"\xe8", use, use + 40)
         assert call + 5 + struct.unpack_from("<i", image, call + 1)[0] == fn
