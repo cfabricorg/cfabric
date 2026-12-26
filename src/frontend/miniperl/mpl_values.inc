@@ -263,24 +263,17 @@ static char *class_name(V v) {
 );
 
 static const char mpl_lines[] = MPL_C(
+static char *line_buf;
+static size_t line_cap;
 static V read_line(FILE *fp) {
-    size_t n = 0, cap = 128;
-    int c = fgetc(fp);
-    if (c < 0) return 0;
-    char *s = take(cap);
-    while (c >= 0) {
-        if (n + 1 == cap) {
-            cap *= 2;
-            char *next = take(cap);
-            memcpy(next, s, n);
-            s = next;
-        }
-        s[n++] = c;
-        if (c == '\n') break;
-        c = fgetc(fp);
+    V n = getline(&line_buf, &line_cap, fp);
+    if (n < 0) {
+        free(line_buf);
+        line_buf = 0;
+        line_cap = 0;
+        return 0;
     }
-    s[n] = 0;
-    return (V)s;
+    return (V)memcpy(take(n+1), line_buf, n+1);
 }
 );
 

@@ -569,6 +569,7 @@ static void mpl_dynamic_program(MplProgram *p) {
                        "for(int i=1;i<argc;i++)push(&a_ARGV,string(argv[i]));\n");
     else mpl_add(&code, "int main(void){\n");
     if (d.body.len) mpl_add(&code, d.body.data);
+    if (d.lines) mpl_add(&code, "free(line_buf);");
     mpl_add(&code, "release();return 0;}\n");
     cf_compile_pipeline(code.data);
 }
