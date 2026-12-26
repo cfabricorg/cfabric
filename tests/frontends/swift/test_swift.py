@@ -637,6 +637,32 @@ print(await Runtime.shared.sources.index.add(1), await Runtime.shared.sources.in
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
+def check_nested_actor_types():
+    source = """actor Runtime {
+    struct PID { let id: Int; func number() -> Int { id } }
+    final class Family {
+        let root: PID
+        init(root: PID) { self.root = root }
+        func read() -> Int { root.number() }
+    }
+    func make(_ n: Int) -> Int { Family(root: PID(id: n)).read() }
+}
+struct PID { let other: Int }
+let value: Runtime.Family = Runtime.Family(root: Runtime.PID(id: 12))
+let runtime = Runtime()
+print(value.read(), await runtime.make(17))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "12 17\n", (r.stdout, r.stderr)
+    source = """actor A {
+    final class Box<T> { var v: T; init(_ n: T) { self.v = n } }
+}
+let b = A.Box(8)
+print(b.v)"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3572,6 +3598,7 @@ def run_fast_tier(s2_cases):
     check_actor_registry()
     check_actor_init_defaults()
     check_actor_children()
+    check_nested_actor_types()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

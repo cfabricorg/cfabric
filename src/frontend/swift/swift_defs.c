@@ -2023,6 +2023,8 @@ static void sw_defer_class_member(SwiftParser *p, SwFunc *m, const char *name, i
 static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
     if (cd->from_generic) return;
     SwLexer saved = p->lex;
+    int outer = p->type_scope;
+    if (strchr(cd->name, '.')) p->type_scope = cd->type_id;
     for (int i = cd->has_init ? -1 : 0; i < cd->nmethods; i++) {
         SwFunc *m = i < 0 ? &cd->init : &cd->methods[i];
         if (m->is_generic || m->is_getter) continue;
@@ -2045,6 +2047,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         sw_expect_sym(p, "{");
     }
     p->lex = saved;
+    p->type_scope = outer;
 }
 
 /* A constant can inherit its type from a later declaration, including
@@ -2559,7 +2562,9 @@ void sw_class_def(SwiftParser *p) {
     sw_next(&p->lex);                       /* class */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a class name");
     char cname[48];
-    snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+    int outer = p->type_scope;
+    if (outer) sw_static_name(cname, sizeof(cname), sw_scope_name(p), &p->lex.t);
+    else snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
     if (sw_class_find(p, cname) || sw_struct_find(p, cname) ||
         sw_enum_find(p, cname) || sw_actor_find(p, cname) ||
         sw_gen_type_find(p, cname))
@@ -2578,6 +2583,7 @@ void sw_class_def(SwiftParser *p) {
     p->class_count++;
     if (sw_accept_sym(p, ":"))
         sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
+    if (outer) p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
@@ -2666,6 +2672,7 @@ void sw_class_def(SwiftParser *p) {
     (void)sw_accept_sym(p, ";");
     if (!cd->has_init && cd->default_mask != (1u << cd->nfields) - 1)
         sw_die(line, "class '%s' requires an explicit init", cd->name);
+    p->type_scope = outer;
 }
 
 
@@ -2842,16 +2849,30 @@ void sw_actor_def(SwiftParser *p) {
                                ac->alias_types, SW_MAX_TYPEALIASES);
             continue;
         }
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
-            int sline = p->lex.t.line;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
             sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID) sw_die(sline, "expected a struct name");
-            char nested[48];
-            sw_static_name(nested, sizeof(nested), ac->name, &p->lex.t);
-            sw_next(&p->lex);
-            if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
-                sw_die(sline, "only generic structs are supported inside actors");
-            sw_declare_generic_type(p, 1, nested, sline);
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class"))
+                sw_die(p->lex.t.line, "expected class after final");
+        }
+        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "class") ||
+                                       !strcmp(p->lex.t.text, "struct"))) {
+            int is_class = !strcmp(p->lex.t.text, "class");
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind != SW_ID) sw_die(look.line, "expected a nested type name");
+            SwToken name = look.t;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "<")) {
+                char nested[48];
+                sw_static_name(nested, sizeof(nested), ac->name, &name);
+                p->lex = look;
+                sw_declare_generic_type(p, is_class ? 3 : 1, nested, name.line);
+            } else {
+                if (ac->nnested == SW_MAX_FIELDS) sw_die(line, "too many nested actor types");
+                ac->nested[ac->nnested++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+                if (is_class) sw_class_def(p);
+                else sw_struct_def(p);
+            }
             continue;
         }
         if (p->lex.t.kind == SW_ID &&
@@ -3535,7 +3556,9 @@ void sw_class_functions(SwiftParser *p) {
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a class name");
     char cname[48];
-    snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
+    int outer = p->type_scope;
+    if (outer) sw_static_name(cname, sizeof(cname), sw_scope_name(p), &p->lex.t);
+    else snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
     SwClass *cd = sw_class_find(p, cname);
     if (!cd) sw_die(line, "undeclared class '%s'", cname);
     sw_next(&p->lex);
@@ -3544,6 +3567,7 @@ void sw_class_functions(SwiftParser *p) {
                !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
             sw_next(&p->lex);
     }
+    if (outer) p->type_scope = cd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
@@ -3609,6 +3633,7 @@ void sw_class_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    p->type_scope = outer;
 }
 
 

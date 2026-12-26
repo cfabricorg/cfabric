@@ -604,8 +604,8 @@ S2 additions:
   also receive strings, UUIDs and file URLs. String arguments are copied
   before sending. A parameter such as `Value: Encodable` checks the
   supported encoding subset. Labeled arguments with `nil` defaults can
-  be omitted before a required argument. An actor can declare a nested
-  generic struct such as `Entry<Value: Encodable>: Encodable`. Use
+  be omitted before a required argument. Actors can declare nested structs
+  and classes, including generic types such as `Entry<Value: Encodable>: Encodable`. Use
   `Entry` inside the actor and `Log.Entry` outside it. CFabric checks
   the concrete fields for encoding support when specializing the struct.
   Generic stored fields can refer to later types such as `Context?`

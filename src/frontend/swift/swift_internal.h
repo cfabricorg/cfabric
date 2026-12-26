@@ -435,6 +435,8 @@ typedef struct {
     uint32_t shared_off[SW_MAX_FIELDS];
     char child_name[SW_MAX_FIELDS][48];
     int child_line[SW_MAX_FIELDS];
+    int nnested;
+    SwSave nested[SW_MAX_FIELDS];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
     /* Each specialized method has its own mailbox ID and type bindings. */
