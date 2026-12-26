@@ -2761,6 +2761,7 @@ const CfScratch cf_scratch_opt[] = {
     CF_SCRATCH_ENTRY(s_dsp_uses),
     CF_SCRATCH_ENTRY(s_dce_wr_next),
     CF_SCRATCH_ENTRY(s_dce_stack),
+    CF_SCRATCH_ENTRY(s_demand),
     CF_SCRATCH_ENTRY(g_cf_node_heat),
     CF_SCRATCH_ENTRY(s_inl_buf),
     CF_SCRATCH_ENTRY(s_caller_map),

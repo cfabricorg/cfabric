@@ -53,6 +53,39 @@ int main(void) { printf("%d %d %d\n", loop(0), loop(3), loop(4)); return 0; }
 """, "5 12 24\n")
 
 
+def test_calls():
+    before, after = compare(r"""
+#include <stdio.h>
+static int change(int a, int b) { printf("%d\n", a); return b * 42; }
+static int pure(int n) { return n * n + 10; }
+static int produce(void) { puts("effect"); return 17; }
+int main(int argc, char **argv) {
+    change(argc, argc * 13);
+    pure(produce());
+    return 0;
+}
+""", "1\neffect\n")
+    assert "core=pure" in before and "core=pure" not in after
+    assert "val=42" in before and "val=42" not in after
+    assert "val=13" in before and "val=13" not in after
+    compare(r"""
+#include <stdio.h>
+static int x;
+static int effect(int a) { x += a; return a * 7; }
+static int (*volatile fp)(int) = effect;
+static void store(int *p) { *p = 13; }
+int main(void) {
+    int y = 0;
+    effect(2);
+    int v = fp(3);
+    store(&y);
+    printf("%d %d %d\n", x, v, y);
+    return 0;
+}
+""", "5 21 13\n")
+
+
 if __name__ == "__main__":
     test_slots()
+    test_calls()
     print("Demand tests passed")
