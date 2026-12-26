@@ -43,7 +43,7 @@ fn main() -> i32 {
             "std_detect": "pub fn code() -> i32 { libc::value() + alloc::add() }",
             "cfg-if": "#[macro_export] macro_rules! result { () => { 1 } }",
             "libc": "pub fn value() -> i32 { 40 }",
-            "unwind": "extern crate libc; pub fn code() -> i32 { libc::value() + 1 }",
+            "unwind": "extern crate libc; pub fn code() -> i32 { crate::libc::value() + 1 }",
             "std": "extern crate unwind as unw; pub fn answer() -> i32 { unw::code() + cfg_if::result!() + std_detect::code() - hashbrown::code() }",
         }.items():
             directory = lib / name / "src"
