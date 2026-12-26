@@ -74,7 +74,8 @@ typedef struct { uint8_t *buf; uint32_t size, cap, cursor; X64Ptr *ptrs; uint32_
 static void *x64grow(void *p, uint32_t *cap, uint32_t need, size_t item) {
     if (need <= *cap) return p;
     uint32_t n = *cap ? *cap : 16;
-    while (n < need) n *= 2;
+    while (n < need) n = n > UINT32_MAX / 2 ? need : n * 2;
+    if (n > SIZE_MAX / item) cf_die(0, "x86-64 object buffer too large");
     void *q = realloc(p, (size_t)n * item);
     if (!q) cf_die(0, "cannot allocate x86-64 object buffer");
     *cap = n;
@@ -82,6 +83,7 @@ static void *x64grow(void *p, uint32_t *cap, uint32_t need, size_t item) {
 }
 static uint32_t x64append(uint8_t **buf, uint32_t *len, uint32_t *cap,
                           const void *src, uint32_t n) {
+    if (n > UINT32_MAX - *len) cf_die(0, "x86-64 section too large");
     *buf = x64grow(*buf, cap, *len + n, 1);
     uint32_t at = *len;
     if (n) memcpy(*buf + at, src, n);
@@ -102,8 +104,7 @@ static char *x64strdup(const char *s) {
 
 static void x64_need(X64DataBuild *d, uint32_t limit) {
     if (limit <= d->size) return;
-    d->buf = realloc(d->buf, limit ? limit : 1);
-    if (!d->buf) cf_die(0, "cannot allocate x86-64 data");
+    d->buf = x64grow(d->buf, &d->cap, limit, 1);
     memset(d->buf + d->size, 0, limit - d->size);
     d->size = limit;
 }
