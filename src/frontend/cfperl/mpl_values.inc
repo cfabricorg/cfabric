@@ -1,6 +1,6 @@
 /* C source compiled by CFabric for programs with dynamic values. Small
  * integers are immediate. Zero means undef. Aligned pointers name immutable byte spans.
- * A pointer tagged with bit 1 holds a reference to a hash object.
+ * Aligned references use tag 2 for hash objects and 6 for queues.
  * The program owns a pool so values survive collection growth and getline. */
 #define MPL_C(...) #__VA_ARGS__ "\n"
 static const char mpl_values[] =
@@ -446,7 +446,7 @@ static const char mpl_objects[] = MPL_C(
 typedef struct { Map fields; V package; } Object;
 static V new_object(void) { return (V)take(sizeof(Object)) + 2; }
 static Object *object(V v) {
-    if ((v & 3) != 2) {
+    if ((v & 7) != 2) {
         fputs("Expected a hash reference\n", stderr);
         exit(255);
     }
@@ -1039,6 +1039,94 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 );
 #undef MPL_COUNT_RECORDS
 
+/* Thread::Queue owns a FIFO of copied scalars. Each entry is a page:
+ * after removal it belongs to the consumer, independent of both the
+ * producer's lifetime and the queue. Link batches under a single lock. */
+static const char mpl_queues[] =
+    "#include <pthread.h>\n"
+    MPL_C(
+typedef struct Item { Page page; struct Item *next; V value; Str str; } Item;
+typedef struct Queue {
+    pthread_mutex_t lock;
+    Item *head, *tail;
+    struct Queue *next;
+} Queue;
+static MPL_TLS Queue *queues;
+static V new_queue(void) {
+    Queue *q = take(sizeof(Queue));
+    if (pthread_mutex_init(&q->lock, 0)) exit(2);
+    q->next = queues;
+    queues = q;
+    return (V)q + 6;
+}
+static Queue *queue_ref(V v) {
+    if ((v & 7) != 6) { fprintf(stderr,"expected a Thread::Queue object\n"); exit(2); }
+    return (Queue *)(v-6);
+}
+static V enqueue(V id, V *values, size_t n) {
+    Queue *q = queue_ref(id);
+    Item *first = 0, *last = 0;
+    for (size_t i = 0; i < n; i++) {
+        V v = values[i];
+        if ((v & 3) == 2) { fprintf(stderr,"queues require scalar values\n"); exit(2); }
+        Str *s = v && !(v & 1) ? (Str *)v : 0;
+        size_t len = s ? s->len : 0;
+        if (len > (size_t)-1-sizeof(Item)) exit(1);
+        Item *item = malloc(sizeof(Item)+len);
+        if (!item) exit(1);
+        item->next = 0;
+        item->value = v;
+        if (s) {
+            item->str.ptr = (char *)(item+1);
+            item->str.len = len;
+            memcpy(item+1, s->ptr, len);
+            item->value = (V)&item->str;
+        }
+        if (last) last->next = item;
+        else first = item;
+        last = item;
+    }
+    if (first) {
+        pthread_mutex_lock(&q->lock);
+        if (q->tail) q->tail->next = first;
+        else q->head = first;
+        q->tail = last;
+        pthread_mutex_unlock(&q->lock);
+    }
+    return 0;
+}
+static V dequeue_nb(V id, V *dest, size_t n) {
+    Queue *q = queue_ref(id);
+    V first = 0;
+    pthread_mutex_lock(&q->lock);
+    for (size_t i = 0; i < n; i++) {
+        Item *item = q->head;
+        if (item) {
+            q->head = item->next;
+            if (!q->head) q->tail = 0;
+            item->page.prev = pages;
+            pages = &item->page;
+            if (!i) first = item->value;
+        }
+        if (dest) dest[i] = item ? item->value : 0;
+    }
+    pthread_mutex_unlock(&q->lock);
+    return first;
+}
+static void finish_queues(void) {
+    while (queues) {
+        Queue *q = queues;
+        queues = q->next;
+        pthread_mutex_destroy(&q->lock);
+        while (q->head && !MPL_NO_FREE) {
+            Item *item = q->head;
+            q->head = item->next;
+            free(item);
+        }
+    }
+}
+);
+
 /* Each worker owns a value arena, regex caches and a line buffer. Calls copy
  * the argument vector before launch. Immutable strings remain valid until
  * the parent joins its children, including during normal program shutdown. */
@@ -1075,7 +1163,7 @@ static V start_job(V (*fn)(V, V *), V n, V *args, Array *tail, void *pattern) {
     job->args = take((job->n+1)*sizeof(V));
     for (V i = 0; i < job->n; i++) {
         V v = i < n ? args[i] : tail->items[i-n];
-        if ((v & 3) == 2) { fprintf(stderr,"threads require scalar arguments\n"); exit(2); }
+        if ((v & 7) == 2) { fprintf(stderr,"threads require scalar arguments\n"); exit(2); }
         job->args[i] = v;
     }
     job->id = integer(++sequence);
@@ -1119,6 +1207,7 @@ static V join_job(V id) {
 }
 static void finish_jobs(void) {
     while (pending) join_job(pending->id);
+    MPL_FINISH_QUEUES();
 }
 );
 

@@ -1571,7 +1571,8 @@ static void mpl_directive(MplLex *lex, MplProgram *out, MplModules *modules,
                    memchr(token.text.ptr, 0, token.text.len)))
         mpl_die(token.line, "require expects a module name or constant file path");
     mpl_next(lex);
-    if (use && MPL_IS(token.text, "threads")) {
+    if (use && (MPL_IS(token.text, "threads") || MPL_IS(token.text, "Thread::Queue"))) {
+        if (MPL_IS(token.text, "Thread::Queue")) out->queues = true;
         mpl_expect_sym(lex, ";");
         lex->dynamic = out->threads = true;
         return;

@@ -706,6 +706,41 @@ def check(tmp):
         $words[0] = "changed";
         print $b->join(), " ", $a->join();
     """, "81 test:a-b")
+    # Batch operations keep the index and its value together. The
+    # parent's reads happen after both producer arenas are released.
+    run("thread_queue", r"""
+        use threads;
+        use Thread::Queue;
+        sub consume {
+            my ($work, $done) = @_;
+            while (1) {
+                my ($i, $v) = $work->dequeue_nb(2);
+                if (!defined($i)) { last; }
+                $done->enqueue($i, $v . "!");
+            }
+            return 1;
+        }
+        my $work = Thread::Queue->new(0, "a", 1, "b");
+        my $done = Thread::Queue->new();
+        my $n = 2;
+        while ($n < 80) {
+            $work->enqueue($n, $n);
+            $n++;
+        }
+        my $a = threads->create("consume", $work, $done);
+        my $b = threads->create("consume", $work, $done);
+        print $a->join(), $b->join();
+        my @values;
+        while (1) {
+            my ($i, $v) = $done->dequeue_nb(2);
+            if (!defined($i)) { last; }
+            $values[$i] = $v;
+        }
+        print @values;
+        $done->enqueue("last", "unread");
+        print $done->dequeue_nb();
+        print defined($work->dequeue_nb()) ? "extra" : "empty";
+    """, "11a!b!" + "".join(f"{i}!" for i in range(2, 80)) + "lastempty")
     run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
     run("thread_append", r"""
         use threads;

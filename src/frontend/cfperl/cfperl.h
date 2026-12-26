@@ -132,7 +132,7 @@ typedef struct {
     unsigned nimports;
     MplStmt **top;
     unsigned ntop;
-    bool dynamic, threads;
+    bool dynamic, threads, queues;
 } MplProgram;
 
 /* --- diagnostics ---------------------------------------------------------- */

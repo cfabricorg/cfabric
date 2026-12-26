@@ -298,6 +298,26 @@ static const char *mpl_thread_create(MplDynamic *d, MplExpr *e) {
 }
 
 static const char *mpl_method(MplDynamic *d, MplExpr *e) {
+    if (g_unit.prog->queues) {
+        bool create = MPL_IS(e->text, "new") && e->a->kind == MPL_E_STR && MPL_IS(e->a->text, "Thread::Queue");
+        if (MPL_IS(e->text, "dequeue_nb") && !e->nargs)
+            return mpl_fmt("dequeue_nb(%s,0,1)", mpl_value(d, e->a));
+        if (create || MPL_IS(e->text, "enqueue")) {
+            if (create && !e->nargs) return "new_queue()";
+            unsigned k = d->serial++;
+            MplCode call = {0};
+            mpl_add(&d->body, mpl_fmt("V queue%u,items%u[%u];\n", k, k, e->nargs ? e->nargs : 1));
+            mpl_add(&call, mpl_fmt("(queue%u=%s,", k, create ? "new_queue()" : mpl_value(d, e->a)));
+            for (unsigned i = 0; i < e->nargs; i++) {
+                if (mpl_is_list(e->args[i])) mpl_die(e->line, "queue arguments must be scalars");
+                mpl_add(&call, mpl_fmt("items%u[%u]=%s,", k, i, mpl_value(d, e->args[i])));
+            }
+            mpl_add(&call, mpl_fmt("enqueue(queue%u,items%u,%u)", k, k, e->nargs));
+            if (create) mpl_add(&call, mpl_fmt(",queue%u", k));
+            mpl_add(&call, ")");
+            return call.data;
+        }
+    }
     if (g_unit.prog->threads) {
         if (MPL_IS(e->text, "create") && e->a->kind == MPL_E_STR && MPL_IS(e->a->text, "threads"))
             return mpl_thread_create(d, e);
@@ -1096,6 +1116,18 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         MplExpr *e = s->e;
         switch (s->kind) {
         case MPL_S_DECL:
+            if (g_unit.prog->queues && e && e->kind == MPL_E_METHOD && MPL_IS(e->text, "dequeue_nb") &&
+                e->nargs == 1 && e->args[0]->kind == MPL_E_NUM && e->args[0]->num == s->nnames) {
+                unsigned k = d->serial++;
+                mpl_add(out, mpl_fmt("V batch%u[%u];dequeue_nb(%s,batch%u,%u);\n",
+                                     k, s->nnames, mpl_value(d, e->a), k, s->nnames));
+                for (unsigned j = 0; j < s->nnames; j++) {
+                    if (s->names[j].ptr[0] != '$') mpl_die(s->line, "dequeue_nb expects scalar destinations");
+                    mpl_declare(d, s->names[j], global);
+                    mpl_add(out, mpl_fmt("%s=batch%u[%u];\n", mpl_name(d, s->names[j], '$'), k, j));
+                }
+                break;
+            }
             for (unsigned j = 0; j < s->nnames; j++) {
                 CfStr var = s->names[j];
                 mpl_declare(d, var, global);
@@ -1356,7 +1388,12 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.format_lines) mpl_add(&code, mpl_format_lines);
     if (p->threads || d.count_pattern) mpl_add(&code, "static MPL_TLS void *inherited_pattern;\n");
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
-    if (p->threads) mpl_add(&code, mpl_threads);
+    if (p->threads) {
+        if (p->queues) mpl_add(&code, mpl_queues);
+        mpl_add(&code, p->queues ? "#define MPL_FINISH_QUEUES() finish_queues()\n" :
+                                   "#define MPL_FINISH_QUEUES() ((void)0)\n");
+        mpl_add(&code, mpl_threads);
+    }
     if (p->threads && d.count_pattern) mpl_add(&code, mpl_job_pattern);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);
