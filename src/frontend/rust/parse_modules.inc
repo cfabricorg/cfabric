@@ -13,6 +13,7 @@ enum {
     RS_MG_ITEM_STRUCT,
     RS_MG_ITEM_ENUM,
     RS_MG_ITEM_CONST,
+    RS_MG_ITEM_FOREIGN_STATIC,
     RS_MG_ITEM_TRAIT,
     RS_MG_ITEM_MODULE,
     RS_MG_ITEM_ALIAS
@@ -1057,6 +1058,17 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                         continue;
                     }
                     (void)mforeign_safe(&lex);
+                    if (mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "static")) {
+                        madv(&lex);
+                        (void)mmatch(&lex, RS_TOK_MUT);
+                        RsTok name = mexpect_tok(&lex, RS_TOK_ID, "foreign static name");
+                        mexpect_tok(&lex, RS_TOK_COLON, "':' after foreign static name");
+                        if (enabled)
+                            mg_add_decl(mod, module_id, name.text, name.text_len,
+                                        RS_MG_ITEM_FOREIGN_STATIC, access, name.span.line, name.span.col, -1);
+                        mskip_to_semi(&lex);
+                        continue;
+                    }
                     mexpect_tok(&lex, RS_TOK_FN, "foreign function");
                     RsTok name = mexpect_tok(&lex, RS_TOK_ID, "foreign function name");
                     if (enabled)

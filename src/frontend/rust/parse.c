@@ -4804,6 +4804,14 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                         push_struct(p->mod, opaque);
                         continue;
                     }
+                    if (mg_text_eq(cur(p)->text, cur(p)->text_len, "static")) {
+                        advance(p);
+                        (void)match(p, RS_TOK_MUT);
+                        RsTok name = expect(p, RS_TOK_ID);
+                        cf_micro_diag_error_at(name.span.line, name.span.col,
+                                               "unsupported foreign static '%.*s'",
+                                               (int)name.text_len, name.text);
+                    }
                     /* Opaque types have no calling convention. Validate
                      * the ABI for each active function before lowering. */
                     if (!mg_text_eq(abi.text, abi.text_len, "C")) {

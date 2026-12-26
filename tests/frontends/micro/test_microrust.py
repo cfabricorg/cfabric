@@ -1937,6 +1937,16 @@ def test_env_macro():
 
 def test_opaque_types():
     run_rs("""
+        unsafe extern "C" {
+            #[cfg(any())] pub static value: i32;
+            #[cfg(any())] pub static mut other: i32;
+            safe fn abs(x: i32) -> i32;
+        }
+        fn main() -> i32 { abs(-42) - 42 }
+    """)
+    error = run_rs('unsafe extern "C" { static mut counter: i32; } fn main() {}', expect_fail=True)
+    assert "unsupported foreign static 'counter'" in error, error
+    run_rs("""
         unsafe extern "Rust" {
             type Handle;
             #[cfg(any())] fn unused();
