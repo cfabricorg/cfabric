@@ -160,6 +160,23 @@ int main(void) {
     return 0;
 }
 """,
+    "14_f64_pairs": r"""
+#include <stdio.h>
+void scale(double *a, double k) {
+    a[0] *= k; a[1] *= k;
+    a[2] = k - a[2]; a[3] = k - a[3];
+}
+void shared(double *a, double *b) {
+    a[0] += 1; b[1] = a[0] + b[1];
+}
+int main(void) {
+    double a[4] = {1,2,3,4};
+    scale(a, 2);
+    shared(a,a);
+    printf("%.0f %.0f %.0f %.0f\n", a[0], a[1], a[2], a[3]);
+    return 0;
+}
+""",
 }
 
 BENCHMARK_CODE = r"""

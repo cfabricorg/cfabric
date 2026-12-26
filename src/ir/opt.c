@@ -2212,6 +2212,61 @@ static bool cf_opt_skip_pass(const char *list, const char *name) {
     return false;
 }
 
+/* Pair two adjacent in-place double updates with the same scalar operand.
+ * The two loads and arithmetic results must be private to these stores.
+ * Restrict the intervening instructions to constants and register reads:
+ * moving the second load ahead of an aliasing store would be observable. */
+static bool pair_f64_updates(uint32_t first, uint32_t end, uint32_t *last, uint16_t *splat) {
+    uint16_t w[6];
+    int count = 0;
+    for (uint32_t j = first; j < end && count < 6; j++) {
+        const Node *n = &g_cf.nodes[j];
+        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP || n->op == OP_CONST ||
+            n->op == OP_FFLOP_RD) continue;
+        if (count % 3 == 1) {
+            if ((n->op != OP_FADD && n->op != OP_FSUB && n->op != OP_FMUL) ||
+                (n->flags & FLAG_F32) || s_dsp_uses[j] != 1) return false;
+        } else {
+            bool load = count % 3 == 0;
+            if (n->op != (load ? OP_MEM_LD : OP_MEM_ST) || n->in1 != WIRE_NONE ||
+                MEM_AUX_KIND(n->aux) != MEM_F64 || cf_mem_is_volatile(n) ||
+                (load && s_dsp_uses[j] != 1)) return false;
+            if (n->in0 != g_cf.nodes[first].in0 ||
+                (int64_t)n->imm != (int64_t)g_cf.nodes[first].imm + (count >= 3 ? 8 : 0))
+                return false;
+        }
+        w[count++] = (uint16_t)j;
+    }
+    if (count != 6) return false;
+    Node *x = &g_cf.nodes[w[1]], *y = &g_cf.nodes[w[4]];
+    if (x->op != y->op || g_cf.nodes[w[2]].in2 != w[1] || g_cf.nodes[w[5]].in2 != w[4])
+        return false;
+    bool left = x->in0 == w[0] && y->in0 == w[3] && x->in1 == y->in1;
+    bool right = x->in1 == w[0] && y->in1 == w[3] && x->in0 == y->in0;
+    if (!left && !right) return false;
+
+    uint16_t scalar = left ? x->in1 : x->in0;
+    uint8_t op = x->op == OP_FMUL ? OP_VMUL : x->op == OP_FSUB ? OP_VSUB : OP_VADD;
+    uint8_t fp = FLAG_FLOAT | FLAG_PURE;
+    Node *load = &g_cf.nodes[first];
+    load->op = OP_VLOAD;
+    load->aux = VEC_F64x2;
+    if (*splat != WIRE_NONE && g_cf.nodes[*splat].in0 == scalar) {
+        x->flags |= FLAG_DEAD;
+    } else {
+        *x = (Node){OP_VSPLAT, fp, REG_NONE, VEC_F64x2, scalar, WIRE_NONE, WIRE_NONE, 0, 0};
+        *splat = w[1];
+    }
+    *y = (Node){op, fp, REG_NONE, VEC_F64x2, left ? w[0] : *splat,
+                left ? *splat : w[0], WIRE_NONE, 0, 0};
+    g_cf.nodes[w[2]].flags |= FLAG_DEAD;
+    g_cf.nodes[w[3]].flags |= FLAG_DEAD;
+    g_cf.nodes[w[5]] = (Node){OP_VSTORE, 0, REG_NONE, VEC_F64x2, load->in0,
+                              WIRE_NONE, w[4], 0, load->imm};
+    *last = w[5];
+    return true;
+}
+
 /* ARM64 stores two neighbouring words with one stp, but only when nothing sits
  * between the stores.  Initializers read `st; const; st; const; ...`, so move
  * the constant of every second store above the first of its pair. */
@@ -2232,10 +2287,18 @@ static void pass_pair_const_stores(IPCore *core) {
         for (int k = 0; k < 3; k++)
             if (in[k] != WIRE_NONE && in[k] >= start && in[k] < end && s_dsp_uses[in[k]] < 2) s_dsp_uses[in[k]]++;
     }
+    uint16_t splat = WIRE_NONE;
+    bool widen = !CF_DEBUG && cf_bulk_mem_ok() && !(g_cf.cli_flags & CLI_DENSITY);
     uint32_t live[3];
     int have = 0;
     for (uint32_t i = start; i < end; i++) {
         if ((g_cf.nodes[i].flags & FLAG_DEAD) || g_cf.nodes[i].op == OP_NOP) continue;
+        if (widen && g_cf.nodes[i].op == OP_MEM_LD &&
+            MEM_AUX_KIND(g_cf.nodes[i].aux) == MEM_F64 && pair_f64_updates(i, end, &i, &splat)) {
+            have = 0;
+            continue;
+        }
+        splat = WIRE_NONE; /* Only share a broadcast across consecutive pairs. */
         if (have == 3) { live[0] = live[1]; live[1] = live[2]; have = 2; }
         live[have++] = i;
         if (have < 3) continue;
