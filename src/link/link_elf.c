@@ -3,6 +3,7 @@
  * ========================================================================== */
 #include "link_private.h"
 
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -374,10 +375,14 @@ static bool parse_archive(const uint8_t *d, size_t size, const char *label,
 uint8_t *cf_link_read_bytes(const char *path, size_t *size, char *err, size_t errcap) {
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(err, errcap, "%s: cannot open", path); return NULL; }
-    fseek(f, 0, SEEK_END);
-    long len = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (len < 0) { fclose(f); snprintf(err, errcap, "%s: cannot stat", path); return NULL; }
+    struct stat st;
+    if (fstat(fileno(f), &st) || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (uintmax_t)st.st_size >= SIZE_MAX) {
+        fclose(f);
+        snprintf(err, errcap, "%s: cannot determine input size", path);
+        return NULL;
+    }
+    size_t len = (size_t)st.st_size;
     uint8_t *buf = malloc((size_t)len + 1);
     if (!buf) { fclose(f); snprintf(err, errcap, "%s: out of memory", path); return NULL; }
     if (len && fread(buf, 1, (size_t)len, f) != (size_t)len) {
