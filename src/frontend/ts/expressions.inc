@@ -951,14 +951,14 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
         if (after.token.kind == TS_FUNCTION && peek_kind(p) == '*')
             ts_die(first.line, "native async generators are unsupported");
         uint32_t id = g_cf.core_count;
-        TsValue fn = inline_closure(p);
+        TsValue fn = make_inline_closure(p, true);
         functions[id].async = true;
         p->has_handlers = true;
         lhs = call_builtin(p, CF_STR_LIT("__cf_ts_async_closure"), TS_TYPE_ANY, &fn, 1);
     } else if (assign && assignment_pattern(p->lex)) {
         lhs = pattern_value(p, false, false);
     } else if (first.kind == TS_FUNCTION || (assign && arrow_head(p->lex))) {
-        lhs = inline_closure(p);
+        lhs = make_inline_closure(p, true);
     } else if (first.kind == TS_NAME && (is_update(after.token, first.line, assign) ||
                ((prefix == TS_INC || prefix == TS_DEC) && after.token.kind != '.' && after.token.kind != '['))) {
         p->lex = after;

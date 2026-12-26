@@ -127,6 +127,7 @@ static bool register_static_value(TsParser *p, TsToken name, bool exported, TsBi
     else {
         target->kind = TS_FUNC;
         target->id = register_callable(p, inner, 0, true, -1);
+        functions[target->id].expression_name = !cf_str_eq(name.text, inner.text);
         if (generator) mark_generator(target->id, inner.line);
         target->deferred = false;
     }

@@ -2,7 +2,7 @@
  * borrow the capture array, receiver and argument array for this invocation. */
 typedef struct {
     uint32_t first, count, named, constructor;
-    bool active, resume;
+    bool active, resume, expression_name;
 } TsClosure;
 static TsClosure closures[MAX_CORES];
 static TsLocal captures[MAX_CORES * 2];
@@ -63,7 +63,7 @@ static TsValue function_value(TsParser *p, uint32_t fn) {
     return call_builtin(p, CF_STR_LIT("__cf_ts_named_function"), TS_TYPE_ANY, args, 2);
 }
 
-static TsValue inline_closure(TsParser *p) {
+static TsValue make_inline_closure(TsParser *p, bool expression_name) {
     TsLexer start = p->lex;
     bool ordinary = start.token.kind == TS_FUNCTION || start.token.kind == '*';
     p->syntax_only = true;
@@ -74,10 +74,14 @@ static TsValue inline_closure(TsParser *p) {
     TsValue context = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);
     /* Scan only the body. Ignore names used solely as dotted properties. */
     TsLexer lex = start;
+    CfStr inner = {0};
     if (ordinary) {
         advance(&lex);
         if (lex.token.kind == '*') advance(&lex);
-        if (lex.token.kind == TS_NAME) advance(&lex);
+        if (lex.token.kind == TS_NAME) {
+            if (expression_name) inner = lex.token.text;
+            advance(&lex);
+        }
     }
     if (lex.token.kind == '(') {
         unsigned depth = 1;
@@ -101,7 +105,7 @@ static TsValue inline_closure(TsParser *p) {
         }
         if ((lex.token.kind == TS_NAME || (!ordinary && lex.token.kind == TS_THIS)) && prev != '.' && prev != TS_OPTIONAL) {
             TsLocal *local = find_local(p, lex.token.text);
-            if (local) used[local - p->locals] = true;
+            if (local && !cf_str_eq(local->name, inner)) used[local - p->locals] = true;
         }
         prev = lex.token.kind;
         advance(&lex);
@@ -124,7 +128,15 @@ static TsValue inline_closure(TsParser *p) {
         captures[capture_count++] = local;
         closures[id].count++;
     }
-    return closure_value(p, id, context);
+    TsValue fn = closure_value(p, id, context);
+    if (!inner.len) return fn;
+    closures[id].expression_name = true;
+    TsValue args[] = {fn, ascii_literal(p, inner)};
+    return call_builtin(p, CF_STR_LIT("__cf_ts_named_function"), TS_TYPE_ANY, args, 2);
+}
+
+static TsValue inline_closure(TsParser *p) {
+    return make_inline_closure(p, false);
 }
 
 static TsValue append_arguments(TsParser *p, TsValue args) {

@@ -325,6 +325,11 @@ static void lower_function(TsParser *p, uint32_t id) {
             }
         }
     }
+    if (functions[id].expression_name && !functions[id].class_id && !find_local(p, functions[id].name)) {
+        TsToken name = {functions[id].name, TS_NAME, p->lex.token.line};
+        add_local(p, name, TS_TYPE_ANY, true);
+        write_slot(p, function_value(p, id), p->locals[p->local_count-1].slot);
+    }
     if (functions[id].arguments) {
         TsToken name = {CF_STR_LIT("arguments"), TS_NAME, p->lex.token.line};
         TsValue args = runtime_call(p, CF_STR_LIT("__cf_ts_any_array"), TS_TYPE_ANY, NULL, 0);

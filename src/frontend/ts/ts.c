@@ -103,6 +103,7 @@ typedef struct {
     uint32_t receiver_class, next_variant, result_class;
     uint8_t required;
     uint16_t parameter_properties;
+    bool expression_name;
     bool rest, async, generator, contains_await, has_closures, dynamic, arguments, borrow_params;
     uint64_t capture_names;
     uint64_t write_names;
@@ -332,6 +333,7 @@ static bool syntax_expr(TsParser *p, int min_prec);
 static TsValue expression(TsParser *p, int min_precedence);
 static TsValue class_value(TsParser *p, uint32_t id);
 static TsValue inline_closure(TsParser *p);
+static TsValue make_inline_closure(TsParser *p, bool expression_name);
 static int peek_kind(TsParser *p);
 static void initialize_fields(TsParser *p, TsValue instance, uint32_t id);
 static TsValue dynamic_constructor(TsParser *p, uint32_t id);

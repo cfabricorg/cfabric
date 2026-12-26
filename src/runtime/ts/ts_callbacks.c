@@ -28,12 +28,24 @@ static TsAggregate *cf_ts_callable(CfTsAny *box) {
     return (TsAggregate *)box;
 }
 
+/* The caller owns the function during the invocation. Copy the reference
+ * on entry to named expressions, avoiding a cycle through their captures. */
+static CfTsAny *cf_ts_invoking;
+
+CfTsAny *__cf_ts_current_function(void) {
+    return __cf_ts_any_retain(cf_ts_invoking);
+}
+
 CfTsAny *__cf_ts_invoke(CfTsAny *box, CfTsAny *self, CfTsAny *args) {
     if (box->tag != CF_TS_OBJECT || !((TsAggregate *)box)->callback)
         return cf_ts_type_error("value is not callable");
     TsAggregate *fn = (TsAggregate *)box;
     TsCallback code = fn->callback;
-    return code(fn->events, self, args);
+    CfTsAny *outer = cf_ts_invoking;
+    cf_ts_invoking = box;
+    CfTsAny *result = code(fn->events, self, args);
+    cf_ts_invoking = outer;
+    return result;
 }
 
 /* A receiver read through an object property or Map can have lost its

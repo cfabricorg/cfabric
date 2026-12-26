@@ -62,10 +62,11 @@ static void lower_closure(TsParser *p, uint32_t id) {
     else if (info.constructor) result = dynamic_constructor(p, info.constructor);
     else if (info.named) result = invoke_named_callback(p, info.named-1);
     else {
+        TsToken inner = {0};
         bool ordinary = take(p, TS_FUNCTION) || p->lex.token.kind == '*';
         bool generator = ordinary && take(p, '*');
         if (ordinary) {
-            if (p->lex.token.kind == TS_NAME) name_token(p);
+            if (p->lex.token.kind == TS_NAME) inner = name_token(p);
             bind_receiver(p, true);
         }
         bool parens = take(p, '(');
@@ -99,6 +100,11 @@ static void lower_closure(TsParser *p, uint32_t id) {
         }
         if (parens) expect(p, ')', "')' after callback parameters");
         if (take(p, ':')) parse_type(p, true, false, false);
+        if (info.expression_name && !find_local(p, inner.text)) {
+            add_local(p, inner, TS_TYPE_ANY, true);
+            TsValue fn = runtime_call(p, CF_STR_LIT("__cf_ts_current_function"), TS_TYPE_ANY, NULL, 0);
+            write_slot(p, fn, p->locals[p->local_count-1].slot);
+        }
         if (!ordinary) expect(p, TS_ARROW, "'=>' after callback parameters");
         for (unsigned i = 0; i < info.count; i++) {
             TsLocal local = captures[info.first+i];

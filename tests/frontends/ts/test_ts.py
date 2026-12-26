@@ -3841,6 +3841,25 @@ def test_callback_receivers():
         run(program=exe, stdout=want)
 
 
+def test_named_expressions():
+    source = """const rec = 40;
+const fn = function rec(n: number) { return n ? n * rec(n-1) : 1; };
+console.log(fn(4), fn.name, rec);
+const same = function inner() { return inner; };
+console.log(same() === same);
+const shadow = function x(x: number) { return x; };
+console.log(shadow(7));
+function make(offset: number) {
+    return function inner(n: number) { return n ? inner(n-1) + 1 : offset; };
+}
+console.log(make(5)(2), make(10)(3));
+console.log((function self(){ return self; })().name);
+"""
+    expected = "24 rec 40\ntrue\n7\n7 13\nself\n"
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+
+
 def test_native_callbacks():
     source = """
         export function sum(n: number): number {
@@ -5260,6 +5279,7 @@ if __name__ == "__main__":
         test_module_expressions()
         test_node_path()
         test_spread_and_destructure()
+        test_named_expressions()
         test_native_callbacks()
         test_async_flows()
         test_deno_cli()
