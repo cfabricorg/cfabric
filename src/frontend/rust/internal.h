@@ -119,6 +119,7 @@ typedef enum {
     RS_TY_U128,
     RS_TY_F32,
     RS_TY_F64,
+    RS_TY_F16,
     RS_TY_F128,
     RS_TY_STRUCT,
     RS_TY_ENUM,

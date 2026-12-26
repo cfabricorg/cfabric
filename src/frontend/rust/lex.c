@@ -377,8 +377,8 @@ void rs_lex_next(RsLexer *lex) {
         }
         tok.text_len = lex->pos - tok.span.pos;
         tok.span.len = tok.text_len;
-        if (tok.suffix_type == RS_TY_F128 && base == 10) {
-            /* Keep the token intact. strtod would round through binary64. */
+        if ((tok.suffix_type == RS_TY_F16 || tok.suffix_type == RS_TY_F128) && base == 10) {
+            /* Keep the token intact. Avoid rounding through binary64. */
             tok.kind = RS_TOK_FLOAT;
         } else if (is_float) {
             char buf[64];
