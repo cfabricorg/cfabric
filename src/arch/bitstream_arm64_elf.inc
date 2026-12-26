@@ -337,11 +337,6 @@ static int elf_compare_function(const void *left, const void *right) {
 }
 
 static void elf_split_text(ArmElfObject *obj) {
-    /* Standalone assembly can use raw branches or fall through named labels.
-     * Keep its text together. Compiler-generated functions have relocations
-     * for every reference that crosses a function boundary. */
-    if (arm_object_is_asm()) return;
-
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
         if (core->is_defined && core->jit_offset < g_cf.jit_len)
@@ -438,7 +433,8 @@ bool cf_arm64_write_elf(FILE *out) {
         [E_SHSTRTAB] = { .header = { .sh_type = SHT_STRTAB, .sh_addralign = 1 } },
     };
     ArmElfObject obj = {.sections = sections, .section_count = E_COUNT};
-    bool gc = (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0;
+    /* Standalone labels can fall through. Emit regular symbols and one text section. */
+    bool gc = (g_cf.cli_flags & CLI_GC_FUNCTIONS) != 0 && !arm_object_is_asm();
     if (gc || CF_DEBUG) {
         size_t capacity = E_COUNT + (gc ? 2 * ((size_t)g_cf.core_count + g_cf.global_count) : 0)
                          + (CF_DEBUG ? 2 * DW_SECTIONS : 0);
