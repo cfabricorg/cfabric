@@ -18,6 +18,7 @@ typedef struct {
 } FmtConfig;
 
 FmtConfig fmt_config(const char *file, const char *style, const char *start);
+void format_language(FILE *out, const char *src, const char *lang, CfPkgTomlValue *settings);
 void format_c(FILE *out, const char *src, const CStyle *style);
 int cfpkg_cmd_fmt(int argc, char **argv);
 #endif

@@ -1,0 +1,144 @@
+#include "fmt.h"
+#include "graph.h"
+#include <ctype.h>
+#include <string.h>
+
+/* Shared lexical layout for the non-C frontends. Preserve line boundaries:
+ * indentation, automatic semicolons and fixed source columns are significant
+ * in different languages. Only opt into rules shared by a syntax family. */
+typedef struct {
+    const char *comment;
+    int commas, assignment, trim, indent, braces, block_comments;
+} Layout;
+
+static int among(const char *lang, const char *names) {
+    size_t n = strlen(lang);
+    for (const char *p = names; *p; ) {
+        size_t k = strcspn(p, " ");
+        if (n == k && !memcmp(lang, p, k)) return 1;
+        p += k + (p[k] != 0);
+    }
+    return 0;
+}
+
+static Layout layout(const char *lang, CfPkgTomlValue *settings) {
+    Layout l = {.trim = 1, .indent = -1};
+    if (among(lang, "fab python micropython ruby micronim microjulia micromojo micror cfperl"))
+        l.comment = "#";
+    else if (among(lang, "lua microlua microada")) l.comment = "--";
+    else if (among(lang, "microbasic")) l.comment = "'";
+    else if (among(lang, "microfortran")) l.comment = "!";
+    else if (among(lang, "micromatlab")) l.comment = "%";
+    else if (among(lang, "lisp asm")) l.comment = ";";
+    else if (among(lang, "tforth microforth")) l.comment = "\\";
+    else if (among(lang, "dynamo")) l.comment = "*";
+    else {
+        l.comment = "//";
+        l.block_comments = 1;
+        l.braces = strcmp(lang, "micropascal") != 0;
+    }
+    l.commas = !among(lang, "lisp asm tforth microforth dynamo cfperl ruby micropascal");
+    l.assignment = l.commas && !among(lang, "microfortran micromatlab microada");
+    if (among(lang, "rust swift microjava microcsharp v microgo vala microzig")) {
+        l.indent = among(lang, "v microgo") ? 0 : 4;
+    }
+    if (settings) for (size_t i = 0; i < settings->as.table.count; i++) {
+        CfPkgTomlEntry e = settings->as.table.entries[i];
+        if (!strcmp(e.key, "indent-width")) {
+            if (!l.braces || e.value->kind != CFPKG_TOML_INTEGER ||
+                e.value->as.integer < 0 || e.value->as.integer > 16)
+                die("fmt.%s.indent-width requires a brace language and 0..16", lang);
+            l.indent = (int)e.value->as.integer;
+            continue;
+        }
+        if (e.value->kind != CFPKG_TOML_BOOL) die("fmt.%s.%s must be boolean", lang, e.key);
+        if (!strcmp(e.key, "space-after-comma")) l.commas = e.value->as.boolean;
+        else if (!strcmp(e.key, "space-around-assignment")) l.assignment = e.value->as.boolean;
+        else if (!strcmp(e.key, "trim-trailing-whitespace")) l.trim = e.value->as.boolean;
+        else die("unknown fmt.%s option '%s'", lang, e.key);
+    }
+    return l;
+}
+
+static const char *quoted(const char *p) {
+    char quote = *p;
+    int width = p[1] == quote && p[2] == quote ? 3 : 1;
+    p += width;
+    while (*p) {
+        if (*p == quote && (width == 1 || (p[1] == quote && p[2] == quote))) return p + width;
+        if (*p == '\\' && p[1]) p++;
+        p++;
+    }
+    return p;
+}
+
+static int horizontal(char c) { return c == ' ' || c == '\t'; }
+
+static int operator_char(char c) {
+    return c && strchr("=:+-*/%&|^~!<>?@.", c);
+}
+
+/* Avoid interpreting embedded text whose delimiters require a language parser. */
+static int opaque(const char *src, const char *lang) {
+    if (among(lang, "cfperl ruby microphp") && strstr(src, "<<")) return 1;
+    if (among(lang, "lua microlua") && (strstr(src, "[[") || strstr(src, "[="))) return 1;
+    if (among(lang, "swift rust microcpp") && (strstr(src, "#\"") || strstr(src, "R\""))) return 1;
+    if (among(lang, "microzig") && strstr(src, "\\\\")) return 1;
+    if (among(lang, "microjulia micronim") && (strstr(src, "#=") || strstr(src, "#["))) return 1;
+    return 0;
+}
+
+void format_language(FILE *out, const char *src, const char *lang, CfPkgTomlValue *settings) {
+    Layout l = layout(lang, settings);
+    const char *p = src;
+    int depth = 0, parens = 0, start = 1;
+    if (opaque(src, lang)) {
+        fputs(src, out);
+        p += strlen(p);
+    }
+    while (*p) {
+        const char *gap = p;
+        while (horizontal(*p)) p++;
+        if (!*p || *p == '\n' || *p == '\r') {
+            if (!l.trim) fwrite(gap, 1, p - gap, out);
+            if (*p) fputc(*p++, out);
+            start = 1;
+            continue;
+        }
+        int assignment = l.assignment && *p == '=' && !operator_char(p[1]) &&
+                         (p == src || !operator_char(p[-1])) &&
+                         !(parens && among(lang, "python micropython fab"));
+        int brace = l.braces && *p == '{' && !start && p > src && p[-1] == ')';
+        if (start && l.indent >= 0 && !parens) {
+            int n = depth - (*p == '}' && depth > 0);
+            if (l.indent) fprintf(out, "%*s", n * l.indent, "");
+            else while (n-- > 0) fputc('\t', out);
+        } else if (brace || (assignment && !start)) fputc(' ', out);
+        else fwrite(gap, 1, p - gap, out);
+        start = 0;
+        const char *end = p + 1;
+        if (!strncmp(p, l.comment, strlen(l.comment)) ||
+            (*p == '/' && among(lang, "microjs ts swift") && p[1] != '*') ||
+            (*p == '#' && among(lang, "microcpp microcsharp holyc microphp"))) {
+            end = p + strcspn(p, "\r\n");
+            if (l.trim) while (end > p && horizontal(end[-1])) end--;
+        } else if (l.block_comments && !strncmp(p, "/*", 2)) {
+            const char *close = strstr(p + 2, "*/");
+            end = close ? close + 2 : p + strlen(p);
+        } else if (strchr("\"'\x60", *p) && !(isalpha((unsigned char)p[1]) &&
+                   *p == '\'' && !strcmp(lang, "rust") && p[2] != '\'')) {
+            end = quoted(p);
+        } else if (assignment || (l.commas && *p == ',')) {
+            fputc(*p++, out);
+            while (horizontal(*p)) p++;
+            if (*p && !strchr("\r\n)]},;", *p)) fputc(' ', out);
+            continue;
+        } else if (*p == '{') depth++;
+        else if (*p == '}' && depth) depth--;
+        else if (*p == '(' || *p == '[') parens++;
+        else if ((*p == ')' || *p == ']') && parens) parens--;
+        fwrite(p, 1, end - p, out);
+        p = end;
+    }
+    if (p != src && p[-1] != '\n') fputc('\n', out);
+}

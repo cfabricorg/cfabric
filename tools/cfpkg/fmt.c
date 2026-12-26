@@ -151,8 +151,7 @@ static void format_file(Options *o, char *path) {
         if (!ext || strcmp(ext, ".h")) style.preserve_header_expressions = 0;
         format_c(out, src, &style);
     } else {
-        fwrite(src, 1, length, out);
-        if (length && src[length - 1] != '\n') fputc('\n', out);
+        format_language(out, src, lang, settings);
     }
     if (ferror(out) || fclose(out)) die("cannot format %s", path);
     if (o->print || (stream && !o->check)) {
