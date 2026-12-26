@@ -5059,6 +5059,40 @@ static const char *macro_ident_end(const char *p) {
     return p;
 }
 
+/* A comma within generic arguments belongs to the type, not the
+ * surrounding repetition. Keep qualified paths in a single capture. */
+static const char *macro_type_end(const char *arg, const char *end) {
+    const char *p = arg;
+    while (p < end) {
+        if (macro_close(*p)) {
+            p = macro_boundary(p + 1, macro_close(*p), false);
+            if (p >= end) return arg;
+            p++;
+        } else if (*p == '<') {
+            size_t depth = 1;
+            p++;
+            while (p < end && depth) {
+                if (macro_close(*p)) {
+                    p = macro_boundary(p + 1, macro_close(*p), false);
+                    if (p >= end) return arg;
+                } else if (*p == '<') depth++;
+                else if (*p == '>' && p[-1] != '-') depth--;
+                p++;
+            }
+            if (depth) return arg;
+        } else {
+            const char *next = macro_ident_end(p);
+            if (next == p) return arg;
+            p = next;
+        }
+        const char *next = macro_space(p);
+        if (next < end && *next == '<') p = next;
+        else if (next < end && next[0] == ':' && next[1] == ':') p = macro_space(next + 2);
+        else break;
+    }
+    return p;
+}
+
 typedef struct MacroGroup {
     const char *pattern, *end;
     struct MacroRow *items;
@@ -5186,10 +5220,14 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
+        bool type_path = mg_text_eq(kind, (size_t)(pat - kind), "ty") ||
+                         mg_text_eq(kind, (size_t)(pat - kind), "path");
         bool token_tree = mg_text_eq(kind, (size_t)(pat - kind), "tt");
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
-        if (pat == stop && repeating) {
+        if (type_path && pat == stop && repeating) {
+            arg = macro_type_end(arg, end);
+        } else if (pat == stop && repeating) {
             if (macro_close(*arg)) {
                 arg = macro_boundary(arg + 1, macro_close(*arg), false);
                 if (arg >= end) return false;
