@@ -386,7 +386,21 @@ static uint16_t emit_f64(double val) {
                      WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx);
 }
 
+static void python_error(Lower *l, const char *name, const char *message);
+
 static uint16_t integer_from_float(Lower *l, uint16_t wire) {
+    if (l->bigint) {
+        uint32_t ordered = cf_new_label(0), finite = cf_new_label(0);
+        uint16_t equal = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, wire, wire, WIRE_NONE, 0);
+        emit_node(OP_BRNZ, 0, 0, equal, WIRE_NONE, WIRE_NONE, ordered);
+        python_error(l, "ValueError", "cannot convert float NaN to integer");
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ordered);
+        uint16_t mag = emit_node(OP_FABS, FLAG_PURE | FLAG_FLOAT, 0, wire, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t inf = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, mag, emit_f64(INFINITY), WIRE_NONE, 0);
+        emit_node(OP_BRZ, 0, 0, inf, WIRE_NONE, WIRE_NONE, finite);
+        python_error(l, "OverflowError", "cannot convert float infinity to integer");
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, finite);
+    }
     if (!l->bigint) return emit_node(OP_FTOI, FLAG_PURE, 0, wire, WIRE_NONE, WIRE_NONE, 0);
     CType param = {.base = TY_F64};
     int id = ensure_ext(l, "cfrt_bigint_from_float", 1, false, (CType){.base = TY_I64}, &param);
@@ -1005,6 +1019,7 @@ static int64_t exc_tag_for_name(const char *name) {
     if (!strcmp(name, "StopIteration"))     return 10;
     if (!strcmp(name, "ImportError"))       return 11;
     if (!strcmp(name, "EOFError"))          return 12;
+    if (!strcmp(name, "OverflowError"))     return 13;
     return 1;
 }
 

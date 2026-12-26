@@ -12,6 +12,22 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_nonfinite", """
+import math
+try:
+    print(int(math.inf))
+except OverflowError:
+    print("positive")
+try:
+    print(int(-math.inf))
+except OverflowError:
+    print("negative")
+try:
+    print(int(math.nan))
+except ValueError:
+    print("nan")
+print(int(3.75), int(-1e40))
+"""),
     ("integer_promotion", """
 def factorial(n):
     v = 1
