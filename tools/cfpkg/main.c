@@ -30,6 +30,7 @@ static void print_help(FILE *out) {
           "  remove           Remove a dependency from cfabric.toml\n"
           "  package          Create a source archive for a standalone package\n"
           "  install          Build and install package binaries\n"
+          "  uninstall        Remove files installed by a native cc build\n"
           "  import-cargo     Convert a Cargo.toml manifest to cfabric.toml\n"
           "  import-pyproject Convert a pyproject.toml manifest to cfabric.toml\n"
           "  import-requirements Fetch PyPI deps from requirements.txt into vendor/\n"
@@ -42,6 +43,17 @@ static void print_help(FILE *out) {
           "\n"
           "cfpkg is the cfabric package and build tool.\n",
           out);
+}
+
+static int native_help(const char *command) {
+    if (!strcmp(command, "task"))
+        puts("Usage: cfpkg task <name> [-jN] [--profile NAME] [--target NAME] [--dry-run] [--explain]");
+    else if (!strcmp(command, "tasks"))
+        puts("Usage: cfpkg tasks");
+    else if (!strcmp(command, "uninstall"))
+        puts("Usage: cfpkg uninstall [--prefix DIR] [--destdir DIR] [--dry-run]");
+    else return 0;
+    return 1;
 }
 
 static const char *command_name(const char *arg) {
@@ -89,6 +101,7 @@ int main(int argc, char **argv) {
             printf("%s %s\n", CFPKG_NAME, CFPKG_VERSION);
             return 0;
         }
+        if (native_help(cmd)) return 0;
         char *sub_argv[4] = {argv[0], (char *)cmd, (char *)"--help", NULL};
         int sub_argc = 3;
         if (!strcmp(cmd, "new")) return cfpkg_cmd_new(sub_argc, sub_argv);
@@ -133,8 +146,14 @@ int main(int argc, char **argv) {
         printf("%s %s\n", CFPKG_NAME, CFPKG_VERSION);
         return 0;
     }
+    if (argc == 3 && (!strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")) &&
+        native_help(arg)) return 0;
     int native = cfpkg_native(argc, argv, arg);
     if (native >= 0) return native;
+    if (!strcmp(arg, "task") || !strcmp(arg, "tasks") || !strcmp(arg, "uninstall")) {
+        fprintf(stderr, "cfpkg: %s requires a C package with toolchain = \"cc\"\n", arg);
+        return 1;
+    }
     if (!strcmp(arg, "new")) return cfpkg_cmd_new(argc, argv);
     if (!strcmp(arg, "init")) return cfpkg_cmd_init(argc, argv);
     if (!strcmp(arg, "build")) return cfpkg_cmd_build(argc, argv, argv[0]);

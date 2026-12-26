@@ -116,6 +116,24 @@ depends = ["loop"]
     Path("demo.c").write_text("#if !HAVE_PUTS || !defined(CPU) || !defined(PLATFORM)\n"
                               "#error configuration\n#endif\nint main(void){return NUMBER;}\n")
     run("run", "--target", "alternate", NUMBER="17", expected=17)
+    assert "Usage: cfpkg task" in run("help", "task").stdout
+    assert "Usage: cfpkg uninstall" in run("uninstall", "--help").stdout
+
+    # An external cc needs the actual arguments from pkg-config, including
+    # quoted include directories. This mock keeps the suite self-contained.
+    Path("pc dir").mkdir()
+    Path("pc dir/native.h").write_text("#define NATIVE 41\n")
+    Path("pkg-config").write_text(
+        "#!/bin/sh\n"
+        "test \"$2\" = 'demo >= 1' || exit 2\n"
+        "if test \"$1\" = --cflags; then echo '-I\"pc dir\"'; else echo '-lm'; fi\n"
+    )
+    Path("pkg-config").chmod(0o755)
+    manifest.write_text('[package]\nname = "demo"\nversion = "1.0.0"\nlanguage = "c"\n'
+                        'toolchain = "cc"\npkg-config = ["demo >= 1"]\n'
+                        '[bin]\npath = "demo.c"\n[file."demo.c"]\nflags = ["-DINC=1"]\n')
+    Path("demo.c").write_text('#include "native.h"\nint main(void){return NATIVE + INC;}\n')
+    run("run", PKG_CONFIG="./pkg-config", expected=42)
 
 
 if __name__ == "__main__":

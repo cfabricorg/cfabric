@@ -59,6 +59,10 @@ static const char *const build_help =
     "  --lib              Build only the library target\n"
     "  --workspace        Build all workspace members\n"
     "  --watch            Rebuild when package inputs change\n"
+    "  -j, --jobs N       Parallel jobs for cc builds (-j alone uses CPU count)\n"
+    "  --dry-run          Print pending cc commands without building\n"
+    "  --explain          Show why cc actions need rebuilding\n"
+    "  --compile-commands Write compile_commands.json for cc builds\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
 
@@ -8059,6 +8063,8 @@ static void install_help(FILE *out) {
           "Build and install package binaries.\n"
           "\n"
           "Options:\n"
+          "  --prefix <dir>          Native cc install prefix (default: /usr/local)\n"
+          "  --destdir <dir>         Stage a native cc install under this directory\n"
           "  --root <dir>            Install prefix (default: $HOME/.local)\n"
           "  --bin <name>            Install only the named binary target\n"
           "  --profile <name>        Profile to build (default: release)\n"
