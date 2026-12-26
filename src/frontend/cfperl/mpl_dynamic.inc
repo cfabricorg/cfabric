@@ -398,6 +398,46 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     mpl_die(e->line, "unknown function or wrong arguments for '%.*s'", CF_STR_FMT(f));
 }
 
+static bool mpl_comparison(CfStr op) {
+    return MPL_IS(op, "==") || MPL_IS(op, "!=") || MPL_IS(op, "<") ||
+           MPL_IS(op, ">") || MPL_IS(op, "<=") || MPL_IS(op, ">=");
+}
+
+/* In numeric context undef and tagged zero both decode to zero. A small
+ * operand makes integer comparison exact even if the other operand would
+ * round when converted to double. Keep double semantics for two wide values. */
+typedef enum { MPL_DYNAMIC, MPL_WORD, MPL_SMALL } MplNumber;
+
+static MplNumber mpl_number_kind(MplExpr *e) {
+    if (mpl_is_list(e)) return MPL_WORD;
+    CfStr op = e->text;
+    switch (e->kind) {
+    case MPL_E_NUM:
+        return e->num >= INT32_MIN && e->num <= INT32_MAX ? MPL_SMALL : MPL_WORD;
+    case MPL_E_MATCH: return MPL_SMALL;
+    case MPL_E_OP:
+        if (mpl_comparison(op) || MPL_IS(op, "eq") || MPL_IS(op, "ne")) return MPL_SMALL;
+        break;
+    case MPL_E_UNARY:
+        if (MPL_IS(op, "!")) return MPL_SMALL;
+        break;
+    case MPL_E_CALL:
+        if (e->nargs == 1) {
+            if (MPL_IS(op, "scalar")) return mpl_number_kind(e->args[0]);
+            if (MPL_IS(op, "defined") || MPL_IS(op, "chomp")) return MPL_SMALL;
+            if (MPL_IS(op, "length") || MPL_IS(op, "int")) return MPL_WORD;
+        }
+        if (e->nargs == 2 && MPL_IS(op, "index")) return MPL_WORD;
+        if (e->nargs == 2 && MPL_IS(op, "unpack") && e->args[0]->kind == MPL_E_STR)
+            return MPL_SMALL;
+        if (e->nargs == 3 && MPL_IS(op, "read") && e->args[0]->kind == MPL_E_VAR)
+            return MPL_SMALL;
+        break;
+    default: break;
+    }
+    return MPL_DYNAMIC;
+}
+
 static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     if (!e) return "0";
     if (mpl_is_list(e)) return mpl_fmt("integer((%s)->len)", mpl_items(d, e));
@@ -487,6 +527,12 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
             mpl_add(&d->body, mpl_fmt("V %s;\n", tmp));
             return mpl_fmt("(truth(%s=%s)?%s:%s)", tmp, a, MPL_IS(op, "&&") ? b : tmp,
                            MPL_IS(op, "&&") ? tmp : b);
+        }
+        if (mpl_comparison(op)) {
+            MplNumber left = mpl_number_kind(e->a), right = mpl_number_kind(e->b);
+            if (left && right && (left == MPL_SMALL || right == MPL_SMALL))
+                return mpl_fmt("integer(((V)(%s)>>1)%.*s((V)(%s)>>1))", a, CF_STR_FMT(op), b);
+            return mpl_fmt("integer(number(%s)%.*snumber(%s))", a, CF_STR_FMT(op), b);
         }
         if (MPL_IS(op, "%")) return mpl_fmt("integer((V)number(%s)%%(V)number(%s))", a, b);
         if (MPL_IS(op, "**")) mpl_die(e->line, "exponentiation is unsupported with dynamic values");

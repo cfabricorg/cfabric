@@ -101,6 +101,15 @@ other variables still refer to the full string. Calls to C APIs such as
 `fopen` and `getenv` use a reusable per-thread buffer to supply a trailing
 NUL. File names and environment variable names must be valid C strings.
 
+For numeric comparisons, CFPerl infers integer results from expressions
+such as `index($text, $pattern) >= 0` and `length($text) == 3`. It uses
+signed machine integers when both operands are known to be integral in
+numeric context and at least one has a small enough range to preserve
+the result of a double comparison. Other numeric comparisons still use
+`double`. Increment and decrement check the scalar at runtime and use
+integer arithmetic when the input is a tagged integer and the result
+fits in 31 signed bits.
+
 Consecutive `$s .= $part` operations in the dynamic runtime can reuse
 spare capacity in the latest append result on each thread. Earlier values
 keep their own byte lengths, so saving a prefix or passing it to a worker

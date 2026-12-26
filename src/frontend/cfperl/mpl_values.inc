@@ -190,6 +190,13 @@ static V cat(V a, V b) {
 }
 static V change(V *p, V delta, int post) {
     V old = *p;
+    if (old & 1) {
+        V next = (old >> 1) + delta;
+        if (next >= -1073741824 && next <= 1073741823) {
+            *p = integer(next);
+            return post ? old : *p;
+        }
+    }
     *p = numeric(number(old) + delta);
     return post ? old : *p;
 }

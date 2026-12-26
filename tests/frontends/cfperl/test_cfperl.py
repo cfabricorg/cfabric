@@ -1153,6 +1153,20 @@ def check(tmp):
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    numbers = write(tmp, "dynamic_numbers.pl", r"""
+        my %h = (n => 0);
+        my @a = ("abc", "def");
+        print index($a[0], "z") < 0, length($a[1]) == 3, (scalar @a) >= 2, "\n";
+        print unpack("N", "") == 0, defined(unpack("N", "")), "\n";
+        print $h{n}++ == 0, $h{n}, "\n";
+        my $n = 1073741823;
+        print ++$n, " ", --$n, "\n";
+        $n = -1073741824;
+        print --$n, " ", ++$n, "\n";
+        $n = "2.5";
+        print $n++, " ", $n, " ", $n > 3, "\n";
+    """)
+    streams(numbers, "", "111\n10\n11\n1073741824 1073741823\n-1073741825 -1073741824\n2.5 3.5 1\n", "")
     mixed = write(tmp, "mixed.pl", r"""
         my %h = (a => 1, b => "hello");
         my @a = (1, "two", 3);
