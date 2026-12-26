@@ -495,6 +495,26 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_private_setters():
+    source = """public struct Workspace {
+    public private(set) var selected: Int
+    private(set) var names: [String]
+    mutating func select(_ id: Int) { self.selected = id }
+}
+var ws = Workspace(selected: 0, names: ["a"])
+ws.select(7)
+print(ws.selected)
+print(ws.names.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n1\n", (r.stdout, r.stderr)
+    for statement in ("ws.selected = 9", "ws.names = []"):
+        r = compiler("--lang=swift", "-e", source + statement)
+        assert r.returncode != 0 and "is private" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", "struct X { private(set) let id: Int }")
+    assert r.returncode != 0 and "requires var" in r.stderr, r.stderr
+
+
 def check_struct_getters():
     source = """struct Chat {
     var messages: [String]
@@ -1086,6 +1106,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_private_setters()
     check_struct_getters()
     check_initializer_labels()
     check_nested_structs()

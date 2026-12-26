@@ -123,6 +123,10 @@ Structs support read-only computed properties with an implicit getter or
 an explicit `get` block. Getters can read stored fields and other getters.
 They take no space in the stored layout or memberwise initializer.
 
+Concrete struct stored properties can use `private(set)` or
+`public private(set)`. The declaring struct can write them, and callers
+can read their values.
+
 A stored `var` can have a `didSet` observer. Direct assignments and compound
 updates pass the pre-write field value as `oldValue` or the explicit observer
 parameter. Initializing a field leaves the observer untouched. Struct methods

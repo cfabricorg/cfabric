@@ -629,6 +629,27 @@ ordinary:
     return 0;
 }
 
+/* A property can have an independent setter access level. */
+static int sw_struct_access(SwiftParser *p) {
+    for (int i = 0; i < 2; i++) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
+                p->lex = look;
+                sw_expect_sym(p, "(");
+                sw_expect_word(p, "set");
+                sw_expect_sym(p, ")");
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
+                    sw_die(p->lex.t.line, "private(set) requires var");
+                return 1;
+            }
+        }
+        if (!i) sw_access_modifier(p);
+    }
+    return 0;
+}
+
 void sw_struct_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
@@ -659,7 +680,7 @@ void sw_struct_def(SwiftParser *p) {
     p->struct_scope = sd;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_access_modifier(p);
+        int private_set = sw_struct_access(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
             continue;
@@ -755,6 +776,7 @@ void sw_struct_def(SwiftParser *p) {
             SwLexer look = p->lex;
             sw_next(&look);
             if (look.t.kind != SW_ID || strcmp(look.t.text, "didSet")) {
+                if (private_set) sw_die(property_line, "read-only property has no setter");
                 if (is_let || sd->defaults[sd->nfields].kind != SW_EOF)
                     sw_die(property_line, "computed property requires var without an initializer");
                 if (ftype < 0) {
@@ -776,6 +798,7 @@ void sw_struct_def(SwiftParser *p) {
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
+        sd->private_set[sd->nfields] = private_set;
         sw_did_set(p, sd, sd->nfields, 1);
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
@@ -2379,7 +2402,7 @@ void sw_struct_functions(SwiftParser *p) {
     p->struct_scope = sd;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        sw_access_modifier(p);
+        (void)sw_struct_access(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_functions(p);
             continue;

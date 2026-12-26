@@ -1123,6 +1123,8 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
                 if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
             if (fi < 0)
                 sw_die(line, "struct '%s' has no field '%s'", sd->name, field);
+            if (sd->private_set[fi] && p->struct_scope != sd)
+                sw_die(line, "setter for '%s' is private", field);
             v = sw_struct_field(p, v, fi);
         } else if (sw_is_class(p, v.type)) {
             if (v.n != 1) sw_die(line, "malformed class value");
@@ -1595,6 +1597,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "struct '%s' has no field '%s'",
                                    sd->name, path[i]);
+                        if (sd->private_set[fi] && p->struct_scope != sd)
+                            sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
                         off += sd->field_off[fi];
                         cur_type = sd->fields[fi].type;
                     } else {
@@ -1636,6 +1640,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         if (fi < 0)
                             sw_die(path_line, "struct '%s' has no field '%s'",
                                    sd->name, path[i]);
+                        if (sd->private_set[fi] && p->struct_scope != sd)
+                            sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
                         byte_off += sd->field_off[fi] * 8;
                         cur_type = sd->fields[fi].type;
                         if (i + 1 < path_n && sw_is_class(p, cur_type)) {
@@ -1670,6 +1676,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                     if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
                 if (fi < 0)
                     sw_die(path_line, "struct '%s' has no field '%s'", sd->name, path[i]);
+                if (sd->private_set[fi] && p->struct_scope != sd)
+                    sw_die(path_line, "setter for '%s' is private", sd->fields[fi].name);
                 off += sd->field_off[fi];
                 cur_type = sd->fields[fi].type;
             }

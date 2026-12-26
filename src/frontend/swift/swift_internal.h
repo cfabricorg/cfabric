@@ -231,6 +231,7 @@ typedef struct {
     } deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
+    unsigned char private_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
     SwSave encoder_body;
     char encoder_name[48];
