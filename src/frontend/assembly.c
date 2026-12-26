@@ -642,7 +642,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             {"fist", 0xDF, 2}, {"fists", 0xDF, 2}, {"fistl", 0xDB, 2}, {"fistq", 0xDF, 3}, {"fistll", 0xDF, 3},
             {"fistp", 0xDF, 3}, {"fistps", 0xDF, 3}, {"fistpl", 0xDB, 3}, {"fistpq", 0xDF, 7}, {"fistpll", 0xDF, 7},
             {"fnstsw", 0xDF, 7}, {"fstsw", 0xDF, 7},
-            {"fnstcw", 0xD9, 7}, {"fstcw", 0xD9, 7},
+            {"fnstcw", 0xD9, 7}, {"fstcw", 0xD9, 7}, {"fldcw", 0xD9, 5},
             {"fnstenv", 0xD9, 6}, {"fstenv", 0xD9, 6},
         };
         for (unsigned i = 0; i < sizeof(xf) / sizeof(xf[0]); i++) {
@@ -725,6 +725,7 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "vmlaunch")) { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC2); return true; }
     if (x86_asm_is(m, "vmresume")) { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC3); return true; }
     if (x86_asm_is(m, "vmmcall"))  { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xD9); return true; }
+    if (x86_asm_is(m, "vmxoff"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC4); return true; }
     if (x86_asm_is(m, "fwait"))    { x86_emit(out, 0x9B); return true; }
     if (x86_asm_is(m, "xgetbv"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xD0); return true; }
     if (x86_asm_is(m, "xsetbv"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xD1); return true; }
@@ -739,8 +740,9 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
     if (x86_asm_is(m, "rdmsr"))  { x86_emit(out, 0x0F); x86_emit(out, 0x32); return true; }
     if (x86_asm_is(m, "wrmsr"))  { x86_emit(out, 0x0F); x86_emit(out, 0x30); return true; }
     if (x86_asm_is(m, "wbinvd")) { x86_emit(out, 0x0F); x86_emit(out, 0x09); return true; }
-    if (x86_asm_is(m, "pushf"))  { x86_emit(out, 0x9C); return true; }
-    if (x86_asm_is(m, "popf"))   { x86_emit(out, 0x9D); return true; }
+    if (x86_asm_is(m, "pushf") || x86_asm_is(m, "pushfq"))  { x86_emit(out, 0x9C); return true; }
+    if (x86_asm_is(m, "popf") || x86_asm_is(m, "popfq"))   { x86_emit(out, 0x9D); return true; }
+    if (x86_asm_is(m, "lret"))   { if (mode64 && size == 3) x86_emit(out, 0x48); x86_emit(out, 0xCB); return true; }
     if (x86_asm_is(m, "leave"))  { x86_emit(out, 0xC9); return true; }
     if (x86_asm_is(m, "ret") && nargs == 0) { x86_emit(out, 0xC3); return true; }
     if (x86_asm_is(m, "iret"))   { if (size == 3 || (mode64 && size == 0)) x86_emit(out, 0x48); x86_emit(out, 0xCF); return true; }
@@ -1327,6 +1329,21 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             {"clflush", 7, 0}, {"clwb", 6, 1}, {"clflushopt", 7, 1},
             {"ldmxcsr", 2, 0}, {"stmxcsr", 3, 0},
         };
+        /* 64-bit forms: REX.W + 0F AE /n (e.g. fxsave64 in Vinix). */
+        {
+            static const struct { const char *name; uint8_t sub; } fx64[] = {
+                {"fxsave64", 0}, {"fxrstor64", 1}, {"xsave64", 4}, {"xrstor64", 5},
+                {"fxsaveq", 0}, {"fxrstorq", 1},
+            };
+            for (unsigned i = 0; i < sizeof(fx64) / sizeof(fx64[0]); i++) {
+                if (!x86_asm_is(m, fx64[i].name)) continue;
+                if (!a0 || a0->kind != X86A_MEM) return false;
+                x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+                x86_emit(out, 0x0F); x86_emit(out, 0xAE);
+                x86_emit_mem(out, fx64[i].sub, a0);
+                return true;
+            }
+        }
         for (unsigned i = 0; i < sizeof(fx) / sizeof(fx[0]); i++) {
             if (!x86_asm_is(m, fx[i].name)) continue;
             if (!a0 || a0->kind != X86A_MEM) return false;
@@ -1336,6 +1353,53 @@ static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned 
             x86_emit_mem(out, fx[i].sub, a0);
             return true;
         }
+    }
+
+    /* --- VMX: vmclear/vmptrld/vmptrst/vmxon (0F C7 /n, m64) --- */
+    {
+        static const struct { const char *name; uint8_t sub, prefix; } vmx[] = {
+            {"vmclear", 6, 0x66}, {"vmptrld", 6, 0}, {"vmptrst", 7, 0}, {"vmxon", 6, 0xF3},
+        };
+        for (unsigned i = 0; i < sizeof(vmx) / sizeof(vmx[0]); i++) {
+            if (!x86_asm_is(m, vmx[i].name)) continue;
+            if (!a0 || a0->kind != X86A_MEM) return false;
+            if (vmx[i].prefix) x86_emit(out, vmx[i].prefix);
+            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0xC7);
+            x86_emit_mem(out, vmx[i].sub, a0);
+            return true;
+        }
+    }
+
+    /* --- invept / invvpid (66 0F 38 80/81 /r: reg, m128) --- */
+    if (x86_asm_is(m, "invept") || x86_asm_is(m, "invvpid")) {
+        const X86AsmArg *mem = NULL, *reg = NULL;
+        if (nargs != 2) return false;
+        for (unsigned i = 0; i < 2; i++) {
+            if (args[i].kind == X86A_MEM) mem = &args[i];
+            else if (args[i].kind == X86A_REG) reg = &args[i];
+        }
+        if (!mem || !reg) return false;
+        x86_emit(out, 0x66);
+        x86_prefix(out, mode64, size, mem->seg, NULL, mem);
+        x86_emit(out, 0x0F); x86_emit(out, 0x38);
+        x86_emit(out, x86_asm_is(m, "invept") ? 0x80 : 0x81);
+        x86_emit_mem(out, reg->reg, mem);
+        return true;
+    }
+
+    /* --- vmread / vmwrite (0F 78/79 /r: src reg field, dst rm) --- */
+    if (x86_asm_is(m, "vmread") || x86_asm_is(m, "vmwrite")) {
+        if (nargs != 2) return false;
+        const X86AsmArg *src = &args[0], *dst = &args[1];
+        if (src->kind != X86A_REG) return false;
+        if (dst->kind != X86A_MEM && dst->kind != X86A_REG) return false;
+        x86_prefix(out, mode64, size, dst->kind == X86A_MEM ? dst->seg : 0, src, dst);
+        x86_emit(out, 0x0F);
+        x86_emit(out, x86_asm_is(m, "vmread") ? 0x78 : 0x79);
+        if (dst->kind == X86A_MEM) x86_emit_mem(out, src->reg, dst);
+        else x86_emit_modrm(out, src->reg, dst->reg);
+        return true;
     }
 
     /* --- nop r/m (hint nop) --- */

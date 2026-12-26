@@ -528,11 +528,396 @@ static bool read_c_integer(FILE *in, void *data) {
     return true;
 }
 
-bool v_probe_c_integer(const uint16_t *files, size_t count, CfStr name, uint64_t *bits, bool *is_unsigned) {
+/* Textual fallback for C integer constants when the host-cc probe cannot
+ * compile the headers (freestanding headers conflicting with the host C
+ * library): scan the included headers for `#define NAME <int>` and enum
+ * entries with plain integer values. */
+static const char *scan_skip_ws_comments(const char *p, const char *end) {
+    for (;;) {
+        while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+        if (p + 1 < end && p[0] == '/' && p[1] == '/') {
+            while (p < end && *p != '\n') p++;
+            continue;
+        }
+        if (p + 1 < end && p[0] == '/' && p[1] == '*') {
+            p += 2;
+            while (p + 1 < end && !(p[0] == '*' && p[1] == '/')) p++;
+            if (p + 1 < end) p += 2;
+            continue;
+        }
+        return p;
+    }
+}
+
+/* Earlier entries of the enum currently being scanned, for RHS references. */
+static struct { CfStr name; int64_t value; bool uns; } scan_enum_seen[64];
+static size_t scan_enum_seen_count;
+/* #define NAME <expr> entries of the header being scanned, evaluated on
+ * demand (TCP_WND expands to (4 * TCP_MSS) in lwIP's opt.h). */
+typedef struct { CfStr name; const char *expr, *expr_end; } ScanDefine;
+static ScanDefine scan_defines[256];
+static size_t scan_define_count;
+
+static bool scan_expr(const char **pp, const char *end, int64_t *out, bool *uns, int depth);
+
+static bool scan_atom(const char **pp, const char *end, int64_t *out, bool *uns, int depth) {
+    const char *p = scan_skip_ws_comments(*pp, end);
+    if (depth > 16 || p >= end) return false;
+    if (*p == '(') {
+        p++;
+        if (!scan_expr(&p, end, out, uns, depth + 1)) return false;
+        p = scan_skip_ws_comments(p, end);
+        if (p >= end || *p != ')') return false;
+        *pp = p + 1;
+        return true;
+    }
+    if (*p == '-' || *p == '+' || *p == '~') {
+        char op = *p++;
+        int64_t v; bool u;
+        if (!scan_atom(&p, end, &v, &u, depth + 1)) return false;
+        *out = op == '-' ? -v : op == '~' ? ~v : v;
+        *uns = u && op != '-';
+        *pp = p;
+        return true;
+    }
+    if (isdigit((unsigned char)*p)) {
+        uint64_t value = 0;
+        bool any_u = false;
+        if (p + 1 < end && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            p += 2;
+            if (p >= end || !isxdigit((unsigned char)*p)) return false;
+            while (p < end && isxdigit((unsigned char)*p)) {
+                unsigned d = isdigit((unsigned char)*p) ? (unsigned)(*p - '0')
+                             : (unsigned)((*p | 32) - 'a' + 10);
+                value = value * 16 + d;
+                p++;
+            }
+        } else {
+            while (p < end && isdigit((unsigned char)*p)) { value = value * 10 + (unsigned)(*p - '0'); p++; }
+        }
+        while (p < end && (*p == 'u' || *p == 'U' || *p == 'l' || *p == 'L')) { if (*p == 'u' || *p == 'U') any_u = true; p++; }
+        if (p < end && (isalnum((unsigned char)*p) || *p == '_')) return false;
+        *out = (int64_t)value;
+        *uns = any_u;
+        *pp = p;
+        return true;
+    }
+    if (isalpha((unsigned char)*p) || *p == '_') {
+        const char *id = p;
+        while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+        CfStr name = cf_str(id, (size_t)(p - id));
+        /* INT32_C(x) / UINT64_C(x) style macro casts. */
+        if (name.len > 2 && name.ptr[name.len - 1] == 'C' && name.ptr[name.len - 2] == '_' &&
+            (name.ptr[0] == 'U' || name.ptr[0] == 'I')) {
+            const char *lp = scan_skip_ws_comments(p, end);
+            if (lp < end && *lp == '(') {
+                lp++;
+                if (!scan_expr(&lp, end, out, uns, depth + 1)) return false;
+                lp = scan_skip_ws_comments(lp, end);
+                if (lp >= end || *lp != ')') return false;
+                *uns = name.ptr[0] == 'U';
+                *pp = lp + 1;
+                return true;
+            }
+        }
+        for (size_t i = 0; i < scan_enum_seen_count; i++)
+            if (cf_str_eq(scan_enum_seen[i].name, name)) {
+                *out = scan_enum_seen[i].value; *uns = scan_enum_seen[i].uns; *pp = p; return true;
+            }
+        for (size_t i = 0; i < scan_define_count; i++) {
+            if (!cf_str_eq(scan_defines[i].name, name)) continue;
+            const char *dp = scan_defines[i].expr;
+            int64_t dv; bool du;
+            if (!scan_expr(&dp, scan_defines[i].expr_end, &dv, &du, depth + 1)) return false;
+            *out = dv; *uns = du; *pp = p;
+            return true;
+        }
+        static const struct { const char *name; uint64_t value; } limits[] = {
+            {"UINT8_MAX", 0xff}, {"UINT16_MAX", 0xffff}, {"UINT32_MAX", 0xffffffffULL},
+            {"UINT64_MAX", ~0ULL}, {"INT8_MAX", 127}, {"INT16_MAX", 32767},
+            {"INT32_MAX", 2147483647}, {"INT64_MAX", 9223372036854775807ULL},
+            {"INT8_MIN", (uint64_t)-128}, {"INT16_MIN", (uint64_t)-32768},
+            {"INT32_MIN", (uint64_t)-2147483647LL - 1}, {"INT64_MIN", (uint64_t)INT64_MIN},
+            {"INT_MAX", 2147483647}, {"INT_MIN", (uint64_t)-2147483647LL - 1},
+            {"CHAR_BIT", 8}, {"SIZE_MAX", ~0ULL},
+        };
+        for (size_t i = 0; i < sizeof(limits) / sizeof(limits[0]); i++)
+            if (cf_str_eq(name, cf_str_cstr(limits[i].name))) {
+                *out = (int64_t)limits[i].value; *uns = limits[i].value > (uint64_t)INT64_MAX; *pp = p; return true;
+            }
+        return false;
+    }
+    return false;
+}
+
+static bool scan_expr(const char **pp, const char *end, int64_t *out, bool *uns, int depth) {
+    const char *p = *pp;
+    int64_t left; bool lu;
+    if (!scan_atom(&p, end, &left, &lu, depth)) return false;
+    bool any_u = lu;
+    for (;;) {
+        const char *save = p;
+        p = scan_skip_ws_comments(p, end);
+        char op = 0;
+        int oplen = 1;
+        if (p < end && p[0] == '<' && p + 1 < end && p[1] == '<') { op = '<'; oplen = 2; }
+        else if (p < end && p[0] == '>' && p + 1 < end && p[1] == '>') { op = '>'; oplen = 2; }
+        else if (p < end && strchr("+-*/%|&^", *p)) {
+            if ((*p == '|' || *p == '&') && p + 1 < end && p[1] == *p) break; /* || && */
+            op = *p;
+        }
+        if (!op) { p = save; break; }
+        if (op == '<' || op == '>') {
+            /* Only shifts continue at this level; others stop the expr. */
+            if (oplen != 2) { p = save; break; }
+        }
+        p += oplen;
+        int64_t right; bool ru;
+        if (!scan_atom(&p, end, &right, &ru, depth + 1)) return false;
+        any_u = any_u || ru;
+        switch (op) {
+        case '+': left = (int64_t)((uint64_t)left + (uint64_t)right); break;
+        case '-': left = (int64_t)((uint64_t)left - (uint64_t)right); break;
+        case '*': left = (int64_t)((uint64_t)left * (uint64_t)right); break;
+        case '/': if (!right) return false; left = left / right; break;
+        case '%': if (!right) return false; left = left % right; break;
+        case '|': left = left | right; break;
+        case '&': left = left & right; break;
+        case '^': left = left ^ right; break;
+        case '<': left = (int64_t)((uint64_t)left << (right & 63)); break;
+        case '>': left = left >> (right & 63); break;
+        default: return false;
+        }
+    }
+    *out = left;
+    *uns = any_u;
+    *pp = p;
+    return true;
+}
+
+static bool scan_int_literal(const char **pp, const char *end, int64_t *out, bool *uns) {
+    return scan_expr(pp, end, out, uns, 0);
+}
+
+static bool scan_header_integer(const char *text, CfStr name, uint64_t *bits, bool *is_unsigned) {
+    const char *p = text, *end = text + strlen(text);
+    /* Collect object-like #defines for evaluator lookups. */
+    scan_define_count = 0;
+    for (const char *line = p; line < end; ) {
+        const char *eol = memchr(line, '\n', (size_t)(end - line));
+        const char *le = eol ? eol : end;
+        const char *q = line;
+        while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
+        if (le - q >= 7 && !memcmp(q, "#define", 7) && (q[7] == ' ' || q[7] == '\t')) {
+            q += 7;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            const char *id = q;
+            while (q < le && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            if (q > id && q < le && *q != '(' && scan_define_count < sizeof(scan_defines) / sizeof(scan_defines[0])) {
+                size_t name_len = (size_t)(q - id);
+                while (q < le && (*q == ' ' || *q == '\t')) q++;
+                scan_defines[scan_define_count++] = (ScanDefine){cf_str(id, name_len), q, le};
+            }
+        }
+        line = eol ? eol + 1 : end;
+    }
+    /* #define NAME <int> at line starts. */
+    for (const char *line = p; line < end; ) {
+        const char *eol = memchr(line, '\n', (size_t)(end - line));
+        const char *le = eol ? eol : end;
+        const char *q = line;
+        while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
+        if (le - q >= 7 && !memcmp(q, "#define", 7) && (q[7] == ' ' || q[7] == '\t')) {
+            q += 7;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            const char *id = q;
+            while (q < le && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            if (cf_str_eq(cf_str(id, (size_t)(q - id)), name) && q < le && *q != '(') {
+                int64_t value; bool uns;
+                const char *vp = q;
+                if (scan_int_literal(&vp, le, &value, &uns)) {
+                    vp = scan_skip_ws_comments(vp, le);
+                    if (vp >= le) {
+                        *bits = (uint64_t)value;
+                        *is_unsigned = uns || value > INT32_MAX;
+                        return true;
+                    }
+                }
+            }
+        }
+        line = eol ? eol + 1 : end;
+    }
+    /* Enum entries with plain integer values. */
+    p = text;
+    while (p < end) {
+        if (!(isalpha((unsigned char)*p) || *p == '_')) { p++; continue; }
+        const char *id = p;
+        while (p < end && (isalnum((unsigned char)*p) || *p == '_')) p++;
+        if (!cf_str_eq(cf_str(id, (size_t)(p - id)), CF_STR_LIT("enum"))) continue;
+        const char *q = scan_skip_ws_comments(p, end);
+        if (q < end && (isalpha((unsigned char)*q) || *q == '_')) {
+            while (q < end && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            q = scan_skip_ws_comments(q, end);
+        }
+        if (q >= end || *q != '{') continue;
+        q++;
+        scan_enum_seen_count = 0;
+        int64_t next_value = 0;
+        bool first = true;
+        for (;;) {
+            q = scan_skip_ws_comments(q, end);
+            if (q >= end) break;
+            if (*q == '#') { while (q < end && *q != '\n') q++; continue; } /* #if-guarded entries */
+            if (*q == '}') { q++; break; }
+            if (*q == ',') { q++; continue; }
+            if (!(isalpha((unsigned char)*q) || *q == '_')) break;
+            const char *eid = q;
+            while (q < end && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            CfStr entry = cf_str(eid, (size_t)(q - eid));
+            q = scan_skip_ws_comments(q, end);
+            int64_t value;
+            bool uns = false, known = true;
+            if (q < end && *q == '=') {
+                q++;
+                known = scan_int_literal(&q, end, &value, &uns);
+                if (!known && cf_str_eq(entry, name)) return false;
+            } else value = first ? 0 : next_value;
+            if (known && scan_enum_seen_count < sizeof(scan_enum_seen) / sizeof(scan_enum_seen[0])) {
+                scan_enum_seen[scan_enum_seen_count].name = entry;
+                scan_enum_seen[scan_enum_seen_count].value = value;
+                scan_enum_seen[scan_enum_seen_count].uns = uns;
+                scan_enum_seen_count++;
+            }
+            if (known && cf_str_eq(entry, name)) {
+                *bits = (uint64_t)value;
+                *is_unsigned = uns || value > INT32_MAX || value < INT32_MIN;
+                if (value < 0) *is_unsigned = uns;
+                return true;
+            }
+            if (known) next_value = value + 1;
+            first = false;
+            q = scan_skip_ws_comments(q, end);
+            if (q < end && *q == ',') q++;
+        }
+        p = q;
+    }
+    return false;
+}
+
+static bool scan_header_file_depth(const char *path, CfStr name, uint64_t *bits, bool *is_unsigned, unsigned depth);
+
+static bool scan_included_headers(const char *text, const char *dir, CfStr name,
+                                  uint64_t *bits, bool *is_unsigned, unsigned depth) {
+    if (depth > 8) return false;
+    const char *p = text, *end = text + strlen(text);
+    for (const char *line = p; line < end; ) {
+        const char *eol = memchr(line, '\n', (size_t)(end - line));
+        const char *le = eol ? eol : end;
+        const char *q = line;
+        while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
+        if (le - q >= 8 && !memcmp(q, "#include", 8)) {
+            q += 8;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            if (q < le && (*q == '"' || *q == '<')) {
+                char close = *q == '"' ? '"' : '>';
+                const char *name_start = ++q;
+                while (q < le && *q != close) q++;
+                if (q < le && q > name_start) {
+                    char header[PATH_MAX];
+                    size_t hlen = (size_t)(q - name_start);
+                    char cand[PATH_MAX];
+                    int written = snprintf(cand, sizeof(cand), "%s%.*s", dir, (int)hlen, name_start);
+                    (void)written;
+                    if (scan_header_file_depth(cand, name, bits, is_unsigned, depth + 1)) return true;
+                    for (size_t d = 0; d < g_cf.inc_dir_count; d++) {
+                        if (snprintf(cand, sizeof(cand), "%s/%.*s", g_cf.inc_dirs[d], (int)hlen, name_start) >= (int)sizeof(cand))
+                            continue;
+                        if (scan_header_file_depth(cand, name, bits, is_unsigned, depth + 1)) return true;
+                    }
+                    (void)header;
+                }
+            }
+        }
+        line = eol ? eol + 1 : end;
+    }
+    return false;
+}
+
+static bool scan_header_file_depth(const char *path, CfStr name, uint64_t *bits, bool *is_unsigned, unsigned depth) {
+    FILE *in = fopen(path, "rb");
+    if (!in) return false;
+    size_t cap = 1 << 16, len = 0;
+    char *text = malloc(cap);
+    if (!text) { fclose(in); return false; }
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            cap *= 2;
+            char *grown = realloc(text, cap);
+            if (!grown) { free(text); fclose(in); return false; }
+            text = grown;
+        }
+        size_t got = fread(text + len, 1, 4096, in);
+        len += got;
+        if (got < 4096) break;
+    }
+    fclose(in);
+    text[len] = 0;
+    bool found = scan_header_integer(text, name, bits, is_unsigned);
+    if (!found) {
+        char dir[PATH_MAX];
+        const char *slash = strrchr(path, '/');
+        if (slash && (size_t)(slash - path) + 2 < sizeof(dir)) {
+            size_t dlen = (size_t)(slash - path) + 1;
+            memcpy(dir, path, dlen);
+            dir[dlen] = 0;
+            found = scan_included_headers(text, dir, name, bits, is_unsigned, depth);
+        }
+    }
+    free(text);
+    return found;
+}
+
+static bool scan_header_file(const char *path, CfStr name, uint64_t *bits, bool *is_unsigned) {
+    return scan_header_file_depth(path, name, bits, is_unsigned, 0);
+}
+
+bool v_probe_c_integer(const VProgram *program, const uint16_t *files, size_t count, CfStr name, uint64_t *bits, bool *is_unsigned) {
     for (size_t i = 0; i < count; i++) {
         if (!directive_lists[files[i]].head) continue;
         VCIntegerProbe probe = {files, count, name, bits, is_unsigned};
-        return cf_c_probe(&probe, write_c_integer, read_c_integer, v_compile_native_c);
+        if (cf_c_probe(&probe, write_c_integer, read_c_integer, v_compile_native_c)) return true;
+        break;
+    }
+    /* Probe failed (e.g. freestanding headers clash with the host C
+     * library): scan the included headers textually for the constant. */
+    for (size_t i = 0; i < count; i++) {
+        for (uint32_t link = directive_lists[files[i]].head; link; ) {
+            const VDirective *directive = &directives.data[link - 1];
+            link = directive->next;
+            if (directive->kind != V_QUOTED_HEADER && directive->kind != V_SYSTEM_HEADER &&
+                directive->kind != V_INSERT)
+                continue;
+            char path[PATH_MAX];
+            bool quoted = directive->kind != V_SYSTEM_HEADER;
+            const char *vpath = program ? program->files[files[i]].path : NULL;
+            if (quoted && vpath) {
+                const char *slash = strrchr(vpath, '/');
+                size_t dirlen = slash ? (size_t)(slash - vpath) : 0;
+                if (dirlen && dirlen + 1 + strlen(directive->text) < sizeof(path)) {
+                    memcpy(path, vpath, dirlen);
+                    path[dirlen] = '/';
+                    strcpy(path + dirlen + 1, directive->text);
+                    if (scan_header_file(path, name, bits, is_unsigned)) return true;
+                }
+            }
+            for (size_t d = 0; d < g_cf.inc_dir_count; d++) {
+                if (snprintf(path, sizeof(path), "%s/%s", g_cf.inc_dirs[d], directive->text) >= (int)sizeof(path)) continue;
+                if (scan_header_file(path, name, bits, is_unsigned)) return true;
+            }
+            if (!quoted && snprintf(path, sizeof(path), "/usr/include/%s", directive->text) < (int)sizeof(path) &&
+                scan_header_file(path, name, bits, is_unsigned))
+                return true;
+        }
     }
     return false;
 }

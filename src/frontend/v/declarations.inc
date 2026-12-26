@@ -218,7 +218,7 @@ static VAttributes declaration_attributes(VParser *p) {
     return attrs;
 }
 
-static void check_export(CfStr name, VToken function, const VFunction *signature,
+static void check_export(VParser *p, CfStr name, VToken function, const VFunction *signature,
                          uint8_t count, VType result, int replaced) {
     if (signature->receiver || (!signature->owner.len && cf_str_eq(function.text, CF_STR_LIT("main"))))
         cf_die(function.line, "V: C exports require a function other than main");
@@ -229,8 +229,10 @@ static void check_export(CfStr name, VToken function, const VFunction *signature
         cf_die(function.line, "V: unsupported C export result type '%s'", type_name(result));
     for (uint8_t i = 0; i < count; i++)
         /* Mutable parameters cross the C ABI as pointers (see the core
-         * signature built below), so record mut params are supported. */
-        if (!parameter_bit(signature->mutable_params, i) && !c_abi_type(signature->params[i]))
+         * signature built below), so record mut params are supported.
+         * Small by-value records expand to eightbyte chunks likewise. */
+        if (!parameter_bit(signature->mutable_params, i) && !c_abi_type(signature->params[i]) &&
+            !foreign_record_expandable(p, signature->params[i]))
             cf_die(function.line, "V: unsupported C export parameter type '%s'", type_name(signature->params[i]));
 }
 
@@ -405,7 +407,7 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
         (!kind(p) || (p->lex.newline_before && (kind(p) == V_FN || kind(p) == V_PUB || kind(p) == '@'))))
         return UINT16_MAX;
     if (is_main && (count || result != VT_VOID)) cf_die(name.line, "V: main must have no parameters or return type");
-    if (export_name.len) check_export(export_name, name, &function, count, result, replaced);
+    if (export_name.len) check_export(p, export_name, name, &function, count, result, replaced);
     uint32_t id = replaced < 0 ? g_cf.core_count++ : (uint32_t)replaced;
     IPCore *core = &g_cf.cores[id];
     cf_reset_core(core);
@@ -421,19 +423,51 @@ static uint16_t register_function(VParser *p, bool public, VAttributes attrs, ui
     bool owns = owns_array_result(result);
     core->ret_type = is_main || export_name.len ? c_scalar_abi_type(is_main ? VT_INT : result)
                                                 : abi_type(hidden ? VT_VOID : result);
+    /* By-value record parameters of exports cross as eightbyte chunks
+     * (reconstructed in lower_function); count them expanded. */
+    uint8_t expanded_params = 0;
+    if (export_name.len) {
+        for (uint8_t i = 0; i < count; i++) {
+            if (parameter_bit(function.mutable_params, i)) continue;
+            if (!foreign_record_expandable(p, function.params[i])) continue;
+            if (sized_receiver || sized_result || owns)
+                cf_die(name.line, "V: by-value struct export parameters with sized or owned results are unsupported");
+            unsigned chunks = (record_of(function.params[i])->size + 7) / 8;
+            if (num_params + chunks - 1 > MAX_CALL_ARGS) cf_die(name.line, "V: too many export parameters after struct expansion");
+            num_params += (uint8_t)(chunks - 1);
+            expanded_params++;
+        }
+    }
     core->num_params = num_params;
     core->param_offset = cf_reserve_param_types(core->num_params);
     if (hidden) g_cf.param_types[core->param_offset] = abi_type(result);
+    uint8_t param_out = 0;
     for (uint8_t i = 0; i < count; i++) {
         VType type = function.params[i];
-        if (parameter_bit(function.mutable_params, i) && uses_mutable_cell(type)) type = VT_POINTER;
-        g_cf.param_types[core->param_offset + hidden + i] = export_name.len ? c_scalar_abi_type(type) : abi_type(type);
+        bool mut = parameter_bit(function.mutable_params, i);
+        if (mut && uses_mutable_cell(type)) type = VT_POINTER;
+        if (export_name.len && !mut && foreign_record_expandable(p, function.params[i])) {
+            unsigned chunks = (record_of(function.params[i])->size + 7) / 8;
+            for (unsigned chunk = 0; chunk < chunks; chunk++)
+                g_cf.param_types[core->param_offset + hidden + param_out++] = c_scalar_abi_type(VT_I64);
+        } else g_cf.param_types[core->param_offset + hidden + param_out++] = export_name.len ? c_scalar_abi_type(type) : abi_type(type);
     }
-    uint32_t extra = core->param_offset + hidden + count;
+    uint32_t extra = core->param_offset + hidden + param_out;
     if (sized_receiver) g_cf.param_types[extra++] = abi_type(VT_INT);
     if (sized_result) g_cf.param_types[extra++] = abi_type(VT_POINTER);
     if (owns) g_cf.param_types[extra] = abi_type(VT_POINTER);
-    core->body_param_offset = cf_save_body_params(names + (hidden ? 0 : 1), core->num_params);
+    if (expanded_params) {
+        CfStr expanded_names[MAX_CALL_ARGS + 1] = {0};
+        unsigned n = 0;
+        expanded_names[n++] = names[0];
+        for (uint8_t i = 0; i < count; i++) {
+            unsigned reps = 1;
+            if (!parameter_bit(function.mutable_params, i) && foreign_record_expandable(p, function.params[i]))
+                reps = (record_of(function.params[i])->size + 7) / 8;
+            for (unsigned r = 0; r < reps; r++) expanded_names[n++] = names[i + 1];
+        }
+        core->body_param_offset = cf_save_body_params(expanded_names + (hidden ? 0 : 1), core->num_params);
+    } else core->body_param_offset = cf_save_body_params(names + (hidden ? 0 : 1), core->num_params);
     if (is_main) g_cf.main_core_id = (int32_t)id;
     if (kind(p) != '{') cf_die(line(p), "V: expected a function body");
     function.name = name.text;
@@ -1511,7 +1545,8 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
     unsigned argument_index = 0;
     v_advance(&parameter);
     while (parameter.token.kind && parameter.token.kind != ')' && argument.token.kind && argument.token.kind != ')') {
-        if (parameter.token.kind == V_MUT) v_advance(&parameter);
+        bool mut_param = parameter.token.kind == V_MUT;
+        if (mut_param) v_advance(&parameter);
         unsigned count = 1;
         v_advance(&parameter); /* Parameter name. */
         while (parameter.token.kind == ',') {
@@ -1619,6 +1654,12 @@ static bool infer_call_bindings(VParser *p, const VGenericFunction *generic, VLe
                         actual.type = ptr.pointee;
                         if (pointer_type(actual.type)) ptr = pointer_types.data[underlying(actual.type) - VT_POINTER_BASE];
                     }
+                }
+                /* A mut T argument written &expr / unsafe { &expr } binds
+                 * T to the pointee, not the pointer type. */
+                if (mut_param && !reference && pointer_type(actual.type)) {
+                    VType pointee = single_pointer_target(actual.type);
+                    if (pointee) actual.type = pointee;
                 }
                 if (chan) actual.type = channel_type(actual.type) ? channel_of(actual.type)->element : VT_VOID;
                 if (thread) actual.type = thread_type(actual.type) ? thread_result(actual.type) : VT_VOID;

@@ -898,6 +898,59 @@ static VConstant *constant_reference(VParser *p, CfStr qualifier, VToken name, V
     return NULL;
 }
 
+/* A literal-initialized global folds like a constant in static contexts
+ * (Vinix: `const chunk_size = page_size` where memory.page_size is a
+ * __global initialized to u64(0x1000) in the arch file selected for this
+ * build). Falls back to the declaring-pass cache when the global itself
+ * is not registered yet in this pass. */
+static bool literal_global_fold(VParser *p, CfStr qualifier, VToken name, VStaticValue *out) {
+    const VGlobal *global = NULL;
+    if (qualifier.len) {
+        int module = v_find_import(&p->program->files[p->file], qualifier, false);
+        if (module >= 0 && !accessible_constant(p, (uint16_t)module, name))
+            global = find_global((uint16_t)module, name.text);
+    } else {
+        int module = v_find_import(&p->program->files[p->file], name.text, true);
+        if (module < 0 && !find_constant(current_module(p), name.text))
+            global = visible_global(p, name.text);
+    }
+    if (global && global->initial.type && !global->initializer.kind &&
+        !global->expression.token.kind && !global->c_initializer.kind && !global->c_extern) {
+        *out = (VStaticValue){.type = global->initial.type,
+                              .untyped_float = global->initial.untyped_float,
+                              .untyped_integer = global->initial.untyped_integer,
+                              .value = global->initial.value};
+        return true;
+    }
+    if (global) return false;
+    const VFile *scope = &p->program->files[p->file];
+    uint16_t self = current_module(p);
+    int best = -1;
+    for (size_t i = 0; i < literal_globals.count; i++) {
+        const VLiteralGlobal *entry = &literal_globals.data[i];
+        if (!cf_str_eq(entry->name, name.text)) continue;
+        int rank = 0;
+        if (qualifier.len) {
+            int qm = v_find_import(scope, qualifier, false);
+            if (qm < 0 || entry->module != (uint16_t)qm) continue;
+            rank = 2;
+        } else if (entry->module == self) rank = 2;
+        else {
+            for (size_t j = 0; j < scope->import_count; j++)
+                if (scope->imports[j].module == entry->module) rank = 1;
+        }
+        if (rank > best) best = (int)i;
+        if (best == 2) break;
+    }
+    if (best < 0) return false;
+    const VStaticValue *initial = &literal_globals.data[best].initial;
+    *out = (VStaticValue){.type = initial->type,
+                          .untyped_float = initial->untyped_float,
+                          .untyped_integer = initial->untyped_integer,
+                          .value = initial->value};
+    return true;
+}
+
 static VStaticValue static_constant_reference(VParser *p, VToken name, bool defer) {
     if (p->constant_array_index && (cf_str_eq(name.text, CF_STR_LIT("index")) || cf_str_eq(name.text, CF_STR_LIT("it")))) {
         p->constant_index_used = true;
@@ -945,58 +998,8 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
         return (VStaticValue){0};
     }
     if (!qualified) {
-        /* A literal-initialized global folds like a constant in static
-         * contexts (Vinix: `const chunk_size = page_size` where
-         * memory.page_size is a __global initialized to u64(0x1000) in
-         * the arch file selected for this build). */
-        const VGlobal *global = NULL;
-        if (qualifier.len) {
-            int module = v_find_import(&p->program->files[p->file], qualifier, false);
-            if (module >= 0 && !accessible_constant(p, (uint16_t)module, name))
-                global = find_global((uint16_t)module, name.text);
-        } else {
-            int module = v_find_import(&p->program->files[p->file], name.text, true);
-            if (module < 0 && !find_constant(current_module(p), name.text))
-                global = visible_global(p, name.text);
-        }
-        if (global && global->initial.type && !global->initializer.kind &&
-            !global->expression.token.kind && !global->c_initializer.kind && !global->c_extern)
-            return (VStaticValue){.type = global->initial.type,
-                                  .untyped_float = global->initial.untyped_float,
-                                  .untyped_integer = global->initial.untyped_integer,
-                                  .value = global->initial.value};
-        if (!global) {
-            /* The global may not be registered yet in this pass (files
-             * register in load order); literal initializers were cached
-             * during the declaring pass, so consult those. Prefer the
-             * current module, then an imported one, then any match. */
-            const VFile *scope = &p->program->files[p->file];
-            uint16_t self = current_module(p);
-            int best = -1;
-            for (size_t i = 0; i < literal_globals.count; i++) {
-                const VLiteralGlobal *entry = &literal_globals.data[i];
-                if (!cf_str_eq(entry->name, name.text)) continue;
-                int rank = 0;
-                if (qualifier.len) {
-                    int qm = v_find_import(scope, qualifier, false);
-                    if (qm < 0 || entry->module != (uint16_t)qm) continue;
-                    rank = 2;
-                } else if (entry->module == self) rank = 2;
-                else {
-                    for (size_t j = 0; j < scope->import_count; j++)
-                        if (scope->imports[j].module == entry->module) rank = 1;
-                }
-                if (rank > best) best = (int)i;
-                if (best == 2) break;
-            }
-            if (best >= 0) {
-                const VStaticValue *initial = &literal_globals.data[best].initial;
-                return (VStaticValue){.type = initial->type,
-                                      .untyped_float = initial->untyped_float,
-                                      .untyped_integer = initial->untyped_integer,
-                                      .value = initial->value};
-            }
-        }
+        VStaticValue folded;
+        if (literal_global_fold(p, qualifier, name, &folded)) return folded;
     }
     VStaticValue function;
     VConstant *value = qualified ? &constants.data[qualified - constants.data]
@@ -1783,6 +1786,20 @@ static void resolve_constant(VParser *p, VConstant *value) {
         p->saving_static = saving;
         p->resolving_constant_map = resolving_map;
     } else {
+        VStaticValue folded;
+        if (literal_global_fold(p, value->qualifier, value->reference, &folded)) {
+            set_static_constant(value, folded);
+            value->reference = (VToken){0};
+            value->resolving = false;
+            p->file = file;
+            p->bindings = bindings;
+            p->constant_array_index = outer_index;
+            p->comptime_frame = frame;
+            p->lex = after;
+            g_cf.diagnostic_file = path;
+            p->depth--;
+            return;
+        }
         VStaticValue function;
         VConstant *target = constant_reference(p, value->qualifier, value->reference, &function);
         value = &constants.data[index];
