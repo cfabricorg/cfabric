@@ -1,5 +1,6 @@
 typedef struct {
     CfStr export_name;
+    CfStr c_name; /* @[c: 'symbol'] on a foreign fn: the C symbol it binds to */
     VLayoutAttributes layout;
     VMemberAttributes metadata;
     bool inline_hint, no_inline, direct_array_access, unsafe_call, manualfree, params, heap, c_typedef;
@@ -171,6 +172,14 @@ static VAttributes declaration_attributes(VParser *p) {
                 if (take(p, ':')) attrs.deprecated.message = attribute_string(p);
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("deprecated_after"))) {
                 attrs.deprecated.deadline = deprecation_date(p, attribute.line);
+            } else if (cf_str_eq(attribute.text, CF_STR_LIT("c"))) {
+                if (attrs.c_name.len) cf_die(attribute.line, "V: duplicate c attribute");
+                expect(p, ':', "':' in c attribute");
+                VToken string = expect(p, V_STRING, "a C symbol name");
+                CfStr name = cf_str(string.text.ptr + 1, string.text.len - 2);
+                if (!c_symbol(name))
+                    cf_die(string.line, "V: invalid C symbol name '%.*s'", CF_STR_FMT(name));
+                attrs.c_name = name;
             } else if (cf_str_eq(attribute.text, CF_STR_LIT("export"))) {
                 if (attrs.export_name.len) cf_die(attribute.line, "V: duplicate export attribute");
                 expect(p, ':', "':' in export attribute");
@@ -462,7 +471,7 @@ static int register_builtin_declaration(VParser *p, int file, VLexer declaration
     bool public = take(p, V_PUB);
     if (attrs.nosuspend && !foreign) cf_die(line(p), "V: nosuspend is currently supported on C declarations");
     int function = -1;
-    if (foreign) register_foreign(p, true, attrs.noreturn);
+    if (foreign) register_foreign(p, true, attrs.noreturn, attrs.c_name);
     else if (kind(p) == V_STRUCT)
         register_record(p, public, attrs.params, attrs.noinit, attrs.heap, attrs.layout, attrs.metadata);
     else if (take(p, V_ENUM)) {
@@ -1908,13 +1917,34 @@ static bool global_call_initializer(VLexer lex) {
     return lex.token.kind == '(' || type_application_followed_by(lex, '(');
 }
 
-static void register_global(VParser *p, bool cinit) {
+static void register_global(VParser *p, bool cinit, bool c_extern) {
     /* An optional `volatile` may precede the name (Vinix's Limine request
      * globals use `@[cinit] __global ( volatile name = ... )`). */
     bool volatile_global = false;
     if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("volatile"))) {
         volatile_global = true;
         v_advance(&p->lex);
+    }
+    /* `@[c_extern] __global C.symbol Type`: the object lives outside this
+     * program (lwIP/uACPI state in Vinix); register a reference to it. */
+    if (c_extern) {
+        if (cinit) cf_die(line(p), "V: c_extern and cinit attributes cannot combine on a global");
+        VToken symbol = cinit_name(p, "extern variable name");
+        VType type = 0;
+        if (p->declaring_records) skip_alias_target(p);
+        else type = parse_type(p);
+        if (kind(p) == '=') cf_die(line(p), "V: c_extern global '%.*s' cannot have an initializer",
+                                  CF_STR_FMT(symbol.text));
+        if (!p->declaring_records) {
+            if (find_global(current_module(p), symbol.text))
+                cf_die(symbol.line, "V: duplicate global '%.*s'", CF_STR_FMT(symbol.text));
+            VGlobal *data = V_RESERVE(globals, globals.count + 1, symbol.line,
+                                      "V: cannot allocate global variables");
+            data[globals.count++] = (VGlobal){.name = symbol.text, .line = symbol.line, .file = p->file,
+                                              .module = current_module(p), .type = type,
+                                              .volatile_cell = volatile_global, .c_extern = true};
+        }
+        return;
     }
     /* `__global C.Name &Type` and `__global C.Name = C.init` spell the
      * C-qualified type where a V global spells its name. Rewind so the C
@@ -1958,6 +1988,9 @@ static void register_global(VParser *p, bool cinit) {
             VLexer initializer = p->lex;
             if (global_address_initializer(&p->lex)) {
                 global.expression = initializer;
+                /* &Type(args) leaves the lexer at the call suffix; consume
+                 * it so the next __global entry is not mistaken for it. */
+                skip_initializer_suffix(p, name.line);
             } else if (kind(p) == '[' || (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("map")) && peek(p) == '[')) {
                 register_global_collection_initializer(p, &global);
             } else if (kind(p) == V_UNSAFE) {
@@ -2093,10 +2126,12 @@ static void register_declarations(VParser *p, bool allow_script) {
         if (attrs.cinit && !global)
             cf_die(line(p), "V: cinit attribute requires a global variable");
         bool type_declaration = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("type"));
-        if (attrs.markused && kind(p) != V_CONST && kind(p) != V_STRUCT && kind(p) != V_FN && !type_declaration)
-            cf_die(line(p), "V: markused requires a constant, struct, type, or function declaration");
-        if (attrs.c_extern && !foreign)
-            cf_die(line(p), "V: c_extern is currently supported on C functions");
+        if (attrs.markused && kind(p) != V_CONST && kind(p) != V_STRUCT && kind(p) != V_FN && !type_declaration && !global)
+            cf_die(line(p), "V: markused requires a constant, struct, type, function, or global declaration");
+        if (attrs.c_extern && !foreign && !global)
+            cf_die(line(p), "V: c_extern is currently supported on C functions and globals");
+        if (attrs.c_name.len && !foreign)
+            cf_die(line(p), "V: c attribute is currently supported on C functions");
         if (attrs.noalloc && kind(p) != V_FN)
             cf_die(line(p), "V: noalloc requires a function");
         if (attrs.nosuspend && !foreign)
@@ -2112,7 +2147,7 @@ static void register_declarations(VParser *p, bool allow_script) {
              kind(p) != V_STRUCT &&
              (attrs.deprecated.present || attrs.deprecated.deadline.len))))
             cf_die(line(p), "V: function attributes require a V function");
-        if (foreign) register_foreign(p, attrs.c_extern, attrs.noreturn);
+        if (foreign) register_foreign(p, attrs.c_extern, attrs.noreturn, attrs.c_name);
         else if (foreign_record) register_foreign_record(p, attrs.c_typedef);
         else if (type_declaration) {
             v_advance(&p->lex);
@@ -2124,9 +2159,9 @@ static void register_declarations(VParser *p, bool allow_script) {
         else if (global) {
             v_advance(&p->lex);
             if (take(p, '(')) {
-                while (!take(p, ')')) register_global(p, attrs.cinit);
+                while (!take(p, ')')) register_global(p, attrs.cinit, attrs.c_extern);
             } else {
-                register_global(p, attrs.cinit);
+                register_global(p, attrs.cinit, attrs.c_extern);
             }
         }
         else if ((kind(p) == V_STRUCT || kind(p) == V_UNION) && p->declaring_records)

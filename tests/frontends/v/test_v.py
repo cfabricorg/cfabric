@@ -7095,6 +7095,23 @@ int main(void) {
             run(exe)
 
 
+def test_c_extern_globals_and_renames():
+    if sys.platform != "win32":
+        # @[c_extern] __global C.name Type binds an object defined elsewhere
+        # (here libc's environ); loads go through its real address.
+        src = "@[c_extern]\n__global C.environ &&char\nfn main() { println(C.environ != 0) }\n"
+        assert run(CFABRIC, "--lang=v", "-e", src).stdout == "true\n"
+    # @[c: 'puts'] binds the V-side declaration to a differently named C symbol.
+    src = "@[c: 'puts']\nfn C.my_puts(&char) int\nfn main() { _ = C.my_puts(c'hi') println('done') }\n"
+    assert run(CFABRIC, "--lang=v", "-e", src).stdout == "hi\ndone\n"
+    # A constant array of C strings with the trailing unchecked marker.
+    src = "const names = [c'alpha', c'beta']!\nfn main() { println(names.len) println(names[0] != 0) }\n"
+    assert run(CFABRIC, "--lang=v", "-e", src).stdout == "2\ntrue\n"
+    # @[markused] on a __global block, and typed entries without initializers.
+    src = "@[markused]\n__global (\n\ta int\n\tb = 2\n)\nfn main() { println(a + b) }\n"
+    assert run(CFABRIC, "--lang=v", "-e", src).stdout == "2\n"
+
+
 def test_c_global_initializers():
     if sys.platform == "win32":
         return
@@ -7814,6 +7831,7 @@ def main():
     test_c_imports()
     test_c_headers()
     test_c_global_initializers()
+    test_c_extern_globals_and_renames()
     test_darwin_x64_filesystem_abi()
     test_c_record_storage()
     test_channel_handoff()

@@ -302,6 +302,7 @@ typedef struct {
 
 typedef struct {
     CfStr name;
+    CfStr c_name; /* @[c: 'symbol'] rename; empty means bind to name itself */
     uint16_t id, header_file;
     VType result;
     uint32_t param_offset;
@@ -420,6 +421,7 @@ typedef struct {
     int line;
     bool initialize_default;
     bool volatile_cell; /* `volatile` prefix parsed; load/store threading pending. */
+    bool c_extern;      /* @[c_extern] __global C.name Type: data lives outside. */
 } VGlobal;
 
 typedef struct {
@@ -2711,6 +2713,11 @@ static VValue scalar_value(VParser *p, VType type, VScalar initial) {
         value.type = type;
         return value;
     }
+    if (underlying(type) == VT_C_STRING) {
+        VValue value = literal(p, initial.string);
+        value.type = type;
+        return value;
+    }
     if (floating(type)) return float_constant(p, type, initial.real);
     return constant(p, type, initial.integer);
 }
@@ -4065,7 +4072,36 @@ static const VConstant *current_module_constant(VParser *p, CfStr name, VLexer *
     return value;
 }
 
+/* Register an extern *object* (`@[c_extern] __global C.name Type`) with the
+ * same is_var convention the C/HolyC frontends use: its address is an
+ * OP_CORE_ADDR (aux=1) on this extern, resolved by dlsym at JIT time or by
+ * a relocation in object/image output. */
+static uint16_t declare_external_var(VParser *p, CfStr name, VType type, int at) {
+    if (name.len >= CF_IDENT_SIZE)
+        cf_die(at, "V: extern variable name '%.*s' is too long", CF_STR_FMT(name));
+    char symbol[CF_IDENT_SIZE];
+    cf_str_terminate(symbol, name);
+    for (uint32_t id = 0; id < g_cf.extern_count; id++) {
+        if (strcmp(g_cf.externs[id].name, symbol)) continue;
+        if (!g_cf.externs[id].is_var)
+            cf_die(at, "V: c_extern global '%s' conflicts with a C function of the same name", symbol);
+        return (uint16_t)id;
+    }
+    if (g_cf.extern_count >= MAX_EXTERNS) cf_die(at, "V: too many external variables");
+    uint32_t id = g_cf.extern_count++;
+    memset(&g_cf.externs[id], 0, sizeof(g_cf.externs[id]));
+    cf_str_terminate(g_cf.externs[id].name, name);
+    g_cf.externs[id].is_var = 1;
+    g_cf.externs[id].ret_type = abi_type(type);
+    (void)p;
+    return (uint16_t)id;
+}
+
 static VValue global_address(VParser *p, const VGlobal *global) {
+    if (global->c_extern)
+        return (VValue){.type = VT_POINTER,
+                        .wire = emit(p, OP_CORE_ADDR, FLAG_PURE, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                                     global->c_address)};
     if (global->c_initializer.kind)
         return call(p, OP_EXTERN_CALL, global->c_address, global->type, NULL, 0, 0);
     return (VValue){.type = VT_POINTER,
@@ -8565,6 +8601,8 @@ static VValue operand(VParser *p) {
         }
         if (cf_str_eq(tok.text, CF_STR_LIT("C")) && take(p, '.')) {
             VToken symbol = expect(p, V_NAME, "a C symbol name");
+            const VGlobal *cglobal = find_global(current_module(p), symbol.text);
+            if (cglobal && cglobal->c_extern) return global_value(p, cglobal);
             VType type = kind(p) == '{' ? declared_c_record_type(p, symbol) : VT_VOID;
             if (type) {
                 expect(p, '{', "'{' after C struct type");
@@ -9754,6 +9792,31 @@ static VValue variable_address(VParser *p, int at) {
         return value;
     }
     const VGlobal *global = visible_global(p, name.text);
+    if (cf_str_eq(name.text, CF_STR_LIT("C")) && kind(p) == '.') {
+        /* &C.extern_array[i] / &C.extern_scalar for @[c_extern] globals. */
+        VLexer look = p->lex;
+        v_advance(&look);
+        const VGlobal *cg = look.token.kind == V_NAME ? find_global(current_module(p), look.token.text) : NULL;
+        if (cg && cg->c_extern) {
+            p->lex = look;
+            v_advance(&p->lex);
+            VValue address = global_address(p, cg);
+            if (take(p, '[')) {
+                if (!array_type(cg->type) || !array_of(cg->type).length)
+                    cf_die(at, "V: extern array index in address-of requires a fixed-size array");
+                VType element = array_of(cg->type).element;
+                VValue index = subscript_expression(p, at);
+                expect(p, ']', "']' after extern array index");
+                VValue length = constant(p, VT_INT, array_of(cg->type).length);
+                guard_or_panic(p, subscript_in_bounds(p, index, length), "extern array index out of range");
+                address.wire = offset_elements(p, address.wire, index, element);
+                address.type = typed_pointer_tag(element, 1, at);
+                return address;
+            }
+            address.type = typed_pointer_tag(cg->type, 1, at);
+            return address;
+        }
+    }
     if (global && global->c_initializer.kind) return global_address(p, global);
     if (global && kind(p) == '.') {
         p->lex = begin;
@@ -13658,6 +13721,14 @@ static void assignment_body(VParser *p, VAssignment context, VValue supplied, VV
         v_advance(&p->lex);
         v_advance(&p->lex);
         VToken name = expect(p, V_NAME, "a C variable name");
+        const VGlobal *cglobal = find_global(current_module(p), name.text);
+        if (cglobal && cglobal->c_extern) {
+            expect(p, '=', "'=' in C variable assignment");
+            VValue value = coerce(p, cglobal->type,
+                                  supplied.type ? supplied : typed_expression(p, 1, cglobal->type), at, false);
+            store_field(p, global_address(p, cglobal), &(VField){.type = cglobal->type}, value);
+            return;
+        }
         const VForeign *variable = find_foreign(name.text);
         if (!variable) variable = register_libc_variable(p, name);
         if (!variable || !variable->address) cf_die(at, "V: C variable '%.*s' is not writable", CF_STR_FMT(name.text));
@@ -16457,8 +16528,8 @@ static void save_foreign(VParser *p, VForeign signature, const VType *params) {
         signature.header_file = p->file + 1;
     } else {
         if (previous && !signature.c_extern) return;
-        signature.id = declare_external(p, signature.name, signature.result, params,
-                                        signature.count, signature.variadic);
+        signature.id = declare_external(p, signature.c_name.len ? signature.c_name : signature.name,
+                                        signature.result, params, signature.count, signature.variadic);
     }
     if (previous) *previous = signature;
     else {
@@ -16474,13 +16545,14 @@ static void save_foreign(VParser *p, VForeign signature, const VType *params) {
     }
 }
 
-static void register_foreign(VParser *p, bool c_extern, bool noreturn) {
+static void register_foreign(VParser *p, bool c_extern, bool noreturn, CfStr c_name) {
     expect(p, V_FN, "'fn'");
     expect(p, V_NAME, "'C'");
     expect(p, '.', "'.' in C declaration");
     VToken symbol = expect(p, V_NAME, "a C function name");
     if (!c_symbol(symbol.text)) cf_die(symbol.line, "V: invalid C function name");
-    VForeign signature = {.name = symbol.text, .line = symbol.line, .c_extern = c_extern, .noreturn = noreturn};
+    VForeign signature = {.name = symbol.text, .c_name = c_name, .line = symbol.line,
+                          .c_extern = c_extern, .noreturn = noreturn};
     VType params[MAX_CALL_ARGS];
     expect(p, '(', "'(' in C declaration");
     if (kind(p) != ')') {
@@ -18158,6 +18230,10 @@ static void prepare_globals(VParser *p) {
     for (size_t i = 0; i < globals.count; i++) {
         VGlobal *global = &globals.data[i];
         g_cf.diagnostic_file = p->program->files[global->file].path;
+        if (global->c_extern) {
+            global->c_address = declare_external_var(p, global->name, global->type, global->line);
+            continue;
+        }
         if (global->c_initializer.kind) {
             const char *path = g_cf.diagnostic_file ? g_cf.diagnostic_file : p->program->root;
             char full[PATH_MAX];

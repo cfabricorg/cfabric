@@ -1123,6 +1123,10 @@ static VStaticValue parse_static_atom(VParser *p, CfStr name, bool defer) {
         entry.value.real = negative ? -value : value;
     } else if (p->comptime_frame && !negative && !positive && take(p, V_INTERPOLATED_STRING)) {
         return p->scanning_static ? (VStaticValue){0} : comptime_interpolated_string(p, literal_token);
+    } else if (!negative && !positive && take(p, V_CSTRING)) {
+        entry.type = VT_C_STRING;
+        if (p->declaring_records || p->saving_static)
+            entry.value.string = v_store_string(literal_token);
     } else if (!negative && !positive && (take(p, V_STRING) || take(p, V_RAWSTRING))) {
         entry = static_string_literal(p, literal_token);
     } else if (!negative && !positive && (take(p, V_CT_FILE) || take(p, V_CT_DIR) || take(p, V_CT_LINE))) {
@@ -1566,6 +1570,9 @@ static void register_constant(VParser *p, bool public, bool markused) {
         }
         if (entry.expression.token.kind) {
             skip_initializer_suffix(p, name.line);
+            /* A trailing ! or ? unwraps the compile-time result (e.g.
+             * `const names = [c'a', c'b']!`); consume it here too. */
+            if (kind(p) == '!' || kind(p) == '?') v_advance(&p->lex);
             if (static_infix(kind(p))) {
                 v_advance(&p->lex);
                 p->scanning_static = true;
@@ -1586,6 +1593,7 @@ static void register_constant(VParser *p, bool public, bool markused) {
             entry.static_initializer = expression;
         }
     }
+    if (kind(p) == '!' || kind(p) == '?') v_advance(&p->lex);
     if (precedence(kind(p)) || kind(p) == '.' || kind(p) == '(' || kind(p) == '[')
         cf_die(line(p), "V: unsupported initializer for constant '%.*s'", CF_STR_FMT(name.text));
     if (selected) {
