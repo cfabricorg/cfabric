@@ -14,6 +14,19 @@ import time
 CFABRIC = os.path.abspath("./cfabric")
 
 TESTS = {
+    "known_bits": r"""
+#include <stdio.h>
+int probe(unsigned long x) {
+    unsigned long y = 5 | x;
+    if (y == 0) return 99;
+    if (!(y & 4)) return 98;
+    return (y != 0) + (y & 5) + (y & 3) + (y == 5) + (y > 5);
+}
+int main(void) {
+    printf("%d %d %d\n", probe(0), probe(2), probe(~0UL));
+    return 0;
+}
+""",
     "inlined_immediates": r"""
 #include <stdio.h>
 static unsigned long long pack(unsigned long long x) { return ((x + 5) << 3) | 3; }

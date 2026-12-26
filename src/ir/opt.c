@@ -238,6 +238,17 @@ static bool is_int_const(uint16_t w, int64_t *out) {
     return false;
 }
 
+/* Bits forced on by a constant OR survive regardless of the payload.
+ * This also handles low tag bits after a runtime helper is inlined. */
+static uint64_t opt_forced_bits(uint16_t w) {
+    if (w == WIRE_NONE) return 0;
+    const Node *n = &g_cf.nodes[w];
+    int64_t bits;
+    if (n->op == OP_OR && (is_int_const(n->in1, &bits) || is_int_const(n->in0, &bits)))
+        return (uint64_t)bits;
+    return 0;
+}
+
 /* (a ^ b) == 0 is a == b, and testing a comparison against zero repeats or
  * inverts it. */
 static bool fold_zero_test(Node *n, uint32_t bb_start) {
@@ -992,6 +1003,29 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
         bool k0 = is_int_const(n->in0, &c0);
         bool k1 = is_int_const(n->in1, &c1);
 
+        /* A set low bit proves nonzero even on narrow targets, but
+         * supplies no ordering information. */
+        if (!k0 && (op == OP_BRZ || op == OP_BRNZ || op == OP_LNOT ||
+                    ((n->aux == CC_EQ || n->aux == CC_NE) &&
+                     (((op == OP_CMP || op == OP_BR_CMP) && k1 && !c1) ||
+                      (op == OP_CMP_IMM && !n->imm) || (op == OP_BR_CMP_IMM && !n->next)))) &&
+            (opt_forced_bits(n->in0) & UINT16_MAX)) {
+            if (op == OP_BRZ || op == OP_BRNZ || op == OP_BR_CMP || op == OP_BR_CMP_IMM) {
+                bool taken = op == OP_BRNZ || (op != OP_BRZ && n->aux == CC_NE);
+                n->op = taken ? OP_JMP : OP_NOP;
+                n->in0 = n->in1 = WIRE_NONE;
+                g_cf.stat_const_fold++;
+                continue;
+            }
+            n->op = OP_CONST;
+            n->imm = (int32_t)cf_add_const(op != OP_LNOT && n->aux == CC_NE);
+            n->flags = FLAG_PURE | FLAG_BOOL | FLAG_NONNEG;
+            n->in0 = n->in1 = WIRE_NONE;
+            n->aux = 0;
+            g_cf.stat_const_fold++;
+            goto node_done;
+        }
+
         /* --- Constant Folding (Binary FP: FADD/FSUB/FMUL/FDIV/FMIN/FMAX) --- */
         /* Both inputs must be FP consts in the SAME f32/f64 domain. NaN inputs
          * are left to the backend (host payload/quieting may differ).
@@ -1456,7 +1490,9 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             n->op = OP_LSR_IMM; n->aux = (uint8_t)(c1 & 63); n->in1 = WIRE_NONE; goto node_done;
         } else if (op == OP_AND) {
             if (k0 && !k1) { uint16_t t = n->in0; n->in0 = n->in1; n->in1 = t; c1 = c0; k1 = true; }
-            if (k1 && ((c1 < INT64_MAX && is_pow2(c1 + 1) >= 1) ||
+            /* A mask fully covered by forced bits folds on every target. */
+            if (k1 && (((opt_forced_bits(n->in0) & (uint64_t)c1) == (uint64_t)c1) ||
+                       (c1 < INT64_MAX && is_pow2(c1 + 1) >= 1) ||
                        (g_cf.target_arch == ARCH_ARM64 &&
                         cf_arm64_encode_logical_imm((uint64_t)c1, true, NULL, NULL, NULL)))) {
                 n->op = OP_AND_IMM; n->in1 = WIRE_NONE; n->imm = (int32_t)cf_add_const(c1);
@@ -1481,6 +1517,13 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
     and_imm_fold:
         if (op == OP_AND_IMM && n->in0 != WIRE_NONE) {
             uint64_t mask = (uint64_t)g_cf.consts[n->imm];
+            if ((opt_forced_bits(n->in0) & mask) == mask) {
+                n->op = OP_CONST; /* imm already indexes the mask constant */
+                n->in0 = WIRE_NONE;
+                n->flags = FLAG_PURE | ((int64_t)mask >= 0 ? FLAG_NONNEG : 0);
+                g_cf.stat_const_fold++;
+                goto node_done;
+            }
             while (n->in0 >= bb_start) {
                 uint8_t iop = g_cf.nodes[n->in0].op;
                 bool ok = (mask <= 0xFFULL && vw_is_ext(iop)) ||
