@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 typedef struct {
@@ -209,6 +210,59 @@ long long cfrt_bigint_compare_float(long long x, double y, long long op) {
     if (op == '>') return cmp > 0;
     if (op == 'l') return cmp <= 0;
     return cmp >= 0;
+}
+
+static long long bi_bits(const CfBigInt *b) {
+    long long n = (long long)(b->length - 1) * 32;
+    uint32_t high = b->words[b->length - 1];
+    while (high) {
+        high >>= 1;
+        n++;
+    }
+    return n;
+}
+
+/* Retain one or two guard bits and use the exact remainder for ties.
+ * At the subnormal boundary round directly to multiples of 2^-1074. */
+static double bi_ratio(const CfBigInt *a, const CfBigInt *b) {
+    if (!a->length) return 0.0;
+    long long exponent = bi_bits(a) - bi_bits(b);
+    if (exponent > 1024) return 1.0 / 0.0;
+    if (exponent < -1075) return 0.0;
+    int scale = exponent - 54;
+    if (scale < -1075) scale = -1075;
+    CfBigInt *shift = bi_small(scale < 0 ? -scale : scale, 0);
+    CfBigInt *scaled = bi_shift(scale < 0 ? a : b, shift, 1);
+    bi_drop(shift);
+    const CfBigInt *num = scale < 0 ? scaled : a;
+    const CfBigInt *den = scale < 0 ? b : scaled;
+    CfBigInt *q = bi_divide(num, den, 0);
+    uint64_t bits = bi_word(q);
+    bi_drop(q);
+    unsigned discard = bits >= (1ull << 54) ? 2 : 1;
+    unsigned half = 1u << (discard - 1);
+    unsigned tail = bits & (2 * half - 1);
+    bits >>= discard;
+    if (tail == half) {
+        CfBigInt *rem = bi_divide(num, den, 1);
+        if (rem->length || (bits & 1)) bits++;
+        bi_drop(rem);
+    } else if (tail > half) bits++;
+    bi_drop(scaled);
+    return ldexp((double)(long long)bits, scale + (int)discard);
+}
+
+double cfrt_bigint_ratio(long long x, long long y) {
+    if (x > -9007199254740992ll && x < 9007199254740992ll &&
+        y > -9007199254740992ll && y < 9007199254740992ll)
+        return (double)x / (double)y;
+    CfBigInt *a = bi_unpack(x);
+    CfBigInt *b = bi_unpack(y);
+    double v = bi_ratio(a, b);
+    if (a->negative != b->negative) v = -v;
+    if (!bi_handle(x)) bi_drop(a);
+    if (!bi_handle(y)) bi_drop(b);
+    return v;
 }
 
 /* Signed floor quotient and divisor-signed remainder. The shared primitive

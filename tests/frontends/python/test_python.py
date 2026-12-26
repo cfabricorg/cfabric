@@ -12,6 +12,21 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_ratio", """
+a = 2 ** 1200
+print(a / a == 1.0, -a / (3*a) == -1.0 / 3.0)
+print((a+1) / a == 1.0, a / (a >> 20) == 1048576)
+print(1 / (2**1074) > 0.0, 1 / (2**1075) == 0.0)
+print((2**53 + 1) / 2**53 == 1.0, (2**53 + 3) / 2**53 > 1.0)
+try:
+    print(a / 0)
+except ZeroDivisionError:
+    print("zero")
+try:
+    print(a / 1)
+except OverflowError:
+    print("overflow")
+"""),
     ("bi_mixed_compare", """
 import math
 a = 2 ** 80

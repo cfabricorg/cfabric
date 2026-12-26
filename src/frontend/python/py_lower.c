@@ -130,7 +130,7 @@ static uint32_t py_scan_expr_groups(const PyExpr *e) {
             g |= 1u << CF_RT_GROUP_BIGINT;
         break;
     case PY_EXPR_BIN:
-        if (e->op != PY_TOK_SLASH && e->a->kind != PY_EXPR_FLOAT &&
+        if (e->a->kind != PY_EXPR_FLOAT &&
             e->b->kind != PY_EXPR_FLOAT && e->a->kind != PY_EXPR_STR &&
             e->b->kind != PY_EXPR_STR)
             g |= 1u << CF_RT_GROUP_BIGINT;
@@ -1258,6 +1258,27 @@ static uint16_t emit_bin_op_rhs(int op, uint16_t a, uint16_t b, const PyExpr *rh
     }
 }
 
+static uint16_t integer_ratio(Lower *l, uint16_t a, uint16_t b) {
+    uint32_t valid = cf_new_label(0);
+    emit_node(OP_BRNZ, 0, 0, b, WIRE_NONE, WIRE_NONE, valid);
+    python_error(l, "ZeroDivisionError", "division by zero");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, valid);
+    CType params[] = {{.base = TY_I64}, {.base = TY_I64}};
+    int id = ensure_ext(l, "cfrt_bigint_ratio", 2, false, (CType){.base = TY_F64}, params);
+    uint16_t left = emit_node(OP_ARG, 0, 0, a, WIRE_NONE, WIRE_NONE, 8);
+    uint16_t right = emit_node(OP_ARG, 0, 1, b, WIRE_NONE, WIRE_NONE, 8);
+    g_cf.nodes[left].next = g_cf.nodes[right].next = UINT16_MAX;
+    l->core->has_calls = true;
+    uint16_t value = emit_node(OP_EXTERN_CALL, FLAG_FLOAT, 2, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
+    uint32_t finite = cf_new_label(0);
+    uint16_t absval = emit_node(OP_FABS, FLAG_PURE | FLAG_FLOAT, 0, value, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t inf = emit_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, absval, emit_f64(INFINITY), WIRE_NONE, 0);
+    emit_node(OP_BRZ, 0, 0, inf, WIRE_NONE, WIRE_NONE, finite);
+    python_error(l, "OverflowError", "integer division result too large for a float");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, finite);
+    return value;
+}
+
 static uint16_t integer_fallback(Lower *l, uint16_t slow, int code, uint16_t a, uint16_t b,
                                  uint16_t result, int comparison) {
     unsigned slot = new_slot(l->core);
@@ -1906,6 +1927,8 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             return (PyVal){call_ext_2(l, "cfrt_so_repeat", a.wire, b.wire), PYV_STR};
         if (e->op == PY_TOK_DBLSTAR && e->b->kind == PY_EXPR_UNARY && e->b->op == PY_TOK_MINUS)
             return (PyVal){call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b)), PYV_FLOAT};
+        if (l->bigint && e->op == PY_TOK_SLASH && a.kind == PYV_INT && b.kind == PYV_INT)
+            return (PyVal){integer_ratio(l, a.wire, b.wire), PYV_FLOAT};
         if (e->op == PY_TOK_SLASH || a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
             uint16_t fa = ensure_f64(l, a);
             uint16_t fb = ensure_f64(l, b);
