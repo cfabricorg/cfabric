@@ -2677,7 +2677,7 @@ static void skip_parser_if_stmt(RsParser *p) {
 
 static void skip_disabled_top_item(RsParser *p) {
     mextern_prefix(&p->lex);
-    (void)munsafe_fn(&p->lex);
+    if (!masync_fn(&p->lex)) (void)munsafe_fn(&p->lex);
     mconst_trait_or_impl(&p->lex);
     (void)mtrait_qualifiers(&p->lex, NULL);
     RsTokKind kind = cur(p)->kind;
@@ -4783,6 +4783,10 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             expect(p, RS_TOK_SEMI);
             continue;
         }
+        RsTok prefix = *cur(p);
+        if (masync_fn(&p->lex))
+            cf_micro_diag_error_at(prefix.span.line, prefix.span.col,
+                                   "async fn requires unsupported Future lowering");
         mconst_trait_or_impl(&p->lex);
         mextern_prefix(&p->lex);
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&

@@ -1862,6 +1862,13 @@ def test_const_impl():
 
 def test_cfg_skip_and_extern_crate():
     run_rs("""
+        #[cfg(any())] pub async unsafe fn cleanup<T: ?Sized>(p: *mut T) {}
+        #[cfg(any())] async fn other() {}
+        fn main() -> i32 { 0 }
+    """)
+    error = run_rs("async fn work() {} fn main() {}", expect_fail=True)
+    assert "Future lowering" in error, error
+    run_rs("""
         #[cfg(feature = "disabled")]
         compile_error!("disabled");
         #[cfg(any())] other::unknown! { [()] }
