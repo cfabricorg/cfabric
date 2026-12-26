@@ -317,7 +317,7 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
     int count = sd ? sd->nmethods : (int)p->func_count;
     for (int i = 0; i < count; i++) {
         SwFunc *m = sd ? &sd->methods[i] : &p->funcs[i];
-        if (strcmp(first->name, m->name)) continue;
+        if (m->is_getter || strcmp(first->name, m->name)) continue;
         char (*expected)[48] = sd ? sd->method_labels[i] : p->function_labels[i];
         candidates++;
         if (n > (unsigned)m->nparams || n + m->nil_defaults < (unsigned)m->nparams) continue;
@@ -2249,6 +2249,14 @@ SwVal sw_primary(SwiftParser *p) {
             SwVar *local = sw_find_var(p, tok.text);
             if (local && local->type >= 0 && p->types[local->type].kind == SW_T_CALLBACK)
                 return sw_read_var(p, local);
+            SwVar *self = sw_find_var(p, "self");
+            if (!local && self && sw_is_struct(p, self->type)) {
+                SwStruct *sd = &p->structs[p->types[self->type].ref];
+                int mi = sw_struct_member_index(sd, tok.text, 0);
+                if (mi >= 0)
+                    return sw_value_call_method(p, self->type, sd->name, &sd->methods[mi],
+                                                sw_read_var(p, self), line);
+            }
             SwFunc *f = sw_static_callable(p, &tok);
             SwGeneric *g = f ? NULL : sw_generic(p, tok.text);
             if (g) {
@@ -2299,7 +2307,7 @@ SwVal sw_primary(SwiftParser *p) {
                         if (sd->fields[i].is_let) field.lv_var = NULL;
                         return field;
                     }
-                int mi = sw_struct_method_index(sd, tok.text);
+                int mi = sw_struct_member_index(sd, tok.text, 1);
                 if (mi >= 0 && sd->methods[mi].is_getter)
                     return sw_value_call_method(p, self->type, sd->name, &sd->methods[mi],
                                                 sw_read_var(p, self), line);
@@ -2866,7 +2874,9 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_struct_field(p, v, fi);
             continue;
         }
-        int mi = sw_struct_method_index(sd, field);
+        int calling = p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(");
+        int mi = sw_struct_member_index(sd, field, !calling);
+        if (mi < 0) mi = sw_struct_method_index(sd, field);
         if (mi < 0 && sd->option_set && !strcmp(field, "isEmpty")) {
             uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.w[0], sw_const(0), WIRE_NONE, 0);
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};

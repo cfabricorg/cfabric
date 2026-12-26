@@ -2652,6 +2652,18 @@ print(b ?? -1)
 
 
 def check_properties():
+    getter = "var summary: Int { summary(at: 2) }"
+    method = "func summary(at x: Int) -> Int { n + x }"
+    for first, second in ((getter, method), (method, getter)):
+        source = f"""struct S {{ let n: Int; {first}; {second} }}
+let s = S(n: 40)
+print(s.summary, s.summary(at: 3))
+"""
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0 and r.stdout == "42 43\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "struct S { var x: Int { 1 }; func x() -> Int { 2 } }")
+    assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
+
     r = compiler("--lang=swift", "-e", """enum Session {
     static func label(_ name: String) -> String { name.lowercased() }
 }

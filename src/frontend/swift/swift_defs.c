@@ -1157,7 +1157,7 @@ static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
         sw_next(&p->lex);
         if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, &sd->encoder_body, sd->encoder_name, 1)) return 1;
         int previous = sw_struct_method_index(sd, mname);
-        if (previous >= 0 && (sd->methods[previous].is_getter || sd->methods[previous].is_generic ||
+        if (previous >= 0 && (sd->methods[previous].is_generic ||
             (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))))
             sw_die(mline, "duplicate method '%s'", mname);
         if (sd->nmethods == SW_MAX_STRUCT_METHODS)
@@ -1255,7 +1255,7 @@ void sw_struct_def(SwiftParser *p) {
         SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
         int property_line = p->lex.t.line;
         int ftype = sw_struct_field_type(p, sd, sd->nfields, 1, NULL);
-        int mi = sw_struct_method_index(sd, fname);
+        int mi = sw_struct_member_index(sd, fname, 1);
         if (mi >= 0 && sd->methods[mi].is_getter)
             sw_die(property_line, "duplicate property '%s'", fname);
         for (int i = 0; i < sd->nfields; i++)
@@ -1272,7 +1272,6 @@ void sw_struct_def(SwiftParser *p) {
                     /* The next stored field reuses this layout slot. */
                     memset(&sd->deferred[sd->nfields], 0, sizeof(sd->deferred[0]));
                 }
-                if (mi >= 0) sw_die(property_line, "duplicate member '%s'", fname);
                 if (sd->nmethods == SW_MAX_STRUCT_METHODS || g_cf.core_count >= MAX_CORES)
                     sw_die(property_line, "too many struct methods");
                 if (ftype < 0) sd->method_signatures[sd->nmethods] = annotation;
@@ -1701,7 +1700,7 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
             if (!sd->raw_init) sw_die(line, "%s requires init(rawValue:) matching the stored property", name);
         }
         if (!strcmp(name, "CustomStringConvertible")) {
-            int mi = sw_struct_method_index(sd, "description");
+            int mi = sw_struct_member_index(sd, "description", 1);
             if (mi < 0 || !sd->methods[mi].is_getter || sd->methods[mi].ret_type != SW_TYPE_STRING)
                 sw_die(line, "CustomStringConvertible requires a String description getter");
             sd->description_getter = &sd->methods[mi];
@@ -1748,6 +1747,8 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
             m->inout_mask = p->sig_inout_mask;
             m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
+            if (!nparams && sw_struct_member_index(sd, m->name, 1) >= 0)
+                sw_die(sig.line, "duplicate method '%s'", m->name);
             for (int j = 0; j < i; j++) {
                 SwFunc *other = &sd->methods[j];
                 if (strcmp(other->name, m->name) || other->nparams != m->nparams) continue;
@@ -3488,7 +3489,7 @@ void sw_struct_functions(SwiftParser *p) {
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             sw_next(&p->lex);
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
-            int mi = sw_struct_method_index(sd, p->lex.t.text);
+            int mi = sw_struct_member_index(sd, p->lex.t.text, 1);
             sw_next(&p->lex);
             if (mi >= 0 && sd->methods[mi].is_getter) {
                 int property_line = p->lex.t.line;

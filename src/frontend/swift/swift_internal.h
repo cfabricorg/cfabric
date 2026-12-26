@@ -768,6 +768,7 @@ SwActorInstance *sw_actor_first_instance(SwiftParser *p);
 SwProtocol *sw_protocol_find(SwiftParser *p, const char *name);
 int sw_protocol_method_index(SwProtocol *pr, const char *name);
 int sw_protocol_prop_index(SwProtocol *pr, const char *name);
+int sw_struct_member_index(SwStruct *sd, const char *name, int getter);
 int sw_struct_method_index(SwStruct *sd, const char *name);
 int sw_enum_method_index(SwEnum *en, const char *name);
 int sw_type_tag(SwiftParser *p, int type);

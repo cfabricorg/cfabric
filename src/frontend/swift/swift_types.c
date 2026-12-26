@@ -1327,6 +1327,12 @@ int sw_protocol_prop_index(SwProtocol *pr, const char *name) {
 
 
 
+int sw_struct_member_index(SwStruct *sd, const char *name, int getter) {
+    for (int i = 0; i < sd->nmethods; i++)
+        if (sd->methods[i].is_getter == getter && !strcmp(sd->methods[i].name, name)) return i;
+    return -1;
+}
+
 int sw_struct_method_index(SwStruct *sd, const char *name) {
     for (int i = 0; i < sd->nmethods; i++)
         if (!strcmp(sd->methods[i].name, name)) return i;
