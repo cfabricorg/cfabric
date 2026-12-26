@@ -236,7 +236,9 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
 
 SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line) {
     SwVal r = sw_call_target(p, 0, target, arg.w, arg.n, result, NULL, 0, line);
-    return sw_effect_result(p, r, p->try_mode, line);
+    r = sw_effect_result(p, r, p->try_mode, line);
+    if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
+    return r;
 }
 
 uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat,

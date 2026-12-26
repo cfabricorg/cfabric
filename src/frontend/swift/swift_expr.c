@@ -2297,10 +2297,11 @@ SwVal sw_primary(SwiftParser *p) {
             SwFunc *fn = sw_func(p, tok.text);
             if (fn && !fn->is_extern && !fn->inout_mask && fn->nparams <= 1) {
                 SwType ret = p->types[fn->ret_type];
-                int async = ret.kind == SW_T_EFFECT_RESULT && ret.ref == SW_ASYNC;
-                int inner = async ? ret.inner : fn->ret_type;
-                if (!(async && p->types[inner].kind == SW_T_UNIT) &&
-                    (!fn->has_result || (inner != SW_TYPE_BOOL && inner != SW_TYPE_INT)))
+                int effectful = ret.kind == SW_T_EFFECT_RESULT;
+                int inner = effectful ? ret.inner : fn->ret_type;
+                if (!(effectful && p->types[inner].kind == SW_T_UNIT) &&
+                    (!fn->has_result || (inner != SW_TYPE_BOOL && inner != SW_TYPE_INT &&
+                                         inner != SW_TYPE_STRING)))
                     sw_die(line, "unsupported callback result for '%s'", tok.text);
                 if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
                     sw_die(line, "function references require native macOS");
@@ -2346,8 +2347,8 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
     sw_expect_sym(p, ")");
     SwVal call = sw_call_callback(p, value.w[optional], arg, result, line);
     if (!optional) return call;
-    if (call.type == SW_TYPE_VOID)
-        sw_die(line, "optional async Void callbacks are unsupported");
+    if (call.type == SW_TYPE_VOID || call.n != 1)
+        sw_die(line, "optional callback invocation requires a scalar result");
     result = call.type;
     sw_write_slot(slot, call.w[0]);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);

@@ -2522,6 +2522,8 @@ void sw_actor_def(SwiftParser *p) {
     snprintf(ac->name, sizeof(ac->name), "%s", aname);
     ac->type_id = sw_type_intern(p, SW_T_ACTOR, idx, 0);
     p->actor_count++;
+    int outer = p->type_scope;
+    p->type_scope = ac->type_id;
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ":"))
@@ -2531,6 +2533,11 @@ void sw_actor_def(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
+            sw_parse_typealias(p, &ac->naliases, ac->alias_names,
+                               ac->alias_types, SW_MAX_TYPEALIASES);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             int sline = p->lex.t.line;
             sw_next(&p->lex);
@@ -2647,6 +2654,7 @@ void sw_actor_def(SwiftParser *p) {
     }
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
+    p->type_scope = outer;
     if (ac->nfields > 0 && !ac->has_init)
         sw_die(line, "actor '%s' requires an explicit init", ac->name);
 }

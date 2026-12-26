@@ -429,6 +429,9 @@ typedef struct {
     int ninstances;
     int next_construct;
     SwActorInstance inst[SW_MAX_ACTOR_INSTANCES];
+    int naliases;
+    char alias_names[SW_MAX_TYPEALIASES][48];
+    int alias_types[SW_MAX_TYPEALIASES];
 } SwActor;
 
 

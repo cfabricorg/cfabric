@@ -56,6 +56,10 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
 }
 
 int sw_named_type(SwiftParser *p, const char *name) {
+    if (p->types[p->type_scope].kind == SW_T_ACTOR) {
+        int alias = sw_find_alias_type(p, p->type_scope, name);
+        if (alias >= 0) return alias;
+    }
     char scoped[48];
     if (sw_nested_name(p, name, scoped)) name = scoped;
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
@@ -798,19 +802,22 @@ int sw_parse_base_type(SwiftParser *p) {
         }
         int async = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async");
         if (async) sw_next(&p->lex);
-        if (sendable || async || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
+        int throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws");
+        if (throwing) sw_next(&p->lex);
+        int effects = (async ? SW_ASYNC : 0) | (throwing ? SW_THROWS : 0);
+        if (sendable || effects || !n || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "->"))) {
             if (n > 1) sw_die(line, "callbacks take at most one argument");
             sw_expect_sym(p, "->");
             int result;
-            if (async && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
+            if (effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Void")) {
                 sw_next(&p->lex);
                 result = sw_type_intern(p, SW_T_UNIT, 0, 0);
             } else {
                 result = sw_parse_type(p);
-                if (result != SW_TYPE_BOOL && result != SW_TYPE_INT)
-                    sw_die(line, "callback result must be Bool, Int or async Void");
+                if (result != SW_TYPE_BOOL && result != SW_TYPE_INT && result != SW_TYPE_STRING)
+                    sw_die(line, "unsupported callback result");
             }
-            if (async) result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_ASYNC, result);
+            if (effects) result = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, result);
             /* Zero means no parameter. Int itself has type id zero. */
             t = sw_type_intern(p, SW_T_CALLBACK, n ? parts[0] + 1 : 0, result);
         } else {
@@ -919,6 +926,20 @@ int sw_parse_base_type(SwiftParser *p) {
             }
         }
         if (!resolved) sw_qualify_type(p, name, sizeof(name));
+        if (!resolved && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+            SwActor *actor = sw_actor_find(p, name);
+            if (actor) {
+                SwLexer look = p->lex;
+                sw_next(&look);
+                int alias = look.t.kind == SW_ID ? sw_find_alias_type(p, actor->type_id, look.t.text) : -1;
+                if (alias >= 0) {
+                    t = alias;
+                    resolved = 1;
+                    sw_next(&look);
+                    p->lex = look;
+                }
+            }
+        }
         if (!resolved && !strcmp(name, "ContinuousClock") && cf_target_darwin()) {
             SwTKind kind = SW_T_CLOCK;
             if (sw_accept_sym(p, ".")) {

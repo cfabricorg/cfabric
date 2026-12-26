@@ -660,9 +660,20 @@ func twice(_ n: Int) async -> Int { return n * 2 }
 func runAsync(_ cb: (Int) async -> Int) async -> Int { return await cb(21) }
 await dispatch(handle, ProviderEvent.update(17))
 print(await runAsync(twice))
+public actor Host {
+    public typealias Runner = @Sendable (String) async throws -> String
+}
+func echo(_ line: String) async throws -> String { return line + "!" }
+func call(_ runner: Host.Runner) async throws -> String {
+    return try await runner("hello")
+}
+print(try! await call(echo))
+func fail(_ line: String) async throws -> String { throw CancellationError() }
+let failed = try? await call(fail)
+print(failed ?? "cancelled")
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "true\nfalse\nfalse\ntrue\n17\n42\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\nfalse\ntrue\n17\n42\nhello!\ncancelled\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "callbacks.swift"
         exe = Path(tmp) / "callbacks"
@@ -671,6 +682,7 @@ print(await runAsync(twice))
         assert native.returncode == 0, native.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
     for invalid in (source.replace("accept() -> Bool { true }", "accept() -> Int { 1 }"),
+                    source.replace("try await runner", "await runner"),
                     source.replace("await cb(event)", "cb(event)"),
                     source.replace("cb(event)", "cb(42)"),
                     source.replace("runAsync(twice)", "runAsync(handle)"),

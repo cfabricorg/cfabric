@@ -328,8 +328,10 @@ resolution still require the target to be known. Generic aliases are unsupported
 ## Function references on macOS
 
 Named, noncapturing free functions can take zero or one argument and
-return `Bool` or `Int`. Async references also support `Void`, including
+return `Bool`, `Int` or `String`. Async and throwing references also support `Void`, including
 `@Sendable (ProviderEvent) async -> Void`. Calling them requires `await`.
+Actor-scoped aliases such as `Host.Runner` can name a throwing callback
+like `@Sendable (String) async throws -> String`. The usual `try` rules apply.
 Scalar callbacks support optional invocation. Parameters may use `@escaping`
 and `@Sendable`.
 The frontend does not check actor isolation or support captured environments.

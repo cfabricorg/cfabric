@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:1527` declares `ProviderEventHandler`, an `@Sendable` async function type alias. |
+| MaiCore | 147 | `AgentPmaiCommands.swift:14` declares `static let shared = PmaiCommandHost()` inside an actor. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -37,6 +37,13 @@ errors only. For example, 17 MaiCore files refer to `AgentRuntime` in an
 extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
+
+The declaration scan now handles the two event handler aliases at the end of
+`AgentModels.swift` and the actor-scoped `PmaiCommandHost.Runner` alias.
+Reduced tests execute named async callbacks with an enum payload and a
+throwing string callback. The complete actor still needs a shared instance,
+an optional callback argument and an async throwing method returning a string.
+The build stops before checking all method bodies.
 
 ## Work needed for a native build
 

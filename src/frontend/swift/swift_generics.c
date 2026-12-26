@@ -44,6 +44,10 @@ int sw_find_alias_type(SwiftParser *p, int type_id, const char *name) {
         SwEnum *en = &p->enums[ty->ref];
         for (int i = 0; i < en->naliases; i++)
             if (!strcmp(en->alias_names[i], name)) return en->alias_types[i];
+    } else if (ty->kind == SW_T_ACTOR) {
+        SwActor *ac = &p->actors[ty->ref];
+        for (int i = 0; i < ac->naliases; i++)
+            if (!strcmp(ac->alias_names[i], name)) return ac->alias_types[i];
     } else if (ty->kind == SW_T_CLASS) {
         SwClass *cd = &p->classes[ty->ref];
         for (int i = 0; i < cd->naliases; i++)
