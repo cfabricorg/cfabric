@@ -776,9 +776,10 @@ def test_modules():
             "app/skip_test.v": "module main\nfn test_skip() { assert false }\n",
             "geom/alias.v": "@[alias: '@VMODROOT/lib/geom']\nmodule geom\n",
             "lib/geom/value.v": (
-                "@[has_globals]\nmodule geom\nimport geom.scalar\npub struct Pair { pub: value int }\n"
+                "@[has_globals; manualfree]\nmodule geom\nimport geom.scalar\npub struct Pair { pub: value int }\n"
                 "__global latest_pair Pair\n"
                 "__global probe_offset = 21\n"
+                "@[_linker_section: '.requests']\n@[cinit]\n__global ( volatile section_probe = 7 )\n"
                 "pub fn latest_value() int { return latest_pair.value }\n"
                 "pub fn Pair.make(value int) Pair { return Pair{value: value} }\n"
                 "pub fn (pairs []Pair) head() int { return pairs[0].value }\n"
@@ -791,7 +792,7 @@ def test_modules():
                 "pub const answer_id = 42\npub const marker = `!`\n"
                 "pub fn answer() int { return scalar.value() }\n"
             ),
-            "lib/geom/scalar/value.v": "module scalar\npub fn value() int { return 43 }\n",
+            "lib/geom/scalar/value.v": "@[manualfree]\nmodule scalar\npub fn value() int { return 43 }\n",
             "src/probe.v": (
                 "module probe\nimport probe.util\nconst probe_offset = 8\n"
                 "pub fn offset() int { assert util.offset() == probe_offset return probe_offset }\n"

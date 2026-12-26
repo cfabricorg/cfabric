@@ -192,6 +192,7 @@ static VAttributes declaration_attributes(VParser *p) {
                        cf_str_eq(attribute.text, CF_STR_LIT("comment")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("autostr")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("callconv")) ||
+                       cf_str_eq(attribute.text, CF_STR_LIT("_linker_section")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("sumtype_to")) ||
                        cf_str_eq(attribute.text, CF_STR_LIT("use_once")) ||
                        (attribute.text.ptr[0] >= 'A' && attribute.text.ptr[0] <= 'Z')) {
@@ -1908,6 +1909,13 @@ static bool global_call_initializer(VLexer lex) {
 }
 
 static void register_global(VParser *p, bool cinit) {
+    /* An optional `volatile` may precede the name (Vinix's Limine request
+     * globals use `@[cinit] __global ( volatile name = ... )`). */
+    bool volatile_global = false;
+    if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("volatile"))) {
+        volatile_global = true;
+        v_advance(&p->lex);
+    }
     /* `__global C.Name &Type` and `__global C.Name = C.init` spell the
      * C-qualified type where a V global spells its name. Rewind so the C
      * token reaches parse_type, then read the real name. */
@@ -1929,7 +1937,8 @@ static void register_global(VParser *p, bool cinit) {
         }
         return;
     }
-    VGlobal global = {.name = name.text, .line = name.line, .file = p->file, .module = current_module(p)};
+    VGlobal global = {.name = name.text, .line = name.line, .file = p->file, .module = current_module(p),
+                      .volatile_cell = volatile_global};
     if (cinit && kind(p) != '=') {
         global.c_type = cinit_name(p, "type name");
         expect(p, '=', "'=' in a C-initialized global");

@@ -6,8 +6,8 @@
 
 #include <limits.h>
 
-#define V_MAX_FILES 1024
-#define V_MAX_MODULES 128
+#define V_MAX_FILES 4096
+#define V_MAX_MODULES 512
 #define V_BUILTIN_NAMESPACE (V_MAX_MODULES + 2)
 #define V_MATH_MODULE UINT16_MAX
 

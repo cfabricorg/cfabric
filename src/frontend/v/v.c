@@ -419,6 +419,7 @@ typedef struct {
     uint32_t offset;
     int line;
     bool initialize_default;
+    bool volatile_cell; /* `volatile` prefix parsed; load/store threading pending. */
 } VGlobal;
 
 typedef struct {
