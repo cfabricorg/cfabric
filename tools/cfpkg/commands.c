@@ -8,6 +8,7 @@
 #include "cfpkg.h"
 #include "manifest.h"
 #include "native.h"
+#include "graph.h"
 #include "provider.h"
 #include "sha256.h"
 #include "util.h"
@@ -7833,7 +7834,7 @@ static int tar_write_header(FILE *out, const char *name, int is_dir,
 }
 
 static int package_write_tar(const char *root_abs, const PkgEntryList *entries,
-                             const char *output_path, char *error,
+                             const char *output_path, const char *prefix, char *error,
                              size_t error_size) {
     FILE *out = fopen(output_path, "wb");
     if (!out) {
@@ -7880,8 +7881,20 @@ static int package_write_tar(const char *root_abs, const PkgEntryList *entries,
                 break;
             }
         }
-        if (tar_write_header(out, name, entry->is_dir,
-                             (unsigned)(st.st_mode & 0777),
+        unsigned mode = (unsigned)(st.st_mode & 0777);
+        if (prefix) {
+            char *prefixed = join_path(prefix, name);
+            free(name);
+            if (!prefixed) {
+                free(abs);
+                snprintf(error, error_size, "out of memory");
+                status = -1;
+                break;
+            }
+            name = prefixed;
+            mode = (mode & 0111) ? 0755 : 0644;
+        }
+        if (tar_write_header(out, name, entry->is_dir, mode,
                              entry->is_dir ? 0 : (unsigned long long)st.st_size,
                              error, error_size) != 0) {
             free(name);
@@ -7917,6 +7930,10 @@ static int package_write_tar(const char *root_abs, const PkgEntryList *entries,
                 status = -1;
             }
             fclose(in);
+            if (status == 0 && written != (unsigned long long)st.st_size) {
+                snprintf(error, error_size, "file changed while archiving '%s'", abs);
+                status = -1;
+            }
             if (status == 0 && written % 512 != 0) {
                 size_t pad = (size_t)(512 - (written % 512));
                 unsigned char zeros[512];
@@ -7964,6 +7981,201 @@ static int ensure_parent_directory(const char *path, char *error,
     int status = cfpkg_mkdir_p(copy, error, error_size);
     free(copy);
     return status;
+}
+
+static int ends_with(const char *text, const char *suffix) {
+    size_t n = strlen(text), len = strlen(suffix);
+    return n >= len && !strcmp(text + n - len, suffix);
+}
+
+/* Release archives use one versioned directory. Git supplies the file list
+ * in a checkout, but the bytes come from the working tree. */
+static int dist_collect(const char *root, const char *output, PkgEntryList *files,
+                        char *error, size_t size) {
+    char *git = join_path(root, ".git");
+    int tracked = git && cfpkg_path_exists(git);
+    free(git);
+    if (!tracked) {
+        PkgEntryList tree = {0};
+        int rc = package_collect_walk(root, "", output, &tree, error, size);
+        for (size_t i = 0; !rc && i < tree.count; i++) {
+            const char *path = tree.items[i].rel;
+            const char *side = !strncmp(output, root, strlen(root)) ? output + strlen(root) : "";
+            if (*side == '/' &&
+                !strncmp(path, side + 1, strlen(side + 1)) &&
+                !strcmp(path + strlen(side + 1), ".sha256")) continue;
+            if (tree.items[i].is_dir || !strncmp(path, "build/", 6) ||
+                !strncmp(path, "dist/", 5) || !strncmp(path, ".env", 4) ||
+                !strcmp(path, "compile_commands.json") || !strcmp(path, ".DS_Store") ||
+                strstr(path, "/.git/") || strstr(path, "/target/") ||
+                strstr(path, "__pycache__/")) continue;
+            if (pkg_entries_add(files, path, 0)) {
+                snprintf(error, size, "out of memory");
+                rc = -1;
+            }
+        }
+        pkg_entries_free(&tree);
+        return rc;
+    }
+    char *args[] = {"git", "-C", (char *)root, "ls-files", "-z", "--cached", "--", ".", NULL};
+    char *paths = NULL;
+    size_t length;
+    if (cfpkg_run_capture(args, &paths, &length)) {
+        free(paths);
+        snprintf(error, size, "cannot enumerate tracked source files");
+        return -1;
+    }
+    for (size_t pos = 0; pos < length;) {
+        char *path = paths + pos;
+        pos += strlen(path) + 1;
+        char *abs = join_path(root, path);
+        struct stat st;
+        if (!abs || pos > length || lstat(abs, &st) || !S_ISREG(st.st_mode)) {
+            snprintf(error, size, "missing or unsupported tracked file '%s'", path);
+            free(abs);
+            free(paths);
+            return -1;
+        }
+        if (!strcmp(abs, output) || pkg_entries_add(files, path, 0)) {
+            snprintf(error, size, "cannot package tracked path '%s'", path);
+            free(abs);
+            free(paths);
+            return -1;
+        }
+        free(abs);
+    }
+    free(paths);
+    return 0;
+}
+
+static int dist_gzip(const char *input, int fd) {
+    pid_t pid = fork();
+    if (!pid) {
+        if (dup2(fd, STDOUT_FILENO) < 0) _exit(1);
+        execlp("gzip", "gzip", "-n", "-c", input, (char *)NULL);
+        _exit(127);
+    }
+    close(fd);
+    if (pid < 0) return -1;
+    int status;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) return -1;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
+
+static int dist_write(const char *root, PkgEntryList *files, const char *prefix,
+                      const char *output, int gzip, char *error, size_t size) {
+    if (ensure_parent_directory(output, error, size)) return -1;
+    char *tar = fmt("%s.tar.XXXXXX", output), *tmp = fmt("%s.tmp.XXXXXX", output);
+    char *sidecar = fmt("%s.sha256", output), *sum = fmt("%s.XXXXXX", sidecar);
+    char *archive = gzip ? tmp : tar;
+    int rc = -1;
+    int fd = mkstemp(tar);
+    if (fd < 0) goto failed;
+    close(fd);
+    if (package_write_tar(root, files, tar, prefix, error, size)) goto done;
+    if (gzip) {
+        fd = mkstemp(tmp);
+        if (fd < 0) goto failed;
+        if (dist_gzip(tar, fd)) {
+            snprintf(error, size, "gzip failed while compressing %s", output);
+            goto done;
+        }
+    }
+    char digest[65];
+    if (hash_file_hex(archive, digest, error, size)) goto done;
+    fd = mkstemp(sum);
+    if (fd < 0) goto failed;
+    int n = dprintf(fd, "%s  %s\n", digest, base_name(output));
+    if (close(fd) || n < 0 || chmod(archive, 0644) || chmod(sum, 0644) ||
+        rename(archive, output) || rename(sum, sidecar)) goto failed;
+    rc = 0;
+    goto done;
+failed:
+    snprintf(error, size, "cannot publish '%s': %s", output, strerror(errno));
+done:
+    unlink(tar);
+    unlink(tmp);
+    unlink(sum);
+    free(tar);
+    free(tmp);
+    free(sum);
+    free(sidecar);
+    return rc;
+}
+
+int cfpkg_cmd_dist(int argc, char **argv) {
+    int list = 0;
+    const char *dest = NULL;
+    for (int i = 2; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "--help") || !strcmp(arg, "-h")) {
+            puts("Usage: cfpkg dist [--list] [--output FILE.tar.gz|FILE.tar]\n"
+                 "Create a versioned source release and SHA-256 checksum in target/dist.");
+            return 0;
+        }
+        if (!strcmp(arg, "--list")) list = 1;
+        else if ((!strcmp(arg, "--output") || !strcmp(arg, "-o")) && i + 1 < argc)
+            dest = argv[++i];
+        else if (!strncmp(arg, "--output=", 9)) dest = arg + 9;
+        else {
+            errorf("unknown or incomplete dist option '%s'", arg);
+            return 2;
+        }
+    }
+    char error[512] = {0};
+    char *root = cfpkg_find_package_root(error, sizeof(error));
+    CfPkgManifest *m = NULL;
+    if (!root || load_manifest_at(root, &m, error, sizeof(error))) {
+        errorf("%s", error);
+        free(root);
+        return 1;
+    }
+    if (!m->has_package) {
+        errorf("dist needs a package name and version");
+        cfpkg_manifest_free(m);
+        free(root);
+        return 1;
+    }
+    char *prefix = fmt("%s-%s", m->name, m->version);
+    char *output = dest ? normalize_abs_path(dest) : fmt("%s/target/dist/%s.tar.gz", root, prefix);
+    PkgEntryList files = {0};
+    int rc = 1;
+    if (!output || (!ends_with(output, ".tar") && !ends_with(output, ".tar.gz"))) {
+        errorf("dist output must end in .tar or .tar.gz");
+        rc = 2;
+        goto done;
+    }
+    if (dist_collect(root, output, &files, error, sizeof(error))) {
+        errorf("%s", error);
+        goto done;
+    }
+    int manifest = 0;
+    for (size_t i = 0; i < files.count; i++)
+        if (!strcmp(files.items[i].rel, "cfabric.toml")) manifest = 1;
+    if (!manifest) {
+        errorf("cfabric.toml is absent from the distribution file list");
+        goto done;
+    }
+    if (list) {
+        for (size_t i = 0; i < files.count; i++)
+            printf("%s/%s\n", prefix, files.items[i].rel);
+    } else {
+        if (dist_write(root, &files, prefix, output, ends_with(output, ".tar.gz"),
+                       error, sizeof(error))) {
+            errorf("%s", error);
+            goto done;
+        }
+        printf("Created %s and %s.sha256\n", output, output);
+    }
+    rc = 0;
+done:
+    pkg_entries_free(&files);
+    free(output);
+    free(prefix);
+    cfpkg_manifest_free(m);
+    free(root);
+    return rc;
 }
 
 int cfpkg_cmd_package(int argc, char **argv) {
@@ -8086,7 +8298,7 @@ int cfpkg_cmd_package(int argc, char **argv) {
     } else {
         if (ensure_parent_directory(output_abs, error, sizeof(error)) != 0) {
             errorf("%s", error);
-        } else if (package_write_tar(root_abs, &entries, output_abs, error,
+        } else if (package_write_tar(root_abs, &entries, output_abs, NULL, error,
                                      sizeof(error)) != 0) {
             errorf("%s", error);
         } else {

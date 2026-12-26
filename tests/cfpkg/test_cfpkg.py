@@ -2553,6 +2553,49 @@ def test_import_cargo_target_specific_deps_and_default_members():
         assert res.stdout == "42\n"
 
 
+def test_dist():
+    import hashlib
+
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        write_project(root, simple_manifest())
+        (root / "helper script").write_text("#!/bin/sh\n")
+        (root / "helper script").chmod(0o755)
+        (root / "Makefile").write_text("all:\n\t@true\n")
+        (root / "build").mkdir()
+        (root / "build/output.o").touch()
+        (root / ".env").touch()
+        expected = ["demo-0.1.0/" + p for p in ("Makefile", "cfabric.toml", "helper script", "src/main.rs")]
+        archive = root / "target/dist/demo-0.1.0.tar.gz"
+        listing = run(["dist", "--list"], cwd=root)
+        assert listing.returncode == 0 and listing.stdout.splitlines() == expected, listing
+        assert not archive.exists()
+        for git in (False, True):
+            if git:
+                if not shutil.which("git"):
+                    break
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                subprocess.run(["git", "add", "Makefile", "cfabric.toml", "helper script", "src"],
+                               cwd=root, check=True)
+                (root / "untracked").touch()
+            result = run(["dist"], cwd=root / "src")
+            assert result.returncode == 0, result
+            data = archive.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            assert Path(str(archive) + ".sha256").read_text() == f"{digest}  {archive.name}\n"
+            with tarfile.open(archive, "r:gz") as tar:
+                assert tar.getnames() == expected
+                assert tar.getmember(expected[2]).mode == 0o755
+                assert all(item.mtime == item.uid == item.gid == 0 for item in tar)
+            (root / "src/main.rs").touch()
+            assert run(["dist"], cwd=root).returncode == 0
+            assert data == archive.read_bytes()
+        dest = root / "custom release.tar"
+        assert run(["dist", "-o", str(dest)], cwd=root).returncode == 0
+        with tarfile.open(dest, "r:") as tar:
+            assert tar.getnames() == expected
+
+
 def test_package_archive():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3909,6 +3952,7 @@ def main():
         test_workspace_default_members,
         test_tree_and_metadata,
         test_add_and_remove_commands,
+        test_dist,
         test_package_archive,
         test_install_command,
         test_build_scripts,

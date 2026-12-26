@@ -169,6 +169,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg metadata [options]` | Print Cargo-style JSON metadata |
 | `cfpkg add <dep> --path <dir>` | Add/update a path dependency |
 | `cfpkg remove <dep>` | Remove a dependency |
+| `cfpkg dist [options]` | Create a versioned source release and SHA-256 checksum |
 | `cfpkg package [options]` | Create a deterministic `.tar` source archive |
 | `cfpkg install [options]` | Build and install package binaries |
 | `cfpkg import-swiftpm [--print] [path]` | Convert a local SwiftPM executable to `cfabric.toml` |
@@ -425,6 +426,21 @@ produce `.v` files under `rtl/` and cannot be run directly.
   - refuses to remove a dependency still referenced by a feature
 
 ## Packaging and installation
+
+### `cfpkg dist`
+
+Run `cfpkg dist --list` to review the release contents. Run `cfpkg dist` to
+create `target/dist/<name>-<version>.tar.gz` and a matching `.sha256` file.
+Use `-o path.tar` for uncompressed ustar or `--output path.tar.gz` for gzip.
+Files are rooted at `<name>-<version>/`. The archive normalizes ownership,
+timestamps and permissions while preserving executable files.
+
+At a Git checkout root, cfpkg uses the tracked file list and reads current
+working-tree bytes, including unstaged edits. Missing tracked files, symlinks
+and submodules are rejected. Outside a checkout root, it collects regular
+files from the project tree, skipping build outputs such as `target/`,
+`build/` and `dist/`. Review the list before distributing, especially for
+private files. No dependencies outside the project are copied automatically.
 
 ### `cfpkg package`
 
