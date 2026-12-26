@@ -117,6 +117,20 @@ static CfTsAny *cf_ts_stream_method(CfTsAny *method, CfTsAny *self, CfTsAny *arg
     return stream;
 }
 
+/* Read errors must reach the promise or callback instead of exiting. */
+static CfTsAny *cf_ts_read_file(CfTsString *name, bool text) {
+    char *path = cf_ts_encode_utf8(name, 0);
+    if (!path) return cf_ts_type_error("invalid path");
+    int err;
+    CfTsAny *data = cf_ts_try_read_stream(fopen(path, "rb"), &err);
+    free(path);
+    if (!data) return cf_ts_dir_error(name, "read", err);
+    if (!text) return data;
+    CfTsString *result = __cf_ts_buffer_text(data);
+    __cf_ts_any_release(data);
+    return cf_ts_box_owned_string(result);
+}
+
 static CfTsAny *cf_ts_fs_call(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
     CfTsString *op = method->as.string;
     CfTsAny *arg = cf_ts_argument(args, 0), *opt = cf_ts_argument(args, 1);
@@ -149,6 +163,15 @@ static CfTsAny *cf_ts_fs_call(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
     if (cf_ts_node_equal(op, "lstat") || cf_ts_node_equal(op, "lstatSync")) return __cf_ts_stat(name, opt, true);
     if (cf_ts_node_equal(op, "stat") || cf_ts_node_equal(op, "statSync")) return __cf_ts_stat(name, opt, false);
     if (cf_ts_node_equal(op, "existsSync")) return __cf_ts_any_from_bool(__cf_ts_fs_exists(name));
+    if (cf_ts_node_equal(op, "readFile")) {
+        if (opt->tag == CF_TS_OBJECT)
+            opt = cf_ts_node_get(opt, "encoding");
+        bool text = opt && !__cf_ts_nullish(opt);
+        if (text && (opt->tag != CF_TS_STRING ||
+            (!cf_ts_node_equal(opt->as.string, "utf8") && !cf_ts_node_equal(opt->as.string, "utf-8"))))
+            return cf_ts_type_error("unsupported readFile encoding");
+        return cf_ts_read_file(name, text);
+    }
     if (cf_ts_node_equal(op, "readFileSync")) return __cf_ts_fs_read(name);
     if (cf_ts_node_equal(op, "writeFileSync")) { __cf_ts_fs_write(name, opt); return __cf_ts_any_empty(false); }
     char *path = cf_ts_fs_path(name);
@@ -259,7 +282,7 @@ CfTsAny *__cf_ts_node_namespace(const CfTsString *name) {
         return __cf_ts_any_retain(cf_ts_stream_module);
     }
     if (!cf_ts_fsp_module) {
-        const char *names[] = {"stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", 0};
+        const char *names[] = {"stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", "readFile", 0};
         cf_ts_fsp_module = __cf_ts_any_object();
         for (size_t i = 0; names[i]; i++) cf_ts_builtin_method(cf_ts_fsp_module, names[i], cf_ts_fs_async);
     }

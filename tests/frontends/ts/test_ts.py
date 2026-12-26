@@ -5018,6 +5018,22 @@ def test_field_expressions():
     """, stdout="a\nfoo\n12\n12\n")
 
 
+def test_promise_read():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        path, src, exe = root / "input", root / "read.ts", root / "read"
+        path.write_text("é🚀", encoding="utf-8")
+        src.write_text("""import {readFile} from "node:fs/promises";
+const path = process.argv[2];
+console.log((await readFile(path)).length, await readFile(path, "utf8"), await readFile(path, {encoding:"utf-8"}));
+try { await readFile(path+".missing"); } catch (e) { console.log(e.code); }
+""")
+        expected = "6 é🚀 é🚀\nENOENT\n"
+        run(src, path, stdout=expected)
+        run("--exe", "-o", exe, src)
+        run(path, program=exe, stdout=expected)
+
+
 def test_node_fs():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -5258,6 +5274,7 @@ if __name__ == "__main__":
         test_node_url()
         test_node_crypto()
         test_node_os()
+        test_promise_read()
         test_node_fs()
         test_parallel()
         test_directory_entries()
