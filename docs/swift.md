@@ -644,8 +644,9 @@ S2 additions:
   method calls and `async let` require top-level code. Actor
   fields are isolated from the caller; calling a method on `self`, actor
   inheritance/protocol conformance,
-  default field values and construction beyond the instance bounds are
-  diagnosed. Native blocking calls can pass strings and named callbacks
+  and construction beyond the instance bounds are diagnosed. Integer and
+  Boolean literal defaults initialize each instance before its initializer
+  body runs. An actor with defaults for every field can omit `init`. Native blocking calls can pass strings and named callbacks
   (including optional callbacks), and return strings or tagged async and
   throwing results. Only blocking calls read extra reply words after their
   matching token. Pending `async let` calls still require scalar Int replies.

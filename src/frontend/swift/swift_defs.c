@@ -2484,14 +2484,14 @@ void sw_collect_extensions(SwiftParser *p) {
 
 /* Parse the same restricted initializers in declaration and body scans.
  * NSLock is constructed for each allocation, never shared by the class. */
-static int sw_class_field_type(SwiftParser *p, SwClass *cd, int fi, int line) {
+static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int fi, int line) {
     int type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
     if (!sw_accept_sym(p, "=")) {
         if (type < 0) sw_die(line, "expected a field type or initializer");
         return type;
     }
     if (cd && fi == SW_MAX_FIELDS) sw_die(line, "too many fields in class '%s'", cd->name);
-    if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
+    if (!ac && type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
         sw_expect_sym(p, ":");
         sw_expect_sym(p, "]");
         if (cd) cd->default_mask |= 1u << fi;
@@ -2510,17 +2510,20 @@ static int sw_class_field_type(SwiftParser *p, SwClass *cd, int fi, int line) {
         inferred = SW_TYPE_BOOL;
         value = !strcmp(p->lex.t.text, "true");
         sw_next(&p->lex);
-    } else if (p->imports_foundation && p->lex.t.kind == SW_ID &&
+    } else if (!ac && p->imports_foundation && p->lex.t.kind == SW_ID &&
                !strcmp(p->lex.t.text, "NSLock")) {
         inferred = sw_type_intern(p, SW_T_LOCK, 0, 0);
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
     } else {
-        sw_die(line, "unsupported class field initializer");
+        sw_die(line, "unsupported %s field initializer", ac ? "actor" : "class");
     }
-    if (type >= 0 && type != inferred) sw_die(line, "class field initializer type mismatch");
-    if (cd) {
+    if (type >= 0 && type != inferred) sw_die(line, "%s field initializer type mismatch", ac ? "actor" : "class");
+    if (ac) {
+        ac->default_mask |= 1u << fi;
+        ac->defaults[fi] = value;
+    } else if (cd) {
         cd->default_mask |= 1u << fi;
         cd->defaults[fi] = value;
     }
@@ -2576,7 +2579,7 @@ void sw_class_def(SwiftParser *p) {
             sw_next(&p->lex);
             if (sw_class_field_index(cd, fname) >= 0 || sw_class_method_index(cd, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            int ftype = sw_class_field_type(p, cd, cd->nfields, fline);
+            int ftype = sw_reference_field_type(p, cd, NULL, cd->nfields, fline);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (cd->nmethods == SW_MAX_METHODS) sw_die(fline, "too many methods in class '%s'", cd->name);
@@ -2754,16 +2757,13 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "too many fields in actor '%s'", ac->name);
             if (sw_actor_field_index(ac, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            sw_expect_sym(p, ":");
-            int ftype = sw_parse_type(p);
+            int ftype = sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
             if (sw_is_array(p, ftype))
                 sw_die(fline, "array fields are not in the S6a subset");
             if (sw_is_string(p, ftype))
                 sw_die(fline, "string fields are not in the S7a subset");
             if (sw_optional_aggregate_leaf(p, ftype) >= 0)
                 sw_die(fline, "optional String/array fields in actors are not in the S11a subset");
-            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "="))
-                sw_die(fline, "actor field default values are not in the S5b subset; assign in init");
             int fn = sw_type_nvals(p, ftype);
             if (fn > SW_MAX_WIRES || ac->total_nvals + fn > SW_MAX_WIRES)
                 sw_die(fline, "actor '%s' exceeds the flattened field limit", ac->name);
@@ -2852,7 +2852,7 @@ void sw_actor_def(SwiftParser *p) {
     if (ac->ninstances && ac->has_init &&
         (ac->init.nparams || p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
         sw_die(line, "static actor instances require a nonthrowing zero-argument init");
-    if (ac->nfields > 0 && !ac->has_init)
+    if (!ac->has_init && ac->default_mask != (1u << ac->nfields) - 1)
         sw_die(line, "actor '%s' requires an explicit init", ac->name);
 }
 
@@ -3427,7 +3427,7 @@ void sw_class_functions(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
             SwToken field = p->lex.t;
             sw_next(&p->lex);
-            (void)sw_class_field_type(p, NULL, 0, field.line);
+            (void)sw_reference_field_type(p, NULL, NULL, 0, field.line);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 int mi = sw_class_method_index(cd, field.text);
                 if (mi < 0 || !cd->methods[mi].is_getter)

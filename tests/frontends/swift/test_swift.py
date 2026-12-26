@@ -397,6 +397,29 @@ print(await Counter.shared.add(2))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_actor_defaults():
+    source = """actor Budget {
+    private var turns = 2
+    private var enabled: Bool = true
+    func claim() -> Int {
+        if enabled { self.turns = self.turns + 1 }
+        return turns
+    }
+}
+actor Seeded {
+    var count: Int = 9
+    init(_ n: Int) { self.count = self.count + n }
+    func read() -> Int { return count }
+}
+let a = Budget()
+let b = Budget()
+let c = Seeded(3)
+print(await a.claim(), await a.claim(), await b.claim(), await c.read())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 4 3 12\n", (r.stdout, r.stderr)
+
+
 def check_actor_deinit():
     source = """actor Counter {
     var count: Int
@@ -3213,6 +3236,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_methods()
     check_actor_callbacks()
     check_shared_actor()
+    check_actor_defaults()
     check_actor_deinit()
     check_throwing_actor_init()
     check_actor_urls()
@@ -3393,8 +3417,10 @@ def run_fast_tier(s2_cases):
          "duplicate type 'A'"),
         ("actor A: P { init() {} }; print(1)",
          "actor inheritance/protocol conformance is not in the S5b subset"),
-        ("actor A { var x: Int = 1; init() {} }; print(1)",
-         "actor field default values are not in the S5b subset"),
+        ("actor A { var x: Int = true; init() {} }; print(1)",
+         "actor field initializer type mismatch"),
+        ("actor A { var x = 1; var y: Int }; print(1)",
+         "requires an explicit init"),
         ("actor A { var x: Int }; print(1)",
          "requires an explicit init"),
         ("actor A { func f(_ x: Bool) -> Int { return 1 } }; print(1)",
