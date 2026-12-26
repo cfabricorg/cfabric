@@ -1132,6 +1132,64 @@ static SwVal sw_random_bytes(SwiftParser *p, int line) {
     return status;
 }
 
+static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b) {
+    return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
+}
+
+/* Parse a signed decimal directly from Swift's counted character storage.
+ * Accumulate negative values so Int.min never needs a positive magnitude. */
+static SwVal sw_decimal_int(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwVal text = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (text.type == SW_TYPE_INT) return text;
+    if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
+    unsigned index = sw_new_slot(p->core), value = sw_new_slot(p->core);
+    unsigned valid = sw_new_slot(p->core), negative = sw_new_slot(p->core);
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    uint32_t success = cf_new_label(line);
+    sw_write_slot(valid, sw_const(0));
+    sw_write_slot(value, sw_const(0));
+    sw_node(OP_BRZ, 0, 0, text.w[1], WIRE_NONE, WIRE_NONE, done);
+    uint16_t first = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), text.w[0],
+                             WIRE_NONE, WIRE_NONE, 0);
+    uint16_t minus = sw_compare(CC_EQ, first, sw_const('-'));
+    uint16_t plus = sw_compare(CC_EQ, first, sw_const('+'));
+    uint16_t sign = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, minus, plus, WIRE_NONE, 0);
+    sw_write_slot(negative, minus);
+    sw_write_slot(index, sign);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_EQ, sign, text.w[1]), WIRE_NONE, WIRE_NONE, done);
+
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t addr = sw_array_elem_addr(p, text.w[0], i, line);
+    uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t digit = sw_node(OP_SUB, FLAG_PURE, 0, ch, sw_const('0'), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LT, digit, sw_const(0)), WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_GT, digit, sw_const(9)), WIRE_NONE, WIRE_NONE, done);
+    uint16_t acc = sw_read_slot(value);
+    uint16_t limit = sw_const(INT64_MIN / 10);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LT, acc, limit), WIRE_NONE, WIRE_NONE, done);
+    uint16_t last = sw_node(OP_ADD, FLAG_PURE, 0, sw_const(7), sw_read_slot(negative), WIRE_NONE, 0);
+    uint16_t overflow = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0,
+        sw_compare(CC_EQ, acc, limit), sw_compare(CC_GT, digit, last), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, overflow, WIRE_NONE, WIRE_NONE, done);
+    uint16_t scaled = sw_node(OP_MUL, FLAG_PURE, 0, acc, sw_const(10), WIRE_NONE, 0);
+    sw_write_slot(value, sw_node(OP_SUB, FLAG_PURE, 0, scaled, digit, WIRE_NONE, 0));
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    sw_write_slot(index, next);
+    sw_node(OP_BRNZ, 0, 0, sw_compare(CC_LT, next, text.w[1]), WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_BRNZ, 0, 0, sw_read_slot(negative), WIRE_NONE, WIRE_NONE, success);
+    sw_write_slot(value, sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), sw_read_slot(value), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, success);
+    sw_write_slot(valid, sw_const(1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    SwVal result = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2};
+    result.w[0] = sw_read_slot(valid);
+    result.w[1] = sw_read_slot(value);
+    return result;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -1292,6 +1350,9 @@ SwVal sw_primary(SwiftParser *p) {
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, sline);
         }
+        if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
+            return sw_decimal_int(p, line);
         /* S8c: generic type construction and generic enum cases. */
         SwGenericType *gtype = sw_gen_type_find(p, tok.text);
         if (gtype && !sw_find_var(p, tok.text)) {

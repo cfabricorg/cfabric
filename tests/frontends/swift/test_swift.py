@@ -57,6 +57,19 @@ print(unwrap(0))
 print(unwrap(42))""")
     assert r.returncode == 0 and r.stdout == '-1\n-1\n42\n', (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """func parse(_ s: String) -> Int { return Int(s) ?? 99 }
+print(parse("+42"))
+print(parse("-7"))
+print(parse(""))
+print(parse("-"))
+print(parse(" 3"))
+print(parse("2x"))
+print(parse("9223372036854775807"))
+print(parse("-9223372036854775808"))
+print(parse("9223372036854775808"))
+print(parse("-9223372036854775809"))""")
+    assert r.returncode == 0 and r.stdout == '42\n-7\n99\n99\n99\n99\n9223372036854775807\n-9223372036854775808\n99\n99\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)
