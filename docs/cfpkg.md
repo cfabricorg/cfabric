@@ -217,6 +217,11 @@ nor rustc is invoked. Unset the variable to use the default virtual crates.
 Builds with external sources bypass the artifact cache so edits to external
 modules are visible immediately.
 
+When loading `std`, the provider also looks for `libc/src/lib.rs` and
+`unwind/src/lib.rs` under the same root. To supply the external `libc` source,
+use a separate source tree with a `libc` directory or symlink matching the
+version in the Rust library lockfile. The provider does not download crates.
+
 This only supplies source resolution. The frontend cannot yet compile
 the full upstream Rust 1.95 library or resolve its external dependencies.
 To exercise an unmodified upstream module in isolation, run

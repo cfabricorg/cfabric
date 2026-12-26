@@ -37,6 +37,21 @@ fn main() -> i32 {
             raise SystemExit(result.stderr + result.stdout)
         print(f"ok - {source}")
         print(f"ok - {libm}")
+        for name, body in {
+            "alloc": "",
+            "libc": "pub fn value() -> i32 { 40 }",
+            "unwind": "extern crate libc; pub fn code() -> i32 { libc::value() + 1 }",
+            "std": "extern crate unwind; pub fn answer() -> i32 { unwind::code() + 1 }",
+        }.items():
+            directory = lib / name / "src"
+            directory.mkdir(parents=True)
+            (directory / "lib.rs").write_text(body)
+        write_project(root, simple_manifest(), "fn main() -> i32 { std::answer() - 42 }")
+        result = run(["run"], root, dict(os.environ, CFABRIC_RUST_SRC=str(lib)))
+        if result.returncode:
+            raise SystemExit(result.stderr + result.stdout)
+        print("ok - std support crate dependencies")
+
 
 
 if __name__ == "__main__":
