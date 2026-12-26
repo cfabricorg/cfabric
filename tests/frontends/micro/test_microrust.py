@@ -1021,6 +1021,11 @@ def test_slice_rest():
 
 
 def test_decl_macros():
+    run_rs("""
+        macro_rules! wrap { ($item:item) => { $item } }
+        wrap! { fn first<A,B>(x: A, y: B) -> A { x } }
+        fn main() -> i32 { first(42, 2) - 42 }
+    """)
     run_rs(r'''
         fn quote() -> u8 { b'"' }
         macro_rules! value { () => { 42 } }
