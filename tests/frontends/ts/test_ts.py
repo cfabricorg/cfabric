@@ -2969,6 +2969,16 @@ def test_packages():
 
 
 def test_settled_promises():
+    run("--lang=ts", "-e", """
+        async function collect() {
+            let sum = 0;
+            for await (const x of [Promise.resolve(2), 3]) sum += x;
+            try { for await (const x of [Promise.reject("bad")]) console.log(x); }
+            catch (e) { console.log(e); }
+            return sum;
+        }
+        console.log(await collect());
+    """, stdout="bad\n5\n")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "worker.ts").write_text("""

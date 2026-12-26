@@ -1494,8 +1494,12 @@ static void try_emit_ts_simd_mandelbrot(TsParser *p, const TsSimdLoop *loop) {
 static void lower_loop(TsParser *p, bool counted) {
     unsigned first = p->local_count;
     if (counted) {
+        bool async = take(p, TS_AWAIT);
+        if (async && !p->async_body && (g_cf.main_core_id < 0 || p->core != &g_cf.cores[g_cf.main_core_id]))
+            ts_die(p->lex.token.line, "for await requires an async function or module scope");
         expect(p, '(', "'(' after for");
-        if (lower_iteration(p)) return;
+        if (lower_iteration(p, async)) return;
+        if (async) ts_die(p->lex.token.line, "expected for await of");
         if (p->lex.token.kind == TS_LET || p->lex.token.kind == TS_CONST ||
             p->lex.token.kind == TS_VAR) declaration(p, true);
         else if (!take(p, ';')) {

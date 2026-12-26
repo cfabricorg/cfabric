@@ -7,7 +7,7 @@ static void iteration_binding(TsParser *p, TsToken name, TsValue item, bool read
     share_local(p, local);
 }
 
-static bool lower_iteration(TsParser *p) {
+static bool lower_iteration(TsParser *p, bool async) {
     TsLexer start = p->lex;
     bool read_only = take(p, TS_CONST);
     bool declare = read_only || take(p, TS_LET) || take(p, TS_VAR);
@@ -15,7 +15,7 @@ static bool lower_iteration(TsParser *p) {
     TsLexer names = p->lex;
     if (p->lex.token.kind == '[' || p->lex.token.kind == '{') skip_pattern(p);
     else take(p, TS_NAME);
-    bool keys = take(p, TS_IN);
+    bool keys = !async && take(p, TS_IN);
     if (!keys && !take_word(p, CF_STR_LIT("of"))) {
         p->lex = start;
         return false;
@@ -36,6 +36,7 @@ static bool lower_iteration(TsParser *p) {
     TsValue item = runtime_call(p, CF_STR_LIT("__cf_ts_advance"), TS_TYPE_ANY, &iterator, 1);
     end_throwing_call(p);
     branch(p, OP_BRZ, item.wire, loop.end);
+    if (async) item = await_value(p, item, names.token.line);
 
     TsLexer body = p->lex;
     p->lex = names;
