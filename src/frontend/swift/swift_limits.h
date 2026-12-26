@@ -31,6 +31,7 @@
 #define SW_MAX_PROTO_PROPS 8
 #define SW_MAX_ARRAY 64
 #define SW_MAX_STRING 64
+#define SW_MAX_MULTILINE 1024
 #define SW_RETBUF_WORDS (SW_MAX_WIRES * 2)
 #define SW_ACTOR_DEPTH 8
 /* Eight async-let sites plus one synchronous wait can have nine 3-word

@@ -461,6 +461,41 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_multiline_strings():
+    source = r'''enum Prompts {
+    static let template = """
+        A "quoted" line with more than sixty-four bytes of text in the prompt.
+
+          #if DEBUG
+        """
+}
+let n = 3
+let message = """
+    \(Prompts.template)
+    雪 \(n)
+    continued\
+    here
+    """
+print(message)
+print("""
+    """.isEmpty)
+'''
+    expected = ('A "quoted" line with more than sixty-four bytes of text in the prompt.\n'
+                '\n  #if DEBUG\n雪 3\ncontinuedhere\ntrue\n')
+    for ending in ("\n", "\r\n"):
+        r = compiler("--lang=swift", "-e", source.replace("\n", ending))
+        assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for literal, reason in [
+        ('"""oops\n"""', "content must begin"),
+        ('"""\n x\n  """', "insufficient indentation"),
+        ('"""\nx"""', "closing delimiter"),
+        ('"""\nx', "unterminated multiline"),
+        ('"""\n' + 'x' * 1025 + '\n"""', "exceeds"),
+    ]:
+        r = compiler("--lang=swift", "-e", "print(" + literal + ")")
+        assert r.returncode != 0 and reason in r.stderr, r.stderr
+
+
 def check_unicode_strings():
     source = r"""let placeholder = "—"
 let message = "é\(placeholder)東京🚀"
@@ -1473,6 +1508,7 @@ def run_fast_tier(s2_cases):
     check_dictionary_layout()
     check_dictionaries()
     check_unicode_strings()
+    check_multiline_strings()
     check_json_encoder()
     check_trimming()
     check_static_members()

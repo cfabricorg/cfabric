@@ -23,6 +23,7 @@ typedef struct {
     char text[96];
     long long value;      /* integer value, or the character count for SW_STR */
     int interp;           /* SW_STR: chunk ends with '\(' / literal has '\(...)' */
+    int closing;          /* first closing triple quote, zero for single-line strings */
     int raw_pos;          /* SW_STR or SW_REGEX: source index of first content char */
     int line;
 } SwToken;
@@ -43,6 +44,7 @@ typedef struct {
 typedef struct {
     const SwSkip *skips;
     int nskips;
+    int *string_limit;
     const char *src;
     int pos, line;
     SwToken t;
@@ -426,6 +428,7 @@ typedef struct {
     SwStaticLet static_lets[SW_MAX_STATIC_LETS];
     int nstatic_lets, static_owner;
     int has_utf8;
+    int string_limit;
     SwStruct *struct_scope;
     SwFunc funcs[SW_MAX_FUNCS];
     SwSave function_signatures[SW_MAX_FUNCS];
@@ -665,8 +668,8 @@ SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line);
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
 int sw_is_id_start(char c);
 int sw_is_id(char c);
-void sw_lex_string_chunk(SwLexer *l, SwToken *t);
-int sw_skip_string(const char *src, int *pos, int *line, int *interp, char *out, int cap);
+int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len);
+SwVal sw_literal_value(SwiftParser *p, const SwToken *tok, int line);
 void sw_next(SwLexer *l);
 void sw_conditions(SwLexer *l, SwSkip *skips, int capacity);
 void sw_expect_sym(SwiftParser *p, const char *text);

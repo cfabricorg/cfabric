@@ -205,7 +205,7 @@ void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
         return;
     }
     if (sw_is_string(p, type)) {
-        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string local", line);
+        uint32_t off = sw_string_alloc_site(p, p->string_limit, "string local", line);
         value = sw_convert(p, value, type, line);
         if (value.n != 2) sw_die(line, "malformed String value");
         sw_write_slot(v->slots[0], sw_glob_addr(off));
@@ -216,7 +216,7 @@ void sw_add_local(SwiftParser *p, const char *name, int type, SwVal value,
     if (opt_leaf >= 0) {
         int tags = n - 2;
         uint32_t off = sw_is_string(p, opt_leaf)
-            ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string local", line)
+            ? sw_string_alloc_site(p, p->string_limit, "optional string local", line)
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array local", line);
         value = sw_convert(p, value, type, line);
         if (value.n != n)

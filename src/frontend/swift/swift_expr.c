@@ -139,7 +139,7 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
     if (sw_is_string(p, type))
-        return sw_string_value(p, token->text, (int)token->value, line);
+        return sw_literal_value(p, token, line);
     if (token->kind == SW_SYM)
         return sw_convert(p, (SwVal){.type = SW_TYPE_EMPTY_ARRAY, .n = 2,
                           .w = {sw_const(0), sw_const(0)}}, type, line);
@@ -1561,7 +1561,7 @@ static SwVal sw_duration(SwiftParser *p, int line) {
 static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->task_local) return sw_task_value(p, item, 0, line);
     if (item->type == SW_TYPE_STRING)
-        return sw_string_value(p, item->literal.text, (int)item->literal.value, line);
+        return sw_literal_value(p, &item->literal, line);
     return (SwVal){.type = item->type, .n = 1, .w = {sw_const(item->literal.value)}};
 }
 

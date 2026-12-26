@@ -60,25 +60,69 @@ static void sw_lex_scalar(const char *src, int *pos, int line, char *out, int *n
     *pos = i;
 }
 
-/* Scan a string chunk from inside the literal: l->pos is just past the
- * opening quote or just past the ')' of an interpolation. Stops after the
- * closing quote (interp = 0) or after '\(' (interp = 1), leaving l->pos at the
- * interpolated expression or past the closing quote. */
-void sw_lex_string_chunk(SwLexer *l, SwToken *t) {
-    int n = 0;
+static int sw_triple(const char *s) {
+    return s[0] == '"' && s[1] == '"' && s[2] == '"';
+}
+
+static int sw_closing(const char *src, int pos, int line) {
+    for (; src[pos]; pos++) {
+        if (src[pos] == '\\' && src[pos + 1]) pos++;
+        else if (sw_triple(src + pos)) return pos;
+    }
+    sw_die(line, "unterminated multiline string literal");
+    return 0;
+}
+
+/* The whitespace on the final line is the exact prefix to remove on
+ * each nonempty content line. Keep offsets in the original source so
+ * interpolations can use the normal expression parser. */
+int sw_lex_string_chunk(SwLexer *l, int closing, char *out, int *len) {
+    const char *s = l->src;
+    int cap = closing ? SW_MAX_MULTILINE : SW_MAX_STRING;
+    int indent = closing, n = 0;
+    while (indent && (s[indent - 1] == ' ' || s[indent - 1] == '\t')) indent--;
+    if (closing && (!indent || s[indent - 1] != '\n'))
+        sw_die(l->line, "multiline closing delimiter must begin on a new line");
+    int interp = 0;
     for (;;) {
-        char ch = l->src[l->pos];
-        if (!ch || ch == '\n')
+        if (closing && s[l->pos - 1] == '\n') {
+            if (l->pos == indent) {
+                l->pos = closing + 3;
+                break;
+            }
+            if (s[l->pos] != '\n' && s[l->pos] != '\r') {
+                if (strncmp(s + l->pos, s + indent, closing - indent))
+                    sw_die(l->line, "insufficient indentation in multiline string");
+                l->pos += closing - indent;
+            }
+        }
+        char ch = s[l->pos];
+        if (!ch || (!closing && ch == '\n'))
             sw_die(l->line, "unterminated string literal");
-        if (ch == '"') { l->pos++; break; }
-        if ((unsigned char)ch >= 128 || (ch == 92 && l->src[l->pos + 1] == 'u')) {
-            sw_lex_scalar(l->src, &l->pos, l->line, t->text, &n, SW_MAX_STRING);
+        if (!closing && ch == '"') { l->pos++; break; }
+        if ((unsigned char)ch >= 128 || (ch == '\\' && s[l->pos + 1] == 'u')) {
+            sw_lex_scalar(s, &l->pos, l->line, out, &n, cap);
             continue;
         }
+        if (closing && (ch == '\n' || ch == '\r' || ch == '\\')) {
+            int end = l->pos;
+            if (ch == '\\') end += 1 + strspn(s + end + 1, " \t");
+            if (s[end] == '\r') end++;
+            if (s[end] == '\n') {
+                l->pos = end + 1;
+                l->line++;
+                if (ch == '\\' && l->pos == indent)
+                    sw_die(l->line, "escaped final newline in multiline string");
+                if (ch == '\\' || l->pos == indent) continue;
+                ch = '\n';
+                goto append;
+            }
+        }
         if (ch == '\\') {
-            char e = l->src[l->pos + 1];
+            char e = s[l->pos + 1];
             if (!e) sw_die(l->line, "unterminated string literal");
-            if (e == '(') { l->pos += 2; t->interp = 1; break; }
+            l->pos += 2;
+            if (e == '(') { interp = 1; break; }
             switch (e) {
             case 'n': ch = '\n'; break;
             case 't': ch = '\t'; break;
@@ -87,104 +131,57 @@ void sw_lex_string_chunk(SwLexer *l, SwToken *t) {
             case '\\': ch = '\\'; break;
             case '"': ch = '"'; break;
             case '\'': ch = '\''; break;
-            default:
-                sw_die(l->line, "unknown escape '\\%c' in string literal", e);
+            default: sw_die(l->line, "unknown escape '\\%c' in string literal", e);
             }
-            l->pos += 2;
         } else {
             l->pos++;
         }
-        if (n == SW_MAX_STRING)
-            sw_die(l->line, "string literal exceeds the %d-character limit",
-                   SW_MAX_STRING);
-        t->text[n++] = ch;
+append:
+        if (n == cap) sw_die(l->line, "string literal exceeds the %d-character limit", cap);
+        out[n++] = ch;
     }
-    t->text[n] = 0;
-    t->value = n;
-    t->line = l->line;
-    t->kind = SW_STR;
+    out[n] = 0;
+    *len = n;
+    return interp;
 }
 
-
-
-/* Skip one complete string literal whose opening quote is at src[*pos],
- * handling escapes, '\(' interpolations with balanced parentheses and nested
- * string literals. Updates *pos and *line, sets *interp when an interpolation
- * is present, and returns the decoded character count (filling out up to cap
- * characters while no interpolation has been seen). */
-int sw_skip_string(const char *src, int *pos, int *line, int *interp,
-                          char *out, int cap) {
-    int p = *pos;
-    int n = 0;
-    int decoded = 1;
-    if (src[p] != '"') sw_die(*line, "expected a string literal");
-    p++;
-    for (;;) {
-        char ch = src[p];
-        if (!ch || ch == '\n')
-            sw_die(*line, "unterminated string literal");
-        if (ch == '"') { p++; break; }
-        if ((unsigned char)ch >= 128 || (ch == 92 && src[p + 1] == 'u')) {
-            sw_lex_scalar(src, &p, *line, decoded ? out : NULL, &n, cap);
-            continue;
-        }
-        if (ch == '\\') {
-            char e = src[p + 1];
-            if (!e) sw_die(*line, "unterminated string literal");
-            if (e == '(') {
-                *interp = 1;
-                decoded = 0;
-                p += 2;
-                int depth = 1;
-                while (depth > 0) {
-                    char c2 = src[p];
-                    if (!c2) sw_die(*line, "unterminated string literal");
-                    if (c2 == '\n') { (*line)++; p++; continue; }
-                    if (c2 == '"') {
-                        int nested_interp = 0;
-                        (void)sw_skip_string(src, &p, line, &nested_interp, NULL, 0);
-                        continue;
-                    }
-                    if (c2 == '(') depth++;
-                    else if (c2 == ')') depth--;
-                    p++;
-                }
+static void sw_scan_literal(SwLexer *l, SwToken *t) {
+    char buf[SW_MAX_MULTILINE + 1];
+    if (sw_triple(l->src + l->pos)) {
+        /* The declaration pass visits literals before storage is allocated. */
+        if (l->string_limit) *l->string_limit = SW_MAX_MULTILINE;
+        l->pos += 3;
+        if (l->src[l->pos] == '\r') l->pos++;
+        if (l->src[l->pos] != '\n')
+            sw_die(l->line, "multiline content must begin on a new line");
+        l->pos++;
+        l->line++;
+        t->closing = sw_closing(l->src, l->pos, t->line);
+    } else {
+        l->pos++;
+    }
+    t->raw_pos = l->pos;
+    t->kind = SW_STR;
+    int len;
+    while (sw_lex_string_chunk(l, t->closing, t->closing ? buf : t->text, &len)) {
+        t->interp = 1;
+        int depth = 1;
+        while (depth) {
+            char ch = l->src[l->pos];
+            if (!ch) sw_die(l->line, "unterminated string literal");
+            if (ch == '"') {
+                SwToken nested = {.line = l->line};
+                sw_scan_literal(l, &nested);
                 continue;
             }
-            if (decoded) {
-                char dch;
-                switch (e) {
-                case 'n': dch = '\n'; break;
-                case 't': dch = '\t'; break;
-                case 'r': dch = '\r'; break;
-                case '0': dch = '\0'; break;
-                case '\\': dch = '\\'; break;
-                case '"': dch = '"'; break;
-                case '\'': dch = '\''; break;
-                default:
-                    sw_die(*line, "unknown escape '\\%c' in string literal", e);
-                }
-                if (out) {
-                    if (n == cap)
-                        sw_die(*line, "string literal exceeds the %d-character limit", cap);
-                    out[n++] = dch;
-                }
-            }
-            p += 2;
-            continue;
+            if (ch == '\n') l->line++;
+            if (ch == '(') depth++;
+            if (ch == ')') depth--;
+            l->pos++;
         }
-        if (decoded && out) {
-            if (n == cap)
-                sw_die(*line, "string literal exceeds the %d-character limit", cap);
-            out[n++] = ch;
-        }
-        p++;
     }
-    *pos = p;
-    return n;
+    t->value = len;
 }
-
-
 
 /* Precompute jumps so all passes and saved body offsets see the same source. */
 static int sw_cond_accept(SwLexer *l, const char *text) {
@@ -264,6 +261,16 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
         const char *end = s + strcspn(s, "\n");
         const char *next = end + (*end == '\n');
         const char *hash = s + strspn(s, " \t\r");
+        /* A line inside a multiline literal can look exactly like #if. */
+        const char *eol = end - (end > s && end[-1] == '\r');
+        if (active && eol - s >= 3 && sw_triple(eol - 3) && strncmp(hash, "//", 2)) {
+            int close = sw_closing(l->src, (int)(next - l->src), line);
+            const char *after = l->src + close + 3;
+            while (s < after) line += *s++ == '\n';
+            s += strcspn(s, "\n");
+            if (*s) s++;
+            continue;
+        }
         const char *word = hash + (*hash == '#');
         int start = *hash == '#' && !strncmp(word, "if", 2) && !sw_is_id(word[2]);
         int elif = *hash == '#' && !strncmp(word, "elseif", 6) && !sw_is_id(word[6]);
@@ -406,15 +413,7 @@ void sw_next(SwLexer *l) {
         return;
     }
     if (c == '"') {
-        int content_pos = l->pos + 1;
-        int interp = 0;
-        int n = sw_skip_string(l->src, &l->pos, &l->line, &interp, t->text,
-                               SW_MAX_STRING);
-        t->text[n] = 0;
-        t->value = n;
-        t->interp = interp;
-        t->raw_pos = content_pos;
-        t->kind = SW_STR;
+        sw_scan_literal(l, t);
         return;
     }
     static const char *three[] = {"===", "!==", "..<", "...", "&+=", "&-=", "&*=", NULL};

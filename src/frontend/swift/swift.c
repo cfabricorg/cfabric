@@ -15,6 +15,8 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.protocol_decl = -1;
     for (int i = 0; i < CF_RT_CAP_COUNT; i++) p.cap_cores[i] = -1;
     p.lex.src = source;
+    p.string_limit = SW_MAX_STRING;
+    p.lex.string_limit = &p.string_limit;
     /* Keep ASCII-only programs on the existing constant-time count path. */
     for (const unsigned char *s = (const unsigned char *)source; *s; s++) {
         if (*s >= 128 || (*s == 92 && s[1] == 'u')) {

@@ -319,7 +319,7 @@ static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
             snprintf(ec->name, sizeof(ec->name), "%s", cname);
             if (en->string_raw) {
                 if (sw_accept_sym(p, "=")) {
-                    if (p->lex.t.kind != SW_STR || p->lex.t.interp)
+                    if (p->lex.t.kind != SW_STR || p->lex.t.interp || p->lex.t.closing)
                         sw_die(cline, "expected a string literal as the raw value");
                     ec->raw_len = (int)p->lex.t.value;
                     memcpy(ec->raw, p->lex.t.text, ec->raw_len);

@@ -457,9 +457,9 @@ SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name,
 uint32_t sw_string_alloc_site(SwiftParser *p, int capacity,
                                      const char *what, int line) {
     if (capacity < 1) capacity = 1;
-    if (capacity > SW_MAX_STRING)
+    if (capacity > p->string_limit)
         sw_die(line, "%s exceeds the %d-character limit", what,
-               SW_MAX_STRING);
+               p->string_limit);
     char name[64];
     snprintf(name, sizeof(name), "__cf_swift_string_%d", p->string_site_count++);
     return sw_global_alloc(p, name, (uint32_t)capacity * 8u, 8,
@@ -533,14 +533,14 @@ SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
     if (a.n != 2 || b.n != 2) sw_die(line, "malformed String value");
     long long alen, blen;
     if (sw_const_eval(a.w[1], &alen, 0) && sw_const_eval(b.w[1], &blen, 0) &&
-        alen + blen > SW_MAX_STRING)
+        alen + blen > p->string_limit)
         sw_die(line, "constant string concatenation exceeds the "
-               "%d-character limit", SW_MAX_STRING);
-    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
+               "%d-character limit", p->string_limit);
+    uint32_t off = sw_string_alloc_site(p, p->string_limit,
                                         "string concatenation", line);
     uint16_t dst = sw_glob_addr(off);
     sw_array_copy_dynamic(p, dst, a.w[0], a.w[1], line);
-    uint16_t room = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(SW_MAX_STRING),
+    uint16_t room = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(p->string_limit),
                             a.w[1], WIRE_NONE, 0);
     unsigned take_slot = sw_new_slot(p->core);
     sw_write_slot(take_slot, b.w[1]);
@@ -573,14 +573,14 @@ SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
  * written backwards into a 64-character buffer, then the returned value
  * points at the first character. Unsigned div/mod keeps Int.min correct. */
 SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line) {
-    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "integer formatting",
+    uint32_t off = sw_string_alloc_site(p, p->string_limit, "integer formatting",
                                         line);
     uint16_t base = sw_glob_addr(off);
     uint8_t aux = sw_mem_aux_i64();
     unsigned pos_slot = sw_new_slot(p->core);
     unsigned tmp_slot = sw_new_slot(p->core);
     unsigned neg_slot = sw_new_slot(p->core);
-    sw_write_slot(pos_slot, sw_const(SW_MAX_STRING));
+    sw_write_slot(pos_slot, sw_const(p->string_limit));
     uint16_t zero = sw_const(0);
     uint16_t neg = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, value, zero,
                            WIRE_NONE, 0);
@@ -622,7 +622,7 @@ SwVal sw_int_to_string(SwiftParser *p, uint16_t value, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)no_sign);
 
     uint16_t final_pos = sw_read_slot(pos_slot);
-    uint16_t len = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(SW_MAX_STRING),
+    uint16_t len = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(p->string_limit),
                            final_pos, WIRE_NONE, 0);
     uint16_t ptr = sw_array_elem_addr(p, base, final_pos, line);
     SwVal out;
@@ -650,46 +650,39 @@ SwVal sw_stringify(SwiftParser *p, SwVal v, int line) {
 
 
 
-/* Interpolated literals are the concatenation of their literal chunks and
- * each interpolated expression; the lexer leaves l->pos after '\(' or ')'
- * so the parser can lex the expression normally and resume the string. */
-SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
-    int line = tok.line;
-    if (!tok.interp) {
-        sw_next(&p->lex);
-        return sw_string_value(p, tok.text, (int)tok.value, line);
-    }
-    /* The lexer tokenized the whole literal as one token so skipping passes
-     * stay in sync; re-scan its chunks from the first content character. */
-    p->lex.pos = tok.raw_pos;
-    p->lex.line = line;
-    SwToken cur;
-    memset(&cur, 0, sizeof(cur));
-    cur.line = line;
-    sw_lex_string_chunk(&p->lex, &cur);
-    SwVal acc = sw_string_value(p, cur.text, (int)cur.value, cur.line);
-    for (;;) {
-        sw_next(&p->lex);
-        SwVal ev = sw_expr(p, 1);
-        SwVal piece = sw_stringify(p, ev, cur.line);
-        acc = sw_string_concat(p, acc, piece, cur.line);
-        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
-            sw_die(cur.line, "expected ')' after string interpolation");
-        SwToken cont;
-        memset(&cont, 0, sizeof(cont));
-        cont.line = p->lex.line;
-        sw_lex_string_chunk(&p->lex, &cont);
-        SwVal chunk = sw_string_value(p, cont.text, (int)cont.value, cont.line);
-        acc = sw_string_concat(p, acc, chunk, cont.line);
-        if (!cont.interp) {
-            sw_next(&p->lex);
-            return acc;
-        }
-        cur = cont;
-    }
+SwVal sw_literal_value(SwiftParser *p, const SwToken *tok, int line) {
+    if (!tok->closing) return sw_string_value(p, tok->text, (int)tok->value, line);
+    SwLexer literal = {.src = p->lex.src, .pos = tok->raw_pos, .line = tok->line + 1};
+    char buf[SW_MAX_MULTILINE + 1];
+    int len;
+    sw_lex_string_chunk(&literal, tok->closing, buf, &len);
+    return sw_string_value(p, buf, len, line);
 }
 
-
+SwVal sw_string_literal_expr(SwiftParser *p, SwToken tok) {
+    if (!tok.interp) {
+        sw_next(&p->lex);
+        return sw_literal_value(p, &tok, tok.line);
+    }
+    p->lex.pos = tok.raw_pos;
+    p->lex.line = tok.line + !!tok.closing;
+    char buf[SW_MAX_MULTILINE + 1];
+    int len;
+    int more = sw_lex_string_chunk(&p->lex, tok.closing, buf, &len);
+    SwVal acc = sw_string_value(p, buf, len, tok.line);
+    while (more) {
+        int line = p->lex.line;
+        sw_next(&p->lex);
+        SwVal ev = sw_expr(p, 1);
+        acc = sw_string_concat(p, acc, sw_stringify(p, ev, line), line);
+        if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
+            sw_die(line, "expected ')' after string interpolation");
+        more = sw_lex_string_chunk(&p->lex, tok.closing, buf, &len);
+        acc = sw_string_concat(p, acc, sw_string_value(p, buf, len, line), line);
+    }
+    sw_next(&p->lex);
+    return acc;
+}
 
 /* Lexicographic comparison (ASCII bytes): -1, 0 or 1. */
 uint16_t sw_string_cmp(SwiftParser *p, SwVal a, SwVal b, int line) {
@@ -1046,7 +1039,7 @@ SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line
     }
     uint16_t start = sw_read_slot(lo);
     SwVal out = {.type = SW_TYPE_STRING, .n = 2};
-    out.w[0] = sw_glob_addr(sw_string_alloc_site(p, SW_MAX_STRING, "trimmed string", line));
+    out.w[0] = sw_glob_addr(sw_string_alloc_site(p, p->string_limit, "trimmed string", line));
     out.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(hi), start, WIRE_NONE, 0);
     sw_array_copy_dynamic(p, out.w[0], sw_array_elem_addr(p, s.w[0], start, line), out.w[1], line);
     return out;
@@ -1054,7 +1047,7 @@ SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line
 
 SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line) {
     if (s.n != 2) sw_die(line, "malformed String value");
-    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
+    uint32_t off = sw_string_alloc_site(p, p->string_limit,
                                         upper ? "String uppercased"
                                               : "String lowercased", line);
     uint16_t dst = sw_glob_addr(off);
@@ -1109,7 +1102,7 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
                                SwVal to, int line) {
     if (s.n != 2 || from.n != 2 || to.n != 2)
         sw_die(line, "malformed String value");
-    uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string replacement",
+    uint32_t off = sw_string_alloc_site(p, p->string_limit, "string replacement",
                                         line);
     uint16_t dst = sw_glob_addr(off);
     uint8_t aux = sw_mem_aux_i64();
@@ -1134,7 +1127,7 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
     sw_node(OP_BRZ, 0, 0, more_src, WIRE_NONE, WIRE_NONE, (int32_t)done);
     uint16_t out_len = sw_read_slot(out_slot);
     uint16_t has_room = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
-                                out_len, sw_const(SW_MAX_STRING), WIRE_NONE, 0);
+                                out_len, sw_const(p->string_limit), WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, has_room, WIRE_NONE, WIRE_NONE, (int32_t)done);
     uint16_t from_nz = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GT,
                                from.w[1], sw_const(0), WIRE_NONE, 0);
@@ -1189,7 +1182,7 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
     sw_node(OP_BRZ, 0, 0, aj_more, WIRE_NONE, WIRE_NONE, (int32_t)after_match);
     uint16_t aout = sw_read_slot(out_slot);
     uint16_t aroom = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT,
-                             aout, sw_const(SW_MAX_STRING), WIRE_NONE, 0);
+                             aout, sw_const(p->string_limit), WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, aroom, WIRE_NONE, WIRE_NONE, (int32_t)done);
     uint16_t taddr = sw_array_elem_addr(p, to.w[0], aj, line);
     uint16_t tch = sw_node(OP_MEM_LD, FLAG_PURE, aux, taddr, WIRE_NONE,

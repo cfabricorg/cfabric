@@ -949,7 +949,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
     if (sw_is_string(p, ret_type)) {
         if (r->n != 2) sw_die(line, "malformed String return");
-        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string return",
+        uint32_t off = sw_string_alloc_site(p, p->string_limit, "string return",
                                             line);
         uint16_t dst = sw_glob_addr(off);
         sw_array_copy_dynamic(p, dst, r->w[0], r->w[1], line);
@@ -967,7 +967,7 @@ void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line) {
         int n = sw_type_nvals(p, ret_type);
         if (r->n != n) sw_die(line, "malformed optional aggregate return");
         uint32_t off = sw_is_string(p, leaf)
-            ? sw_string_alloc_site(p, SW_MAX_STRING, "optional string return", line)
+            ? sw_string_alloc_site(p, p->string_limit, "optional string return", line)
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "optional array return", line);
         uint16_t count = sw_optional_safe_count_wires(p, ret_type, *r, line);
         uint16_t dst = sw_glob_addr(off);

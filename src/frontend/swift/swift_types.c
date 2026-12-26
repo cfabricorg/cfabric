@@ -297,7 +297,7 @@ void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
         return;
     }
     if (sw_is_string(p, type)) {
-        uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING, "string parameter",
+        uint32_t off = sw_string_alloc_site(p, p->string_limit, "string parameter",
                                             line);
         uint16_t src = sw_read_slot(v->slots[0]);
         uint16_t len = sw_read_slot(v->slots[1]);
@@ -311,7 +311,7 @@ void sw_copy_value_param(SwiftParser *p, SwVar *v, int type, int line) {
         int n = sw_type_nvals(p, type);
         int tags = n - 2;
         uint32_t off = sw_is_string(p, leaf)
-            ? sw_string_alloc_site(p, SW_MAX_STRING, "string parameter", line)
+            ? sw_string_alloc_site(p, p->string_limit, "string parameter", line)
             : sw_array_alloc_site(p, SW_MAX_ARRAY, "array parameter", line);
         uint16_t src = sw_read_slot(v->slots[tags]);
         uint16_t safe = sw_optional_safe_count_slots(p, type, v, line);
