@@ -403,7 +403,13 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     }
 
     /* Build symbol table and linkedit buffers. */
-    uint8_t bindbuf[8192];
+    /* Five opcodes and at most five ULEB bytes per 32-bit offset,
+     * plus the terminated symbol name and a final DONE opcode. */
+    uint64_t bind_capacity = 1 + (uint64_t)ngot * (CF_IDENT_SIZE + 12u) +
+                             (uint64_t)ntls * 26u;
+    if (bind_capacity > UINT32_MAX) cf_die(0, "Mach-O bind stream too large");
+    uint8_t *bindbuf = malloc((size_t)bind_capacity);
+    if (!bindbuf) cf_die(0, "cannot allocate Mach-O bind stream");
     uint32_t bind_size = xm_dyld_bind(bindbuf, ngot, got_va, 2);
     if (ntls) {
         uint8_t *bp = bindbuf + bind_size - 1; /* replace terminator */
@@ -583,6 +589,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     (void)entry_size;
 
     memcpy(file + bind_off, bindbuf, bind_size);
+    free(bindbuf);
     if (trie_len) memcpy(file + export_off, trie_buf, trie_len);
     memcpy(file + symoff, nlist, nlist_len);
     memcpy(file + stroff, strtab, strtab_len);
