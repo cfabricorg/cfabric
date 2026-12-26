@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentDebugLog.swift:37` declares an actor `deinit` that closes the log. |
+| MaiCore | 147 | `AgentDebugLog.swift:39` declares the generic actor method `record<Value: Encodable>`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -76,7 +76,8 @@ also rejects extensions on a known actor.
    Absolute file URLs support path access, appending components and
    extracting the last component or parent. MaiCore still needs relative
    paths, `standardizedFileURL`, `Date`, `FileManager` and JSON decoding.
-   CFabric accepts the throwing actor initializer signature. The full
+   CFabric accepts the throwing actor initializer signature and the
+   `deinit` block that closes the log at dispatcher shutdown. The full
    body still depends on `FileManager` and other Foundation types.
    CFabric can open an existing log, seek to the end and write encoded
    bytes with a stored default `JSONEncoder`. The logger also configures

@@ -2084,6 +2084,17 @@ SwVal sw_primary(SwiftParser *p) {
                 if (item) return sw_static_value(p, item, line);
             }
             SwVar *self = sw_find_var(p, "self");
+            if (p->in_actor_method && self && sw_is_actor(p, self->type)) {
+                SwActor *ac = &p->actors[p->types[self->type].ref];
+                int fi = sw_actor_field_index(ac, tok.text);
+                if (fi >= 0) {
+                    int type = ac->fields[fi].type;
+                    SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
+                    for (int j = 0; j < field.n; j++)
+                        field.w[j] = sw_read_slot(self->slots[ac->field_off[fi] + j]);
+                    return field;
+                }
+            }
             if (self && sw_is_enum(p, self->type)) {
                 SwEnum *en = &p->enums[p->types[self->type].ref];
                 if (en->string_raw && !strcmp(tok.text, "rawValue"))

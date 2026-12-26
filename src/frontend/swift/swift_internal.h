@@ -385,6 +385,7 @@ typedef struct {
 
 typedef struct {
     uint32_t mbox_off;
+    unsigned initialized_slot;
     int state_slots[SW_MAX_WIRES];
     uint32_t handler_label;
     uint32_t method_labels[SW_MAX_METHODS + 1];
@@ -400,6 +401,7 @@ typedef struct {
     SwField fields[SW_MAX_FIELDS];
     int has_init;
     SwFunc init;
+    SwSave deinit_body;
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
     int ninstances;
@@ -917,7 +919,6 @@ void sw_actor_discover_instances(SwiftParser *p);
 void sw_actor_send_reply(SwiftParser *p, uint16_t token, uint16_t value, int line);
 int sw_actor_collect_instances(SwiftParser *p, SwActorInstance **insts);
 void sw_actor_dispatch_begin(SwiftParser *p);
-void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst, int method_id, SwFunc *f, uint16_t token, int line);
 void sw_actor_dispatch_generate(SwiftParser *p);
 void sw_actor_dispatch_end(SwiftParser *p);
 void sw_actor_main_begin(SwiftParser *p);

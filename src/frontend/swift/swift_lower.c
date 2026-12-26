@@ -1155,6 +1155,10 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
         SwActor *ac = &p->actors[ai];
         for (int k = 0; k < ac->ninstances; k++) {
             SwActorInstance *inst = &ac->inst[k];
+            if (ac->deinit_body.line) {
+                inst->initialized_slot = sw_new_slot(c);
+                sw_write_slot(inst->initialized_slot, sw_const(0));
+            }
             for (int j = 0; j < ac->total_nvals; j++) {
                 unsigned slot = sw_new_slot(c);
                 inst->state_slots[j] = (int)slot;
@@ -1219,18 +1223,16 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
 
 
 
-void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
-                               int method_id, SwFunc *f, uint16_t token, int line) {
+static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
+                              SwFunc *f, int line) {
     IPCore *core = p->core;
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-            (int32_t)inst->method_labels[method_id]);
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
     int saved_method = p->in_actor_method;
     unsigned saved_ret_slot = p->actor_ret_slot;
     uint32_t saved_ret_label = p->actor_ret_label;
     p->var_count = 0;
-    p->cur_ret_type = f ? f->ret_type : 0;
+    p->cur_ret_type = f ? f->ret_type : sw_type_intern(p, SW_T_UNIT, 0, 0);
     p->actor_ret_slot = sw_new_slot(core);
     sw_write_slot(p->actor_ret_slot, sw_const(0));
     p->actor_ret_label = cf_new_label(line);
@@ -1255,19 +1257,31 @@ void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
             sw_write_slot(v->slots[j], arg);
         }
     }
-    if (f) sw_block(p);
+    sw_block(p);
     sw_emit_return(p, 0, (SwVal){0}, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);
     uint16_t result = sw_read_slot(p->actor_ret_slot);
-    sw_actor_send_reply(p, token, result, line);
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-            (int32_t)p->actor_loop_label);
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_actor_method = saved_method;
     p->actor_ret_slot = saved_ret_slot;
     p->actor_ret_label = saved_ret_label;
+    return result;
+}
+
+static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
+                               int method_id, SwFunc *f, uint16_t token, int line) {
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)inst->method_labels[method_id]);
+    uint16_t result = f ? sw_actor_body(p, ac, inst, f, line) : sw_const(0);
+    if (!method_id && ac->deinit_body.line) {
+        int throwing = f && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT;
+        sw_write_slot(inst->initialized_slot, throwing ? result : sw_const(1));
+    }
+    sw_actor_send_reply(p, token, result, line);
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+            (int32_t)p->actor_loop_label);
 }
 
 
@@ -1321,6 +1335,23 @@ void sw_actor_dispatch_end(SwiftParser *p) {
     IPCore *c = &g_cf.cores[p->actor_dispatch_core];
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_done_label);
+    /* Instances live until the dispatcher stops after all pending replies.
+     * A skipped construction site or a failed initializer owns no cleanup. */
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        SwSave body = ac->deinit_body;
+        if (!body.line) continue;
+        for (int k = 0; k < ac->ninstances; k++) {
+            SwActorInstance *inst = &ac->inst[k];
+            uint32_t skip = cf_new_label(body.line);
+            sw_node(OP_BRZ, 0, 0, sw_read_slot(inst->initialized_slot), WIRE_NONE, WIRE_NONE, skip);
+            p->lex.pos = body.pos;
+            p->lex.line = body.line;
+            p->lex.t = body.t;
+            (void)sw_actor_body(p, ac, inst, NULL, body.line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+        }
+    }
     sw_node(OP_RET, 0, 0, sw_const(0), WIRE_NONE, WIRE_NONE, 0);
     c->end_node = g_cf.node_count;
 }

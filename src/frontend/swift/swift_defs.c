@@ -2247,6 +2247,12 @@ void sw_actor_def(SwiftParser *p) {
             ac->init.body_tok = body.t;
             sw_skip_block(p);
             (void)sw_accept_sym(p, ";");
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "deinit")) {
+            if (ac->deinit_body.line) sw_die(p->lex.t.line, "duplicate deinit in actor '%s'", ac->name);
+            sw_next(&p->lex);
+            ac->deinit_body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            sw_skip_block(p);
+            (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;
             sw_next(&p->lex);

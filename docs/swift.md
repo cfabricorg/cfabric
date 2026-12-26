@@ -484,7 +484,11 @@ S2 additions:
   through the mailbox. Synchronous throwing initializers support `try`,
   `try?` and `try!`. The dispatcher replies with a success flag so an
   initializer that throws never returns a usable actor handle.
-  Methods return `Int` or omit the return. Each construction site gets its own
+  Methods return `Int` or omit the return. Fields can be read by name or
+  through `self`. At normal dispatcher shutdown, after pending calls finish,
+  `deinit` runs once per initialized instance. Skipped and failed initializers
+  get no cleanup. This lifetime follows CFabric's fixed construction sites
+  and can outlast the final Swift reference. Each construction site gets its own
   hardware instance (up to four per actor declaration and eight total): actor
   values carry the instance id, aliases (`let b = a`) share that instance, and
   each instance has a dedicated mailbox and flattened state slots in the shared

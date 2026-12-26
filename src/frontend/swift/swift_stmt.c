@@ -39,6 +39,8 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         return;
     }
     if (p->in_actor_method) {
+        if (has_value && p->types[p->cur_ret_type].kind == SW_T_UNIT)
+            sw_die(line, "actor deinit cannot return a value");
         if (p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT) {
             /* Bare return and fallthrough succeed. sw_cancel supplies the
              * failure tag for a throw or a failed propagating call. */

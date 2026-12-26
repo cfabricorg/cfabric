@@ -235,6 +235,26 @@ print(missing == nil)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_actor_deinit():
+    source = """actor Counter {
+    var count: Int
+    init(_ n: Int) { self.count = n }
+    func add(_ n: Int) -> Int { self.count = self.count + n; return self.count }
+    deinit { print(count) }
+}
+if false { let unused = Counter(99) }
+let one = Counter(40)
+let other = Counter(7)
+async let pending = one.add(2)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n7\n", (r.stdout, r.stderr)
+    for body, error in (("deinit {} deinit {}", "duplicate deinit"),
+                        ("deinit { return 1 }", "deinit cannot return a value")):
+        r = compiler("--lang=swift", "-e", "actor A { " + body + " }; let a = A()")
+        assert r.returncode > 0 and error in r.stderr, r.stderr
+
+
 def check_throwing_actor_init():
     if sys.platform != "darwin":
         return
@@ -248,6 +268,7 @@ actor Log {
         self.handle = try FileHandle(forWritingTo: url)
         if fail == 2 { return }
     }
+    deinit { try? handle.close(); print(url.path.utf8.count) }
     func length() -> Int { return self.url.path.utf8.count }
 }
 let url = URL(fileURLWithPath: "/dev/null")
@@ -260,7 +281,7 @@ print(await other.length())
 let missing = try? Log(url: URL(fileURLWithPath: "/dev/null/missing"), fail: 0)
 print(missing == nil)
 """
-    expected = "true\n9\n9\ntrue\n"
+    expected = "true\n9\n9\ntrue\n9\n9\n"
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
@@ -2007,6 +2028,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_value_arrays()
     check_file_handles()
+    check_actor_deinit()
     check_throwing_actor_init()
     check_actor_urls()
     check_file_urls()
