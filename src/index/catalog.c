@@ -255,6 +255,7 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
         if (!mods[i]) break;
         p = trim(p + strlen(mods[i]));
     }
+    if (ts && !strncmp(p, "const enum ", 11)) p += 6;
     if (ts && *owner && (!strncmp(p, "get ", 4) || !strncmp(p, "set ", 4))) p = trim(p + 4);
     const char *kind = NULL;
     if ((rust || vala) && !strncmp(p, "struct ", 7)) {
@@ -367,7 +368,27 @@ static Symbol *c_fields(Symbol *last, Symbol *type, char *sig, unsigned line, co
     }
 }
 
-static void aggregate_fields(Symbol *type, char *line, unsigned n) {
+static Symbol *enum_field(Symbol *last, Symbol *type, char *sig, unsigned line, const char *doc) {
+    char *name = sig, *end;
+    if (*name == '"' || *name == '\'') {
+        end = skip_literal(name);
+        if (end - name < 3 || end[-1] != *name) return last;
+        name++;
+        end--;
+    } else {
+        end = identifier(name);
+        if (end == name) return last;
+    }
+    char *id = strndup(name, end - name);
+    Symbol *field = add(&last->next, "field", id, type->name, line);
+    free(id);
+    field->signature = strdup(trim(sig));
+    field->comment = strdup(doc ? doc : "");
+    return field;
+}
+
+static void aggregate_fields(Symbol *type, char *line, unsigned n, CfLanguage lang) {
+    bool is_enum = !strcmp(type->kind, "enum");
     char *p = line;
     while (*p && *p != '{' && *p != ';') {
         if (*p == '\n') n++;
@@ -379,6 +400,24 @@ static void aggregate_fields(Symbol *type, char *line, unsigned n) {
     unsigned first = n, previous = 0;
     int depth = 0;
     for (p++; *p;) {
+        bool close = !depth && *p == '}';
+        bool separator = is_enum ? (*p == ',' || (lang == CF_LANG_V && *p == '\n')) : *p == ';';
+        if (!depth && (separator || close)) {
+            if (start && p - start <= 16384 && (!close || is_enum)) {
+                char *sig = strndup(start, p - start);
+                last = is_enum ? enum_field(last, type, sig, first, doc)
+                               : c_fields(last, type, sig, first, doc);
+                free(sig);
+                previous = n;
+            }
+            if (close) break;
+            if (start) {
+                free(doc);
+                doc = start = NULL;
+            }
+            if (*p++ == '\n') n++;
+            continue;
+        }
         if (*p == '\n') n++;
         if (*p == '/' && (p[1] == '/' || p[1] == '*')) {
             char *end = skip_comment(p);
@@ -404,27 +443,15 @@ static void aggregate_fields(Symbol *type, char *line, unsigned n) {
             start = p;
             first = n;
         }
-        if (*p == '"' || *p == '\'') {
-            p = skip_literal(p);
+        if (*p == '"' || *p == '\'' || *p == '`') {
+            char *end = skip_literal(p);
+            while (p < end)
+                if (*p++ == '\n') n++;
             continue;
         }
-        if (*p == '{') depth++;
-        if (*p == '}') {
-            if (!depth) break;
-            depth--;
-        }
-        if (*p == ';' && !depth && start) {
-            if (p - start > 16384) {
-                start = NULL;
-                p++;
-                continue;
-            }
-            char *sig = strndup(start, p - start);
-            last = c_fields(last, type, sig, first, doc);
-            free(sig);
-            free(doc);
-            doc = start = NULL;
-            previous = n;
+        if (*p == '{' || (is_enum && (*p == '(' || *p == '['))) depth++;
+        if (*p == '}' || (is_enum && (*p == ')' || *p == ']'))) {
+            if (depth) depth--;
         }
         p++;
     }
@@ -696,14 +723,16 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
         for (Symbol *s = m->symbols; s; s = s->next)
             if (!strcmp(s->kind, "method") && !strcmp(s->name, "constructor")) parameter_properties(s);
     }
-    if (lang == CF_LANG_C) {
+    if (lang == CF_LANG_C || lang == CF_LANG_TS || lang == CF_LANG_JS ||
+        lang == CF_LANG_RUST || lang == CF_LANG_V) {
         char *pos = m->source;
         unsigned line = 1;
         for (Symbol *s = m->symbols; s; s = s->next) {
-            if (strcmp(s->kind, "struct") && strcmp(s->kind, "union")) continue;
+            if (strcmp(s->kind, "enum") &&
+                (lang != CF_LANG_C || (strcmp(s->kind, "struct") && strcmp(s->kind, "union")))) continue;
             while (*pos && line < s->line)
                 if (*pos++ == '\n') line++;
-            aggregate_fields(s, pos, line);
+            aggregate_fields(s, pos, line, lang);
         }
     }
 }

@@ -42,12 +42,17 @@ several declarations match a name, choose one by owner and path.
 
 ### Browsing fields and methods
 
-Select a struct, union, class or interface to see its declaration and indexed
+Select a struct, union, enum, class or interface to see its declaration and indexed
 members together. The sidebar lists fields, constructors, properties and methods.
 Search for a qualified name such as `CfGpuCall.args` to jump straight to a field. Choose a group or filter by signature and comment.
 The `#` link points to a member, the line number opens highlighted source,
 and the file breadcrumb returns to the full file. Underlined types link to
 a unique name in the same file first, then in the index. This is a navigation aid without import resolution.
+
+CFDoc lists enum members under **Fields** in declaration order. Use
+`cfdoc query members ComparisonKind` to list them from the command line.
+Signatures show explicit initializers as written. CFDoc does not calculate
+implicit values.
 
 C struct and union fields retain the declaration, including array sizes,
 bit widths and function pointer parameters. Comments beside a field appear

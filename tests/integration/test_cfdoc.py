@@ -102,6 +102,25 @@ export class Writer {
 """)
     assert [s["name"] for s in json.loads(run("query", "members", "Hooks", app))] == ["name", "start", "stop"]
     assert [s["name"] for s in json.loads(run("query", "members", "Writer", app))] == ["render", "count", "end"]
+    (app / "Instructions.ts").write_text("""export enum ComparisonKind {
+    /** Equal operands. */
+    Equal = "==",
+    Less, Greater = compare(1, 2), // Computed.
+    "Other" = ",}"
+}
+export const enum Flag { Read = 1, Write = 1 << 1, }
+""")
+    values = json.loads(run("query", "members", "ComparisonKind", app))
+    assert [(s["name"], s["line"]) for s in values] == [
+        ("Equal", 3), ("Less", 4), ("Greater", 4), ("Other", 5)]
+    assert values[0]["comment"] == "Equal operands." and values[2]["comment"] == "Computed."
+    assert values[2]["signature"] == "Greater = compare(1, 2)"
+    assert values[3]["signature"] == '"Other" = ",}"'
+    assert [s["name"] for s in json.loads(run("query", "fields", "Flag", app))] == ["Read", "Write"]
+    (app / "event.rs").write_text("pub enum Event { Stop, Move(i32, i32), Key { code: u8, down: bool } }\n")
+    (app / "color.v").write_text("pub enum Color {\n    red\n    blue\n}\n")
+    assert [s["name"] for s in json.loads(run("query", "members", "Event", app))] == ["Stop", "Move", "Key"]
+    assert [s["name"] for s in json.loads(run("query", "members", "Color", app))] == ["red", "blue"]
     (app / "Counter.vala").write_text("""namespace Demo {
     public class Counter {
         private int value;
@@ -119,6 +138,7 @@ export class Writer {
     run("-c", theme, "--output", out, app)
     assert (out / "custom.css").read_bytes() == theme.read_bytes()
     html = (out / "index.html").read_text()
+    assert "<em>field</em> <strong>ComparisonKind.Equal</strong>" in html
     assert "custom.css" in html and "&lt;script&gt; &amp; hello" in html
     assert set(re.findall("href='#([^']+)'", html)) <= set(re.findall("id='([^']+)'", html))
     run("--deps", "--format", "markdown", "-o", out, app)
@@ -171,7 +191,7 @@ with tempfile.TemporaryDirectory() as tmp:
     args = [DOC, "--outline", "--files0"]
     data = subprocess.check_output(args + ["--format", "json", project], input=files)
     assert data == subprocess.check_output([DOC, "-O0", "-f", "json", project], input=files)
-    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner", "Bounds", "lo", "hi", "State", "Value", "integer", "real", "Handle", "get_handle"]
+    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner", "Bounds", "lo", "hi", "State", "READY", "DONE", "Value", "integer", "real", "Handle", "get_handle"]
     assert subprocess.run(args + [project], input=b"../outside.c\0", capture_output=True).returncode
     subprocess.run(args + ["-o", project / "raw", project], input=files, check=True, stdout=subprocess.PIPE)
     sys.path.insert(0, str(ROOT / "tools"))
@@ -180,7 +200,7 @@ with tempfile.TemporaryDirectory() as tmp:
     page = (project / "packed/index.html").read_text()
     assert "excluded" not in page and "static int inner" not in page
     assert "data-names='inner'" in page
-    assert "data-names='struct:Bounds field:Bounds.lo field:Bounds.hi enum:State union:Value field:Value.integer field:Value.real struct:Handle get_handle'" in page
+    assert "data-names='struct:Bounds field:Bounds.lo field:Bounds.hi enum:State field:State.READY field:State.DONE union:Value field:Value.integer field:Value.real struct:Handle get_handle'" in page
     part = (project / "packed/part-0.js").read_text()
     unpacked = gzip.decompress(base64.b64decode(part.split("'")[1])).decode()
     assert "&lt;/section&gt;" in unpacked and "static int inner" in unpacked
