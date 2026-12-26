@@ -1265,12 +1265,16 @@ static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
     for (int j = 0; j < ac->total_nvals; j++)
         selfv->slots[j] = (unsigned)inst->state_slots[j];
     int nparams = f ? f->nparams : 0;
+    int words = 0;
     for (int i = 0; i < nparams; i++) {
         SwVar *v = &p->vars[p->var_count++];
         memset(v, 0, sizeof(*v));
         snprintf(v->name, sizeof(v->name), "%s", f->pnames[i]);
         v->type = f->ptypes[i];
         v->n = sw_type_nvals(p, v->type);
+        words += v->n;
+        if (v->n > SW_MAX_WIRES || words > MAX_CALL_ARGS)
+            sw_die(line, "invalid actor argument width");
         for (int j = 0; j < v->n; j++) {
             v->slots[j] = sw_new_slot(core);
             uint16_t arg = sw_actor_recv_int(p, inst->mbox_off, line);

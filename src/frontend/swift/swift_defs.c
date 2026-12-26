@@ -1535,7 +1535,9 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ret_type);
     }
     int flat = 0;
-    if (p->generic_decl < 0 && p->generic_type_decl < 0) {
+    /* Actor messages have no function ABI. Their wire counts are checked
+     * when emitting the dispatcher and send sites after field layout. */
+    if (p->generic_decl < 0 && p->generic_type_decl < 0 && !sw_is_actor(p, p->type_scope)) {
         for (unsigned i = 0; i < nparams; i++)
             flat += sw_type_nvals(p, ptypes[i]);
         if (flat > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
@@ -2685,11 +2687,11 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
             if (p->types[type].kind == SW_T_URL || type == SW_TYPE_STRING) continue;
             /* Struct fields may still refer to later declarations. Validate
              * their payloads when the call is lowered after layout. */
-            if (sw_is_struct(p, type)) continue;
+            if (sw_is_struct(p, type) || sw_is_enum(p, type)) continue;
             if (sw_is_optional(p, type)) type = p->types[type].inner;
             if (p->types[type].kind == SW_T_CALLBACK) continue;
         }
-        sw_die(line, "actor '%s' %s parameters must be Int or native structs, URLs, strings or callbacks", ac->name, kind);
+        sw_die(line, "actor '%s' %s parameters must be Int or native structs, enums, URLs, strings or callbacks", ac->name, kind);
     }
     if (f == &ac->init || f->ret_type == SW_TYPE_INT) return;
     if (!(g_cf.cli_flags & CLI_VERILOG)) {

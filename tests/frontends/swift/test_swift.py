@@ -516,6 +516,34 @@ print(old.count, old[0], names[1])"""
     assert r.returncode != 0 and "append requires" in r.stderr, r.stderr
 
 
+def check_actor_events():
+    source = """struct Call { let id: Int; let info: Detail }
+enum Event { case started(Int, Call); case done(Int) }
+actor Log {
+    private var calls: [Call] = []
+    func record(_ event: Event) -> Int {
+        switch event {
+        case .started(_, let call): calls.append(call)
+        case .done(let n): return n
+        }
+        return calls[0].id + calls.count
+    }
+}
+struct Detail { let priority: Int }
+let a = Log()
+print(await a.record(Event.started(1, Call(id: 7, info: Detail(priority: 1)))), await a.record(Event.done(20)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "8 20\n", (r.stdout, r.stderr)
+    bad = """final class Ref { var x = 1 }
+enum Event { case item(Ref) }
+actor Log { func record(_ e: Event) -> Int { return 1 } }
+let log = Log()
+print(await log.record(Event.item(Ref())))"""
+    r = compiler("--lang=swift", "-e", bad)
+    assert r.returncode != 0 and "unsupported actor enum argument payload" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3446,6 +3474,7 @@ def run_fast_tier(s2_cases):
     check_nonisolated_class_fields()
     check_actor_enum_results()
     check_value_array_append()
+    check_actor_events()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

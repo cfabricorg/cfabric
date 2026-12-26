@@ -1057,6 +1057,13 @@ static int actor_value_type(SwiftParser *p, int type) {
     case SW_T_INT: case SW_T_BOOL: case SW_T_UINT64: return 1;
     case SW_T_STRING: case SW_T_URL: case SW_T_DATE: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
     case SW_T_OPTIONAL: return actor_value_type(p, p->types[type].inner);
+    case SW_T_ENUM: {
+        SwEnum *en = &p->enums[p->types[type].ref];
+        for (int i = 0; i < en->ncases; i++)
+            for (int j = 0; j < en->cases[i].nfields; j++)
+                if (!actor_value_type(p, en->cases[i].field_types[j])) return 0;
+        return 1;
+    }
     case SW_T_STRUCT: {
         SwStruct *sd = &p->structs[p->types[type].ref];
         for (int i = 0; i < sd->nfields; i++)
@@ -1136,8 +1143,9 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                ac->name, expected, nargs);
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
-        if (sw_is_struct(p, f->ptypes[i]) && !actor_value_type(p, f->ptypes[i]))
-            sw_die(line, "unsupported actor struct argument payload");
+        if ((sw_is_struct(p, f->ptypes[i]) || sw_is_enum(p, f->ptypes[i])) &&
+            !actor_value_type(p, f->ptypes[i]))
+            sw_die(line, "unsupported actor %s argument payload", sw_is_enum(p, f->ptypes[i]) ? "enum" : "struct");
         SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
         /* A queued call can outlive a mutable String's current contents. */
         a = sw_copy_aggregate_field(p, a, f->ptypes[i], line);

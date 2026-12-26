@@ -660,8 +660,9 @@ S2 additions:
   actor handle before sending the initializer request. Both sides read the
   same reference without a mailbox round trip. CFabric trusts the declared
   conformance. The class must synchronize its own mutable state.
-  Native actor initializers and methods accept structs containing supported
-  value fields. Queued calls copy arguments at send time. An explicit
+  Native actor initializers and methods accept structs and enums containing
+  supported value fields. Argument widths are checked after layout, so a
+  payload can refer to a type declared later. Queued calls copy arguments at send time. An explicit
   immutable snapshot avoids depending on when Swift schedules a child task
   that captures a mutable variable.
   Native blocking calls can pass strings and named callbacks
