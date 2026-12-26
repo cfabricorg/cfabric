@@ -339,6 +339,11 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_UNARY:
         if (op.len == 2 && op.ptr[0] == '-') {
             d->file_tests = true;
+            if (e->a->kind == MPL_E_VAR && MPL_IS(e->a->text, "_")) {
+                if (op.ptr[1] != 'f' && op.ptr[1] != 'd')
+                    mpl_die(e->line, "only -f and -d support the cached stat result");
+                return mpl_fmt("mode_test('%c')", op.ptr[1]);
+            }
             return mpl_fmt("file_test(%s,'%c')", mpl_value(d, e->a), op.ptr[1]);
         }
         if (MPL_IS(op, "!")) return mpl_fmt("integer(!truth(%s))", mpl_value(d, e->a));

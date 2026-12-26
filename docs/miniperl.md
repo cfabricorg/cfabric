@@ -77,7 +77,8 @@ print join("\n", sort @names), "\n";
 `system("echo direct")` inherits stdout. Backticks capture stdout in a
 scalar and preserve trailing newlines. In an array initializer, backticks
 return a list of lines. Hosted programs can also use `index($text, $needle)`,
-`-d`, `-f`, `-l` and `-B` (a NUL in the first 8192 bytes). `$?` holds the raw wait status.
+`-d`, `-f`, `-l` and `-B` (a NUL in the first 8192 bytes). Use
+`-d _` or `-f _` to reuse the result of the previous `-l`, `-d` or `-f` test. `$?` holds the raw wait status.
 Use trusted command strings. [shell.pl](../examples/miniperl/shell.pl)
 works under stock Perl too. [pipe.pl](../examples/miniperl/pipe.pl)
 uses native `popen`, `fgetc` and `pclose` to process one byte at a time.

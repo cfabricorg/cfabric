@@ -37,7 +37,9 @@ while (scalar @ARGV) {
 }
 my $pattern = $files_only ? "" : shift @ARGV;
 my $root = scalar @ARGV ? shift @ARGV : ".";
-if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs < 1 || $jobs > 32 || !defined($pattern) || !defined($filter) || scalar @ARGV || ($tracked && $all) || ($fold && $fixed)) {
+if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs < 1 || $jobs > 32 ||
+    !defined($pattern) || !defined($filter) || scalar @ARGV ||
+    ($tracked && $all) || ($fold && $fixed)) {
     print STDERR $usage, "\n";
     exit 2;
 }
@@ -51,8 +53,8 @@ sub walk {
         if (!$hidden && $name =~ /^\./) { next; }
         my $file = $dir eq "." ? $name : $dir . "/" . $name;
         if (-l $file) { next; }
-        if (-d $file) { walk($file); }
-        elsif (-f $file) { push @files, $file; }
+        if (-d _) { walk($file); }
+        elsif (-f _) { push @files, $file; }
     }
     closedir $dh;
 }
@@ -83,7 +85,7 @@ for my $file (@files) {
         chomp($file);
         if ($root ne "." && index($file, $prefix) != 0 && index("./" . $file, $prefix) != 0) { next; }
         if (!$hidden && ($file =~ /^\./ || $file =~ /\/\./)) { next; }
-        if (-l $file || !-f $file) { next; }
+        if (-l $file || !-f _) { next; }
     }
     if (length($filter) && $file !~ /$filter/) { next; }
     if ($files_only) { print $file, "\n"; $found = 1; next; }

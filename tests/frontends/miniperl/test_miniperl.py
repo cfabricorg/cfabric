@@ -318,6 +318,13 @@ def check(tmp):
         print "l" if -l "{link}";
     ''', "dfbl")
 
+    run("cached_file_tests", f'''
+        print "d" if !-l "{tmp}" && -d _;
+        print "f" if !-l "{binary}" && -f _;
+        print "l" if -l "{link}" && !-f _;
+        print "m" if !-l "{tmp}/absent" && !-f _ && !-d _;
+    ''', "dflm")
+
     scan = write(tmp, "scan.pl", r"""
         my $n = 10;
         my $pat = "end$";

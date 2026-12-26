@@ -494,10 +494,15 @@ static Array *count_matches(V pattern, V jobs, Array *files) {
 static const char mpl_file_tests[] =
     "#include <sys/stat.h>\n"
     MPL_C(
+static unsigned last_mode;
+static V mode_test(int test) {
+    if (test == 'l') return integer(S_ISLNK(last_mode));
+    return integer(test == 'f' ? S_ISREG(last_mode) : S_ISDIR(last_mode));
+}
 static V file_test(V path, int test) {
     struct stat st;
     const char *p = text(path);
-    if (test == 'l') return integer(!lstat(p, &st) && S_ISLNK(st.st_mode));
+    last_mode = 0;
     if (test == 'B') {
         FILE *fp = fopen(p, "rb");
         if (!fp) return 0;
@@ -506,8 +511,9 @@ static V file_test(V path, int test) {
         fclose(fp);
         return integer(memchr(buf, 0, n) != 0);
     }
-    if (stat(p, &st)) return integer(0);
-    return integer(test == 'f' ? S_ISREG(st.st_mode) : S_ISDIR(st.st_mode));
+    if (test == 'l' ? lstat(p, &st) : stat(p, &st)) return integer(0);
+    last_mode = st.st_mode;
+    return mode_test(test);
 }
 );
 
