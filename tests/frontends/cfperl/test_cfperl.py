@@ -1153,6 +1153,29 @@ def check(tmp):
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    counters = write(tmp, "counters.pl", r"""
+        my @a = ("a", "b", "c");
+        my $i = 0;
+        while ($i < scalar @a) {
+            print $a[$i];
+            $i++;
+            if ($i == 2) { last; }
+        }
+        print $i;
+        my $j = 2;
+        while ($j >= 0) { print $j; $j--; }
+        print $j;
+        my $k = 0;
+        while ($k < 3) { $k++; $k++; }
+        print $k;
+        my $x = 0;
+        while ($x < 4) { $x++; if ($x == 2) { $x = "3.5"; } }
+        print $x;
+        my $limit = 1073741823;
+        while ($limit <= 1073741823) { $limit++; }
+        print " ", $limit;
+    """)
+    streams(counters, "", "ab2210-144.5 1073741824", "")
     predicates = write(tmp, "predicates.pl", r"""
         my @a = ("0", "abc");
         my $pattern = "^a";

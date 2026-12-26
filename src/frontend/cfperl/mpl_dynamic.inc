@@ -24,6 +24,8 @@ typedef struct {
     MplExpr *joined;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
+    CfStr counter;
+    const char *native_counter;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
     unsigned sub_id, pattern_arg[MPL_MAX_FUNCS];
@@ -213,6 +215,10 @@ static const char *mpl_items(MplDynamic *d, MplExpr *e) {
     mpl_die(e->line, "expected an array or list");
 }
 
+static bool mpl_native_counter(MplDynamic *d, MplExpr *e) {
+    return d->native_counter && e->kind == MPL_E_VAR && cf_str_eq(e->text, d->counter);
+}
+
 static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
     if (e->kind == MPL_E_VAR && e->text.ptr[0] == '$') {
         if (MPL_IS(e->text, "$?")) {
@@ -228,6 +234,9 @@ static const char *mpl_access(MplDynamic *d, MplExpr *e, bool write) {
                                "get(&object(%s)->fields,%s)", obj, key);
     }
     if (e->kind != MPL_E_INDEX) mpl_die(e->line, "expected a scalar or indexed element");
+    if (!e->num && mpl_native_counter(d, e->a))
+        return mpl_fmt(write ? "*element(&%s,%s,1)" : "at(&%s,%s)",
+                       mpl_name(d, e->text, '@'), d->native_counter);
     const char *key = mpl_value(d, e->a);
     if (e->num && MPL_IS(e->text, "$ENV")) {
         if (write) mpl_die(e->line, "environment access is read-only");
@@ -408,7 +417,8 @@ static bool mpl_comparison(CfStr op) {
  * round when converted to double. Keep double semantics for two wide values. */
 typedef enum { MPL_DYNAMIC, MPL_WORD, MPL_SMALL } MplNumber;
 
-static MplNumber mpl_number_kind(MplExpr *e) {
+static MplNumber mpl_number_kind(MplDynamic *d, MplExpr *e) {
+    if (mpl_native_counter(d, e)) return MPL_SMALL;
     if (mpl_is_list(e)) return MPL_WORD;
     CfStr op = e->text;
     switch (e->kind) {
@@ -423,7 +433,7 @@ static MplNumber mpl_number_kind(MplExpr *e) {
         break;
     case MPL_E_CALL:
         if (e->nargs == 1) {
-            if (MPL_IS(op, "scalar")) return mpl_number_kind(e->args[0]);
+            if (MPL_IS(op, "scalar")) return mpl_number_kind(d, e->args[0]);
             if (MPL_IS(op, "defined") || MPL_IS(op, "chomp")) return MPL_SMALL;
             if (MPL_IS(op, "length") || MPL_IS(op, "int")) return MPL_WORD;
         }
@@ -438,10 +448,21 @@ static MplNumber mpl_number_kind(MplExpr *e) {
     return MPL_DYNAMIC;
 }
 
+static const char *mpl_word(MplDynamic *d, MplExpr *e) {
+    if (mpl_native_counter(d, e)) return d->native_counter;
+    if (e->kind == MPL_E_NUM && e->num >= -1073741824 && e->num <= 1073741823)
+        return mpl_fmt("((V)%lld)", (long long)e->num);
+    if (mpl_is_list(e)) return mpl_fmt("((%s)->len)", mpl_items(d, e));
+    if (e->kind == MPL_E_CALL && e->nargs == 1 && MPL_IS(e->text, "scalar"))
+        return mpl_word(d, e->args[0]);
+    return mpl_fmt("((V)(%s)>>1)", mpl_value(d, e));
+}
+
 /* Emit a predicate directly when the consumer only branches. In value
  * context && and || still have to return the selected original scalar. */
 static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
     CfStr op = e->text;
+    if (mpl_native_counter(d, e)) return d->native_counter;
     if (e->kind == MPL_E_UNARY && MPL_IS(op, "!"))
         return mpl_fmt("(!(%s))", mpl_condition(d, e->a));
     if (e->kind == MPL_E_OP) {
@@ -454,10 +475,12 @@ static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("(%sequal(bytes(%s),bytes(%s)))", MPL_IS(op, "eq") ? "" : "!", a, b);
         }
         if (mpl_comparison(op)) {
-            MplNumber left = mpl_number_kind(e->a), right = mpl_number_kind(e->b);
+            MplNumber left = mpl_number_kind(d, e->a), right = mpl_number_kind(d, e->b);
+            if (left && right && (left == MPL_SMALL || right == MPL_SMALL)) {
+                const char *a = mpl_word(d, e->a), *b = mpl_word(d, e->b);
+                return mpl_fmt("(%s%.*s%s)", a, CF_STR_FMT(op), b);
+            }
             const char *a = mpl_value(d, e->a), *b = mpl_value(d, e->b);
-            if (left && right && (left == MPL_SMALL || right == MPL_SMALL))
-                return mpl_fmt("(((V)(%s)>>1)%.*s((V)(%s)>>1))", a, CF_STR_FMT(op), b);
             return mpl_fmt("(number(%s)%.*snumber(%s))", a, CF_STR_FMT(op), b);
         }
     }
@@ -485,6 +508,7 @@ static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
 
 static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     if (!e) return "0";
+    if (mpl_native_counter(d, e)) return mpl_fmt("integer(%s)", d->native_counter);
     if (mpl_is_list(e)) return mpl_fmt("integer((%s)->len)", mpl_items(d, e));
     CfStr op = e->text;
     switch (e->kind) {
@@ -929,6 +953,66 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
     return i+2;
 }
 
+/* Keep a bounded induction variable in a machine word. Only a single
+ * standalone step can write it. Calls that might read a global alias,
+ * shadowing, and repeated steps in nested loops require normal storage. */
+static bool mpl_counter_expr(MplExpr *e, CfStr name) {
+    if (!e) return true;
+    if (e->kind == MPL_E_METHOD) return false;
+    if (e->kind == MPL_E_CALL) {
+        CfStr f = e->text;
+        bool unary = e->nargs == 1 && (MPL_IS(f, "length") || MPL_IS(f, "defined") ||
+                                      MPL_IS(f, "scalar") || MPL_IS(f, "int"));
+        if (!unary && !(e->nargs == 2 && MPL_IS(f, "index")) && !MPL_IS(f, "push")) return false;
+    }
+    if ((e->kind == MPL_E_ASSIGN || e->kind == MPL_E_INCDEC) &&
+        e->a->kind == MPL_E_VAR && cf_str_eq(e->a->text, name)) return false;
+    for (unsigned j = 0; j < e->nargs; j++)
+        if (!mpl_counter_expr(e->args[j], name)) return false;
+    return mpl_counter_expr(e->a, name) && mpl_counter_expr(e->b, name) &&
+           mpl_counter_expr(e->c, name);
+}
+
+static bool mpl_counter_body(MplStmt **body, unsigned n, CfStr name, bool up, bool *step) {
+    for (unsigned i = 0; i < n; i++) {
+        MplStmt *s = body[i];
+        if (s->kind == MPL_S_WHILE || s->kind == MPL_S_FOR || s->kind == MPL_S_RETURN) return false;
+        for (unsigned j = 0; j < s->nnames; j++)
+            if (cf_str_eq(s->names[j], name)) return false;
+        MplExpr *e = s->e;
+        if (s->kind == MPL_S_EXPR && e->kind == MPL_E_INCDEC &&
+            e->a->kind == MPL_E_VAR && cf_str_eq(e->a->text, name)) {
+            if (*step || up != MPL_IS(e->text, "++")) return false;
+            *step = true;
+            continue;
+        }
+        if (!mpl_counter_expr(e, name) || !mpl_counter_expr(s->error, name) ||
+            !mpl_counter_body(s->body, s->nbody, name, up, step) ||
+            !mpl_counter_body(s->els, s->nels, name, up, step)) return false;
+    }
+    return true;
+}
+
+static bool mpl_bounded_counter(MplStmt *init, MplStmt *loop) {
+    MplExpr *test = loop->e;
+    if (init->kind != MPL_S_DECL || !init->decl_my || init->nnames != 1 ||
+        init->text.ptr[0] != '$' || MPL_IS(init->text, "$_") || MPL_IS(init->text, "$?") ||
+        !init->e || init->e->kind != MPL_E_NUM || init->e->num < 0 || init->e->num > 1073741823 ||
+        test->kind != MPL_E_OP || test->a->kind != MPL_E_VAR ||
+        !cf_str_eq(test->a->text, init->text)) return false;
+    bool up = MPL_IS(test->text, "<") || MPL_IS(test->text, "<=");
+    if (!up && !MPL_IS(test->text, ">") && !MPL_IS(test->text, ">=")) return false;
+    MplExpr *end = test->b;
+    if (end->kind == MPL_E_CALL && end->nargs == 1 && MPL_IS(end->text, "scalar"))
+        end = end->args[0];
+    /* Array lengths are bounded by element()'s index limit. */
+    if (end->kind == MPL_E_NUM) {
+        if (end->num < 0 || end->num > 1073741823 - MPL_IS(test->text, "<=")) return false;
+    } else if (end->kind != MPL_E_VAR || end->text.ptr[0] != '@') return false;
+    bool step = false;
+    return mpl_counter_body(loop->body, loop->nbody, init->text, up, &step) && step;
+}
+
 static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool global) {
     MplCode *out = &d->body;
     for (unsigned i = 0; i < count; i++) {
@@ -961,7 +1045,9 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             }
             break;
         case MPL_S_EXPR:
-            if (e->kind == MPL_E_ASSIGN && e->a->kind == MPL_E_VAR &&
+            if (e->kind == MPL_E_INCDEC && mpl_native_counter(d, e->a))
+                mpl_add(out, mpl_fmt("%s%.*s;\n", d->native_counter, CF_STR_FMT(e->text)));
+            else if (e->kind == MPL_E_ASSIGN && e->a->kind == MPL_E_VAR &&
                 e->a->text.ptr[0] != '$' && MPL_IS(e->text, "="))
                 mpl_initialize(d, e->a->text, e->b);
             else mpl_add(out, mpl_fmt("%s;\n", mpl_value(d, e)));
@@ -988,6 +1074,13 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                 mpl_emit_count(d, scan, NULL, false);
                 break;
             }
+            bool native = loop && i && (!global || stmts[i-1]->unit == s->unit) &&
+                          mpl_bounded_counter(stmts[i-1], s);
+            if (native) {
+                d->counter = stmts[i-1]->text;
+                d->native_counter = mpl_fmt("counter%u", d->serial++);
+                mpl_add(out, mpl_fmt("{V %s=%lld;\n", d->native_counter, (long long)stmts[i-1]->e->num));
+            }
             if (loop) mpl_entry_hint(d, s);
             if (loop && e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
                 e->a->kind == MPL_E_VAR && e->a->num && e->b->kind == MPL_E_READ &&
@@ -1003,6 +1096,10 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             mpl_add(out, mpl_fmt("%s(%s){\n", loop ? "while" : "if", cond));
             mpl_statements(d, s->body, s->nbody, false);
             mpl_add(out, "}\n");
+            if (native) {
+                mpl_add(out, mpl_fmt("%s=integer(%s);}\n", mpl_name(d, d->counter, '$'), d->native_counter));
+                d->native_counter = NULL;
+            }
             for (unsigned j = 0; j < s->nels; j++) {
                 mpl_add(out, "else ");
                 mpl_statements(d, s->els + j, 1, false);
