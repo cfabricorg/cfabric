@@ -1149,6 +1149,12 @@ void sw_stmt(SwiftParser *p) {
     sw_statement(p, 0);
 }
 
+/* Without a contextual unsigned type, Swift defaults an integer literal to Int. */
+static void sw_check_default_integer(SwiftParser *p, SwVal value, int line) {
+    if (value.integer_literal && value.type >= 0 && p->types[value.type].kind == SW_T_UINT64)
+        sw_die(line, "integer literal is too large for Int");
+}
+
 static void sw_statement(SwiftParser *p, int implicit_return) {
     SwToken tok = p->lex.t;
     if (CF_DEBUG) cf_debug_location(NULL, tok.line);
@@ -1275,8 +1281,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
             if (sw_is_array(p, declared) && sw_is_array(p, value.type))
                 declared = value.type;
         } else {
-            if (value.integer_literal && value.type >= 0 && p->types[value.type].kind == SW_T_UINT64)
-                sw_die(line, "integer literal is too large for Int");
+            sw_check_default_integer(p, value, line);
             if (value.type == SW_TYPE_EMPTY_ARRAY)
                 sw_die(line, "cannot infer element type of empty array");
             if (value.type < 0)
@@ -1301,7 +1306,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
             for (;;) {
                 if (nvalues == 16) sw_die(tok.line, "too many print arguments");
-                values[nvalues++] = sw_expr(p, 1);
+                values[nvalues] = sw_expr(p, 1);
+                sw_check_default_integer(p, values[nvalues++], tok.line);
                 if (!sw_accept_sym(p, ",")) break;
             }
         }
