@@ -335,11 +335,14 @@ CfTsAny *__cf_ts_arithmetic(const CfTsAny *left, const CfTsAny *right, long long
         return (CfTsAny *)r;
     }
     if (op == 'A') return __cf_ts_any_from_number(__cf_ts_number(left));
-    x = left->tag == CF_TS_NUMBER ? left->as.number : __cf_ts_any_expect_number(left);
-    y = right->tag == CF_TS_NUMBER ? right->as.number : __cf_ts_any_expect_number(right);
+    /* Dynamic operators use ToNumber. Strict unboxing is reserved for
+     * typed ABI boundaries and must not reject an absent property here. */
+    x = left->tag == CF_TS_NUMBER ? left->as.number : __cf_ts_number(left);
     if (op == 'N') return __cf_ts_any_from_number(-x);
     if (op == 'I') return __cf_ts_any_from_number(x + 1);
     if (op == 'D') return __cf_ts_any_from_number(x - 1);
+    if (op == '~') return __cf_ts_any_from_number(__cf_ts_bitwise(x, 0, op));
+    y = right->tag == CF_TS_NUMBER ? right->as.number : __cf_ts_number(right);
     if (op == '-') return __cf_ts_any_from_number(x - y);
     if (op == '*') return __cf_ts_any_from_number(x * y);
     if (op == 'P') return __cf_ts_any_from_number(pow(x, y));

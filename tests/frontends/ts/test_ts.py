@@ -557,6 +557,11 @@ def test_integer_guards_and_freeze():
 
 def test_dynamic_values():
     run("--lang=ts", "-e", """
+        const obj: any = {a:"12"};
+        console.log(5 & obj.foo, obj.a-1, obj.a*3, obj.foo|4, ~obj.foo);
+        console.log(obj.foo - 1, obj.foo >>> 2, obj.a ^ 7);
+    """, stdout="0 11 36 4 -1\nNaN 0 11\n")
+    run("--lang=ts", "-e", """
         function same(x: any, y: any): boolean { return Object.is(x, y); }
         const a = {};
         console.log(same(0, -0), same(Number.NaN, Number.NaN), same(a, a), same(a, {}), same("1", 1));
