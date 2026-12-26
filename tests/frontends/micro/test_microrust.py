@@ -1665,6 +1665,20 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    run_rs("""
+        mod api {
+            pub struct entry { pub code: i32 }
+            pub fn entry() -> i32 { 40 }
+        }
+        use api::entry;
+        fn main() -> i32 {
+            let item: entry = entry { code: 2 };
+            entry() + item.code - 42
+        }
+    """)
+    run_rs("fn f() {} fn f() {} fn main() {}", expect_fail=True)
+    run_rs("struct f; fn f() {} fn main() {}", expect_fail=True)
+    run_rs("struct f(i32); fn f() {} fn main() {}", expect_fail=True)
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "main.rs"), "w") as f:
             f.write("mod defs; use defs::private_macro; fn main() -> i32 { private_macro!() }")

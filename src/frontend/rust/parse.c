@@ -1190,8 +1190,9 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
     RsMgResolved full;
     char err[192];
     err[0] = '\0';
-    int rc = mg_lookup_path(s_parse_module_id, path->segs, path->lens,
-                            path->count, &full, err, sizeof(err));
+    int rc = mg_lookup_path_kind(s_parse_module_id, path->segs, path->lens,
+                                 path->count, &full, err, sizeof(err),
+                                 cur(p)->kind == RS_TOK_LPAREN);
     if (rc < 0)
         cf_micro_diag_error_at(span.line, span.col, "%s",
                                err[0] ? err : "invalid path");

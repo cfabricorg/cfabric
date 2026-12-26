@@ -11,6 +11,7 @@
 enum {
     RS_MG_ITEM_FN = 1,
     RS_MG_ITEM_STRUCT,
+    RS_MG_ITEM_CTOR_STRUCT,
     RS_MG_ITEM_ENUM,
     RS_MG_ITEM_CONST,
     RS_MG_ITEM_FOREIGN_STATIC,
@@ -248,6 +249,12 @@ static char *mg_mangle_decl(RsModule *mod, int module, const char *name,
     return mangled;
 }
 
+/* Record structs have no value constructor named like the type. */
+static bool mg_distinct_namespaces(int a, int b) {
+    return (a == RS_MG_ITEM_STRUCT && b == RS_MG_ITEM_FN) ||
+           (a == RS_MG_ITEM_FN && b == RS_MG_ITEM_STRUCT);
+}
+
 static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
                         int kind, unsigned vis, int line, int col,
                         int target_module) {
@@ -257,6 +264,7 @@ static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
     for (int i = 0; i < s_mg.item_count; i++) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == module && item->origin == 0 &&
+            !mg_distinct_namespaces(item->kind, kind) &&
             item->len == len && memcmp(item->name, name, len) == 0) {
             cf_micro_diag_error_at(line, col,
                                    "the name '%.*s' is defined multiple times in this module",
@@ -970,8 +978,9 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "union"))) {
             madv(&lex);
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "struct name");
+            bool ctor = mcur(&lex)->kind == RS_TOK_LPAREN || mcur(&lex)->kind == RS_TOK_SEMI;
             mg_add_decl(mod, module_id, name.text, name.text_len,
-                        RS_MG_ITEM_STRUCT, vis, name.span.line,
+                        ctor ? RS_MG_ITEM_CTOR_STRUCT : RS_MG_ITEM_STRUCT, vis, name.span.line,
                         name.span.col, -1);
             mskip_item(&lex);
             continue;
@@ -1165,13 +1174,18 @@ static int mg_visible(unsigned vis, int home, int from_module) {
 }
 
 static int mg_lookup_scope_depth(int from_module, int module, const char *name,
-                                 size_t len, RsMgResolved *out, int depth,
+                                 size_t len, RsMgResolved *out, bool call, int depth,
                                  char *err, size_t errsz) {
     if (depth > 16) return 0;
+    RsMgItem *item = NULL;
     for (int i = 0; i < s_mg.item_count; i++) {
-        RsMgItem *item = &s_mg.items[i];
-        if (item->home_module != module) continue;
-        if (item->len != len || memcmp(item->name, name, len) != 0) continue;
+        RsMgItem *candidate = &s_mg.items[i];
+        if (candidate->home_module != module || candidate->len != len ||
+            memcmp(candidate->name, name, len)) continue;
+        item = candidate;
+        if ((item->kind == RS_MG_ITEM_FN) == call) break;
+    }
+    if (item) {
         if (!mg_visible(item->vis, item->home_module, from_module)) {
             if (out) memset(out, 0, sizeof(*out));
             if (err && errsz)
@@ -1180,7 +1194,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
         }
         if (out) {
             memset(out, 0, sizeof(*out));
-            out->kind = item->kind;
+            out->kind = item->kind == RS_MG_ITEM_CTOR_STRUCT ? RS_MG_ITEM_STRUCT : item->kind;
             out->mangled = item->mangled;
             out->mlen = item->mlen;
             out->target_module = item->target_module;
@@ -1196,26 +1210,19 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
         if (!mg_visible(use->pub_vis, module, from_module))
             continue;
         int found = mg_lookup_scope_depth(from_module, use->target_module, name,
-                                          len, out, depth + 1, err, errsz);
+                                          len, out, call, depth + 1, err, errsz);
         if (found != 0) return found;
     }
     if (out) memset(out, 0, sizeof(*out));
     return 0;
 }
 
-static int mg_lookup_scope(int from_module, int module, const char *name,
-                           size_t len, RsMgResolved *out, char *err,
-                           size_t errsz) {
-    return mg_lookup_scope_depth(from_module, module, name, len, out, 0, err,
-                                 errsz);
-}
-
 /* Resolve a path from from_module. Returns 1 on success, 0 when the path is
  * not a module/item path (the caller may try an associated-type prefix), and
  * -1 on a hard error (privacy or forbidden dependency). */
-static int mg_lookup_path(int from_module, const char *const *segs,
+static int mg_lookup_path_kind(int from_module, const char *const *segs,
                           const size_t *lens, size_t count, RsMgResolved *out,
-                          char *err, size_t errsz) {
+                          char *err, size_t errsz, bool call) {
     if (out) memset(out, 0, sizeof(*out));
     if (!count) return 0;
     int module = -1;
@@ -1242,8 +1249,8 @@ static int mg_lookup_path(int from_module, const char *const *segs,
         }
     } else {
         RsMgResolved first;
-        int found = mg_lookup_scope(from_module, from_module, segs[0], lens[0],
-                                    &first, err, errsz);
+        int found = mg_lookup_scope_depth(from_module, from_module, segs[0], lens[0],
+                                    &first, call && count == 1, 0, err, errsz);
         if (found < 0) return -1;
         if (found > 0) {
             if (count == 1) {
@@ -1287,8 +1294,8 @@ static int mg_lookup_path(int from_module, const char *const *segs,
     }
     for (; idx < count; idx++) {
         RsMgResolved item;
-        int found = mg_lookup_scope(from_module, module, segs[idx], lens[idx],
-                                    &item, err, errsz);
+        int found = mg_lookup_scope_depth(from_module, module, segs[idx], lens[idx],
+                                    &item, call && idx + 1 == count, 0, err, errsz);
         if (found <= 0) return found;
         if (idx + 1 == count) {
             if (out) *out = item;
@@ -1300,12 +1307,19 @@ static int mg_lookup_path(int from_module, const char *const *segs,
     return 0;
 }
 
+static int mg_lookup_path(int from_module, const char *const *segs,
+                          const size_t *lens, size_t count, RsMgResolved *out,
+                          char *err, size_t errsz) {
+    return mg_lookup_path_kind(from_module, segs, lens, count, out, err, errsz, false);
+}
+
 static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
                                 const RsMgResolved *target,
                                 const char *alias, size_t alias_len) {
     for (int i = 0; i < s_mg.item_count; i++) {
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module == use->module && item->len == alias_len &&
+            !mg_distinct_namespaces(item->kind, target->kind) &&
             memcmp(item->name, alias, alias_len) == 0) {
             cf_micro_diag_error_at(use->line, use->col,
                                    "the name '%.*s' is defined multiple times in this module",
@@ -1387,6 +1401,12 @@ static void mg_resolve_imports(RsModule *mod) {
                 continue;
             }
             mg_add_import_alias(mod, use, &target, use->alias, use->alias_len);
+            if (target.kind == RS_MG_ITEM_STRUCT) {
+                RsMgResolved fn;
+                if (mg_lookup_path_kind(use->module, use->segs, use->lens, use->seg_count,
+                                        &fn, error, sizeof(error), true) == 1 && fn.kind == RS_MG_ITEM_FN)
+                    mg_add_import_alias(mod, use, &fn, use->alias, use->alias_len);
+            }
             use->resolved = 1;
             progress++;
             remaining--;
