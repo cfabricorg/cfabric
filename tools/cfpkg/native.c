@@ -303,12 +303,14 @@ static void recipe(Table *t, char *name, int rule) {
     }
     char *cmd = value(t,"command",NULL);
     if (rule && (!a->outputs.n || !cmd)) die("%s needs outputs and command", name);
+    if (!cmd && a->outputs.n) die("outputs require a command for %s", name);
     if (!cmd) return;
     cmd = replace(cmd,"{inputs}",quoted(a->inputs,0));
     cmd = replace(cmd,"{input}",quoted(a->inputs,1));
     cmd = replace(cmd,"{outputs}",quoted(a->outputs,0));
     cmd = replace(cmd,"{output}",quoted(a->outputs,1));
     cmd = replace(cmd,"{out}",out);
+    extend(&a->inputs,paths(t,"tracks"));
     push(&a->args,"/bin/sh");
     push(&a->args,"-ec");
     push(&a->args,cmd);
@@ -382,7 +384,9 @@ static char *object(char *source, Words flags) {
     cfpkg_sha256_final(&hash, digest);
     cfpkg_sha256_hex(digest, key);
     char *path = fmt("%s/obj/%.16s/%s.o", out, key, source);
-    if (lookup(&plan, path)) return path;
+    Action *existing = lookup(&plan,path);
+    if (existing && existing->depfile) return path;
+    if (producer(&plan,path)) die("duplicate output '%s'",path);
     Action *a = action(&plan, path);
     a->args = args;
     a->depfile = fmt("%s.d", path);
@@ -445,6 +449,7 @@ static void artifact(Table *t, char *kind) {
     a->archive = archive;
     if (archive) {
         split(&a->args, ar);
+        if (!a->args.n) die("empty archiver command");
         push(&a->args, "rcs");
         push(&a->args, path);
     } else {
@@ -610,8 +615,11 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     char error[256], *dir = cfpkg_find_package_root(error, sizeof(error)), *text;
     size_t len;
     CfPkgTomlError err;
-    if (!dir || cfpkg_read_file(fmt("%s/cfabric.toml", dir), &text, &len, error, sizeof(error)))
-        return -1;
+    if (!dir) return -1;
+    char *manifest_path = fmt("%s/cfabric.toml",dir);
+    int read_status = cfpkg_read_file(manifest_path,&text,&len,error,sizeof(error));
+    free(manifest_path);
+    if (read_status) { free(dir); return -1; }
     int rc = cfpkg_toml_parse(text, len, &root, &err);
     free(text);
     package = get(root, "package");
@@ -621,7 +629,10 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         free(dir);
         return -1;
     }
+    if (argc == 3 && (same(argv[2],"--help") || same(argv[2],"-h"))) return -1;
     if (chdir(dir)) die("cannot enter %s", dir);
+    if (get(root,"workspace") || get(root,"dependencies") || get(root,"dev-dependencies"))
+        die("cc builds use local targets and links, not package dependencies or workspaces");
     if (!same(value(package,"language","c"),"c")) die("cc requires language = c");
     fragments();
     char *name = label(value(package, "name", NULL));
@@ -637,8 +648,8 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     }
     for (; i < argc; i++) {
         char *s = argv[i];
-        if (same(s, "--")) { i++; break; }
-        if (same(s,"--release")) profile_name = "release";
+        if (same(s, "--") && same(command,"run")) { i++; break; }
+        if (same(s,"--release") || same(s,"-r")) profile_name = "release";
         else if (same(s,"--profile") && i+1 < argc) profile_name = label(argv[++i]);
         else if (same(s,"--target") && i+1 < argc) target = label(argv[++i]);
         else if (same(s,"--bin") && i+1 < argc) bin = label(argv[++i]);
@@ -647,6 +658,10 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         else if (same(s,"--lib")) only_lib = 1;
         else if (same(s,"--compile-commands")) db = 1;
         else if (same(s,"--explain")) plan.explain = 1;
+        else if (same(s,"-j") && (i+1 == argc || argv[i+1][0] == '-')) {
+            long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+            plan.jobs = cpus > 0 && cpus <= 1024 ? (int)cpus : 1;
+        }
         else if (!strncmp(s,"-j",2) || same(s,"--jobs")) {
             char *n = s[1] == 'j' && s[2] ? s+2 : i+1 < argc ? argv[++i] : "";
             char *end;
@@ -664,7 +679,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         if (same(command,"uninstall")) { uninstall(name); return 0; }
     }
     if (bin && only_lib) die("choose either --bin or --lib");
-    out = fmt("target/%s/%s", target, profile_name);
+    plan.out = out = fmt("target/%s/%s", target, profile_name);
     if (same(command,"clean")) {
         if (!plan.dry && cfpkg_remove_tree(out,error,sizeof(error))) die("%s",error);
         return 0;
@@ -688,7 +703,11 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     targets(get(root,"bin"), 0);
     if (!get(root,"bin") && !get(root,"lib")) artifact(NULL, same(value(package,"kind","bin"),"lib") ? "static" : "bin");
     int run = same(command,"run");
-    if (run && !bin) bin = name;
+    if (run && only_lib) die("cannot run a library");
+    if (run && !bin) {
+        Words defaults = lookup(&plan,"build")->deps;
+        bin = defaults.n == 2 ? defaults.v[1] : name;
+    }
     if (only_lib && !lookup(&plan,"lib")->deps.n) die("no library target");
     if (bin && !producer(&plan,fmt("%s/bin/%s",out,bin))) die("unknown binary '%s'",bin);
     select_action(&plan, task ? task : bin ? bin : only_lib ? "lib" : "build");

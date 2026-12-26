@@ -94,8 +94,23 @@ depends = ["loop"]
     assert (stage / "bin/demo").exists()
     assert (stage / "include/value.h").exists()
     assert "-lmath" in (stage / "lib/pkgconfig/demo.pc").read_text()
+    header = stage / "include/value.h"
+    data = header.read_bytes()
+    header.write_text("changed")
+    run("uninstall", "--prefix", "/usr", "--destdir", "stage", expected=1)
+    assert (stage / "bin/demo").exists()
+    header.write_bytes(data)
     run("uninstall", "--prefix", "/usr", "--destdir", "stage")
     assert not list(p for p in stage.rglob("*") if p.is_file())
+    with manifest.open("a") as f:
+        f.write('[task.bad]\ncommand = "exit 7"\n'
+                '[task.after]\ndepends = ["bad"]\ncommand = "touch unexpected"\n')
+    run("task", "after", "-j", expected=7)
+    assert not Path("unexpected").exists()
+    run("build", "-j0", expected=1)
+    run("clean")
+    run("check")
+    assert not Path("target/host/dev/bin/demo").exists()
     with manifest.open("a") as f:
         f.write('[probe.HAVE_PUTS]\nheaders = ["stdio.h"]\nfunction = "puts"\n')
     Path("demo.c").write_text("#if !HAVE_PUTS || !defined(CPU) || !defined(PLATFORM)\n"

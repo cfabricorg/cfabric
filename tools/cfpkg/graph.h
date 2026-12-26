@@ -26,6 +26,7 @@ struct Action {
 typedef struct {
     Action **nodes;
     size_t count, capacity;
+    char *out;
     int dry, explain, jobs;
 } Plan;
 

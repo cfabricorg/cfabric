@@ -46,21 +46,25 @@ generated = ["target/generated/doc/view.inc"]
 [[rule]]
 inputs = ["src/frontend/holyc/prelude.hc"]
 outputs = ["target/generated/holyc_prelude.inc"]
+tracks = ["tools/cfpkg/embed.sh"]
 command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
 
 [[rule]]
 inputs = ["src/frontend/holyc/extensions.hc"]
 outputs = ["target/generated/holyc_extensions.inc"]
+tracks = ["tools/cfpkg/embed.sh"]
 command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
 
 [[rule]]
 inputs = ["src/frontend/holyc/exe.hc"]
 outputs = ["target/generated/holyc_exe.inc"]
+tracks = ["tools/cfpkg/embed.sh"]
 command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
 
 [[rule]]
 inputs = ["src/doc/reader.js", "src/doc/view.js"]
 outputs = ["target/generated/doc/view.inc"]
+tracks = ["tools/cfpkg/embed.sh"]
 command = "sh tools/cfpkg/embed.sh {inputs} > {output}"
 
 [install]
@@ -76,6 +80,7 @@ inputs = ["tests/cfpkg/selftest.c", "tools/cfpkg/toml.c", "tools/cfpkg/provider.
           "tools/cfpkg/manifest.c", "tools/cfpkg/sha256.c", "tools/cfpkg/util.c",
           "tools/cfpkg/import_requirements.c"]
 outputs = ["target/tests/cfpkg_selftest"]
+tracks = ["tools/cfpkg/*.h", "tools/cfpkg/languages.def"]
 command = "${CC:-cc} -std=c99 -Itools/cfpkg {inputs} -o {output}"
 
 [task.test]

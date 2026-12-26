@@ -1,6 +1,11 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "graph.h"
+#include "sha256.h"
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "util.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -114,12 +119,6 @@ void parent_dir(char *path) {
     free(dir);
 }
 
-#include "sha256.h"
-#include <errno.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 /* GCC and Clang escape spaces and wrap long -MMD dependency lines. Stop
  * after the first logical line in case the user also passed -MP. */
 static int headers(Action *a, Words *files) {
@@ -158,10 +157,30 @@ static int file_key(CfPkgSha256 *hash, char *path) {
     return 1;
 }
 
+/* Resolve the executable again for each invocation, including a change
+ * to PATH or a compiler replaced in place. */
+static void tool_key(CfPkgSha256 *hash, char *tool) {
+    if (strchr(tool,'/')) {
+        file_key(hash,tool);
+        return;
+    }
+    const char *path = getenv("PATH");
+    while (path) {
+        const char *end = strchr(path,':');
+        size_t length = end ? (size_t)(end-path) : strlen(path);
+        char *file = length ? fmt("%.*s/%s",(int)length,path,tool) : fmt("./%s",tool);
+        int found = !access(file,X_OK) && file_key(hash,file);
+        free(file);
+        if (found || !end) break;
+        path = end+1;
+    }
+}
+
 static char *fingerprint(Action *a, char key[65]) {
     CfPkgSha256 hash;
     unsigned char digest[32];
     cfpkg_sha256_init(&hash);
+    tool_key(&hash, a->args.v[0]);
     for (size_t i = 0; i < a->args.n; i++)
         cfpkg_sha256_update(&hash, a->args.v[i], strlen(a->args.v[i]) + 1);
     for (size_t i = 0; i < a->outputs.n; i++)
@@ -212,7 +231,17 @@ static int finish(Action *a) {
 
 static void launch(Plan *p, Action *a) {
     if (!a->args.n) { a->done = 1; return; }
-    if (a->outputs.n) a->stamp = fmt("%s.fp", a->outputs.v[0]);
+    if (a->outputs.n) {
+        CfPkgSha256 hash;
+        unsigned char digest[32];
+        char key[65];
+        cfpkg_sha256_init(&hash);
+        char *output = a->outputs.v[0];
+        cfpkg_sha256_update(&hash,output,strlen(output));
+        cfpkg_sha256_final(&hash,digest);
+        cfpkg_sha256_hex(digest,key);
+        a->stamp = fmt("%s/fingerprints/%s", p->out, key);
+    }
     char *why = reason(a);
     if (!why) { a->done = 1; return; }
     if (p->explain) fprintf(stderr, "Rebuilding %s: %s\n", a->name, why);
@@ -222,7 +251,10 @@ static void launch(Plan *p, Action *a) {
     fputc('\n', stderr);
     if (p->dry) { a->done = 1; return; }
     for (size_t i = 0; i < a->outputs.n; i++) parent_dir(a->outputs.v[i]);
-    if (a->stamp) unlink(a->stamp);
+    if (a->stamp) {
+        parent_dir(a->stamp);
+        unlink(a->stamp);
+    }
     if (a->archive) unlink(a->outputs.v[0]);
     a->pid = fork();
     if (!a->pid) {
