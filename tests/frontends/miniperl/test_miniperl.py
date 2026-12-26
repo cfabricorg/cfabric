@@ -259,10 +259,14 @@ def check(tmp):
     write(tree, ".hidden", "error: hidden\n")
     (tree / "link").symlink_to("lib/source.c")
     (tree / "blob").write_bytes(b"error: binary\0")
-    search = Path(tmp) / "rg"
+    search = Path(tmp) / "grep"
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     for args, lines, status in [
+        (["-c", "-j", "1", "error:"], ["lib/source.c:1", "new file:1"], 0),
+        (["-c", "-j", "4", "error:"], ["lib/source.c:1", "new file:1"], 0),
+        (["-c", "-j", "0", "error:"], [], 2),
+        (["-c", "absent"], [], 1),
         (["-i", "-c", "^error:"], ["lib/source.c:2", "new file:1"], 0),
         (["-n", "--tracked", "(read|write)$"], ["lib/source.c:2:Error: read", "lib/source.c:3:error: write"], 0),
         (["--hidden", "-l", "-F", "error:"], [".hidden", "lib/source.c", "new file"], 0),
@@ -275,6 +279,16 @@ def check(tmp):
         r = subprocess.run([search, *args], cwd=tree, text=True, capture_output=True, timeout=10)
         assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
         count += 1
+
+    # Grow a worker buffer, reuse it for another file, and preserve input order.
+    big = write(tmp, "big.txt", "a" * 140000 + "x\nx\n")
+    small = write(tmp, "small.txt", "x")
+    run("parallel_counts", f'''
+        my @paths = ("{big}", "{small}", "{small}", "{big}", "{tmp}/missing");
+        my @n = cfabric::count_matches("x$", 2, @paths);
+        print join(",", @n);
+    ''', "2,1,1,2,-1")
+    run("parallel_empty", 'my @p; my @n = cfabric::count_matches("x", 4, @p); print scalar @n;', "0")
 
     generated = Path(tmp) / "mpl_dfa.inc"
     subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,

@@ -132,9 +132,23 @@ By default Git supplies tracked and non-ignored untracked paths. Use
 `--tracked` for tracked files only, `--hidden` to include dotfiles, or
 `--no-ignore` to walk the directory without Git. The directory walker also
 runs outside Git and skips `.git`. Directory searches skip symlinks. Content
-searches skip files classified as binary by `-B`. This is a single-threaded
-example with line-oriented Git output, so Git-quoted filenames are unsupported.
+searches skip files classified as binary by `-B`. Git output is line-oriented, so
+Git-quoted filenames are unsupported.
 It does not process ripgrep-specific ignore files or glob options.
+
+For plain `-c`, compiled grep.pl uses up to six workers. Set `-j N` to choose
+1–32. The MiniPerl extension `my @counts = cfabric::count_matches($pattern,
+$jobs, @files);` shares one read-only pattern, reads each file once and
+returns counts in input order. A NUL among the first 8192 bytes yields zero.
+An unreadable file yields -1. Workers share a single allocation split into
+64 KiB buffers and retain any extra space needed for long lines until the
+batch ends. Stock Perl, other output modes, and `-i`, `-F` or `-v` use the
+serial fallback. This extension requires a hosted POSIX target with pthreads.
+
+MiniPerl also recognizes simple read, match and increment loops such as
+`while (my $s = <$fh>) { if ($s =~ /$pattern/) { $n++; } }` and reuses a
+block buffer across files. The ordinary line reader still copies values
+when they may be retained by the program.
 
 Run `python3 bench/benchmark_miniperl_grep.py` to compare native MiniPerl,
 stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files
@@ -142,7 +156,8 @@ from the current `src/` tree into a temporary repository, checks per-file
 counts, and reports the median of five warm runs including process startup
 and file discovery. Tools use their default thread counts. Add `--single`
 for one concatenated C file and patterns fixed at compile time. Neither
-mode times compilation.
+mode times compilation. Run `python3 bench/profile_miniperl_grep.py` for
+thread counts, discovery costs and controlled loop comparisons.
 
 ### Packages and objects
 

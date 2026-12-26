@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
-    bool file_tests, runtime_regex, command_lines, count_lines;
+    bool file_tests, runtime_regex, command_lines, count_lines, parallel_counts;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -386,6 +386,13 @@ static void mpl_initialize(MplDynamic *d, CfStr var, MplExpr *e) {
         for (unsigned i = 0; i < e->nargs; i += 2)
             mpl_add(out, mpl_fmt("(*bucket(&%s,%s,1))->value=%s;\n", name,
                                  mpl_value(d, e->args[i]), mpl_value(d, e->args[i+1])));
+    } else if (e->kind == MPL_E_CALL && MPL_IS(e->text, "cfabric::count_matches")) {
+        if (e->nargs != 3 || !mpl_is_list(e->args[2]))
+            mpl_die(e->line, "count_matches expects a pattern, worker count and array");
+        mpl_require_stdio(e->line);
+        d->runtime_regex = d->count_lines = d->parallel_counts = true;
+        mpl_add(out, mpl_fmt("%s=*count_matches(%s,%s,%s);\n", name,
+                             mpl_value(d, e->args[0]), mpl_value(d, e->args[1]), mpl_items(d, e->args[2])));
     } else if (e->kind == MPL_E_CALL && MPL_IS(e->text, "qx") && e->nargs == 1) {
         d->lines = d->shell = d->command_lines = true;
         mpl_add(out, mpl_fmt("copy_array(&%s,command_lines(%s));\n", name, mpl_value(d, e->args[0])));
@@ -620,6 +627,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.file_tests) mpl_add(&code, mpl_file_tests);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
+    if (d.parallel_counts) mpl_add(&code, mpl_parallel_counts);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);
     if (subs.len) mpl_add(&code, subs.data);

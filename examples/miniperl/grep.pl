@@ -1,6 +1,7 @@
 #!/usr/bin/env perl
 # Run from the repository root. All command strings are constant.
-my $usage = 'usage: grep.pl [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
+my $usage = 'usage: grep.pl [-j N] [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
+my $jobs = 6;
 my $numbers = 0;
 my $count = 0;
 my $list = 0;
@@ -18,6 +19,7 @@ while (scalar @ARGV) {
     if ($opt eq "--") { shift @ARGV; last; }
     if ($opt !~ /^-/) { last; }
     shift @ARGV;
+    if ($opt eq "-j") { $jobs = shift @ARGV; next; }
     if ($opt eq "-n") { $numbers = 1; }
     elsif ($opt eq "-c") { $count = 1; }
     elsif ($opt eq "-l") { $list = 1; }
@@ -35,7 +37,7 @@ while (scalar @ARGV) {
 }
 my $pattern = $files_only ? "" : shift @ARGV;
 my $root = scalar @ARGV ? shift @ARGV : ".";
-if (!defined($pattern) || !defined($filter) || scalar @ARGV || ($tracked && $all) || ($fold && $fixed)) {
+if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs < 1 || $jobs > 32 || !defined($pattern) || !defined($filter) || scalar @ARGV || ($tracked && $all) || ($fold && $fixed)) {
     print STDERR $usage, "\n";
     exit 2;
 }
@@ -74,6 +76,8 @@ else {
 }
 
 my $found = 0;
+my $simple_count = $count && !$list && !$quiet && !$invert && !$fold && !$fixed;
+my @batch;
 for my $file (@files) {
     if ($git) {
         chomp($file);
@@ -83,10 +87,16 @@ for my $file (@files) {
     }
     if (length($filter) && $file !~ /$filter/) { next; }
     if ($files_only) { print $file, "\n"; $found = 1; next; }
+=begin cfabric
+
+    if ($simple_count) { push @batch, $file; next; }
+
+=cut
+
     if (-B $file) { next; }
     open my $fh, "<", $file or die "Cannot open file\n";
     my $hits = 0;
-    if ($count && !$list && !$quiet && !$invert && !$fold && !$fixed) {
+    if ($simple_count) {
         while (my $text = <$fh>) {
             if ($text =~ /$pattern/) { $hits++; }
         }
@@ -112,4 +122,18 @@ for my $file (@files) {
     close $fh;
     if ($count && $hits) { print $file, ":", $hits, "\n"; }
 }
+=begin cfabric
+
+if ($simple_count) {
+    my @counts = cfabric::count_matches($pattern, $jobs, @batch);
+    my $i = 0;
+    for my $path (@batch) {
+        my $n = $counts[$i++];
+        if ($n < 0) { print STDERR "Cannot read ", $path, "\n"; exit 2; }
+        if ($n) { print $path, ":", $n, "\n"; $found = 1; }
+    }
+}
+
+=cut
+
 exit ($found ? 0 : 1);

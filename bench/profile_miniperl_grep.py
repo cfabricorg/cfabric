@@ -23,13 +23,18 @@ def build(work, name, source):
 def variants(work):
     # Keep the actual CLI and file selection logic. Change one stage at a time.
     source = SCRIPT.read_text()
-    start = source.index("    if ($count && !$list")
+    while "=begin cfabric" in source:
+        a = source.index("=begin cfabric")
+        b = source.index("=cut", a)
+        source = source[:a] + source[b+4:]
+    start = source.index("    if ($simple_count)")
     end = source.index("    close $fh;", start)
     head = source[:start]
     tail = source[end:]
     probe = tail.replace("if ($count && $hits)", "if ($count)").replace("exit ($found ? 0 : 1);", "exit 0;")
     binary = "    if (-B $file) { next; }"
     assert binary in head
+    build(work, "serial", source)
     build(work, "open", head.replace(binary, "") + probe)
     build(work, "binary", head + probe)
     build(work, "lines", head + "    while (my $text = <$fh>) { $hits++; }\n" + probe)
@@ -100,10 +105,13 @@ def main():
             print(f"/{pattern}/  {sum(expected.values())} matching lines")
             jobs = {
                 "rg default": (rg, expected),
+                "rg --no-ignore": (rg[:2] + ["--no-ignore"] + rg[2:], expected),
                 "rg -j1": (rg[:2] + ["-j1"] + rg[2:], expected),
                 "git grep default": (git, expected),
                 "git grep --threads=1": (git[:2] + ["--threads=1"] + git[2:], expected),
                 "grep.pl": (["./minirg", "-c", pattern, "src"], expected),
+                "grep.pl -j 1": (["./minirg", "-j", "1", "-c", pattern, "src"], expected),
+                "serial Perl loop": (["./serial", "-c", pattern, "src"], expected),
                 "grep.pl --no-ignore": (["./minirg", "--no-ignore", "-c", pattern, "src"], expected),
                 "minimal count loop": (["./dynamic", "-c", pattern, "src"], expected),
                 "same, constant regex": (["./constant", "-c", pattern, "src"], expected),
