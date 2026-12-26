@@ -1986,6 +1986,7 @@ int      cf_arm64_link_objects(void *const *objects, int count, const char *out_
                                struct CfDwarf *dbg);
 const GlobalInit *cf_global_initializers(uint32_t *count);
 void     cf_bitstream_emit_x64(void);
+void     cf_x64_reset_fixups(void);
 void     cf_x64_emit_start(void);
 void     cf_x64_emit_batch(void);
 void     cf_x64_emit_finish(void);

@@ -3590,6 +3590,11 @@ static void emit_one_core_x64(IPCore *core) {
 #endif
 }
 
+void cf_x64_reset_fixups(void) {
+    s_fix_cnt = 0;
+    s_x64_fix_start = 0;
+}
+
 /* Begin an emit run.  Batched object output calls batch() once per IR batch
  * and finish() after the last one, so the run's state (fixups, labels,
  * object references) must persist across batches. */

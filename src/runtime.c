@@ -831,6 +831,7 @@ CfLinkState *cf_select_link_state(CfLinkState *state) {
 }
 
 void cf_link_begin(void) {
+    cf_x64_reset_fixups();
     g_cf.jit_unit_data = NULL;
     cf_retire_tls(g_cf.data_arena, DATA_ARENA_SIZE);
     /* A worker starts a fresh table for every scheduled TU. Entries are
