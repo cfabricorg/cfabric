@@ -208,7 +208,10 @@ buffer and position.
 
 For unanchored literal searches, CFPerl checks the first and last bytes at
 eight possible offsets at once and verifies each candidate with a full
-string comparison. Short fixed alternatives such as `(return|break|continue)[ ;]`
+string comparison. The same bounded search powers `index`. For unanchored
+scalar regexes with a required literal, the scanner searches entire blocks
+for that literal and verifies each candidate line with the full matcher.
+Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A newline resets matching. Patterns
 that can consume a newline and inverted matches use the record-by-record

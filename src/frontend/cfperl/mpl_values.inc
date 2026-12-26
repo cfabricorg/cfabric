@@ -657,6 +657,25 @@ static V count_shift(const char *p, const char *end, const uint32_t *mask,
     }
     return hits;
 }
+/* Search complete blocks for a mandatory literal, then give the DFA
+ * the entire candidate record. No key contains a record separator. */
+static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const char *end, Collector *out) {
+    V hits = 0;
+    size_t len = plan->key_len;
+    while (p < end) {
+        const char *hit = find_bytes(p, end-p, (const char *)plan->key, len);
+        if (!hit) break;
+        const char *nl = memchr(hit+len, 10, end-hit-len);
+        const char *next = nl ? nl+1 : end;
+        while (hit > p && hit[-1] != 10) hit--;
+        if (match_span(cache, hit, next)) {
+            hits++;
+            if (out) out->save(out->array, hit, next-hit);
+        }
+        p = next;
+    }
+    return hits;
+}
 static V count_pattern(void *ctx, const char *p, const char *end, int invert, Collector *out) {
     Query *q = ctx;
     Pattern *cache = &q->cache->re;
@@ -668,6 +687,8 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     CfReLiteral *lit = &cache->lit;
     if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len, out);
+    if (!invert && !cache->literal && shift->key_len >= 2)
+        return count_candidates(cache, shift, p, end, out);
     /* LF must reset the state. Explicit LF requires record bounds. */
     if (!invert && !cache->literal && shift->starts && !shift->mask[10])
         return count_shift(p, end, shift->mask, shift->starts, shift->ends, out);

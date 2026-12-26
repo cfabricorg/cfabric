@@ -73,7 +73,7 @@ typedef struct {
 } CfReParser;
 
 typedef struct {
-    uint64_t first, last;
+    uint64_t first, last, required;
     unsigned min_len;
 } CfReSequence;
 
@@ -158,11 +158,11 @@ static inline CfReSequence cf_re_position(CfReParser *r) {
         bool hit = set[i] || (r->fold && cf_re_ascii_letter(i) && set[i ^ 32]);
         if (hit != invert) r->bytes[i] |= bit;
     }
-    return (CfReSequence){bit, bit, 1};
+    return (CfReSequence){bit, bit, bit, 1};
 }
 
 static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anchored) {
-    CfReSequence choices = {.min_len = 64}; /* At most 63 consuming atoms. */
+    CfReSequence choices = {.required = UINT64_MAX, .min_len = 64}; /* At most 63 consuming atoms. */
     for (;;) {
         CfReSequence seq = {0};
         while (!r->error && r->p < r->end && *r->p != ')' && *r->p != '|') {
@@ -182,15 +182,20 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
             if (r->p < r->end && *r->p && strchr("*+?", *r->p)) {
                 int q = *r->p++;
                 if (q != '?') cf_re_link(r, a.last, a.first);
-                if (q != '+') a.min_len = 0;
+                if (q != '+') {
+                    a.min_len = 0;
+                    a.required = 0;
+                }
             }
             cf_re_link(r, seq.last, a.first);
             if (!seq.min_len) seq.first |= a.first;
             seq.last = a.last | (a.min_len ? 0 : seq.last);
+            seq.required |= a.required;
             seq.min_len += a.min_len;
         }
         choices.first |= seq.first;
         choices.last |= seq.last;
+        choices.required &= seq.required;
         if (seq.min_len < choices.min_len) choices.min_len = seq.min_len;
         if (r->error || r->p == r->end || *r->p != '|') break;
         if (!depth && anchored) { r->error = "group alternatives inside anchors"; break; }
@@ -204,7 +209,37 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
  * branch, loop, optional suffix or the word limit requires the DFA. */
 typedef struct {
     uint32_t mask[256], starts, ends;
+    unsigned key_len;
+    unsigned char key[8];
 } CfReShift;
+
+/* Find a literal present in every match. Adjacent positions in the
+ * source need not be adjacent in the input, e.g. a+b or a(x)?b.
+ * Extend the key only through a single mandatory successor. */
+static inline void cf_re_required_key(CfReShift *out, const CfReParser *r, CfReSequence seq) {
+    uint64_t seen = 0, multi = 0;
+    for (unsigned c = 0; c < 256; c++) {
+        multi |= seen & r->bytes[c];
+        seen |= r->bytes[c];
+    }
+    uint64_t fixed = seq.required & seen & ~multi & ~r->bytes['\n'];
+    unsigned char run[8];
+    unsigned len = 0;
+    uint64_t next = 0;
+    for (; fixed; fixed &= fixed-1) {
+        uint64_t bit = fixed & -fixed;
+        if (next != bit) len = 0;
+        unsigned c = 0;
+        while (!(r->bytes[c] & bit)) c++;
+        run[len++] = c;
+        if (len > out->key_len) {
+            memcpy(out->key, run, len);
+            out->key_len = len;
+            if (len == sizeof(run)) break;
+        }
+        next = r->follow[__builtin_ctzll(bit)];
+    }
+}
 
 static inline void cf_re_pack_shift(CfReShift *out, const CfReParser *r, CfReSequence seq) {
     if (!(seq.first & (seq.first-1))) return;
@@ -256,8 +291,11 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
     d->first_byte = 0;
     if (shift) {
         shift->starts = 0;
+        shift->key_len = 0;
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
+        if ((options & CF_RE_BYTES) && !d->anchored && seq.required)
+            cf_re_required_key(shift, &r, seq);
     }
     if (!seq.min_len && !d->end) {
         d->initial = 128;

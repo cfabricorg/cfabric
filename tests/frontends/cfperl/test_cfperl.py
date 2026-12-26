@@ -708,6 +708,13 @@ def check(tmp):
         hits = [line for line in data.splitlines(True) if re.search(pattern, line)]
         streams(collect, data, "|".join(["first", "second", *hits]), "", args=[pattern])
     streams(collect, "", "first|second", "", args=["("])
+    # A required literal can occur after an alternative or on either
+    # side of a repetition. A candidate still needs a full regex match.
+    records = "abxcd\nabxxcd\nabcd\nabd\ncd\nno\0abxd\nab\ncdabc\nabcd abcd"
+    for pattern in ("ab(x)?cd", "abx+cd", "(ab|xy)cd", "(ab|xx)*cd", "ab(cd|d)$",
+                    "ab.*d", "ab(cd)?", "ab|cd", r"ab\n", "a(bc)+d"):
+        hits = [line for line in records.splitlines(True) if re.search(pattern, line)]
+        streams(collect, records, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""
         my @hits;
         while (<STDIN>) { if (/ok/) { push @hits, $_; } }
