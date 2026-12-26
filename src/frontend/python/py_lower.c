@@ -117,6 +117,8 @@ static uint32_t py_scan_expr_groups(const PyExpr *e) {
         }
         break;
     case PY_EXPR_CMP:
+        if (e->op != PY_TOK_KW_IN && e->a->kind != PY_EXPR_STR && e->b->kind != PY_EXPR_STR)
+            g |= 1u << CF_RT_GROUP_BIGINT;
         if (e->op == PY_TOK_KW_IN)
             g |= (1u << CF_RT_GROUP_VEC) | (1u << CF_RT_GROUP_OBJ) | (1u << CF_RT_GROUP_STROPS);
         break;
@@ -421,6 +423,28 @@ static uint16_t ensure_f64(Lower *l, PyVal v) {
         return emit_node(OP_EXTERN_CALL, FLAG_FLOAT, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
     }
     return emit_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.wire, WIRE_NONE, WIRE_NONE, 0);
+}
+
+static uint16_t compare_integer_float(Lower *l, PyVal a, PyVal b, int op) {
+    bool reverse = a.kind == PYV_FLOAT;
+    int code;
+    switch (op) {
+    case PY_TOK_LT: code = reverse ? '>' : '<'; break;
+    case PY_TOK_GT: code = reverse ? '<' : '>'; break;
+    case PY_TOK_LE: code = reverse ? 'g' : 'l'; break;
+    case PY_TOK_GE: code = reverse ? 'l' : 'g'; break;
+    case PY_TOK_NEQ: code = '!'; break;
+    default: code = '='; break;
+    }
+    CType params[] = {{.base = TY_I64}, {.base = TY_F64}, {.base = TY_I64}};
+    int id = ensure_ext(l, "cfrt_bigint_compare_float", 3, false, (CType){.base = TY_I64}, params);
+    uint16_t args[] = {reverse ? b.wire : a.wire, reverse ? a.wire : b.wire, emit_i64(code)};
+    for (int i = 0; i < 3; i++) {
+        uint16_t arg = emit_node(OP_ARG, i == 1 ? FLAG_FLOAT : 0, i == 2 ? 1 : 0, args[i], WIRE_NONE, WIRE_NONE, 8);
+        g_cf.nodes[arg].next = UINT16_MAX;
+    }
+    l->core->has_calls = true;
+    return emit_node(OP_EXTERN_CALL, 0, 3, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
 }
 
 static uint16_t call_libm_1(Lower *l, const char *name, uint16_t farg) {
@@ -1979,6 +2003,9 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 eq = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, eq, emit_i64(0), WIRE_NONE, 0);
             return (PyVal){eq, PYV_BOOL};
         }
+        if (l->bigint && ((a.kind == PYV_INT && b.kind == PYV_FLOAT) ||
+                          (b.kind == PYV_INT && a.kind == PYV_FLOAT)))
+            return (PyVal){compare_integer_float(l, a, b, e->op), PYV_BOOL};
         if (a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
             uint8_t cc = CC_EQ;
             switch (e->op) {

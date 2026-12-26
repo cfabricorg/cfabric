@@ -163,11 +163,11 @@ double cfrt_bigint_float(long long x) {
 
 /* Scale by exact powers of two before truncation, so out-of-range floats
  * never reach a signed integer cast or accidentally become table indices. */
-long long cfrt_bigint_from_float(double v) {
+static CfBigInt *bi_truncate(double v) {
     unsigned neg = v < 0;
     if (neg) v = -v;
     if (!(v <= 1.7976931348623157e308)) abort();
-    if (v < 4611686018427387904.0) return neg ? -(long long)v : (long long)v;
+    if (v < 4611686018427387904.0) return bi_small((long long)v, neg);
     unsigned shift = 0;
     while (v >= 4611686018427387904.0) {
         v *= 0.5;
@@ -178,7 +178,37 @@ long long cfrt_bigint_from_float(double v) {
     CfBigInt *r = bi_shift(a, b, 1);
     bi_drop(a);
     bi_drop(b);
-    return bi_pack(r);
+    return r;
+}
+
+long long cfrt_bigint_from_float(double v) {
+    return bi_pack(bi_truncate(v));
+}
+
+/* Compare to the exact integral part, then break ties with the fraction.
+ * Binary64 has no fractional bits left at magnitudes of 2^52 or more. */
+long long cfrt_bigint_compare_float(long long x, double y, long long op) {
+    int cmp;
+    if (y != y) return op == '!';
+    if (y > 1.7976931348623157e308) cmp = -1;
+    else if (y < -1.7976931348623157e308) cmp = 1;
+    else {
+        CfBigInt *a = bi_unpack(x);
+        CfBigInt *b = bi_truncate(y);
+        cmp = bi_compare(a, b);
+        bi_drop(b);
+        if (!bi_handle(x)) bi_drop(a);
+        if (!cmp && y > -4503599627370496.0 && y < 4503599627370496.0) {
+            double whole = (double)(long long)y;
+            cmp = (whole > y) - (whole < y);
+        }
+    }
+    if (op == '=') return cmp == 0;
+    if (op == '!') return cmp != 0;
+    if (op == '<') return cmp < 0;
+    if (op == '>') return cmp > 0;
+    if (op == 'l') return cmp <= 0;
+    return cmp >= 0;
 }
 
 /* Signed floor quotient and divisor-signed remainder. The shared primitive

@@ -12,6 +12,14 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_mixed_compare", """
+import math
+a = 2 ** 80
+b = float(a)
+print(a + 1 == b, a + 1 > b, b < a + 1, b <= a, -b > -a - 1)
+print(0 > -0.5, 0 < 0.5, 1 != math.nan, math.nan >= a)
+print(a < math.inf, -math.inf < -a, 9007199254740993 > 9007199254740992.0)
+"""),
     ("bi_dict", """
 d = {}
 x = 9223372036854775807

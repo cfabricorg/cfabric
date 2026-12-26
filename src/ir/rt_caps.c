@@ -3574,6 +3574,12 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "Truncate binary64 to an integer (CORE)",
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
     },
+    [CF_RT_CAP_BIGINT_COMPARE_FLOAT] = {
+        .name = "cfrt_bigint_compare_float", .ret_base = TY_I64,
+        .param_base = { TY_I64, TY_F64, TY_I64 }, .nparams = 3,
+        .summary = "BigInt compare_float (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
     [CF_RT_CAP_BIGINT_CLEAR] = {
         .name = "cfrt_bigint_clear", .ret_base = TY_I64,
         .summary = "Release promoted integers (CORE)",
