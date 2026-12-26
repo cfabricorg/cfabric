@@ -10003,6 +10003,31 @@ def test_general_as_ref_slice_payload():
     run_rs(src, expect_out="ok")
 
 
+def test_general_unwind_drop_send():
+    # A Drop impl that sends on a channel during thread unwinding
+    # sees the correct self frame (binding addresses are spilled
+    # pre-setjmp so cleanup drops use reloadable addresses).
+    src = (
+        "use std::sync::mpsc::channel;\n"
+        "struct Complainer { tx: std::sync::mpsc::Sender<bool> }\n"
+        "impl Drop for Complainer {\n"
+        "    fn drop(&mut self) { self.tx.send(true).unwrap(); }\n"
+        "}\n"
+        "fn f(tx: std::sync::mpsc::Sender<bool>) {\n"
+        "    let _c = Complainer { tx: tx };\n"
+        "    panic!();\n"
+        "}\n"
+        "fn main() {\n"
+        "    let (tx, rx) = channel();\n"
+        "    let t = std::thread::spawn(move || f(tx.clone()));\n"
+        "    assert!(rx.recv().unwrap());\n"
+        "    assert!(t.join().is_err());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10400,6 +10425,7 @@ def main():
     test_general_small_enum_layout()
     test_general_option_niche_layout()
     test_general_as_ref_slice_payload()
+    test_general_unwind_drop_send()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

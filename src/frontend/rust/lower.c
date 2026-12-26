@@ -41,6 +41,9 @@ typedef struct {
                           longjmp in registers/spill slots. */
     bool has_live_idx;
     int fn_id; /* 1-based function index when bound to a function item */
+    int addr_spill_idx; /* jmp_buf-slack cell holding value.w for
+                           post-longjmp drops; valid if has_addr_spill */
+    bool has_addr_spill;
 } Binding;
 
 typedef struct Loop {
@@ -88,6 +91,8 @@ typedef struct {
     struct TempReg all_temps[512];
     unsigned all_temp_count;
     Wire temp_spill_base; /* addr spill cells in jmp_buf slack */
+    Wire bind_spill_base; /* binding frame-addr spill cells after temp spills */
+    unsigned bind_spill_count;
     Wire temp_live_base;
     bool in_cleanup; /* emitting unwind-cleanup drops: no nested
                         setjmp guards in drop glue */
@@ -3090,6 +3095,11 @@ static void lower_function(Lower *l, unsigned fn_idx) {
         l->temp_live_base = stack_bytes(l, 64 * 8, 8);
         /* Temp address spill cells live in the jmp_buf slack. */
         l->temp_spill_base = offset(panic_jb_pre, 256);
+        l->bind_spill_base = offset(panic_jb_pre, 256 + 15 * 8);
+        l->bind_spill_count = 0;
+        for (unsigned li9 = 0; li9 < 16; li9++)
+            store(scalar(RS_TY_PTR),
+                  offset(l->bind_spill_base, li9 * 8), 0, num(0));
         for (unsigned li9 = 0; li9 < 15; li9++)
             store(scalar(RS_TY_PTR),
                   offset(l->temp_spill_base, li9 * 8), 0, num(0));

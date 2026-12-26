@@ -156,3 +156,4 @@ issue-23825.rs
 nested-vec-3.rs
 small-enums-with-fields.rs
 issue-9259.rs
+unwind-resource.rs

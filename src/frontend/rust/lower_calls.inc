@@ -2640,6 +2640,16 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
             write_slot(b.live, num(initialized));
         }
     }
+    /* Spill the frame address for post-longjmp drops: the addr
+     * wire may not survive the jump into panic cleanup. */
+    if (record(l, b.value.type) && b.drop >= 0 && l->bind_spill_count < 16 &&
+        l->temp_live_base != WIRE_NONE) {
+        b.addr_spill_idx = (int)l->bind_spill_count++;
+        b.has_addr_spill = true;
+        store(scalar(RS_TY_PTR),
+              offset(l->bind_spill_base, (unsigned)b.addr_spill_idx * 8),
+              0, b.value.w);
+    }
     l->local_names[l->count] = name;
     l->local_name_lens[l->count] = name_len;
     l->locals[l->count++] = b;
@@ -2655,7 +2665,14 @@ static void drop_one(Lower *l, Binding b) {
         livew = offset(l->temp_live_base,
                        (unsigned)(-(b.live_idx + 1)) * 8);
     branch(OP_BRZ, live_read(l, livew), done);
-    drop_value_at(l, b.has_drop_ty ? b.drop_ty : b.value.type, b.value.w);
+    {
+        Wire addr9 = b.value.w;
+        if (b.has_addr_spill)
+            addr9 = load(scalar(RS_TY_PTR),
+                        offset(l->bind_spill_base,
+                               (unsigned)b.addr_spill_idx * 8), 0);
+        drop_value_at(l, b.has_drop_ty ? b.drop_ty : b.value.type, addr9);
+    }
     if (b.live != WIRE_NONE) live_write(l, livew, 0);
     mark(done);
 }
