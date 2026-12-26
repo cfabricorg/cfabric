@@ -23,8 +23,8 @@ enum {
 
 enum {
     RS_MG_VIS_PRIVATE = 0,
-    RS_MG_VIS_CRATE = 1,
-    RS_MG_VIS_PUB = 2
+    RS_MG_VIS_PUB = 2,
+    RS_MG_VIS_SCOPE = 3 /* plus ancestor module index */
 };
 
 typedef struct {
@@ -439,27 +439,38 @@ static void mskip_disabled_item(RsLexer *lex, RsTokKind kind) {
                            rs_tok_name(kind));
 }
 
-static unsigned mparse_visibility(RsLexer *lex) {
+static unsigned mparse_visibility(RsLexer *lex, int module) {
     if (!mmatch(lex, RS_TOK_PUB)) return RS_MG_VIS_PRIVATE;
-    if (mmatch(lex, RS_TOK_LPAREN)) {
+    if (!mmatch(lex, RS_TOK_LPAREN)) return RS_MG_VIS_PUB;
+    bool path = mmatch(lex, RS_TOK_IN);
+    int target = module;
+    bool first = true;
+    do {
         RsTok scope = mexpect_tok(lex, RS_TOK_ID, "visibility scope");
-        unsigned vis = RS_MG_VIS_CRATE;
-        if (mg_text_eq(scope.text, scope.text_len, "crate") ||
-            mg_text_eq(scope.text, scope.text_len, "super"))
-            vis = RS_MG_VIS_CRATE;
-        else if (mg_text_eq(scope.text, scope.text_len, "self"))
-            vis = RS_MG_VIS_PRIVATE;
-        else
+        if (first && mg_text_eq(scope.text, scope.text_len, "crate")) {
+            target = mg_crate_root_module(mg_module_crate(module));
+        } else if (mg_text_eq(scope.text, scope.text_len, "super")) {
+            target = s_mg.modules[target].parent;
+        } else if (!first) {
+            /* Walk only the ancestry of this item. A sibling is never
+             * a valid pub(in ...) scope, even if it is already loaded. */
+            int child = module;
+            while (child >= 0 && s_mg.modules[child].parent != target)
+                child = s_mg.modules[child].parent;
+            if (child < 0 || s_mg.modules[child].name_len != scope.text_len ||
+                memcmp(s_mg.modules[child].name, scope.text, scope.text_len))
+                target = -1;
+            else target = child;
+        } else if (!mg_text_eq(scope.text, scope.text_len, "self")) {
+            target = -1;
+        }
+        if (target < 0)
             cf_micro_diag_error_at(scope.span.line, scope.span.col,
-                                   "unsupported visibility 'pub(%.*s)'",
-                                   (int)scope.text_len, scope.text);
-        while (mcur(lex)->kind != RS_TOK_RPAREN &&
-               mcur(lex)->kind != RS_TOK_EOF)
-            madv(lex);
-        mexpect_tok(lex, RS_TOK_RPAREN, "')' after visibility");
-        return vis;
-    }
-    return RS_MG_VIS_PUB;
+                                   "visibility scope must be an ancestor module");
+        first = false;
+    } while (path && mmatch(lex, RS_TOK_COLONCOLON));
+    mexpect_tok(lex, RS_TOK_RPAREN, "')' after visibility");
+    return RS_MG_VIS_SCOPE + (unsigned)target;
 }
 
 static void mskip_braces(RsLexer *lex) {
@@ -706,7 +717,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
         int attr_enabled = mskip_attributes(&lex, &path);
-        unsigned vis = mparse_visibility(&lex);
+        unsigned vis = mparse_visibility(&lex, module_id);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
             mskip_disabled_item(&lex, tok.kind);
@@ -863,11 +874,10 @@ static void mg_scan_module(RsModule *mod, int module_id) {
 /* Name resolution                                                     */
 /* ------------------------------------------------------------------ */
 
-static int mg_item_visible(const RsMgItem *item, int from_module) {
-    if (item->vis == RS_MG_VIS_PUB) return 1;
-    if (item->vis == RS_MG_VIS_CRATE)
-        return mg_module_crate(item->home_module) == mg_module_crate(from_module);
-    return mg_is_descendant(from_module, item->home_module);
+static int mg_visible(unsigned vis, int home, int from_module) {
+    if (vis == RS_MG_VIS_PUB) return 1;
+    if (vis >= RS_MG_VIS_SCOPE) home = (int)(vis - RS_MG_VIS_SCOPE);
+    return mg_is_descendant(from_module, home);
 }
 
 static int mg_lookup_scope_depth(int from_module, int module, const char *name,
@@ -878,7 +888,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
         RsMgItem *item = &s_mg.items[i];
         if (item->home_module != module) continue;
         if (item->len != len || memcmp(item->name, name, len) != 0) continue;
-        if (!mg_item_visible(item, from_module)) {
+        if (!mg_visible(item->vis, item->home_module, from_module)) {
             if (out) memset(out, 0, sizeof(*out));
             if (err && errsz)
                 snprintf(err, errsz, "item '%.*s' is private", (int)len, name);
@@ -899,8 +909,7 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
     for (int i = 0; i < s_mg.use_count; i++) {
         RsMgUse *use = &s_mg.uses[i];
         if (!use->is_glob || !use->resolved || use->module != module) continue;
-        if (use->pub_vis == RS_MG_VIS_PRIVATE &&
-            !mg_is_descendant(from_module, module))
+        if (!mg_visible(use->pub_vis, module, from_module))
             continue;
         int found = mg_lookup_scope_depth(from_module, use->target_module, name,
                                           len, out, depth + 1, err, errsz);

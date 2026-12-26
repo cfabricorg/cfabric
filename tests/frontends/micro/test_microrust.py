@@ -1388,6 +1388,23 @@ def test_modules_and_use():
         expect_out="116",
     )
 
+    run_rs("""
+        mod outer {
+            mod inner {
+                pub(in crate::outer) fn a() -> i32 { 40 }
+                pub(in super) fn b() -> i32 { 2 }
+            }
+            pub fn get() -> i32 { inner::a() + inner::b() }
+        }
+        fn main() -> i32 { outer::get() - 42 }
+    """)
+    err = run_rs("""
+        mod outer { pub mod inner { pub(super) fn hidden() -> i32 { 0 } } }
+        use outer::inner::hidden;
+        fn main() -> i32 { hidden() }
+    """, expect_fail=True)
+    assert "private" in err, err
+
     # pub(crate) visibility across sibling modules and private child access.
     run_rs(
         """

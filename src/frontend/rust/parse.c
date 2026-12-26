@@ -3469,15 +3469,7 @@ static void parse_struct(RsParser *p) {
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                        "too many struct fields (max 64)");
             }
-            if (match(p, RS_TOK_PUB)) {
-                if (match(p, RS_TOK_LPAREN)) {
-                    (void)expect(p, RS_TOK_ID);
-                    while (cur(p)->kind != RS_TOK_RPAREN &&
-                           cur(p)->kind != RS_TOK_EOF)
-                        advance(p);
-                    expect(p, RS_TOK_RPAREN);
-                }
-            }
+            (void)mparse_visibility(&p->lex, s_parse_module_id);
             int fsid = -1, fesid = -1;
             RsTypeKind fety = RS_TY_INFER;
             size_t falen = 0;
@@ -3522,15 +3514,7 @@ static void parse_struct(RsParser *p) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many struct fields (max 64)");
         }
-        if (match(p, RS_TOK_PUB)) {
-            if (match(p, RS_TOK_LPAREN)) {
-                (void)expect(p, RS_TOK_ID);
-                while (cur(p)->kind != RS_TOK_RPAREN &&
-                       cur(p)->kind != RS_TOK_EOF)
-                    advance(p);
-                expect(p, RS_TOK_RPAREN);
-            }
-        }
+        (void)mparse_visibility(&p->lex, s_parse_module_id);
         RsTok fname = expect(p, RS_TOK_ID);
         expect(p, RS_TOK_COLON);
         int fsid = -1;
@@ -4104,14 +4088,7 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
         int attr_enabled = 1;
         RsAttr *attrs = parse_attrs(p, &attr_enabled);
-        bool is_public = match(p, RS_TOK_PUB);
-        if (is_public && match(p, RS_TOK_LPAREN)) {
-            (void)expect(p, RS_TOK_ID);
-            while (cur(p)->kind != RS_TOK_RPAREN &&
-                   cur(p)->kind != RS_TOK_EOF)
-                advance(p);
-            expect(p, RS_TOK_RPAREN);
-        }
+        bool is_public = mparse_visibility(&p->lex, s_parse_module_id) == RS_MG_VIS_PUB;
         if (!attr_enabled) {
             skip_disabled_top_item(p);
             continue;
@@ -4729,14 +4706,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
     while (cur(p)->kind != stop && cur(p)->kind != RS_TOK_EOF) {
         int attr_enabled = 1;
         RsAttr *attrs = parse_attrs(p, &attr_enabled);
-        bool is_public = match(p, RS_TOK_PUB);
-        if (is_public && match(p, RS_TOK_LPAREN)) {
-            (void)expect(p, RS_TOK_ID);
-            while (cur(p)->kind != RS_TOK_RPAREN &&
-                   cur(p)->kind != RS_TOK_EOF)
-                advance(p);
-            expect(p, RS_TOK_RPAREN);
-        }
+        bool is_public = mparse_visibility(&p->lex, s_parse_module_id) == RS_MG_VIS_PUB;
         if (!attr_enabled) {
             skip_disabled_top_item(p);
             continue;
