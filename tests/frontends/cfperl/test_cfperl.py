@@ -471,6 +471,18 @@ def check(tmp):
             assert (r.returncode, r.stdout, r.stderr) == (0, expected, ""), (jobs, flags, r)
             count += 1
 
+    # Cross multiple output buffer sizes in one worker. Include both a
+    # record larger than the read block and a final line without an LF.
+    dense = ["hit" + "x" * n for n in (1, 4000, 100, 66000)] + ["hit" + "z" * 1000] * 1100
+    write(code, "dense", "\n".join(dense))
+    for flags in ([], ["-n"]):
+        expected = "".join("dense:" + (f"{i}:" if flags else "") + s + "\n"
+                           for i, s in enumerate(dense, 1))
+        r = subprocess.run([search, *flags, "hit", "dense"], cwd=code,
+                           text=True, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout == expected, r.stderr) == (0, True, ""), flags
+        count += 1
+
     # Retained worker arenas must still deliver each joined string to the caller.
     retained = Path(tmp) / "grep-retained"
     r = compiler("--exe", "--syscalls", "--no-free", "-o", retained, examples / "grep.pl")

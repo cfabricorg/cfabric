@@ -587,16 +587,22 @@ static void format_line(void *state, const char *p, size_t n) {
             value /= 10;
         } while (value);
     }
-    size_t max = (size_t)-1 - sizeof(Page) - sizeof(Str) - width;
+    size_t header = sizeof(Page) + sizeof(Str);
+    size_t max = (size_t)-1 - header - width;
     if (b->len > max) exit(1);
     if (prefix->len >= max-b->len || n > max-b->len-prefix->len-1) exit(1);
     size_t need = b->len+prefix->len+n+width+1;
     if (need > b->cap) {
-        size_t cap = b->cap ? b->cap : 4096;
-        while (cap < need) cap = cap > max/2 ? need : cap*2;
-        b->page = realloc(b->page, sizeof(Page)+sizeof(Str)+cap);
+        /* Stay small for sparse matches. Grow through a read block and
+         * then a MiB before doubling. Include headers in the size class. */
+        size_t size = b->cap ? b->cap + header : 4096;
+        while (size < need + header) {
+            if (size < 1048576) size *= 16;
+            else size = size > ((size_t)-1)/2 ? need + header : size*2;
+        }
+        b->page = realloc(b->page, size);
         if (!b->page) exit(1);
-        b->cap = cap;
+        b->cap = size - header;
     }
     char *dest = (char *)(b->page+1)+sizeof(Str)+b->len;
     memcpy(dest, prefix->ptr, prefix->len);
