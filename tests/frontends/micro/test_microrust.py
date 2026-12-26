@@ -1619,6 +1619,25 @@ def test_tier22_i128_u128():
 def test_modules_and_use():
     with tempfile.TemporaryDirectory() as tmp:
         with open(os.path.join(tmp, "main.rs"), "w") as f:
+            f.write("mod defs; use defs::private_macro; fn main() -> i32 { private_macro!() }")
+        with open(os.path.join(tmp, "defs.rs"), "w") as f:
+            f.write("macro_rules! private_macro { () => { 0 } }")
+        result = subprocess.run([CF, os.path.join(tmp, "main.rs")], capture_output=True, text=True)
+        assert result.returncode and "unresolved import" in result.stderr, result.stderr
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in {
+            "main.rs": "mod defs; use defs::value as get; fn main() -> i32 { get!() - 42 }",
+            "defs.rs": "mod inner; pub(crate) use inner::value;",
+            "defs/inner.rs": "macro_rules! value { () => { 42 } } pub(crate) use value;",
+        }.items():
+            os.makedirs(os.path.dirname(os.path.join(tmp, name)), exist_ok=True)
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "main.rs"), "w") as f:
             f.write("mod inner; fn main() {}")
         with open(os.path.join(tmp, "inner.rs"), "w") as f:
             f.write("use crate::missing;")

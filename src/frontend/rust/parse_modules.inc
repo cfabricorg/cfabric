@@ -50,6 +50,7 @@ typedef struct {
     int line;
     int col;
     int resolved;
+    bool has_macro;
     int target_module;
 } RsMgUse;
 
@@ -339,7 +340,7 @@ static void mskip_braces(RsLexer *lex);
 static void mskip_to_semi(RsLexer *lex);
 static void mskip_item(RsLexer *lex);
 
-static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *builtin) {
+static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *builtin, bool *exported) {
     int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
@@ -367,6 +368,8 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
                 toks[count++] = *mcur(lex);
             madv(lex);
         }
+        if (exported && count && mg_text_eq(toks[0].text, toks[0].text_len, "macro_export"))
+            *exported = true;
         if (builtin && count && mg_text_eq(toks[0].text, toks[0].text_len, "rustc_builtin_macro"))
             *builtin = true;
         if (macro_use && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "macro_use"))
@@ -782,6 +785,75 @@ static int mg_find_child_module(int parent, const char *name, size_t len) {
 static const char *s_mg_diag_path = NULL;
 static const char *s_mg_diag_source = NULL;
 
+static void mg_expand_suffix(RsModule *mod, RsMgModule *module, RsLexer *lex) {
+    /* Re-expand only the unscanned suffix. Existing token spans
+     * still point to the arena-owned original prefix. */
+    size_t pos = mcur(lex)->span.pos;
+    const char *suffix = expand_macro_rules(module->source + pos, &mod->arena,
+                                            &module->macros);
+    if (suffix != module->source + pos) {
+        char *joined = rs_alloc(&mod->arena, pos + strlen(suffix) + 1);
+        memcpy(joined, module->source, pos);
+        strcpy(joined + pos, suffix);
+        module->source = lex->src = s_mg_diag_source = joined;
+        cf_micro_diag_set_source("rust", module->path, joined);
+        lex->pos = pos;
+        lex->line = mcur(lex)->span.line;
+        lex->col = mcur(lex)->span.col;
+        madv(lex);
+    }
+}
+
+static int mg_lookup_path(int from_module, const char *const *segs,
+                          const size_t *lens, size_t count, RsMgResolved *out,
+                          char *err, size_t errsz);
+static int mg_visible(unsigned vis, int home, int from_module);
+
+/* Macro bindings remain separate from value and type declarations. An
+ * explicit use may bring both a normal item and a macro into scope. */
+static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
+    if (use->is_glob || !use->seg_count) return false;
+    size_t last = use->seg_count - 1;
+    int target = use->module;
+    if (last) {
+        char err[192];
+        RsMgResolved path;
+        if (mg_lookup_path(use->module, use->segs, use->lens, last, &path,
+                           err, sizeof(err)) != 1 || path.kind != RS_MG_ITEM_MODULE) return false;
+        target = path.target_module;
+    }
+    RsMacroScope *source = &s_mg.modules[target]->macros;
+    RsMacroScope *dest = &s_mg.modules[use->module]->macros;
+    RsMacroRule *rules = NULL;
+    size_t n = dest->count;
+    for (size_t i = 0; i < source->count; i++) {
+        RsMacroRule rule = source->rules[i];
+        if (rule.name_len != use->lens[last] ||
+            memcmp(rule.name, use->segs[last], rule.name_len)) continue;
+        if (last && (!rule.reexport || rule.owner != target || !mg_visible(rule.visibility, target, use->module)))
+            continue;
+        if (use->pub_vis == RS_MG_VIS_PUB && !rule.exported) continue;
+        if (!last && rule.reexport && rule.owner == target &&
+            rule.name_len == use->alias_len && !memcmp(rule.name, use->alias, rule.name_len))
+            continue;
+        if (!rules) {
+            rules = rs_alloc(&mod->arena, (n + source->count) * sizeof(*rules));
+            if (n) memcpy(rules, dest->rules, n * sizeof(*rules));
+        }
+        rule.name = use->alias;
+        rule.name_len = use->alias_len;
+        rule.owner = use->module;
+        rule.visibility = use->pub_vis;
+        rule.reexport = true;
+        rules[n++] = rule;
+    }
+    if (!rules) return false;
+    dest->rules = rules;
+    dest->count = n;
+    use->has_macro = true;
+    return true;
+}
+
 static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = s_mg.modules[module_id];
     if (module->parent >= 0)
@@ -802,7 +874,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
         bool macro_use = false;
-        int attr_enabled = mskip_attributes(&lex, &path, &macro_use, NULL);
+        int attr_enabled = mskip_attributes(&lex, &path, &macro_use, NULL, NULL);
         unsigned vis = mparse_visibility(&lex, module_id);
         mextern_prefix(&lex);
         if (!masync_fn(&lex)) (void)munsafe_fn(&lex);
@@ -940,9 +1012,14 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             madv(&lex);
             MgPath prefix;
             memset(&prefix, 0, sizeof(prefix));
+            int first = s_mg.use_count;
             mg_parse_use_branch(mod, &lex, module_id, vis, &prefix,
                                 tok.span.line, tok.span.col);
             mexpect_tok(&lex, RS_TOK_SEMI, "';' after use declaration");
+            bool imported = false;
+            for (int i = first; i < s_mg.use_count; i++)
+                imported |= mg_import_macro(mod, &s_mg.uses[i]);
+            if (imported) mg_expand_suffix(mod, module, &lex);
             continue;
         }
         if (tok.kind == RS_TOK_MOD) {
@@ -952,22 +1029,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             mg_scan_handle_mod(mod, &lex, module_id, vis, name, path);
             if (macro_use && s_mg.modules[child]->macros.count > module->macros.count) {
                 module->macros = s_mg.modules[child]->macros;
-                /* Re-expand only the unscanned suffix. Existing token spans
-                 * still point to the arena-owned original prefix. */
-                size_t pos = mcur(&lex)->span.pos;
-                const char *suffix = expand_macro_rules(module->source + pos, &mod->arena,
-                                                        &module->macros);
-                if (suffix != module->source + pos) {
-                    char *joined = rs_alloc(&mod->arena, pos + strlen(suffix) + 1);
-                    memcpy(joined, module->source, pos);
-                    strcpy(joined + pos, suffix);
-                    module->source = lex.src = s_mg_diag_source = joined;
-                    cf_micro_diag_set_source("rust", module->path, joined);
-                    lex.pos = pos;
-                    lex.line = mcur(&lex)->span.line;
-                    lex.col = mcur(&lex)->span.col;
-                    madv(&lex);
-                }
+                mg_expand_suffix(mod, module, &lex);
             }
             continue;
         }
@@ -977,7 +1039,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 madv(&lex);
                 mexpect_tok(&lex, RS_TOK_LBRACE, "extern block");
                 while (!mmatch(&lex, RS_TOK_RBRACE)) {
-                    int enabled = mskip_attributes(&lex, NULL, NULL, NULL);
+                    int enabled = mskip_attributes(&lex, NULL, NULL, NULL, NULL);
                     unsigned access = mparse_visibility(&lex, module_id);
                     if (mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "type")) {
                         madv(&lex);
@@ -1263,6 +1325,12 @@ static void mg_resolve_imports(RsModule *mod) {
             int rc = mg_lookup_path(use->module, use->segs, use->lens,
                                     use->seg_count, &target, error,
                                     sizeof(error));
+            if (rc == 0 && use->has_macro) {
+                use->resolved = 1;
+                progress++;
+                remaining--;
+                continue;
+            }
             if (rc < 0) {
                 cf_micro_diag_error_at(use->line, use->col, "%s",
                                        error[0] ? error : "invalid import");

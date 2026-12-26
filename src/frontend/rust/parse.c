@@ -15,6 +15,9 @@ typedef struct {
     const char *pattern_end;
     const char *body;
     size_t body_len;
+    bool exported, reexport;
+    int owner;
+    unsigned visibility;
 } RsMacroRule;
 
 typedef struct {
@@ -5642,11 +5645,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
          * leave them on the next item or register a disabled macro. */
         const char *start = p;
         int enabled = 1;
+        bool exported = false;
         if (p[0] == '#' && p[1] == '[') {
             RsLexer attrs;
             rs_lex_init(&attrs, p);
             bool builtin = false;
-            enabled = mskip_attributes(&attrs, NULL, NULL, &builtin);
+            enabled = mskip_attributes(&attrs, NULL, NULL, &builtin, &exported);
             /* Upstream declares compiler-provided macros with placeholder
              * bodies. They must not replace the frontend implementations. */
             if (builtin) enabled = 0;
@@ -5700,6 +5704,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                 p++;
                 RsMacroRule r;
                 memset(&r, 0, sizeof(r));
+                r.exported = exported;
                 r.name = ns;
                 r.name_len = nl;
                 r.pattern = p;
