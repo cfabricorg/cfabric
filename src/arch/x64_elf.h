@@ -3,6 +3,7 @@
 
 #include "cfabric_ir.h"
 #include "cf_vec.h"
+#include "cf_names.h"
 
 typedef CF_VEC(char) X64Strings;
 
@@ -17,6 +18,27 @@ static inline uint32_t x64_string(X64Strings *table, const char *name) {
     memcpy(data + off, name, n);
     table->count += n;
     return off;
+}
+
+/* Shared objects and TLS imports are not subject to the executable
+ * thunk limit. Keep borrowed names in first-reference order. */
+typedef struct {
+    CfNames index;
+    const char **names;
+    size_t capacity;
+    uint32_t count;
+} X64ElfNames;
+
+static inline uint32_t x64_elf_intern(X64ElfNames *list, const char *name) {
+    if (list->count == UINT32_MAX) cf_die(0, "too many ELF imports");
+    uint32_t id = cf_names_add(&list->index, 0, name, list->count);
+    if (id == list->count) {
+        const char **names = cf_vec_reserve(list->names, &list->capacity, id + 1, sizeof(*names));
+        if (!names) cf_die(0, "cannot allocate ELF imports");
+        list->names = names;
+        names[list->count++] = name;
+    }
+    return id;
 }
 
 #endif

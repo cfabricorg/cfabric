@@ -1023,10 +1023,10 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     return 0;
 }
 /* --- x86-64 PIC ELF shared library writer --------------------------------- */
-typedef struct {
-    char name[CF_IDENT_SIZE];
-    uint32_t got_off;
-} XShImport;
+static uint32_t xsh_import(X64ElfNames *imports, uint32_t id) {
+    const ExternFn *ef = &g_cf.externs[id];
+    return x64_elf_intern(imports, ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name);
+}
 
 typedef struct {
     uint32_t loc;
@@ -1075,28 +1075,9 @@ static void xsh_pointer(void *ctx, const GlobalInit *init) {
 }
 
 int cf_x64_write_elf_shared(const char *path, const char *soname) {
-    XShImport *imports = calloc(64, sizeof(*imports));
-    uint32_t nimports = 0, imp_cap = 64;
-    int32_t *ext_import = malloc((g_cf.extern_count ? g_cf.extern_count : 1) * sizeof(*ext_import));
-    if (!imports || !ext_import) cf_die(0, "out of memory");
-    for (uint32_t i = 0; i < g_cf.extern_count; i++) ext_import[i] = -1;
-    (void)ext_import;
-#define XSH_IMPORT(name_) ({ \
-        const char *_nm = (name_); int _idx = -1; \
-        for (uint32_t _i = 0; _i < nimports; _i++) \
-            if (!strcmp(imports[_i].name, _nm)) { _idx = (int)_i; break; } \
-        if (_idx < 0) { \
-            if (nimports == imp_cap) { \
-                imp_cap *= 2; \
-                XShImport *g = realloc(imports, imp_cap * sizeof(*g)); \
-                if (!g) cf_die(0, "out of memory"); \
-                imports = g; \
-            } \
-            _idx = (int)nimports++; \
-            snprintf(imports[_idx].name, CF_IDENT_SIZE, "%s", _nm); \
-        } \
-        _idx; \
-    })
+    X64ElfNames imports = {0};
+    uint32_t *ext_imp_index = calloc(g_cf.extern_count ? g_cf.extern_count : 1, sizeof(*ext_imp_index));
+    if (!ext_imp_index) cf_die(0, "out of memory");
     ExTlsBuild tls;
     ex_tls_build(&tls);
     uint32_t tls_memsz = ex_tls_memsz(&tls);
@@ -1106,14 +1087,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (size_t ri = 0; ri < nrefs; ri++) {
         uint32_t off, target; enum CfObjectTarget kind; unsigned reg;
         cf_object_ref_get(ri, &off, &kind, &target, &reg);
-        (void)off; (void)reg;
-        if (kind == CF_OBJ_TLS_GLOBAL || kind == CF_OBJ_TLS_EXTERN ||
-            kind == CF_OBJ_TLSGD_GLOBAL || kind == CF_OBJ_TLSGD_EXTERN) continue;
-        if (kind == CF_OBJ_EXTERN) {
-            const ExternFn *ef = &g_cf.externs[target];
-            const char *nm = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
-            ext_import[target] = (int32_t)XSH_IMPORT(nm);
-        }
+        if (kind == CF_OBJ_EXTERN) ext_imp_index[target] = xsh_import(&imports, target);
     }
     /* Build the data image and collect pointer initializers. */
     XShData xd = { .size = g_cf.data_used };
@@ -1123,16 +1097,11 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     if (!cf_object_write_globals(&xd, &gwriter)) cf_die(0, "invalid global layout");
     for (uint32_t i = 0; i < xd.nptr; i++) {
         const GlobalInit *init = xd.ptrs[i].init;
-        if (init->sym_kind == INIT_EXTERN) {
-            const ExternFn *ef = &g_cf.externs[init->sym_id];
-            const char *nm = ef->asm_label ? g_cf.str_pool + ef->asm_label - 1 : ef->name;
-            ext_import[init->sym_id] = (int32_t)XSH_IMPORT(nm);
-        }
+        if (init->sym_kind == INIT_EXTERN)
+            ext_imp_index[init->sym_id] = xsh_import(&imports, init->sym_id);
     }
-#undef XSH_IMPORT
-    uint32_t *ext_imp_index = malloc((g_cf.extern_count ? g_cf.extern_count : 1) * sizeof(*ext_imp_index));
-    if (!ext_imp_index) cf_die(0, "out of memory");
-    for (uint32_t i = 0; i < g_cf.extern_count; i++) ext_imp_index[i] = ext_import[i] >= 0 ? (uint32_t)ext_import[i] : 0;
+    cf_names_free(&imports.index);
+    uint32_t nimports = imports.count;
 
     /* Export list: external functions and globals. */
     uint32_t export_cap = g_cf.core_count + g_cf.global_count + 1;
@@ -1256,7 +1225,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t dynstr_off = ex_align(const_off + const_size, 8);
     bool add_libm = false;
     for (uint32_t i = 0; i < nimports; i++)
-        if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
+        if (cf_elf_symbol_needs_libm(imports.names[i])) { add_libm = true; break; }
     const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
     add_libm = libm_name != NULL;
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
@@ -1270,7 +1239,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t libm_needed_off = add_libm ? x64_string(&dynstr, libm_name) : 0;
     uint32_t soname_off = x64_string(&dynstr, soname && *soname ? soname : "libcfabric.so");
     for (uint32_t i = 0; i < nimports; i++)
-        imp_name_off[i] = x64_string(&dynstr, imports[i].name);
+        imp_name_off[i] = x64_string(&dynstr, imports.names[i]);
     for (uint32_t i = 0; i < nexports; i++)
         exp_name_off[i] = x64_string(&dynstr, exp_name[i]);
     for (uint32_t i = 0; i < ntls_imports; i++)
@@ -1323,7 +1292,6 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     const char *dpath = cf_debug_file_path();
     bool debug_split = debug && dpath && *dpath;
     s_ex_code_va = text_va;
-    for (uint32_t i = 0; i < nimports; i++) imports[i].got_off = i * 8u;
 
     uint8_t *file = calloc((size_t)file_size, 1);
     if (!file) cf_die(0, "out of memory");
@@ -1418,7 +1386,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
-        const char *nm = idx <= nimports ? imports[idx - 1].name
+        const char *nm = idx <= nimports ? imports.names[idx - 1]
             : idx <= nimports + nexports ? exp_name[idx - 1 - nimports]
             : tls_imports[idx - 1 - nimports - nexports].name;
         uint32_t h = 0;
@@ -1594,7 +1562,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 3, text_va, code_size) == 0;
     if (debug) cf_dwarf_free(&dw);
     free(file); free(dynstr.data); free(imp_name_off); free(exp_name_off);
-    free(imports); free(ext_import); free(ext_imp_index);
+    free(imports.names); free(ext_imp_index);
     free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
     free(tls_imports); free(tls_refs); free(tls_name_off); free(local_name_off);
     free(gid_dynsym); free(local_gids);
