@@ -2252,6 +2252,7 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        #[rustc_diagnostic_item = concat!(stringify!(identity), "_fn")]
         #[lang = "contract_build_check_ensures"]
         pub const fn identity<T>(value: T) -> T { value }
         fn main() -> i32 { identity(42) - 42 }

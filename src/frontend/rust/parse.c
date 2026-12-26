@@ -3352,6 +3352,8 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
         }
         int skip_attr = (out_enabled && !*out_enabled) ||
             mg_text_eq(id.text, id.text_len, "prelude_import") ||
+            /* Names for compiler diagnostic messages have no effect on codegen. */
+            mg_text_eq(id.text, id.text_len, "rustc_diagnostic_item") ||
             /* Release-channel metadata on upstream library items. */
             mg_text_eq(id.text, id.text_len, "stable") ||
             mg_text_eq(id.text, id.text_len, "unstable") ||
