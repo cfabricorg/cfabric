@@ -1898,9 +1898,9 @@ SwVal sw_primary(SwiftParser *p) {
                     return sw_task_value(p, item, 1, line);
                 }
                 if (item) return sw_static_value(p, item, line);
-                if (strlen(tok.text) + strlen(member.text) + 1 < 48) {
-                    char qualified[48];
-                    sw_static_name(qualified, tok.text, &member);
+                if (strlen(tok.text) + strlen(member.text) + 1 < SW_FUNCTION_NAME_SIZE) {
+                    char qualified[SW_FUNCTION_NAME_SIZE];
+                    sw_static_name(qualified, sizeof(qualified), tok.text, &member);
                     SwFunc *method = sw_func(p, qualified);
                     if (method) return sw_named_call(p, method, member.line);
                 }
@@ -1987,10 +1987,10 @@ SwVal sw_primary(SwiftParser *p) {
                 return sw_read_var(p, local);
             SwFunc *f = NULL;
             if (p->static_owner) {
-                char owner[48], qualified[48];
+                char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
                 sw_type_display(p, p->static_owner, owner, sizeof(owner));
                 if (strlen(owner) + strlen(tok.text) + 1 < sizeof(qualified)) {
-                    sw_static_name(qualified, owner, &tok);
+                    sw_static_name(qualified, sizeof(qualified), owner, &tok);
                     f = sw_func(p, qualified);
                 }
             }

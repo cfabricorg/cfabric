@@ -221,7 +221,7 @@ static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
     sw_next(&p->lex);                       /* enum */
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    if (owner) sw_static_name(ename, owner->name, &p->lex.t);
+    if (owner) sw_static_name(ename, sizeof(ename), owner->name, &p->lex.t);
     else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
     if (sw_enum_find(p, ename) || sw_struct_find(p, ename) ||
         sw_class_find(p, ename) || sw_protocol_find(p, ename) ||
@@ -758,7 +758,7 @@ void sw_struct_def(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
     char sname[48];
     SwStruct *outer = p->struct_scope;
-    if (outer) sw_static_name(sname, outer->name, &p->lex.t);
+    if (outer) sw_static_name(sname, sizeof(sname), outer->name, &p->lex.t);
     else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
     if (sw_struct_find(p, sname) || sw_enum_find(p, sname) ||
         sw_class_find(p, sname) || sw_protocol_find(p, sname) ||
@@ -2136,9 +2136,9 @@ int sw_native_decl(SwiftParser *p, int declare) {
     return 1;
 }
 
-void sw_static_name(char *out, const char *owner, const SwToken *member) {
-    if (snprintf(out, 48, "%s.%s", owner, member->text) >= 48)
-        sw_die(member->line, "qualified static method name exceeds 47 characters");
+void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member) {
+    if (snprintf(out, capacity, "%s.%s", owner, member->text) >= (int)capacity)
+        sw_die(member->line, "qualified name exceeds %d characters", (int)capacity - 1);
 }
 
 static SwToken sw_function_name(SwiftParser *p, const char *owner) {
@@ -2146,7 +2146,7 @@ static SwToken sw_function_name(SwiftParser *p, const char *owner) {
     if (name.kind != SW_ID && !(owner && p->struct_scope &&
         !strcmp(owner, p->struct_scope->name) && name.kind == SW_SYM && !strcmp(name.text, "==")))
         sw_die(name.line, "expected a function name");
-    if (owner) sw_static_name(name.text, owner, &p->lex.t);
+    if (owner) sw_static_name(name.text, sizeof(name.text), owner, &p->lex.t);
     return name;
 }
 
@@ -2284,7 +2284,8 @@ void sw_function(SwiftParser *p, const char *owner) {
     p->lex.t = body.t;
     char core_name[64];
     snprintf(core_name, sizeof(core_name), "%s", name.text);
-    if (sw_func(p, name.text) != f)
+    if (sw_func(p, name.text) != f || strlen(name.text) >= sizeof(g_cf.cores[f->core].name) ||
+        strlen(name.text) >= sizeof(core_name))
         snprintf(core_name, sizeof(core_name), "sw_%u_%.32s", f->core, name.text);
     sw_emit_free_function_body(p, name.text, core_name, f->core, f->pnames, f->ptypes,
                                f->nparams, f->ret_type, f->flat_arity, f->inout_mask,
@@ -2695,7 +2696,7 @@ void sw_struct_functions(SwiftParser *p) {
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected a struct name");
     char sname[48];
     SwStruct *outer = p->struct_scope;
-    if (outer) sw_static_name(sname, outer->name, &p->lex.t);
+    if (outer) sw_static_name(sname, sizeof(sname), outer->name, &p->lex.t);
     else snprintf(sname, sizeof(sname), "%s", p->lex.t.text);
     SwStruct *sd = sw_struct_find(p, sname);
     if (!sd) sw_die(line, "undeclared struct '%s'", sname);
@@ -2811,7 +2812,7 @@ static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
     sw_next(&p->lex);
     if (p->lex.t.kind != SW_ID) sw_die(line, "expected an enum name");
     char ename[48];
-    if (owner) sw_static_name(ename, owner->name, &p->lex.t);
+    if (owner) sw_static_name(ename, sizeof(ename), owner->name, &p->lex.t);
     else snprintf(ename, sizeof(ename), "%s", p->lex.t.text);
     SwEnum *en = sw_enum_find(p, ename);
     if (!en) sw_die(line, "undeclared enum '%s'", ename);

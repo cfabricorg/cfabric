@@ -114,7 +114,7 @@ typedef struct {
 
 
 typedef struct {
-    char name[48];
+    char name[SW_FUNCTION_NAME_SIZE];
     unsigned core;
     int is_extern;
     int is_getter;
@@ -885,7 +885,7 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
 void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);
 SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
-void sw_static_name(char *out, const char *owner, const SwToken *member);
+void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwStruct *initializer);
 int sw_emit_generic_type_pending(SwiftParser *p);
