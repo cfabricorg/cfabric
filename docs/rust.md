@@ -68,12 +68,14 @@ pass count into a gate.
 
 Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
 **500/500**; the full 1269 selected files of
-`1.1.0/run-pass` score **1262/1269** (7 failures at the last full
+`1.1.0/run-pass` score **1265/1269** (4 failures at the last full
 measure; mostly runtime
 assertion failures plus a few crashes and missing-std-surface errors;
-known deep clusters are move-closure state persistence across calls,
-capture coherence under flop promotion, temporary drops on unwind
-(`slice-panic-*`), and the era-specific enum layout in `type-sizes`).
+the 4 remaining failures are `issue-23611` (enum swap in drop),
+`nullable-pointer-opt-closures` (needs closure env *types*),
+and `issue-2895`/`type-sizes`, whose expectations are 2015-era
+layouts that modern rustc also diverges from, accepted under
+the modern-layout target).
 This corpus is not a target to pass
 completely - many tests exercise std APIs or pre-1.0 syntax the frontend
 does not implement on purpose. The value is in the repeating causes; the
