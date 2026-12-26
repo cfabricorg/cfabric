@@ -68,6 +68,104 @@ static int f(int x) {
     assert "+ +n" in result and "- -n" in result
 
 
+def test_c_control_flow():
+    opts = ["--no-config", "--lang", "c", "-"]
+    src = ("void f(int x){switch(x){case 0:switch(x){case 1:break;default:break;}"
+           "break;default:return;}if(x){a();}while(x){b();}do{c();}while(x);}")
+    expected = """void f(int x) {
+    switch (x) {
+        case 0:
+            switch (x) {
+                case 1:
+                    break;
+                default:
+                    break;
+            }
+            break;
+        default:
+            return;
+    }
+    if (x) {
+        a();
+    }
+    while (x) {
+        b();
+    }
+    do {
+        c();
+    } while (x);
+}
+"""
+    assert run(*opts, src=src) == expected
+    assert run(*opts, src=expected) == expected
+
+
+def test_styles():
+    presets = {"default", "tabs", "spaces2", "spaces4", "compact", "readable", "idiomatic",
+               "knr", "allman", "linux", "llvm", "google", "radare2"}
+    assert presets <= {line.split()[0] for line in run("--list-styles").splitlines() if line}
+    c = ["--no-config", "--lang", "c", "-"]
+    src = "void f(){int *p=foo();}"
+    results = {}
+    for preset in sorted(presets):
+        result = run("--style", preset, *c, src=src)
+        assert run("--style=" + preset, *c, src=result) == result, preset
+        results[preset] = result
+    assert results["radare2"] == run("--style", "r2", *c, src=src)
+    assert "f()\n{\n    int *p" in results["allman"]
+    assert "\n\tint *p" in results["linux"]
+    assert "\n  int *p" in results["llvm"]
+    assert "\n  int* p" in results["google"]
+    run("--style", "unknown", *c, src=src, status=1)
+
+    ts = ["--no-config", "--lang", "ts", "-"]
+    run("--style", "linux", *ts, src=src, status=1)
+    src = "function f(){\nx=foo(1,2);\n}"
+    for preset, pad in (("tabs", "\t"), ("spaces2", "  "), ("spaces4", "    "),
+                        ("idiomatic", "  "), ("readable", "    ")):
+        result = run("--style", preset, *ts, src=src)
+        assert result.splitlines()[1] == pad + "x = foo(1, 2);", preset
+        assert run("--style", preset, *ts, src=result) == result, preset
+    assert run("--style", "compact", *ts, src=src).splitlines()[1] == "  x=foo(1,2);"
+    for lang, text, line in (("go", "func f(){\nx()\n}", "\tx()"),
+                             ("py", "if ok:\n  x()", "    x()"),
+                             ("fortran", "PROGRAM main\n      END", "      END")):
+        result = run("--no-config", "--style", "idiomatic", "--lang", lang, "-", src=text)
+        assert result.splitlines()[1] == line, lang
+
+
+def test_style_config():
+    config = Path("cfpkg-fmt.toml")
+    config.write_text('[fmt]\nstyle = "tabs"\n[fmt.typescript]\nstyle = "spaces2"\n')
+    src = "function f(){\nx();\n}"
+    assert run("--lang", "js", "-", src=src).splitlines()[1] == "\tx();"
+    assert run("--lang", "ts", "-", src=src).splitlines()[1] == "  x();"
+    assert run("--lang", "ts", "--style", "spaces4", "-", src=src).splitlines()[1] == "    x();"
+    config.write_text('[fmt]\nstyle = "tabs"\nindent = 3\n[fmt.ts]\nstyle = "spaces2"\nindent = 5\n')
+    assert run("--lang", "js", "-", src=src).splitlines()[1] == "   x();"
+    assert run("--lang", "ts", "--style", "tabs", "-", src=src).splitlines()[1] == "     x();"
+    assert run("--lang", "ts", "--indent", "1", "-", src=src).splitlines()[1] == " x();"
+    config.write_text('[fmt]\nstyle = "radare2"\n')
+    assert run("--lang", "ts", "-", src=src) == run("--no-config", "--lang", "ts", "-", src=src)
+    mixed = Path("mixed")
+    mixed.mkdir()
+    (mixed / "test.c").write_text("int f(){return g();}")
+    (mixed / "test.ts").write_text(src)
+    config.write_text('[fmt.typescript]\nstyle = "spaces2"\n')
+    run("--style", "radare2", mixed)
+    assert (mixed / "test.c").read_text() == "int f() {\n\treturn g ();\n}\n"
+    assert (mixed / "test.ts").read_text().splitlines()[1] == "  x();"
+    # A late error in another language must not leave the first file reformatted.
+    c, ts = Path("a.c"), Path("z.ts")
+    c.write_text("int x=1;")
+    ts.write_text(src)
+    for settings in ('style = "missing"', 'style = "linux"', 'space-after-comma = 1',
+                     'indent = 0', '[fmt.typescript]\nstyle = "spaces4"'):
+        config.write_text("[fmt.ts]\n" + settings + "\n")
+        run(c, ts, status=1)
+        assert c.read_text() == "int x=1;" and ts.read_text() == src, settings
+
+
 def test_project():
     Path("cfabric.toml").write_text('''[package]
 name = "hello"
@@ -153,6 +251,10 @@ def test_languages():
         "fn f() {\n    let x = foo(1, 2);\n}\n")
     for lang in ("ts", "swift", "lua", "go"):
         assert run("--lang", lang, "-", src='x="a,b=c"') == 'x = "a,b=c"\n'
+    for lang, literal in (("ts", 'const s = `x ${`a,b=c`}`;'),
+                          ("swift", r'let s = "outer \(foo("a,b=c"))"'),
+                          ("rust", r'let value = r"a\"; let b = "a,b=c";')):
+        assert run("--no-config", "--lang", lang, "-", src=literal + "\n") == literal + "\n", lang
     run("--lang", "unknown", "-", src="x", status=1)
 
 
@@ -160,6 +262,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         test_c()
+        test_c_control_flow()
         test_languages()
+        test_styles()
         test_project()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        test_style_config()
     print("ok - cfpkg fmt")
