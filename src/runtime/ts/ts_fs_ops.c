@@ -163,6 +163,15 @@ static CfTsAny *cf_ts_fs_call(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
     if (cf_ts_node_equal(op, "lstat") || cf_ts_node_equal(op, "lstatSync")) return __cf_ts_stat(name, opt, true);
     if (cf_ts_node_equal(op, "stat") || cf_ts_node_equal(op, "statSync")) return __cf_ts_stat(name, opt, false);
     if (cf_ts_node_equal(op, "existsSync")) return __cf_ts_any_from_bool(__cf_ts_fs_exists(name));
+    if (cf_ts_node_equal(op, "access")) {
+        double mode = opt->tag == CF_TS_UNDEFINED ? 0 : opt->tag == CF_TS_NUMBER ? opt->as.number : -1;
+        if (!(mode >= 0 && mode <= 7) || mode != (int)mode) return cf_ts_type_error("invalid access mode");
+        char *path = cf_ts_encode_utf8(name, 0);
+        if (!path) return cf_ts_type_error("invalid path");
+        int err = access(path, (int)mode) ? errno : 0;
+        free(path);
+        return err ? cf_ts_dir_error(name, "access", err) : __cf_ts_any_empty(false);
+    }
     if (cf_ts_node_equal(op, "readFile")) {
         if (opt->tag == CF_TS_OBJECT)
             opt = cf_ts_node_get(opt, "encoding");
@@ -282,7 +291,7 @@ CfTsAny *__cf_ts_node_namespace(const CfTsString *name) {
         return __cf_ts_any_retain(cf_ts_stream_module);
     }
     if (!cf_ts_fsp_module) {
-        const char *names[] = {"stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", "readFile", 0};
+        const char *names[] = {"stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", "readFile", "access", 0};
         cf_ts_fsp_module = __cf_ts_any_object();
         for (size_t i = 0; names[i]; i++) cf_ts_builtin_method(cf_ts_fsp_module, names[i], cf_ts_fs_async);
     }

@@ -14,7 +14,7 @@ static const char *const fs_methods[] = {
 };
 
 static const char *const fsp_methods[] = {
-    "stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", "readFile"
+    "stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", "readFile", "access"
 };
 
 static TsValue node_member(TsParser *p, const char *module, const char *method, int line) {

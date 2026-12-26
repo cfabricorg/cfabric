@@ -5237,12 +5237,14 @@ def test_promise_read():
         root = Path(directory)
         path, src, exe = root / "input", root / "read.ts", root / "read"
         path.write_text("é🚀", encoding="utf-8")
-        src.write_text("""import {readFile} from "node:fs/promises";
+        src.write_text("""import {readFile, access} from "node:fs/promises";
 const path = process.argv[2];
+console.log(await access(path), await access(path, 4));
+try { await access(path+".missing"); } catch (e) { console.log(e.code); }
 console.log((await readFile(path)).length, await readFile(path, "utf8"), await readFile(path, {encoding:"utf-8"}));
 try { await readFile(path+".missing"); } catch (e) { console.log(e.code); }
 """)
-        expected = "6 é🚀 é🚀\nENOENT\n"
+        expected = "undefined undefined\nENOENT\n6 é🚀 é🚀\nENOENT\n"
         run(src, path, stdout=expected)
         run("--exe", "-o", exe, src)
         run(path, program=exe, stdout=expected)
