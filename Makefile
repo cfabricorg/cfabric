@@ -9,14 +9,15 @@ CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CF_RT_HTTP ?= 1
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts lua tforth lisp swift rust python holyc miniperl
+FRONTENDS ?= c fab vala v ts lua tforth lisp swift rust python holyc cfperl
+override FRONTENDS := $(patsubst miniperl,cfperl,$(FRONTENDS))
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, tforth, lisp, swift, rust, python, holyc, miniperl)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, tforth, lisp, swift, rust, python, holyc, cfperl)
 endif
-ifneq ($(filter-out c fab vala v ts lua tforth lisp swift rust python holyc miniperl,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v ts lua tforth lisp swift rust python holyc cfperl,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
@@ -35,7 +36,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_LISP=$(if $(filter lisp,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_HOLYC=$(if $(filter holyc,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_SWIFT=$(if $(filter swift,$(FRONTENDS)),1,0) \
-                  -DCF_FRONTEND_MINIPERL=$(if $(filter miniperl,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_CFPERL=$(if $(filter cfperl,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_RUST=$(if $(filter rust,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_PYTHON=$(if $(filter python,$(FRONTENDS)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
@@ -219,7 +220,7 @@ else
     LIB_LDFLAGS    := -shared -Wl,-soname,$(LIB_ABI) -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
-.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
+.PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-cfperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
         bench-gpu-objects \
         test-xtensa-enc test-xtensa-qemu test-rv64-enc test-oracles density-report \
         test-arm32 test-arm32-enc test-arm32-thumb-enc test-arm32-qemu test-arm32-object \
@@ -409,7 +410,7 @@ test: all x64
 	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_native.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
 	$(if $(and $(filter c,$(FRONTENDS)),$(filter vala,$(FRONTENDS))),python3 tests/frontends/lean/test_lean_output.py)
-	$(if $(filter miniperl,$(FRONTENDS)),python3 tests/frontends/miniperl/test_miniperl.py)
+	$(if $(filter cfperl,$(FRONTENDS)),python3 tests/frontends/cfperl/test_cfperl.py)
 	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
 	$(if $(filter swift,$(FRONTENDS)),python3 tests/frontends/swift/test_swift.py --tier fast,@:)
 	python3 tests/integration/test_pkgconfig.py
@@ -987,9 +988,11 @@ test-lisp: all
 test-lean: all
 	python3 tests/frontends/lean/test_lean_output.py
 
-# miniperl source through the compiler: the bootstrap subset, lowered to IR.
-test-miniperl: all
-	python3 tests/frontends/miniperl/test_miniperl.py
+# CFPerl frontend and runtime tests.
+.PHONY: test-miniperl
+test-miniperl: test-cfperl
+test-cfperl: all
+	python3 tests/frontends/cfperl/test_cfperl.py
 
 # Swift source through the compiler: direct IR lowering, native checksums.
 # Verilator and Yosys run in separate tiers (parallel/content-addressed cache).
@@ -1137,7 +1140,7 @@ test-portable: all
 	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_native.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
 	$(if $(and $(filter c,$(FRONTENDS)),$(filter vala,$(FRONTENDS))),python3 tests/frontends/lean/test_lean_output.py)
-	$(if $(filter miniperl,$(FRONTENDS)),python3 tests/frontends/miniperl/test_miniperl.py)
+	$(if $(filter cfperl,$(FRONTENDS)),python3 tests/frontends/cfperl/test_cfperl.py)
 	$(if $(filter holyc,$(FRONTENDS)),python3 tests/frontends/holyc/test_holyc.py)
 	python3 tests/integration/test_pkgconfig.py
 	python3 tests/backends/gpu/test_gpu_targets.py

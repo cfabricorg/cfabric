@@ -1,9 +1,9 @@
-/* miniperl: direct IR lowering for the bootstrap subset.
+/* cfperl: direct IR lowering for the bootstrap subset.
  *
  * Scalars live in slots unless a subroutine references a top-level name.
  * Read-only integer arrays use packed literals. Mutable integer arrays
  * grow on hosted targets and use bounded storage on small targets. */
-#include "miniperl.h"
+#include "cfperl.h"
 #include "diag.h"
 
 #include <stdarg.h>
@@ -79,7 +79,7 @@ static const char *mpl_int_format(void) {
 static uint16_t mpl_node(uint8_t op, uint8_t flags, uint8_t aux,
                          uint16_t a, uint16_t b, uint16_t c, int32_t imm) {
     if (g_cf.node_count >= MAX_NODES)
-        cf_micro_diag_error_at(0, 0, "miniperl: netlist node limit exceeded");
+        cf_micro_diag_error_at(0, 0, "cfperl: netlist node limit exceeded");
     return cf_ir_append(op, flags, aux, a, b, c, imm);
 }
 
@@ -91,7 +91,7 @@ static uint16_t mpl_const(int64_t v) {
 
 static unsigned mpl_new_slot(IPCore *core) {
     if (core->num_locals >= MAX_LOCALS)
-        cf_micro_diag_error_at(0, 0, "miniperl: too many local slots in function");
+        cf_micro_diag_error_at(0, 0, "cfperl: too many local slots in function");
     cf_flop_count(core, 0);
     return cf_add_core_slot(core, (FlopSlot){0});
 }
@@ -120,7 +120,7 @@ static uint32_t mpl_global_alloc(CfStr name, uint32_t size) {
     uint32_t align = cf_ptr_size();
     g_cf.data_used = (g_cf.data_used + align - 1) & ~(align - 1);
     if (g_cf.global_count >= MAX_GLOBALS || size > DATA_ARENA_SIZE - g_cf.data_used)
-        cf_micro_diag_error_at(0, 0, "miniperl: global storage limit exceeded");
+        cf_micro_diag_error_at(0, 0, "cfperl: global storage limit exceeded");
     uint32_t off = g_cf.data_used;
     GlobalVar *g = &g_cf.globals[g_cf.global_count++];
     memset(g, 0, sizeof(*g));
@@ -162,7 +162,7 @@ static int mpl_extern(const char *name, uint8_t nparams, bool variadic,
     for (unsigned i = 0; i < g_cf.extern_count; i++)
         if (!strcmp(g_cf.externs[i].name, name)) return (int)i;
     if (g_cf.extern_count == MAX_EXTERNS)
-        cf_micro_diag_error_at(0, 0, "miniperl: too many native symbols");
+        cf_micro_diag_error_at(0, 0, "cfperl: too many native symbols");
     unsigned id = g_cf.extern_count++;
     ExternFn *e = &g_cf.externs[id];
     memset(e, 0, sizeof(*e));
@@ -294,7 +294,7 @@ static MplVar *mpl_resolve(MplLower *l, CfStr name) {
         return v;
     }
     if (l->nvars == MPL_MAX_VARS)
-        cf_micro_diag_error_at(0, 0, "miniperl: too many variables in scope");
+        cf_micro_diag_error_at(0, 0, "cfperl: too many variables in scope");
     v = &l->vars[l->nvars++];
     v->name = name;
     v->slot = mpl_new_slot(l->core);
@@ -523,7 +523,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     }
     if (MPL_IS(name, "length")) {
         if (e->nargs != 1)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: length takes one argument");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: length takes one argument");
         if (e->args[0]->kind == MPL_E_STR) return mpl_const(e->args[0]->text.len);
         if (e->args[0]->kind == MPL_E_NUM) {
             char buf[32];
@@ -542,7 +542,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     }
     if (MPL_IS(name, "abs")) {
         if (e->nargs != 1)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: abs takes one argument");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: abs takes one argument");
         uint16_t v = mpl_lower_expr(l, e->args[0]);
         uint16_t z = mpl_const(0);
         uint16_t neg = mpl_node(OP_SUB, FLAG_PURE, 0, z, v, WIRE_NONE, 0);
@@ -550,23 +550,23 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
     }
     if (MPL_IS(name, "int") || MPL_IS(name, "scalar") || MPL_IS(name, "defined")) {
         if (e->nargs != 1)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: %.*s takes one argument", CF_STR_FMT(name));
+            cf_micro_diag_error_at(e->line, 0, "cfperl: %.*s takes one argument", CF_STR_FMT(name));
         return mpl_lower_expr(l, e->args[0]);
     }
     if (MPL_IS(name, "push")) {
         if (e->nargs < 2 || e->args[0]->kind != MPL_E_VAR)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: push expects @array, value");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: push expects @array, value");
         MplArray *a = mpl_array_find(e->args[0]->text);
-        if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->args[0]->text));
+        if (!a) cf_micro_diag_error_at(e->line, 0, "cfperl: unknown array '%.*s'", CF_STR_FMT(e->args[0]->text));
         if (a->count) return WIRE_NONE; /* already in the literal pool */
         uint16_t v = mpl_lower_expr(l, e->args[1]);
         return mpl_array_push(l, a, v);
     }
     if (MPL_IS(name, "pop")) {
         if (e->nargs != 1 || e->args[0]->kind != MPL_E_VAR)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: pop expects @array");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: pop expects @array");
         MplArray *a = mpl_array_find(e->args[0]->text);
-        if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->args[0]->text));
+        if (!a) cf_micro_diag_error_at(e->line, 0, "cfperl: unknown array '%.*s'", CF_STR_FMT(e->args[0]->text));
         return mpl_array_pop(l, a);
     }
     unsigned sub = mpl_find_sub(name);
@@ -574,7 +574,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
         MplSub *fn = &g_unit.prog->subs[sub];
         if (e->nargs > fn->nparams)
             cf_micro_diag_error_at(e->line, 0,
-                "miniperl: %.*s takes %u argument(s), got %u", CF_STR_FMT(name),
+                "cfperl: %.*s takes %u argument(s), got %u", CF_STR_FMT(name),
                 fn->nparams, e->nargs);
         uint16_t args[MPL_MAX_ARGS];
         for (unsigned i = 0; i < e->nargs; i++)
@@ -582,7 +582,7 @@ static uint16_t mpl_lower_call(MplLower *l, MplExpr *e) {
         for (unsigned i = e->nargs; i < fn->nparams; i++) args[i] = mpl_const(0);
         return mpl_call(l, OP_CORE_CALL, g_unit.fn_cores[sub], args, fn->nparams, fn->nparams);
     }
-    cf_micro_diag_error_at(e->line, 0, "miniperl: unknown function '%.*s'", CF_STR_FMT(name));
+    cf_micro_diag_error_at(e->line, 0, "cfperl: unknown function '%.*s'", CF_STR_FMT(name));
 }
 
 static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
@@ -620,16 +620,16 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     case MPL_E_VAR: {
         if (e->text.ptr[0] == '@') {
             MplArray *a = mpl_array_find(e->text);
-            if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->text));
+            if (!a) cf_micro_diag_error_at(e->line, 0, "cfperl: unknown array '%.*s'", CF_STR_FMT(e->text));
             return mpl_array_length(a);
         }
         if (e->text.ptr[0] == '%')
-            cf_micro_diag_error_at(e->line, 0, "miniperl: hashes are not supported yet");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: hashes are not supported yet");
         return mpl_read(mpl_resolve(l, e->text));
     }
     case MPL_E_METHOD: case MPL_E_HASHREF:
     case MPL_E_INDEX: case MPL_E_REAL: case MPL_E_LIST:
-        cf_micro_diag_error_at(e->line, 0, "miniperl: list literals are not supported yet");
+        cf_micro_diag_error_at(e->line, 0, "cfperl: list literals are not supported yet");
     case MPL_E_UNARY: {
         uint16_t a = mpl_lower_expr(l, e->a);
         if (MPL_IS(e->text, "-")) {
@@ -641,11 +641,11 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
             return mpl_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, a, WIRE_NONE, WIRE_NONE, 0);
         if (MPL_IS(e->text, "~"))
             return mpl_node(OP_BITNOT, FLAG_PURE, 0, a, WIRE_NONE, WIRE_NONE, 0);
-        cf_micro_diag_error_at(e->line, 0, "miniperl: unsupported unary '%.*s'", CF_STR_FMT(e->text));
+        cf_micro_diag_error_at(e->line, 0, "cfperl: unsupported unary '%.*s'", CF_STR_FMT(e->text));
     }
     case MPL_E_INCDEC: {
         if (e->a->kind != MPL_E_VAR)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: ++/-- expects a scalar variable");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: ++/-- expects a scalar variable");
         MplVar *var = mpl_resolve(l, e->a->text);
         uint16_t old = mpl_read(var);
         uint16_t nv = mpl_node(e->text.ptr[0] == '+' ? OP_ADD : OP_SUB, FLAG_PURE, 0,
@@ -655,10 +655,10 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     }
     case MPL_E_ASSIGN: {
         if (e->a->kind != MPL_E_VAR)
-            cf_micro_diag_error_at(e->line, 0, "miniperl: assignment target must be a variable");
+            cf_micro_diag_error_at(e->line, 0, "cfperl: assignment target must be a variable");
         if (e->a->text.ptr[0] == '@') {
             MplArray *a = mpl_array_find(e->a->text);
-            if (!a) cf_micro_diag_error_at(e->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(e->a->text));
+            if (!a) cf_micro_diag_error_at(e->line, 0, "cfperl: unknown array '%.*s'", CF_STR_FMT(e->a->text));
             uint16_t v = mpl_lower_expr(l, e->b);
             mpl_glob_store(a->off, mpl_const(0));
             mpl_array_push(l, a, v);
@@ -705,7 +705,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
         int cc = mpl_cmp_cc(e->text);
         if (cc >= 0)
             return mpl_node(OP_CMP, FLAG_PURE | FLAG_BOOL, (uint8_t)cc, a, b, WIRE_NONE, 0);
-        cf_micro_diag_error_at(e->line, 0, "miniperl: unsupported operator '%.*s'", CF_STR_FMT(e->text));
+        cf_micro_diag_error_at(e->line, 0, "cfperl: unsupported operator '%.*s'", CF_STR_FMT(e->text));
     }
     case MPL_E_TERNARY: {
         uint16_t c = mpl_lower_expr(l, e->a);
@@ -724,7 +724,7 @@ static uint16_t mpl_lower_expr(MplLower *l, MplExpr *e) {
     case MPL_E_CALL:
         return mpl_lower_call(l, e);
     }
-    cf_micro_diag_error_at(e->line, 0, "miniperl: unsupported expression");
+    cf_micro_diag_error_at(e->line, 0, "cfperl: unsupported expression");
 }
 
 /* --- statements ----------------------------------------------------------- */
@@ -758,7 +758,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
         }
         if (s->text.ptr[0] == '@' && !s->e) return;
         if (s->text.ptr[0] == '%')
-            cf_micro_diag_error_at(s->line, 0, "miniperl: hashes are not supported yet");
+            cf_micro_diag_error_at(s->line, 0, "cfperl: hashes are not supported yet");
         MplVar *var = mpl_resolve(l, s->text);
         uint16_t init = s->e ? mpl_lower_expr(l, s->e) : mpl_const(0);
         var->type = mpl_expr_type(l, s->e);
@@ -850,9 +850,9 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
     }
     case MPL_S_FOR: {
         if (!s->e || s->e->kind != MPL_E_VAR || s->e->text.ptr[0] != '@')
-            cf_micro_diag_error_at(s->line, 0, "miniperl: foreach expects an @array");
+            cf_micro_diag_error_at(s->line, 0, "cfperl: foreach expects an @array");
         MplArray *a = mpl_array_find(s->e->text);
-        if (!a) cf_micro_diag_error_at(s->line, 0, "miniperl: unknown array '%.*s'", CF_STR_FMT(s->e->text));
+        if (!a) cf_micro_diag_error_at(s->line, 0, "cfperl: unknown array '%.*s'", CF_STR_FMT(s->e->text));
         MplVar *iter = mpl_resolve(l, s->text);
         unsigned islot = mpl_new_slot(l->core);
         mpl_slot_write(islot, mpl_const(0));
@@ -903,7 +903,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
             return;
         }
         if (!l->loop_depth)
-            cf_micro_diag_error_at(s->line, 0, "miniperl: %.*s outside a loop", CF_STR_FMT(s->text));
+            cf_micro_diag_error_at(s->line, 0, "cfperl: %.*s outside a loop", CF_STR_FMT(s->text));
         unsigned depth = l->loop_depth - 1;
         uint32_t target = MPL_IS(s->text, "last") ? l->break_labels[depth]
                                                    : l->continue_labels[depth];
@@ -913,7 +913,7 @@ static void mpl_lower_stmt(MplLower *l, MplStmt *s) {
     case MPL_S_SUB:
         return;
     }
-    cf_micro_diag_error_at(s->line, 0, "miniperl: unsupported statement");
+    cf_micro_diag_error_at(s->line, 0, "cfperl: unsupported statement");
 }
 
 /* --- program -------------------------------------------------------------- */
@@ -1058,7 +1058,7 @@ static void mpl_lower_sub(MplProgram *prog, unsigned idx) {
 #include "mpl_dynamic.inc"
 #endif
 
-void mpl_compile_pipeline(const char *source, const char *path) {
+void cfperl_compile_pipeline(const char *source, const char *path) {
     int64_t start = cf_now_ns();
     static MplProgram prog;
     memset(&g_unit, 0, sizeof(g_unit));
@@ -1068,7 +1068,7 @@ void mpl_compile_pipeline(const char *source, const char *path) {
     cf_reset_ir();
     g_cf.str_used = 0;
     g_cf.diagnostic_file = path;
-    cf_micro_diag_set_source("miniperl", path, source);
+    cf_micro_diag_set_source("cfperl", path, source);
 
     if (prog.dynamic) {
 #if CF_FRONTEND_C

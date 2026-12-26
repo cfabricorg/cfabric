@@ -1,6 +1,6 @@
 """Measure grep.pl costs on a private snapshot with controlled script variants.
 
-Run python3 bench/profile_miniperl_grep.py. Times include process startup.
+Run python3 bench/profile_cfperl_grep.py. Times include process startup.
 Probe scripts are only valid on the benchmark's tracked text corpus.
 """
 from pathlib import Path
@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from benchmark_miniperl_grep import ROOT, SCRIPT, ENV, counts, snapshot
+from benchmark_cfperl_grep import ROOT, SCRIPT, ENV, counts, snapshot
 
 
 def build(work, name, source):
@@ -90,7 +90,7 @@ def main():
         measure(work, {
             "Git enumeration": (["git", "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "--", "src"], files),
             "rg enumeration": (["rg", "--no-config", "--files", "src"], files),
-            "MiniPerl enumeration": (["./minirg", "--files", "src"], files),
+            "CFPerl enumeration": (["./cfgrep", "--files", "src"], files),
             "open + close": (["./open", "-c", "return", "src"], {}),
             "also binary probe": (["./binary", "-c", "return", "src"], {}),
             "also count all lines": (["./lines", "-c", "return", "src"], lines),
@@ -108,10 +108,10 @@ def main():
                 "rg -j1": (rg[:2] + ["-j1"] + rg[2:], expected),
                 "git grep default": (git, expected),
                 "git grep --threads=1": (git[:2] + ["--threads=1"] + git[2:], expected),
-                "grep.pl": (["./minirg", "-c", pattern, "src"], expected),
-                "grep.pl -j 1": (["./minirg", "-j", "1", "-c", pattern, "src"], expected),
+                "grep.pl": (["./cfgrep", "-c", pattern, "src"], expected),
+                "grep.pl -j 1": (["./cfgrep", "-j", "1", "-c", pattern, "src"], expected),
                 "serial Perl loop": (["./serial", "-c", pattern, "src"], expected),
-                "grep.pl --no-ignore": (["./minirg", "--no-ignore", "-c", pattern, "src"], expected),
+                "grep.pl --no-ignore": (["./cfgrep", "--no-ignore", "-c", pattern, "src"], expected),
                 "minimal count loop": (["./dynamic", "-c", pattern, "src"], expected),
                 "same, constant regex": (["./constant", "-c", pattern, "src"], expected),
             }

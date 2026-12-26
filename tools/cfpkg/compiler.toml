@@ -28,7 +28,7 @@ swift = ["src/frontend/swift/*.c"]
 rust = ["src/frontend/rust/*.c"]
 python = ["src/frontend/python/*.c"]
 holyc = ["src/frontend/holyc/*.c"]
-miniperl = ["src/frontend/miniperl/*.c"]
+cfperl = ["src/frontend/cfperl/*.c"]
 checked-c = ["src/frontend/c/c_checked.c", "src/ir/checked.c"]
 legacy-micro = ["src/micro/micro_*.c", "src/frontend/wrenvm/wrenvm.c",
                 "third_party/wren/src/vm/*.c", "third_party/wren/src/optional/*.c"]

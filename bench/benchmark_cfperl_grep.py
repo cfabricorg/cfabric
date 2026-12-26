@@ -13,7 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, LC_ALL="C")
-SCRIPT = ROOT / "examples/miniperl/grep.pl"
+SCRIPT = ROOT / "examples/cfperl/grep.pl"
 
 
 def snapshot(work):
@@ -34,7 +34,7 @@ def snapshot(work):
     subprocess.run(["git", "init", "-q"], cwd=work, check=True)
     subprocess.run(["git", "add", "-f", "src"], cwd=work, check=True)
     print(f"{files} tracked files, {total / 2**20:.2f} MiB")
-    subprocess.run([ROOT / "cfabric", "--exe", "-o", "minirg", SCRIPT], check=True, cwd=work)
+    subprocess.run([ROOT / "cfabric", "--exe", "-o", "cfgrep", SCRIPT], check=True, cwd=work)
 
 
 def single_file(work):
@@ -56,14 +56,14 @@ def commands(work, single, pattern):
         subprocess.run([ROOT / "cfabric", "--exe", "-o", "count", "count.pl"],
                        check=True, cwd=work, env=ENV)
         return {
-            "MiniPerl": ["./count"],
+            "CFPerl": ["./count"],
             "Perl": ["perl", "count.pl"],
             "rg": ["rg", "--no-config", "-c", pattern, "input.txt"],
             "grep": ["grep", "-Ec", pattern, "input.txt"],
             "git grep": ["git", "grep", "--no-index", "-h", "-c", "-E", pattern, "--", "input.txt"],
         }
     return {
-        "MiniPerl": ["./minirg", "-c", pattern, "src"],
+        "CFPerl": ["./cfgrep", "-c", pattern, "src"],
         "Perl": ["perl", SCRIPT, "-c", pattern, "src"],
         "rg": ["rg", "--no-config", "-c", pattern, "src"],
         "grep": ["grep", "-rEHc", pattern, "src"],
@@ -91,7 +91,7 @@ def main():
         (single_file if args.single else snapshot)(work)
         for pattern in ("return", "^static ", "(return|break|continue)[ ;]"):
             cmds = commands(work, args.single, pattern)
-            names = [name for name, cmd in cmds.items() if name == "MiniPerl" or shutil.which(cmd[0])]
+            names = [name for name, cmd in cmds.items() if name == "CFPerl" or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             expected = None
             rng = random.Random(42)

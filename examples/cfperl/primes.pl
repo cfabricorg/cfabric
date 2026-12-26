@@ -1,10 +1,10 @@
 # primes.pl -- count primes up to $limit by trial division.
 #
-# CPU-bound, integer-only, and kept inside the miniperl subset so the very
-# same file runs under both cfabric miniperl and stock perl:
+# CPU-bound, integer-only, and kept inside the cfperl subset so the very
+# same file runs under both cfabric cfperl and stock perl:
 #
-#   ./cfabric examples/miniperl/primes.pl
-#   perl       examples/miniperl/primes.pl
+#   ./cfabric examples/cfperl/primes.pl
+#   perl       examples/cfperl/primes.pl
 #
 # Both print the same count, which makes it a direct timing comparison.
 my $limit = 1000000;

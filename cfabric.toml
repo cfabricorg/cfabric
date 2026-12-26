@@ -8,7 +8,7 @@ kind = "bin"
 toolchain = "cc"
 
 [features]
-default = ["c", "fab", "vala", "v", "ts", "lua", "tforth", "lisp", "swift", "rust", "python", "holyc", "miniperl", "checked-c", "legacy-micro"]
+default = ["c", "fab", "vala", "v", "ts", "lua", "tforth", "lisp", "swift", "rust", "python", "holyc", "cfperl", "checked-c", "legacy-micro"]
 c = { description = "C frontend", category = "frontend", macro = "CF_FRONTEND_C" }
 fab = { description = "Fab frontend", category = "frontend", macro = "CF_FRONTEND_FAB", requires = ["c"] }
 vala = { description = "Vala frontend", category = "frontend", macro = "CF_FRONTEND_VALA" }
@@ -21,7 +21,7 @@ swift = { description = "Swift frontend", category = "frontend", macro = "CF_FRO
 rust = { description = "Rust frontend", category = "frontend", macro = "CF_FRONTEND_RUST" }
 python = { description = "Python frontend", category = "frontend", macro = "CF_FRONTEND_PYTHON" }
 holyc = { description = "HolyC frontend", category = "frontend", macro = "CF_FRONTEND_HOLYC" }
-miniperl = { description = "MiniPerl frontend", category = "frontend", macro = "CF_FRONTEND_MINIPERL" }
+cfperl = { description = "CFPerl frontend", category = "frontend", macro = "CF_FRONTEND_CFPERL" }
 checked-c = { description = "Checked C frontend", category = "frontend", macro = "CF_FRONTEND_CHECKED_C", requires = ["c"] }
 legacy-micro = { description = "Legacy micro runtime", category = "runtime", macro = "CF_LEGACY_MICRO", requires = ["c"] }
 

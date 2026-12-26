@@ -48,7 +48,7 @@ Use `-nf` to replace the defaults, or `--no-features` to subtract from them.
 ```
 
 Available frontends are `c`, `fab`, `vala`, `v`, `ts`, `lua`, `tforth`, `lisp`,
-`swift`, `rust`, `python`, `holyc` and `miniperl`. Fab, Typed Forth, Lisp,
+`swift`, `rust`, `python`, `holyc` and `cfperl`. Fab, Typed Forth, Lisp,
 Swift, `checked-c` and `legacy-micro` automatically select C. Explicitly
 disabling a required feature is an error. With `-nf`, enable `checked-c`
 and `legacy-micro` individually if desired. The latter includes hosted Wren.

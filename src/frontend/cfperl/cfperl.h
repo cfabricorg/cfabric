@@ -1,5 +1,5 @@
-#ifndef CF_MINIPERL_INTERNAL_H
-#define CF_MINIPERL_INTERNAL_H
+#ifndef CF_CFPERL_INTERNAL_H
+#define CF_CFPERL_INTERNAL_H
 
 #include "cfabric_ir.h"
 #include "cf_str.h"
@@ -144,4 +144,4 @@ void mpl_parse(CfStr source, const char *path, MplProgram *out);
 void *mpl_alloc(size_t bytes);
 void mpl_release(void);
 
-#endif /* CF_MINIPERL_INTERNAL_H */
+#endif /* CF_CFPERL_INTERNAL_H */

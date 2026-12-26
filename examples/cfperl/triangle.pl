@@ -1,5 +1,5 @@
 # triangle.pl -- a centered triangle grown row by row.
-# Uses only the miniperl subset: scalars, comparisons, while, concatenation.
+# Uses only the cfperl subset: scalars, comparisons, while, concatenation.
 my $row = 0;
 while ($row < 9) {
     my $col = 0;

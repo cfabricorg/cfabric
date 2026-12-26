@@ -1,19 +1,20 @@
-# MiniPerl
+# CFPerl
 
 CFabric compiles a subset of Perl 5 to native code. Run a script directly
 with the JIT or build a standalone program. Neither mode needs a Perl
 installation. The frontend recognizes `.pl`, `.pm`, and the language names
-`miniperl`, `perl`, and `perl5`.
+`cfperl`, `perl`, `perl5` and `miniperl`. Use `cfperl` as the frontend name in
+`FRONTENDS` and as the feature name in `cfpkg` builds.
 
 ```sh
 make
-./cfabric examples/miniperl/hello.pl
-./cfabric --lang=miniperl -e 'my $x = 6 * 7; print $x; print "\n";'
-./cfabric --exe -o /tmp/factorials examples/miniperl/factorials.pl
+./cfabric examples/cfperl/hello.pl
+./cfabric --lang=cfperl -e 'my $x = 6 * 7; print $x; print "\n";'
+./cfabric --exe -o /tmp/factorials examples/cfperl/factorials.pl
 /tmp/factorials
 ```
 
-`examples/miniperl/` also holds a few ASCII-art programs that stay inside the
+`examples/cfperl/` also holds a few ASCII-art programs that stay inside the
 subset: `triangle.pl`, `diamond.pl`, `sierpinski.pl`, `checker.pl`, and
 `codes.pl` (a message decoded from an array of character codes).
 
@@ -22,8 +23,8 @@ inside the subset, so the same file runs under both, and both print the same
 count:
 
 ```sh
-./cfabric examples/miniperl/primes.pl
-perl       examples/miniperl/primes.pl
+./cfabric examples/cfperl/primes.pl
+perl       examples/cfperl/primes.pl
 ```
 
 ## What the subset covers
@@ -43,11 +44,11 @@ perl       examples/miniperl/primes.pl
 Run these examples from the repository root on a POSIX host.
 
 ```sh
-printf 'one\ntwo\n' | ./cfabric examples/miniperl/stdin.pl
-./cfabric examples/miniperl/files.pl
-./cfabric examples/miniperl/directory.pl
-./cfabric examples/miniperl/counts.pl
-./cfabric examples/miniperl/shell.pl
+printf 'one\ntwo\n' | ./cfabric examples/cfperl/stdin.pl
+./cfabric examples/cfperl/files.pl
+./cfabric examples/cfperl/directory.pl
+./cfabric examples/cfperl/counts.pl
+./cfabric examples/cfperl/shell.pl
 ```
 
 Use `open my $fh, "<", $path or die "open failed\n";` to read a file.
@@ -81,8 +82,8 @@ return a list of lines. Hosted programs can also use `index($text, $needle)`,
 On a seekable input handle, `-B INPUT` probes without disturbing the file
 position or reopening the path. Use
 `-d _` or `-f _` to reuse the result of the previous `-l`, `-d` or `-f` test. `$?` holds the raw wait status.
-Use trusted command strings. [shell.pl](../examples/miniperl/shell.pl)
-works under stock Perl too. [pipe.pl](../examples/miniperl/pipe.pl)
+Use trusted command strings. [shell.pl](../examples/cfperl/shell.pl)
+works under stock Perl too. [pipe.pl](../examples/cfperl/pipe.pl)
 uses native `popen`, `fgetc` and `pclose` to process one byte at a time.
 
 For binary input, `read($fh, $buf, $n)` stores up to `$n` bytes. `length`
@@ -102,13 +103,13 @@ while (<STDIN>) {
 ```
 
 Literal searches use `strstr`. Anchored literals such as `/^warn:/`, `/log$/`
-and `/^OK$/` use direct string comparisons. On hosted builds with the C frontend, MiniPerl
+and `/^OK$/` use direct string comparisons. On hosted builds with the C frontend, CFPerl
 compiles more complex patterns to byte-based deterministic automata. Identical
 patterns share a matcher. No pattern parsing, backtracking or allocation is
 needed in the matching loop. The shared compiler in `src/frontend/re_dfa.h`
 supports groups, alternatives, `.` (except newline), ranges, negated classes,
 `\d`, `\w`, `\s` and their inverses, and `*`, `+`, `?`. Use outer `^` and `$`
-anchors around grouped alternatives. MiniPerl accepts a final newline before
+anchors around grouped alternatives. CFPerl accepts a final newline before
 the end of input for `$`. Case folding with `/i` is ASCII only.
 
 A scalar pattern such as `$line =~ /$pattern/i` includes the shared DFA
@@ -120,15 +121,15 @@ The compiler limits automata to 63 consuming atoms, 32 nested groups and
 
 ### Search a source tree
 
-[grep.pl](../examples/miniperl/grep.pl) runs under Perl and as a native executable.
+[grep.pl](../examples/cfperl/grep.pl) runs under Perl and as a native executable.
 From the repository root, try the following commands.
 
 ```sh
-./cfabric --exe -o /tmp/minirg examples/miniperl/grep.pl
-/tmp/minirg -n -i '^(error|warn)' src
-/tmp/minirg --tracked -c 'return' src
-/tmp/minirg --files --path-regex '\.pl$' examples
-perl examples/miniperl/grep.pl -l -F 'cf_re_compile' src
+./cfabric --exe -o /tmp/cfgrep examples/cfperl/grep.pl
+/tmp/cfgrep -n -i '^(error|warn)' src
+/tmp/cfgrep --tracked -c 'return' src
+/tmp/cfgrep --files --path-regex '\.pl$' examples
+perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 ```
 
 Use separate flags. `-n` prints line numbers, `-c` counts matching lines per
@@ -163,26 +164,26 @@ my $t = threads->create("square", 9);
 print $t->join(), "\n";
 ```
 
-On hosted pthread targets MiniPerl supports named subs in the current package,
+On hosted pthread targets CFPerl supports named subs in the current package,
 scalar arguments with an optional trailing array, and one scalar result.
 Pass worker inputs explicitly. Workers start with their own empty globals,
-value arena, regex caches and reusable line buffer. MiniPerl does not clone
+value arena, regex caches and reusable line buffer. CFPerl does not clone
 the entire Perl interpreter, share mutable objects, or propagate thread
 exceptions. A fatal error exits the process. Join each handle in its creating
-thread. MiniPerl waits for remaining workers on normal exit.
+thread. CFPerl waits for remaining workers on normal exit.
 
-MiniPerl also recognizes simple read, match and increment loops such as
+CFPerl also recognizes simple read, match and increment loops such as
 `while (my $s = <$fh>) { if ($s =~ /$pattern/) { $n++; } }` and reuses a
 block buffer across files. The ordinary line reader still copies values
 when they may be retained by the program.
 
-Run `python3 bench/benchmark_miniperl_grep.py` to compare native MiniPerl,
+Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files
 from the current `src/` tree into a temporary repository, checks per-file
 counts, and reports the median of five warm runs including process startup
 and file discovery. Tools use their default thread counts. Add `--single`
 for one concatenated C file and patterns fixed at compile time. Neither
-mode times compilation. Run `python3 bench/profile_miniperl_grep.py` for
+mode times compilation. Run `python3 bench/profile_cfperl_grep.py` for
 thread counts, discovery costs and controlled loop comparisons.
 
 ### Packages and objects
@@ -207,7 +208,7 @@ Methods receive the class name or object as their first argument. Assigning
 an object to another scalar shares the same hash. `ref($c)` gives the
 blessed class name. A subclass can declare a single parent with
 `our @ISA = ("Counter");`. Method lookup checks the receiver's package
-before its parent. [objects.pl](../examples/miniperl/objects.pl) demonstrates
+before its parent. [objects.pl](../examples/cfperl/objects.pl) demonstrates
 overrides, an inherited constructor and chaining. The example runs under
 both CFabric and stock Perl.
 
@@ -279,13 +280,13 @@ documentation that CFabric skips through `=cut`. The CFabric-specific
 and `__DATA__` stop CFabric parsing. There is no POD renderer or `DATA`
 filehandle.
 
-[extern.pl](../examples/miniperl/extern.pl) uses this pattern. The native
+[extern.pl](../examples/cfperl/extern.pl) uses this pattern. The native
 part calls libc, and the Perl fallback uses built-ins. Both commands print
 the same output.
 
 ```sh
-perl examples/miniperl/extern.pl
-./cfabric examples/miniperl/extern.pl
+perl examples/cfperl/extern.pl
+./cfabric examples/cfperl/extern.pl
 ```
 
 ## Targets and limits
@@ -297,9 +298,9 @@ grow on demand. The small console backends use fixed storage for up to
 4,096 mutable elements per array. The DOS target writes an MZ executable.
 
 ```sh
-./cfabric --target=i386-dos -o /tmp/fact.exe examples/miniperl/factorials.pl
-./cfabric --arch=8086 -o /tmp/fact.com examples/miniperl/factorials.pl
-./cfabric --arch=z80 -o /tmp/fact-z80.com examples/miniperl/factorials.pl
+./cfabric --target=i386-dos -o /tmp/fact.exe examples/cfperl/factorials.pl
+./cfabric --arch=8086 -o /tmp/fact.com examples/cfperl/factorials.pl
+./cfabric --arch=z80 -o /tmp/fact-z80.com examples/cfperl/factorials.pl
 ```
 
 Mixed values, hashes, objects, modules, explicit regex tests and shell capture
@@ -317,6 +318,6 @@ typed extern declarations currently require the direct IR path.
 ## Tests
 
 ```sh
-make test-miniperl
-CF_NO_OPT=1 python3 tests/frontends/miniperl/test_miniperl.py
+make test-cfperl
+CF_NO_OPT=1 python3 tests/frontends/cfperl/test_cfperl.py
 ```

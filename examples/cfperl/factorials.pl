@@ -1,4 +1,4 @@
-# A miniperl subset demo: factorials of an array, summed.
+# A cfperl subset demo: factorials of an array, summed.
 sub fact {
     my ($n) = @_;
     if ($n < 2) { return 1; }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The miniperl frontend, end to end: source in, native out.
+"""End-to-end tests for the CFPerl frontend.
 
 Covers the bootstrap subset: scalars, arithmetic, comparisons, strings,
 if/elsif/else, while, for over arrays, subroutines with parameters,
@@ -120,7 +120,7 @@ def check(tmp):
         'for my $n (@a) { $total += $n; } print $total;', "13")
 
     # Exercise mutable array relocations even on hosts with a different ISA.
-    examples = ROOT / "examples/miniperl"
+    examples = ROOT / "examples/cfperl"
     obj = Path(tmp) / "array.o"
     r = compiler("--arch=arm64", "--os=linux", "-c", "-o", obj, Path(tmp) / "array.pl")
     assert r.returncode == 0 and obj.stat().st_size > 0, r.stderr
@@ -176,18 +176,21 @@ def check(tmp):
     run("exit", "print 1;\nexit(3);\n", "1", want_code=3)
 
     # Inline source.
-    r = compiler("--lang=miniperl", "-e",
+    r = compiler("--lang=cfperl", "-e",
                  'my $a = 2; my $b = 3; print $a * $b; print "\\n";')
     assert r.returncode == 0 and r.stdout == "6\n", (r.stdout, r.stderr)
     count += 1
 
     # Language detection by extension and by alias.
-    path = write(tmp, "detect.pl", 'print 7; print "\\n";\n')
-    r = compiler(path)
-    assert r.stdout == "7\n", (r.stdout, r.stderr)
-    r = compiler("--lang=perl", path)
-    assert r.stdout == "7\n", (r.stdout, r.stderr)
-    count += 2
+    source = 'print 7; print "\\n";\n'
+    for ext in (".pl", ".pm"):
+        r = compiler(write(tmp, "detect" + ext, source))
+        assert r.returncode == 0 and r.stdout == "7\n", (ext, r)
+        count += 1
+    for alias in ("perl", "perl5", "miniperl"):
+        r = compiler("--lang=" + alias, "-e", source)
+        assert r.returncode == 0 and r.stdout == "7\n", (alias, r)
+        count += 1
 
     # Verify both streams and EOF in the JIT and a separately linked program.
     def streams(source, data, out, err, status=0):
@@ -339,7 +342,7 @@ def check(tmp):
     generated = Path(tmp) / "mpl_dfa.inc"
     subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,
                     ROOT / "src/frontend/re_dfa.h"], check=True)
-    assert generated.read_bytes() == (ROOT / "src/frontend/miniperl/mpl_dfa.inc").read_bytes()
+    assert generated.read_bytes() == (ROOT / "src/frontend/cfperl/mpl_dfa.inc").read_bytes()
     count += 1
     run("scalar_regex", r"""
         my @patterns = ("foo", "^foo", "a[0-9]+$", "(x|foo)", "foo");
@@ -435,7 +438,7 @@ def check(tmp):
         print "g" if 12 / 3 == 4;
     """, "abcdefg")
     for pattern in ("[z-a]", "[abc", "a**", "(abc", r"\1", "a" * 64 + "+", "(a|b)*a" + "." * 9):
-        r = compiler("--lang=miniperl", "-e", f'print "x" if "abc" =~ /{pattern}/;')
+        r = compiler("--lang=cfperl", "-e", f'print "x" if "abc" =~ /{pattern}/;')
         assert r.returncode != 0 and "invalid regex" in r.stderr, (pattern, r)
         count += 1
 
@@ -648,7 +651,7 @@ def check(tmp):
         ("extern sub f($x: void) -> void;", "invalid extern type"),
         ("extern sub f() -> i32; sub f {return 1;}", "conflicts"),
     ]:
-        r = compiler("--lang=miniperl", "-e", source)
+        r = compiler("--lang=cfperl", "-e", source)
         assert r.returncode != 0 and needle in r.stderr, r.stderr
         count += 1
 
@@ -670,7 +673,7 @@ def check(tmp):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         n = check(tmp)
-    print(f"miniperl: {n} checks passed")
+    print(f"cfperl: {n} checks passed")
     return 0
 
 

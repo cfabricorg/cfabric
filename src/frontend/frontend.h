@@ -44,7 +44,7 @@ typedef enum {
     CF_LANG_WREN,
     CF_LANG_WRENVM,
     CF_LANG_WRENNATIVE,
-    CF_LANG_MINIPERL,
+    CF_LANG_CFPERL,
     CF_LANG_DYNAMO,
     CF_LANG_MICROLUA
 } CfLanguage;
@@ -99,8 +99,8 @@ void lisp_compile_pipeline(const char *source, const char *path);
 void swift_compile_files(const char *const *paths, int count);
 void swift_compile_pipeline(const char *source, const char *path);
 #endif
-#if CF_FRONTEND_MINIPERL
-void mpl_compile_pipeline(const char *source, const char *path);
+#if CF_FRONTEND_CFPERL
+void cfperl_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_RUST
 void rust_compile_pipeline(const char *source, const char *path);

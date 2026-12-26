@@ -1,12 +1,12 @@
-/* miniperl: lexer and parser for the small Perl-5 bootstrap subset.
+/* cfperl: lexer and parser for the small Perl-5 bootstrap subset.
  *
- * The subset covers the parts of miniperl that build scripts rely on:
+ * The subset covers the parts of cfperl that build scripts rely on:
  *   $scalar / @array variables, numbers, double- and single-quoted strings,
  *   if / elsif / else, while, for, sub ... { }, return, my,
  *   arithmetical and comparison operators, print, and calls.
  *
  * Anything outside it is a diagnosed error, never a silent wrong answer. */
-#include "miniperl.h"
+#include "cfperl.h"
 #include "diag.h"
 #include "module_path.h"
 #include "policy.h"
@@ -1285,7 +1285,7 @@ static void mpl_require(MplLex *lex, MplProgram *out, MplModules *modules, unsig
         return;
     }
     if (depth >= 32 || modules->count >= MPL_MAX_FUNCS) mpl_die(line, "module limit exceeded");
-    cf_safe_check_read(key, "MiniPerl module", line);
+    cf_safe_check_read(key, "CFPerl module", line);
     FILE *fp = cf_safe_fopen(key);
     if (!fp) mpl_die(line, "cannot load module '%s'", key);
     long size = fseek(fp, 0, SEEK_END) == 0 ? ftell(fp) : -1;
@@ -1301,12 +1301,12 @@ static void mpl_require(MplLex *lex, MplProgram *out, MplModules *modules, unsig
     modules->files[id] = (MplModule){key, true};
     mpl_parse_file(cf_str(data, got), out, modules, id, depth + 1);
     modules->files[id].loading = false;
-    cf_micro_diag_set_source("miniperl", modules->files[unit].path, lex->start);
+    cf_micro_diag_set_source("cfperl", modules->files[unit].path, lex->start);
     lex->dynamic = lex->objects = true;
 }
 
 static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, unsigned unit, unsigned depth) {
-    cf_micro_diag_set_source("miniperl", modules->files[unit].path, source.ptr);
+    cf_micro_diag_set_source("cfperl", modules->files[unit].path, source.ptr);
     MplLex lex = {.start = source.ptr, .next = source.ptr, .end = source.ptr + source.len, .line = 1};
     lex.package = CF_STR_LIT("main");
     mpl_next(&lex);
