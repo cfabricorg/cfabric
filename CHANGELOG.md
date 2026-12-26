@@ -621,6 +621,27 @@ All notable changes to CFabric are recorded here. The format follows
   Verilator/Yosys class tests; updated Swift docs, roadmap and M10.
 ### Fixed
 
+- **x86-64 Linux kernel bring-up** (see [docs/linux-kernel-boot.md](docs/linux-kernel-boot.md)):
+  a purely CFabric-compiled `allnoconfig` bzImage now boots through
+  scheduler/kthreadd startup into PID 1's initcalls. Fixes along the way:
+  PC32 asm branch/call relocs carrying the −4 addend; `_Generic`
+  controlling-expression rollback of the full synth state (stale
+  `s_var_wire` aliased discarded node ids); `__aligned(N)` no longer
+  truncating through `uint8_t` (256 became 0); symbolic `%c[func]`
+  operands emitting direct calls instead of register-indirect through a
+  clobberable staging register; symbolic `"m"` asm operands encoded
+  RIP-relative in object output (correct inside copied
+  `.altinstr_replacement` sections); writer `chunk_base` using absolute
+  `.text` offsets for plain-text chunks; speculative asm-label symbols
+  for never-emitted chunks no longer shadowing real definitions;
+  `.skip` pad insertion shifting boundary labels by sequence (was
+  producing `instrlen=0` alternative entries that skipped rel32 fixups);
+  `movabs` to r8–r15 using REX.B instead of REX.R; `__cleanup__`
+  (guard unlocks) running on block and return exits instead of being
+  dropped; and stack-slot reuse via a cursor/high-water split so frames
+  no longer grow monotonically across scopes and synth-inlined calls.
+  Regression coverage in `tests/core/test_correctness_fixes.py` (247 checks).
+
 - **C compatibility from Fujitsu compiler-test-suite**: fixed static-local
   induction-variable miscompilation, mixed-type SIMD copy vectorization, and
   unsigned SIMD bound underflow; added K&R function definitions, old-style
