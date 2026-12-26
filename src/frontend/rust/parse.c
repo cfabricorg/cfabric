@@ -5850,13 +5850,22 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
             mb_grow_copy(&out, &olen, &ocap, start, (size_t)(p - start));
             continue;
         }
+        /* A direct constant initializer belongs to the surrounding item,
+         * which still needs its own semicolon after expansion. */
+        const char *previous = p;
+        if (!isspace((unsigned char)*p))
+            while (previous > cur_src && isspace((unsigned char)previous[-1])) previous--;
+        bool initializer = previous > cur_src && previous[-1] == '=';
         const char *select = p;
         if (!strncmp(p, "crate::", 7)) select += 7;
         else if (!strncmp(p, "core::", 6)) select += 6;
         if (!strncmp(select, "cfg_select!", 11)) {
             const char *open = macro_space(select + 11);
             if (macro_close(*open)) {
-                p = macro_cfg_select(open, brace_depth == module_depth, &out, &olen, &ocap);
+                bool item = brace_depth == module_depth && !initializer;
+                p = macro_cfg_select(open, item, &out, &olen, &ocap);
+                if (item && *open != '{' && *macro_space(p) == ';')
+                    p = macro_space(p) + 1;
                 did_expand = true;
                 continue;
             }
@@ -5948,7 +5957,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                                  r->body + r->body_len, &bindings);
                     /* At module scope the semicolon terminates the macro call,
                      * not the generated item. Keep statement terminators. */
-                    if (brace_depth == module_depth && close != '}') {
+                    if (brace_depth == module_depth && !initializer && close != '}') {
                         const char *end = p;
                         while (isspace((unsigned char)*end)) end++;
                         if (*end == ';') p = end + 1;

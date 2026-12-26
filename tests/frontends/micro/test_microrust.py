@@ -1025,6 +1025,14 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        cfg_select!(any() => { fn value() -> i32 { 0 } }
+                    _ => { fn value() -> i32 { 40 } });
+        macro_rules! one { () => { 1 } }
+        const N: i32 = one!();
+        const M: i32 = cfg_select!(any() => 0, _ => 1);
+        fn main() -> i32 { value() + N + M - 42 }
+    """)
+    run_rs("""
         macro_rules! scalar { () => { i32 } }
         macro_rules! def {
             (ty: $ty:ty;) => { fn value() -> $ty { 42 } }
