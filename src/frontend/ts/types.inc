@@ -29,10 +29,17 @@ static void close_type_arguments(TsParser *p) {
 /* Look past generic parameters without consuming relational operators
  * following an identifier such as async. The parser validates the types. */
 static bool generic_parameters_ahead(TsLexer *lex) {
-    unsigned depth = 1;
+    unsigned depth = 1, braces = 0;
     advance(lex);
     while (lex->token.kind) {
-        if (lex->token.kind == ';' || lex->token.kind == TS_AND || lex->token.kind == TS_OR) return false;
+        int kind = lex->token.kind;
+        if (kind == '{') braces++;
+        if (kind == '}') {
+            if (!braces) return false;
+            braces--;
+        }
+        if (!braces && (kind == ';' || kind == TS_AND || kind == TS_OR ||
+                        kind == '+' || kind == '/' || kind == '*' || kind == '%')) return false;
         if (lex->token.kind == '<') depth++;
         if (lex->token.kind == '>' || lex->token.kind == TS_SHR || lex->token.kind == TS_USHR) {
             unsigned count = lex->token.text.len;

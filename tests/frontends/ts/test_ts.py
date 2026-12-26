@@ -1393,6 +1393,11 @@ def test_scalar_objects():
 
 
 def test_classes():
+    run("--lang=ts", "-e", """
+        const read = <T extends {a: number; b: number}>(v: T) => v.a + v.b;
+        const a = 1, b = 2, c = 3;
+        console.log(read({a:5,b:6}), a < b + c && c > (0));
+    """, stdout="11 true\n")
     explicit = """
         function first<T>(value: T): T { return value; }
         class Echo { pick<T>(v: T): T { return v; } }
