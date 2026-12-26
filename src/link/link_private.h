@@ -21,6 +21,7 @@ typedef struct {
     uint8_t     bind;
     uint8_t     type;
     uint8_t     visibility;
+    bool        absolute;
 } CfLinkOutSym;
 
 typedef struct CfLinkImports {

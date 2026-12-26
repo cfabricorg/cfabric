@@ -122,7 +122,7 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
         uint32_t name_off = (uint32_t)strtab.len;
         if (!buf_str(&strtab, s->name)) { snprintf(err, errcap, "link: out of memory"); goto fail; }
         uint8_t info = (uint8_t)((s->bind << 4) | (s->type & 0xf));
-        uint16_t shndx = sec_for_addr(img, s->addr);
+        uint16_t shndx = s->absolute ? CF_LINK_SHN_ABS : sec_for_addr(img, s->addr);
         uint8_t e[24] = {0};
         link_store(e, name_off, 4, be);
         e[is64 ? 4 : 12] = info;

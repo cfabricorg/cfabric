@@ -534,16 +534,16 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
 
     /* 8. Symbol table for the output (locals first, then globals). */
     CfLinkOutSym *outs = NULL; uint32_t nouts = 0, couts = 0;
-    #define ADD_OUT(nm, ad, sz, bd, ty, vis) do { \
+    #define ADD_OUT(nm, ad, sz, bd, ty, vis, absval) do { \
         if (nouts == couts) { couts = couts ? couts * 2 : 64; outs = realloc(outs, couts * sizeof(*outs)); } \
         outs[nouts].name = (nm); outs[nouts].addr = (ad); outs[nouts].size = (sz); \
-        outs[nouts].bind = (bd); outs[nouts].type = (ty); outs[nouts].visibility = (vis); nouts++; } while (0)
+        outs[nouts].bind = (bd); outs[nouts].type = (ty); outs[nouts].visibility = (vis); outs[nouts].absolute = (absval); nouts++; } while (0)
     for (uint32_t mi = 0; mi < count; mi++)
         for (uint32_t si = 0; si < mods[mi].symbol_count; si++) {
             CfLinkSymbol *s = &mods[mi].symbols[si];
             if (s->bind != CF_LINK_LOCAL || !s->defined || !s->name[0]) continue;
             if (s->type == CF_LINK_SECTION || s->type == CF_LINK_FILE) continue;
-            ADD_OUT(s->name, s->resolved, s->size, s->bind, s->type, s->visibility);
+            ADD_OUT(s->name, s->resolved, s->size, s->bind, s->type, s->visibility, s->shndx == CF_LINK_SHN_ABS);
         }
     for (uint32_t mi = 0; mi < count; mi++)
         for (uint32_t si = 0; si < mods[mi].symbol_count; si++) {
@@ -552,18 +552,21 @@ bool cf_link_run(CfLinkModule *mods, uint32_t count, const CfLinkOptions *opts,
             if (machine == CF_LINK_EM_S390) {
                 int gi = glob_find(s->name);
                 if (gi >= 0 && g_glob[gi].module == (int)mi && g_glob[gi].sym == (int)si)
-                    ADD_OUT(s->name, s->resolved, g_glob[gi].size, s->bind, s->type, s->visibility);
+                    ADD_OUT(s->name, s->resolved, g_glob[gi].size, s->bind, s->type, s->visibility, s->shndx == CF_LINK_SHN_ABS);
                 continue;
             }
+            int winner = glob_find(s->name);
+            if (winner >= 0 && (g_glob[winner].is_defsym ||
+                g_glob[winner].module != (int)mi || g_glob[winner].sym != (int)si)) continue;
             bool dup = false;
             for (uint32_t k = 0; k < nouts; k++)
                 if (outs[k].bind != CF_LINK_LOCAL && strcmp(outs[k].name, s->name) == 0) { dup = true; break; }
-            if (!dup) ADD_OUT(s->name, s->resolved, s->size, s->bind, s->type, s->visibility);
+            if (!dup) ADD_OUT(s->name, s->resolved, s->size, s->bind, s->type, s->visibility, s->shndx == CF_LINK_SHN_ABS);
         }
     for (uint32_t i = 0; i < opts->ndefsyms; i++) {
         int gi = glob_find(opts->defsyms[i].name);
         if (gi >= 0 && g_glob[gi].resolvable)
-            ADD_OUT(opts->defsyms[i].name, g_glob[gi].addr, 0, CF_LINK_GLOBAL, CF_LINK_NOTYPE, 0);
+            ADD_OUT(opts->defsyms[i].name, g_glob[gi].addr, 0, CF_LINK_GLOBAL, CF_LINK_NOTYPE, 0, true);
     }
     #undef ADD_OUT
 
