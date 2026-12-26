@@ -1141,6 +1141,25 @@ print(Tools.base.value)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_integer_shifts():
+    source = """let max: UInt = UInt.max
+let mask: UInt = 1 << 63
+print(mask, mask >> 63, max >> 1)
+print(1 << 4, 3 * 1 << 2, 1 + 1 << 3)
+print(-8 >> 2, -8 >> 64, 1 << 65, 16 << -2, 4 >> -1)
+func shift(_ n: Int, _ amount: Int) -> Int { n >> amount }
+print(shift(-8, 63), shift(-8, 64), shift(-8, -2))
+print(max << UInt.max, -7 >> UInt.max)
+"""
+    expected = ("9223372036854775808 1 9223372036854775807\n16 12 9\n"
+                "-2 -1 0 4 8\n-1 -1 -32\n0 -1\n")
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for bad in ("true << 1", "3 >> 1.5", "1 << 2 << 3", "1 < < 3"):
+        r = compiler("--lang=swift", "-e", "print(" + bad + ")")
+        assert r.returncode != 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_numeric_literals():
     source = """enum Policy {
     private static let maximumBytes = 4_096
@@ -2438,6 +2457,7 @@ def run_fast_tier(s2_cases):
     check_static_strings()
     check_static_arrays()
     check_static_constructors()
+    check_integer_shifts()
     check_numeric_literals()
     check_double_arithmetic()
     check_long_strings()

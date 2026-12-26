@@ -78,7 +78,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
     if (p->imports_foundation && !strcmp(name, "NSLock"))
         return sw_type_intern(p, SW_T_LOCK, 0, 0);
     if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
-    if (!strcmp(name, "UInt64")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
+    if (!strcmp(name, "UInt64") || !strcmp(name, "UInt")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     for (int i = 0; i < p->enum_count; i++)
@@ -496,7 +496,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         uint16_t fp = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
         return (SwVal){.type = want, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
     }
-    if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal > 0) {
+    if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && (v.integer_literal > 0 || v.shifted_literal)) {
         v.type = want;
         return v;
     }

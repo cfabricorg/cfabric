@@ -6,6 +6,7 @@
 /* --- expressions --------------------------------------------------------- */
 
 int sw_precedence(const char *op) {
+    if (!strcmp(op, "<<") || !strcmp(op, ">>")) return 8;
     if (!strcmp(op, "||")) return 1;
     if (!strcmp(op, "&&")) return 2;
     if (!strcmp(op, "==") || !strcmp(op, "!=") ||
@@ -2001,7 +2002,7 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
             return sw_decimal_int(p, line);
-        if (!strcmp(tok.text, "UInt64") && sw_accept_sym(p, ".")) {
+        if ((!strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID ||
                 (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
                 sw_die(line, "expected UInt64.min or UInt64.max");
@@ -2887,8 +2888,34 @@ SwVal sw_unary(SwiftParser *p) {
 
 
 
+/* Swift reverses direction for negative counts and saturates oversized
+ * shifts. Mask the hardware count even when the result will be discarded. */
+static SwVal sw_shift(SwiftParser *p, SwVal value, SwVal count, int left, int line) {
+    int uns = value.type >= 0 && p->types[value.type].kind == SW_T_UINT64;
+    int count_uns = count.type >= 0 && p->types[count.type].kind == SW_T_UINT64;
+    if ((!uns && value.type != SW_TYPE_INT) || (!count_uns && count.type != SW_TYPE_INT))
+        sw_die(line, "shift requires integer operands");
+    uint16_t x = value.w[0], n = count.w[0], zero = sw_const(0);
+    uint16_t neg = count_uns ? zero :
+        sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, n, zero, WIRE_NONE, 0);
+    uint16_t opposite = sw_node(OP_SUB, FLAG_PURE, 0, zero, n, WIRE_NONE, 0);
+    uint16_t mag = sw_node(OP_MUX, FLAG_PURE, 0, opposite, n, neg, 0);
+    uint16_t large = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS, mag, sw_const(64), WIRE_NONE, 0);
+    uint16_t amount = sw_node(OP_AND, FLAG_PURE, 0, mag, sw_const(63), WIRE_NONE, 0);
+    uint16_t l = sw_node(OP_SHL, FLAG_PURE, 0, x, amount, WIRE_NONE, 0);
+    uint16_t r = sw_node(uns ? OP_LSR : OP_ASR, FLAG_PURE, 0, x, amount, WIRE_NONE, 0);
+    uint16_t sign = uns ? zero : sw_node(OP_ASR_IMM, FLAG_PURE, 63, x, WIRE_NONE, WIRE_NONE, 0);
+    l = sw_node(OP_MUX, FLAG_PURE, 0, zero, l, large, 0);
+    r = sw_node(OP_MUX, FLAG_PURE, 0, sign, r, large, 0);
+    uint16_t result = sw_node(OP_MUX, FLAG_PURE, 0, left ? r : l, left ? l : r, neg, 0);
+    return (SwVal){.type = value.type, .n = 1, .w = {result},
+                   .shifted_literal = value.integer_literal > 0};
+}
+
 SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
                        int line) {
+    if (!strcmp(op, "<<") || !strcmp(op, ">>"))
+        return sw_shift(p, left, right, op[0] == '<', line);
     int has_opt_operand = sw_is_optional(p, left.type) ||
                           sw_is_optional(p, right.type) ||
                           left.type == -1 || right.type == -1;
@@ -3198,11 +3225,22 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
     SwVal left = sw_unary(p);
+    int shifted = 0;
     for (;;) {
         if (p->lex.t.kind != SW_SYM) break;
-        int prec = sw_precedence(p->lex.t.text);
-        if (prec < minprec) break;
+        /* Combine adjacent angle brackets only in expressions. Nested
+         * generic type arguments still see separate closing tokens. */
         SwToken op = p->lex.t;
+        int shift = (op.text[0] == '<' || op.text[0] == '>') && !op.text[1] &&
+                    p->lex.src[p->lex.pos] == op.text[0];
+        if (shift) op.text[1] = op.text[0];
+        int prec = sw_precedence(op.text);
+        if (prec < minprec) break;
+        if (shift) {
+            if (shifted) sw_die(op.line, "consecutive shifts require parentheses");
+            p->lex.pos++;
+        }
+        shifted = shift;
         sw_next(&p->lex);
         if (!strcmp(op.text, "&&") || !strcmp(op.text, "||")) {
             left = sw_short_circuit(p, left, op.text, prec, op.line);

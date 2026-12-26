@@ -75,7 +75,10 @@ Integer literals accept decimal, binary (`0b`), octal (`0o`) and hexadecimal
 (`0x`) digits up to `Int.max`. Integer and decimal `Double` literals accept
 underscore separators, including in the fraction and exponent.
 Decimal `Int(String)` returns nil on invalid input or signed 64-bit overflow.
-The `UInt64` subset includes `min`, `max`, unsigned division, remainder,
+The frontend uses the same 64-bit representation for `UInt` and `UInt64`.
+Integer shifts (`<<`, `>>`) reverse direction for negative counts. Shifting
+by 64 or more drops all original bits, preserving the sign for signed
+right shifts. The `UInt64` subset includes `min`, `max`, unsigned division, remainder,
 comparisons and decimal printing. Numeric literal syntax is still limited
 to the nonnegative signed 64-bit range before applying unary minus.
 Integer ranges support `contains`, and ternary expressions evaluate only the
