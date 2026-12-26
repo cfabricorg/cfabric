@@ -4090,7 +4090,9 @@ static int do_build(const CfPkgManifest *manifest,
              target_dir, target->name, profile->name, base_name, fp_key_mode);
     /* The compiler resolves .pc files and their transitive requirements.
      * Their contents and search paths are outside the source fingerprint. */
-    int cache_hit = !pkg_count && fingerprint_file_matches(fp_path, fingerprint);
+    const char *rust_src = getenv("CFABRIC_RUST_SRC");
+    int external_inputs = pkg_count || (rust_src && *rust_src && !strcmp(manifest->language, "rust"));
+    int cache_hit = !external_inputs && fingerprint_file_matches(fp_path, fingerprint);
     if (cache_hit && !check_only && !cfpkg_is_regular_file(artifact))
         cache_hit = 0;
     if (cache_hit) {
@@ -4155,7 +4157,7 @@ static int do_build(const CfPkgManifest *manifest,
         return status;
     }
     size_t fp_dir_len = strlen(target_dir) + 32;
-    char *fp_dir = pkg_count ? NULL : (char *)malloc(fp_dir_len);
+    char *fp_dir = external_inputs ? NULL : (char *)malloc(fp_dir_len);
     if (fp_dir) {
         snprintf(fp_dir, fp_dir_len, "%s/cfg/fingerprints", target_dir);
         if (cfpkg_mkdir_p(fp_dir, error, sizeof(error)) == 0) {

@@ -626,6 +626,32 @@ def test_external_toolchains():
         assert res.returncode == 0 and not (cmake / "build/cfabric").exists()
 
 
+def test_rust_source_sysroot():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        lib = root / "rust library"
+        env = dict(os.environ, CFABRIC_RUST_SRC=str(lib))
+        write_project(root, simple_manifest(),
+                      "use std::answer;\nfn main() -> i32 { answer() - 42 }\n")
+        result = run(["check"], root, env)
+        assert result.returncode and "missing Rust core source" in result.stderr, result
+        for name in ("core", "alloc", "std"):
+            (lib / name / "src").mkdir(parents=True)
+        core = lib / "core/src/lib.rs"
+        core.write_text("extern crate self as local;\n"
+                        "pub fn r#type() -> i32 { 40 }\n"
+                        "pub fn base() -> i32 { local::r#type() }\n")
+        (lib / "alloc/src/lib.rs").write_text(
+            "use core::base;\npub fn bump() -> i32 { base() + 1 }\n")
+        (lib / "std/src/lib.rs").write_text(
+            "use alloc::bump;\npub fn answer() -> i32 { bump() + 1 }\n")
+        result = run(["run"], root, env)
+        assert result.returncode == 0, result
+        core.write_text("pub fn base() -> i32 { 41 }\n")
+        result = run(["run"], root, env)
+        assert result.returncode == 1 and "Compiling" in result.stderr, result
+
+
 def test_path_dependencies_and_crate_namespaces():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -3754,6 +3780,7 @@ def main():
         test_cargo_toolchain,
         test_make_toolchain,
         test_external_toolchains,
+        test_rust_source_sysroot,
         test_path_dependencies_and_crate_namespaces,
         test_check_features,
         test_test_harness,

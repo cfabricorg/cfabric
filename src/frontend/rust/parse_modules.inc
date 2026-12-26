@@ -795,6 +795,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "crate")) {
                 madv(&lex);
                 RsTok cname = mexpect_tok(&lex, RS_TOK_ID, "crate name");
+                int is_self = mg_text_eq(cname.text, cname.text_len, "self");
                 int is_core = mg_text_eq(cname.text, cname.text_len, "core");
                 int is_alloc = mg_text_eq(cname.text, cname.text_len, "alloc");
                 if (is_alloc && (g_cf.cli_flags & CLI_VERILOG)) {
@@ -802,14 +803,21 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                         cname.span.line, cname.span.col,
                         "extern crate alloc is not supported with --verilog");
                 }
-                if (!is_core && !is_alloc &&
+                if (!is_self && !is_core && !is_alloc &&
                     mg_find_crate(cname.text, cname.text_len) < 0) {
                     cf_micro_diag_error_at(cname.span.line, cname.span.col,
                                            "unknown extern crate '%.*s'",
                                            (int)cname.text_len, cname.text);
                 }
                 if (mmatch(&lex, RS_TOK_AS)) {
-                    (void)mexpect_tok(&lex, RS_TOK_ID, "crate alias");
+                    RsTok alias = mexpect_tok(&lex, RS_TOK_ID, "crate alias");
+                    if (is_self && !mg_text_eq(alias.text, alias.text_len, "_"))
+                        mg_add_decl(mod, module_id, alias.text, alias.text_len,
+                                    RS_MG_ITEM_MODULE, vis, alias.span.line, alias.span.col,
+                                    mg_crate_root_module(mg_module_crate(module_id)));
+                } else if (is_self) {
+                    cf_micro_diag_error_at(cname.span.line, cname.span.col,
+                                           "extern crate self requires an alias");
                 }
                 mexpect_tok(&lex, RS_TOK_SEMI, "';' after extern crate");
                 continue;

@@ -233,13 +233,22 @@ void rs_lex_next(RsLexer *lex) {
         return;
     }
 
+    /* Raw identifiers keep the full source span but the name excludes r#. */
+    int raw_id = c == 'r' && lex_peek_at(lex, 1) == '#' &&
+                 (isalpha((unsigned char)lex_peek_at(lex, 2)) ||
+                  lex_peek_at(lex, 2) == '_');
+    if (raw_id) {
+        lex_advance(lex);
+        lex_advance(lex);
+        tok.text += 2;
+    }
     if (isalpha((unsigned char)c) || c == '_') {
         while (isalnum((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') {
             lex_advance(lex);
         }
-        tok.text_len = lex->pos - tok.span.pos;
-        tok.span.len = tok.text_len;
-        tok.kind = lex_keyword(tok.text, tok.text_len);
+        tok.span.len = lex->pos - tok.span.pos;
+        tok.text_len = tok.span.len - (raw_id ? 2 : 0);
+        tok.kind = raw_id ? RS_TOK_ID : lex_keyword(tok.text, tok.text_len);
         lex->cur = tok;
         return;
     }

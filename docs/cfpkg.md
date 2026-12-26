@@ -198,6 +198,28 @@ Other backends check the library without emitting an object.
 `cfpkg test --lib` compiles and runs the library's unit tests separately.
 `cfpkg run` requires a binary.
 
+### External Rust source libraries (experimental)
+
+Set `CFABRIC_RUST_SRC` to an absolute path to the Rust source tree's
+`library` directory. For example, with rust-src already installed:
+
+```sh
+CFABRIC_RUST_SRC="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/src/rust/library" cfpkg check
+```
+
+The native Rust provider adds `core/src/lib.rs`, then `alloc/src/lib.rs`
+and `std/src/lib.rs` if present, in that order. Each layer can import
+earlier layers. The package and its dependencies can import these crates.
+CFabric reads their sources as part of the same compilation. Neither Cargo
+nor rustc is invoked. Unset the variable to use the default virtual crates.
+Builds with external sources bypass the artifact cache so edits to external
+modules are visible immediately.
+
+This only supplies source resolution. The frontend cannot yet compile
+the full upstream Rust 1.95 library or resolve its external dependencies.
+To exercise an unmodified upstream module in isolation, run
+`python3 tests/cfpkg/rust_src.py /absolute/path/to/library` from this repository.
+
 ### Rust packages requiring the standard library
 
 CFabric is the default compiler. For a Rust package with a matching

@@ -58,6 +58,44 @@ static int rust_validate(const CfPkgManifest *manifest, int test_mode,
     return 0;
 }
 
+/* An explicit source sysroot replaces the virtual crates. Only include
+ * layers present in the tree, in dependency order. */
+static int append_sysroot(TextBuf *buf, const CfPkgPackageGraph *graph,
+                          char *error, size_t error_size) {
+    const char *root = getenv("CFABRIC_RUST_SRC");
+    if (!root || !*root) return 0;
+    if (*root != '/' || strpbrk(root, "\r\n")) {
+        snprintf(error, error_size, "CFABRIC_RUST_SRC must be an absolute library directory");
+        return -1;
+    }
+    const char *names[] = {"core", "alloc", "std"};
+    for (size_t i = 0; i < 3; i++) {
+        char path[CFPKG_PATH_MAX];
+        int n = snprintf(path, sizeof(path), "%s/%s/src/lib.rs", root, names[i]);
+        if (n < 0 || (size_t)n >= sizeof(path)) {
+            snprintf(error, error_size, "Rust source path too long");
+            return -1;
+        }
+        if (!cfpkg_is_regular_file(path)) {
+            if (i > 0) break;
+            snprintf(error, error_size, "missing Rust core source: %s", path);
+            return -1;
+        }
+        text_append(buf, "crate %s %s\n", names[i], path);
+        for (size_t j = 0; j < i; j++)
+            text_append(buf, "dep %s %s\n", names[i], names[j]);
+        for (size_t j = 0; j < graph->node_count; j++) {
+            const char *name = graph->nodes[j].crate_name;
+            if (!strcmp(name, names[i])) {
+                snprintf(error, error_size, "duplicate sysroot crate '%s'", name);
+                return -1;
+            }
+            text_append(buf, "dep %s %s\n", name, names[i]);
+        }
+    }
+    return 0;
+}
+
 static int write_crate_graph(const CfPkgPackageGraph *graph,
                              const char *path, char *error,
                              size_t error_size) {
@@ -78,6 +116,10 @@ static int write_crate_graph(const CfPkgPackageGraph *graph,
         for (size_t j = 0; j < node->dep_count; j++)
             text_append(&buf, "dep %s %s\n", node->crate_name,
                         node->dep_names[j]);
+    }
+    if (append_sysroot(&buf, graph, error, error_size) != 0) {
+        free(buf.data);
+        return -1;
     }
     if (buf.failed) {
         free(buf.data);
