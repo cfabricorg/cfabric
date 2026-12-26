@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:392` exceeds the 32-enum limit with a nested `CodingKeys` declaration. |
+| MaiCore | 147 | `AgentModels.swift:415` references `ToolResultImportance` before its declaration in `Tooling.swift`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -75,7 +75,7 @@ also rejects extensions on a known actor.
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
-   allow 1,024 interned types, 512 structs, 32 enums, four actor types and
+   allow 1,024 interned types, 512 structs, 256 enums, four actor types and
    1,024 free or static functions per unit. MaiCore alone has over 250 struct
    declarations in the source before conditional compilation. The REPL
    also needs growing collections, long strings and managed lifetimes for

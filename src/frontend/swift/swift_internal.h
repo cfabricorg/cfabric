@@ -507,7 +507,7 @@ typedef struct {
     SwInitializer *initializers;
     int initializer_count;
     int enum_count;
-    SwEnum enums[SW_MAX_ENUMS];
+    SwEnum *enums;
     int class_count;
     SwClass classes[SW_MAX_CLASSES];
     int protocol_count;

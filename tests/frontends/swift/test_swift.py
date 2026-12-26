@@ -812,6 +812,14 @@ print(tokens == [Token.text("two"), Token.number(2)])
     assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
 
 
+def check_enum_capacity():
+    source = "".join(f"enum E{i}: String {{ case value{i} }}\n" for i in range(256))
+    r = compiler("--lang=swift", "-e", source + "print(E0.value0.rawValue, E255.value255.rawValue)")
+    assert r.returncode == 0 and r.stdout == "value0 value255\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "enum Overflow { case extra }")
+    assert r.returncode > 0 and "too many enums" in r.stderr, r.stderr
+
+
 def check_package_access():
     source = """package struct Tool {
     package static let limit = 64
@@ -2703,6 +2711,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
     check_enum_initializers()
+    check_enum_capacity()
     check_package_access()
     check_json_any()
     check_recursive_equality()
