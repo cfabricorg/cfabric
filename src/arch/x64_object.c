@@ -2029,8 +2029,8 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *file, CfElfSectionInf
     for (size_t i = 0; i < cf_object_ref_count(); i++) {
         enum CfObjectTarget kind;
         uint32_t off, target, sym = 0, type = R_X86_64_PC32;
-        int64_t addend = -4;
-        cf_object_ref_get(i, &off, &kind, &target, NULL);
+        int64_t addend = -4, ref_addend = 0;
+        cf_object_ref_get_ex(i, &off, &kind, &target, NULL, &ref_addend);
         if ((uint64_t)off + 7 > g_cf.jit_len) cf_die(0, "invalid x86-64 text relocation");
         uint32_t src_core = x64elf_core_at_offset(obj, off);
         if (src_core == UINT32_MAX) cf_die(0, "x86-64 text relocation outside any function");
@@ -2104,6 +2104,46 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *file, CfElfSectionInf
             sym = x64elf_extern(obj, target);
             type = R_X86_64_GOTPC32_TLSDESC;
             break;
+        case CF_OBJ_CORE_ABS64:
+            addend = ref_addend;
+            if (!g_cf.cores[target].is_defined) {
+                const char *nm = g_cf.cores[target].name;
+                for (uint32_t i2 = 0; i2 < g_cf.extern_count && !sym; i2++)
+                    if (!strcmp(x64_extern_name(&g_cf.externs[i2]), nm))
+                        sym = x64elf_extern(obj, i2);
+                if (!sym)
+                    sym = x64elf_symbol(obj, nm, SHN_UNDEF, STB_GLOBAL,
+                                        STT_FUNC, VIS_DEFAULT, 0, 0);
+            } else if (obj->core_custom[target]) {
+                sym = obj->cores[target];
+                if (!sym) { sym = obj->core_secidx[target]; addend = ref_addend + (int64_t)obj->core_secoff[target]; }
+                else addend = ref_addend;
+            } else {
+                sym = obj->cores[target];
+                addend = ref_addend;
+            }
+            if (sym) type = R_X86_64_64;
+            break;
+        case CF_OBJ_EXTERN_ABS64:
+            sym = x64elf_extern(obj, target);
+            addend = ref_addend;
+            type = R_X86_64_64;
+            break;
+        case CF_OBJ_GLOBAL_ABS64: {
+            uint32_t gid = x64elf_global_at_offset(obj, target);
+            if (gid == UINT32_MAX) cf_die(0, "x86-64 global relocation outside any object");
+            uint32_t def = cf_global_definition(gid);
+            if (obj->glob_custom[gid]) {
+                sym = obj->glob_secidx[gid];
+                addend = ref_addend + (int64_t)obj->glob_secoff[gid] +
+                         (int64_t)(target - g_cf.globals[gid].data_off);
+            } else {
+                sym = obj->globals[def];
+                addend = ref_addend + (int64_t)(target - g_cf.globals[gid].data_off);
+            }
+            type = R_X86_64_64;
+            break;
+        }
         }
         if (!sym) cf_die(0, "missing x86-64 symbol at text offset %u", off);
         uint8_t *text = file + sec[dest ? dest->idx : X_TEXT].offset;
@@ -2112,7 +2152,9 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *file, CfElfSectionInf
         /* A GOT slot holds the address. Load it with MOV instead of LEA. */
         if (type == R_X86_64_GOTPCREL || type == R_X86_64_GOTTPOFF)
             text[map_off + 1] = 0x8b;
-        *rel = (Elf64_Rela){map_off + 3, ELF64_R_INFO(sym, type), addend};
+        *rel = (Elf64_Rela){(type == R_X86_64_64 && (kind == CF_OBJ_CORE_ABS64 || kind == CF_OBJ_GLOBAL_ABS64 || kind == CF_OBJ_EXTERN_ABS64))
+                                ? map_off : map_off + 3,
+                            ELF64_R_INFO(sym, type), addend};
     }
 }
 

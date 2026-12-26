@@ -162,6 +162,7 @@ typedef struct {
     uint32_t offset, target;
     enum CfObjectTarget kind;
     unsigned reg;
+    int64_t addend;
 } ObjectRef;
 
 static ObjectRef *s_refs;
@@ -171,7 +172,8 @@ void cf_object_reset_refs(void) {
     s_ref_count = 0;
 }
 
-void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t target, unsigned reg) {
+void cf_object_add_ref_ex(uint32_t offset, enum CfObjectTarget kind, uint32_t target,
+                            unsigned reg, int64_t addend) {
     if (s_ref_count == s_ref_capacity) {
         size_t capacity = s_ref_capacity ? s_ref_capacity * 2 : 128;
         ObjectRef *refs = realloc(s_refs, capacity * sizeof(*refs));
@@ -179,24 +181,35 @@ void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t targe
         s_refs = refs;
         s_ref_capacity = capacity;
     }
-    s_refs[s_ref_count++] = (ObjectRef){offset, target, kind, reg};
+    s_refs[s_ref_count++] = (ObjectRef){offset, target, kind, reg, addend};
+}
+
+void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t target, unsigned reg) {
+    cf_object_add_ref_ex(offset, kind, target, reg, 0);
 }
 
 size_t cf_object_ref_count(void) { return s_ref_count; }
 
-void cf_object_ref_get(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
-                       uint32_t *target, unsigned *reg) {
+void cf_object_ref_get_ex(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
+                           uint32_t *target, unsigned *reg, int64_t *addend) {
     if (index >= s_ref_count) {
         if (offset) *offset = 0;
         if (kind) *kind = CF_OBJ_CORE;
         if (target) *target = 0;
         if (reg) *reg = 0;
+        if (addend) *addend = 0;
         return;
     }
     if (offset) *offset = s_refs[index].offset;
     if (kind) *kind = s_refs[index].kind;
     if (target) *target = s_refs[index].target;
     if (reg) *reg = s_refs[index].reg;
+    if (addend) *addend = s_refs[index].addend;
+}
+
+void cf_object_ref_get(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
+                       uint32_t *target, unsigned *reg) {
+    cf_object_ref_get_ex(index, offset, kind, target, reg, NULL);
 }
 
 typedef struct {

@@ -18,15 +18,20 @@ enum CfObjectTarget {
     CF_OBJ_CORE, CF_OBJ_GLOBAL, CF_OBJ_STRING, CF_OBJ_EXTERN,
     CF_OBJ_TLS_GLOBAL, CF_OBJ_TLS_EXTERN,
     CF_OBJ_TLSGD_GLOBAL, CF_OBJ_TLSGD_EXTERN,
-    CF_OBJ_TLSDESC_GLOBAL, CF_OBJ_TLSDESC_EXTERN
+    CF_OBJ_TLSDESC_GLOBAL, CF_OBJ_TLSDESC_EXTERN,
+    CF_OBJ_CORE_ABS64, CF_OBJ_GLOBAL_ABS64, CF_OBJ_EXTERN_ABS64
 };
 
 uint32_t cf_elf32_tls_resolver(void);
 void cf_object_reset_refs(void);
 void cf_object_add_ref(uint32_t offset, enum CfObjectTarget kind, uint32_t target, unsigned reg);
+void cf_object_add_ref_ex(uint32_t offset, enum CfObjectTarget kind, uint32_t target,
+                          unsigned reg, int64_t addend);
 size_t cf_object_ref_count(void);
 void cf_object_ref_get(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
                        uint32_t *target, unsigned *reg);
+void cf_object_ref_get_ex(size_t index, uint32_t *offset, enum CfObjectTarget *kind,
+                          uint32_t *target, unsigned *reg, int64_t *addend);
 bool cf_arm64_stage_macho_executable(const char *path, const char *identifier, char *stage);
 bool cf_object_write_asm(FILE *out, bool macho);
 

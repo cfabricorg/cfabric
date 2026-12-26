@@ -531,6 +531,22 @@ static void x_object_addr(int dst, enum CfObjectTarget kind, uint32_t target) {
     e32(0);
 }
 
+/* Absolute symbol address as an immediate (link-time constant), for
+ * `symbol +/- const` folds early-boot code relies on: a RIP-relative
+ * lea would yield the physical address when running unpaged. */
+static void x_object_abs64(int dst, enum CfObjectTarget kind, uint32_t target, int64_t addend) {
+    rex(true, dst, 0, 0);
+    eb((uint8_t)(0xB8u + (dst & 7)));
+    cf_object_add_ref_ex(s_off, kind, target, (unsigned)dst, addend);
+    e64(0);
+}
+
+static int64_t x_const_wire_value(uint16_t w) {
+    if (w == WIRE_NONE) return 0;
+    const Node *cn = &g_cf.nodes[w];
+    return cn->op == OP_CONST && !(cn->flags & FLAG_FLOAT) ? g_cf.consts[cn->imm] : 0;
+}
+
 /* Functions of one ELF object share a contiguous .text unless each gets its own
  * section, so a call to one that cannot be interposed needs no relocation.
  * Mach-O output is split into atoms by its linker and keeps symbolic calls. */
@@ -540,6 +556,9 @@ static bool x64_direct_core(uint32_t target) {
     (void)target;
     return false;
 #else
+    /* Custom-section cores are copied into their own sections by the
+     * writer, so jit_buf displacements to/from them do not survive. */
+    if (g_cf.cores[target].section) return false;
     return g_cf.target_os != CF_OS_DARWIN && !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
            g_cf.cores[target].is_defined && !cf_preemptible_function(&g_cf.cores[target]);
 #endif
@@ -1378,7 +1397,8 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
                 rex(false, 0, 0, r); eb((uint8_t)(0x58 + (r & 7)));
             }
             if (!s_cur_x64_frameless) eb(0x5D);
-            if (!x64_direct_core((uint32_t)cn->imm)) {
+            if (!x64_direct_core((uint32_t)cn->imm) ||
+                (s_cur_x64_core_idx >= 0 && g_cf.cores[s_cur_x64_core_idx].section)) {
                 x_object_addr(X_R11, CF_OBJ_CORE, (uint32_t)cn->imm);
                 rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(4, X_R11);
             } else {
@@ -1390,7 +1410,8 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
     }
 
     if (cn->op == OP_CORE_CALL) {
-        if (!x64_direct_core((uint32_t)cn->imm)) {
+        if (!x64_direct_core((uint32_t)cn->imm) ||
+            (s_cur_x64_core_idx >= 0 && g_cf.cores[s_cur_x64_core_idx].section)) {
             x_object_addr(X_R11, CF_OBJ_CORE, (uint32_t)cn->imm);
             rex(false, 0, 0, X_R11); eb(0xFF); modrm_rr(2, X_R11);
         } else {
@@ -2964,7 +2985,10 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_GLOB_ADDR: {
             int rd = dst_xint(n, X_RAX);
-            if ((s_win64 || s_image) && !x64_native_object()) {
+            if (n->aux == 2 && x64_native_object()) {
+                x_object_abs64(rd, CF_OBJ_GLOBAL_ABS64, (uint32_t)n->imm,
+                               x_const_wire_value(n->in1));
+            } else if ((s_win64 || s_image) && !x64_native_object()) {
                 uint32_t off = (uint32_t)n->imm + (cf_link_active() ? g_cf.data_base : 0u);
                 x_mov_fixup64(rd, XFIX_ABS_DATA, off);
                 if (s_win64 && cf_link_active() && !n->aux) {
@@ -3008,7 +3032,13 @@ static void emit_one_core_x64(IPCore *core) {
         }
         case OP_CORE_ADDR: {
             int rd = dst_xint(n, X_RAX);
-            if (n->aux == 1) {
+            if (n->aux == 2 && x64_native_object()) {
+                x_object_abs64(rd, CF_OBJ_CORE_ABS64, (uint32_t)n->imm,
+                               x_const_wire_value(n->in1));
+            } else if (n->aux == 3 && x64_native_object()) {
+                x_object_abs64(rd, CF_OBJ_EXTERN_ABS64, (uint32_t)n->imm,
+                               x_const_wire_value(n->in1));
+            } else if (n->aux == 1) {
                 x_mov_extern(rd, &g_cf.externs[n->imm]);
             } else if (x64_native_object()) {
                 x_object_addr(rd, CF_OBJ_CORE, (uint32_t)n->imm);

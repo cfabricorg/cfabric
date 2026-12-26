@@ -4715,6 +4715,36 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
         ExprVal ptr = ty_is_ptr_or_arr(lhs.type) ? lhs : rhs;
         ExprVal idx = ty_is_ptr_or_arr(lhs.type) ? rhs : lhs;
         uint32_t esz = cf_type_size(cf_deref_type(ptr.type));
+        /* `&sym +/- const` in native-object x86-64 mode: fold to an
+         * absolute materialization (movabs + ABS64 reloc) so the value
+         * is the link-time address +/- const.  A RIP-relative lea plus
+         * a runtime add/sub gives the wrong value when the code runs
+         * at a different address than linked (early boot code such as
+         * __startup_64 computing _text - __START_KERNEL_map). */
+        if (cf_abi_arch() == ARCH_X64 && (g_cf.cli_flags & CLI_HOSTED_OBJ) &&
+            !(g_cf.cli_flags & CLI_SHARED) && esz >= 1 &&
+            (op == TOK_PLUS || ty_is_ptr_or_arr(lhs.type))) {
+            uint16_t pw = ptr.wire;
+            for (uint32_t steps = 0; pw != WIRE_NONE && pw < g_cf.node_count &&
+                                     g_cf.nodes[pw].op == OP_COPY; ) {
+                if (++steps > g_cf.node_count) break;
+                pw = g_cf.nodes[pw].in0;
+            }
+            int64_t cval = 0;
+            if (pw != WIRE_NONE && pw < g_cf.node_count &&
+                ((g_cf.nodes[pw].op == OP_GLOB_ADDR && g_cf.nodes[pw].aux == 0) ||
+                 (g_cf.nodes[pw].op == OP_CORE_ADDR && g_cf.nodes[pw].aux <= 1)) &&
+                synth_const_wire_value(idx.wire, &cval, 0)) {
+                uint64_t bytes = (uint64_t)cval * (uint64_t)esz;
+                int64_t ad = op == TOK_PLUS ? (int64_t)bytes : -(int64_t)bytes;
+                uint16_t cw = emit_const_int(ad);
+                uint16_t w = emit_node(g_cf.nodes[pw].op, FLAG_PURE,
+                                       (g_cf.nodes[pw].op == OP_CORE_ADDR && g_cf.nodes[pw].aux == 1) ? 3 : 2,
+                                       WIRE_NONE, cw, WIRE_NONE, g_cf.nodes[pw].imm);
+                ExprVal r = { w, ptr.type };
+                return r;
+            }
+        }
         uint16_t iw = coerce_wire(idx.wire, idx.type, word_int_type(true));
         if (esz > 1) {
             uint16_t c = emit_const_int((int64_t)esz);

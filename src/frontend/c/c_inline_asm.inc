@@ -1871,6 +1871,16 @@ static void synth_x64_asm(CfStr text, bool is_volatile) {
     /* Physical register assignment (caller-saved pool; rsp/rbp excluded). */
     bool used[16] = {false};
     used[4] = used[5] = true;
+    /* An operand bound to a register variable (e.g. the "+r"
+     * (current_stack_pointer) of ASM_CALL_CONSTRAINT) must live in its
+     * bound register: allocating a pool register instead makes the
+     * writeback restore that register's post-asm value (clobbered by
+     * any call in the template) into the bound variable. */
+    for (unsigned i = 0; i < count; i++)
+        if (ops[i].target.kind == LV_REGASM) {
+            ops[i].reg = (uint8_t)ops[i].target.slot;
+            ops[i].fixed_reg = true;
+        }
     for (unsigned i = 0; i < count; i++)
         if (ops[i].fixed_reg) used[ops[i].reg] = true;
     static const uint8_t pool[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 11};

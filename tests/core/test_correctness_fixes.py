@@ -2281,6 +2281,37 @@ def main():
                     print("  [FAIL] extaddr: bad relocs in %r" % rel[:200])
                     fails += 1
 
+            # Calls to/from custom-section cores must not use jit_buf
+            # direct displacements (section copies change relative
+            # offsets); symbol-minus-constant must fold to an absolute
+            # relocatable immediate (early-boot load_delta computation).
+            src = r"""
+                extern char _text[];
+                __attribute__((section(".head.text"), noinline)) int head_fn(int x) { return x + 1; }
+                __attribute__((noinline)) int plain_fn(int x) { return x + 2; }
+                __attribute__((section(".head.text"))) int caller_head(int x) { return plain_fn(x) + head_fn(x); }
+                int caller_plain(int x) { return head_fn(x) + plain_fn(x); }
+                unsigned long delta(void) { return (unsigned long)(_text - 0xffffffff80000000UL); }
+            """
+            path = os.path.join(td, "custcall.c")
+            obj = os.path.join(td, "custcall.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] custcall: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                dis = run(["objdump", "-dr", obj], cwd=td).stdout
+                if "R_X86_64_64" not in rel or "_text + 80000000" not in rel \
+                        or dis.count("call   *%r11") < 2 \
+                        or "call   0 <head_fn>" in dis:
+                    print("  [FAIL] custcall: bad relocs/disasm in %r" % rel[:200])
+                    fails += 1
+
             # Address-taken static inline: the TU-local body must survive
             # the synth-inlined prune (CORE_ADDR is a reference too).
             src = r"""
