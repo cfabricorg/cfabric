@@ -109,19 +109,23 @@ def compare_record(sources, tmp):
     start = source.index("  public func record<Value: Encodable>")
     end = source.index("{", start) + 1
     # Keep the real signature, including the nil defaults before value.
-    # Measure encoded payloads without the logger's filesystem dependencies.
+    # Preserve the nested generic entry, substituting a fixed integer timestamp.
+    entry_start = source.index("  private struct Entry<Value: Encodable>", end)
+    entry_end = source.index("\n  }", entry_start) + 4
+    entry = source[entry_start:entry_end].replace("timestamp: Date", "timestamp: Int")
     main = tmp / "main.swift"
     main.write_text("""import Foundation
+public struct AgentEventContext: Encodable, Sendable { let id: Int }
 public actor AgentDebugLog {
 """ + source[start:end] + """
-    let bytes = try! JSONEncoder().encode(value)
-    print(kind)
-    print(provider ?? "local")
-    print(attempt ?? 0)
-    print(bytes.count)
+    let entry = Entry(timestamp: 0, kind: kind, context: context,
+                      provider: provider, attempt: attempt, value: value)
+    let bytes = try! JSONEncoder().encode(entry)
+    FileHandle.standardOutput.write(bytes)
+    FileHandle.standardOutput.write(Data("\\n".utf8))
   }
+""" + entry + """
 }
-public struct AgentEventContext: Sendable { let id: Int }
 struct Payload: Encodable { let n: Int }
 let log = AgentDebugLog()
 await log.record("number", value: 42)
@@ -129,9 +133,9 @@ await log.record("text", provider: "sample", attempt: 2, value: "abc")
 await log.record("model", context: AgentEventContext(id: 1), value: Payload(n: 123))
 """)
     reference, result = compare_output(main, tmp, "record")
-    if len(reference) != 12 or result != reference:
+    if len(reference) != 3 or list(map(json.loads, result)) != list(map(json.loads, reference)):
         raise SystemExit(f"AgentDebugLog.record mismatch: expected {reference!r}, got {result!r}")
-    print("AgentDebugLog.record signature with a reduced body matched swiftc", flush=True)
+    print("AgentDebugLog.record and nested Entry with a fixed integer timestamp matched swiftc", flush=True)
 
 
 def compare_definitions(sources, tmp):

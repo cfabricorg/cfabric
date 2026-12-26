@@ -1,10 +1,8 @@
 # Building the pmai REPL with CFabric
 
 CFabric cannot build the complete Swift REPL yet. On arm64 macOS, Apple
-Swift 6.4.2 compiled all 147 MaiCore sources into a library object. CFabric
-stopped at the same declaration with pmai revisions `1832ea10` and
-`12f18e26`. The two revisions also gave the same first diagnostics across
-the other local targets.
+Swift 6.4.2 compiled all 147 MaiCore sources into a library object. The CFabric
+probe below uses the local pmai checkout at `6952324b`.
 
 ## Reproduce the build probes
 
@@ -50,13 +48,13 @@ also rejects extensions on a known actor.
    and import resolution. Reusing SwiftPM objects also requires compatible
    calling conventions and value layouts, or explicit C bridges.
 2. **Handle static initialization and model declarations.** The constructor
-   at `AgentContextTools.swift:283` now matches Apple Swift with a reduced
+   at `AgentContextTools.swift:290` now matches Apple Swift with a reduced
    five-field model, including sibling constants, concatenated strings and
    `Set(toolNames)`. The declaration pass now accepts the typed closure
-   at line 321 and the `[ToolDefinition]` array at line 339. The probe
+   at line 328 and the `[ToolDefinition]` array at line 346. The probe
    compares the unchanged array against Apple Swift with reduced models
    and stand-ins for `recallDefinition` and `messagesParameter`. The declaration
-   pass also accepts the nested struct and enum at lines 556 and 672.
+   pass also accepts the nested struct and enum at lines 563 and 679.
    CFabric defers the value type of `[String: JSONValue]?` in
    `AgentConversationContext.swift:16` until field layout. The build stops
    before checking the closure's schema edits or resolving the full
@@ -79,9 +77,10 @@ also rejects extensions on a known actor.
    CFabric accepts the throwing actor initializer signature and the
    `deinit` block that closes the log at dispatcher shutdown. The full
    body still depends on `FileManager` and other Foundation types.
-   The probe uses the original `record<Value: Encodable>` signature with
-   a reduced body and context model. It compares three encoded payload
-   lengths and the supplied or defaulted arguments against Apple Swift.
+   The probe uses the original `record<Value: Encodable>` signature and
+   nested `Entry` fields with a fixed integer timestamp, a reduced method
+   body and a one-field context model. It compares three complete JSON
+   records with Apple Swift after parsing them to ignore key order.
    CFabric can open an existing log, seek to the end and write encoded
    bytes with a stored default `JSONEncoder`. The logger also configures
    date encoding and key ordering, which still need support. The package imports C modules including

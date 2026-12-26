@@ -17,12 +17,12 @@ SwVal sw_void_value(void) {
 
 uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words,
                                             int line) {
-    sw_ensure_field_arena(p);
+    uint32_t off = sw_ensure_field_arena(p);
     uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, words, WIRE_NONE,
                              WIRE_NONE, 0);
     cf_ir_set_node_bits(bytes, 64, true);
     uint16_t args[3] = {
-        sw_glob_addr(p->field_arena_off),
+        sw_glob_addr(off),
         bytes,
         sw_const(SW_FIELD_ARENA_WORDS * 8)
     };

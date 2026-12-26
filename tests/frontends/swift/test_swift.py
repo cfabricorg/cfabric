@@ -1058,6 +1058,19 @@ print("éA19".wholeMatch(of: /[0-9]+/) == nil)
 def check_json_encoder():
     if sys.platform != "darwin":
         return
+    # Repeated worst-case reservations used to exhaust the object arena
+    # after two records. Verify that a previous result remains readable.
+    repeated = """import Foundation
+let encoder = JSONEncoder()
+let first = try encoder.encode("keep")
+for i in 0..<12 {
+    let next = try encoder.encode("abcdefghijklmnopqrstuvwxyz0123456789")
+    print(next.count)
+}
+FileHandle.standardOutput.write(first)
+"""
+    r = compiler("--lang=swift", "-e", repeated)
+    assert r.returncode == 0 and r.stdout.count("38\n") == 12 and '"keep"' in r.stdout, (r.stdout, r.stderr)
     stored = """import Foundation
 struct Log { let encoder: JSONEncoder = JSONEncoder() }
 struct Entry: Encodable { let value: Int }

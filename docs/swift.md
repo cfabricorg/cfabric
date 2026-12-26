@@ -241,9 +241,10 @@ using `CodingKeys.self` and write stored fields once each. For nil fields,
 flow and arbitrary encoding expressions are unsupported. Encodable fields
 include `UUID`, `Int`, `Bool`, UTF-8 `String`, string enums and nested encodable
 structs. Read `data.count` or iterate over the bytes with `for byte in data`.
-CFabric stores each byte in a word of the shared 512-word object arena and
+CFabric stores each byte in one word of the 16,384-word field arena and
 reserves the maximum size of the encoded value, allowing six bytes per input
-character for JSON escapes. Unsupported field encodings fail at compile time.
+byte for JSON escapes. Actor handlers allocate directly encoded values in
+a separate field arena of the same size. Neither arena reclaims space. Unsupported field encodings fail at compile time.
 Decoding and the Foundation binary ABI are unsupported.
 
 ## Function references on macOS

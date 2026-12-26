@@ -185,13 +185,17 @@ int sw_is_string(SwiftParser *p, int type) {
 
 
 
-void sw_ensure_field_arena(SwiftParser *p) {
-    if (p->field_arena_ready) return;
-    uint32_t size = 8u + (uint32_t)SW_FIELD_ARENA_WORDS * 8u;
-    uint32_t off = sw_global_alloc(p, "__cf_swift_field_arena", size, 8,
-                                   (CType){.base = TY_I64});
-    p->field_arena_off = off;
-    p->field_arena_ready = 1;
+uint32_t sw_ensure_field_arena(SwiftParser *p) {
+    /* The bump allocator is single-writer. Actor handlers may run while
+     * main is still copying the arguments of the next queued message. */
+    int actor = !!p->in_actor_method;
+    if (!p->field_arena_ready[actor]) {
+        uint32_t size = 8u + (uint32_t)SW_FIELD_ARENA_WORDS * 8u;
+        const char *name = actor ? "__cf_swift_actor_fields" : "__cf_swift_field_arena";
+        p->field_arena_off[actor] = sw_global_alloc(p, name, size, 8, (CType){.base = TY_I64});
+        p->field_arena_ready[actor] = 1;
+    }
+    return p->field_arena_off[actor];
 }
 
 

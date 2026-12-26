@@ -1,7 +1,7 @@
 #include "swift_internal.h"
 
-/* Data uses one word per byte like the frontend's strings, but has its own
- * arena allocation. Reserve the largest representation before writing. */
+/* Data uses one word per byte in the immutable field arena. Reserve the
+ * largest representation before writing. */
 static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *chars, int line) {
     SwType t = p->types[type];
     switch (t.kind) {
@@ -39,7 +39,7 @@ static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *ch
                 }
             } else size += (int)strlen(sd->fields[i].name);
             size += json_capacity(p, sd->fields[i].type, words + sd->field_off[i], chars, line);
-            if (size > SW_ARENA_WORDS) sw_die(line, "JSON object exceeds the Swift arena");
+            if (size > SW_FIELD_ARENA_WORDS) sw_die(line, "JSON object exceeds the Swift arena");
         }
         return size;
     }
@@ -213,10 +213,7 @@ SwVal sw_json_encode(SwiftParser *p, int line) {
     uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, escaped, sw_const(fixed), WIRE_NONE, 0);
     int type = sw_type_intern(p, SW_T_DATA, 0, 0);
     SwVal data = {.type = type, .n = 2};
-    sw_ensure_arena(p);
-    uint16_t bytes = sw_node(OP_SHL_IMM, FLAG_PURE, 3, capacity, WIRE_NONE, WIRE_NONE, 0);
-    uint16_t args[] = {sw_glob_addr(p->arena_off), bytes, sw_const(SW_ARENA_WORDS * 8)};
-    data.w[0] = sw_cap_call_checked(p, CF_RT_CAP_POOL8_ALLOC, args, 3, line);
+    data.w[0] = sw_field_arena_alloc_words(p, capacity, line);
     data.w[1] = sw_const(0);
     json_write(p, &data, value, line);
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
