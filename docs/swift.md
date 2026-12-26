@@ -194,6 +194,7 @@ Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
 
 Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.
 Conditions support `os(macOS)`, `os(Linux)`, `os(Windows)`, `canImport`,
+`swift` and `compiler` version checks (both target 6.4.2 with `>=` or `<`),
 boolean literals, parentheses, `!`, `&&` and `||`. Undefined flags are false.
 `canImport` checks CFabric's built-in modules (Swift plus Foundation and
 Security on macOS). It does not probe the installed SDK.

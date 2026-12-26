@@ -148,6 +148,26 @@ static int sw_cond_accept(SwLexer *l, const char *text) {
     return 1;
 }
 
+/* Only the current language mode is supported, so swift() and compiler()
+ * have the same version. Missing components compare as zero. */
+static int sw_version_condition(SwLexer *l) {
+    static const int current[] = {6, 4, 2};
+    if (!sw_cond_accept(l, "(")) sw_die(l->line, "expected '(' before version");
+    int less = sw_cond_accept(l, "<");
+    if (!less && !sw_cond_accept(l, ">="))
+        sw_die(l->line, "expected '<' or '>=' before version");
+    int cmp = 0;
+    for (unsigned i = 0; ; i++) {
+        if (l->t.kind != SW_INT) sw_die(l->line, "expected version number");
+        int part = i < sizeof(current) / sizeof(*current) ? current[i] : 0;
+        if (!cmp && part != l->t.value) cmp = part < l->t.value ? -1 : 1;
+        sw_next(l);
+        if (!sw_cond_accept(l, ".")) break;
+    }
+    if (!sw_cond_accept(l, ")")) sw_die(l->line, "expected ')' after version");
+    return less ? cmp < 0 : cmp >= 0;
+}
+
 static int sw_condition(SwLexer *l, int depth, int precedence) {
     if (depth >= SW_MAX_NESTING) sw_die(l->line, "conditional expression too deep");
     int value;
@@ -160,9 +180,12 @@ static int sw_condition(SwLexer *l, int depth, int precedence) {
         if (l->t.kind != SW_ID) sw_die(l->line, "expected Swift compilation condition");
         int os = !strcmp(l->t.text, "os");
         int module = !strcmp(l->t.text, "canImport");
+        int version = !strcmp(l->t.text, "swift") || !strcmp(l->t.text, "compiler");
         value = !strcmp(l->t.text, "true");
         sw_next(l);
-        if (os || module) {
+        if (version) {
+            value = sw_version_condition(l);
+        } else if (os || module) {
             if (!sw_cond_accept(l, "(") || l->t.kind != SW_ID)
                 sw_die(l->line, "expected name in compilation condition");
             const char *name = l->t.text;

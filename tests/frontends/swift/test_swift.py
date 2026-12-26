@@ -820,7 +820,18 @@ print(answer())
     r = compiler("--lang=swift", "-e", source)
     expected = 42 if sys.platform == "darwin" else 7 if sys.platform in ("linux", "win32") else 0
     assert r.returncode == 0 and r.stdout == f"{expected}\n", (r.stdout, r.stderr)
-    for invalid in ("#if false", "#else", "#if true\n#else\n#else\n#endif", "#if os(\n#endif"):
+    versions = """#if swift(>=6) && compiler(>=6.4.2) && swift(<6.4.3)
+#if compiler(<6.4.2) || swift(>=6.5)
+print(0)
+#else
+print(1)
+#endif
+#endif
+"""
+    r = compiler("--lang=swift", "-e", versions)
+    assert r.returncode == 0 and r.stdout == "1\n", (r.stdout, r.stderr)
+    for invalid in ("#if swift(>6)\n#endif", "#if compiler(<6.)\n#endif",
+                    "#if false", "#else", "#if true\n#else\n#else\n#endif", "#if os(\n#endif"):
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and "swift:" in r.stderr, (invalid, r.stderr)
 
