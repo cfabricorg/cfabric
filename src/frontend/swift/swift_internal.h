@@ -419,6 +419,8 @@ typedef struct {
     int nstatic_lets, static_owner;
     SwStruct *struct_scope;
     SwFunc funcs[SW_MAX_FUNCS];
+    SwSave function_signatures[SW_MAX_FUNCS];
+    SwStruct *function_scopes[SW_MAX_FUNCS];
     unsigned func_count;
     SwGeneric generics[SW_MAX_GENERICS];
     int generic_count;

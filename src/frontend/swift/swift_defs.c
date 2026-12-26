@@ -1119,6 +1119,34 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
     p->lex = saved;
 }
 
+static void sw_resolve_functions(SwiftParser *p) {
+    SwLexer saved = p->lex;
+    SwStruct *outer = p->struct_scope;
+    int inout = p->inout_allowed;
+    for (unsigned i = 0; i < p->func_count; i++) {
+        SwSave sig = p->function_signatures[i];
+        if (!sig.line) continue; /* Imported functions already have signatures. */
+        p->struct_scope = p->function_scopes[i];
+        p->lex.pos = sig.pos;
+        p->lex.line = sig.line;
+        p->lex.t = sig.t;
+        SwFunc *f = &p->funcs[i];
+        unsigned nparams = 0;
+        p->inout_allowed = 1;
+        f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
+                                     sig.line, &f->nil_defaults);
+        f->nparams = (int)nparams;
+        f->inout_mask = p->sig_inout_mask;
+        f->has_result = p->sig_has_result;
+        /* Reuse the resolved signature and resume at the body in pass 2. */
+        p->function_signatures[i] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+        sw_expect_sym(p, "{");
+    }
+    p->inout_allowed = inout;
+    p->struct_scope = outer;
+    p->lex = saved;
+}
+
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);
@@ -1135,6 +1163,7 @@ void sw_resolve_protocols(SwiftParser *p) {
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
     }
+    sw_resolve_functions(p);
     for (int i = 0; i < p->struct_count; i++)
         sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
@@ -1818,23 +1847,13 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     SwFunc *f = &p->funcs[p->func_count];
     memset(f, 0, sizeof(*f));
     snprintf(f->name, sizeof(f->name), "%s", name.text);
-    char params[16][48];
-    int ptypes[16];
-    unsigned nparams = 0;
-    int ret_type = 0;
-    p->inout_allowed = 1;
-    int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, line, &f->nil_defaults);
-    p->inout_allowed = 0;
+    if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
     f->core = g_cf.core_count++;
-    f->nparams = (int)nparams;
-    for (unsigned i = 0; i < nparams; i++) {
-        snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", params[i]);
-        f->ptypes[i] = ptypes[i];
-    }
-    f->ret_type = ret_type;
-    f->flat_arity = flat;
-    f->inout_mask = p->sig_inout_mask;
-    p->func_count++;
+    p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    p->function_scopes[p->func_count++] = p->struct_scope;
+    sw_expect_sym(p, "(");
+    while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
+        sw_next(&p->lex);
     sw_skip_block(p);
     (void)sw_accept_sym(p, ";");
 }
@@ -1937,23 +1956,13 @@ void sw_function(SwiftParser *p, const char *owner) {
     }
     SwFunc *f = sw_func(p, name.text);
     if (!f) sw_die(line, "undeclared function '%s'", name.text);
-    char params[16][48];
-    int ptypes[16];
-    unsigned nparams = 0;
-    int ret_type = 0;
-    p->inout_allowed = 1;
-    int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, line, &f->nil_defaults);
-    p->inout_allowed = 0;
-    f->nparams = (int)nparams;
-    for (unsigned i = 0; i < nparams; i++) {
-        snprintf(f->pnames[i], sizeof(f->pnames[0]), "%s", params[i]);
-        f->ptypes[i] = ptypes[i];
-    }
-    f->ret_type = ret_type;
-    f->flat_arity = flat;
-    f->inout_mask = p->sig_inout_mask;
-    sw_emit_free_function_body(p, name.text, name.text, f->core, params, ptypes,
-                               nparams, ret_type, flat, f->inout_mask, p->sig_has_result, line, NULL);
+    SwSave body = p->function_signatures[f - p->funcs];
+    p->lex.pos = body.pos;
+    p->lex.line = body.line;
+    p->lex.t = body.t;
+    sw_emit_free_function_body(p, name.text, name.text, f->core, f->pnames, f->ptypes,
+                               f->nparams, f->ret_type, f->flat_arity, f->inout_mask,
+                               f->has_result, line, NULL);
 }
 
 

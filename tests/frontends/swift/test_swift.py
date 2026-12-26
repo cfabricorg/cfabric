@@ -57,19 +57,22 @@ def check_swift_files():
     var owner: Agent { agent! }
     let count: Int
     func echo(_ value: Agent) -> Agent { value }
+    static func select(for agent: Agent) -> Agent { agent }
     init(agent: Agent?, count: Int) { self.agent = agent; self.count = count }
     func size() -> Int { self.count }
-}""")
+}
+func agentID(_ agent: Agent) -> Int { agent.id }""")
         contract.write_text("struct Agent: Equatable { let name: String; let id: Int }")
         main.write_text("""let a = Agent(name: "worker", id: 8)
 let chat = Chat(agent: a, count: 42)
 print(chat.echo(chat.owner).name)
+print(agentID(Chat.select(for: a)))
 print(chat.size())
 print(chat == Chat(agent: nil, count: 42))
 """)
         for inputs in [(library, contract), (contract, library)]:
             r = compiler(*inputs, main)
-            assert r.returncode == 0 and r.stdout == "worker\n42\nfalse\n", (r.stdout, r.stderr)
+            assert r.returncode == 0 and r.stdout == "worker\n8\n42\nfalse\n", (r.stdout, r.stderr)
         r = compiler(library, main)
         assert r.returncode != 0 and f"{library}:2:" in r.stderr and "unknown type 'Agent'" in r.stderr, r.stderr
         contract.write_text("struct Agent { let chat: Chat }")
