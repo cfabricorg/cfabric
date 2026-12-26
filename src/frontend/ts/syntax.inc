@@ -251,6 +251,11 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         p->generator_body = outer;
         return false;
     }
+    if (take(p, '<')) {
+        assertion_type(p);
+        syntax_expr(p, PREC_UNARY);
+        return false;
+    }
     if (p->registering && (p->lex.token.kind == TS_NAME || p->lex.token.kind == TS_IMPORT)) record_reference(p);
     if (take(p, TS_NAME) || take(p, TS_CONSOLE)) return true;
     if (take(p, TS_THIS) || take(p, TS_SUPER) || take(p, TS_STRING) || take(p, TS_NUM) ||
@@ -339,7 +344,7 @@ static bool syntax_expr(TsParser *p, int min_prec) {
     }
     int logical = 0;
     for (;;) {
-        if (min_prec <= PREC_RELATION && take_word(p, CF_STR_LIT("as"))) {
+        if (min_prec <= PREC_RELATION && (take_word(p, CF_STR_LIT("as")) || take_word(p, CF_STR_LIT("satisfies")))) {
             if (!take(p, TS_CONST)) parse_type(p, false, false, false);
             target = false;
             continue;
@@ -399,6 +404,7 @@ static bool syntax_variables(TsParser *p, bool loop) {
         bool pattern = p->lex.token.kind == '{' || p->lex.token.kind == '[';
         if (hoist && !pattern) hoist_variable(p, p->lex.token);
         syntax_binding(p);
+        if (!constant && !pattern) definite_assignment(p);
         syntax_annotation(p, false);
         if (loop && first && (take_word(p, CF_STR_LIT("of")) || take(p, TS_IN))) {
             syntax_expr(p, 1);

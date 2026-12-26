@@ -287,6 +287,7 @@ static void declaration(TsParser *p, bool loop) {
             continue;
         }
         TsToken name = name_token(p);
+        if (!read_only) definite_assignment(p);
         uint8_t elem = TY_VOID;
         uint8_t type = take(p, ':') ? parse_type_elem(p, false, false, false, &elem) : TY_VOID;
         TsLocal *earlier = find_local(p, name.text);

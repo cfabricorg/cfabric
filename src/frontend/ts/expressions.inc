@@ -249,6 +249,10 @@ static TsValue operand(TsParser *p, uint8_t expected) {
         expect(p, ')', "')' after import path");
         return call_builtin(p, CF_STR_LIT("__cf_ts_import"), TS_TYPE_ANY, &spec, 1);
     }
+    if (take(p, '<')) {
+        assertion_type(p);
+        return expression(p, PREC_UNARY);
+    }
     if (take(p, TS_AWAIT)) {
         if (!p->async_body && (g_cf.main_core_id < 0 || p->core != &g_cf.cores[g_cf.main_core_id]))
             ts_die(tok.line, "await requires an async function or module scope");
@@ -983,7 +987,7 @@ static TsValue expression_for(TsParser *p, int min_precedence, uint8_t expected)
     }
     int logical = 0;
     for (;;) {
-        if (min_precedence <= PREC_RELATION && take_word(p, CF_STR_LIT("as"))) {
+        if (min_precedence <= PREC_RELATION && (take_word(p, CF_STR_LIT("as")) || take_word(p, CF_STR_LIT("satisfies")))) {
             if (!take(p, TS_CONST)) parse_type(p, false, false, false);
             continue;
         }

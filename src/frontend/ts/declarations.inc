@@ -416,6 +416,7 @@ static bool register_global(TsParser *p, TsToken name, bool exported, bool is_en
     uint8_t type = TY_VOID;
     bool empty = false;
     if (!is_enum && name.kind != TS_DEFAULT) {
+        if (writable) definite_assignment(p);
         if (take(p, ':')) type = parse_type(p, false, false, false);
         empty = writable && p->lex.token.kind != '=';
         if (!empty) {

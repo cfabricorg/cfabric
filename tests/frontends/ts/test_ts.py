@@ -4354,6 +4354,18 @@ alive 0
 
 
 def test_module_variables():
+    src = """
+        let label!: string;
+        function read() {
+            let item!: number;
+            item = <number>42;
+            return {item, label} satisfies {item:number; label:string};
+        }
+        label = "ok";
+        console.log(read().item, read().label, (<const>[1,2])[1]);
+    """
+    run("--parse-only", "--lang=ts", "-e", src)
+    run("--lang=ts", "-e", src, stdout="42 ok 2\n")
     # Module variables live in registers or unboxed memory when they can.
     source = r'''
         // module variables: inferred types, sharing with functions, initialization order

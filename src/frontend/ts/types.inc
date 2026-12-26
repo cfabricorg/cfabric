@@ -62,6 +62,15 @@ static void call_type_arguments(TsParser *p) {
     if (generic_parameters_ahead(&look)) erased_type_arguments(p);
 }
 
+static void definite_assignment(TsParser *p) {
+    if (p->lex.token.kind == '!' && peek_kind(p) == ':') advance(&p->lex);
+}
+
+static void assertion_type(TsParser *p) {
+    if (!take(p, TS_CONST)) parse_type(p, false, false, false);
+    close_type_arguments(p);
+}
+
 /* Type parameters are lexical. Keep their source names for lowering the
  * body and any callbacks later, without changing unrelated scalar ABIs. */
 typedef struct {
