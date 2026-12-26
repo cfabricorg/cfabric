@@ -3169,8 +3169,9 @@ static int compile_objc(const char *source, const char *object) {
 }
 
 static int compile_link_input(const char *source, const char *object, bool parallel,
-                              const char *const *vala_paths, int vala_count) {
-    if (input_language(source) == CF_LANG_OBJC) return compile_objc(source, object);
+                              const char *const *group_paths, int group_count) {
+    CfLanguage language = input_language(source);
+    if (language == CF_LANG_OBJC) return compile_objc(source, object);
     /* A multi-TU build already has a pool. Keep per-object parallelism available
      * when the caller provides an explicit CF_OBJECT_JOBS setting. */
     if (parallel && setenv("CF_OBJECT_JOBS", "1", 0) != 0)
@@ -3179,15 +3180,20 @@ static int compile_link_input(const char *source, const char *object, bool paral
     if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric");
     if (g_cf.cli_flags & CLI_DEBUG) cf_debug_begin(source);
 #if CF_FRONTEND_VALA
-    if (vala_count > 1) {
-        vala_compile_files(vala_paths, vala_count);
+    if (language == CF_LANG_VALA && group_count > 1) {
+        vala_compile_files(group_paths, group_count);
         return write_hosted_object(object);
     }
 #else
-    (void)vala_paths;
-    (void)vala_count;
+    (void)group_paths;
+    (void)group_count;
 #endif
-    CfLanguage language = input_language(source);
+#if CF_FRONTEND_SWIFT
+    if (language == CF_LANG_SWIFT && group_count > 1) {
+        swift_compile_files(group_paths, group_count);
+        return write_hosted_object(object);
+    }
+#endif
 #if CF_FRONTEND_V
     if (language == CF_LANG_V) v_set_output_path(object, false, true);
 #endif
@@ -3217,7 +3223,7 @@ static int compile_link_input(const char *source, const char *object, bool paral
 }
 
 static pid_t start_link_input(const char *source, const char *object, bool parallel,
-                              const char *const *vala_paths, int vala_count) {
+                              const char *const *group_paths, int group_count) {
     /* A failed translation unit exits in cf_die. Keep it in a child so the
      * driver can still remove all the staged files. */
     pid_t worker = fork();
@@ -3227,7 +3233,7 @@ static pid_t start_link_input(const char *source, const char *object, bool paral
     }
     if (worker) return worker;
 
-    _exit(compile_link_input(source, object, parallel, vala_paths, vala_count));
+    _exit(compile_link_input(source, object, parallel, group_paths, group_count));
 }
 
 static int link_native(char *const inputs[], int count, const char *output, bool shared, int jobs) {
@@ -3324,7 +3330,10 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     if (pkg_count) memcpy(args + arg_end, pkg_libs, pkg_count * sizeof(*args));
     int link_arg_count = arg_end + (int)pkg_count;
     int source_count = 0, vala_count = 0, first_vala = -1;
+    int swift_count = 0, first_swift = -1;
+    const char *swift_paths[256];
     bool objc_input = false, ts_input = false;
+    bool has_objc = false, has_foundation = false;
     const char **vala_paths = calloc((size_t)count, sizeof(*vala_paths));
     if (!vala_paths) cf_die(0, "cannot allocate Vala linker inputs");
 #ifdef __APPLE__
@@ -3343,6 +3352,9 @@ static int link_native(char *const inputs[], int count, const char *output, bool
               strchr(arg + sizeof(stack_flag) - 1, ','))))
             can_overlap = false;
 #endif
+        if (!strcmp(inputs[i], "-lobjc")) has_objc = true;
+        if (!strcmp(inputs[i], "-framework") && i + 1 < count && !strcmp(inputs[i + 1], "Foundation"))
+            has_foundation = true;
         if (link_option_has_arg(inputs[i])) { i++; continue; }
         if (inputs[i][0] == '-' || is_link_artifact(inputs[i]) ||
             (g_cf.target_os == CF_OS_ZOS && cf_link_is_side_deck(inputs[i]))) continue;
@@ -3358,6 +3370,15 @@ static int link_native(char *const inputs[], int count, const char *output, bool
             language != CF_LANG_LUA && language != CF_LANG_RUBY && language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
             language != CF_LANG_SWIFT && language != CF_LANG_ASM)
             continue;
+        if (language == CF_LANG_SWIFT) {
+            if (swift_count == 256) cf_die(0, "too many Swift inputs (max 256)");
+            swift_paths[swift_count++] = inputs[i];
+            if (first_swift >= 0) {
+                args[i + first] = NULL;
+                continue;
+            }
+            first_swift = i;
+        }
         if (language == CF_LANG_VALA) {
             vala_paths[vala_count++] = inputs[i];
             if (first_vala >= 0) {
@@ -3380,10 +3401,14 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         source_index = i + first;
 #endif
     }
-    if (objc_input) {
-        args[link_arg_count++] = "-lobjc";
-        args[link_arg_count++] = "-framework";
-        args[link_arg_count++] = "Foundation";
+    /* Mixed Swift builds compile in child processes. Their imports are
+     * unknown here, including when a bridge is supplied as a prebuilt .o. */
+    if (objc_input || (swift_count && cf_target_darwin())) {
+        if (!has_objc) args[link_arg_count++] = "-lobjc";
+        if (!has_foundation) {
+            args[link_arg_count++] = "-framework";
+            args[link_arg_count++] = "Foundation";
+        }
     }
     char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
     if (rc == 0 && !ts_input && (g_rust_core_link || g_rust_test_mode)) {
@@ -3393,7 +3418,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     }
 #ifdef __APPLE__
     NativeLink link = {0};
-    if (rc == 0 && can_overlap && vala_count <= 1 && source_count == 1 && !ts_input &&
+    if (rc == 0 && can_overlap && vala_count <= 1 && swift_count <= 1 && source_count == 1 && !ts_input &&
         !(g_cf.par_threads > 0 && !g_cf.par_unroll))
         link = start_native_link(args, &args[source_index], inputs[source_index - first]);
 #endif
@@ -3404,13 +3429,13 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     int active = 0;
     for (int i = 0; i < count && rc == 0; i++) {
         if (!args[i + first] || args[i + first] == inputs[i]) continue;
+        const char *const *group = i == first_swift ? swift_paths : vala_paths;
+        int n = i == first_swift ? swift_count : i == first_vala ? vala_count : 0;
         if (cf_safe_enabled()) {
-            rc = compile_link_input(inputs[i], args[i + first], false,
-                                    vala_paths, i == first_vala ? vala_count : 0);
+            rc = compile_link_input(inputs[i], args[i + first], false, group, n);
             continue;
         }
-        pid_t pid = start_link_input(inputs[i], args[i + first], jobs > 1,
-                                     vala_paths, i == first_vala ? vala_count : 0);
+        pid_t pid = start_link_input(inputs[i], args[i + first], jobs > 1, group, n);
         if (pid < 0) {
             rc = 1;
             break;
@@ -3446,7 +3471,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
 #endif
     if (rc == 0 && g_cf.target_arch == ARCH_S390X) {
         rc = cf_link_objects_cli(args + first, count, binary);
-    } else if (rc == 0 && !linked && vala_count <= 1 && !v_arg_count) {
+    } else if (rc == 0 && !linked && vala_count <= 1 && swift_count <= 1 && !v_arg_count) {
         rc = link_program(args, shared ? "link shared library" : "link executable", temp_dir);
     } else if (rc == 0 && !linked) {
         char **link_args = calloc((size_t)link_arg_count + v_arg_count + 1, sizeof(*link_args));

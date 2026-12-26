@@ -80,3 +80,9 @@ expected=$(printf '4\n0')
 [ "$("$cf" "$dir/string.swift")" = "$expected" ]
 "$cf" -o "$dir/string" "$dir/string.swift"
 [ "$("$dir/string")" = "$expected" ]
+echo '@_extern(c) func countChars(_ n: Int) -> Int' > "$dir/api.swift"
+echo 'print(countChars(12345))' > "$dir/use.swift"
+"$cf" --jobs=2 -o "$dir/group" "$dir/api.swift" "$dir/bridge.m" "$dir/use.swift" "$dir/offset.c"
+[ "$("$dir/group")" = 12 ]
+"$cf" -o "$dir/group" "$dir/api.swift" "$dir/use.swift" "$dir/bridge.o" "$dir/offset.c"
+[ "$("$dir/group")" = 12 ]
