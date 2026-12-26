@@ -678,6 +678,7 @@ static Type enum_size_scalar(unsigned sz) {
 }
 
 static Value fetch(Lower *l, Type t, Wire addr, int off) {
+    if (t.kind == RS_TY_VOID) return unit();
     if (record(l, t)) return value(t, offset(addr, off));
     if (t.kind == RS_TY_ENUM && t.id >= 0 &&
         (size_t)t.id < l->mod->enum_count &&
@@ -704,6 +705,7 @@ static void copy_bytes(Wire dest, Wire src, unsigned n) {
 }
 static void temp_unregister(Lower *l, Wire addr);
 static void put(Lower *l, Wire addr, int off, Value v) {
+    if (v.type.kind == RS_TY_VOID) return;
     if (record(l, v.type)) {
         Layout r = layout(l, v.type);
         if (v.type.kind == RS_TY_ENUM && r.size == 8) {

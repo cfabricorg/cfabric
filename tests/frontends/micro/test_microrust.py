@@ -3384,6 +3384,14 @@ def test_const_impl():
     """)
     run_rs("struct Bad<T = i32, U> { value: U } fn main() {}", expect_fail=True)
     run_rs("""
+        fn done() -> () { () }
+        fn check() -> Result<(), i32> { Ok(()) }
+        fn main() -> i32 {
+            done();
+            match check() { Ok(_) => 0, Err(n) => n }
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
