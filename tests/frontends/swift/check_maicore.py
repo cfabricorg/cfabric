@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Opt-in macOS comparison against a trusted pmai checkout and Apple Swift."""
+import argparse
+from collections import Counter
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[3]
+COMPILER = ROOT / "cfabric"
+DRIVER = """for count in 0...5 {
+    for n in -7...7 {
+        print(ListIndex.resolve(String(n), count: count) ?? -1)
+    }
+}
+"""
+
+
+def compare(sources, tmp):
+    main = tmp / "main.swift"
+    # The CFabric subset supports integer arrays only.
+    main.write_text(DRIVER + "".join(
+        f'print(ListIndex.resolve("{value}", count: 3) ?? -1)\n'
+        for value in ("", "+2", "02", " 1", "3x", "9223372036854775808", "-9223372036854775808")))
+    inputs = [sources / "ListIndex.swift", main]
+    expected = tmp / "reference"
+    actual = tmp / "candidate"
+    subprocess.run(["swiftc", "-module-cache-path", tmp / "cache", *inputs,
+                    "-o", expected], check=True, timeout=120)
+    subprocess.run([COMPILER, "-o", actual, *inputs], check=True, timeout=60)
+    reference = subprocess.check_output([expected], timeout=10)
+    result = subprocess.check_output([actual], timeout=10)
+    if result != reference:
+        raise SystemExit(f"ListIndex mismatch: expected {reference!r}, got {result!r}")
+    print(f"ListIndex.resolve matched swiftc on {len(result.splitlines())} cases", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkout", type=Path, nargs="?", default=ROOT.parent / "pmai")
+    parser.add_argument("--scan", action="store_true", help="also report first errors per file")
+    args = parser.parse_args()
+    sources = args.checkout.resolve() / "MaiCore/Sources/MaiCore"
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        compare(sources, tmp)
+        if args.scan:
+            files = sorted(sources.rglob("*.swift"))
+            errors = Counter()
+            for path in files:
+                run = subprocess.run([COMPILER, "-c", "-o", tmp / "unit.o", path],
+                                     capture_output=True, text=True, timeout=60)
+                if run.returncode < 0:
+                    raise SystemExit(f"{path}: compiler exited with signal {-run.returncode}")
+                if run.returncode:
+                    first = run.stderr.partition("\n")[0]
+                    errors[first.partition("swift: ")[2] or first] += 1
+            print(f"{len(files) - sum(errors.values())}/{len(files)} compiled in isolation")
+            for message, count in errors.most_common():
+                print(f"{count:3} {message}")
+
+
+if __name__ == "__main__":
+    main()
