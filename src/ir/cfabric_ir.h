@@ -332,9 +332,11 @@ enum CfTargetOs {
 /* ============================================================================
  * Token Struct (16 bytes)
  * ============================================================================ */
+/* Keep tokens at 16 bytes even for large embedded runtime sources. */
+#define CF_TOKEN_MAX_LEN 0xffffffu
 typedef struct {
-    uint16_t kind;
-    uint16_t len;
+    uint32_t kind : 8;
+    uint32_t len : 24;
     uint32_t line;
     int64_t  val;     /* int64 / f64 bit-pattern / offset into pp_buf or str_pool */
 } Token;

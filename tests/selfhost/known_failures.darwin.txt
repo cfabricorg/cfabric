@@ -6,5 +6,3 @@
 # the same arguments `make test-selfhost` uses plus --update.
 
 src/frontend/v/v.c  # cfabric: line 315: expected type specifier
-src/ir/rt_caps.c  # cfabric: cfrt_lisp_vm:233: string literal exceeds 65535 bytes
-src/micro/micro_wren_native.c  # cfabric: line 4147: string literal exceeds 65535 bytes

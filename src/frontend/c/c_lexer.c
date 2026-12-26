@@ -67,7 +67,7 @@ static size_t s_pp_arena_used;
  * in g_cf.str_pool (and therefore one data-arena copy and one address).
  * Best-effort - a collision only costs a missed dedup, never correctness. */
 #define LITERAL_DEDUP_SLOTS 1024u
-static struct { uint32_t off, hash; uint16_t len; } s_literal_dedup[LITERAL_DEDUP_SLOTS];
+static struct { uint32_t off, hash, len; } s_literal_dedup[LITERAL_DEDUP_SLOTS];
 
 typedef struct {
     char *data;
@@ -2066,7 +2066,10 @@ static void grow_tokens(size_t needed, uint32_t line) {
     if (!try_reserve_tokens(next)) cf_die((int)line, "cannot grow token table");
 }
 
-static void emit_tok(uint16_t kind, uint16_t len, uint32_t line, int64_t val) {
+_Static_assert(TOK_VIRTUAL_EXTERN <= 255, "token kind needs more than eight bits");
+_Static_assert(sizeof(Token) == 16, "keep lexer tokens compact");
+
+static void emit_tok(uint16_t kind, uint32_t len, uint32_t line, int64_t val) {
     if (g_cf.tok_count == s_token_capacity) grow_tokens((size_t)g_cf.tok_count + 1, line);
     Token *t = &g_cf.tokens[g_cf.tok_count++];
     t->kind = kind;
@@ -2497,9 +2500,9 @@ static const char *lex_wide_strings(const char *p, uint32_t *line_io, Encoding e
         p = look;
         line = look_line;
     }
-    if (units > UINT16_MAX) cf_die((int)line, "string literal exceeds %u characters", (unsigned)UINT16_MAX);
+    if (units > CF_TOKEN_MAX_LEN) cf_die((int)line, "string literal exceeds %u characters", CF_TOKEN_MAX_LEN);
     store_wide_unit(0, unit_size);
-    emit_tok(TOK_WSTR, (uint16_t)units, line, (int64_t)off | (int64_t)encoding_base(encoding) << 32);
+    emit_tok(TOK_WSTR, units, line, (int64_t)off | (int64_t)encoding_base(encoding) << 32);
     *line_io = line;
     return p;
 }
@@ -3136,7 +3139,7 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
                     line = look_line;
                 }
             }
-            if (lit_len > UINT16_MAX) cf_die((int)line, "string literal exceeds %u bytes", (unsigned)UINT16_MAX);
+            if (lit_len > CF_TOKEN_MAX_LEN) cf_die((int)line, "string literal exceeds %u bytes", CF_TOKEN_MAX_LEN);
             /* Identical literals share one pool slot (and one runtime address,
              * which C permits).  The duplicate bytes are the tail of the pool,
              * so rolling str_used back is safe: nothing refers to them yet. */
@@ -3152,10 +3155,10 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
             } else {
                 s_literal_dedup[slot].off = off;
                 s_literal_dedup[slot].hash = hash;
-                s_literal_dedup[slot].len = (uint16_t)lit_len;
+                s_literal_dedup[slot].len = lit_len;
                 cf_store_literal("", 1);   /* keep the pool NUL-terminated */
             }
-            emit_tok(TOK_STR, (uint16_t)lit_len, line, (int64_t)use);
+            emit_tok(TOK_STR, lit_len, line, (int64_t)use);
             continue;
         }
 
@@ -3247,8 +3250,8 @@ static void concat_string_tokens(void) {
             continue;
         }
         if (CF_DEBUG) cf_debug_join_tokens(out, out + j - i);
-        if (total > UINT16_MAX)
-            cf_die((int)g_cf.tokens[i].line, "string literal exceeds %u bytes", (unsigned)UINT16_MAX);
+        if (total > CF_TOKEN_MAX_LEN)
+            cf_die((int)g_cf.tokens[i].line, "string literal exceeds %u bytes", CF_TOKEN_MAX_LEN);
         /* Reserve the whole joined literal first: the reservation may move the
          * pool, and the source pieces are addressed by offset, not pointer. */
         uint32_t off = cf_reserve_literal(total + 1u);
@@ -3260,7 +3263,7 @@ static void concat_string_tokens(void) {
         }
         g_cf.str_pool[at] = '\0';
         g_cf.tokens[out] = g_cf.tokens[i];
-        g_cf.tokens[out].len = (uint16_t)total;
+        g_cf.tokens[out].len = total;
         g_cf.tokens[out].val = (int64_t)off;
         out++;
         i = j;

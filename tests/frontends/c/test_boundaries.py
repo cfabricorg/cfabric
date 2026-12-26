@@ -20,6 +20,18 @@ CF_X64 = os.path.join(ROOT, "cfabric-x64")
 
 def cases():
     out = {}
+    # Cross the old 16-bit length limit during lexing and again when
+    # predefined string tokens are concatenated after lexing.
+    out["long_literal"] = (
+        '#include <stdio.h>\n'
+        'static const char text[] = "' + 'a' * 65535 + '" "Z";\n'
+        'int main(void) { printf("%zu %d %d\\n", sizeof(text), text[65535], text[65536]); return 0; }')
+    out["long_concatenation"] = (
+        '#include <stdio.h>\n'
+        'int main(void) { printf("%zu\\n", sizeof("' + 'b' * 65534 + '" __TIME__)); return 0; }')
+    out["long_wide_literal"] = (
+        '#include <stdio.h>\n'
+        'int main(void) { printf("%zu\\n", sizeof(L"' + 'c' * 65536 + '")); return 0; }')
     for n in (4088, 4095, 4096, 4097, 4104, 8192, 16384, 65536):
         out["frame_%d" % n] = (
             "#include <stdio.h>\n"
