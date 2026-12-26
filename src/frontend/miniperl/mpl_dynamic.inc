@@ -397,6 +397,9 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_UNARY:
         if (op.len == 2 && op.ptr[0] == '-') {
             d->file_tests = true;
+            if (op.ptr[1] == 'B' && e->a->kind == MPL_E_VAR && e->a->text.ptr[0] != '$' &&
+                !MPL_IS(e->a->text, "_"))
+                return mpl_fmt("binary_stream(%s)", mpl_dyn_stream(e->a->text));
             if (e->a->kind == MPL_E_VAR && MPL_IS(e->a->text, "_")) {
                 if (op.ptr[1] != 'f' && op.ptr[1] != 'd')
                     mpl_die(e->line, "only -f and -d support the cached stat result");

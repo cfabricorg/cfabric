@@ -371,13 +371,7 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold) {
             fprintf(stderr, "invalid regex: %s\n", err);
             exit(2);
         }
-        CfReDfa *d = &cache->d;
-        unsigned char row[256];
-        for (unsigned i = d->count; i > 0; i--) {
-            unsigned base = (i-1)*d->width;
-            for (unsigned c = 0; c < 256; c++) row[c] = d->next[base+d->classes[c]];
-            memcpy(d->next + (i-1)*256, row, 256);
-        }
+        cf_re_expand(&cache->d);
     }
 }
 static int match_text(Pattern *cache, const char *subject) {
@@ -411,6 +405,45 @@ static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
 /* Regex-only counting consumes the entire stream. Carry incomplete records
  * across blocks. Preserve the newline for Perl anchors and explicit LF. */
 static const char mpl_count_lines[] = MPL_C(
+static V count_span(Pattern *cache, const char *p, const char *end, int invert) {
+    V hits = 0;
+    CfReLiteral *lit = &cache->lit;
+    int zeros = memchr(p, 0, end-p) != 0;
+    if (!zeros && !invert && cache->literal && lit->len && !lit->anchored && !lit->end) {
+        while (p < end) {
+            const char *hit = memmem(p, end-p, lit->text, lit->len);
+            if (!hit) break;
+            hits++;
+            p = hit+lit->len;
+            const char *nl = memchr(p, 10, end-p);
+            if (!nl) break;
+            p = nl+1;
+        }
+        return hits;
+    }
+    while (p < end) {
+        const char *nl = memchr(p, 10, end-p);
+        const char *next = nl ? nl+1 : end;
+        const char *stop = zeros ? memchr(p, 0, next-p) : 0;
+        if (!stop) stop = next;
+        int hit;
+        if (cache->literal) {
+            if (stop > p && stop[-1] == 10) stop--;
+            size_t n = stop-p;
+            if (n < lit->len) hit = 0;
+            else if (lit->anchored)
+                hit = (!lit->end || n == lit->len) && !memcmp(p, lit->text, lit->len);
+            else if (lit->end) hit = !memcmp(stop-lit->len, lit->text, lit->len);
+            else hit = !lit->len || memmem(p, n, lit->text, lit->len) != 0;
+        } else {
+            hit = cf_re_test_span(&cache->d, (const unsigned char *)p,
+                                 (const unsigned char *)stop, true);
+        }
+        if (hit != invert) hits++;
+        p = next;
+    }
+    return hits;
+}
 static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int invert, V *counter) {
     if (line_cap < 65537) {
         line_cap = 65537;
@@ -429,21 +462,12 @@ static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int inver
             prepare_pattern(cache, pattern, fold);
             first = 0;
         }
-        buf[used] = 0;
-        char *p = buf, *end = buf + used;
-        while (p < end) {
-            char *nl = memchr(p, 10, end-p);
-            if (!nl && got) break;
-            char *next = nl ? nl+1 : end;
-            char save = *next;
-            *next = 0;
-            if (match_text(cache, p) != invert) hits++;
-            *next = save;
-            p = next;
-        }
+        char *end = buf + used;
+        if (got) while (end > buf && end[-1] != 10) end--;
+        if (end > buf) hits += count_span(cache, buf, end, invert);
         if (!got) break;
-        used = end-p;
-        if (used && p != buf) memmove(buf, p, used);
+        used -= end-buf;
+        if (used && end != buf) memmove(buf, end, used);
         if (used == cap) {
             if (cap > ((size_t)-1)/2) exit(1);
             cap *= 2;
@@ -454,7 +478,9 @@ static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int inver
             buf = next;
         }
     }
-    while (hits > 0) { change(counter, 1, 0); hits--; }
+    if (hits && (*counter & 1) && hits <= 1073741823 &&
+        (*counter >> 1) <= 1073741823 - hits) *counter = integer((*counter >> 1) + hits);
+    else while (hits > 0) { change(counter, 1, 0); hits--; }
 }
 );
 
@@ -526,8 +552,16 @@ static void finish_jobs(void) {
 );
 
 static const char mpl_file_tests[] =
-    "#include <sys/stat.h>\n"
+    "#include <sys/stat.h>\n#include <unistd.h>\n"
     MPL_C(
+static V binary_stream(FILE *fp) {
+    char buf[8192];
+    long pos = ftell(fp);
+    if (pos < 0) return 0;
+    V n = pread(fileno(fp), buf, sizeof(buf), pos);
+    if (n < 0) return 0;
+    return integer(memchr(buf, 0, n) != 0);
+}
 static MPL_TLS unsigned last_mode;
 static V mode_test(int test) {
     if (test == 'l') return integer(S_ISLNK(last_mode));

@@ -33,6 +33,12 @@ int main(void) {
         for (int j = 0; j < 8; j++)
             if (search(&d, (const unsigned char *)texts[j]) != (cfrt_re_search(pattern, texts[j]) >= 0))
                 return 1;
+        cf_re_expand(&d);
+        for (int j = 0; j < 8; j++) {
+            const unsigned char *p = (const unsigned char *)texts[j];
+            if (cf_re_test_span(&d, p, p + strlen(texts[j]), false) !=
+                (cfrt_re_search(pattern, texts[j]) >= 0)) return 1;
+        }
         int a = 0, b = 0;
         clock_t start = clock();
         for (int j = 0; j < 1000000; j++) a += cfrt_re_search(pattern, texts[j & 7]) >= 0;

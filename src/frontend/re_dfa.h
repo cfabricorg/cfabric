@@ -209,4 +209,34 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
     }
     return NULL;
 }
+
+/* Trade unused row space for one dependent load per byte. Expand backwards
+ * so a destination row never overwrites an unprocessed compact row. */
+static inline void cf_re_expand(CfReDfa *d) {
+    if (d->width == 256) return;
+    uint8_t row[256];
+    for (unsigned i = d->count; i > 0; i--) {
+        unsigned base = (i-1)*d->width;
+        for (unsigned c = 0; c < 256; c++) row[c] = d->next[base+d->classes[c]];
+        memcpy(d->next + (i-1)*256, row, 256);
+    }
+    for (unsigned c = 0; c < 256; c++) d->classes[c] = c;
+    d->width = 256;
+}
+
+/* Search a bounded, possibly read-only slice after cf_re_expand(). */
+static inline bool cf_re_test_span(const CfReDfa *d, const unsigned char *p,
+                                  const unsigned char *end, bool final_lf) {
+    unsigned state = d->initial;
+    if (!d->end) {
+        while (p < end && state && state < 128)
+            state = d->next[(state << 8) + *p++];
+    } else {
+        while (p < end && state) {
+            if (final_lf && state >= 128 && p+1 == end && *p == 10) return true;
+            state = d->next[((state & 127) << 8) + *p++];
+        }
+    }
+    return state >= 128;
+}
 #endif

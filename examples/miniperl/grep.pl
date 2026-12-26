@@ -149,13 +149,13 @@ sub count_files {
     my ($pattern, @paths) = @_;
     my @out;
     for my $file (@paths) {
-        if (-B $file) { next; }
-        open my $fh, "<", $file or die "Cannot open file\n";
+        open INPUT, "<", $file or die "Cannot open file\n";
+        if (-B INPUT) { close INPUT; next; }
         my $hits = 0;
-        while (my $text = <$fh>) {
+        while (my $text = <INPUT>) {
             if ($text =~ /$pattern/) { $hits++; }
         }
-        close $fh;
+        close INPUT;
         if ($hits) { push @out, $file, ":", $hits, "\n"; }
     }
     return join("", @out);

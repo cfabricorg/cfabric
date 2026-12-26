@@ -364,6 +364,23 @@ def check(tmp):
         print "l" if -l "{link}";
     ''', "dfbl")
 
+    run("binary_handle", f'''
+        open DATAFILE, "<", "{binary}" or die "open";
+        print "b" if -B DATAFILE;
+        my $buf;
+        my $n = read(DATAFILE, $buf, 5);
+        print $buf;
+        close DATAFILE;
+    ''', "bhello")
+    literal_scan = write(tmp, "literal_scan.pl", r"""
+        my $pat = "needle";
+        my $hits = 0;
+        while (my $s = <STDIN>) { if ($s =~ /$pat/) { $hits++; } }
+        print $hits;
+    """)
+    streams(literal_scan, "needle needle\n" + "x" * 65520 + "needle\nno\nneedle", "3", "")
+    streams(literal_scan, "nee\ndle\n", "0", "")
+
     run("cached_file_tests", f'''
         print "d" if !-l "{tmp}" && -d _;
         print "f" if !-l "{binary}" && -f _;
