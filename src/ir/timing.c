@@ -175,14 +175,14 @@ static void format_attribution(const uint32_t *cost, char *buf, size_t cap) {
     uint32_t n = 0;
     for (uint32_t f = 0; f < TF_COUNT; f++)
         if (cost[f]) order[n++] = f;
-    for (uint32_t i = 0; i < n; i++)
+    size_t used = 0;
+    buf[0] = '\0';
+    for (uint32_t i = 0; i < n && i < 5; i++) {
+        /* Select only the five displayed families, preserving tie order. */
         for (uint32_t j = i + 1; j < n; j++)
             if (cost[order[j]] > cost[order[i]]) {
                 uint32_t t = order[i]; order[i] = order[j]; order[j] = t;
             }
-    size_t used = 0;
-    buf[0] = '\0';
-    for (uint32_t i = 0; i < n && i < 5; i++) {
         int wrote = snprintf(buf + used, cap - used, "%s%s=%u",
                              used ? " " : "", s_family_names[order[i]],
                              cost[order[i]]);
