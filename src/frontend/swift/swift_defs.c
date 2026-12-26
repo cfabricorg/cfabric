@@ -933,10 +933,15 @@ static void sw_expect_word(SwiftParser *p, const char *word) {
 int sw_native_decl(SwiftParser *p, int declare) {
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "import")) {
         sw_next(&p->lex);
-        if (!cf_target_darwin() || p->lex.t.kind != SW_ID ||
-            strcmp(p->lex.t.text, "Security"))
-            sw_die(p->lex.t.line, "only import Security on Darwin is supported");
-        p->imports_security = 1;
+        if (p->lex.t.kind != SW_ID)
+            sw_die(p->lex.t.line, "expected a module name after 'import'");
+        const char *module = p->lex.t.text;
+        if (cf_target_darwin() && !strcmp(module, "Foundation"))
+            p->imports_foundation = 1;
+        else if (cf_target_darwin() && !strcmp(module, "Security"))
+            p->imports_security = 1;
+        else
+            sw_die(p->lex.t.line, "unsupported Swift module '%s' for this target", module);
         sw_next(&p->lex);
         (void)sw_accept_sym(p, ";");
         return 1;

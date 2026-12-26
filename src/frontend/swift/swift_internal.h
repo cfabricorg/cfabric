@@ -412,6 +412,7 @@ typedef struct {
     uint32_t actor_tid_off;
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
+    int imports_foundation;
     int imports_security;
     int in_top_level;
     int loop_depth;

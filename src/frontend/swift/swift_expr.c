@@ -1137,6 +1137,11 @@ SwVal sw_primary(SwiftParser *p) {
     int line = tok.line;
     if (tok.kind == SW_STR)
         return sw_string_literal_expr(p, tok);
+    if (tok.kind == SW_ID && p->imports_foundation && !strcmp(tok.text, "NSNotFound") &&
+        !sw_find_var(p, tok.text)) {
+        tok.kind = SW_INT;
+        tok.value = INT64_MAX;
+    }
     if (tok.kind == SW_INT) {
         sw_next(&p->lex);
         SwVal v;

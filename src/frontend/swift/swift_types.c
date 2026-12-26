@@ -19,7 +19,8 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 
 
 int sw_type_lookup(SwiftParser *p, const char *name, int line) {
-    if (!strcmp(name, "Int")) return SW_TYPE_INT;
+    if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
+        return SW_TYPE_INT;
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     for (int i = 0; i < p->enum_count; i++)

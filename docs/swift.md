@@ -32,6 +32,11 @@ executable, `-framework Security` passes the dependency to the system linker.
 Repeat `-framework` for additional libraries. With `-c`, supply frameworks
 at the final link step. See [SwiftPM import](cfpkg.md#import-swiftpm).
 
+On macOS, `import Foundation` exposes `NSInteger` as `Int` and `NSNotFound`
+as the maximum signed 64-bit integer. These bindings and the built-in
+`String.replacingOccurrences(of:with:)` need no framework link step.
+Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
+
 The Swift frontend recognizes one Security binding,
 `SecRandomCopyBytes(kSecRandomDefault, count, &variable)`. The count must be
 a literal from 0 through 8 and the destination must be a mutable 64-bit

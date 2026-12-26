@@ -48,6 +48,15 @@ def check_c_calls():
         assert subprocess.check_output([exe], timeout=10) == b"4294967289\n"
 
         if sys.platform == "darwin":
+            r = compiler("--lang=swift", "-e", "import Foundation\n"
+                         "let n: NSInteger = NSNotFound\nprint(n)\n"
+                         'print("a-b".replacingOccurrences(of: "-", with: "+"))')
+            assert r.returncode == 0 and r.stdout == "9223372036854775807\na+b\n", r.stderr
+            for source in ("print(NSNotFound)", "import FoundationX",
+                           "import Foundation\nvar x = 0\nprint(SecRandomCopyBytes(kSecRandomDefault, 1, &x))"):
+                r = compiler("--lang=swift", "-e", source)
+                assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
+
             sample = ROOT / "examples" / "swift"
             dice = sample / "dice.swift"
             r = compiler(dice)
