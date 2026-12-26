@@ -1091,10 +1091,13 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
     sw_expect_sym(p, "}");
 }
 
-/* A property can have an independent setter access level. */
+/* Internal setters are writable throughout the current compilation unit. */
+enum { SW_SET_DEFAULT, SW_SET_PRIVATE, SW_SET_INTERNAL };
 static int sw_struct_access(SwiftParser *p) {
     for (int i = 0; i < 2; i++) {
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "private")) {
+        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "private") ||
+                                       !strcmp(p->lex.t.text, "internal"))) {
+            int access = !strcmp(p->lex.t.text, "private") ? SW_SET_PRIVATE : SW_SET_INTERNAL;
             SwLexer look = p->lex;
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, "(")) {
@@ -1103,13 +1106,13 @@ static int sw_struct_access(SwiftParser *p) {
                 sw_expect_word(p, "set");
                 sw_expect_sym(p, ")");
                 if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var"))
-                    sw_die(p->lex.t.line, "private(set) requires var");
-                return 1;
+                    sw_die(p->lex.t.line, "setter access requires var");
+                return access;
             }
         }
         if (!i) sw_access_modifier(p);
     }
-    return 0;
+    return SW_SET_DEFAULT;
 }
 
 static int sw_declare_struct_method(SwiftParser *p, SwStruct *sd) {
@@ -1192,7 +1195,7 @@ void sw_struct_def(SwiftParser *p) {
     p->type_scope = sd->type_id;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
-        int private_set = sw_struct_access(p);
+        int setter = sw_struct_access(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
             sw_struct_def(p);
             continue;
@@ -1238,7 +1241,7 @@ void sw_struct_def(SwiftParser *p) {
             SwLexer look = p->lex;
             sw_next(&look);
             if (look.t.kind != SW_ID || strcmp(look.t.text, "didSet")) {
-                if (private_set) sw_die(property_line, "read-only property has no setter");
+                if (setter != SW_SET_DEFAULT) sw_die(property_line, "read-only property has no setter");
                 if (is_let || sd->defaults[sd->nfields].kind != SW_EOF)
                     sw_die(property_line, "computed property requires var without an initializer");
                 if (ftype < 0) {
@@ -1260,7 +1263,7 @@ void sw_struct_def(SwiftParser *p) {
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
-        sd->private_set[sd->nfields] = private_set;
+        sd->private_set[sd->nfields] = setter == SW_SET_PRIVATE;
         sw_did_set(p, sd, sd->nfields, 1);
         sd->nfields++;
         (void)sw_accept_sym(p, ";");

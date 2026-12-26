@@ -2076,6 +2076,21 @@ print(ws.selected)
     assert r.returncode != 0 and "requires a function or initializer" in r.stderr, r.stderr
 
 
+def check_internal_setters():
+    source = """public struct AgentResult {
+    public internal(set) var autoModelNotice: String? = nil
+}
+var result = AgentResult()
+result.autoModelNotice = "local"
+print(result.autoModelNotice ?? "none")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "local\n", (r.stdout, r.stderr)
+    for field in ("let id: Int", "var id: Int { 42 }"):
+        r = compiler("--lang=swift", "-e", "struct X { public internal(set) " + field + " }")
+        assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_private_setters():
     source = """public struct Workspace {
     public private(set) var selected: Int
@@ -2854,6 +2869,7 @@ def run_fast_tier(s2_cases):
     check_constrained_extensions()
     check_method_overloads()
     check_discardable_result()
+    check_internal_setters()
     check_private_setters()
     check_struct_getters()
     check_string_identifiers()

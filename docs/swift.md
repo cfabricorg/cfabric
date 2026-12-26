@@ -245,7 +245,8 @@ in the stored layout or memberwise initializer.
 
 Concrete struct stored properties can use `private(set)` or
 `public private(set)`. The declaring struct can write them, and callers
-can read their values.
+can read their values. A `public internal(set)` property is writable
+throughout the compilation unit.
 
 A stored `var` can have a `didSet` observer. Direct assignments and compound
 updates pass the pre-write field value as `oldValue` or the explicit observer

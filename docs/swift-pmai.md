@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:1415` uses `public internal(set)` on `autoModelNotice`. |
+| MaiCore | 147 | `AgentModels.swift:1527` declares `ProviderEventHandler`, an `@Sendable` async function type alias. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -70,6 +70,9 @@ also rejects extensions on a known actor.
    `ToolResult` before `ToolResultImportance` is declared in `Tooling.swift`.
    The array of `ContentPart` inside `ToolResult` has a fixed two-word
    representation, so this cycle needs no inline recursive storage.
+   The probe runs the original `AgentRunInterruption.extend` and `disable`
+   methods with a fixed `doubledLimit` getter. It compares all four cases
+   and the updated `AgentRunLimits` fields with Apple Swift.
    The initializer in `PluginRegistry.swift` also uses default arguments. The probe compares the
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
    declarations from `AgentModels.swift` against Apple Swift. It checks
