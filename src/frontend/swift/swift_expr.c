@@ -1208,8 +1208,44 @@ static SwVal sw_lock_method(SwiftParser *p, uint16_t addr, const char *name, int
     if (!strcmp(name, "withLock")) {
         sw_expect_sym(p, "{");
         sw_extern_call(p, "os_unfair_lock_lock", unit, &addr, 1, &ptr, line);
-        SwVal result = sw_expr(p, 1);
-        sw_expect_sym(p, "}");
+        unsigned saved = p->var_count;
+        int breaks = p->break_depth;
+        uint32_t labels[SW_MAX_BREAK];
+        memcpy(labels, p->break_labels, breaks * sizeof(*labels));
+        p->break_depth = 0;
+        p->in_locked_body++;
+        SwVal result = sw_void_value();
+        int statements = 0;
+        while (!sw_accept_sym(p, "}")) {
+            SwToken t = p->lex.t;
+            if (t.kind == SW_EOF) sw_die(line, "unterminated withLock closure");
+            if (t.kind == SW_ID && !strcmp(t.text, "return")) {
+                sw_next(&p->lex);
+                if (!sw_accept_sym(p, "}")) {
+                    result = sw_expr(p, 1);
+                    (void)sw_accept_sym(p, ";");
+                    sw_expect_sym(p, "}");
+                }
+                break;
+            }
+            if (statements || (t.kind == SW_ID &&
+                (!strcmp(t.text, "let") || !strcmp(t.text, "var") ||
+                 !strcmp(t.text, "if") || !strcmp(t.text, "for") ||
+                 !strcmp(t.text, "while") || !strcmp(t.text, "switch") ||
+                 sw_assignment_ahead(&p->lex, 1)))) {
+                sw_stmt(p);
+            } else {
+                result = sw_expr(p, 1);
+                (void)sw_accept_sym(p, ";");
+                if (sw_accept_sym(p, "}")) break;
+                result = sw_void_value();
+            }
+            statements++;
+        }
+        p->in_locked_body--;
+        p->var_count = saved;
+        memcpy(p->break_labels, labels, breaks * sizeof(*labels));
+        p->break_depth = breaks;
         sw_extern_call(p, "os_unfair_lock_unlock", unit, &addr, 1, &ptr, line);
         result.lv_var = NULL;
         result.lv_mem = 0;

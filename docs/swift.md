@@ -112,7 +112,8 @@ as the maximum signed 64-bit integer. These bindings and the built-in
 `String.replacingOccurrences(of:with:)` need no framework link step.
 The macOS `NSLock` subset uses a zero-initialized Darwin unfair lock in
 CFabric's bounded object arena. It supports `lock()`, `unlock()`, `try()`
-and `withLock { expression }` for one nonthrowing expression. This reference
+and `withLock` with a nonthrowing expression or a sequence of statements
+with an optional final return. Nested returns are rejected. This reference
 is internal to CFabric and cannot be passed to Objective-C as an NSLock.
 `UUID()` generates a version 4 value with Darwin's UUID routines. UUIDs
 support equality, printing and the uppercase `uuidString` property.
@@ -214,7 +215,9 @@ S2 additions:
   access through the existing volatile 64-bit memory path; there is no
   deallocation or ARC. Class fields can default to nonnegative integer
   literals, Bool literals or a fresh macOS `NSLock()`. A class with defaults
-  for every field can omit its initializer. Inheritance and class methods
+  for every field can omit its initializer. Read-only computed properties
+  accept a single expression or return statement, optionally inside `get`.
+  Unqualified field references resolve to the instance after local lookup. Inheritance and class methods
   remain unsupported.
 - protocols (S4b/S4c/S4d, class/struct/enum conformers): `protocol P { func f(...) -> T
   ... }` declarations with method requirements; `class C: P, Q { ... }`,

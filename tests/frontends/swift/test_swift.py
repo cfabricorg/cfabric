@@ -150,6 +150,34 @@ print(job ?? -1)
 
 
 def check_properties():
+    if sys.platform == "darwin":
+        r = compiler("--lang=swift", "-e", """import Foundation
+final class Inbox {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var entries: [Int: Int] = [:]
+    var revision: UInt64 { lock.withLock { generation } }
+    func add(_ n: Int) { lock.withLock { entries[n] = n } }
+    func drain() -> Int {
+        let pending = lock.withLock {
+            generation &+= 1
+            let snapshot = Array(entries.values)
+            entries.removeAll(keepingCapacity: true)
+            return snapshot
+        }
+        var sum = 0
+        for item in pending { sum = sum + item }
+        return sum
+    }
+}
+let inbox = Inbox()
+inbox.add(2)
+inbox.add(3)
+print(inbox.drain())
+print(inbox.drain())
+print(inbox.revision)""")
+        assert r.returncode == 0 and r.stdout == "5\n0\n2\n", (r.stdout, r.stderr)
+
     r = compiler("--lang=swift", "-e", """final class State {
     var count: UInt64 = 0
     var names: [Int: String] = [:]

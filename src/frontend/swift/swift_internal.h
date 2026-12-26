@@ -427,6 +427,7 @@ typedef struct {
     int imports_security;
     int in_top_level;
     int in_continuation;
+    int in_locked_body;
     int loop_depth;
     int in_actor_method;
     int in_mutating_method;
