@@ -229,7 +229,7 @@ static void write_object(CoffObject *obj, const char *path) {
             if (name > 9999999) cf_die(0, "COFF section name offset too large");
             snprintf((char *)bytes, 9, "/%u", name);
         }
-        put32(bytes + 16, section->size);
+        put32(bytes + 16, align_up(section->size, 4));
         put32(bytes + 20, section->raw_offset);
         put32(bytes + 24, section->reloc_offset);
         put16(bytes + 32, section->reloc_count > UINT16_MAX ? UINT16_MAX : (uint16_t)section->reloc_count);
@@ -265,7 +265,7 @@ static void write_object(CoffObject *obj, const char *path) {
         if (sym->aux) {
             const CoffSection *section = &obj->sections[sym->section - 1];
             memset(bytes, 0, sizeof(bytes));
-            put32(bytes, section->size);
+            put32(bytes, align_up(section->size, 4));
             put16(bytes + 4, section->reloc_count > UINT16_MAX ? UINT16_MAX : (uint16_t)section->reloc_count);
             put16(bytes + 12, sym->section);
             if (section->characteristics & COFF_COMDAT) bytes[14] = 1; /* NoDuplicates */
