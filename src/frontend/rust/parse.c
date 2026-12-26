@@ -718,6 +718,13 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         cf_micro_diag_error_at(id.span.line, id.span.col,
                                "unknown type '%s'", raw_path);
     int sid = rs_find_struct(p->mod, resolved_name, resolved_len);
+    if (sid < 0 && resolved_kind == RS_MG_ITEM_STRUCT && !is_self_type) {
+        sid = (int)p->mod->struct_count;
+        push_struct(p->mod, (RsStructDef){
+            .name = resolved_name, .name_len = resolved_len,
+            .span = id.span, .forward_decl = true
+        });
+    }
     if (sid >= 0) {
         if (p->mod->structs[sid].type_param_count > 0) {
             RsTypeKind args[4];
@@ -725,6 +732,16 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
             size_t const_args[4] = {0};
             size_t ac = parse_type_arg_list(p, args, arg_sids, const_args);
             sid = instantiate_generic_struct(p->mod, sid, args, arg_sids, const_args, ac, id.span);
+        } else if (cur(p)->kind == RS_TOK_LT) {
+            /* Lifetimes do not participate in the instantiated type identity. */
+            RsLexer look = p->lex;
+            madv(&look);
+            if (mcur(&look)->kind == RS_TOK_LABEL) {
+                RsTypeKind args[4];
+                int ids[4];
+                if (parse_type_arg_list(p, args, ids, NULL))
+                    cf_micro_diag_error_at(id.span.line, id.span.col, "unexpected struct type argument");
+            }
         }
         if (out_struct_id) *out_struct_id = sid;
         return RS_TY_STRUCT;
@@ -3938,6 +3955,18 @@ static bool is_type_param_name(const RsTypeParam *tps, size_t tp_count,
     return false;
 }
 
+static void define_struct(RsModule *mod, RsStructDef sd) {
+    int prior = rs_find_struct(mod, sd.name, sd.name_len);
+    if (prior < 0 || !mod->structs[prior].forward_decl) {
+        push_struct(mod, sd);
+        return;
+    }
+    if (sd.type_param_count)
+        cf_micro_diag_error_at(sd.span.line, sd.span.col,
+                               "forward reference requires struct type arguments");
+    mod->structs[prior] = sd;
+}
+
 static void parse_struct(RsParser *p) {
     RsTok stok = *cur(p);
     bool is_union = stok.kind == RS_TOK_ID;
@@ -3992,7 +4021,7 @@ static void parse_struct(RsParser *p) {
             sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
             memcpy(sd.fields, tmp, count * sizeof(RsStructField));
         }
-        push_struct(p->mod, sd);
+        define_struct(p->mod, sd);
         return;
     }
     expect(p, RS_TOK_LBRACE);
@@ -4107,7 +4136,7 @@ static void parse_struct(RsParser *p) {
         sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
         memcpy(sd.fields, tmp, count * sizeof(RsStructField));
     }
-    push_struct(p->mod, sd);
+    define_struct(p->mod, sd);
 }
 
 static void push_const(RsModule *mod, RsConstDef cd) {
@@ -6815,6 +6844,12 @@ static void parse_program_common(const char *source, const char *path,
         register_prelude_enums(mod, root_source ? root_source : "");
     for (int i = 0; i < s_mg.crate_count; i++)
         parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);
+    for (size_t i = 0; i < mod->struct_count; i++) {
+        const RsStructDef *sd = &mod->structs[i];
+        if (sd->forward_decl)
+            cf_micro_diag_error_at(sd->span.line, sd->span.col,
+                                   "missing definition of struct '%.*s'", (int)sd->name_len, sd->name);
+    }
     for (size_t i = 0; i < mod->enum_count; i++) {
         const RsEnumDef *ed = &mod->enums[i];
         if (ed->forward_decl)

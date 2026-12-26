@@ -2480,6 +2480,14 @@ def test_const_impl():
         fn main() {}
     """, expect_fail=True)
     run_rs("""
+        fn read(value: Later<'_>) -> i32 { value.n }
+        struct Later<'a> { n: i32, data: &'a [i32] }
+        fn main() -> i32 {
+            let a: [i32; 1] = [1];
+            read(Later { n: 42, data: &a }) - 42
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

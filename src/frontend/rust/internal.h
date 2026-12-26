@@ -549,6 +549,7 @@ typedef struct {
     RsSpan span;
     bool is_union;
     bool is_opaque;
+    bool forward_decl;
 } RsStructDef;
 
 typedef struct RsArenaChunk {
