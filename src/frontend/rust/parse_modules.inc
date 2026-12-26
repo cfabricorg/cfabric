@@ -82,6 +82,7 @@ typedef struct {
     const char *cfg[RS_CFG_MAX_SPECS];
     size_t cfg_count;
     bool no_core, coherence_core;
+    int prelude_use; /* one-based index of the crate prelude glob */
 } RsMgCrate;
 
 typedef struct {
@@ -375,7 +376,7 @@ static void mskip_braces(RsLexer *lex);
 static void mskip_to_semi(RsLexer *lex);
 static void mskip_item(RsLexer *lex);
 
-static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *builtin, bool *exported) {
+static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *builtin, bool *exported, bool *prelude) {
     int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
@@ -414,6 +415,8 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
             if (crate >= 0 && s_parse_module_id == mg_crate_root_module(crate))
                 s_mg.crates[crate].no_core = true;
         }
+        if (prelude && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "prelude_import"))
+            *prelude = true;
         if (exported && count && mg_text_eq(toks[0].text, toks[0].text_len, "macro_export"))
             *exported = true;
         if (builtin && count && mg_text_eq(toks[0].text, toks[0].text_len, "rustc_builtin_macro"))
@@ -958,7 +961,7 @@ static void mg_scan_variants(RsModule *mod, int parent, RsLexer lex) {
         madv(&lex);
     if (!mmatch(&lex, RS_TOK_LBRACE)) return;
     while (mcur(&lex)->kind != RS_TOK_RBRACE && mcur(&lex)->kind != RS_TOK_EOF) {
-        int enabled = mskip_attributes(&lex, NULL, NULL, NULL, NULL);
+        int enabled = mskip_attributes(&lex, NULL, NULL, NULL, NULL, NULL);
         RsTok v = *mcur(&lex);
         if (v.kind != RS_TOK_ID) break;
         if (enabled) {
@@ -1010,7 +1013,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
         bool macro_use = false;
-        int attr_enabled = mskip_attributes(&lex, &path, &macro_use, NULL, NULL);
+        bool prelude = false;
+        int attr_enabled = mskip_attributes(&lex, &path, &macro_use, NULL, NULL, &prelude);
         unsigned vis = mparse_visibility(&lex, module_id);
         if (!mextern_fn(&lex, NULL, NULL)) mextern_prefix(&lex);
         if (!masync_fn(&lex)) (void)munsafe_fn(&lex);
@@ -1146,6 +1150,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             mskip_to_semi(&lex);
             continue;
         }
+        if (prelude && tok.kind != RS_TOK_USE)
+            cf_micro_diag_error_at(tok.span.line, tok.span.col, "prelude_import requires a use item");
         if (tok.kind == RS_TOK_USE) {
             madv(&lex);
             MgPath prefix;
@@ -1154,6 +1160,11 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             mg_parse_use_branch(mod, &lex, module_id, vis, &prefix,
                                 tok.span.line, tok.span.col);
             mexpect_tok(&lex, RS_TOK_SEMI, "';' after use declaration");
+            if (prelude) {
+                if (module->parent >= 0 || s_mg.use_count != first + 1 || !s_mg.uses[first].is_glob)
+                    cf_micro_diag_error_at(tok.span.line, tok.span.col, "expected a crate prelude glob");
+                s_mg.crates[module->crate].prelude_use = first + 1;
+            }
             bool imported = false;
             for (int i = first; i < s_mg.use_count; i++)
                 imported |= mg_import_macro(mod, &s_mg.uses[i]);
@@ -1178,7 +1189,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 madv(&lex);
                 mexpect_tok(&lex, RS_TOK_LBRACE, "extern block");
                 while (!mmatch(&lex, RS_TOK_RBRACE)) {
-                    int enabled = mskip_attributes(&lex, NULL, NULL, NULL, NULL);
+                    int enabled = mskip_attributes(&lex, NULL, NULL, NULL, NULL, NULL);
                     unsigned access = mparse_visibility(&lex, module_id);
                     if (mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "type")) {
                         madv(&lex);
@@ -1384,6 +1395,14 @@ static int mg_lookup_path_kind(int from_module, const char *const *segs,
         RsMgResolved first;
         int found = mg_lookup_scope_depth(from_module, from_module, segs[0], lens[0],
                                     &first, call && count == 1, 0, err, errsz);
+        if (!found && from_module != root_module && s_mg.crates[crate].prelude_use) {
+            RsMgUse *prelude = &s_mg.uses[s_mg.crates[crate].prelude_use - 1];
+            if (prelude->resolved && prelude->target_module != from_module) {
+                int visible = mg_lookup_scope_depth(from_module, prelude->target_module,
+                    segs[0], lens[0], &first, call && count == 1, 0, err, errsz);
+                if (visible > 0) found = visible;
+            }
+        }
         if (found < 0) return -1;
         if (found > 0) {
             if (count == 1) {

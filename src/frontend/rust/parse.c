@@ -3351,6 +3351,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             continue;
         }
         int skip_attr = (out_enabled && !*out_enabled) ||
+            mg_text_eq(id.text, id.text_len, "prelude_import") ||
             /* Release-channel metadata on upstream library items. */
             mg_text_eq(id.text, id.text_len, "stable") ||
             mg_text_eq(id.text, id.text_len, "unstable") ||
@@ -5912,7 +5913,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
         if (p[0] == '#' && p[1] == '[') {
             RsLexer attrs;
             rs_lex_init(&attrs, p);
-            enabled = mskip_attributes(&attrs, NULL, NULL, &builtin, &exported);
+            enabled = mskip_attributes(&attrs, NULL, NULL, &builtin, &exported, NULL);
             /* Upstream declares compiler-provided macros with placeholder
              * bodies. They must not replace the frontend implementations. */
             p += mcur(&attrs)->span.pos;

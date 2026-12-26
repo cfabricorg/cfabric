@@ -1744,6 +1744,13 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        mod prelude { pub fn value() -> i32 { 40 } }
+        #[prelude_import] use prelude::*;
+        mod a { pub fn get() -> i32 { value() } }
+        mod b { fn value() -> i32 { 2 } pub fn get() -> i32 { value() } }
+        fn main() -> i32 { a::get() + b::get() - 42 }
+    """)
+    run_rs("""
         extern crate self as local;
         fn answer() -> i32 { 42 }
         mod user { use local::answer; pub fn run() -> i32 { answer() } }
