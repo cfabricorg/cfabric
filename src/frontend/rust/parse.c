@@ -5148,8 +5148,11 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     const char *name = ++p;
     p = macro_ident_end(p);
     size_t n = (size_t)(p - name);
-    const char *suffix = literal ? ":literal" : ":meta";
-    if (!n || strncmp(p, suffix, strlen(suffix))) return false;
+    p = macro_space(p);
+    if (!n || *p != ':') return false;
+    p = macro_space(p + 1);
+    const char *suffix = literal ? "literal" : "meta";
+    if (strncmp(p, suffix, strlen(suffix))) return false;
     p = macro_space(p + strlen(suffix));
     if (p >= stop || *p != ']') return false;
     const char *start = *cursor + 3;

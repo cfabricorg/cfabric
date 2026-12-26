@@ -1023,6 +1023,16 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            (#[$attr : meta] $name:ident) => { fn $name() -> i32 { 42 } }
+        }
+        def! {
+            /// Nameable function
+            answer
+        }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($($name : ident),*) => { $(fn $name() -> i32 { 21 })* }
         }
         def!(a,b);
