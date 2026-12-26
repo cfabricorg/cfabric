@@ -100,7 +100,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_DATA || t->kind == SW_T_VALUE_ARRAY) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_DATA || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -431,7 +431,9 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
                "free functions in the S6d subset");
     SwType *wt = &p->types[want];
     if (v.type == SW_TYPE_EMPTY_ARRAY) {
-        if (wt->kind != SW_T_ARRAY && wt->kind != SW_T_VALUE_ARRAY)
+        if (wt->kind == SW_T_OPTIONAL)
+            return sw_convert(p, sw_convert(p, v, wt->inner, line), want, line);
+        if (wt->kind != SW_T_ARRAY && wt->kind != SW_T_VALUE_ARRAY && wt->kind != SW_T_SET)
             sw_die(line, "empty array needs an array type");
         v.type = want;
         if (wt->kind == SW_T_ARRAY)
@@ -458,6 +460,7 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_SET && v.array_literal) return sw_string_set(p, v, line);
     if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal) {
         v.type = want;
         return v;
@@ -823,6 +826,14 @@ int sw_parse_type(SwiftParser *p) {
                 kind = SW_T_INSTANT;
             }
             t = sw_type_intern(p, kind, 0, 0);
+            resolved = 1;
+        }
+        if (!resolved && !strcmp(name, "Set")) {
+            sw_expect_sym(p, "<");
+            if (sw_parse_type(p) != SW_TYPE_STRING)
+                sw_die(line, "only Set<String> is supported");
+            sw_expect_sym(p, ">");
+            t = sw_type_intern(p, SW_T_SET, SW_TYPE_STRING, SW_TYPE_STRING);
             resolved = 1;
         }
         if (!resolved && !strcmp(name, "CheckedContinuation") && cf_target_darwin()) {

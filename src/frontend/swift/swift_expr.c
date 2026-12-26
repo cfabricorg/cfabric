@@ -1218,7 +1218,7 @@ SwVal sw_array_literal(SwiftParser *p) {
             for (int j = 0; j < stride; j++)
                 sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, items[i].w[j],
                         (i * stride + j) * 8);
-        return (SwVal){.type = type, .n = 2, .w = {base, sw_const(n)}};
+        return (SwVal){.type = type, .n = 2, .array_literal = 1, .w = {base, sw_const(n)}};
     }
     int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, n);
     uint32_t off = sw_array_alloc_site(p, n, "array literal", line);
@@ -1627,6 +1627,22 @@ SwVal sw_primary(SwiftParser *p) {
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
         if (!strcmp(tok.text, "zip") && !sw_func(p, "zip") && !sw_find_var(p, "zip"))
             return sw_zip_predicate(p, line);
+        if (!strcmp(tok.text, "Set") && !sw_find_var(p, "Set") && !sw_func(p, "Set")) {
+            int typed = sw_accept_sym(p, "<");
+            if (typed) {
+                if (sw_parse_type(p) != SW_TYPE_STRING) sw_die(line, "only Set<String> is supported");
+                sw_expect_sym(p, ">");
+            }
+            sw_expect_sym(p, "(");
+            SwVal array = {.type = SW_TYPE_EMPTY_ARRAY};
+            if (!sw_accept_sym(p, ")")) {
+                array = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+            }
+            if (!typed && array.type == SW_TYPE_EMPTY_ARRAY)
+                sw_die(line, "cannot infer Set element type");
+            return sw_string_set(p, array, line);
+        }
         /* Immutable dictionary storage is already a snapshot for iteration. */
         if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
             SwVal values = sw_expr(p, 1);
@@ -2010,12 +2026,20 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_VALUE_ARRAY && !strcmp(field, "isEmpty")) {
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "contains")) {
+            sw_expect_sym(p, "(");
+            SwVal key = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            v = sw_dict_access(p, v, key, NULL, line);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_SET) && !strcmp(field, "isEmpty")) {
             uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, v.w[1], sw_const(0), WIRE_NONE, 0);
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA ||
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || p->types[v.type].kind == SW_T_SET ||
                             p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
             continue;
@@ -2513,6 +2537,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         return r;
     }
     int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
+    if (is_eq && left.array_literal && right.type >= 0 && p->types[right.type].kind == SW_T_SET)
+        left = sw_convert(p, left, right.type, line);
+    if (is_eq && right.array_literal && left.type >= 0 && p->types[left.type].kind == SW_T_SET)
+        right = sw_convert(p, right, left.type, line);
     if (is_eq && left.type == SW_TYPE_EMPTY_ARRAY && right.type >= 0)
         left = sw_convert(p, left, right.type, line);
     if (is_eq && right.type == SW_TYPE_EMPTY_ARRAY && left.type >= 0)
@@ -2565,7 +2593,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         sw_die(line, "invalid comparison between optional and non-optional");
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
-        (p->types[left.type].kind == SW_T_UUID || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
+        (p->types[left.type].kind == SW_T_UUID || p->types[left.type].kind == SW_T_SET || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
          (sw_is_struct(p, left.type) && p->structs[p->types[left.type].ref].equatable))) {
         SwVal result = {.type = SW_TYPE_BOOL, .n = 1};
         uint16_t eq = sw_equal_value_wire(p, left.type, left, right, line);

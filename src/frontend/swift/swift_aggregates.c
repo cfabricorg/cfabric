@@ -833,13 +833,18 @@ uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
     int stride = sw_type_nvals(p, elem);
     uint16_t pos = stride == 1 ? i : sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
     uint16_t a_addr = sw_array_elem_addr(p, a.w[0], pos, line);
-    uint16_t b_addr = sw_array_elem_addr(p, b.w[0], pos, line);
     SwVal av = {.type = elem, .n = stride}, bv = av;
-    for (int j = 0; j < stride; j++) {
+    for (int j = 0; j < stride; j++)
         av.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr, WIRE_NONE, WIRE_NONE, 8*j);
-        bv.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), b_addr, WIRE_NONE, WIRE_NONE, 8*j);
+    uint16_t eq;
+    if (p->types[a.type].kind == SW_T_SET) {
+        eq = sw_dict_access(p, b, av, NULL, line).w[0];
+    } else {
+        uint16_t b_addr = sw_array_elem_addr(p, b.w[0], pos, line);
+        for (int j = 0; j < stride; j++)
+            bv.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), b_addr, WIRE_NONE, WIRE_NONE, 8*j);
+        eq = sw_equal_value_wire(p, elem, av, bv, line);
     }
-    uint16_t eq = sw_equal_value_wire(p, elem, av, bv, line);
     sw_node(OP_BRZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)differ);
     sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
                                   WIRE_NONE, 0));
@@ -1233,7 +1238,7 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     }
     if (sw_is_string(p, type))
         return sw_string_compare(p, a, b, "==", line).w[0];
-    if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY)
+    if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)
         return sw_array_equal_wire(p, a, b, line);
     int n = sw_type_nvals(p, type);
     if (a.n != n || b.n != n)
@@ -1273,7 +1278,10 @@ static uint16_t dict_offset(uint16_t index, int stride) {
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
     SwType type = p->types[dict.type];
     key = sw_convert(p, key, type.ref, line);
-    int nk = key.n, nv = sw_type_nvals(p, type.inner), stride = nk + nv;
+    /* A set is a key-only table. Its lookup returns membership directly. */
+    if (type.kind == SW_T_SET && update) sw_die(line, "cannot subscript a set");
+    int nk = key.n, nv = type.kind == SW_T_SET ? 0 : sw_type_nvals(p, type.inner);
+    int stride = nk + nv;
     unsigned index = sw_new_slot(p->core), payload[SW_MAX_WIRES];
     sw_write_slot(index, sw_const(0));
     for (int j = 0; j < nv; j++) {
@@ -1300,7 +1308,8 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
 
     i = sw_read_slot(index);
-    SwVal old = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner), .n = nv + 1};
+    int result = type.kind == SW_T_SET ? SW_TYPE_BOOL : sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
+    SwVal old = {.type = result, .n = nv + 1};
     old.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, dict.w[1], WIRE_NONE, 0);
     for (int j = 0; j < nv; j++) old.w[j+1] = sw_read_slot(payload[j]);
     if (!update) return old;
@@ -1333,6 +1342,46 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
         sw_lv_store_value(p, dict, next, line);
     }
     return old;
+}
+
+/* Compact unique string descriptors into one fresh block. Value arrays
+ * already own immutable snapshots of the strings. */
+SwVal sw_string_set(SwiftParser *p, SwVal array, int line) {
+    int type = sw_type_intern(p, SW_T_SET, SW_TYPE_STRING, SW_TYPE_STRING);
+    if (array.type == SW_TYPE_EMPTY_ARRAY)
+        return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
+    if (array.type < 0 || p->types[array.type].kind != SW_T_VALUE_ARRAY ||
+        p->types[array.type].inner != SW_TYPE_STRING)
+        sw_die(line, "Set<String> requires a string array");
+    uint16_t words = dict_offset(array.w[1], 2);
+    words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), array.w[1], 0);
+    uint16_t base = sw_field_arena_alloc_words(p, words, line);
+    unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    sw_write_slot(count, sw_const(0));
+    uint32_t loop = cf_new_label(line), next = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_array_elem_addr(p, array.w[0], dict_offset(i, 2), line);
+    SwVal key = {.type = SW_TYPE_STRING, .n = 2};
+    for (int j = 0; j < 2; j++)
+        key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    uint16_t n = sw_read_slot(count);
+    SwVal set = {.type = type, .n = 2, .w = {base, n}};
+    uint16_t found = sw_dict_access(p, set, key, NULL, line).w[0];
+    sw_node(OP_BRNZ, 0, 0, found, WIRE_NONE, WIRE_NONE, next);
+    uint16_t dst = sw_array_elem_addr(p, base, dict_offset(n, 2), line);
+    for (int j = 0; j < 2; j++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dst, WIRE_NONE, key.w[j], j*8);
+    sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    set.w[1] = sw_read_slot(count);
+    return set;
 }
 
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {

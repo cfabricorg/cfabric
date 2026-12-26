@@ -88,6 +88,13 @@ Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.
 
+## String sets
+
+Immutable `Set<String>` values support array literals, construction from
+`[String]`, `Set<String>()`, membership with `contains`, `count`, `isEmpty`,
+iteration and order-independent equality. Construction removes duplicates
+by linear search in bounded storage. Iteration order is unspecified.
+
 ## Protocol inheritance
 
 A conformance list can name a protocol declared later in the compilation

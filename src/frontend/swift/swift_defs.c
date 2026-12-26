@@ -339,6 +339,7 @@ static int sw_derivable_field(SwiftParser *p, int type, int coding) {
         SwEnum *en = &p->enums[p->types[type].ref];
         return coding ? en->codable : en->string_raw;
     }
+    case SW_T_SET:
     case SW_T_VALUE_ARRAY: return sw_derivable_field(p, p->types[type].inner, coding);
     case SW_T_STRUCT: {
         SwStruct *nested = &p->structs[p->types[type].ref];
@@ -357,7 +358,7 @@ static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
     SwToken token = look.t;
     if (token.kind != SW_ID || sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
-        !strcmp(token.text, "CheckedContinuation"))
+        !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);
     if (strlen(token.text) >= sizeof(sd->deferred[i].name))
         sw_die(token.line, "type name is too long");
@@ -452,7 +453,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         inferred = type;
     } else if (token.kind == SW_SYM && !strcmp(token.text, "[")) {
         if (!annotated || !(type < 0 ? sd->deferred[i].array :
-              (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY)))
+              (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)))
             sw_die(token.line, "empty array default requires an array field type");
         inferred = type;
         sw_next(&p->lex);

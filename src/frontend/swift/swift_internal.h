@@ -57,7 +57,7 @@ typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
     SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_DICT, SW_T_VALUES,
-    SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_DATA, SW_T_VALUE_ARRAY
+    SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_DATA, SW_T_VALUE_ARRAY, SW_T_SET
 } SwTKind;
 
 
@@ -298,6 +298,7 @@ typedef struct {
     int lv_byte_off;        /* byte offset from lv_base */
     int observer_owner, observer_field;
     int integer_literal;
+    int array_literal;
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
 
@@ -729,6 +730,7 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line);
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line);
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line);
 int sw_array_type(SwiftParser *p, int elem, int line);
+SwVal sw_string_set(SwiftParser *p, SwVal array, int line);
 SwVal sw_array_literal(SwiftParser *p);
 SwVal sw_void_value(void);
 uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words, int line);

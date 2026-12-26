@@ -132,6 +132,43 @@ print(xs != [])
     assert r.returncode == 0 and r.stdout == "y\ntrue\ntrue\n2\n7\ntrue\ntrue\nfirst\n2\nfalse\n[3]\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_string_sets():
+    r = compiler("--lang=swift", "-e", """struct Chat {
+    struct Listing {
+        struct Tools {
+            var toolNames: Set<String>?
+            var toolGroupNames: Set<String>?
+        }
+    }
+}
+let tools = Chat.Listing.Tools(toolNames: ["run", "read", "run"], toolGroupNames: nil)
+let names = tools.toolNames ?? []
+let groups = tools.toolGroupNames ?? []
+print(names.count)
+print(names.contains("read"))
+print(names.contains("write"))
+print(groups.isEmpty)
+let items = ["read", "run"]
+print(names == Set(items))
+print(names == Set(["read", "write"]))
+print(groups == Set<String>())
+var total = 0
+for name in names { total = total + name.count }
+print(total)
+print(names == ["read", "run"])
+let empty: Set<String>? = []
+print(empty == nil)
+let noItems: [String] = []
+print(Set(noItems).isEmpty)
+""")
+    expected = "2\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\n7\ntrue\nfalse\ntrue\n"
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    for source in ('let a: Set<Int> = [1]', 'let a = ["x"]; let b: Set<String> = a',
+                   'let a = Set(["x"]); print(a[0])', 'let a = Set()'):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
+
+
 def check_dictionaries():
     r = compiler("--lang=swift", "-e", 'var d = ["a": "x"]; print(d); print(d.values); d.removeAll(); print(d)')
     assert r.returncode == 0 and r.stdout == '["a": "x"]\n["x"]\n[:]\n', (r.stdout, r.stderr)
@@ -925,6 +962,7 @@ def run_fast_tier(s2_cases):
     check_continuations()
     check_protocol_inheritance()
     check_value_arrays()
+    check_string_sets()
     check_dictionaries()
     check_json_encoder()
     check_trimming()

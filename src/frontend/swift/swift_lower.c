@@ -744,7 +744,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_die(line, "print of an actor is not in the S5b subset");
     if (t->kind == SW_T_RANGE)
         sw_die(line, "print of a range is not in the S6c subset");
-    if (t->kind == SW_T_ARRAY || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_VALUE_ARRAY) {
+    if (t->kind == SW_T_ARRAY || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) {
         sw_print_text(p, "[");
         if (t->kind == SW_T_DICT) {
             uint32_t nonempty = cf_new_label(line);
@@ -775,7 +775,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_print_text(p, ", ");
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)after_sep);
-        int key_words = (t->kind == SW_T_ARRAY || t->kind == SW_T_VALUE_ARRAY) ? 0 : sw_type_nvals(p, t->ref);
+        int key_words = (t->kind == SW_T_ARRAY || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) ? 0 : sw_type_nvals(p, t->ref);
         int elem = t->kind == SW_T_ARRAY ? SW_TYPE_INT : t->inner;
         int stride = key_words + sw_type_nvals(p, elem);
         uint16_t index = stride == 1 ? i :
