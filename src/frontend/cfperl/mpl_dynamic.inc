@@ -24,7 +24,7 @@ typedef struct {
     MplExpr *joined;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
-    CfStr counter;
+    CfStr counter, borrowed_name;
     const char *native_counter;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -125,7 +125,7 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     d->regexes = m;
     MplCode *code = &d->globals;
     if (span) mpl_add(code, mpl_fmt("static int span%u(const char *p,const char *end){", m->id));
-    else mpl_add(code, mpl_fmt("static int match%u(V v){Str *subject=bytes(v);"
+    else mpl_add(code, mpl_fmt("static int match%u(Str *subject){"
                                 "const char *p=subject->ptr,*end=p+subject->len;", m->id));
     CfReLiteral lit;
     if (!fold && mpl_literal_bytes(&lit, e->text)) {
@@ -314,6 +314,17 @@ static const char *mpl_dyn_stream(CfStr s) {
     return mpl_fmt("fp_%.*s", (int)s.len - (s.ptr[0] == '$'), s.ptr + (s.ptr[0] == '$'));
 }
 
+/* Literal descriptors and unmodified input lines are non-null strings.
+ * Keep their pointers typed through consumers instead of rechecking tags. */
+static bool mpl_known_string(MplDynamic *d, MplExpr *e) {
+    return e->kind == MPL_E_STR || (e->kind == MPL_E_VAR && d->borrowed_name.len &&
+                                   cf_str_eq(e->text, d->borrowed_name));
+}
+
+static const char *mpl_bytes(MplDynamic *d, MplExpr *e) {
+    return mpl_fmt(mpl_known_string(d, e) ? "((Str *)(%s))" : "bytes(%s)", mpl_value(d, e));
+}
+
 static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
     CfStr f = e->text;
     MplExpr *a = e->nargs ? e->args[0] : NULL;
@@ -340,7 +351,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         return mpl_fmt("unpack_uint(%s,%u,%u)", mpl_value(d, e->args[1]), offset, width);
     }
     if (MPL_IS(f, "index") && e->nargs == 2)
-        return mpl_fmt("find_text(%s,%s)", mpl_value(d, a), mpl_value(d, e->args[1]));
+        return mpl_fmt("find_text(%s,%s)", mpl_bytes(d, a), mpl_bytes(d, e->args[1]));
     if (MPL_IS(f, "bless") && e->nargs == 2) {
         d->objects = true;
         return mpl_fmt("bless(%s,%s)", mpl_value(d, a), mpl_value(d, e->args[1]));
@@ -391,7 +402,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("run_command(%s,%d)", mpl_value(d, a), MPL_IS(f, "qx"));
         }
         if (MPL_IS(f, "scalar")) return mpl_value(d, a);
-        if (MPL_IS(f, "length")) return mpl_fmt("integer(bytes(%s)->len)", mpl_value(d, a));
+        if (MPL_IS(f, "length")) return mpl_fmt("integer(%s->len)", mpl_bytes(d, a));
         if (MPL_IS(f, "defined")) return mpl_fmt("integer((%s)!=0)", mpl_value(d, a));
         if (MPL_IS(f, "int")) return mpl_fmt("integer((V)number(%s))", mpl_value(d, a));
     }
@@ -471,8 +482,8 @@ static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("((%s)%.*s(%s))", left, CF_STR_FMT(op), mpl_condition(d, e->b));
         }
         if (MPL_IS(op, "eq") || MPL_IS(op, "ne")) {
-            const char *a = mpl_value(d, e->a), *b = mpl_value(d, e->b);
-            return mpl_fmt("(%sequal(bytes(%s),bytes(%s)))", MPL_IS(op, "eq") ? "" : "!", a, b);
+            const char *a = mpl_bytes(d, e->a), *b = mpl_bytes(d, e->b);
+            return mpl_fmt("(%sequal(%s,%s))", MPL_IS(op, "eq") ? "" : "!", a, b);
         }
         if (mpl_comparison(op)) {
             MplNumber left = mpl_number_kind(d, e->a), right = mpl_number_kind(d, e->b);
@@ -485,7 +496,7 @@ static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
         }
     }
     if (e->kind == MPL_E_MATCH) {
-        const char *subject = e->a ? mpl_value(d, e->a) : "v__";
+        const char *subject = e->a ? mpl_bytes(d, e->a) : "bytes(v__)";
         const char *negate = e->num & MPL_RE_NEGATE ? "!" : "";
         if (e->b) {
             d->runtime_regex = true;
@@ -498,8 +509,11 @@ static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
         return mpl_fmt("(%smatch%u(%s))", negate, mpl_regex(d, e, false), subject);
     }
     if (e->kind == MPL_E_CALL && e->nargs == 1) {
-        if (MPL_IS(op, "defined")) return mpl_fmt("((%s)!=0)", mpl_value(d, e->args[0]));
-        if (MPL_IS(op, "length")) return mpl_fmt("(bytes(%s)->len!=0)", mpl_value(d, e->args[0]));
+        if (MPL_IS(op, "defined")) {
+            if (mpl_known_string(d, e->args[0]) || mpl_native_counter(d, e->args[0])) return "1";
+            return mpl_fmt("((%s)!=0)", mpl_value(d, e->args[0]));
+        }
+        if (MPL_IS(op, "length")) return mpl_fmt("(%s->len!=0)", mpl_bytes(d, e->args[0]));
         if (MPL_IS(op, "scalar")) return mpl_condition(d, e->args[0]);
     }
     if (mpl_is_list(e)) return mpl_fmt("((%s)->len!=0)", mpl_items(d, e));
@@ -650,22 +664,25 @@ static bool mpl_line_expr(MplExpr *e) {
     }
 }
 
-static bool mpl_line_body(MplStmt **stmts, unsigned count) {
+static bool mpl_line_body(MplStmt **stmts, unsigned count, CfStr line) {
     for (unsigned i = 0; i < count; i++) {
         MplStmt *s = stmts[i];
         MplExpr *e = s->e;
         switch (s->kind) {
         case MPL_S_DECL:
-            if (!s->decl_my || s->nnames != 1 || s->text.ptr[0] != '$' || !mpl_line_expr(e)) return false;
+            if (!s->decl_my || s->nnames != 1 || s->text.ptr[0] != '$' ||
+                cf_str_eq(s->text, line) || !mpl_line_expr(e)) return false;
             break;
         case MPL_S_IF: case MPL_S_BLOCK:
-            if (!mpl_line_expr(e) || !mpl_line_body(s->body, s->nbody) ||
-                !mpl_line_body(s->els, s->nels)) return false;
+            if (!mpl_line_expr(e) || !mpl_line_body(s->body, s->nbody, line) ||
+                !mpl_line_body(s->els, s->nels, line)) return false;
             break;
         case MPL_S_PRINT: case MPL_S_LOOPCTRL:
             if (!mpl_line_expr(e)) return false;
             break;
         case MPL_S_EXPR:
+            if ((e->kind == MPL_E_INCDEC || e->kind == MPL_E_ASSIGN) &&
+                e->a->kind == MPL_E_VAR && cf_str_eq(e->a->text, line)) return false;
             if (e->kind == MPL_E_INCDEC && e->a->kind == MPL_E_VAR) break;
             if (e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
                 e->a->kind == MPL_E_VAR && e->b->kind == MPL_E_NUM) break;
@@ -1084,8 +1101,10 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             if (loop) mpl_entry_hint(d, s);
             if (loop && e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
                 e->a->kind == MPL_E_VAR && e->a->num && e->b->kind == MPL_E_READ &&
-                mpl_line_body(s->body, s->nbody))
+                mpl_line_body(s->body, s->nbody, e->a->text)) {
                 d->borrowed_read = e->b;
+                d->borrowed_name = e->a->text;
+            }
             const char *cond;
             if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", mpl_value(d, e));
             else if (loop && e->kind == MPL_E_ASSIGN &&
@@ -1096,6 +1115,10 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             mpl_add(out, mpl_fmt("%s(%s){\n", loop ? "while" : "if", cond));
             mpl_statements(d, s->body, s->nbody, false);
             mpl_add(out, "}\n");
+            if (loop) {
+                d->borrowed_read = NULL;
+                d->borrowed_name = (CfStr){0};
+            }
             if (native) {
                 mpl_add(out, mpl_fmt("%s=integer(%s);}\n", mpl_name(d, d->counter, '$'), d->native_counter));
                 d->native_counter = NULL;

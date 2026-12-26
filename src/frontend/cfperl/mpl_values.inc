@@ -173,8 +173,7 @@ static const char *find_bytes(const char *p, size_t n, const char *text, size_t 
     }
     return memmem(p, n, text, len);
 }
-static V find_text(V haystack, V needle) {
-    Str *s = bytes(haystack), *t = bytes(needle);
+static V find_text(Str *s, Str *t) {
     if (!t->len) return integer(0);
     const char *p = find_bytes(s->ptr, s->len, t->ptr, t->len);
     return integer(p ? p-s->ptr : -1);
@@ -564,9 +563,8 @@ static int match_span(Pattern *cache, const char *p, const char *end) {
     if (lit->end) return !memcmp(end-lit->len, lit->text, lit->len);
     return !lit->len || find_bytes(p, n, lit->text, lit->len) != 0;
 }
-static int search_pattern(Pattern *cache, V pattern, V subject, int fold) {
+static int search_pattern(Pattern *cache, V pattern, Str *s, int fold) {
     prepare_pattern(cache, pattern, fold, 0);
-    Str *s = bytes(subject);
     return match_span(cache, s->ptr, s->ptr+s->len);
 }
 );

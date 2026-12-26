@@ -1153,6 +1153,23 @@ def check(tmp):
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    line_types = write(tmp, "line_types.pl", r"""
+        my $pat = "a";
+        while (my $line = <STDIN>) {
+            if (defined($line) && length($line) && $line =~ /$pat/) {
+                print index($line, "a"), $line eq "a", $line =~ /^a/;
+            }
+        }
+        if (defined($line)) { print "leaked"; }
+    """)
+    streams(line_types, "ba\na", "100011", "")
+    changed_line = write(tmp, "changed_line.pl", r"""
+        while (my $line = <STDIN>) {
+            $line = 42;
+            print length($line), index($line, "2"), $line =~ /^4/;
+        }
+    """)
+    streams(changed_line, "a\n", "211", "")
     counters = write(tmp, "counters.pl", r"""
         my @a = ("a", "b", "c");
         my $i = 0;
