@@ -1,4 +1,5 @@
 #include "frontend/frontend.h"
+#include "frontend/assembly.h"
 #include "policy.h"
 #include "cfabric_ir.h"
 #include "range_update.h"
@@ -16022,6 +16023,498 @@ static bool discard_expression(VParser *p) {
     return discarded.terminates;
 }
 
+/* ---- V asm statements (x86-64) -------------------------------------------
+ * Grammar: asm [volatile] amd64 { template ; outputs ; inputs ; clobbers }
+ * Template operands name bindings from the clauses (bare identifiers).
+ * Lowering reuses the C inline-asm machinery: inputs are parked in frame
+ * slots and staged into pinned physical registers (OP_X86_ASM_STAGE),
+ * template instructions are encoded with cf_x64_asm_encode and emitted as
+ * OP_ASM_BYTES, outputs are stored back (OP_X86_ASM_STORE). Intel-syntax
+ * template operands are reversed into the encoder's AT&T operand order. */
+typedef struct { VToken tok; bool nl; } VAsmTok;
+typedef struct {
+    CfStr name;
+    VToken name_tok;
+    VType type;
+    bool output, also_input, is_memory, is_flags, fixed;
+    CfStr flags_cond;
+    uint8_t reg;
+    uint32_t size;
+    VValue value;   /* input value, or address value for memory operands */
+    VValue parked;
+    int local;
+} VAsmOperand;
+
+static bool asm_reg_number(CfStr name, uint8_t *reg, uint8_t *size) {
+    static const struct { const char *name; uint8_t reg, size; } regs[] = {
+        {"rax",0,3},{"eax",0,0},{"ax",0,2},{"al",0,1},
+        {"rcx",1,3},{"ecx",1,0},{"cx",1,2},{"cl",1,1},
+        {"rdx",2,3},{"edx",2,0},{"dx",2,2},{"dl",2,1},
+        {"rbx",3,3},{"ebx",3,0},{"bx",3,2},{"bl",3,1},
+        {"rsp",4,3},{"esp",4,0},{"sp",4,2},{"spl",4,1},
+        {"rbp",5,3},{"ebp",5,0},{"bp",5,2},{"bpl",5,1},
+        {"rsi",6,3},{"esi",6,0},{"si",6,2},{"sil",6,1},
+        {"rdi",7,3},{"edi",7,0},{"di",7,2},{"dil",7,1},
+        {"r8",8,3},{"r8d",8,0},{"r8w",8,2},{"r8b",8,1},
+        {"r9",9,3},{"r9d",9,0},{"r9w",9,2},{"r9b",9,1},
+        {"r10",10,3},{"r10d",10,0},{"r10w",10,2},{"r10b",10,1},
+        {"r11",11,3},{"r11d",11,0},{"r11w",11,2},{"r11b",11,1},
+        {"r12",12,3},{"r12d",12,0},{"r12w",12,2},{"r12b",12,1},
+        {"r13",13,3},{"r13d",13,0},{"r13w",13,2},{"r13b",13,1},
+        {"r14",14,3},{"r14d",14,0},{"r14w",14,2},{"r14b",14,1},
+        {"r15",15,3},{"r15d",15,0},{"r15w",15,2},{"r15b",15,1},
+    };
+    for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); i++)
+        if (cf_str_eq(name, cf_str_cstr(regs[i].name))) { *reg = regs[i].reg; *size = regs[i].size; return true; }
+    return false;
+}
+
+static VValue asm_eval_slice(VParser *p, const char *ptr, int at) {
+    VLexer saved = p->lex;
+    VLexer lex = {.next = ptr, .token = {.kind = 0, .line = at}};
+    v_advance(&lex);
+    p->lex = lex;
+    VValue value = expression(p, 1);
+    p->lex = saved;
+    return value;
+}
+
+static uint8_t asm_size_code(uint32_t bytes) { return bytes == 1 ? 1 : bytes == 2 ? 2 : bytes == 8 ? 3 : 0; }
+
+static X86AsmArg asm_binding_arg(VAsmOperand *op) {
+    X86AsmArg arg = {0};
+    arg.size = asm_size_code(op->size);
+    arg.reg = op->reg;
+    arg.kind = op->is_memory ? X86A_MEM : X86A_REG;
+    return arg;
+}
+
+static X86AsmArg asm_template_operand(VParser *p, VAsmTok *t, size_t lo, size_t hi,
+                                      VAsmOperand *ops, size_t nops, int at) {
+    X86AsmArg arg = {0};
+    /* %[name] form */
+    if (hi - lo == 4 && t[lo].tok.kind == '%' && t[lo+1].tok.kind == '[' &&
+        t[lo+2].tok.kind == V_NAME && t[lo+3].tok.kind == ']') {
+        for (size_t i = 0; i < nops; i++)
+            if (cf_str_eq(ops[i].name, t[lo+2].tok.text)) return asm_binding_arg(&ops[i]);
+        cf_die(t[lo+2].tok.line, "V: unknown asm operand '%.*s'", CF_STR_FMT(t[lo+2].tok.text));
+    }
+    if (hi - lo == 1 && t[lo].tok.kind == V_NAME) {
+        CfStr name = t[lo].tok.text;
+        for (size_t i = 0; i < nops; i++)
+            if (cf_str_eq(ops[i].name, name)) return asm_binding_arg(&ops[i]);
+        if (name.len == 3 && name.ptr[0] == 'c' && name.ptr[1] == 'r' && isdigit((unsigned char)name.ptr[2])) {
+            arg.kind = X86A_REG; arg.cr = true; arg.crno = (uint8_t)(name.ptr[2] - '0'); arg.size = 3;
+            return arg;
+        }
+        static const char *const segs[] = {"es", "cs", "ss", "ds", "fs", "gs"};
+        for (unsigned i = 0; i < 6; i++)
+            if (cf_str_eq(name, cf_str_cstr(segs[i]))) { arg.kind = X86A_REG; arg.reg = (uint8_t)(16 + i); return arg; }
+        if (asm_reg_number(name, &arg.reg, &arg.size)) { arg.kind = X86A_REG; return arg; }
+        cf_die(t[lo].tok.line, "V: unsupported asm operand '%.*s'", CF_STR_FMT(name));
+    }
+    if (hi - lo == 1 && t[lo].tok.kind == V_INTEGER) {
+        arg.kind = X86A_IMM; arg.size = 0;
+        arg.imm = (int32_t)signed_integer_literal(t[lo].tok, false, VT_I64);
+        arg.imm64 = signed_integer_literal(t[lo].tok, false, VT_I64);
+        return arg;
+    }
+    if (hi - lo == 2 && t[lo].tok.kind == '-' && t[lo+1].tok.kind == V_INTEGER) {
+        arg.kind = X86A_IMM; arg.size = 0;
+        arg.imm = (int32_t)signed_integer_literal(t[lo+1].tok, true, VT_I64);
+        arg.imm64 = signed_integer_literal(t[lo+1].tok, true, VT_I64);
+        return arg;
+    }
+    /* Memory form: [disp] ( base [, index [, scale]] ) */
+    size_t i = lo;
+    int32_t disp = 0;
+    bool has_disp = false;
+    if (t[i].tok.kind == V_INTEGER) { disp = (int32_t)signed_integer_literal(t[i].tok, false, VT_I64); has_disp = true; i++; }
+    else if (t[i].tok.kind == '-' && i + 1 < hi && t[i+1].tok.kind == V_INTEGER) {
+        disp = (int32_t)signed_integer_literal(t[i+1].tok, true, VT_I64); has_disp = true; i += 2;
+    }
+    if (i < hi && t[i].tok.kind == '(' && t[hi-1].tok.kind == ')') {
+        arg.kind = X86A_MEM; arg.imm = disp; arg.has_disp = has_disp;
+        size_t part = i + 1;
+        for (unsigned field = 0; field < 3; field++) {
+            size_t end = part;
+            int depth = 0;
+            while (end < hi - 1) {
+                int k = t[end].tok.kind;
+                if (k == '(' || k == '[') depth++;
+                else if (k == ')' || k == ']') depth--;
+                else if (k == ',' && !depth) break;
+                end++;
+            }
+            if (end > part) {
+                X86AsmArg sub = asm_template_operand(p, t, part, end, ops, nops, at);
+                if (sub.kind != X86A_REG || sub.cr) cf_die(at, "V: unsupported asm memory operand");
+                if (!field) arg.reg = sub.reg;
+                else if (field == 1) { arg.idx = sub.reg; arg.has_index = true; arg.scale = 1; }
+                else {
+                    if (end - part != 1 || t[part].tok.kind != V_INTEGER)
+                        cf_die(at, "V: unsupported asm memory scale");
+                    arg.scale = (uint8_t)signed_integer_literal(t[part].tok, false, VT_I64);
+                }
+            }
+            part = end + 1;
+            if (end >= hi - 1) break;
+        }
+        return arg;
+    }
+    cf_die(at, "V: unsupported asm operand");
+    return arg;
+}
+
+static void asm_statement(VParser *p, VToken at) {
+    v_advance(&p->lex); /* past 'asm' */
+    bool volatile_asm = kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("volatile"));
+    if (volatile_asm) v_advance(&p->lex);
+    VToken arch = expect(p, V_NAME, "an asm architecture");
+    if (cf_str_eq(arch.text, CF_STR_LIT("raw"))) cf_die(at.line, "V: raw asm blocks are unsupported");
+    if (kind(p) == V_NAME && cf_str_eq(token(p).text, CF_STR_LIT("raw"))) {
+        cf_die(at.line, "V: raw asm blocks are unsupported");
+    }
+    bool amd64 = cf_str_eq(arch.text, CF_STR_LIT("amd64")) || cf_str_eq(arch.text, CF_STR_LIT("x86_64")) ||
+                 cf_str_eq(arch.text, CF_STR_LIT("x64"));
+    if (!amd64 || g_cf.target_arch != ARCH_X64)
+        cf_die(at.line, "V: unsupported asm architecture '%.*s'", CF_STR_FMT(arch.text));
+    expect(p, '{', "'{' after asm architecture");
+
+    /* Collect the body tokens (source slices) up to the matching brace. */
+    VAsmTok *toks = NULL;
+    size_t cap = 0, count = 0;
+    int depth = 1;
+    while (depth > 0) {
+        if (!kind(p)) cf_die(at.line, "V: unterminated asm block");
+        VToken tok = token(p);
+        bool nl = p->lex.newline_before;
+        if (tok.kind == '{') depth++;
+        else if (tok.kind == '}') {
+            depth--;
+            v_advance(&p->lex);
+            if (!depth) break;
+            goto asm_push;
+        }
+        v_advance(&p->lex);
+    asm_push:
+        toks = cf_vec_reserve(toks, &cap, count + 1, sizeof(*toks));
+        if (!toks) cf_die(at.line, "V: cannot allocate asm tokens");
+        toks[count++] = (VAsmTok){tok, nl};
+    }
+
+    bool previous_unsafe = p->unsafe;
+    p->unsafe = true;
+
+    /* Split into sections at top-level ';': template, outputs, inputs, clobbers. */
+    size_t sec_start[5] = {0}, sec_end[5] = {0};
+    unsigned nsec = 1;
+    {
+        int d = 0;
+        size_t start = 0;
+        for (size_t i = 0; i < count; i++) {
+            int k = toks[i].tok.kind;
+            if (k == '(' || k == '[' || k == '{') d++;
+            else if (k == ')' || k == ']' || k == '}') d--;
+            else if (k == ';' && !d) {
+                if (nsec > 4) cf_die(at.line, "V: too many asm sections");
+                sec_start[nsec - 1] = start; sec_end[nsec - 1] = i;
+                nsec++; start = i + 1;
+            }
+        }
+        sec_start[nsec - 1] = start; sec_end[nsec - 1] = count;
+    }
+
+    VAsmOperand ops[16];
+    size_t nops = 0;
+    bool memory_clobber = false;
+    for (unsigned sec = 1; sec < nsec && sec <= 3; sec++) {
+        size_t i = sec_start[sec];
+        while (i < sec_end[sec]) {
+            if (toks[i].tok.kind == ',') { i++; continue; }
+            if (sec == 3) { /* clobbers: only 'memory' matters */
+                if (cf_str_eq(toks[i].tok.text, CF_STR_LIT("memory"))) memory_clobber = true;
+                i++;
+                continue;
+            }
+            if (nops >= sizeof(ops) / sizeof(ops[0])) cf_die(at.line, "V: too many asm operands");
+            VAsmOperand *op = &ops[nops];
+            *op = (VAsmOperand){.local = -1};
+            op->output = sec == 1;
+            if (toks[i].tok.kind == '+') { op->also_input = true; op->output = true; i++; }
+            if (i < sec_end[sec] && toks[i].tok.kind == '=') { op->output = true; i++; }
+            if (i >= sec_end[sec] || toks[i].tok.kind != V_NAME)
+                cf_die(at.line, "V: expected an asm constraint");
+            CfStr constraint = toks[i].tok.text;
+            int constraint_line = toks[i].tok.line;
+            i++;
+            if (constraint.len && constraint.ptr[0] == '@') {
+                /* @ccc lexes as one escaped-identifier NAME token. */
+                op->is_flags = true;
+                constraint = cf_str(constraint.ptr + 1, constraint.len - 1);
+            }
+            if (op->is_flags) { op->flags_cond = constraint; op->output = true; }
+            else if (cf_str_eq(constraint, CF_STR_LIT("m"))) op->is_memory = true;
+            else if (cf_str_eq(constraint, CF_STR_LIT("r")) || cf_str_eq(constraint, CF_STR_LIT("g")) ||
+                     cf_str_eq(constraint, CF_STR_LIT("q")) || cf_str_eq(constraint, CF_STR_LIT("qm"))) { /* generic reg */ }
+            else if (cf_str_eq(constraint, CF_STR_LIT("a"))) { op->fixed = true; op->reg = 0; }
+            else if (cf_str_eq(constraint, CF_STR_LIT("b"))) { op->fixed = true; op->reg = 3; }
+            else if (cf_str_eq(constraint, CF_STR_LIT("c"))) { op->fixed = true; op->reg = 1; }
+            else if (cf_str_eq(constraint, CF_STR_LIT("d"))) { op->fixed = true; op->reg = 2; }
+            else if (cf_str_eq(constraint, CF_STR_LIT("S")) || cf_str_eq(constraint, CF_STR_LIT("si"))) { op->fixed = true; op->reg = 6; }
+            else if (cf_str_eq(constraint, CF_STR_LIT("D")) || cf_str_eq(constraint, CF_STR_LIT("di"))) { op->fixed = true; op->reg = 7; }
+            else cf_die(constraint_line, "V: unsupported asm constraint '%.*s'", CF_STR_FMT(constraint));
+            if (i >= sec_end[sec] || toks[i].tok.kind != '(')
+                cf_die(constraint_line, "V: expected '(' after asm constraint");
+            size_t expr_lo = i + 1, expr_hi = expr_lo;
+            int d = 1;
+            while (expr_hi < sec_end[sec]) {
+                int k = toks[expr_hi].tok.kind;
+                if (k == '(' || k == '[' || k == '{') d++;
+                else if (k == ')' || k == ']' || k == '}') { d--; if (!d) break; }
+                expr_hi++;
+            }
+            if (expr_hi >= sec_end[sec]) cf_die(constraint_line, "V: unterminated asm operand");
+            i = expr_hi + 1;
+            CfStr bind = {0};
+            VToken bind_tok = {0};
+            if (i < sec_end[sec] && cf_str_eq(toks[i].tok.text, CF_STR_LIT("as"))) {
+                i++;
+                if (i >= sec_end[sec] || toks[i].tok.kind != V_NAME) cf_die(constraint_line, "V: expected asm operand name after 'as'");
+                bind = toks[i].tok.text; bind_tok = toks[i].tok; i++;
+            } else if (expr_hi - expr_lo == 1 && toks[expr_lo].tok.kind == V_NAME) {
+                bind = toks[expr_lo].tok.text; bind_tok = toks[expr_lo].tok;
+            }
+            op->name = bind;
+            op->name_tok = bind_tok;
+            if (op->output && !op->is_flags) {
+                size_t name_at = expr_lo;
+                if (name_at < expr_hi && toks[name_at].tok.kind == '*') name_at++; /* +m (*var) */
+                if (expr_hi - name_at != 1 || toks[name_at].tok.kind != V_NAME)
+                    cf_die(constraint_line, "V: asm output must be a local variable name");
+                op->local = find_local(p, toks[name_at].tok.text);
+                if (op->local < 0)
+                    cf_die(constraint_line, "V: asm output '%.*s' is not a local variable", CF_STR_FMT(toks[name_at].tok.text));
+                op->type = p->locals[op->local].type;
+                if (op->is_memory && single_pointer_target(op->type)) op->type = single_pointer_target(op->type);
+                op->name_tok = toks[name_at].tok;
+                if (!bind.len) op->name = toks[name_at].tok.text;
+            }
+            if (op->is_flags) {
+                if (expr_hi - expr_lo != 1 || toks[expr_lo].tok.kind != V_NAME)
+                    cf_die(constraint_line, "V: asm flags output must be a local variable name");
+                op->local = find_local(p, toks[expr_lo].tok.text);
+                if (op->local < 0)
+                    cf_die(constraint_line, "V: asm output '%.*s' is not a local variable", CF_STR_FMT(toks[expr_lo].tok.text));
+                op->type = p->locals[op->local].type;
+                op->name_tok = toks[expr_lo].tok;
+                if (!bind.len) op->name = toks[expr_lo].tok.text;
+            }
+            /* Evaluate the operand expression for inputs (and for the
+             * address of memory outputs, which must be staged). */
+            if (!op->output || op->also_input || op->is_memory) {
+                size_t elo = expr_lo;
+                if (op->is_memory && elo < expr_hi && toks[elo].tok.kind == '*') elo++;
+                if (op->is_memory && expr_hi - elo == 1 && toks[elo].tok.kind == V_NAME &&
+                    find_local(p, toks[elo].tok.text) >= 0 &&
+                    p->locals[find_local(p, toks[elo].tok.text)].mutable_parameter) {
+                    /* mut parameter: &name yields the caller's storage pointer. */
+                    char buf[192];
+                    int len = snprintf(buf, sizeof(buf), "&%.*s", (int)toks[elo].tok.text.len, toks[elo].tok.text.ptr);
+                    if (len < 0 || (size_t)len >= sizeof(buf)) cf_die(constraint_line, "V: asm operand name too long");
+                    op->value = asm_eval_slice(p, buf, constraint_line);
+                    op->size = cf_type_size(abi_type(p->locals[find_local(p, toks[elo].tok.text)].type));
+                } else if (op->is_memory && expr_hi - elo == 1 && toks[elo].tok.kind == V_NAME &&
+                    find_local(p, toks[elo].tok.text) >= 0 &&
+                    !p->locals[find_local(p, toks[elo].tok.text)].mutable_parameter &&
+                    !single_pointer_target(p->locals[find_local(p, toks[elo].tok.text)].type)) {
+                    /* m (local) / +m (*local): address of the local's
+                     * storage, converting plain slot locals to
+                     * addressable scalar storage on first use. */
+                    int li = find_local(p, toks[elo].tok.text);
+                    VLocal *loc = &p->locals[li];
+                    if (record_type(loc->type)) {
+                        op->value = local_value(p, li);
+                        op->value.type = VT_POINTER;
+                    } else if (loc->scalar_offset || loc->scalar_address_slot) {
+                        op->value = scalar_local_address(p, loc);
+                    } else {
+                        VValue cur = local_value(p, li);
+                        uint32_t sz = cf_type_size(abi_type(loc->type));
+                        uint32_t off = reserve_stack(p, sz, sz);
+                        op->value = stack_value(p, VT_POINTER, off);
+                        store_field(p, op->value, &(VField){.type = loc->type, .volatile_cell = loc->volatile_cell},
+                                    coerce(p, loc->type, cur, constraint_line, false));
+                        loc->scalar_offset = off + 1;
+                    }
+                    op->size = cf_type_size(abi_type(loc->type));
+                } else {
+                    if (elo >= expr_hi) cf_die(constraint_line, "V: empty asm operand expression");
+                    op->value = asm_eval_slice(p, toks[elo].tok.text.ptr, constraint_line);
+                    if (op->is_memory) {
+                        VType pointee = single_pointer_target(op->value.type);
+                        op->size = pointee ? cf_type_size(abi_type(pointee)) : 8;
+                    }
+                }
+                if (!op->is_memory && !op->type) op->type = op->value.type;
+                if (op->is_memory && !op->size) op->size = 8;
+                if (op->also_input && op->output && !op->is_memory && op->local >= 0 && !op->type)
+                    op->type = p->locals[op->local].type;
+            }
+            nops++;
+        }
+    }
+
+    /* Assign physical registers. */
+    {
+        bool used[16] = {0};
+        used[4] = used[5] = true; /* rsp, rbp */
+        static const uint8_t pool[] = {0, 1, 2, 3, 6, 7, 8, 9, 10, 11};
+        for (size_t i = 0; i < nops; i++) {
+            VAsmOperand *op = &ops[i];
+            if (op->is_flags || op->fixed) {
+                if (op->fixed) { op->reg = ops[i].reg; used[op->reg] = true; }
+            }
+        }
+        for (size_t i = 0; i < nops; i++) {
+            VAsmOperand *op = &ops[i];
+            if (op->fixed || op->reg) continue;
+            bool assigned = false;
+            for (size_t k = 0; k < sizeof(pool); k++) {
+                if (used[pool[k]]) continue;
+                op->reg = pool[k]; used[pool[k]] = true; assigned = true; break;
+            }
+            if (!assigned) cf_die(at.line, "V: inline assembly needs more registers than are available");
+        }
+        for (size_t i = 0; i < nops; i++)
+            if (!ops[i].size) ops[i].size = cf_type_size(abi_type(ops[i].type));
+    }
+    bool rbx_used = false;
+    for (size_t i = 0; i < nops; i++) if (ops[i].reg == 3) rbx_used = true;
+
+    if (rbx_used) {
+        uint8_t push = 0x53;
+        emit(p, OP_ASM_BYTES, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+             (int32_t)cf_store_literal((const char *)&push, 1));
+    }
+    /* Park inputs in frame slots, then stage (read-write first, reversed). */
+    for (size_t i = 0; i < nops; i++) {
+        VAsmOperand *op = &ops[i];
+        if (op->is_flags) continue;
+        if (op->output && !op->also_input && !op->is_memory) continue;
+        uint16_t slot = typed_slot(p, op->value.type);
+        write_slot(p, slot, op->value);
+        op->parked = read_slot(p, op->value.type, slot);
+    }
+    for (size_t k = nops; k-- > 0;) {
+        VAsmOperand *op = &ops[k];
+        if (!op->also_input && !op->is_memory) continue;
+        emit(p, OP_X86_ASM_STAGE, 0, 0, op->parked.wire, WIRE_NONE, WIRE_NONE, (int32_t)op->reg);
+    }
+    for (size_t i = 0; i < nops; i++) {
+        VAsmOperand *op = &ops[i];
+        if (op->also_input || op->is_memory || op->output) continue;
+        emit(p, OP_X86_ASM_STAGE, 0, 0, op->parked.wire, WIRE_NONE, WIRE_NONE, (int32_t)op->reg);
+    }
+
+    /* Encode template instructions (section 0), Intel operand order. */
+    {
+        size_t i = sec_start[0];
+        while (i < sec_end[0]) {
+            if (toks[i].tok.kind == V_NAME &&
+                (cf_str_eq(toks[i].tok.text, CF_STR_LIT("lock")) || cf_str_eq(toks[i].tok.text, CF_STR_LIT("rep"))) &&
+                i + 1 < sec_end[0] && toks[i+1].tok.kind == V_NAME && !toks[i+1].nl) {
+                uint8_t prefix = cf_str_eq(toks[i].tok.text, CF_STR_LIT("lock")) ? 0xF0 : 0xF3;
+                emit(p, OP_ASM_BYTES, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)cf_store_literal((const char *)&prefix, 1));
+                i++;
+            }
+            if (toks[i].tok.kind != V_NAME)
+                cf_die(toks[i].tok.line, "V: unsupported asm instruction near '%.*s'", CF_STR_FMT(toks[i].tok.text));
+            CfStr mnemonic = toks[i].tok.text;
+            int mline = toks[i].tok.line;
+            i++;
+            size_t istart = i;
+            int d = 0;
+            while (i < sec_end[0] && (d || !toks[i].nl)) {
+                int k = toks[i].tok.kind;
+                if (k == '(' || k == '[' || k == '{') d++;
+                else if (k == ')' || k == ']' || k == '}') d--;
+                i++;
+            }
+            X86AsmArg args[4];
+            unsigned nargs = 0;
+            size_t part = istart;
+            while (part < i) {
+                size_t end = part;
+                int dd = 0;
+                while (end < i) {
+                    int k = toks[end].tok.kind;
+                    if (k == '(' || k == '[' || k == '{') dd++;
+                    else if (k == ')' || k == ']' || k == '}') dd--;
+                    else if (k == ',' && !dd) break;
+                    end++;
+                }
+                if (nargs >= 4) cf_die(mline, "V: too many asm operands in one instruction");
+                if (end > part) args[nargs++] = asm_template_operand(p, toks, part, end, ops, nops, mline);
+                part = end + 1;
+            }
+            if (nargs >= 2) { X86AsmArg tmp = args[0]; args[0] = args[1]; args[1] = tmp; }
+            X86AsmInsn insn;
+            if (!cf_x64_asm_encode(mnemonic, args, nargs, &insn))
+                cf_die(mline, "V: unsupported asm instruction '%.*s'", CF_STR_FMT(mnemonic));
+            if (insn.len)
+                emit(p, OP_ASM_BYTES, 0, insn.len, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                     (int32_t)cf_store_literal((const char *)insn.bytes, insn.len));
+        }
+    }
+
+    /* Store outputs back. */
+    for (size_t i = 0; i < nops; i++) {
+        VAsmOperand *op = &ops[i];
+        if (!op->output || op->is_memory) continue;
+        if (op->is_flags) {
+            char mnem[16];
+            const char *suffix = op->flags_cond.len > 2 ? op->flags_cond.ptr + 2 : op->flags_cond.ptr;
+            size_t sl = op->flags_cond.len > 2 ? op->flags_cond.len - 2 : op->flags_cond.len;
+            if (sl > sizeof(mnem) - 4) cf_die(op->name_tok.line, "V: unsupported asm flags constraint");
+            memcpy(mnem, "set", 3);
+            memcpy(mnem + 3, suffix, sl);
+            mnem[3 + sl] = 0;
+            X86AsmArg arg = {0};
+            arg.kind = X86A_REG; arg.reg = op->reg; arg.size = 1;
+            X86AsmInsn insn;
+            if (!cf_x64_asm_encode(cf_str_cstr(mnem), &arg, 1, &insn))
+                cf_die(op->name_tok.line, "V: unsupported asm flags constraint '%.*s'", CF_STR_FMT(op->flags_cond));
+            emit(p, OP_ASM_BYTES, 0, insn.len, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+                 (int32_t)cf_store_literal((const char *)insn.bytes, insn.len));
+        }
+        uint32_t off = reserve_stack(p, op->size ? op->size : 8, storage_alignment(op->type));
+        emit(p, OP_X86_ASM_STORE, 0, op->reg, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+        VValue addr = stack_value(p, op->type, off);
+        VValue loaded = load_field(p, addr, &(VField){.type = op->type});
+        loaded = coerce(p, op->type, loaded, op->name_tok.line, false);
+        {
+            VLocal *loc = &p->locals[op->local];
+            if (!loc->mutable && !loc->mutable_parameter)
+                cf_die(op->name_tok.line, "V: asm output '%.*s' must be mutable", CF_STR_FMT(op->name_tok.text));
+            if (loc->scalar_offset) {
+                VValue base = scalar_local_address(p, loc);
+                store_field(p, base, &(VField){.type = op->type, .volatile_cell = loc->volatile_cell}, loaded);
+            } else write_slot(p, (uint16_t)op->local, loaded);
+        }
+    }
+    if (rbx_used) {
+        uint8_t pop = 0x58;
+        emit(p, OP_ASM_BYTES, 0, 1, WIRE_NONE, WIRE_NONE, WIRE_NONE,
+             (int32_t)cf_store_literal((const char *)&pop, 1));
+    }
+    if (volatile_asm || memory_clobber)
+        emit(p, OP_COMPILER_BARRIER, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    free(toks);
+    p->unsafe = previous_unsafe;
+}
+
 static bool statement(VParser *p) {
     if (lock_start(p)) return lock_block(p, NULL);
     VToken tok = token(p);
@@ -16082,6 +16575,10 @@ static bool statement(VParser *p) {
     if (is_exit_call(p)) {
         exit_statement(p);
         return true;
+    }
+    if (tok.kind == V_NAME && cf_str_eq(tok.text, CF_STR_LIT("asm"))) {
+        asm_statement(p, tok);
+        return false;
     }
     if (tok.kind == V_NAME && peek(p) == ':') {
         if (p->in_defer) cf_die(tok.line, "V: labels in defer are unsupported");
