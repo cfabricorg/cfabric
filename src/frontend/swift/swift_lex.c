@@ -499,10 +499,17 @@ void sw_next(SwLexer *l) {
         sw_lex_regex(l, c == '#');
         return;
     }
-    if (sw_is_id_start(c)) {
+    if (sw_is_id_start(c) || c == '`') {
+        int escaped = c == '`';
+        if (escaped && !sw_is_id_start(l->src[++l->pos]))
+            sw_die(t->line, "expected an identifier after backtick");
         int n = 0;
         while (sw_is_id(l->src[l->pos])) {
             if (n < 63) t->text[n++] = l->src[l->pos];
+            l->pos++;
+        }
+        if (escaped) {
+            if (l->src[l->pos] != '`') sw_die(t->line, "expected closing backtick");
             l->pos++;
         }
         t->text[n] = 0;

@@ -1968,6 +1968,20 @@ print(max << UInt.max, -7 >> UInt.max)
         assert r.returncode != 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_escaped_case_names():
+    source = """enum Decision: String {
+    case `continue`, complete, blocked
+}
+let d = Decision.continue
+print(d.rawValue, Decision.`continue` == d, Decision.complete == d)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "continue true false\n", (r.stdout, r.stderr)
+    for bad in ("``", "`3d`", "`a b`", "`continue"):
+        r = compiler("--lang=swift", "-e", "enum E { case " + bad + " }")
+        assert r.returncode != 0 and "backtick" in r.stderr, r.stderr
+
+
 def check_numeric_literals():
     source = """enum Policy {
     private static let maximumBytes = 4_096
@@ -3403,6 +3417,7 @@ def run_fast_tier(s2_cases):
     check_static_constructors()
     check_option_sets()
     check_integer_shifts()
+    check_escaped_case_names()
     check_numeric_literals()
     check_double_arithmetic()
     check_long_strings()
