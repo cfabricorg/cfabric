@@ -1688,6 +1688,8 @@ static inline bool cf_standalone_asm(void) {
 uint32_t cf_grow_object_buffer(uint32_t used, uint32_t additional);
 
 /* --- Separate compilation / link mode (CLI_LINK) --- */
+#define CF_LINK_MAX_SYMS   8192
+#define CF_LINK_MAX_RELOCS 16384
 void     cf_link_begin(void);
 uint8_t *cf_jit_data_ptr(void);
 /* Address of a defined thread-local global in the calling thread's private

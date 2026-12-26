@@ -188,8 +188,6 @@ static int link_compile_tu(CfLanguage language, const char *path, const char *me
  * sequential run prints the real diagnostic.  Workers redirect stdout/stderr to
  * /dev/null for the same reason.
  */
-#define CF_PAR_MAX_SYMS    512
-#define CF_PAR_MAX_RELOCS  512
 #define CF_PAR_NAME        CF_IDENT_SIZE
 #define CF_PAR_MAX_WORKERS 32
 #define CF_PAR_MAX_INPUTS 512
@@ -227,9 +225,9 @@ typedef struct {
     uint32_t   reloc_count;
     uint32_t   libraries;
     uint32_t   span_count;
-    ResetSpan  spans[CF_PAR_MAX_SYMS];
-    CfParSym   syms[CF_PAR_MAX_SYMS];
-    CfParReloc relocs[CF_PAR_MAX_RELOCS];
+    ResetSpan  spans[MAX_GLOBALS];
+    CfParSym   syms[CF_LINK_MAX_SYMS];
+    CfParReloc relocs[CF_LINK_MAX_RELOCS];
 } CfParTu;
 
 static int link_parallel_available(int n) {
@@ -317,7 +315,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
         uint32_t rels  = cf_link_reloc_count();
         int overflow = landed.code_end > code_base + CF_LINK_CODE_SLICE ||
                        landed.data_end > data_base + CF_LINK_DATA_SLICE ||
-                       cf_link_result->span_count > CF_PAR_MAX_SYMS || syms > CF_PAR_MAX_SYMS || rels > CF_PAR_MAX_RELOCS;
+                       cf_link_result->span_count > MAX_GLOBALS || syms > CF_LINK_MAX_SYMS || rels > CF_LINK_MAX_RELOCS;
         if (overflow) {
             if (trace)
                 fprintf(stderr, "[w%d] tu %d overflow: code %u/%u data %u/%u syms %u relocs %u\n",
@@ -360,6 +358,7 @@ static void link_child_run(CfLanguage language, const char *const *paths, int n,
 static int link_compile_parallel(CfLanguage language, const char *const *paths, int n, int trace,
                                  uint32_t *libraries) {
     int64_t t0 = cf_now_ns();
+    if ((size_t)n > SIZE_MAX / sizeof(CfParTu)) return -1;
     size_t bytes = (size_t)n * sizeof(CfParTu);
     CfParTu *slots = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
                           MAP_SHARED | MAP_ANON, -1, 0);

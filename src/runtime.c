@@ -784,8 +784,6 @@ void *cf_resolve_extern_quiet(const char *name) { return cf_resolve_internal(nam
  * (an address immediate left at zero) and is patched once every TU
  * has published its symbols.
  * ========================================================================== */
-#define CF_LINK_MAX_SYMS   8192
-#define CF_LINK_MAX_RELOCS 16384
 #define CF_LINK_MAX_INITS  1024
 /* Bucket count for the symbol index; a power of two so the hash can be masked. */
 #define CF_LINK_HASH_BUCKETS CF_LINK_MAX_SYMS
