@@ -541,8 +541,22 @@ def test_make_toolchain():
         assert calls.read_text().splitlines() == ["all", "all", "clean"]
         assert not (tmp / "cfpkg.lock").exists()
 
-        for args in (["build", "--release"], ["build", "--lib"],
-                     ["build", "--bin", "cfabric"], ["check"], ["test"]):
+        with (tmp / "cfabric.toml").open("a") as manifest:
+            manifest.write('\n[[bin]]\nname = "cfdoc"\npath = "src/doc.c"\n')
+        (tmp / "src/doc.c").write_text("int main(void) { return 0; }\n")
+        doc = tmp / "cfdoc"
+        doc.write_text('#!/bin/sh\nprintf "doc:%s\\n" "$*"\n')
+        doc.chmod(0o755)
+        assert run(["build", "--bin", "cfdoc"], cwd=tmp, env=env).returncode == 0
+        res = run(["run", "--bin", "cfdoc", "--", "--help"], cwd=tmp, env=env)
+        assert res.returncode == 0 and res.stdout == "doc:--help\n", res
+        res = run(["run", "--", "--version"], cwd=tmp, env=env)
+        assert res.returncode == 0 and res.stdout == "run:--version\n", res
+        res = run(["build", "--bin", "clean"], cwd=tmp, env=env)
+        assert res.returncode == 2 and "unknown binary target" in res.stderr
+        assert calls.read_text().splitlines()[3:] == ["cfdoc", "cfdoc", "all"]
+
+        for args in (["build", "--release"], ["build", "--lib"], ["check"], ["test"]):
             res = run(args, cwd=tmp, env=env)
             assert res.returncode == 2 and "only supports build and run" in res.stderr
 

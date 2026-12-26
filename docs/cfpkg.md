@@ -190,7 +190,10 @@ For a C package, set `language = "c"` and one of these `toolchain` values
 under `[package]`: `make`, `configure`, `meson`, or `cmake`. The selected build
 system owns the source list, include paths, flags, and platform definitions.
 
-- `make` requires a local `Makefile` and runs `make all`.
+- `make` requires a local `Makefile` and runs `make all`. For `build` and `run`,
+  `--bin NAME` selects a declared `[[bin]]` and runs `make NAME`. With
+  multiple binaries, `run` defaults to the binary matching the package name
+  if one exists.
 - `configure` runs `./configure` followed by `make`.
 - `meson` configures `build/cfabric` and compiles with Meson/Ninja.
 - `cmake` configures `build/cfabric` and builds it with CMake.
@@ -207,6 +210,8 @@ built with:
 make cfpkg
 ./cfpkg build
 ./cfpkg run -- --version
+./cfpkg build --bin cfdoc
+./cfpkg run --bin cfdoc -- --help
 ```
 
 ### Dependency features

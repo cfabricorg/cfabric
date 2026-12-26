@@ -9,6 +9,14 @@ toolchain = "make"
 name = "cfabric"
 path = "src/main.c"
 
+[[bin]]
+name = "cfdoc"
+path = "src/doc/main.c"
+
+[[bin]]
+name = "cfpkg"
+path = "tools/cfpkg/main.c"
+
 [lib]
 name = "cfabric"
 path = "src/api.c"

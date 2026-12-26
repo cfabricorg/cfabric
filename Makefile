@@ -1434,12 +1434,16 @@ INSTALL ?= install
 # Install the CLI, the public header, the library and a pkg-config file.
 #   sudo make install                 # /usr/local
 #   make install PREFIX=$HOME/.local  # per-user
-install: all
+.PHONY: install-cfdoc
+install-cfdoc: cfdoc
+	$(INSTALL) -d $(DESTDIR)$(PREFIX)/bin
+	$(INSTALL) -m 755 cfdoc $(DESTDIR)$(PREFIX)/bin/cfdoc
+
+install: all install-cfdoc
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/bin
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/include
 	$(INSTALL) -d $(DESTDIR)$(PREFIX)/lib/pkgconfig
 	$(INSTALL) -m 755 $(TARGET) $(DESTDIR)$(PREFIX)/bin/$(TARGET)
-	$(INSTALL) -m 755 cfdoc $(DESTDIR)$(PREFIX)/bin/cfdoc
 	$(INSTALL) -m 755 $(CFPKG_TARGET) $(DESTDIR)$(PREFIX)/bin/$(CFPKG_TARGET)
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
 	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h

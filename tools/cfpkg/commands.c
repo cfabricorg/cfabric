@@ -4874,9 +4874,8 @@ static const char *external_toolchain_name(const CfPkgManifest *manifest) {
     return "make";
 }
 
-static char *external_artifact(const LoadedPackage *pkg) {
+static char *external_artifact(const LoadedPackage *pkg, const char *name) {
     const CfPkgManifest *manifest = pkg->manifest;
-    const char *name = manifest->bins[0].name;
     if (manifest->use_meson) {
         char *dir = join_path(pkg->root, "build/cfabric");
         char *path = dir ? join_path(dir, name) : NULL;
@@ -4903,7 +4902,7 @@ static int external_command(const LoadedPackage *pkg, CmdKind kind,
                external_toolchain_name(manifest));
         return 2;
     }
-    if (opts->lib_requested || opts->bin || opts->all_features ||
+    if (opts->lib_requested || (opts->bin && !manifest->use_make) || opts->all_features ||
         opts->no_default_features || opts->feature_arg_count || opts->profile ||
         opts->release || kind == CMD_CHECK || kind == CMD_TEST) {
         errorf("the %s toolchain only supports build and run on the host target",
@@ -4927,17 +4926,30 @@ static int external_command(const LoadedPackage *pkg, CmdKind kind,
         return 1;
     }
     const char *tool = external_toolchain_name(manifest);
+    const CfPkgBinary *binary = NULL;
+    int library = 0;
+    char error[256];
+    if (resolve_target_selection(manifest, opts, &binary, &library, error, sizeof(error))) {
+        errorf("%s", error);
+        return 2;
+    }
     if (kind == CMD_RUN) {
-        if (manifest->bin_count != 1) {
-            errorf("the %s toolchain requires exactly one binary target to run", tool);
+        if (!binary && manifest->bin_count == 1) binary = &manifest->bins[0];
+        if (!binary && manifest->use_make) {
+            for (size_t i = 0; i < manifest->bin_count; i++)
+                if (!strcmp(manifest->bins[i].name, manifest->name)) binary = &manifest->bins[i];
+        }
+        if (!binary) {
+            errorf("the %s toolchain requires a single binary target%s", tool,
+                   manifest->use_make ? " or --bin NAME" : " to run");
             return 1;
         }
         int status = external_command(pkg, CMD_BUILD, opts, argc, argv);
         if (status != 0) return status;
-        char *artifact = external_artifact(pkg);
+        char *artifact = external_artifact(pkg, binary->name);
         if (!artifact || access(artifact, X_OK) != 0) {
             errorf("the %s toolchain did not produce an executable '%s'",
-                   tool, artifact ? artifact : manifest->bins[0].name);
+                   tool, artifact ? artifact : binary->name);
             free(artifact);
             return 1;
         }
@@ -4989,7 +5001,7 @@ static int external_command(const LoadedPackage *pkg, CmdKind kind,
         }
         if (status == 0) {
             char *compile[] = {(char *)"make",
-                               manifest->use_make ? (char *)"all" : NULL, NULL};
+                               binary ? binary->name : manifest->use_make ? (char *)"all" : NULL, NULL};
             status = cfpkg_run_process(compile);
         }
     }
