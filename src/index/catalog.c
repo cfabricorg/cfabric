@@ -148,7 +148,40 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
     }
 }
 
-static void describe(Module *m, CfLanguage lang) {
+/* Limit C outlines to ordinary, unindented function declarations. A closing
+ * parenthesis and either a body or a terminating semicolon are required. */
+static void c_outline(Symbol **tail, char *line, const char *rest, unsigned n, bool header) {
+    if (!isalpha((unsigned char)*line) || !strncmp(line, "typedef ", 8) || !strncmp(line, "return ", 7))
+        return;
+    char *open = strchr(line, '(');
+    if (!open || strcspn(line, "=;{}\"") < (size_t)(open - line)) return;
+    char *end = open;
+    while (end > line && isspace((unsigned char)end[-1]))
+        end--;
+    char *name = end;
+    while (name > line && (isalnum((unsigned char)name[-1]) || name[-1] == '_'))
+        name--;
+    if (name == line || name == end || (!isspace((unsigned char)name[-1]) && name[-1] != '*')) return;
+    size_t size = strlen(line);
+    if (size >= 4096) return;
+    char sig[4096];
+    memcpy(sig, line, size + 1);
+    if (rest && !strpbrk(open, ";{")) snprintf(sig + size, sizeof(sig) - size, " %.*s", (int)(sizeof(sig) - size - 1), rest);
+    char *stop = strpbrk(sig, ";{}");
+    if (!stop || (*stop != '{' && !(header && *stop == ';'))) return;
+    *stop = 0;
+    char *p = trim(sig);
+    size_t len = strlen(p);
+    if (!len || p[len - 1] != ')') return;
+    for (char *q = p; *q; q++)
+        if (isspace((unsigned char)*q)) *q = ' ';
+    char *id = strndup(name, end - name);
+    Symbol *s = add(tail, "function", id, "", n);
+    free(id);
+    s->signature = strdup(p);
+}
+
+static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
     char *copy = strdup(m->source), *cursor = copy, *comment = NULL;
     unsigned n = 0;
     const char *owner = "";
@@ -189,10 +222,13 @@ static void describe(Module *m, CfLanguage lang) {
         }
         if (*p == '@' || !strncmp(p, "#[", 2)) continue;
         if (lang == CF_LANG_PYTHON && *p && p == line) owner = "";
-        if (lang != CF_LANG_C) {
+        if (lang != CF_LANG_C || c_text) {
             while (*tail)
                 tail = &(*tail)->next;
-            if (depth == 0 || (*owner && depth == 1)) outline(tail, lang, p, n, owner);
+            if (c_text) {
+                if (line == p) c_outline(tail, p, cursor, n, header);
+            } else if (depth == 0 || (*owner && depth == 1))
+                outline(tail, lang, p, n, owner);
             current = *tail;
             if (lang == CF_LANG_TS || lang == CF_LANG_JS || lang == CF_LANG_RUST || lang == CF_LANG_V) {
                 for (char *q = p; *q; q++)
@@ -202,8 +238,8 @@ static void describe(Module *m, CfLanguage lang) {
         }
         /* A split declarator can lose its spelling span during preprocessing.
          * Recover only a matching name directly before the reported body. */
-        if (lang == CF_LANG_C && current && current->line > n && current->line - n < 32 &&
-            cursor && !strpbrk(p, ";{}")) {
+        if (lang == CF_LANG_C && current && current->line > n && current->line - n < 32 && cursor &&
+            !strpbrk(p, ";{}")) {
             char *name = strstr(p, current->name);
             if (name && (name == p || isspace((unsigned char)name[-1]) || name[-1] == '*') &&
                 name[strlen(current->name)] == '(') {
@@ -262,6 +298,7 @@ typedef struct {
     CfProject *project;
     Module **head;
     char *root, *name, *version;
+    bool outline_only;
 } Package;
 
 static void scan(Package *pkg, const char *path, bool target) {
@@ -288,7 +325,13 @@ static void scan(Package *pkg, const char *path, bool target) {
     if (!S_ISREG(st.st_mode)) return;
     CfLanguage lang = cf_project_language(pkg->project, path, NULL);
     if (lang == CF_LANG_AUTO) lang = cf_frontend_extension(path);
-    if (lang == CF_LANG_AUTO && !target) return;
+    const char *ext = strrchr(path, '.');
+    bool fragment = ext && !strcmp(ext, ".inc");
+    bool header = ext && !strcmp(ext, ".h");
+    if (fragment) lang = CF_LANG_C;
+    if (lang == CF_LANG_AUTO && !target &&
+        (!ext || (strcmp(ext, ".src") && strcmp(ext, ".def") && strcmp(ext, ".asm"))))
+        return;
     const char *relative = path + strlen(pkg->root) + 1;
     Module **at = pkg->head;
     while (*at) {
@@ -310,35 +353,63 @@ static void scan(Package *pkg, const char *path, bool target) {
     m->version = strdup(pkg->version);
     m->path = strdup(relative);
     m->source = source;
-    m->language = cf_frontend_name(lang);
+    m->language = lang == CF_LANG_AUTO ? "text" : cf_frontend_name(lang);
     m->analysis = "source";
-    if (lang == CF_LANG_C && cf_analysis_supported(lang))
+    bool c_text = lang == CF_LANG_C && (fragment || pkg->outline_only);
+    if (lang == CF_LANG_C && !c_text && cf_analysis_supported(lang))
         m->analysis = functions(pkg->project, m, path) ? "compiler" : "failed";
-    if (m->symbols || lang != CF_LANG_C) describe(m, lang);
-    if (m->symbols && lang != CF_LANG_C) m->analysis = "outline";
+    if (m->symbols || lang != CF_LANG_C || c_text) describe(m, lang, c_text, header);
+    if (m->symbols && (lang != CF_LANG_C || c_text)) m->analysis = "outline";
 }
 
-Module *cf_catalog(CfProject *project, bool dependencies) {
+Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outline_only) {
     Json *j = &project->project;
     Module *head = NULL;
     size_t packages = json_get(j, 1, "packages");
     for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
-        Package pkg = {project, &head, json_string(j, json_get(j, p, "manifest_path")),
-                       json_string(j, json_get(j, p, "name")), json_string(j, json_get(j, p, "version"))};
+        Package pkg = {project,
+                       &head,
+                       json_string(j, json_get(j, p, "manifest_path")),
+                       json_string(j, json_get(j, p, "name")),
+                       json_string(j, json_get(j, p, "version")),
+                       outline_only};
         char *slash = pkg.root ? strrchr(pkg.root, '/') : NULL;
         size_t len = strlen(project->root);
         if (slash && pkg.name && pkg.version &&
             (dependencies || (!strncmp(pkg.root, project->root, len) && pkg.root[len] == '/'))) {
             *slash = 0;
-            scan(&pkg, pkg.root, false);
-            size_t targets = json_get(j, p, "targets");
-            for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
-                char *path = json_string(j, json_get(j, t, "src_path"));
-                char resolved[PATH_MAX];
-                if (path && realpath(path, resolved) && !strcmp(path, resolved) &&
-                    !strncmp(path, pkg.root, strlen(pkg.root)) && path[strlen(pkg.root)] == '/')
-                    scan(&pkg, path, true);
-                free(path);
+            if (files && !strcmp(pkg.root, project->root)) {
+                char *entry = NULL;
+                size_t capacity = 0;
+                ssize_t length;
+                while ((length = getdelim(&entry, &capacity, 0, files)) != -1) {
+                    char path[PATH_MAX], resolved[PATH_MAX];
+                    struct stat st;
+                    if (entry[length - 1] ||
+                        snprintf(path, sizeof path, "%s/%s", pkg.root, entry) >= PATH_MAX ||
+                        !realpath(path, resolved) || strcmp(path, resolved) || stat(path, &st) ||
+                        !S_ISREG(st.st_mode)) {
+                        fprintf(stderr, "cfdoc: invalid source path %s\n", entry);
+                        exit(1);
+                    }
+                    scan(&pkg, path, false);
+                }
+                if (ferror(files)) {
+                    perror("cfdoc: input");
+                    exit(1);
+                }
+                free(entry);
+            } else if (!files) {
+                scan(&pkg, pkg.root, false);
+                size_t targets = json_get(j, p, "targets");
+                for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
+                    char *path = json_string(j, json_get(j, t, "src_path"));
+                    char resolved[PATH_MAX];
+                    if (path && realpath(path, resolved) && !strcmp(path, resolved) &&
+                        !strncmp(path, pkg.root, strlen(pkg.root)) && path[strlen(pkg.root)] == '/')
+                        scan(&pkg, path, true);
+                    free(path);
+                }
             }
         }
         free(pkg.root);

@@ -7,8 +7,11 @@
 #include <unistd.h>
 
 static int usage(FILE *out) {
-    fputs("Usage: cfdoc [--deps] [--format html|markdown|info|json] [-o DIR] [--css FILE] [PROJECT]\n"
-          "       cfdoc [--deps] query modules|functions|classes|methods [CLASS] [PROJECT]\n"
+    fputs("Usage: cfdoc [--deps] [--outline] [--files0] [--format html|markdown|info|json] [-o DIR] [--css "
+          "FILE] [PROJECT]\n"
+          "       cfdoc [--deps] [--outline] [--files0] query modules|functions|classes|methods [CLASS] [PROJECT]\n"
+          "  --files0    Read NUL-separated paths relative to the root package from stdin.\n"
+          "  --outline   Extract C declarations without compiling translation units.\n"
           "Default output: doc/index.html. JSON and queries go to stdout.\n",
           out);
     return out == stderr ? 2 : 0;
@@ -42,12 +45,16 @@ static bool finish(FILE *out, char *path) {
 
 int main(int argc, char **argv) {
     const char *format = "html", *dir = "doc", *root = NULL, *css = NULL, *query = NULL, *owner = NULL;
-    bool deps = false;
+    bool deps = false, files = false, outline = false;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--help") || !strcmp(a, "-h")) return usage(stdout);
         if (!strcmp(a, "--deps"))
             deps = true;
+        else if (!strcmp(a, "--files0"))
+            files = true;
+        else if (!strcmp(a, "--outline"))
+            outline = true;
         else if (!strcmp(a, "--format") && i + 1 < argc)
             format = argv[++i];
         else if (!strcmp(a, "-o") && i + 1 < argc)
@@ -68,7 +75,8 @@ int main(int argc, char **argv) {
     }
     bool html = !strcmp(format, "html"), info = !strcmp(format, "info"),
          json = query || !strcmp(format, "json");
-    if ((!html && !info && !json && strcmp(format, "markdown")) || (css && (!html || json)))
+    if ((files && deps) || (!html && !info && !json && strcmp(format, "markdown")) ||
+        (css && (!html || json)))
         return usage(stderr);
     CfProject project;
     cf_project_init(&project, argv[0]);
@@ -82,7 +90,7 @@ int main(int argc, char **argv) {
         fputs("cfdoc: expected cfabric.toml and cfpkg metadata\n", stderr);
         return 1;
     }
-    Module *modules = cf_catalog(&project, deps);
+    Module *modules = cf_catalog(&project, deps, files ? stdin : NULL, outline);
     if (!modules) {
         fputs("cfdoc: no sources found\n", stderr);
         return 1;
