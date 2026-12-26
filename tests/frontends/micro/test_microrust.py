@@ -1617,6 +1617,19 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in {
+            "main.rs": 'include!("items.rs"); fn main() -> i32 { answer!() - 42 }',
+            "items.rs": "fn value() -> i32 { 42 } macro_rules! answer { () => { value() } }",
+        }.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+        with open(os.path.join(tmp, "items.rs"), "w") as f:
+            f.write('include!("items.rs");')
+        error = subprocess.run([CF, os.path.join(tmp, "main.rs")], capture_output=True, text=True)
+        assert error.returncode and "include! expansion limit" in error.stderr, error.stderr
+
     # Force growth during nested module scans and import resolution.
     modules = "".join(f"mod m{i} {{ pub const V: i32 = {i}; }}\n" for i in range(530))
     aliases = "".join(f"use m{i}::V as n{i};\n" for i in range(530))

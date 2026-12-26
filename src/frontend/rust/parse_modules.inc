@@ -798,6 +798,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     }
     RsLexer lex;
     rs_lex_init(&lex, module->source);
+    size_t include_work = 0, include_count = 0;
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
         bool macro_use = false;
@@ -810,6 +811,54 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
             mskip_disabled_item(&lex, tok.kind);
+            continue;
+        }
+        if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "include")) {
+            madv(&lex);
+            mexpect_tok(&lex, RS_TOK_BANG, "'!' after include");
+            mexpect_tok(&lex, RS_TOK_LPAREN, "'(' after include!");
+            RsTok file = mexpect_tok(&lex, RS_TOK_STR, "include! file path");
+            (void)mmatch(&lex, RS_TOK_COMMA);
+            mexpect_tok(&lex, RS_TOK_RPAREN, "')' after include! path");
+            mexpect_tok(&lex, RS_TOK_SEMI, "';' after include! item");
+            const char *dir = mg_path_dirname(&mod->arena, module->path);
+            const char *filename = file.text[0] == '/'
+                ? mg_arena_copy(&mod->arena, file.text, file.text_len)
+                : mg_path_join(&mod->arena, dir, file.text, file.text_len);
+            int ok = 0;
+            char *items = mg_read_file(&mod->arena, filename, tok.span.line, tok.span.col,
+                                       "include! file", &ok);
+            if (!ok)
+                cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                       "cannot open include! file '%s'", filename);
+            /* Re-scan inserted items in the current namespace. Keep the
+             * preceding source alive for already recorded declarations. */
+            size_t pos = tok.span.pos;
+            const char *tail = module->source + mcur(&lex)->span.pos;
+            size_t len = strlen(items);
+            size_t bytes = pos + len + strlen(tail) + 2;
+            if (++include_count > 128 || bytes > 64u * 1024u * 1024u - include_work ||
+                !strcmp(filename, module->path))
+                cf_micro_diag_error_at(tok.span.line, tok.span.col, "include! expansion limit exceeded");
+            include_work += bytes;
+            char *joined = rs_alloc(&mod->arena, bytes);
+            memcpy(joined, module->source, pos);
+            memcpy(joined + pos, items, len);
+            joined[pos + len] = '\n';
+            strcpy(joined + pos + len + 1, tail);
+            const char *suffix = expand_macro_rules(joined + pos, &mod->arena, &module->macros);
+            if (suffix != joined + pos) {
+                char *expanded = rs_alloc(&mod->arena, pos + strlen(suffix) + 1);
+                memcpy(expanded, joined, pos);
+                strcpy(expanded + pos, suffix);
+                joined = expanded;
+            }
+            module->source = lex.src = s_mg_diag_source = joined;
+            cf_micro_diag_set_source("rust", module->path, joined);
+            lex.pos = pos;
+            lex.line = tok.span.line;
+            lex.col = tok.span.col;
+            madv(&lex);
             continue;
         }
         if (tok.kind == RS_TOK_FN) {
