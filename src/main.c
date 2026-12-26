@@ -508,6 +508,11 @@ static bool is_s390x_arch(const char *s, size_t n) {
 }
 
 static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *link_mode) {
+    /* The common one-file forms need no link-option or language scan. */
+    if (argc == 2 && argv[1][0] != '-') return is_link_artifact(argv[1]);
+    if (argc == 4 && !strcmp(argv[1], "-o") && argv[3][0] != '-')
+        return is_link_artifact(argv[3]);
+
     bool output = false, first_artifact = false, artifact = false, link_flag = false, jobs = false;
     bool s390x = false, cf_linker = false;
     bool vala_source = false, v_source = false, c_source = false, ts_source = false, typed_forth_source = false;
@@ -515,6 +520,24 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
     int files = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
+        if (arg[0] != '-') {
+            bool binary = is_link_artifact(arg);
+            if (!files) first_artifact = binary;
+            artifact |= binary;
+            if (!binary) {
+                CfLanguage lang = cf_frontend_detect(arg);
+                vala_source |= source_suffix(arg, ".vala");
+                v_source |= CF_FRONTEND_V && lang == CF_LANG_V;
+                c_source |= source_suffix(arg, ".c") || source_suffix(arg, ".i");
+                holyc_source |= CF_FRONTEND_HOLYC && lang == CF_LANG_HOLYC;
+                swift_source |= CF_FRONTEND_SWIFT && source_suffix(arg, ".swift");
+                asm_source |= source_suffix(arg, ".s");
+                ts_source |= CF_FRONTEND_TS && source_suffix(arg, ".ts");
+                typed_forth_source |= CF_FRONTEND_TYPED_FORTH && lang == CF_LANG_TYPED_FORTH;
+            }
+            files++;
+            continue;
+        }
         if (!strcmp(arg, "--")) break;
         if (!files && !strcmp(arg, "-M")) return false;
         if (!strcmp(arg, "-MT") || !strcmp(arg, "--pkg") || !strcmp(arg, "--crate-graph") || !strcmp(arg, "--py-pkg-graph") || !strcmp(arg, "--cfg") || !strcmp(arg, "--safe-root") || cf_frontend_option_has_arg(arg)) { i++; continue; }
@@ -547,21 +570,6 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
         if (is_link_option(arg)) {
             if (!files || output) link_flag = true;
             if (link_option_has_arg(arg)) i++;
-        } else if (arg[0] != '-') {
-            bool binary = is_link_artifact(arg);
-            if (!files) first_artifact = binary;
-            artifact |= binary;
-            if (!binary) {
-                vala_source |= source_suffix(arg, ".vala");
-                v_source |= CF_FRONTEND_V && cf_frontend_detect(arg) == CF_LANG_V;
-                c_source |= source_suffix(arg, ".c") || source_suffix(arg, ".i");
-                holyc_source |= CF_FRONTEND_HOLYC && cf_frontend_detect(arg) == CF_LANG_HOLYC;
-                swift_source |= CF_FRONTEND_SWIFT && source_suffix(arg, ".swift");
-                asm_source |= source_suffix(arg, ".s");
-                ts_source |= CF_FRONTEND_TS && source_suffix(arg, ".ts");
-                typed_forth_source |= CF_FRONTEND_TYPED_FORTH && cf_frontend_detect(arg) == CF_LANG_TYPED_FORTH;
-            }
-            files++;
         }
     }
     if (windows) {
@@ -3190,23 +3198,37 @@ static int lua_batch(const char *dir, int count, char **paths) {
 }
 #endif
 
+static int run_cli(int argc, char **argv);
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         if (!strcmp(argv[1], "lsp")) return cf_lsp_run(argv[0]);
+        if (!strcmp(argv[1], "--version")) {
+            printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
+            return 0;
+        }
+        if (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
+            print_usage();
+            return 0;
+        }
     }
-    g_cf.lib_mode    = 0;
-    g_self_contained_shared = false;
-    g_windows_dll = false;
-    g_cf.cli_flags   = 0;
+    return run_cli(argc, argv);
+}
+
+static int run_cli(int argc, char **argv) {
+    /* The CLI starts with zero-initialized static state. Avoid faulting in
+     * unrelated pages just to clear empty definitions and paths. */
     g_cf.target_arch = HOST_ARCH;
-    g_cf.target_os   = HOST_OS;
-    g_cf.cli_def_count = 0;
-    g_cf.base_dir[0]   = '\0';
+    g_cf.target_os = HOST_OS;
     /* Safety flags must take effect even after the program operand. */
-    for (int i = 1; i < argc; i++)
-        if (!strcmp(argv[i], "--safe") || !strcmp(argv[i], "--safe-root") ||
-            !strncmp(argv[i], "--safe-root=", 12))
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (arg[0] == '-' && arg[1] == '-' &&
+            (!strcmp(arg, "--safe") || !strcmp(arg, "--safe-root") || !strncmp(arg, "--safe-root=", 12))) {
             g_cf.safe_mode = true;
+            break;
+        }
+    }
     const char *grow_env = cf_safe_getenv("CF_GROW_BUFFERS");
     if (grow_env && grow_env[0] && strcmp(grow_env, "0") != 0)
         g_cf.allow_buffer_growth = true;
@@ -3218,7 +3240,7 @@ int main(int argc, char **argv) {
     }
 #endif
 
-    uint64_t gpu_args[256] = {0};
+    uint64_t gpu_args[256];
     int      gpu_nargs = 0;
     unsigned gpu_threads = 1;
     const char *input_arg = NULL;
@@ -3312,6 +3334,25 @@ int main(int argc, char **argv) {
                 input_language(input_arg) == CF_LANG_VALA && !strcmp(a, "--");
             prog_arg_start = i + vala_separator;
             break;
+        }
+        /* A source path is never a frontend option. Preserve the program
+         * argument boundary and multi-input handling above. */
+        if (a[0] != '-') {
+            if (native_inputs) native_inputs[native_count++] = argv[i];
+            else if (input_arg) cf_die(0, "-c expects a single input");
+            else input_arg = a;
+            continue;
+        }
+        if (strcmp(a, "-o") == 0) {
+            if (i + 1 >= argc) cf_die(0, "-o requires an output path");
+            out_path = argv[++i];
+            continue;
+        }
+        if (strcmp(a, "-e") == 0 && i + 1 < argc) {
+            if (input_arg) cf_die(0, "-c expects a single input");
+            g_cf.cli_flags |= CLI_INLINE_CODE;
+            input_arg = argv[++i];
+            continue;
         }
         /* V and checked C honor -O0. Other frontends accept it for compatibility. */
         if (strcmp(a, "-O0") == 0) { g_cf.cli_no_opt = true; continue; }
@@ -3910,17 +3951,6 @@ int main(int argc, char **argv) {
         }
         if (strcmp(a, "--density") == 0) {
             g_cf.cli_flags |= CLI_DENSITY;
-            continue;
-        }
-        if (strcmp(a, "-o") == 0) {
-            if (i + 1 >= argc) cf_die(0, "-o requires an output path");
-            out_path = argv[++i];
-            continue;
-        }
-        if (strcmp(a, "-e") == 0 && i + 1 < argc) {
-            if (input_arg) cf_die(0, "-c expects a single input");
-            g_cf.cli_flags |= CLI_INLINE_CODE;
-            input_arg = argv[++i];
             continue;
         }
         if (strncmp(a, "-I", 2) == 0) {
@@ -4665,7 +4695,7 @@ int main(int argc, char **argv) {
      * Let the host linker keep only the runtime code the executable reaches.
      * For an x86-64 internal hosted link we keep the direct image mode instead
      * (the in-memory merger links the two image snapshots itself). */
-    bool ts_x64_internal = !g_linker_force_system &&
+    bool ts_x64_internal = rt_lang == CF_LANG_TS && !g_linker_force_system &&
         (self_contained_macho_x64_exe() || self_contained_elf_x64_exe()) &&
         !g_self_contained_shared &&
         !(g_cf.par_threads > 0 && !g_cf.par_unroll);
@@ -4687,7 +4717,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    CfLanguage lang = input_language(input_arg);
+    CfLanguage lang = rt_lang == CF_LANG_AUTO ? input_language(input_arg) : rt_lang;
     if (lang == CF_LANG_WRENNATIVE) {
         g_cf.allow_buffer_growth = !cf_safe_enabled();
         g_cf.cli_flags |= CLI_GC_FUNCTIONS;
@@ -4909,6 +4939,7 @@ int main(int argc, char **argv) {
             cf_die(0, "short write of GPU source");
         }
         if (g_cf.cli_flags & CLI_GPU_RUN) {
+            memset(gpu_args + gpu_nargs, 0, sizeof(gpu_args) - gpu_nargs * sizeof(*gpu_args));
             if (cf_gpu_launch(text, gpu_args, 256,
                               g_cf.target_arch != ARCH_METAL && g_cf.data_used ? g_cf.data_arena : NULL,
                               cf_gpu_device_extra_bytes(gpu_threads),

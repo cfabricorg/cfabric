@@ -167,7 +167,11 @@ CfLanguage cf_frontend_extension(const char *path) {
     if (suffix) {
         for (size_t i = 1; i < LANGUAGE_COUNT; i++) {
             for (size_t j = 0; languages[i].extensions[j]; j++) {
-                if (strcasecmp(suffix, languages[i].extensions[j])) continue;
+                const char *ext = languages[i].extensions[j];
+                /* Registered extensions are lowercase ASCII. Avoid calling
+                 * into locale-aware matching for every unrelated language. */
+                if (suffix[1] >= 'a' && suffix[1] <= 'z' && suffix[1] != ext[1]) continue;
+                if (strcmp(suffix, ext) && strcasecmp(suffix, ext)) continue;
                 if (i == CF_LANG_LUA && !CF_FRONTEND_LUA && CF_LEGACY_MICRO)
                     return CF_LANG_MICROLUA;
                 if (i == CF_LANG_TS && !CF_FRONTEND_TS && CF_LEGACY_MICRO)
