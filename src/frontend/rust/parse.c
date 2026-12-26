@@ -5384,16 +5384,17 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                 p = macro_space(p);
                 if (!*p) break;
                 if (*p == '}') { p++; break; }
-                if (*p != '(') { p++; continue; }
+                char pattern_close = macro_close(*p);
+                if (!pattern_close) { p++; continue; }
                 p++;
                 RsMacroRule r;
                 memset(&r, 0, sizeof(r));
                 r.name = ns;
                 r.name_len = nl;
                 r.pattern = p;
-                r.pattern_end = macro_boundary(p, ')', false);
+                r.pattern_end = macro_boundary(p, pattern_close, false);
                 p = r.pattern_end;
-                if (*p != ')') break;
+                if (*p != pattern_close) break;
                 p++;
                 while (isspace((unsigned char)*p)) p++;
                 if (!single && p[0] == '=' && p[1] == '>') p += 2;

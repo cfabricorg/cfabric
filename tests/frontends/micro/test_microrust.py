@@ -1022,6 +1022,13 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        pub macro calc {
+            {add $x:expr} => {{ $x + 2 }},
+            [sub $x:expr] => {{ $x - 2 }},
+        }
+        fn main() -> i32 { let a = calc!(add 40); a - calc!(sub 44) }
+    """)
+    run_rs("""
         macro_rules! def {
             ($(#[$m:meta])* fn $($sig:tt)*) => { $(#[$m])* fn $($sig)* { 21 } };
         }
