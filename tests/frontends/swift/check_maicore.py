@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in macOS comparison against a trusted pmai checkout and Apple Swift."""
+"""Compare MaiCore excerpts with Apple Swift or probe the pmai REPL targets."""
 import argparse
 import json
 from itertools import product
@@ -11,6 +11,13 @@ from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPILER = ROOT / "cfabric"
+# Local Swift targets reachable from the pmai product in MaiCore/Package.swift.
+# Keep this explicit so the probe can run without SwiftPM or fetching packages.
+REPL_TARGETS = (
+    "MaiCore", "MaiCLI", "MaiCommand", "MaiACP", "MaiACPGateway", "MaiDocuments",
+    "MaiLocalProviders", "MaiMarkdown", "MaiMCP", "MaiOpenAI", "MaiPluginHost",
+    "MaiPluginSDK", "MaiStandardTools", "MaiVisionOCR", "MaiVoice",
+)
 DRIVER = """for count in 0...5 {
     for n in -7...7 {
         print(ListIndex.resolve(String(n), count: count) ?? -1)
@@ -136,32 +143,77 @@ for byte in encoded { print(byte) }
     print("ChatSession, AgentChatFork and AgentChangeSignal.notify excerpts passed with both compilers", flush=True)
 
 
+def target_files(sources, target):
+    files = sorted(path.relative_to(sources) for path in (sources / target).rglob("*.swift"))
+    if not files:
+        raise SystemExit(f"No Swift sources in {sources / target}")
+    return files
+
+
+def first_error(files, tmp, sources):
+    run = subprocess.run([COMPILER, "-c", "-o", tmp / "unit.o", *files],
+                         cwd=sources, capture_output=True, text=True, timeout=60)
+    if run.returncode < 0:
+        raise SystemExit(f"{files[0]}: compiler exited with signal {-run.returncode}")
+    if run.returncode:
+        if not run.stderr.strip():
+            raise SystemExit(f"{files[0]}: compiler failed without a diagnostic")
+        return run.stderr.splitlines()[0].removeprefix("cfabric: ")
+    return None
+
+
+def scan(files, tmp, sources):
+    errors = Counter()
+    examples = {}
+    accepted = []
+    for path in files:
+        error = first_error([path], tmp, sources)
+        if error is None:
+            accepted.append(str(path))
+            continue
+        location, _, message = error.partition(": swift: ")
+        errors[message or error] += 1
+        examples.setdefault(message or error, location if message else str(path))
+    print(f"  {len(accepted)}/{len(files)} compiled in isolation", *accepted)
+    for message, count in errors.most_common():
+        print(f"  {count:3} {message}  ({examples[message]})")
+
+
+def probe_repl(sources, tmp, per_file):
+    total = size = compiled = 0
+    for target in REPL_TARGETS:
+        files = target_files(sources, target)
+        total += len(files)
+        size += sum((sources / path).stat().st_size for path in files)
+        error = first_error(files, tmp, sources)
+        compiled += error is None
+        print(f"{target} [{len(files)}]  {error or 'compiled'}", flush=True)
+        if per_file:
+            scan(files, tmp, sources)
+    print(f"{compiled}/{len(REPL_TARGETS)} local Swift targets compiled separately "
+          f"({total} files, {size} bytes)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, nargs="?", default=ROOT.parent / "pmai")
     parser.add_argument("--scan", action="store_true", help="also report first errors per file")
+    parser.add_argument("--repl", action="store_true",
+                        help="probe the local Swift targets of pmai with CFabric only")
     args = parser.parse_args()
-    sources = args.checkout.resolve() / "MaiCore/Sources/MaiCore"
+    sources = args.checkout.resolve() / "MaiCore/Sources"
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        compare(sources, tmp)
-        compare_fragments(sources, tmp)
-        compare_titles(sources, tmp)
-        compare_enums(sources, tmp)
+        if args.repl:
+            probe_repl(sources, tmp, args.scan)
+            return
+        core = sources / "MaiCore"
+        compare(core, tmp)
+        compare_fragments(core, tmp)
+        compare_titles(core, tmp)
+        compare_enums(core, tmp)
         if args.scan:
-            files = sorted(sources.rglob("*.swift"))
-            errors = Counter()
-            for path in files:
-                run = subprocess.run([COMPILER, "-c", "-o", tmp / "unit.o", path],
-                                     capture_output=True, text=True, timeout=60)
-                if run.returncode < 0:
-                    raise SystemExit(f"{path}: compiler exited with signal {-run.returncode}")
-                if run.returncode:
-                    first = run.stderr.partition("\n")[0]
-                    errors[first.partition("swift: ")[2] or first] += 1
-            print(f"{len(files) - sum(errors.values())}/{len(files)} compiled in isolation")
-            for message, count in errors.most_common():
-                print(f"{count:3} {message}")
+            scan(target_files(sources, "MaiCore"), tmp, sources)
 
 
 if __name__ == "__main__":

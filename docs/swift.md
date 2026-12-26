@@ -64,20 +64,31 @@ to the nonnegative signed 64-bit range before applying unary minus.
 Integer ranges support `contains`, and ternary expressions evaluate only the
 selected arm.
 
-To compare the MaiCore list index resolver and selected chat and signal
-declarations with Apple Swift
-and collect the first diagnostic for each Swift file, run the opt-in check
-from the repository root with a trusted pmai checkout.
+## Probing the pmai REPL
+
+From the repository root, use a trusted sibling checkout. The first command
+compiles the local Swift targets of the `pmai` product separately with CFabric.
+The second also groups first diagnostics from individual files by target and
+shows one source location per group. These are diagnostic reports. A successful
+scan means the probe finished, even when some targets failed to compile.
+
+```sh
+python3 tests/frontends/swift/check_maicore.py ../pmai --repl
+python3 tests/frontends/swift/check_maicore.py ../pmai --repl --scan
+```
+
+The probe uses a list of targets from `MaiCore/Package.swift`. It does not
+run SwiftPM, resolve packages or link the objects. Missing types in an isolated
+file may be declared elsewhere in the target. An accepted file may also have
+its entire implementation excluded by conditional compilation.
+
+On macOS, omit `--repl` to compare the MaiCore list index resolver and
+selected chat and signal declarations with Apple Swift. Use `--scan` to
+include isolated MaiCore diagnostics. To reproduce the first error across
+the whole MaiCore target, pass its sources together.
 
 ```sh
 python3 tests/frontends/swift/check_maicore.py ../pmai --scan
-```
-
-The scan compiles files in isolation, so a missing type can mean its
-declaration lives in another file. To find the first error across the full
-target, pass the sources together.
-
-```sh
 ./cfabric -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
 ```
 
