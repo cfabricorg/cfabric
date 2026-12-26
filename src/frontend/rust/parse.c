@@ -228,6 +228,7 @@ static int instantiate_generic_struct(RsModule *mod, int tpl_sid,
     inst.name = mangled;
     inst.name_len = mlen;
     inst.field_count = tpl->field_count;
+    inst.is_union = tpl->is_union;
     inst.span = tpl->span;
     if (tpl->field_count > 0) {
         inst.fields = (RsStructField *)rs_alloc(&mod->arena, tpl->field_count * sizeof(RsStructField));
@@ -982,6 +983,8 @@ static RsExpr *parse_struct_lit_body(RsParser *p, int sid, const char *tname,
     expect(p, RS_TOK_RBRACE);
     if (update_base && sid >= 0 && (size_t)sid < p->mod->struct_count) {
         const RsStructDef *sd = &p->mod->structs[sid];
+        if (sd->is_union)
+            cf_micro_diag_error_at(span.line, span.col, "union update is not allowed");
         for (size_t fi = 0; fi < sd->field_count && count < 64; fi++) {
             const RsStructField *sf = &sd->fields[fi];
             bool found = false;
@@ -3495,7 +3498,9 @@ static bool is_type_param_name(const RsTypeParam *tps, size_t tp_count,
 }
 
 static void parse_struct(RsParser *p) {
-    RsTok stok = expect(p, RS_TOK_STRUCT);
+    RsTok stok = *cur(p);
+    bool is_union = stok.kind == RS_TOK_ID;
+    advance(p);
     RsTok name = expect(p, RS_TOK_ID);
     RsTypeParam tps[4];
     size_t tp_count = parse_type_param_list(p, tps);
@@ -3506,7 +3511,7 @@ static void parse_struct(RsParser *p) {
     size_t saved_tp_count = s_active_tp_count;
     s_active_tps = tp_count > 0 ? tps : NULL;
     s_active_tp_count = tp_count;
-    if (match(p, RS_TOK_LPAREN)) {
+    if (!is_union && match(p, RS_TOK_LPAREN)) {
         while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
             if (count >= 64) {
                 cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
@@ -3653,6 +3658,9 @@ static void parse_struct(RsParser *p) {
     memcpy(sd.type_params, tps, tp_count * sizeof(RsTypeParam));
     sd.type_param_count = tp_count;
     sd.field_count = count;
+    sd.is_union = is_union;
+    if (is_union && !count)
+        cf_micro_diag_error_at(stok.span.line, stok.span.col, "empty union");
     sd.span = stok.span;
     if (count > 0) {
         sd.fields = (RsStructField *)rs_alloc(&p->mod->arena, count * sizeof(RsStructField));
@@ -4905,7 +4913,8 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             }
             continue;
         }
-        if (cur(p)->kind == RS_TOK_STRUCT) {
+        if (cur(p)->kind == RS_TOK_STRUCT ||
+            (cur(p)->kind == RS_TOK_ID && mg_text_eq(cur(p)->text, cur(p)->text_len, "union"))) {
             parse_struct(p);
             continue;
         }

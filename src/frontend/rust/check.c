@@ -341,6 +341,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     }
     case RS_EXPR_STRUCT_LIT: {
         int sid = e->u.struct_lit.struct_id;
+        if (sid >= 0 && ctx->mod->structs[sid].is_union && e->u.struct_lit.field_count != 1)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "union requires exactly one field");
         for (size_t i = 0; i < e->u.struct_lit.field_count; i++) {
             RsFieldInit *fi = &e->u.struct_lit.fields[i];
             int fid = find_field(ctx->mod, sid, fi->name, fi->name_len);
@@ -364,6 +366,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                    "field access on non-struct value");
         }
         int sid = e->u.field.base->struct_id;
+        if (sid >= 0 && ctx->mod->structs[sid].is_union && !ctx->unsafe_context)
+            cf_micro_diag_error_at(e->span.line, e->span.col, "union read requires unsafe block");
         int fid = find_field(ctx->mod, sid, e->u.field.name, e->u.field.name_len);
         if (fid < 0) {
             const RsStructDef *sd = &ctx->mod->structs[sid];
@@ -1481,6 +1485,9 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                        "field assignment on non-struct variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);
             }
+            if (sym->struct_id >= 0 && ctx->mod->structs[sym->struct_id].is_union &&
+                !ctx->unsafe_context && (s->u.assign_s.op != RS_ASSIGN_EQ || s->u.assign_s.index))
+                cf_micro_diag_error_at(s->span.line, s->span.col, "union read requires unsafe block");
             int fid = find_field(ctx->mod, sym->struct_id, s->u.assign_s.field, s->u.assign_s.field_len);
             if (fid < 0) {
                 const RsStructDef *sd = &ctx->mod->structs[sym->struct_id];

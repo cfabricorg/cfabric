@@ -1633,6 +1633,25 @@ def test_env_macro():
         assert "option_env! is not supported yet" in res.stderr
 
 
+def test_union():
+    run_rs("""
+        union Word { x: u32, y: i32 }
+        fn main() -> i32 {
+            let mut word = Word { x: 41 };
+            let mut n = 0;
+            unsafe { n = word.y; }
+            word.x = 1;
+            unsafe { n += word.y; }
+            n - 42
+        }
+    """)
+    for body, message in [("let w = Word { x: 0 }; w.y", "unsafe block"),
+                          ("let w = Word { x: 0, y: 1 }; 0", "exactly one field")]:
+        err = run_rs("union Word { x: u32, y: i32 } fn main() -> i32 {" + body + "}",
+                     expect_fail=True)
+        assert message in err, err
+
+
 def test_const_impl():
     run_rs("""
         struct Answer { n: i32 }
@@ -2515,6 +2534,7 @@ def main():
     test_modules_and_use()
     test_cfg_and_test_mode()
     test_env_macro()
+    test_union()
     test_const_impl()
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()

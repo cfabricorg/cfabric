@@ -784,7 +784,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             mskip_item(&lex);
             continue;
         }
-        if (tok.kind == RS_TOK_STRUCT) {
+        if (tok.kind == RS_TOK_STRUCT ||
+            (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "union"))) {
             madv(&lex);
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "struct name");
             mg_add_decl(mod, module_id, name.text, name.text_len,

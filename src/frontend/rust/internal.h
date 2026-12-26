@@ -528,6 +528,7 @@ typedef struct {
     RsStructField *fields;
     size_t field_count;
     RsSpan span;
+    bool is_union;
 } RsStructDef;
 
 typedef struct RsArenaChunk {

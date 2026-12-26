@@ -181,8 +181,13 @@ static Layout layout(Lower *l, Type t) {
                            field_type(&m->structs[t.id].fields[i]);
             Layout item = layout(l, ft);
             if (item.align > r->align) r->align = item.align;
-            r->offsets[i] = aligned(l, r->size, item.align);
-            r->size = aligned(l, r->offsets[i] + (uint64_t)item.size, 1);
+            if (!td && m->structs[t.id].is_union) {
+                r->offsets[i] = 0;
+                if (item.size > r->size) r->size = item.size;
+            } else {
+                r->offsets[i] = aligned(l, r->size, item.align);
+                r->size = aligned(l, r->offsets[i] + (uint64_t)item.size, 1);
+            }
         }
         r->size = aligned(l, r->size ? r->size : 1, r->align);
     }
