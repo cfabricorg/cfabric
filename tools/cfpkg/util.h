@@ -35,6 +35,7 @@ int cfpkg_run_process(char *const argv[]);
 
 /* Runs argv[0] capturing its stdout into a malloc'd NUL-terminated buffer
  * (stderr stays inherited). Returns the exit status or -1 on tool failure. */
+int cfpkg_run_filter(char *const argv[], int input_fd, char **output, size_t *length);
 int cfpkg_run_capture(char *const argv[], char **output, size_t *length);
 
 #endif

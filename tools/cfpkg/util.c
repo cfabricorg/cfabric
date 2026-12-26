@@ -356,6 +356,10 @@ int cfpkg_run_process(char *const argv[]) {
 }
 
 int cfpkg_run_capture(char *const argv[], char **output, size_t *length) {
+    return cfpkg_run_filter(argv, -1, output, length);
+}
+
+int cfpkg_run_filter(char *const argv[], int input_fd, char **output, size_t *length) {
     if (!output) return -1;
     *output = NULL;
     if (length) *length = 0;
@@ -375,6 +379,8 @@ int cfpkg_run_capture(char *const argv[], char **output, size_t *length) {
     }
     if (pid == 0) {
         close(fds[0]);
+        if (input_fd >= 0 && dup2(input_fd, STDIN_FILENO) < 0) _exit(127);
+        if (input_fd > STDERR_FILENO) close(input_fd);
         if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
         close(fds[1]);
         execvp(argv[0], argv);
@@ -409,7 +415,10 @@ int cfpkg_run_capture(char *const argv[], char **output, size_t *length) {
         ssize_t got = read(fds[0], buffer + used, cap - used - 1);
         if (got < 0) {
             if (errno == EINTR) continue;
-            break;
+            close(fds[0]);
+            free(buffer);
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+            return -1;
         }
         if (got == 0) break;
         used += (size_t)got;

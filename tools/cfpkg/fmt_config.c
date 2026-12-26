@@ -77,7 +77,7 @@ static void apply(CStyle *style, Value *table, int global) {
     if (table->kind != CFPKG_TOML_TABLE) die("expected a formatter table");
     for (size_t i = 0; i < table->as.table.count; i++) {
         CfPkgTomlEntry e = table->as.table.entries[i];
-        if (!strcmp(e.key, "style")) continue;
+        if (!strcmp(e.key, "style") || (!global && !strcmp(e.key, "command"))) continue;
         if (global && cfpkg_language_name(e.key)) {
             if (e.value->kind != CFPKG_TOML_TABLE) die("expected [fmt.%s]", e.key);
             continue;

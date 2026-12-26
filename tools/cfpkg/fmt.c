@@ -22,7 +22,7 @@ static const struct { const char *name, *ext; } languages[] = {
 
 typedef struct {
     const char *lang;
-    int check, print, changed;
+    int check, print, changed, external;
     Words files;
     FmtConfig config;
 } Options;
@@ -91,6 +91,42 @@ static char *read_stdin(size_t *size) {
     return data;
 }
 
+static CfPkgTomlValue *language_settings(FmtConfig *cfg, const char *lang) {
+    CfPkgTomlValue *table = cfg->settings;
+    if (!table) return NULL;
+    for (size_t i = 0; i < table->as.table.count; i++) {
+        CfPkgTomlEntry e = table->as.table.entries[i];
+        const char *name = cfpkg_language_name(e.key);
+        if (name && !strcmp(name, lang)) return e.value;
+    }
+    return NULL;
+}
+
+static void filter(FILE *out, CfPkgTomlValue *cmd, const char *src, size_t length) {
+    if (cmd->kind != CFPKG_TOML_ARRAY || !cmd->as.array.count)
+        die("formatter command must be a nonempty argument array");
+    Words args = {0};
+    for (size_t i = 0; i < cmd->as.array.count; i++) {
+        CfPkgTomlValue *v = cmd->as.array.items[i];
+        if (v->kind != CFPKG_TOML_STRING || strlen(v->as.string.data) != v->as.string.length)
+            die("expected a string in formatter command");
+        push(&args, v->as.string.data);
+    }
+    /* A seekable input avoids deadlock with filters that write before reading. */
+    FILE *input = tmpfile();
+    if (!input || fwrite(src, 1, length, input) != length || fseek(input, 0, SEEK_SET))
+        die("cannot prepare formatter input");
+    char *result = NULL;
+    size_t size;
+    int status = cfpkg_run_filter(args.v, fileno(input), &result, &size);
+    fclose(input);
+    if (status) die("formatter '%s' failed (status %d)", args.v[0], status);
+    if ((length && !size) || memchr(result, 0, size)) die("invalid output from '%s'", args.v[0]);
+    fwrite(result, 1, size, out);
+    free(result);
+    free(args.v);
+}
+
 static void format_file(Options *o, char *path) {
     int stream = !strcmp(path, "-");
     char *src, *result, error[512];
@@ -101,7 +137,15 @@ static void format_file(Options *o, char *path) {
     FILE *out = open_memstream(&result, &size);
     if (!out) die("cannot allocate output buffer");
     const char *lang = o->lang ? o->lang : detect(path);
-    if (!strcmp(lang, "c")) {
+    const char *package = o->config.language;
+    if (!o->lang && package && !strcmp(cfpkg_language_ext(package), cfpkg_language_ext(lang)))
+        lang = package;
+    CfPkgTomlValue *settings = language_settings(&o->config, lang);
+    CfPkgTomlValue *cmd = cfpkg_toml_table_get(settings, "command");
+    if (cmd) {
+        if (!o->external) die("fmt.%s.command requires --external for trusted projects", lang);
+        filter(out, cmd, src, length);
+    } else if (!strcmp(lang, "c")) {
         CStyle style = o->config.c;
         const char *ext = strrchr(path, '.');
         if (!ext || strcmp(ext, ".h")) style.preserve_header_expressions = 0;
@@ -137,6 +181,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
         else if (!strcmp(s, "--")) positional = 1;
         else if (!strcmp(s, "--help") || !strcmp(s, "-h")) {
             puts("Usage: cfpkg fmt [options] [FILE|DIR ...]\n"
+                 "  --external        Allow configured formatter commands (stdin to stdout)\n"
                  "  --config PATH     Read [fmt] settings from TOML\n"
                  "  --style NAME      C preset (default or radare2)\n"
                  "  --check           List files needing changes and exit 1\n"
@@ -150,6 +195,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
                 printf("%s %s\n", languages[j].name, languages[j].ext);
             return 0;
         } else if (!strcmp(s, "--check")) o.check = 1;
+        else if (!strcmp(s, "--external")) o.external = 1;
         else if (!strcmp(s, "--stdout")) o.print = 1;
         else if (!strcmp(s, "--stdin")) push(&paths, "-");
         else if (!strcmp(s, "--config") && i + 1 < argc) config = argv[++i];
