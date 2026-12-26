@@ -1264,12 +1264,21 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             op = OP_CONST;
         }
 
-        /* --- Constant Folding (Unary Int & Width Ext) --- */
+        /* Inlining and propagation can expose constants after binary
+         * operations have already been reduced to immediate forms. */
         if (k0 && (op == OP_NEG || op == OP_BITNOT || op == OP_LNOT || op == OP_ABS ||
                    op == OP_SXTB || op == OP_SXTH || op == OP_SXTW ||
-                   op == OP_UXTB || op == OP_UXTH || op == OP_UXTW)) {
+                   op == OP_UXTB || op == OP_UXTH || op == OP_UXTW ||
+                   op == OP_SHL_IMM || op == OP_LSR_IMM || op == OP_ASR_IMM ||
+                   op == OP_AND_IMM || op == OP_ADD_IMM || op == OP_SUB_IMM)) {
             int64_t r = 0;
             switch (op) {
+            case OP_SHL_IMM: r = (int64_t)((uint64_t)c0 << (n->aux & 63)); break;
+            case OP_LSR_IMM: r = (int64_t)((uint64_t)c0 >> (n->aux & 63)); break;
+            case OP_ASR_IMM: r = c0 >> (n->aux & 63); break;
+            case OP_AND_IMM: r = c0 & g_cf.consts[n->imm]; break;
+            case OP_ADD_IMM: r = (int64_t)((uint64_t)c0 + (uint64_t)n->imm); break;
+            case OP_SUB_IMM: r = (int64_t)((uint64_t)c0 - (uint64_t)n->imm); break;
             case OP_NEG:    r = (int64_t)(UINT64_C(0) - (uint64_t)c0); break;
             case OP_BITNOT: r = ~c0; break;
             case OP_LNOT:   r = (c0 == 0) ? 1 : 0; break;
@@ -1282,6 +1291,7 @@ static void pass_const_and_sr(uint32_t start, uint32_t end, uint8_t num_params, 
             case OP_UXTW:   r = (int64_t)(uint32_t)c0; break;
             }
             n->op    = OP_CONST;
+            n->aux   = 0;
             n->flags = FLAG_PURE | (r >= 0 ? FLAG_NONNEG : 0);
             n->in0   = WIRE_NONE;
             n->imm   = (int32_t)cf_add_const(r);

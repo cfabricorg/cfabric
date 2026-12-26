@@ -14,6 +14,16 @@ import time
 CFABRIC = os.path.abspath("./cfabric")
 
 TESTS = {
+    "inlined_immediates": r"""
+#include <stdio.h>
+static unsigned long long pack(unsigned long long x) { return ((x + 5) << 3) | 3; }
+static long long unpack(long long x) { return (x >> 3) - 5; }
+static unsigned long long high(unsigned long long x) { return (x >> 40) & 255; }
+int main(void) {
+    printf("%llu %lld %llu\n", pack(37), unpack(-13), high(0x8123456789abcdefULL));
+    return 0;
+}
+""",
     "1_constant_folding": r"""
 #include <stdio.h>
 int main(void) {
