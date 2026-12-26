@@ -131,20 +131,30 @@ static int compare(V a, V b) {
     int order = memcmp(x->ptr, y->ptr, x->len < y->len ? x->len : y->len);
     return order ? order : (x->len > y->len) - (x->len < y->len);
 }
-/* Test eight starts per word using the first and last byte of a
- * bounded needle. The first marked lane is exact on little endian.
+/* Test the first and last byte of a bounded needle in parallel.
  * Fall back for a short tail or repeated endpoint collisions. */
 static const char *find_bytes(const char *p, size_t n, const char *text, size_t len) {
     if (!len) return p;
     if (len > n) return 0;
     if (len == 1) return memchr(p, (unsigned char)*text, n);
     if (MPL_WORD_SEARCH && len <= 64 && n >= len+7) {
+        unsigned misses = 0;
+        const char *end = p+n;
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+        unsigned a = (unsigned char)text[0], b = (unsigned char)text[len-1];
+        while ((size_t)(end-p) >= len+15) {
+            unsigned i = __builtin_cf_first_pair16(p, p+len-1, a, b);
+            if (i == 16) { p += 16; continue; }
+            if (len == 2 || !memcmp(p+i, text, len)) return p+i;
+            p += i+1;
+            if (++misses == 4) break;
+        }
+) "#else\n" MPL_C(
+        /* The first marked lane is exact on little endian. */
         uint64_t ones = 0x0101010101010101ULL;
         uint64_t first = ones * (unsigned char)text[0];
         uint64_t last = ones * (unsigned char)text[len-1];
-        unsigned misses = 0;
         const char *limit = p + n - (len+7);
-        const char *end = p+n;
         do {
             uint64_t x, y;
             memcpy(&x, p, 8);
@@ -158,6 +168,7 @@ static const char *find_bytes(const char *p, size_t n, const char *text, size_t 
                 if (++misses == 4) break;
             } else p += 8;
         } while (p <= limit);
+) "#endif\n" MPL_C(
         n = end-p;
     }
     return memmem(p, n, text, len);
@@ -754,10 +765,17 @@ static V count_shift(const char *p, const char *end, const uint32_t *mask,
     }
     return hits;
 }
-/* Check two prefix groups at eight possible starts in parallel. */
+/* The second load starts one byte later. Both must fit in the block. */
 static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
     uint64_t a = plan->first[0], b = plan->second[0];
     uint64_t c = plan->first[1], d = plan->second[1];
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    while (end-p >= 17) {
+        unsigned i = __builtin_cf_first_pair16(p, p+1, a, b, c, d);
+        if (i < 16) return p+i;
+        p += 16;
+    }
+) "#else\n" MPL_C(
     uint64_t ones = 0x0101010101010101ULL;
     while (end-p >= 9) {
         uint64_t x, y;
@@ -769,6 +787,7 @@ static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
         if (hits) return p+(__builtin_ctzll(hits)>>3);
         p += 8;
     }
+) "#endif\n" MPL_C(
     while (end-p >= 2) {
         unsigned x = (unsigned char)p[0], y = (unsigned char)p[1];
         if (!(((x^a) | (y^b)) & 255) || !(((x^c) | (y^d)) & 255)) return p;

@@ -575,7 +575,7 @@ def check(tmp):
     """)
     for needle in ("ab", "a\0a", "needle"):
         collision = needle[0] + "x" * (len(needle) - 2) + needle[-1]
-        rows = ["x" * i + needle + "y" * 10 for i in range(8)]
+        rows = ["x" * i + needle + "y" * 16 for i in range(16)]
         rows += [collision * 10 + needle, "x" * 17 + needle, "missing", ""]
         streams(offsets, "\n".join([needle, *rows, ""]), "".join(f"{r.find(needle)}\n" for r in rows), "")
     # Decode a literal too long for the DFA scratch space. An embedded NUL
@@ -755,10 +755,10 @@ def check(tmp):
     """)
     streams(literal_scan, "needle needle\n" + "x" * 65520 + "needle\nno\nneedle", "3", "")
     streams(literal_scan, "nee\ndle\n", "0", "")
-    # Cover all eight start offsets, endpoint collisions, and the final
+    # Cover all sixteen start offsets, endpoint collisions, and the final
     # partial word. Each record counts only once even with two matches.
-    words = "".join("x" * i + "needle needle\n" for i in range(8))
-    streams(literal_scan, words + "naaaae" * 100 + "\nneedle", "9", "")
+    words = "".join("x" * i + "needle needle\n" for i in range(16))
+    streams(literal_scan, words + "naaaae" * 100 + "\nneedle", "17", "")
 
     # Retain exactly one full record per hit, even across block boundaries.
     collect = write(tmp, "collect.pl", r"""

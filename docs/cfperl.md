@@ -218,12 +218,14 @@ truncate a line. A handle already used for other reads keeps its stdio
 buffer and position.
 
 For unanchored literal searches, CFPerl checks the first and last bytes at
-eight possible offsets at once and verifies each candidate with a full
-string comparison. The same bounded search powers `index`. For
+16 offsets at once with ARM64 NEON or x86-64 SSE2, then verifies each
+candidate with a full string comparison. The portable little-endian
+path checks eight offsets. Both loads stay inside the input span.
+The same bounded search powers `index`. For
 scalar regexes with a required literal, the scanner searches entire blocks
 for that literal and verifies each candidate line with the full matcher.
-For alternatives such as `(if|while)` it can check two byte pairs at
-eight offsets at once when every branch requires one of the pairs.
+For alternatives such as `(if|while)` it can check two byte pairs in
+parallel when every branch requires one of the pairs.
 If the first eight candidates fall within 1 KiB, the scanner switches
 to ordinary matching for the rest of that block.
 Short fixed alternatives such as `(return|break|continue)[ ;]`

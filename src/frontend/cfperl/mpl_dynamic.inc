@@ -1056,6 +1056,9 @@ static void mpl_dynamic_program(MplProgram *p) {
         mpl_add(&code, "#define MPL_TLS _Thread_local\nstatic void finish_jobs(void);\n#define MPL_FINISH() finish_jobs()\n");
     } else mpl_add(&code, "#define MPL_TLS\n#define MPL_FINISH() ((void)0)\n");
     mpl_add(&code, cf_target_big_endian() ? "#define MPL_WORD_SEARCH 0\n" : "#define MPL_WORD_SEARCH 1\n");
+    if ((g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64) &&
+        !(g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP | CLI_DENSITY)))
+        mpl_add(&code, "#define MPL_VECTOR_SEARCH 1\n");
     mpl_add(&code, mpl_values);
     if (d.objects) d.hashes = true;
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);
