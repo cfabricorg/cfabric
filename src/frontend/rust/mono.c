@@ -315,6 +315,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     inst.name_len = mlen;
     inst.param_count = tpl->param_count;
     memcpy(inst.substitutions, tp_types, tpl->type_param_count * sizeof(*tp_types));
+    inst.diverges = tpl->diverges;
     inst.is_unsafe = tpl->is_unsafe;
     inst.attrs = tpl->attrs;
     inst.span = tpl->span;
@@ -550,6 +551,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.name_len = mlen;
                     inst.param_count = tpl->param_count;
                     memcpy(inst.substitutions, tp_types, tpl->type_param_count * sizeof(*tp_types));
+                    inst.diverges = tpl->diverges;
                     inst.is_unsafe = tpl->is_unsafe;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
@@ -812,6 +814,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.name_len = flen;
                     inst.param_count = tpl->param_count;
                     memcpy(inst.substitutions, tp_types, tpl->type_param_count * sizeof(*tp_types));
+                    inst.diverges = tpl->diverges;
                     inst.is_unsafe = tpl->is_unsafe;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;

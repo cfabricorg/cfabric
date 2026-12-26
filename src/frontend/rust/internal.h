@@ -516,6 +516,7 @@ typedef struct RsFn {
     bool is_should_panic;
     const char *test_name;    /* readable module/crate display path */
     size_t test_name_len;
+    bool diverges;
     RsTypeKind substitutions[4];
 } RsFn;
 

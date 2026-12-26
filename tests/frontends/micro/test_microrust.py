@@ -2353,6 +2353,13 @@ def test_const_impl():
     run_rs("fn main() -> i32 { let n = 0; fn f() -> i32 { n } f() }", expect_fail=True)
     run_rs("fn main() -> i32 { { fn f() -> i32 { 0 } } f() }", expect_fail=True)
     run_rs("""
+        fn stop() -> ! { panic!("failed") }
+        fn abort() -> ! { stop() }
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("fn stop() -> ! { 42 } fn main() {}", expect_fail=True)
+    run_rs("fn stop() -> ! { return; } fn main() {}", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

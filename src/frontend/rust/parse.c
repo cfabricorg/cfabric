@@ -4816,8 +4816,11 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
     int ret_struct_id = -1;
     const char *ret_tp = NULL;
     size_t ret_tp_len = 0;
+    bool diverges = false;
     if (match(p, RS_TOK_ARROW)) {
-        if (tp_count > 0 && cur(p)->kind == RS_TOK_ID &&
+        if (match(p, RS_TOK_BANG)) {
+            diverges = true;
+        } else if (tp_count > 0 && cur(p)->kind == RS_TOK_ID &&
             find_type_param(tps, tp_count, cur(p)->text, cur(p)->text_len) >= 0) {
             ret_tp = cur(p)->text;
             ret_tp_len = cur(p)->text_len;
@@ -4959,6 +4962,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
         memcpy(fn.params, tmp, param_count * sizeof(RsParam));
     }
     fn.ret_type = ret_type;
+    fn.diverges = diverges;
     if (is_retain_mut) {
         RsArena *arena = &p->mod->arena;
         skip_parser_braces(p);

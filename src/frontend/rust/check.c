@@ -1622,6 +1622,8 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         check_expr(ctx, s->u.expr);
         break;
     case RS_STMT_RETURN:
+        if (ctx->fn && ctx->fn->diverges)
+            cf_micro_diag_error_at(s->span.line, s->span.col, "return in diverging function");
         if (s->u.ret_expr) check_expr(ctx, s->u.ret_expr);
         break;
     case RS_STMT_IF:
@@ -1678,6 +1680,26 @@ static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
     }
     ctx->constants = scope.parent;
     ctx->sym_count = saved;
+}
+
+/* Only accept exits we can prove cannot fall through. panic! lowers
+ * to an unconditional assertion failure in this frontend. */
+static bool block_diverges(const RsBlock *block) {
+    const RsExpr *e = block->tail;
+    if (!e && block->count) {
+        const RsStmt *last = block->items[block->count - 1];
+        if (last->kind == RS_STMT_BLOCK) return block_diverges(&last->u.block_s);
+        if (last->kind == RS_STMT_EXPR) e = last->u.expr;
+    }
+    if (!e) return false;
+    if (e->kind == RS_EXPR_IF)
+        return e->u.if_expr.has_else && block_diverges(&e->u.if_expr.then_blk) &&
+               block_diverges(&e->u.if_expr.else_blk);
+    if (e->kind == RS_EXPR_ASSERT) {
+        const RsExpr *cond = e->u.assert_expr.cond;
+        return cond->kind == RS_EXPR_BOOL && !cond->u.bool_val;
+    }
+    return e->callee && e->callee->diverges;
 }
 
 void rs_check_module(RsModule *mod) {
@@ -1770,5 +1792,7 @@ void rs_check_module(RsModule *mod) {
             }
         }
         check_block(&ctx, &fn->body);
+        if (fn->diverges && !fn->extern_name && !block_diverges(&fn->body))
+            cf_micro_diag_error_at(fn->span.line, fn->span.col, "cannot prove diverging function never returns");
     }
 }
