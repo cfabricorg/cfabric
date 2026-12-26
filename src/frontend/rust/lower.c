@@ -291,6 +291,52 @@ static Type part(Type t, int i) {
     return t;
 }
 
+/* Niche layout detection: a two-variant enum with one payload-free
+ * variant and one non-null-pointer payload (reference, fat pointer,
+ * fn pointer) encodes the discriminant in the pointer word itself
+ * (null = payload-free variant). Reports variant indices and the
+ * payload type when applicable. */
+/* Whether values of this type always have a non-null first word
+ * (references, fat pointers, fn pointers, or structs whose first
+ * field does), enabling niche discriminant encoding. */
+static bool type_has_niche(const RsModule *mod, Type t, int depth) {
+    if (depth > 4) return false;
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < mod->ptr_count)
+        return !mod->ptrs[t.id].is_raw;
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < mod->struct_count) {
+        const RsStructDef *sd = &mod->structs[t.id];
+        if (sd->field_count < 1) return false;
+        return type_has_niche(mod, field_type(&sd->fields[0]), depth + 1);
+    }
+    return false;
+}
+
+static bool enum_niche_info(const RsModule *mod, const RsEnumDef *ed,
+                            int *none_idx, int *some_idx, Type *payload_t) {
+    if (!ed || ed->variant_count != 2) return false;
+    int ni = -1, si = -1;
+    Type pt = scalar(RS_TY_INFER);
+    for (size_t i = 0; i < ed->variant_count; i++) {
+        const RsEnumVariant *v = &ed->variants[i];
+        if (!v->has_payload) {
+            if (ni >= 0) return false;
+            ni = (int)i;
+        } else {
+            if (si >= 0) return false;
+            si = (int)i;
+            pt = variant_type(v);
+        }
+    }
+    if (ni < 0 || si < 0) return false;
+    if (!type_has_niche(mod, pt, 0)) return false;
+    if (none_idx) *none_idx = ni;
+    if (some_idx) *some_idx = si;
+    if (payload_t) *payload_t = pt;
+    return true;
+}
+
 static uint32_t aligned(Lower *l, uint64_t n, unsigned a) {
     if (n > INT32_MAX - a)
         cf_micro_diag_error_at(l->span.line, l->span.col, "object too large");
@@ -358,6 +404,19 @@ static Layout layout(Lower *l, Type t) {
             r->offsets[0] = 0;
             r->busy = false;
             return *r;
+        }
+        {
+            int ni9 = -1, si9 = -1;
+            Type pt9;
+            if (enum_niche_info(m, ed, &ni9, &si9, &pt9)) {
+                Layout pl = layout(l, pt9);
+                r->size = pl.size;
+                r->align = pl.align;
+                r->offsets = rs_alloc(&l->mod->arena, sizeof(uint32_t));
+                r->offsets[0] = 0;
+                r->busy = false;
+                return *r;
+            }
         }
         for (size_t i = 0; i < ed->variant_count; i++) {
             const RsEnumVariant *v = &ed->variants[i];

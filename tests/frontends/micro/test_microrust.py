@@ -9957,6 +9957,30 @@ def test_general_small_enum_layout():
     run_rs(src, expect_out="ok Some(Some(North))")
 
 
+def test_general_option_niche_layout():
+    # Option<non-null pointer> packs the discriminant into the
+    # pointer word: same size as the pointer, values round-trip.
+    src = (
+        "use std::mem;\n"
+        "fn main() {\n"
+        "    assert_eq!(mem::size_of::<Option<&i32>>(), mem::size_of::<&i32>());\n"
+        "    assert_eq!(mem::size_of::<Option<Box<i32>>>(), mem::size_of::<usize>());\n"
+        "    assert_eq!(mem::size_of::<Option<String>>(), mem::size_of::<String>());\n"
+        "    let x = 42;\n"
+        "    let o: Option<&i32> = Some(&x);\n"
+        "    assert_eq!(o, Some(&x));\n"
+        "    assert_eq!(*o.unwrap(), 42);\n"
+        "    let n: Option<&i32> = None;\n"
+        "    assert!(n.is_none());\n"
+        "    assert_eq!(n, None);\n"
+        "    let s: Option<String> = Some(\"hi\".to_string());\n"
+        "    assert_eq!(s.unwrap().len(), 2);\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10352,6 +10376,7 @@ def main():
     test_general_float_lit_bound_inference()
     test_general_vec_element_drops()
     test_general_small_enum_layout()
+    test_general_option_niche_layout()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

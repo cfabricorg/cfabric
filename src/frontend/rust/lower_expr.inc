@@ -595,11 +595,32 @@ static Type enum_discr_type(Lower *l, Type t) {
 }
 
 static void tag_store_ed(Lower *l, Wire dest, const RsEnumDef *ed, Wire v) {
+    int ni = -1, si = -1;
+    Type pt9;
+    if (ed && enum_niche_info(l->mod, ed, &ni, &si, &pt9)) {
+        /* Niche: the payload-free variant is the null word; the
+         * payload variant's word is written by the payload put. */
+        Wire cur = load(scalar(RS_TY_PTR), dest, 0);
+        store(scalar(RS_TY_PTR), dest, 0,
+              mux(cmp(CC_EQ, v, num(ni)), num(0), cur));
+        return;
+    }
     store(enum_discr_type_ed(l, ed), dest, 0, v);
 }
 
 static Wire tag(Lower *l, Value v) {
-    return record(l, v.type) ? load(enum_discr_type(l, v.type), v.w, 0) : v.w;
+    if (!record(l, v.type)) return v.w;
+    if (v.type.kind == RS_TY_ENUM && v.type.id >= 0 &&
+        (size_t)v.type.id < l->mod->enum_count) {
+        int ni = -1, si = -1;
+        Type pt9;
+        if (enum_niche_info(l->mod, &l->mod->enums[v.type.id],
+                            &ni, &si, &pt9)) {
+            Wire w = load(scalar(RS_TY_PTR), v.w, 0);
+            return mux(cmp(CC_EQ, w, num(0)), num(ni), num(si));
+        }
+    }
+    return load(enum_discr_type(l, v.type), v.w, 0);
 }
 
 static void tag_store(Lower *l, Wire dest, Type et, Wire v) {
