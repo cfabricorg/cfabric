@@ -1175,6 +1175,8 @@ static VValue default_value(VParser *p, VType type);
 static VValue pack_interface(VParser *p, VType type, VValue value, int at, bool borrow);
 static VValue pack_record_error(VParser *p, VValue value, int at);
 static VValue foreign_callback_value(VParser *p, VValue value);
+static VValue terminated_buffer_length(VParser *p, VValue pointer);
+static VValue string_from_bytes(VParser *p, VValue pointer, VValue length, bool clone, bool borrow, int at);
 static VValue borrow_array_view(VParser *p, VType type, VValue array);
 static VValue retain_record_storage(VParser *p, VValue value, int at);
 static bool narrowed_option(const VParser *p, VValue value);
@@ -8163,6 +8165,21 @@ static VValue foreign_call(VParser *p, VToken symbol) {
     if (intrinsic.type) return intrinsic;
     uint16_t external = bind_header_callbacks(p, function, args, symbol.line);
     VValue value = call(p, OP_EXTERN_CALL, external, function->result, args, count, function->count);
+    if (underlying(function->result) == VT_STRING) {
+        /* The extern is declared returning char* (see foreign_type):
+         * build the V string from its bytes, as for byteptr.vstring().
+         * Retype first: as a VT_STRING the value would take string
+         * comparison paths instead of pointer handling below. */
+        value.type = VT_POINTER;
+        uint16_t slot = typed_slot(p, VT_USIZE);
+        uint32_t ready = label(p);
+        write_slot(p, slot, constant(p, VT_USIZE, 0));
+        branch(p, OP_BRZ, value.wire, ready);
+        write_slot(p, slot, terminated_buffer_length(p, value));
+        mark(p, ready);
+        VValue length = read_slot(p, VT_USIZE, slot);
+        value = string_from_bytes(p, value, length, false, false, symbol.line);
+    }
     if (callback_type(value.type)) value = foreign_callback_value(p, value);
     return function->noreturn ? terminating_call(p, value) : value;
 }
@@ -16511,7 +16528,7 @@ static bool foreign_declaration(VLexer lex) {
 
 static void skip_alias_target(VParser *p);
 
-static VType foreign_type(VParser *p) {
+static VType foreign_type(VParser *p, bool allow_string_result) {
     int at = line(p);
     if (p->declaring_records) {
         skip_alias_target(p);
@@ -16535,6 +16552,7 @@ static VType foreign_type(VParser *p) {
             }
         }
     }
+    if (allow_string_result && underlying(type) == VT_STRING) return type;
     if (type == VT_VOID || !c_abi_type(type))
         cf_die(at, "V: unsupported C ABI type '%s' (raw %u)", type_name(type), type);
     return type;
@@ -16610,7 +16628,7 @@ static void register_foreign(VParser *p, bool c_extern, bool noreturn, CfStr c_n
             if (kind(p) == V_NAME && peek(p) == V_INCLUSIVE) v_advance(&p->lex);
             if (take(p, V_INCLUSIVE)) {
                 signature.variadic = true;
-                if (kind(p) != ')') foreign_type(p);
+                if (kind(p) != ')') foreign_type(p, false);
                 break;
             }
             if (signature.count == MAX_CALL_ARGS) cf_die(line(p), "V: too many C parameters");
@@ -16626,20 +16644,20 @@ static void register_foreign(VParser *p, bool c_extern, bool noreturn, CfStr c_n
                 set_parameter_bit(&signature.mutable_params, signature.count);
                 param = typed_pointer_tag(param, 1, symbol.line);
                 if (!c_abi_type(param)) cf_die(line(p), "V: unsupported C ABI type");
-            } else param = foreign_type(p);
+            } else param = foreign_type(p, false);
             params[signature.count++] = param;
         } while (more_parameters(p));
     }
     VToken close = expect(p, ')', "')' after C parameters");
     if (line(p) == close.line && type_starts(kind(p)))
-        signature.result = foreign_type(p);
+        signature.result = foreign_type(p, true);
     if (!p->declaring_records) save_foreign(p, signature, params);
 }
 
 static void register_foreign_constant(VParser *p) {
     VToken symbol = expect(p, V_NAME, "a C constant name");
     if (!c_symbol(symbol.text)) cf_die(symbol.line, "V: invalid C constant name");
-    VType type = foreign_type(p);
+    VType type = foreign_type(p, false);
     take(p, ';');
     if (p->declaring_records) return;
     if (callback_type(type)) cf_die(symbol.line, "V: C constants cannot have a callback type");

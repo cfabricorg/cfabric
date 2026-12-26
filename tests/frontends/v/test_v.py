@@ -7101,6 +7101,14 @@ def test_c_extern_globals_and_renames():
         # (here libc's environ); loads go through its real address.
         src = "@[c_extern]\n__global C.environ &&char\nfn main() { println(C.environ != 0) }\n"
         assert run(CFABRIC, "--lang=v", "-e", src).stdout == "true\n"
+    if sys.platform != "win32":
+        # A C function declared returning string yields a V string built
+        # from the returned bytes; null maps to the empty string.
+        src = (
+            "fn C.getenv(charptr) string\n"
+            "fn main() { println(C.getenv(c\"PATH\") != \"\") println(C.getenv(c\"NO_SUCH_VAR_XYZ_123\") == \"\") }\n"
+        )
+        assert run(CFABRIC, "--lang=v", "-e", src).stdout == "true\ntrue\n"
     # @[c: 'puts'] binds the V-side declaration to a differently named C symbol.
     src = "@[c: 'puts']\nfn C.my_puts(&char) int\nfn main() { _ = C.my_puts(c'hi') println('done') }\n"
     assert run(CFABRIC, "--lang=v", "-e", src).stdout == "hi\ndone\n"
