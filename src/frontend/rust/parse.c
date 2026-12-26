@@ -5114,6 +5114,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
+        bool token_tree = mg_text_eq(kind, (size_t)(pat - kind), "tt");
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
         if (pat == stop && repeating) {
@@ -5121,6 +5122,19 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 arg = macro_boundary(arg + 1, macro_close(*arg), false);
                 if (arg >= end) return false;
                 arg++;
+            } else if (token_tree) {
+                if (*arg == '"') {
+                    arg++;
+                    while (arg < end && *arg != '"') {
+                        if (*arg == '\\' && arg + 1 < end) arg++;
+                        arg++;
+                    }
+                    if (arg == end) return false;
+                    arg++;
+                } else {
+                    arg = macro_ident_end(arg);
+                    if (arg == value) arg++;
+                }
             } else arg = macro_ident_end(arg);
         } else if (pat == stop) {
             arg = macro_boundary(arg, *end, true);
@@ -5132,7 +5146,10 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         else arg = macro_ident_end(arg);
         if (arg > end || arg == value) return false;
         const char *last = arg;
-        while (last > value && isspace((unsigned char)last[-1])) last--;
+        /* Preserve punctuation jointness and whitespace between adjacent
+         * tokens when forwarding a stream through $($token:tt)*. */
+        if (token_tree && repeating) last = macro_space(arg);
+        else while (last > value && isspace((unsigned char)last[-1])) last--;
         row->bindings[row->count++] = (MacroBinding){name, value, len, (size_t)(last - value)};
     }
 }

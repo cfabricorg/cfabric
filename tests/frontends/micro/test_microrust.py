@@ -1006,6 +1006,13 @@ def test_unicode_char_escapes():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            (@internal $name:ident => $($tokens:tt)*) => { $($tokens)* };
+        }
+        def! { @internal answer => pub fn answer() -> i32 { 42 } }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($( $(#[$m:meta])* $name:ident($n:expr); )+) => {
                 $( $(#[$m])* fn $name() -> i32 { $n } )+
             }
