@@ -389,6 +389,11 @@ static int match_text(Pattern *cache, const char *subject) {
     }
     const unsigned char *s = (const unsigned char *)subject;
     CfReDfa *d = &cache->d;
+    if (d->first_byte && *s != d->first_byte) {
+        if (d->anchored) return 0;
+        s = (const unsigned char *)strchr(subject, d->first_byte);
+        if (!s) return 0;
+    }
     unsigned state = d->initial;
     while (state) {
         unsigned c = *s;

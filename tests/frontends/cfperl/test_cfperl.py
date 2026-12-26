@@ -458,6 +458,21 @@ def check(tmp):
         print "e" if "foo.c\n" =~ /$pat/ && "fooac" !~ /$pat/;
         print "f" if "x\n" =~ /x\n$/ && "x" !~ /x\n$/;
     """, "abcdef")
+    run("regex_first_byte", r"""
+        print "a" if "xxaaab" =~ /aa[b]/ && "xxaab" =~ /(aaa|aa)b/;
+        print "b" if "xB" =~ /a?b/i && "b" =~ /(ab)*b/;
+        print "c" if "xa" !~ /^a+/ && "x\n" =~ /\n$/;
+        print "d" if "" =~ /a*$/ && "x" =~ /(a|)$/;
+        my $pat = "a(bc|b)+";
+        print "e" if "xxaab" =~ /$pat/ && "aaa" !~ /$pat/;
+    """, "abcde")
+    first = write(tmp, "regex_first_span.pl", r"""
+        my $pat = "a(bc|b)+";
+        my $n = 0;
+        while (my $s = <STDIN>) { if ($s =~ /$pat/) { $n++; } }
+        print $n;
+    """)
+    streams(first, "\na\n" + "x" * 80000 + "aab\nxab", "2", "")
     run("regex_accept", r"""
         my $pat = "([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])";
         print "a" if "ab" =~ /([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])/;

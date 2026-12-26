@@ -102,6 +102,14 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     CfReDfa re;
     const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
     if (error) mpl_die(e->line, "invalid regex: %s", error);
+    if (span && re.min_len) mpl_add(code, mpl_fmt("if(end-p<%u)return 0;", re.min_len));
+    if (re.first_byte) {
+        if (re.anchored)
+            mpl_add(code, mpl_fmt("if((unsigned char)*p!=%u)return 0;", re.first_byte));
+        else if (span)
+            mpl_add(code, mpl_fmt("p=memchr(p,%u,end-p-%u);if(!p)return 0;", re.first_byte, re.min_len-1));
+        else mpl_add(code, mpl_fmt("p=strchr(p,%u);if(!p)return 0;", re.first_byte));
+    }
     mpl_add(code, mpl_fmt("unsigned s=%u;"
                           "const unsigned char *map=(const unsigned char *)%s;"
                           "const unsigned char *step=(const unsigned char *)%s;"

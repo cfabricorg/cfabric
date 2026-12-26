@@ -51,8 +51,9 @@ static inline bool cf_re_literal(CfReLiteral *out, const char *p, size_t len) {
 }
 
 typedef struct {
-    unsigned width, count, initial;
+    unsigned width, count, initial, min_len;
     bool anchored, end;
+    uint8_t first_byte; /* Nonzero only when every match must start with it. */
     uint8_t classes[256], next[128 * 256];
 } CfReDfa;
 
@@ -66,7 +67,7 @@ typedef struct {
 
 typedef struct {
     uint64_t first, last;
-    bool empty;
+    unsigned min_len;
 } CfReSequence;
 
 static inline void cf_re_link(CfReParser *r, uint64_t from, uint64_t to) {
@@ -142,13 +143,13 @@ static inline CfReSequence cf_re_position(CfReParser *r) {
         bool hit = set[i] || (r->fold && cf_re_ascii_letter(i) && set[i ^ 32]);
         if (hit != invert) r->bytes[i] |= bit;
     }
-    return (CfReSequence){bit, bit, false};
+    return (CfReSequence){bit, bit, 1};
 }
 
 static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anchored) {
-    CfReSequence choices = {0};
+    CfReSequence choices = {.min_len = 64}; /* At most 63 consuming atoms. */
     for (;;) {
-        CfReSequence seq = {.empty = true};
+        CfReSequence seq = {0};
         while (!r->error && r->p < r->end && *r->p != ')' && *r->p != '|') {
             CfReSequence a;
             if (*r->p == '(') {
@@ -166,16 +167,16 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
             if (r->p < r->end && strchr("*+?", *r->p)) {
                 int q = *r->p++;
                 if (q != '?') cf_re_link(r, a.last, a.first);
-                if (q != '+') a.empty = true;
+                if (q != '+') a.min_len = 0;
             }
             cf_re_link(r, seq.last, a.first);
-            if (seq.empty) seq.first |= a.first;
-            seq.last = a.last | (a.empty ? seq.last : 0);
-            seq.empty &= a.empty;
+            if (!seq.min_len) seq.first |= a.first;
+            seq.last = a.last | (a.min_len ? 0 : seq.last);
+            seq.min_len += a.min_len;
         }
         choices.first |= seq.first;
         choices.last |= seq.last;
-        choices.empty |= seq.empty;
+        if (seq.min_len < choices.min_len) choices.min_len = seq.min_len;
         if (r->error || r->p == r->end || *r->p != '|') break;
         if (!depth && anchored) { r->error = "group alternatives inside anchors"; break; }
         r->p++;
@@ -202,7 +203,9 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
     if (r.p != r.end) return "unexpected closing parenthesis";
     /* With no end anchor, acceptance is final. No successor of an
      * accepting state can be observed by a boolean search. */
-    if (seq.empty && !d->end) {
+    d->min_len = seq.min_len;
+    d->first_byte = 0;
+    if (!seq.min_len && !d->end) {
         d->initial = 128;
         d->count = d->width = 1;
         d->next[0] = 0;
@@ -211,16 +214,19 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
     }
     uint64_t accept = UINT64_C(1) << r.atoms;
     cf_re_link(&r, seq.last, accept);
-    uint64_t start = seq.first | (seq.empty ? accept : 0);
+    uint64_t start = seq.first | (seq.min_len ? 0 : accept);
     uint64_t states[128] = {0, start}, columns[256];
     d->width = 0;
+    unsigned first = 0;
     for (unsigned c = 0; c < 256; c++) {
+        if (r.bytes[c] & seq.first) first = first ? 256 : c;
         unsigned k = 0;
         while (k < d->width && columns[k] != r.bytes[c]) k++;
         if (k == d->width) columns[d->width++] = r.bytes[c];
         d->classes[c] = k;
     }
-    d->initial = 1 | (seq.empty ? 128 : 0);
+    if (seq.min_len && first < 256) d->first_byte = first;
+    d->initial = seq.min_len ? 1 : 129;
     d->count = 2;
     memset(d->next, 0, d->width);
     for (unsigned s = 1; s < d->count; s++) {
@@ -262,6 +268,13 @@ static inline void cf_re_expand(CfReDfa *d) {
 /* Search a bounded, possibly read-only slice after cf_re_expand(). */
 static inline bool cf_re_test_span(const CfReDfa *d, const unsigned char *p,
                                   const unsigned char *end, bool final_lf) {
+    size_t n = end-p;
+    if (n < d->min_len) return false;
+    if (d->first_byte && *p != d->first_byte) {
+        if (d->anchored) return false;
+        p = memchr(p+1, d->first_byte, n-d->min_len);
+        if (!p) return false;
+    }
     unsigned state = d->initial;
     if (!d->end) {
         while (p < end && state && state < 128)
