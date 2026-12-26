@@ -374,6 +374,7 @@ static void print_usage(void) {
         "  --exe                  Emit a native executable or Windows x64 PE32+ (default: a.out / a.exe)\n"
         "  -c                     Emit an ELF, Mach-O, or Windows x64 COFF object\n"
         "  -shared                Link a native shared library (default: a.out)\n"
+        "  -framework <name>      macOS: Link a framework with the system linker\n"
         "  -dynamiclib            macOS: Alias for -shared\n"
         "  -dynamic               macOS: Use dynamic linking\n"
         "  <object> ...           Link native objects and libraries into an executable\n"
@@ -390,7 +391,7 @@ static void print_usage(void) {
 
 static bool link_option_has_arg(const char *arg) {
 #ifdef __APPLE__
-    if (strcmp(arg, "-install_name") == 0) return true;
+    if (!strcmp(arg, "-install_name") || !strcmp(arg, "-framework")) return true;
 #endif
     return strcmp(arg, "-L") == 0 || strcmp(arg, "-l") == 0 || strcmp(arg, "-Xlinker") == 0 ||
            strcmp(arg, "-T") == 0 || !strcmp(arg, "--entry");
@@ -398,7 +399,7 @@ static bool link_option_has_arg(const char *arg) {
 
 static bool is_link_option(const char *arg) {
 #ifdef __APPLE__
-    if (!strcmp(arg, "-dynamic") || !strcmp(arg, "-install_name")) return true;
+    if (!strcmp(arg, "-framework") || !strcmp(arg, "-dynamic") || !strcmp(arg, "-install_name")) return true;
 #endif
     return !strncmp(arg, "-l", 2) || !strncmp(arg, "-L", 2) || !strncmp(arg, "-Wl,", 4) ||
            !strncmp(arg, "--defsym=", 9) || !strncmp(arg, "--keep-section=", 15) ||
@@ -501,7 +502,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
     bool output = false, first_artifact = false, artifact = false, link_flag = false, jobs = false;
     bool s390x = false, cf_linker = false;
     bool vala_source = false, v_source = false, c_source = false, ts_source = false, typed_forth_source = false;
-    bool asm_source = false, holyc_source = false, gc_functions = false, windows = false;
+    bool swift_source = false, asm_source = false, holyc_source = false, gc_functions = false, windows = false;
     int files = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -546,6 +547,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
                 v_source |= CF_FRONTEND_V && cf_frontend_detect(arg) == CF_LANG_V;
                 c_source |= source_suffix(arg, ".c") || source_suffix(arg, ".i");
                 holyc_source |= CF_FRONTEND_HOLYC && cf_frontend_detect(arg) == CF_LANG_HOLYC;
+                swift_source |= CF_FRONTEND_SWIFT && source_suffix(arg, ".swift");
                 asm_source |= source_suffix(arg, ".s");
                 ts_source |= CF_FRONTEND_TS && source_suffix(arg, ".ts");
                 typed_forth_source |= CF_FRONTEND_TYPED_FORTH && cf_frontend_detect(arg) == CF_LANG_TYPED_FORTH;
@@ -558,7 +560,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
         return false;
     }
     return first_artifact || link_flag || (s390x && cf_linker && files) ||
-           (output && (artifact || ((vala_source || v_source) && c_source) ||
+           (output && (artifact || ((vala_source || v_source || swift_source) && c_source) ||
                        ((jobs || gc_functions || ts_source || typed_forth_source || holyc_source || asm_source) && files > 1)));
 }
 
@@ -2863,7 +2865,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
 #endif
         if (!c_source && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
             language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
-            language != CF_LANG_ASM)
+            language != CF_LANG_SWIFT && language != CF_LANG_ASM)
             continue;
         if (language == CF_LANG_VALA) {
             vala_paths[vala_count++] = inputs[i];
