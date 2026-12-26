@@ -64,31 +64,30 @@ static int32_t lir_signed_num(unsigned word) {
 }
 
 static LirFunc *lir_find_func(LirProgram *p, unsigned entry) {
-    for (unsigned i = 0; i < p->func_count; i++)
-        if (p->funcs[i].entry == entry) return &p->funcs[i];
+    unsigned lo = 0, hi = p->func_count;
+    while (lo < hi) {
+        unsigned mid = lo + (hi - lo) / 2;
+        if (p->funcs[mid].entry == entry) return &p->funcs[mid];
+        if (p->funcs[mid].entry < entry) lo = mid + 1;
+        else hi = mid;
+    }
     return NULL;
 }
 
 /* Decode the program layout: the CALL targets are the function entries, and a
  * leading JMP jumps over the function bodies to the top-level program. */
-static int lir_layout(LirProgram *p) {
+static int lir_layout(LirProgram *p, uint16_t *entries) {
     for (unsigned pc = 0; pc < p->count; pc++) {
         if (lir_op(p->code[pc]) != LISP_OP_CALL &&
             lir_op(p->code[pc]) != LISP_OP_TAILCALL) continue;
         unsigned target = lir_payload(p->code[pc]);
         if (target >= p->count) return 0;
-        if (lir_find_func(p, target)) continue;
-        if (p->func_count == LIR_MAX_FUNCS) return 0;
-        p->funcs[p->func_count++].entry = target;
+        entries[target] = 1;
     }
-    for (unsigned i = 1; i < p->func_count; i++) {
-        LirFunc f = p->funcs[i];
-        unsigned j = i;
-        while (j && p->funcs[j - 1].entry > f.entry) {
-            p->funcs[j] = p->funcs[j - 1];
-            j--;
-        }
-        p->funcs[j] = f;
+    for (unsigned pc = 0; pc < p->count; pc++) {
+        if (!entries[pc]) continue;
+        if (p->func_count == LIR_MAX_FUNCS) return 0;
+        p->funcs[p->func_count++].entry = pc;
     }
     p->main_start = lir_op(p->code[0]) == LISP_OP_JMP ? lir_payload(p->code[0]) : 0;
     if (p->main_start >= p->count) return 0;
@@ -878,7 +877,9 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
     memset(&prog, 0, sizeof(prog));
     prog.code = code;
     prog.count = count;
-    if (!lir_layout(&prog)) return 0;
+    /* Reuse the label array to mark distinct targets in bytecode order. */
+    labels = calloc(count, sizeof(*labels));
+    if (!labels || !lir_layout(&prog, labels)) goto done;
     int stack_mode = 0;
     if (g_cf.cli_flags & CLI_VERILOG) {
         uint8_t state[LIR_MAX_FUNCS] = {0};
@@ -887,8 +888,7 @@ int lisp_ir_compile(const unsigned *code, unsigned count, int capture,
     }
 
     depth = malloc(count * sizeof(*depth));
-    labels = malloc(count * sizeof(*labels));
-    if (!depth || !labels) goto done;
+    if (!depth) goto done;
     for (unsigned i = 0; i < count; i++) {
         depth[i] = LIR_NOT_REACHED;
         labels[i] = UINT16_MAX;
