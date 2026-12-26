@@ -49,7 +49,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             pr = &p->protocols[idx];
             strcpy(pr->name, pname);
             pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
-            if (!derived && strcmp(pname, "Sendable")) pr->unresolved_line = pline;
+            if (!derived && strcmp(pname, "Sendable") && strcmp(pname, "Error")) pr->unresolved_line = pline;
         }
         int pi = (int)(pr - p->protocols);
         for (int i = 0; i < *nproto; i++)
@@ -801,7 +801,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
             if (!strcmp(token.text, gt->tnames[i])) return sw_parse_type(p);
     }
     int array = bracketed && dict_key < 0;
-    if (sw_named_type(p, token.text) >= 0 ||
+    if (!strcmp(token.text, "any") || sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
         !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Task") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);

@@ -563,7 +563,10 @@ S2 additions:
   optionals and `.some(...)`/nil values; dynamic dispatch through a type tag
   plus pointer, selecting the conforming method at runtime. Class values carry
   their object pointer; struct/enum protocol values are boxed in the bounded
-  object arena when converted, then loaded back for dispatch. Both the object
+  object arena when converted, then loaded back for dispatch. The explicit
+  `any P` spelling uses the same representation. `Error` is a marker
+  protocol, so `any Error` values can be stored and passed between
+  functions. Throwing calls still propagate only a failure flag. Both the object
   and field arenas are bounded 64-bit word arenas allocated through the shared
   `cfrt_pool8_alloc` helper; copies and zero-fill use `cfrt_block_copy8` /
   `cfrt_block_fill8`, so RTL shares one copy/fill loop per design. An exhausted

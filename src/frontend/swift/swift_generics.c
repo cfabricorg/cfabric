@@ -927,7 +927,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_find(p, pn);
-        if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection"))) {
+        if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error"))) {
             /* The first use may be a constraint before any conformances. */
             if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
             int idx = p->protocol_count++;

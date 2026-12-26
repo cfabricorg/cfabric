@@ -397,6 +397,29 @@ print(await Counter.shared.add(2))
         assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
 
 
+def check_explicit_existentials():
+    source = """struct Timeout: Error { let underlying: any Error }
+protocol Named { func name() -> String }
+struct Cause: Error, Named {
+    func name() -> String { "timeout" }
+}
+struct Box { let value: any Named }
+func describe(_ item: any Named) -> String { item.name() }
+func erase(_ value: any Error) -> any Error { value }
+let failure = Timeout(underlying: Cause())
+let copy: any Error = erase(failure.underlying)
+print(describe(Box(value: Cause()).value))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "timeout\n", (r.stdout, r.stderr)
+    for bad, error in [
+        ("let n: any Int = 1", "requires a protocol"),
+        ("struct Value {}\nlet x: any Error = Value()", "does not conform"),
+    ]:
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_nonisolated_class_fields():
     source = """import Foundation
 final class Signal: @unchecked Sendable {
@@ -3388,6 +3411,7 @@ def run_fast_tier(s2_cases):
     check_generic_actor_methods()
     check_actor_callbacks()
     check_shared_actor()
+    check_explicit_existentials()
     check_nonisolated_class_fields()
     check_actor_enum_results()
     check_actor_clock()

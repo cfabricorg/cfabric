@@ -97,6 +97,14 @@ int sw_named_type(SwiftParser *p, const char *name) {
         if (!strcmp(p->classes[i].name, name)) return p->classes[i].type_id;
     for (int i = 0; i < p->protocol_count; i++)
         if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
+    if (!strcmp(name, "Error")) {
+        if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(p->lex.line, "too many protocols");
+        int idx = p->protocol_count++;
+        SwProtocol *pr = &p->protocols[idx];
+        strcpy(pr->name, name);
+        pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+        return pr->type_id;
+    }
     for (int i = 0; i < p->actor_count; i++)
         if (!strcmp(p->actors[i].name, name)) return p->actors[i].type_id;
     for (int i = 0; i < p->module_alias_count; i++)
@@ -1061,7 +1069,11 @@ int sw_parse_base_type(SwiftParser *p) {
 
 int sw_parse_type(SwiftParser *p) {
     int line = p->lex.t.line;
+    int existential = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any");
+    if (existential) sw_next(&p->lex);
     int t = sw_parse_base_type(p);
+    if (existential && !sw_is_protocol(p, t))
+        sw_die(line, "'any' requires a protocol type");
     while (p->lex.t.kind == SW_SYM &&
            (!strcmp(p->lex.t.text, "?") || !strcmp(p->lex.t.text, "!") ||
             !strcmp(p->lex.t.text, "??"))) {
