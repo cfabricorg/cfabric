@@ -5283,22 +5283,23 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
-        bool expr = mg_text_eq(kind, (size_t)(pat - kind), "expr");
-        bool lifetime = mg_text_eq(kind, (size_t)(pat - kind), "lifetime");
-        bool type_path = mg_text_eq(kind, (size_t)(pat - kind), "ty") ||
-                         mg_text_eq(kind, (size_t)(pat - kind), "path");
-        bool token_tree = mg_text_eq(kind, (size_t)(pat - kind), "tt");
+        size_t kind_len = (size_t)(pat - kind);
+        bool expr = mg_text_eq(kind, kind_len, "expr");
+        bool lifetime = mg_text_eq(kind, kind_len, "lifetime");
+        bool type_path = mg_text_eq(kind, kind_len, "ty") ||
+                         mg_text_eq(kind, kind_len, "path");
+        bool token_tree = mg_text_eq(kind, kind_len, "tt");
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
-        if (mg_text_eq(kind, (size_t)(pat - kind), "ident")) {
+        if (mg_text_eq(kind, kind_len, "ident")) {
             if (macro_raw_id(arg)) arg += 2;
             if (arg >= end || (!isalpha((unsigned char)*arg) && *arg != '_')) return false;
             arg = macro_ident_end(arg);
         } else if (pat == stop && !repeating &&
-            mg_text_eq(kind, (size_t)(pat - kind), "item")) {
+            mg_text_eq(kind, kind_len, "item")) {
             /* The final item may contain commas in generic headers. */
             arg = end;
-        } else if (mg_text_eq(kind, (size_t)(pat - kind), "block")) {
+        } else if (mg_text_eq(kind, kind_len, "block")) {
             if (*arg != '{') return false;
             arg = macro_boundary(arg + 1, '}', false);
             if (arg >= end) return false;
