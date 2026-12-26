@@ -2765,6 +2765,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
         (p->types[left.type].kind == SW_T_UUID || p->types[left.type].kind == SW_T_SET || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
+         (sw_is_enum(p, left.type) && p->enums[p->types[left.type].ref].equatable) ||
          (sw_is_struct(p, left.type) && p->structs[p->types[left.type].ref].equatable))) {
         SwVal result = {.type = SW_TYPE_BOOL, .n = 1};
         uint16_t eq = sw_equal_value_wire(p, left.type, left, right, line);

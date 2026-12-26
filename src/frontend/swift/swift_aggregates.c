@@ -1258,6 +1258,39 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         return sw_read_slot(result);
     }
+    if (sw_is_enum(p, type) && p->enums[p->types[type].ref].has_payload) {
+        SwEnum *en = &p->enums[p->types[type].ref];
+        if (!en->equatable) sw_die(line, "enum payload comparison requires Equatable");
+        /* Only the selected case has valid payload words. In particular a
+         * string address can overlap an integer in a different case. */
+        unsigned result = sw_new_slot(p->core);
+        uint32_t done = cf_new_label(line);
+        sw_write_slot(result, sw_const(0));
+        uint16_t same = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a.w[0], b.w[0], WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, same, WIRE_NONE, WIRE_NONE, done);
+        for (int i = 0; i < en->ncases; i++) {
+            SwEnumCase *ec = &en->cases[i];
+            if (!ec->nfields) continue;
+            uint32_t next = cf_new_label(line);
+            uint16_t active = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a.w[0],
+                                      sw_const(ec->value), WIRE_NONE, 0);
+            sw_node(OP_BRZ, 0, 0, active, WIRE_NONE, WIRE_NONE, next);
+            for (int j = 0; j < ec->nfields; j++) {
+                int ft = ec->field_types[j], offset = 1 + ec->field_off[j];
+                SwVal x = {.type = ft, .n = sw_type_nvals(p, ft)}, y = x;
+                for (int k = 0; k < x.n; k++) {
+                    x.w[k] = a.w[offset+k];
+                    y.w[k] = b.w[offset+k];
+                }
+                uint16_t equal = sw_equal_value_wire(p, ft, x, y, line);
+                sw_node(OP_BRZ, 0, 0, equal, WIRE_NONE, WIRE_NONE, done);
+            }
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
+        }
+        sw_write_slot(result, sw_const(1));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return sw_read_slot(result);
+    }
     if (sw_is_struct(p, type) && p->structs[p->types[type].ref].equatable) {
         SwStruct *sd = &p->structs[p->types[type].ref];
         if (sd->equality_core) {

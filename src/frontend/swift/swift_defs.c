@@ -29,7 +29,8 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             derived = 1;
         }
         if (raw && sw_encoding_protocol(pname)) en->codable = 1;
-        if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
+        if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
+        else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_find(p, pname);
         if (!pr) {
@@ -232,6 +233,7 @@ static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
     if (p->enum_count == SW_MAX_ENUMS) sw_die(line, "too many enums");
     SwEnum *en = &p->enums[p->enum_count];
     memset(en, 0, sizeof(*en));
+    en->decl_line = line;
     snprintf(en->name, sizeof(en->name), "%s", ename);
     en->type_id = sw_type_intern(p, SW_T_ENUM, p->enum_count, 0);
     p->enum_count++;
@@ -390,7 +392,7 @@ static int sw_derivable_field(SwiftParser *p, int type, int coding) {
     case SW_T_UUID: case SW_T_ARRAY: return 1;
     case SW_T_ENUM: {
         SwEnum *en = &p->enums[p->types[type].ref];
-        return coding ? en->codable : en->string_raw;
+        return coding ? en->codable : en->equatable || !en->has_payload;
     }
     case SW_T_SET:
     case SW_T_VALUE_ARRAY: return sw_derivable_field(p, p->types[type].inner, coding);
@@ -1415,8 +1417,17 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
         sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0);
-    for (int i = 0; i < p->enum_count; i++)
-        sw_expand_protocols(p, p->enums[i].protos, &p->enums[i].nproto, p->enums[i].string_raw);
+    for (int i = 0; i < p->enum_count; i++) {
+        SwEnum *en = &p->enums[i];
+        sw_expand_protocols(p, en->protos, &en->nproto, en->string_raw || en->equatable);
+        if (!en->equatable) continue;
+        for (int j = 0; j < en->ncases; j++) {
+            SwEnumCase *ec = &en->cases[j];
+            for (int k = 0; k < ec->nfields; k++)
+                if (!sw_derivable_field(p, ec->field_types[k], 0))
+                    sw_die(en->decl_line, "cannot synthesize Equatable for case '%s'", ec->name);
+        }
+    }
     for (int i = 0; i < p->gen_type_count; i++)
         sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, 0);
 }

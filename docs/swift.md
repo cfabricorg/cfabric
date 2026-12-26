@@ -185,6 +185,9 @@ until the first difference or the shorter input ends. The predicate can be
 any supported single Boolean expression. `zip(a, b).allSatisfy { $0 < $1 }`
 uses the same short-circuit loop.
 
+Concrete enums can derive `Equatable` when their associated values support
+equality. Only the active case’s payload participates in comparison.
+
 String-backed enums support implicit and explicit case values, `rawValue`
 and failable `init(rawValue:)`. A nested `enum CodingKeys: String, CodingKey`
 can rename encoded fields or omit fields that have defaults. String coding

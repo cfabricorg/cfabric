@@ -692,6 +692,31 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_enum_equality():
+    source = """enum Decision: Equatable, Sendable {
+    case compact, clearChat, cancelRun
+}
+enum Event: Equatable {
+    case idle
+    case text(String, Int)
+    case code(Int)
+}
+struct Row: Equatable { let action: Decision; let event: Event }
+let a = Row(action: Decision.compact, event: Event.text("a", 3))
+let b = Row(action: Decision.compact, event: Event.text("a", 3))
+print(a == b)
+print(a.action != Decision.clearChat)
+print(a.event == Event.code(3))
+print(a.event != Event.text("a", 4))
+print(Event.code(9) == Event.code(9))
+print(Event.idle == Event.idle)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\nfalse\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "struct Plain { let n: Int }; enum Bad: Equatable { case wrapped(Plain) }")
+    assert r.returncode != 0 and "cannot synthesize Equatable for case" in r.stderr, r.stderr
+
+
 def check_custom_equality():
     source = """struct Workspace: Equatable {
     let version: Int
@@ -1454,6 +1479,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_enum_equality()
     check_custom_equality()
     check_struct_method_limit()
     check_struct_extensions()
