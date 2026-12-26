@@ -680,7 +680,7 @@ static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
     /* In an out-of-line module the attribute is relative to the file,
      * whereas inline modules introduce their own directory. */
     if (path.text && parent->parent >= 0 &&
-        parent->path != s_mg.modules[parent->parent]->path)
+        strcmp(parent->path, s_mg.modules[parent->parent]->path) != 0)
         base = mg_path_dirname(&mod->arena, parent->path);
     char *child_dir = path.text
         ? (path.text[0] == '/' ? mg_arena_copy(&mod->arena, path.text, path.text_len)

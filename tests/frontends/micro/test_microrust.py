@@ -1569,6 +1569,17 @@ def test_modules_and_use():
                 f.write(body)
         subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
 
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(os.path.join(tmp, "outer"))
+        for name, body in {
+            "main.rs": 'mod outer { #[path = "alt.rs"] pub mod inner; } fn main() -> i32 { outer::inner::get() - 42 }',
+            "outer/alt.rs": "pub fn get() -> i32 { 42 }",
+            "alt.rs": "pub fn get() -> i32 { 1 }",
+        }.items():
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(body)
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+
     # Inline modules, qualified paths, use aliases/groups/globs, and
     # collision-free items across modules.
     run_rs(
