@@ -6,6 +6,7 @@
 #include "util.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fnmatch.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -34,7 +35,12 @@ static const char *detect(const char *path) {
     return NULL;
 }
 
-static int skip(const char *name) {
+static int skip(Options *o, const char *path, const char *name) {
+    CfPkgTomlValue *patterns = cfpkg_toml_table_get(o->config.settings, "exclude");
+    for (size_t i = 0; patterns && i < patterns->as.array.count; i++) {
+        const char *pattern = patterns->as.array.items[i]->as.string.data;
+        if (!fnmatch(pattern, strchr(pattern, '/') ? path : name, 0)) return 1;
+    }
     const char *dirs[] = {"target", "build", "dist", "vendor", "third_party",
                           "node_modules", "__pycache__", "venv", NULL};
     if (*name == '.') return 1;
@@ -47,11 +53,20 @@ static void collect(Options *o, char *path, int explicit) {
     struct stat st;
     if (lstat(path, &st)) die("%s: %s", path, strerror(errno));
     if (S_ISDIR(st.st_mode)) {
+        if (explicit) {
+            path = realpath(path, NULL);
+            if (!path) die("cannot resolve directory");
+        }
         DIR *dir = opendir(path);
         if (!dir) die("%s: %s", path, strerror(errno));
         struct dirent *entry;
         while ((entry = readdir(dir))) {
-            if (!skip(entry->d_name)) collect(o, fmt("%s/%s", path, entry->d_name), 0);
+            char *child = fmt("%s/%s", path, entry->d_name);
+            const char *relative = child;
+            const char *root = o->config.root;
+            if (root && !strncmp(child, root, strlen(root)) && child[strlen(root)] == '/')
+                relative += strlen(root) + 1;
+            if (!skip(o, relative, entry->d_name)) collect(o, child, 0);
         }
         closedir(dir);
     } else if (S_ISREG(st.st_mode)) {
@@ -219,6 +234,9 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
     }
     if (o.print && o.files.n != 1) die("--stdout requires one file");
     if (o.files.n) qsort(o.files.v, o.files.n, sizeof(char *), compare_paths);
-    for (size_t i = 0; i < o.files.n; i++) format_file(&o, o.files.v[i]);
+    for (size_t i = 0; i < o.files.n; i++) {
+        if (i && !strcmp(o.files.v[i], o.files.v[i - 1])) continue;
+        format_file(&o, o.files.v[i]);
+    }
     return o.check && o.changed;
 }

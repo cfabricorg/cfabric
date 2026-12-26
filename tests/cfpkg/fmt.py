@@ -74,6 +74,8 @@ name = "hello"
 version = "1.0.0"
 language = "c"
 toolchain = "cc"
+[fmt]
+exclude = ["src/generated*.c"]
 [fmt.c]
 style = "radare2"
 [fmt.python]
@@ -85,6 +87,8 @@ space-after-comma = false
     c.chmod(0o755)
     py = Path("src/run.py")
     py.write_text('x=foo(1,2)   \n')
+    generated = Path("src/generated-table.c")
+    generated.write_text("int generated;")
     Path("vendor").mkdir()
     ignored = Path("vendor/f.c")
     ignored.write_text("int ignored;  ")
@@ -96,6 +100,7 @@ space-after-comma = false
     run()
     assert c.stat().st_mode & 0o777 == 0o755
     assert py.read_text() == "x = foo(1,2)\n"
+    assert generated.read_text() == "int generated;"
     assert ignored.read_text() == "int ignored;  "
     stamp = c.stat().st_mtime_ns
     run("--check")

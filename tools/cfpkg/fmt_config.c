@@ -78,6 +78,12 @@ static void apply(CStyle *style, Value *table, int global) {
     for (size_t i = 0; i < table->as.table.count; i++) {
         CfPkgTomlEntry e = table->as.table.entries[i];
         if (!strcmp(e.key, "style") || (!global && !strcmp(e.key, "command"))) continue;
+        if (global && !strcmp(e.key, "exclude")) {
+            if (e.value->kind != CFPKG_TOML_ARRAY) die("fmt.exclude must be an array");
+            for (size_t j = 0; j < e.value->as.array.count; j++)
+                string(e.value->as.array.items[j], "exclude");
+            continue;
+        }
         if (global && cfpkg_language_name(e.key)) {
             if (e.value->kind != CFPKG_TOML_TABLE) die("expected [fmt.%s]", e.key);
             continue;
@@ -103,9 +109,9 @@ FmtConfig fmt_config(const char *file, const char *style, const char *start) {
     FmtConfig cfg = {0};
     if (!file) file = discover(start, &cfg.root);
     else {
-        cfg.root = realpath(file, NULL);
-        if (!cfg.root) die("cannot resolve '%s'", file);
-        parent(cfg.root);
+        /* A shared configuration file must never redirect a directory walk
+         * into its own parent directory. */
+        free(discover(start, &cfg.root));
     }
     if (file) {
         char *data, error[512];
