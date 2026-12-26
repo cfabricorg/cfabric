@@ -197,7 +197,7 @@ encodes as JSON `null`. A custom `encode(to:)` can create a keyed container
 using `CodingKeys.self` and write stored fields once each. For nil fields,
 `encode` writes `null` and `encodeIfPresent` omits the key. General control
 flow and arbitrary encoding expressions are unsupported. Encodable fields
-include `UUID`, `Int`, `Bool`, ASCII `String`, string enums and nested encodable
+include `UUID`, `Int`, `Bool`, UTF-8 `String`, string enums and nested encodable
 structs. Read `data.count` or iterate over the bytes with `for byte in data`.
 CFabric stores each byte in a word of the shared 512-word object arena and
 reserves the maximum size of the encoded value, allowing six bytes per input
@@ -507,16 +507,17 @@ S2 additions:
   diagnostics, and mutating through an `inout` parameter updates the caller's
   length through the S6f write-back. Mutating calls are statement-shaped; using
   their `Void` result as a value is diagnosed.
-- strings (S7a/S7b/S7c/S7d/S7e): the `String` type with ASCII literals and the escapes
+- strings (S7a/S7b/S7c/S7d/S7e): the `String` type with UTF-8 literals and the escapes
   `\n`, `\t`, `\r`, `\0`, `\\`, `\"` and `\'`; locals, `let`/`var`
   bindings, value-semantics copies and reassignment; `+` concatenation;
   lexicographic `==`, `!=`, `<`, `<=`, `>` and `>=`; `.count` (characters),
   `.isEmpty`, `.hasPrefix(...)` and `.hasSuffix(...)`. A string value is a
-  pointer plus a character count over at most 64 one-character words, like the
-  bounded array representation. Concatenation clamps to 64 characters at
-  runtime, and a constant overflow is diagnosed. String literals are ASCII
-  only; `\u{...}` escapes and strings in tuples are outside this slice and
-  diagnosed (S11a adds optional String). S10a/S10b add stored String fields,
+  pointer plus a byte count over at most 64 one-byte words. Literals support
+  `\u{...}` scalar escapes. Dynamic concatenation clamps at a complete UTF-8
+  boundary and constant overflow is diagnosed. `.utf8.count` counts bytes.
+  `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
+  Equality compares bytes without Unicode normalization. Strings in tuples
+  remain unsupported. S10a/S10b add stored String fields,
   enum payloads and protocol properties (see below). S7b adds string
   output: `print` of a
   String (literal, variable, concatenation or temporary) writes each character
@@ -817,7 +818,7 @@ calls, multiple instances/aliases,
 returns, helper-function arrays, `inout` array element mutation, forwarding,
 whole-array replacement and recursive inout fills, dynamic members and methods
 (`isEmpty`, `first`/`last`, `contains`, `append`, `insert`, `remove`,
-`removeAll`), ASCII `String` literals, concatenation, comparisons, `count`,
+`removeAll`), UTF-8 `String` literals, concatenation, comparisons, `count`,
 `isEmpty` and `hasPrefix`/`hasSuffix`, `contains`, ASCII `uppercased`/
 `lowercased`, `replacingOccurrences(of:with:)` and string `+=`, string printing
 (native stdout compared byte for byte, RTL stdout checked for the printed

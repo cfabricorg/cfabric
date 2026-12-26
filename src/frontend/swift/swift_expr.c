@@ -2235,8 +2235,16 @@ SwVal sw_postfix(SwiftParser *p) {
                 memset(&out, 0, sizeof(out));
                 out.type = SW_TYPE_INT;
                 out.n = 1;
-                out.w[0] = v.w[1];
+                out.w[0] = sw_utf8_length(p, v, 0, line);
                 v = out;
+                continue;
+            }
+            if (!strcmp(field, "utf8")) {
+                sw_expect_sym(p, ".");
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "count"))
+                    sw_die(line, "expected utf8.count");
+                sw_next(&p->lex);
+                v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
                 continue;
             }
             if (!strcmp(field, "isEmpty")) {

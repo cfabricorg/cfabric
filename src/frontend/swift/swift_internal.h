@@ -425,6 +425,7 @@ typedef struct {
     unsigned var_count;
     SwStaticLet static_lets[SW_MAX_STATIC_LETS];
     int nstatic_lets, static_owner;
+    int has_utf8;
     SwStruct *struct_scope;
     SwFunc funcs[SW_MAX_FUNCS];
     SwSave function_signatures[SW_MAX_FUNCS];
@@ -776,6 +777,7 @@ SwVal sw_array_remove_at(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_remove_all(SwiftParser *p, SwVal v, int line);
 SwVal sw_array_method_call(SwiftParser *p, SwVal v, const char *name, int line);
 uint32_t sw_string_alloc_site(SwiftParser *p, int capacity, const char *what, int line);
+uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line);
 SwVal sw_string_value(SwiftParser *p, const char *text, int len, int line);
 void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line);
 SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line);

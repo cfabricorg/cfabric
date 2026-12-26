@@ -461,6 +461,24 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_unicode_strings():
+    source = r"""let placeholder = "—"
+let message = "é\(placeholder)東京🚀"
+print(message)
+print(message.count)
+print(message.utf8.count)
+print(message == "\u{E9}\u{2014}東京\u{1F680}")
+print(message.contains("東京"))
+print("éA19".contains(/[0-9]+/))
+print("éA19".wholeMatch(of: /[0-9]+/) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "é—東京🚀\n5\n15\ntrue\ntrue\ntrue\ntrue\n", (r.stdout, r.stderr)
+    prefix = "a" * 63
+    r = compiler("--lang=swift", "-e", f'func add(_ x: String) -> String {{ x + "🚀" }}; print(add("{prefix}"))')
+    assert r.returncode == 0 and r.stdout == prefix + "\n", (r.stdout, r.stderr)
+
+
 def check_json_encoder():
     if sys.platform != "darwin":
         return
@@ -1429,6 +1447,7 @@ def run_fast_tier(s2_cases):
     check_class_signatures()
     check_dictionary_layout()
     check_dictionaries()
+    check_unicode_strings()
     check_json_encoder()
     check_trimming()
     check_static_members()
@@ -1725,8 +1744,9 @@ def run_fast_tier(s2_cases):
         ("print(String())", "String(...) expects 1 argument, got 0"),
         ("print(String(1, 2))", "String(...) expects 1 argument, got 2"),
         ("print(String(true))", "type mismatch"),
-        ("print(\"\\u{41}\")", "'\\u{...}' escapes are not in the S7a subset"),
-        ("print(\"é\")", "non-ASCII string literals are not in the S7a subset"),
+        ("print(\"\\u{d800}\")", "invalid Unicode scalar"),
+        ("print(\"\\u{110000}\")", "invalid Unicode scalar"),
+        ("print(\"\\u{}\")", "empty Unicode escape"),
         ("let s = \"\\q\"; print(1)", "unknown escape"),
         ("let s = \"abc\nprint(1)", "unterminated string literal"),
         ("let s = \"" + "a" * 65 + "\"; print(1)",

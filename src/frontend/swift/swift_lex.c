@@ -1,4 +1,5 @@
 #include "swift_internal.h"
+#include "cf_utf8.h"
 
 
 
@@ -15,6 +16,50 @@ int sw_is_id(char c) {
 
 
 
+/* Decode either a raw UTF-8 scalar or a Swift Unicode escape. Both the
+ * skipping lexer and interpolation replay must consume the same bytes. */
+static void sw_lex_scalar(const char *src, int *pos, int line, char *out, int *n, int cap) {
+    int i = *pos;
+    uint32_t scalar = 0;
+    if (src[i] == 92) {
+        i += 2;
+        if (src[i++] != '{') sw_die(line, "expected '{' in Unicode escape");
+        int digits = 0;
+        while (src[i] != '}') {
+            unsigned char c = src[i++];
+            int d = c >= '0' && c <= '9' ? c - '0' :
+                    c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+                    c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (d < 0 || ++digits > 8) sw_die(line, "invalid Unicode escape");
+            scalar = scalar * 16 + d;
+        }
+        if (!digits) sw_die(line, "empty Unicode escape");
+        i++;
+    } else {
+        unsigned char lead = src[i++];
+        if (lead < 0xc2 || lead > 0xf4) sw_die(line, "invalid UTF-8 leading byte");
+        int more = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        scalar = lead & (0x3f >> more);
+        for (int j = 0; j < more; j++) {
+            unsigned char c = src[i++];
+            if ((c & 0xc0) != 0x80) sw_die(line, "invalid UTF-8 continuation byte");
+            scalar = scalar * 64 + (c & 63);
+        }
+        if ((more == 2 && scalar < 0x800) || (more == 3 && scalar < 0x10000))
+            sw_die(line, "overlong UTF-8 sequence");
+    }
+    if (scalar > 0x10ffff || (scalar >= 0xd800 && scalar <= 0xdfff))
+        sw_die(line, "invalid Unicode scalar");
+    if (out) {
+        char bytes[4];
+        int len = (int)cf_utf8_encode(bytes, scalar);
+        if (*n + len > cap) sw_die(line, "string literal exceeds the %d-byte limit", cap);
+        memcpy(out + *n, bytes, len);
+        *n += len;
+    }
+    *pos = i;
+}
+
 /* Scan a string chunk from inside the literal: l->pos is just past the
  * opening quote or just past the ')' of an interpolation. Stops after the
  * closing quote (interp = 0) or after '\(' (interp = 1), leaving l->pos at the
@@ -26,12 +71,14 @@ void sw_lex_string_chunk(SwLexer *l, SwToken *t) {
         if (!ch || ch == '\n')
             sw_die(l->line, "unterminated string literal");
         if (ch == '"') { l->pos++; break; }
+        if ((unsigned char)ch >= 128 || (ch == 92 && l->src[l->pos + 1] == 'u')) {
+            sw_lex_scalar(l->src, &l->pos, l->line, t->text, &n, SW_MAX_STRING);
+            continue;
+        }
         if (ch == '\\') {
             char e = l->src[l->pos + 1];
             if (!e) sw_die(l->line, "unterminated string literal");
             if (e == '(') { l->pos += 2; t->interp = 1; break; }
-            if (e == 'u')
-                sw_die(l->line, "'\\u{...}' escapes are not in the S7a subset");
             switch (e) {
             case 'n': ch = '\n'; break;
             case 't': ch = '\t'; break;
@@ -45,8 +92,6 @@ void sw_lex_string_chunk(SwLexer *l, SwToken *t) {
             }
             l->pos += 2;
         } else {
-            if ((unsigned char)ch > 0x7f)
-                sw_die(l->line, "non-ASCII string literals are not in the S7a subset");
             l->pos++;
         }
         if (n == SW_MAX_STRING)
@@ -79,6 +124,10 @@ int sw_skip_string(const char *src, int *pos, int *line, int *interp,
         if (!ch || ch == '\n')
             sw_die(*line, "unterminated string literal");
         if (ch == '"') { p++; break; }
+        if ((unsigned char)ch >= 128 || (ch == 92 && src[p + 1] == 'u')) {
+            sw_lex_scalar(src, &p, *line, decoded ? out : NULL, &n, cap);
+            continue;
+        }
         if (ch == '\\') {
             char e = src[p + 1];
             if (!e) sw_die(*line, "unterminated string literal");
@@ -102,8 +151,6 @@ int sw_skip_string(const char *src, int *pos, int *line, int *interp,
                 }
                 continue;
             }
-            if (e == 'u')
-                sw_die(*line, "'\\u{...}' escapes are not in the S7a subset");
             if (decoded) {
                 char dch;
                 switch (e) {
@@ -126,8 +173,6 @@ int sw_skip_string(const char *src, int *pos, int *line, int *interp,
             p += 2;
             continue;
         }
-        if ((unsigned char)ch > 0x7f)
-            sw_die(*line, "non-ASCII string literals are not in the S7a subset");
         if (decoded && out) {
             if (n == cap)
                 sw_die(*line, "string literal exceeds the %d-character limit", cap);

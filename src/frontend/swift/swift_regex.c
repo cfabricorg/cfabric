@@ -50,6 +50,16 @@ static SwVal sw_regex_dfa(SwiftParser *p, SwVal text, int type, const CfReDfa *d
     }
     uint16_t addr = sw_array_elem_addr(p, text.w[0], i, line);
     uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    /* The compact transition map has exactly 128 ASCII columns. */
+    if (p->has_utf8) {
+        uint16_t ascii = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, ch, sw_const(128), WIRE_NONE, 0);
+        uint32_t consume = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, ascii, WIRE_NONE, WIRE_NONE, consume);
+        sw_write_slot(state, sw_const(d->anchored ? 0 : d->initial));
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, consume);
+    }
     uint16_t col = sw_regex_byte(table, ch, 0);
     uint16_t row = sw_node(OP_MUL, FLAG_PURE, 0, s, sw_const(d->width), WIRE_NONE, 0);
     uint16_t cell = sw_node(OP_ADD, FLAG_PURE, 0, row, col, WIRE_NONE, 0);

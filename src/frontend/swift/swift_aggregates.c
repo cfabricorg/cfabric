@@ -496,7 +496,38 @@ void sw_string_store(SwiftParser *p, SwVar *v, SwVal value, int line) {
 
 
 
-/* Concatenation clamps to the physical 64-character storage; a constant
+/* Input has been validated by the lexer. Step by scalar widths to count
+ * scalars or find the last complete prefix after bounded writes. */
+uint16_t sw_utf8_length(SwiftParser *p, SwVal value, int bytes, int line) {
+    if (!p->has_utf8) return value.w[1];
+    unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    if (!bytes) sw_write_slot(count, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, value.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
+    uint16_t lead = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0);
+    static const int thresholds[] = {0xc0, 0xe0, 0xf0};
+    for (int j = 0; j < 3; j++) {
+        uint16_t extra = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE,
+                                 lead, sw_const(thresholds[j]), WIRE_NONE, 0);
+        next = sw_node(OP_ADD, FLAG_PURE, 0, next, extra, WIRE_NONE, 0);
+    }
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, next, value.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(index, next);
+    if (!bytes)
+        sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, sw_read_slot(count), sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return sw_read_slot(bytes ? index : count);
+}
+
+/* Concatenation clamps to the physical 64-byte storage; a constant
  * overflow is diagnosed instead. */
 SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
     if (a.n != 2 || b.n != 2) sw_die(line, "malformed String value");
@@ -532,6 +563,7 @@ SwVal sw_string_concat(SwiftParser *p, SwVal a, SwVal b, int line) {
     out.n = 2;
     out.w[0] = dst;
     out.w[1] = len;
+    out.w[1] = sw_utf8_length(p, out, 1, line);
     return out;
 }
 
@@ -1182,6 +1214,7 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
     out.n = 2;
     out.w[0] = dst;
     out.w[1] = sw_read_slot(out_slot);
+    out.w[1] = sw_utf8_length(p, out, 1, line);
     return out;
 }
 
