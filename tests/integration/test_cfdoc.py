@@ -159,7 +159,7 @@ with tempfile.TemporaryDirectory() as tmp:
         '[package]\nname = "sample"\nversion = "1.0.0"\nlanguage = "c"\nkind = "lib"\n')
     (project / "src").mkdir()
     (project / "src/lib.c").write_text("int excluded(void) { return 1; }\n")
-    (project / "api.h").write_text("/** Read <b> & </section>. */\nint read_count(void);\n")
+    (project / "api.h").write_text("/** Read 📖 <b> & </section>. */\nint read_count(void);\n")
     (project / "body.inc").write_text("static int inner(void) { return 0; }\n")
     (project / "types.h").write_text(
         "/** Bounds. */\ntypedef struct {\n    int lo, hi;\n} Bounds;\n"
@@ -208,6 +208,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "&lt;/section&gt;" in unpacked and "static int inner" in unpacked
     assert "excluded" not in unpacked
     assert "<article id='m3S4'>" in unpacked and "href='#m3L5'" in unpacked
+    pack((project / "raw/index.html").read_text(), project / "single", single=True)
+    single = (project / "single/index.html").read_text()
+    assert not list((project / "single").glob("part-*.js"))
+    chunks = json.loads(re.search(r"const inlineParts = (.*);", single)[1])
+    modules = json.loads(gzip.decompress(base64.b64decode(chunks[0])))
+    assert len(modules) == 3 and modules[0][3] == (project / "api.h").read_text().rstrip("\n")
+    # Resolve UTF-16 offsets the same way as the browser, including a non-BMP comment.
+    restored = []
+    for _, _, records, text in modules:
+        for record in records:
+            line = record[0]
+            start = len("".join(text.splitlines(True)[:line - 1]).encode("utf-16-le"))
+            values = []
+            for value in record[1:]:
+                if isinstance(value, list):
+                    offset, length = value
+                    pos = start + 2 * offset
+                    value = text.encode("utf-16-le")[pos:pos + 2 * length].decode("utf-16-le")
+                values.append(value)
+            restored.append((line, values[0], values[1] if len(values) > 1 else ""))
+    assert restored == [(s["line"], s["signature"], s["comment"]) for s in json.loads(data)]
+    assert isinstance(modules[0][2][0][1], list) and isinstance(modules[0][2][0][2], list)
 print("CFDoc file selection, C outlines and offline compression OK")
 
 # Exercise the offline viewer's identifier matching when Node is available.

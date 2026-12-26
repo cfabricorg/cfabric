@@ -59,7 +59,10 @@ for (const child of browse.children) {
             file.symbols.push(entry);
             groups[categories[kind]].push(entry);
         }
-        if (packed) {
+        if (section.hasAttribute('data-symbols')) {
+            for (const [kind, name] of JSON.parse(section.dataset.symbols)) symbol(kind, name);
+            delete section.dataset.symbols;
+        } else if (packed) {
             for (const token of section.dataset.names.split(' ')) {
                 if (!token) continue;
                 const split = token.indexOf(':');
@@ -297,10 +300,14 @@ filter();
 
 // Local script tags also work under file://, where fetch is usually unavailable.
 const parts = new Map();
-function cfdocPart(id, encoded) {
+async function unpack(encoded) {
     const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
     const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-    parts.get(id).resolve(new Response(stream).text().then(text => {
+    return new Response(stream).text();
+}
+
+function cfdocPart(id, encoded) {
+    parts.get(id).resolve(unpack(encoded).then(text => {
         const template = document.createElement('template');
         template.innerHTML = text;
         for (const section of template.content.children) {
@@ -309,7 +316,40 @@ function cfdocPart(id, encoded) {
     }));
 }
 
+// Embedded modules share names and kinds with the navigation index.
+// Signature and comment ranges are relative to the declaration's source line.
+function restoreModule([id, language, records, text]) {
+    const section = document.getElementById(id);
+    const file = bySection.get(section);
+    section.append(label('small', language), label('h2', file.context + ' / ' + file.name));
+    const lines = [0];
+    for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines.push(i + 1);
+    records.forEach(([line, signature, comment], i) => {
+        function value(span) {
+            if (typeof span === 'string') return span;
+            const start = lines[line - 1] + span[0];
+            return text.slice(start, start + span[1]);
+        }
+        const symbol = file.symbols[i];
+        const article = document.createElement('article');
+        article.id = symbol.id;
+        article.append(ref('L' + line + ' ↗', id + 'L' + line), label('em', symbol.kind), ' ',
+            label('strong', symbol.name), label('code', value(signature)));
+        if (comment) article.append(label('p', value(comment)));
+        section.append(article);
+    });
+    const details = document.createElement('details');
+    const pre = label('pre', text);
+    pre.dataset.raw = '';
+    details.append(label('summary', 'Source code'), pre);
+    section.append(details);
+}
+
 function load(id) {
+    if (typeof inlineParts !== 'undefined' && !parts.has(id)) {
+        const ready = unpack(inlineParts[id]).then(raw => JSON.parse(raw).forEach(restoreModule));
+        parts.set(id, {ready});
+    }
     if (!parts.has(id)) {
         const part = {};
         part.ready = new Promise((resolve, reject) => {

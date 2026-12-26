@@ -1,5 +1,23 @@
 # CFDoc
 
+## Generate a compressed single file
+
+From the CFabric checkout, run the following commands with your project path.
+
+```sh
+make cfdoc
+python3 tools/cfdoc_pack.py --single-file build/standalone /path/to/project
+```
+
+Open `build/standalone/index.html` directly or copy it to another machine.
+The packer uses Python 3's standard library and the normal CFDoc project scan.
+The browser needs JavaScript and gzip support through `DecompressionStream`.
+
+The file embeds a search index and compressed groups of modules. Signatures
+and comments that match source text refer to it by offset. Reformatted text
+is stored separately. Opening a module decompresses its group on demand.
+**Refs** can load the remaining groups to search across files.
+
 ## Browse CFabric itself
 
 Run `make docs` in a Git checkout and open `build/cfdoc/index.html`. Keep the
