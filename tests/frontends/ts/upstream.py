@@ -143,11 +143,49 @@ def env_replace(work, package):
     print(f"{manifest['name']} passed 8 tests")
 
 
+# The upstream parser fixture only needs a synchronous test callback and
+# the callable and equal forms of assert. Keep all four checks intact.
+MACHO_HARNESS = """
+function test(name: string, fn: any): void {
+    fn();
+    console.log("ok", name);
+}
+const assert: any = (condition: any) => {
+    if (!condition) throw new Error("assertion failed");
+};
+assert.equal = (actual: any, expected: any) => {
+    if (actual != expected) throw new Error("expected " + expected + ", got " + actual);
+};
+"""
+
+
+def macho(work, repo):
+    root = work / "macho"
+    shutil.copytree(repo / "lib", root / "lib")
+    (root / "test/bins").mkdir(parents=True)
+    shutil.copyfile(repo / "test/bins/ls", root / "test/bins/ls")
+    spec = (repo / "test/api.test.ts").read_text()
+    for line in ("import { test } from 'vitest'", 'import assert from "assert";'):
+        if spec.count(line) != 1:
+            raise ValueError(f"Unexpected macho-ts spec, missing {line}")
+        spec = spec.replace(line, "")
+    src = root / "test/runner.ts"
+    src.write_text(MACHO_HARNESS + spec)
+    (root / "package.json").write_text('{"type":"commonjs"}')
+    run("tsc", "--target", "es2020", "--module", "commonjs", "--moduleResolution", "node",
+        "--types", "node", "--typeRoots", repo / "node_modules/@types", "--skipLibCheck",
+        "--esModuleInterop", "--outDir", "compiled", src, cwd=root)
+    js = root / "compiled/test/runner.js"
+    compare(root, src, ["node"], [()], reference_source=js)
+    print("macho-ts passed the upstream binary fixture test")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--utfmt", type=Path, help="utfmt checkout with ts/main.ts")
     parser.add_argument("--stable", type=Path, help="fast-json-stable-stringify 2.1.0 package")
     parser.add_argument("--env-replace", type=Path, help="@pnpm/config.env-replace 1.1.0 package")
+    parser.add_argument("--macho", type=Path, help="macho-ts checkout with Node type declarations")
     args = parser.parse_args()
     if not any(vars(args).values()):
         parser.error("select at least one upstream checkout")
@@ -159,6 +197,8 @@ def main():
             stable(work, args.stable.resolve())
         if args.env_replace:
             env_replace(work, args.env_replace.resolve())
+        if args.macho:
+            macho(work, args.macho.resolve())
 
 
 if __name__ == "__main__":

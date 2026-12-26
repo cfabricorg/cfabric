@@ -580,3 +580,8 @@ include the original TypeScript spec from version 1.1.0. The runner
 prepends a synchronous Jest adapter, compiles the reference with `tsc`
 and runs it with Node. The eight cases cover regular expression captures,
 escaped placeholders, fallback values and missing-variable exceptions.
+
+Use `--macho ../macho-ts` with checkout `ecb6092` and its Node type
+declarations installed. The runner replaces the Vitest and assert imports
+with a synchronous adapter and executes the original parser checks against
+the bundled binary fixture. The fixture is read as data.
