@@ -273,6 +273,49 @@ tasks, probes, cross-toolchains and staged installation.
 ./cfpkg task docs
 ```
 
+### Inspect package features
+
+Run `cfpkg features` inside a package to see its features, activation state,
+requirements and descriptions. The command resolves local feature selections
+without compiling, running probes or invoking pkg-config. The `default` group
+is excluded from the count. Inspect it with `cfpkg features default`.
+
+```sh
+cfpkg features swift            # Details, including native macros and source patterns
+cfpkg features -nf swift        # Enable only Swift and its dependencies
+cfpkg features --tree swift     # Follow requirements and enabled features
+cfpkg features --reverse c      # Find features that depend on C
+cfpkg features -d -q            # One disabled feature per line
+cfpkg features -nf swift -a -j  # JSON for the full selection, including inactive entries
+cfpkg features --has swift      # Silent exit status 0 for active, 1 for inactive or unknown
+```
+
+Use the build flags `-f LIST`, `-n`, `-nf LIST` or `--all-features` to simulate
+a selection. Native cc projects also accept `--no-features LIST`. A simulation
+shows enabled entries by default. Choose `-a/--all`, `-e/--enabled` or
+`-d/--disabled` to control which entries appear. Tree output marks repeated
+nodes with `(*)`. Use `-q/--quiet` for names or `-j/--json` for a JSON object
+with `package`, `features`, `enabled_count` and `total`. Each entry includes its
+direct edges, default state and current state.
+
+Array declarations remain shorthand for `enables`. Use a table to add metadata
+or constraints in any package.
+
+```toml
+[features]
+default = ["fast"]
+core = []
+small = []
+fast = { description = "Fast mode", category = "speed", requires = ["core"], conflicts = ["small"] }
+```
+
+Both `requires` and `enables` activate features transitively. Native builds can
+skip an enabled member with `--no-features`, but disabling a requirement is an
+error. A conflict declared on either side rejects the combination after
+resolution. Native feature tables also accept build settings such as
+`macro = "WITH_FAST"` and `pkg-config = ["libfast"]`. Detail and JSON output
+show the defines and source patterns that enabling the feature contributes.
+
 ### Dependency features
 
 Dependencies support:
