@@ -1,7 +1,8 @@
 static bool uses_process;
 
 static bool process_name(CfStr name) {
-    return cf_str_eq(name, CF_STR_LIT("process")) || cf_str_eq(name, CF_STR_LIT("queueMicrotask")) ||
+    return cf_str_eq(name, CF_STR_LIT("Deno")) ||
+           cf_str_eq(name, CF_STR_LIT("process")) || cf_str_eq(name, CF_STR_LIT("queueMicrotask")) ||
            cf_str_eq(name, CF_STR_LIT("globalThis")) || cf_str_eq(name, CF_STR_LIT("global"));
 }
 

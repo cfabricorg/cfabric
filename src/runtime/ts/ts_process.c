@@ -26,10 +26,27 @@ static void cf_ts_init_global(void) {
     }
 }
 
+static CfTsAny *cf_ts_read_text_file(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
+    CfTsAny *path = cf_ts_argument(args, 0);
+    __cf_ts_guard();
+    CfTsAny *value = path->tag == CF_TS_STRING ? cf_ts_read_file(path->as.string, true)
+                                              : cf_ts_type_error("expected path string");
+    return __cf_ts_finish_async(value);
+}
+
 CfTsAny *__cf_ts_process_global(CfTsString *key) {
     cf_ts_init_global();
     if (cf_ts_node_equal(key, "global") || cf_ts_node_equal(key, "globalThis"))
         return __cf_ts_any_retain(cf_ts_global_object);
+    if (cf_ts_node_equal(key, "Deno") && !cf_ts_node_get(cf_ts_global_object, "Deno")) {
+        CfTsAny *deno = __cf_ts_any_object();
+        CfTsAny *argv = cf_ts_process ? cf_ts_node_get(cf_ts_process, "argv") : 0;
+        CfTsAny *args = argv ? __cf_ts_any_slice(argv, 2, argv->as.collection->length)
+                             : __cf_ts_any_array();
+        cf_ts_node_field(deno, "args", args);
+        cf_ts_builtin_method(deno, "readTextFile", cf_ts_read_text_file);
+        cf_ts_node_field(cf_ts_global_object, "Deno", deno);
+    }
     return cf_ts_core_get_property(cf_ts_global_object, key);
 }
 

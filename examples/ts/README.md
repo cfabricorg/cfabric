@@ -39,6 +39,12 @@ Pass compiler options before the entry path. The native process object
 also provides `cwd()`, `platform`, an environment snapshot, `exitCode`
 and synchronous exit listeners.
 
+For Deno-style commands, `Deno.args` contains just the script arguments.
+`Deno.readTextFile(path)` and `node:fs/promises` `readFile(path, "utf8")`
+return text via settled promises. Omitting the encoding on Node's
+`readFile` returns a Buffer. Reads block and use the native process's
+filesystem permissions. CFabric does not implement Deno's permission model.
+
 ## Checking syntax
 
 Use `--parse-only` to check one or more TypeScript files independently, or

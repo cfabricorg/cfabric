@@ -3491,6 +3491,24 @@ def test_async_flows():
         run(program=binary, stdout=want)
 
 
+def test_deno_cli():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        src, exe, path = root / "main.ts", root / "read", root / "input.txt"
+        path.write_text("東京", encoding="utf-8")
+        src.write_text("""
+            console.log(Deno.args.length);
+            for (const path of Deno.args) {
+                try { console.log(await Deno.readTextFile(path)); }
+                catch (e) { console.log(e.code); }
+            }
+        """)
+        run(src, stdout="0\n")
+        run(src, path, root / "missing", stdout="2\n東京\nENOENT\n")
+        run("--exe", "-o", exe, src)
+        run(path, root / "missing", program=exe, stdout="2\n東京\nENOENT\n")
+
+
 def test_process_args():
     with tempfile.TemporaryDirectory() as tmp:
         source, binary = Path(tmp) / "args.ts", Path(tmp) / "args"
@@ -5244,6 +5262,7 @@ if __name__ == "__main__":
         test_spread_and_destructure()
         test_native_callbacks()
         test_async_flows()
+        test_deno_cli()
         test_process_args()
         test_js_file_modules()
         test_dynamic_classes()
