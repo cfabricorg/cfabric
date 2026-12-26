@@ -38,6 +38,35 @@ def compare(sources, tmp):
     print(f"ListIndex.resolve matched swiftc on {len(result.splitlines())} cases", flush=True)
 
 
+def compare_output(main, tmp, label):
+    outputs = []
+    for compiler in ("swiftc", COMPILER):
+        exe = tmp / (label + "-" + Path(compiler).name)
+        flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
+        outputs.append(subprocess.check_output([exe], text=True, timeout=10).splitlines())
+    return outputs
+
+
+def compare_enums(sources, tmp):
+    source = (sources / "AgentModels.swift").read_text()
+    start = source.index("public enum AgentRole:")
+    end = source.index("public enum BinarySource:", start)
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + """
+print(AgentRole.assistant.rawValue)
+print(AgentRole(rawValue: "user") == AgentRole.user)
+print(AgentRole(rawValue: "invalid") == nil)
+print(ImageDetail.automatic.rawValue)
+let encoded = try JSONEncoder().encode(ImageDetail.automatic)
+for byte in encoded { print(byte) }
+""")
+    reference, result = compare_output(main, tmp, "enums")
+    if result != reference or json.loads(bytes(map(int, result[4:]))) != "auto":
+        raise SystemExit(f"AgentModels enum mismatch: expected {reference!r}, got {result!r}")
+    print("AgentRole lookup and ImageDetail JSON encoding matched swiftc", flush=True)
+
+
 def compare_titles(sources, tmp):
     source = (sources / "AgentChat.swift").read_text()
     constants = source.index("  public static let placeholderTitle")
@@ -52,12 +81,7 @@ def compare_titles(sources, tmp):
                          f'isBusy: {busy}, isKept: {kept}))')
     main = tmp / "main.swift"
     main.write_text(excerpt + "\n".join(cases))
-    outputs = []
-    for compiler in ("swiftc", COMPILER):
-        exe = tmp / ("titles-" + Path(compiler).name)
-        flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
-        subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
-        outputs.append(subprocess.check_output([exe], text=True, timeout=10).splitlines())
+    outputs = compare_output(main, tmp, "titles")
     if outputs[0] != outputs[1] or len(outputs[1]) != len(cases):
         raise SystemExit(f"AgentChat.isDisposable mismatch: {outputs!r}")
     print(f"AgentChat.isDisposable matched swiftc on {len(cases)} cases", flush=True)
@@ -123,6 +147,7 @@ def main():
         compare(sources, tmp)
         compare_fragments(sources, tmp)
         compare_titles(sources, tmp)
+        compare_enums(sources, tmp)
         if args.scan:
             files = sorted(sources.rglob("*.swift"))
             errors = Counter()

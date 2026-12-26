@@ -93,20 +93,39 @@ Inheriting associated types or generic requirements is unsupported.
 
 ## Value structs and JSON on macOS
 
-An explicit memberwise initializer may follow the stored fields. Use the same
-field names, types and order for its parameters and assign each parameter to
-its matching field with `self.field = field`. A struct declaring `Equatable`
+Concrete structs can contain up to 32 stored fields within the 32-word
+flattened value limit. An explicit initializer accepts named parameters and
+a sequence of `self.field = expression` assignments. Parameter names, order
+and types can differ from the stored fields. Defaults include integer, string
+and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument
+class construction. Omitted constructor arguments create fresh instances.
+Initializer overloading and arbitrary statements in initializers are unsupported.
+
+A stored `var` can have a `didSet` observer. Direct assignments and compound
+updates pass the pre-write field value as `oldValue` or the explicit observer
+parameter. Initializing a field leaves the observer untouched. Struct methods
+look up local names before implicit fields. A struct declaring `Equatable`
 gets field-wise comparisons, including string contents and nested equatable
 structs.
 
-`Codable` declarations check stored field types. With `import Foundation`,
-`try JSONEncoder().encode(value)` produces immutable `Data` for structs with
-`UUID`, `Int`, `Bool`, ASCII `String` and nested encodable struct fields. Read `data.count`
-or iterate over the bytes with `for byte in data`. CFabric stores each byte
-in a word of the shared 512-word object arena and reserves the maximum size
-of the encoded value, allowing six bytes per input character for JSON escapes.
-Unsupported field encodings fail at compile time.
-Decoding, custom coding keys and the Foundation binary ABI are unsupported.
+For two arrays, `zip(a, b).prefix { $0 == $1 }.count` counts matching pairs
+until the first difference or the shorter input ends. The predicate can be
+any supported single Boolean expression. `zip(a, b).allSatisfy { $0 < $1 }`
+uses the same short-circuit loop.
+
+String-backed enums support implicit and explicit case values, `rawValue`
+and failable `init(rawValue:)`. A nested `enum CodingKeys: String, CodingKey`
+can rename encoded fields or omit fields that have defaults. String coding
+keys support `stringValue` and return `nil` for `intValue`.
+
+With `import Foundation`, `try JSONEncoder().encode(value)` produces immutable
+`Data` for supported `Codable` structs and string enums. Encodable fields
+include `UUID`, `Int`, `Bool`, ASCII `String`, string enums and nested encodable
+structs. Read `data.count` or iterate over the bytes with `for byte in data`.
+CFabric stores each byte in a word of the shared 512-word object arena and
+reserves the maximum size of the encoded value, allowing six bytes per input
+character for JSON escapes. Unsupported field encodings fail at compile time.
+Decoding and the Foundation binary ABI are unsupported.
 
 ## Async functions and checked continuations
 
