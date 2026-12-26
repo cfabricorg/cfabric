@@ -318,6 +318,18 @@ static CfTsAny *cf_ts_path_method(CfTsAny *method, CfTsAny *self, CfTsAny *args)
 static CfTsAny *cf_ts_fs_module, *cf_ts_fsp_module, *cf_ts_path_module, *cf_ts_stream_module;
 
 CfTsAny *__cf_ts_node_namespace(const CfTsString *name) {
+    if (cf_ts_node_equal(name, "node:buffer")) {
+        static CfTsAny *module;
+        if (!module) {
+            module = __cf_ts_any_object();
+            CfTsAny *limits = __cf_ts_any_object();
+            /* Node 64-bit API limits, independent of available memory. */
+            cf_ts_node_field(limits, "MAX_LENGTH", __cf_ts_any_from_number(9007199254740991.0));
+            cf_ts_node_field(limits, "MAX_STRING_LENGTH", __cf_ts_any_from_number(536870888));
+            cf_ts_node_field(module, "constants", limits);
+        }
+        return __cf_ts_any_retain(module);
+    }
     if (cf_ts_node_equal(name, "node:path")) {
         if (!cf_ts_path_module) {
             const char *names[] = {"join", "resolve", "basename", "dirname", "extname", "isAbsolute", "parse", "normalize", 0};

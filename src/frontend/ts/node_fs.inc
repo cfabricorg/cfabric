@@ -17,14 +17,6 @@ static const char *const fsp_methods[] = {
     "stat", "lstat", "readdir", "mkdir", "rename", "rm", "rmdir", "unlink", "readFile", "access", "writeFile"
 };
 
-static TsValue node_member(TsParser *p, const char *module, const char *method, int line) {
-    TsValue path = ascii_literal(p, cf_str_cstr(module));
-    TsValue ns = call_builtin(p, CF_STR_LIT("__cf_ts_node_namespace"), TS_TYPE_ANY, &path, 1);
-    TsValue member = get_property(p, ns, ascii_literal(p, cf_str_cstr(method)), line);
-    release_value(p, ns);
-    return member;
-}
-
 static TsValue parse_fsp_call(TsParser *p, uint32_t method, int line) {
     return node_member(p, "node:fs/promises", fsp_methods[method], line);
 }

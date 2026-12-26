@@ -1,5 +1,13 @@
 /* Standard modules use ordinary file bindings. Aliases and re-exports
  * retain the lowering callback, and only calls introduce runtime references. */
+static TsValue node_member(TsParser *p, const char *module, const char *method, int line) {
+    TsValue path = ascii_literal(p, cf_str_cstr(module));
+    TsValue ns = call_builtin(p, CF_STR_LIT("__cf_ts_node_namespace"), TS_TYPE_ANY, &path, 1);
+    TsValue member = get_property(p, ns, ascii_literal(p, cf_str_cstr(method)), line);
+    release_value(p, ns);
+    return member;
+}
+
 #include "node_buffer.inc"
 #include "node_crypto.inc"
 #include "node_fs.inc"
@@ -30,7 +38,7 @@ static const TsBuiltinModule stdlib_modules[] = {
     {"node:events", "events", NULL, 0, NULL},
     {"node:crypto", "crypto", crypto_methods, sizeof(crypto_methods) / sizeof(*crypto_methods), parse_crypto_call},
     {"node:util", "util", util_methods, sizeof(util_methods) / sizeof(*util_methods), parse_util_call},
-    {"node:buffer", "buffer", buffer_exports, 1, parse_buffer_export},
+    {"node:buffer", "buffer", buffer_exports, sizeof(buffer_exports) / sizeof(*buffer_exports), parse_buffer_export},
     {"node:child_process", "child_process", child_methods,
      sizeof(child_methods) / sizeof(*child_methods), parse_child_call},
     {"node:os", "os", os_methods, sizeof(os_methods) / sizeof(*os_methods), parse_os_call},

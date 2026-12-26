@@ -36,11 +36,10 @@ static TsValue parse_buffer_call(TsParser *p) {
     return call_builtin(p, CF_STR_LIT("__cf_ts_buffer_is"), TY_BOOL, args, 1);
 }
 
-static const char *const buffer_exports[] = {"Buffer"};
+static const char *const buffer_exports[] = {"Buffer", "constants"};
 
 static TsValue parse_buffer_export(TsParser *p, uint32_t method, int line) {
-    (void)method;
-    (void)line;
+    if (method) return node_member(p, "node:buffer", buffer_exports[method], line);
     expect(p, '.', "'.' after Buffer");
     return parse_buffer_call(p);
 }

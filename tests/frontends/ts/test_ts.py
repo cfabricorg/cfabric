@@ -3319,6 +3319,11 @@ width
 
 
 def test_node_buffer():
+    run("--lang=ts", "-e", """
+        import {constants} from "node:buffer";
+        import * as buffer from "buffer";
+        console.log(constants.MAX_STRING_LENGTH, buffer.constants.MAX_LENGTH, constants === buffer.constants);
+    """, stdout="536870888 9007199254740991 true\n")
     source = r'''
         import {Buffer as Bytes} from "node:buffer";
         import buf from "buffer";
