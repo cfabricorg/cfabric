@@ -1023,6 +1023,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($name:ident($($body:tt)*);) => { fn $name() -> i32 { $($body)* } };
+        }
+        def!(answer(40 + (1 + 1)););
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($name:ident<$lt:lifetime>) => {
                 fn $name<$lt>(v: &$lt [i32]) -> i32 { v[0] }
             };

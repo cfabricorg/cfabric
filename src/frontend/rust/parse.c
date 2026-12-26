@@ -5248,6 +5248,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 if (arg >= end) return false;
                 arg++;
             } else if (token_tree) {
+                if (strchr(")]}", *arg)) return false;
                 if (*arg == '"') {
                     arg++;
                     while (arg < end && *arg != '"') {
