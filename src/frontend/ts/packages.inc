@@ -8,7 +8,7 @@ static bool ts_source_file(const char *candidate, char *out) {
     return stat(candidate, &st) == 0 && S_ISREG(st.st_mode) && realpath(candidate, out);
 }
 
-static bool ts_source_path(const char *base, char *out, int line) {
+static bool ts_source_path(const char *base, char *out, int line, bool index) {
     size_t n = strlen(base);
     char file[PATH_MAX];
     if (n + sizeof("/index.ts") > sizeof(file)) ts_die(line, "module path is too long");
@@ -23,6 +23,7 @@ static bool ts_source_path(const char *base, char *out, int line) {
         (n >= 4 && (!strcmp(base + n - 4, ".mjs") || !strcmp(base + n - 4, ".cjs")))) return ts_source_file(file, out);
     static const char *const suffixes[] = {".ts", ".js", "/index.ts", "/index.js"};
     for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+        if (!index && suffixes[i][0] == '/') break;
         strcpy(file + n, suffixes[i]);
         if (ts_source_file(file, out)) return true;
     }
@@ -106,7 +107,7 @@ static CfStr package_entry(TsParser *p, const char *dir, CfStr spec, CfStr subpa
     while (p->lex.token.kind != '}') {
         CfStr key = string_text(p, "a package.json key");
         expect(p, ':', "':' after package.json key");
-        if (cf_str_eq(key, CF_STR_LIT("exports"))) {
+        if (condition.len && cf_str_eq(key, CF_STR_LIT("exports"))) {
             target = manifest_export(p, subpath, condition);
             has_exports = true;
         } else if (cf_str_eq(key, CF_STR_LIT("main")) && p->lex.token.kind == TS_STRING)
@@ -136,6 +137,16 @@ static bool package_segments(CfStr path) {
     return true;
 }
 
+static bool ts_package_path(char *candidate, int n, CfStr entry, CfStr spec, char *out, int line) {
+    if (entry.len >= 2 && !memcmp(entry.ptr, "./", 2)) entry = cf_str(entry.ptr + 2, entry.len - 2);
+    if (!package_segments(entry) || memchr(entry.ptr, '\\', entry.len))
+        ts_die(line, "invalid package entry for '%.*s'", CF_STR_FMT(spec));
+    int added = snprintf(candidate + n, PATH_MAX - n, "/%.*s", CF_STR_FMT(entry));
+    if (added < 0 || (size_t)added >= PATH_MAX - n)
+        ts_die(line, "package path is too long");
+    return ts_source_path(candidate, out, line, true);
+}
+
 static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr condition) {
     const char *source = files[p->file].path;
     char dir[PATH_MAX], candidate[PATH_MAX];
@@ -150,11 +161,21 @@ static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr c
         dir[len] = 0;
     } else if (!realpath(".", dir)) ts_die(line, "cannot resolve current directory");
 
-    if ((spec.len >= 2 && !memcmp(spec.ptr, "./", 2)) ||
+    if (cf_str_eq(spec, CF_STR_LIT(".")) || cf_str_eq(spec, CF_STR_LIT("..")) ||
+        (spec.len >= 2 && !memcmp(spec.ptr, "./", 2)) ||
         (spec.len >= 3 && !memcmp(spec.ptr, "../", 3))) {
         int n = snprintf(candidate, sizeof(candidate), "%s/%.*s", dir, CF_STR_FMT(spec));
         if (n < 0 || (size_t)n >= sizeof(candidate)) ts_die(line, "module path is too long");
-        if (ts_source_path(candidate, out, line)) return;
+        /* Relative directory loads prefer a sibling file, then the
+         * package's main field, then index. Exports apply to bare names. */
+        if (ts_source_path(candidate, out, line, false)) return;
+        struct stat st;
+        if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) {
+            CfStr entry = package_entry(p, candidate, spec, (CfStr){0}, line, (CfStr){0});
+            if (ts_package_path(candidate, n, entry, spec, out, line)) return;
+            candidate[n] = 0;
+            if (ts_source_path(candidate, out, line, true)) return;
+        }
         ts_die(line, "cannot resolve module '%s'", candidate);
     }
 
@@ -172,13 +193,7 @@ static void resolve_module(TsParser *p, CfStr spec, int line, char *out, CfStr c
         struct stat st;
         if (!stat(candidate, &st) && S_ISDIR(st.st_mode)) {
             CfStr entry = package_entry(p, candidate, spec, subpath, line, condition);
-            if (entry.len >= 2 && !memcmp(entry.ptr, "./", 2)) entry = cf_str(entry.ptr + 2, entry.len - 2);
-            if (!package_segments(entry) || memchr(entry.ptr, '\\', entry.len))
-                ts_die(line, "invalid package entry for '%.*s'", CF_STR_FMT(spec));
-            int added = snprintf(candidate + n, sizeof(candidate) - n, "/%.*s", CF_STR_FMT(entry));
-            if (added < 0 || (size_t)added >= sizeof(candidate) - n)
-                ts_die(line, "package path is too long");
-            if (ts_source_path(candidate, out, line)) return;
+            if (ts_package_path(candidate, n, entry, spec, out, line)) return;
             ts_die(line, "cannot resolve package entry '%s'", candidate);
         }
         char *parent = strrchr(dir, '/');

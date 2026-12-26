@@ -2863,6 +2863,20 @@ def test_library():
         assert function(b"next", number, number)(-41) == -42
 
 
+def test_directory_main():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "bin").mkdir()
+        (root / "package.json").write_text('{"main":"./entry.js","exports":"./public.js"}')
+        (root / "entry.js").write_text('module.exports = function () { return "main"; };')
+        (root / "index.js").write_text('module.exports = function () { return "fallback"; };')
+        src = root / "bin/cli.js"
+        src.write_text('const a = require("../"); const b = require(".."); console.log(a(), b());')
+        run("--lang=ts", src, stdout="main main\n")
+        (root / "entry.js").unlink()
+        run("--lang=ts", src, stdout="fallback fallback\n")
+
+
 def test_packages():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -5379,6 +5393,7 @@ if __name__ == "__main__":
         test_buffer_integers()
         test_node_buffer()
         test_child_process()
+        test_directory_main()
         test_packages()
         test_settled_promises()
         test_namespace_cycle()
