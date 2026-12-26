@@ -35,6 +35,7 @@ typedef struct {
     SwToken literal;
     unsigned init_core;
     int deferred_array;
+    char inferred_member[48];
     int task_local;
     uint32_t offset;
 } SwStaticLet;

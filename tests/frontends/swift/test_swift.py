@@ -1553,6 +1553,24 @@ print(AgentTranscriptEditor.answeringUnansweredToolCallsAgain(1))
 
 
 def check_static_strings():
+    source = """struct Prompt {
+    let name: String
+    static let marker = Skill.marker
+    static let all = [one, two]
+    static let one = Prompt(name: marker)
+    static let two = Prompt(name: "second")
+}
+enum Skill { static let marker = "$ARGS" }
+print(Prompt.marker)
+print(Prompt.all[0].name, Prompt.all[1].name)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "$ARGS\n$ARGS second\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "enum A { static let x = B.y }; enum B { static let y = A.x }")
+    assert r.returncode != 0 and "cyclic static type inference" in r.stderr, r.stderr
+    many = "enum Many {" + "".join(f"static let n{i} = {i};" for i in range(300)) + "}"
+    r = compiler("--lang=swift", "-e", many + "; print(Many.n299)")
+    assert r.returncode == 0 and r.stdout == "299\n", (r.stdout, r.stderr)
     source = r"""public enum MaiContextTools {
   public static let listName = "context_list"
   public static let recallName = "context_recall"
@@ -1571,7 +1589,7 @@ print(MaiContextTools.other)
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == '["context_list", "context_recall", "context_remove", "context_rewrite", "context_compact"]\n["hello", "context_list", "hello"]\n', (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", "enum Token { static let names = [missing] }")
-    assert r.returncode != 0 and "expected a static String" in r.stderr, r.stderr
+    assert r.returncode != 0 and "unknown static constant" in r.stderr, r.stderr
 
 def check_static_arrays():
     with tempfile.TemporaryDirectory() as tmp:

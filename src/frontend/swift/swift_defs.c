@@ -326,16 +326,44 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
+    char inferred_member[48] = {0};
+    if (literal.kind == SW_ID && !minus && !deferred.line) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+            sw_next(&look);
+            if (look.t.kind == SW_ID) {
+                SwLexer after = look;
+                sw_next(&after);
+                if (after.t.kind != SW_SYM || strcmp(after.t.text, "(")) {
+                    snprintf(inferred_member, sizeof(inferred_member), "%s", look.t.text);
+                    p->lex = look;
+                }
+            }
+        }
+    }
     if (array && !deferred.line && annotation < 0) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind == SW_STR || look.t.kind == SW_ID) {
+            SwToken first = look.t;
             sw_next(&look);
             if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":"))
                 annotation = sw_dict_type(p, SW_TYPE_STRING, SW_TYPE_STRING, literal.line);
+            else if (first.kind == SW_ID) {
+                SwStaticLet *ref = sw_static_let(p, owner, first.text);
+                if (!ref || ref->type != SW_TYPE_STRING || ref->init_core) {
+                    snprintf(inferred_member, sizeof(inferred_member), "%s", first.text);
+                    deferred_array = 1;
+                }
+            }
         }
     }
-    if (!minus && array && !deferred.line && annotation < 0) {
+    if (inferred_member[0] && !array) {
+        literal.kind = SW_STATIC_INIT;
+        literal.value = p->nstatic_lets;
+        type = annotation;
+    } else if (!minus && array && !deferred.line && annotation < 0 && !inferred_member[0]) {
         type = sw_array_type(p, SW_TYPE_STRING, literal.line);
         literal.kind = SW_STATIC_STRINGS;
         literal.value = owner;
@@ -377,6 +405,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (deferred.line) strcpy(literal.text, deferred.text);
         type = annotation >= 0 ? annotation : !strcmp(literal.text, "Self") ? owner :
                sw_named_type(p, literal.text);
+        if (inferred_member[0]) type = -1;
         if (deferred_array && type >= 0) type = sw_array_type(p, type, literal.line);
         SwStaticLet *source = !array && !closure ? sw_static_let(p, owner, literal.text) : NULL;
         const char *method = NULL;
@@ -443,6 +472,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         if (literal.kind == SW_STATIC_INIT) {
             if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
             item->deferred_array = deferred_array;
+            strcpy(item->inferred_member, inferred_member);
             item->init_core = g_cf.core_count++;
         }
     }
@@ -1996,17 +2026,30 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
     p->lex = saved;
 }
 
+/* A constant can inherit its type from a later declaration, including
+ * the first sibling in an array. Resolve the chain before emitting accessors. */
+static int sw_static_type(SwiftParser *p, SwStaticLet *item) {
+    if (item->type >= 0) return item->type;
+    int line = item->literal.line;
+    if (item->type == -2) sw_die(line, "cyclic static type inference for '%s'", item->name);
+    item->type = -2;
+    int outer = p->type_scope;
+    p->type_scope = item->owner;
+    int type;
+    if (item->inferred_member[0]) {
+        int owner = item->deferred_array ? item->owner : sw_type_lookup(p, item->literal.text, line);
+        SwStaticLet *ref = sw_static_let(p, owner, item->inferred_member);
+        if (!ref || ref->task_local) sw_die(line, "unknown static constant '%s'", item->inferred_member);
+        type = sw_static_type(p, ref);
+    } else type = sw_type_lookup(p, item->literal.text, line);
+    p->type_scope = outer;
+    item->type = item->deferred_array ? sw_array_type(p, type, line) : type;
+    return item->type;
+}
+
 void sw_resolve_protocols(SwiftParser *p) {
-    for (int i = 0; i < p->nstatic_lets; i++) {
-        SwStaticLet *item = &p->static_lets[i];
-        if (item->init_core && item->type < 0) {
-            int outer = p->type_scope;
-            p->type_scope = item->owner;
-            int type = sw_type_lookup(p, item->literal.text, item->literal.line);
-            p->type_scope = outer;
-            item->type = item->deferred_array ? sw_array_type(p, type, item->literal.line) : type;
-        }
-    }
+    for (int i = 0; i < p->nstatic_lets; i++)
+        if (p->static_lets[i].init_core) sw_static_type(p, &p->static_lets[i]);
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);
     for (int i = 0; i < p->struct_count; i++) {
