@@ -992,6 +992,13 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! op {
+            (minus, $n:expr) => { 40 - $n };
+            (plus, $n:expr) => { 40 + $n };
+        }
+        fn main() -> i32 { op!(plus, 2) - 42 }
+    """)
+    run_rs("""
         macro_rules! def {
             ($x:ident) => (def!($x, 42););
             ($x:ident, $v:expr) => (fn $x() -> i32 { $v });

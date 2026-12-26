@@ -4926,10 +4926,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
 typedef struct {
     const char *name;
     size_t name_len;
-    const char *params[8];
-    size_t param_lens[8];
-    bool attribute[8];
-    size_t param_count;
+    const char *pattern;
+    const char *pattern_end;
     const char *body;
     size_t body_len;
 } RsMacroRule;
@@ -4985,6 +4983,65 @@ static const char *macro_boundary(const char *p, char close, bool argument) {
         }
     }
     return p;
+}
+
+/* Match token trees before choosing an arm. Literal tokens, including
+ * attribute brackets, must agree even when two arms have the same arity. */
+typedef struct {
+    const char *name, *value;
+    size_t name_len, value_len;
+} MacroBinding;
+
+static const char *macro_space(const char *p) {
+    while (isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+static const char *macro_ident_end(const char *p) {
+    while (isalnum((unsigned char)*p) || *p == '_') p++;
+    return p;
+}
+
+static bool macro_match(const RsMacroRule *rule, const char *arg, const char *end,
+                        MacroBinding *bindings, size_t *count) {
+    const char *pat = rule->pattern;
+    *count = 0;
+    for (;;) {
+        pat = macro_space(pat);
+        arg = macro_space(arg);
+        if (pat == rule->pattern_end) return arg == end;
+        if (pat > rule->pattern_end || arg >= end) return false;
+        if (*pat != '$') {
+            const char *next = macro_ident_end(pat);
+            if (next == pat) next++;
+            size_t n = (size_t)(next - pat);
+            if ((size_t)(end - arg) < n || memcmp(arg, pat, n)) return false;
+            pat = next;
+            arg += n;
+            continue;
+        }
+        const char *name = ++pat;
+        pat = macro_ident_end(pat);
+        size_t len = (size_t)(pat - name);
+        if (!len || *pat != ':' || *count == 16) return false;
+        const char *kind = macro_space(pat + 1);
+        pat = macro_ident_end(kind);
+        if (pat == kind) return false;
+        const char *value = arg;
+        pat = macro_space(pat);
+        if (pat == rule->pattern_end) {
+            arg = macro_boundary(arg, *end, true);
+            if (arg != end) return false;
+        }
+        else if (*pat == ',') arg = macro_boundary(arg, *end, true);
+        else if (*pat == ']' || *pat == '}' || *pat == ')')
+            arg = macro_boundary(arg, *pat, false);
+        else arg = macro_ident_end(arg);
+        if (arg > end || arg == value) return false;
+        const char *last = arg;
+        while (last > value && isspace((unsigned char)last[-1])) last--;
+        bindings[(*count)++] = (MacroBinding){name, value, len, (size_t)(last - value)};
+    }
 }
 
 static bool macro_raw_id(const char *p) {
@@ -5085,43 +5142,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 memset(&r, 0, sizeof(r));
                 r.name = ns;
                 r.name_len = nl;
-                int pdepth = 1;
-                while (*p && pdepth > 0) {
-                    while (pdepth == 1 && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',')) p++;
-                    if (*p == '(') {
-                        pdepth++;
-                        p++;
-                        continue;
-                    }
-                    if (*p == ')') {
-                        pdepth--;
-                        if (pdepth > 0) p++;
-                        continue;
-                    }
-                    if (pdepth == 1 && *p == '$') {
-                        p++;
-                        const char *ps = p;
-                        while (isalnum((unsigned char)*p) || *p == '_') p++;
-                        if (r.param_count < 8 && (size_t)(p - ps) > 0) {
-                            r.attribute[r.param_count] = ps >= ns + 3 &&
-                                !memcmp(ps - 3, "#[$", 3);
-                            r.params[r.param_count] = ps;
-                            r.param_lens[r.param_count] = (size_t)(p - ps);
-                            r.param_count++;
-                        }
-                        while (*p && pdepth > 0 && !(*p == ',' && pdepth == 1)) {
-                            if (*p == '(') pdepth++;
-                            else if (*p == ')') {
-                                pdepth--;
-                                if (pdepth == 0) break;
-                            }
-                            p++;
-                        }
-                    } else {
-                        p++;
-                    }
-                }
-                if (*p == ')') p++;
+                r.pattern = p;
+                r.pattern_end = macro_boundary(p, ')', false);
+                p = r.pattern_end;
+                if (*p != ')') break;
+                p++;
                 while (isspace((unsigned char)*p)) p++;
                 if (!single && p[0] == '=' && p[1] == '>') p += 2;
                 while (isspace((unsigned char)*p)) p++;
@@ -5177,49 +5202,21 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 if (name_known) {
                     char close = macro_close(*open);
                     p = open + 1;
-                    const char *args[8];
-                    size_t arg_lens[8];
+                    const char *end = macro_boundary(p, close, false);
+                    MacroBinding bindings[16];
                     size_t ac = 0;
-                    while (*p && *p != close) {
-                        while (isspace((unsigned char)*p)) p++;
-                        if (!*p || *p == close) break;
-                        const char *as = p;
-                        p = macro_boundary(p, close, true);
-                        if (ac < 8) { args[ac] = as; arg_lens[ac] = (size_t)(p - as); }
-                        ac++;
-                        if (*p != ',') break;
-                        p++;
-                    }
-                    if (*p == close) p++;
-                    int matched = -1;
-                    for (size_t ri = 0; ri < rule_count; ri++) {
-                        if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0 &&
-                            rules[ri].param_count == ac) {
-                            bool fits = true;
-                            for (size_t j = 0; j < ac; j++) {
-                                if (!rules[ri].attribute[j]) continue;
-                                size_t n = arg_lens[j];
-                                while (n && isspace((unsigned char)args[j][n - 1])) n--;
-                                if (n < 3 || memcmp(args[j], "#[", 2) || args[j][n - 1] != ']') {
-                                    fits = false;
-                                    break;
-                                }
-                            }
-                            if (!fits) continue;
-                            matched = (int)ri;
+                    const RsMacroRule *r = NULL;
+                    for (size_t ri = 0; ri < rule_count && *end == close; ri++) {
+                        if (rules[ri].name_len == il && !memcmp(rules[ri].name, is, il) &&
+                            macro_match(&rules[ri], p, end, bindings, &ac)) {
+                            r = &rules[ri];
                             break;
                         }
                     }
-                    if (matched < 0) {
+                    p = *end == close ? end + 1 : end;
+                    if (!r) {
                         mb_grow_copy(&out, &olen, &ocap, original, (size_t)(p - original));
                         continue;
-                    }
-                    const RsMacroRule *r = &rules[matched];
-                    for (size_t j = 0; j < ac; j++) {
-                        if (!r->attribute[j]) continue;
-                        while (isspace((unsigned char)args[j][arg_lens[j] - 1])) arg_lens[j]--;
-                        args[j] += 2;
-                        arg_lens[j] -= 3;
                     }
                     /* Expand body substituting $param -> arg */
                     const char *bp = r->body;
@@ -5231,9 +5228,9 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                             while (bp < be && (isalnum((unsigned char)*bp) || *bp == '_')) bp++;
                             size_t pl = (size_t)(bp - ps);
                             bool replaced = false;
-                            for (size_t pi = 0; pi < r->param_count && pi < ac; pi++) {
-                                if (r->param_lens[pi] == pl && memcmp(r->params[pi], ps, pl) == 0) {
-                                    mb_grow_copy(&out, &olen, &ocap, args[pi], arg_lens[pi]);
+                            for (size_t pi = 0; pi < ac; pi++) {
+                                if (bindings[pi].name_len == pl && memcmp(bindings[pi].name, ps, pl) == 0) {
+                                    mb_grow_copy(&out, &olen, &ocap, bindings[pi].value, bindings[pi].value_len);
                                     replaced = true;
                                     break;
                                 }
