@@ -1539,6 +1539,9 @@ static RsExpr *parse_primary(RsParser *p) {
         rs_block_push(&p->mod->arena, &blk->u.if_expr.then_blk, rs);
         return blk;
     }
+    if (tok.kind == RS_TOK_UNSUPPORTED_NUMBER)
+        cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                               "unknown numeric suffix in '%.*s'", (int)tok.text_len, tok.text);
     if (tok.kind == RS_TOK_INT) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_INT, tok.span);

@@ -18,6 +18,7 @@ typedef enum {
     RS_TOK_ID,
     RS_TOK_INT,
     RS_TOK_FLOAT,
+    RS_TOK_UNSUPPORTED_NUMBER,
     RS_TOK_STR,
     RS_TOK_BSTR,
     /* Keywords */

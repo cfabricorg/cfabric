@@ -1487,6 +1487,13 @@ def test_env_macro():
 
 
 def test_cfg_skip_and_extern_crate():
+    run_rs("""
+        #[cfg(feature = "wide")]
+        const WIDE: f128 = 3.141592653589793238462643383279502884197169_f128;
+        fn main() -> i32 { 0 }
+    """)
+    err = run_rs("fn main() -> i32 { let n = 1.0_f128; 0 }", expect_fail=True)
+    assert "unknown numeric suffix" in err, err
     # Disabled extern crate / extern "C" / macro_rules! / union under #[cfg]
     # must be skipped cleanly; active extern crate core/alloc are accepted
     # (alloc rejected under --verilog; unknown crates rejected).

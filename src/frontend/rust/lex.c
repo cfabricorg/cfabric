@@ -291,9 +291,13 @@ void rs_lex_next(RsLexer *lex) {
             while (isalnum((unsigned char)lex_peek(lex)) || lex_peek(lex) == '_') lex_advance(lex);
             RsTypeKind suf = rs_parse_type_name(lex->src + suf_start, lex->pos - suf_start);
             if (suf == RS_TY_INFER) {
-                cf_micro_diag_error_at(tok.span.line, tok.span.col,
-                                       "unknown numeric suffix '%.*s'",
-                                       (int)(lex->pos - suf_start), lex->src + suf_start);
+                /* An unsupported suffix is still a valid token in a macro or
+                 * disabled item. Keep the spelling and never round it to f64. */
+                tok.kind = RS_TOK_UNSUPPORTED_NUMBER;
+                tok.span.len = lex->pos - tok.span.pos;
+                tok.text_len = tok.span.len;
+                lex->cur = tok;
+                return;
             }
             tok.suffix_type = suf;
             if (suf == RS_TY_F32 || suf == RS_TY_F64) is_float = true;
@@ -440,6 +444,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_ID: return "identifier";
     case RS_TOK_INT: return "integer";
     case RS_TOK_FLOAT: return "float";
+    case RS_TOK_UNSUPPORTED_NUMBER: return "unsupported numeric literal";
     case RS_TOK_STR: return "string";
     case RS_TOK_BSTR: return "byte string";
     case RS_TOK_FN: return "'fn'";
