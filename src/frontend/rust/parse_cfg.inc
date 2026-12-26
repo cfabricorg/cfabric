@@ -98,8 +98,6 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
     const char *os = rs_cfg_os();
     const char *family = !os ? NULL : !strcmp(os, "windows") ? "windows" :
                          g_cf.target_arch == ARCH_WASM ? "wasm" : "unix";
-    if (!has_value)
-        return family && strlen(family) == klen && !memcmp(key, family, klen);
     const char *actual = NULL;
 #define CFG_KEY(k) (klen == sizeof(k) - 1 && !memcmp(key, k, klen))
     /* The native AArch64 and x86-64 backends implement atomic memory
@@ -107,11 +105,13 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
     if ((CFG_KEY("target_has_atomic") || CFG_KEY("target_has_atomic_load_store") ||
          CFG_KEY("target_has_atomic_equal_alignment")) &&
         (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64)) {
-        return (vlen == 3 && !memcmp(value, "ptr", 3)) ||
+        return !has_value || (vlen == 3 && !memcmp(value, "ptr", 3)) ||
                (vlen == 1 && *value == '8') ||
                (vlen == 2 && (!memcmp(value, "16", 2) || !memcmp(value, "32", 2) ||
                               !memcmp(value, "64", 2)));
     }
+    if (!has_value)
+        return family && strlen(family) == klen && !memcmp(key, family, klen);
     if (CFG_KEY("target_pointer_width"))
         actual = cf_ptr_size() == 8 ? "64" : cf_ptr_size() == 4 ? "32" : "16";
     else if (CFG_KEY("target_endian")) actual = cf_target_big_endian() ? "big" : "little";

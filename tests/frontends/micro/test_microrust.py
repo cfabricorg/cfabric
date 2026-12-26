@@ -2278,6 +2278,13 @@ def test_const_impl():
 
 def test_cfg_skip_and_extern_crate():
     run_rs("""
+        #[cfg(target_has_atomic_load_store)]
+        macro_rules! def { () => { fn value() -> i32 { 42 } } }
+        #[cfg(target_has_atomic_load_store = "8")] def!();
+        #[cfg(not(target_has_atomic_load_store = "8"))] fn value() -> i32 { 42 }
+        fn main() -> i32 { value() - 42 }
+    """)
+    run_rs("""
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         #[cfg(not(all(target_has_atomic = "ptr", target_has_atomic_load_store = "64",
                       target_has_atomic_equal_alignment = "8", not(target_has_atomic = "128"))))]
