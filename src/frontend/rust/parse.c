@@ -5025,10 +5025,20 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                         const char **cursor, const char *end, MacroRow *row,
                         bool repeating) {
     const char *arg = *cursor;
+    bool trailing_comma = false;
+    if (!repeating) {
+        while (stop > pat && isspace((unsigned char)stop[-1])) stop--;
+        if (stop - pat >= 5 && !memcmp(stop - 5, "$(,)?", 5)) {
+            trailing_comma = true;
+            stop -= 5;
+            while (stop > pat && isspace((unsigned char)stop[-1])) stop--;
+        }
+    }
     for (;;) {
-        pat = macro_space(pat);
+        while (pat < stop && isspace((unsigned char)*pat)) pat++;
         arg = macro_space(arg);
         if (pat == stop) {
+            if (trailing_comma && arg < end && *arg == ',') arg = macro_space(arg + 1);
             *cursor = arg;
             return repeating || arg == end;
         }
@@ -5042,7 +5052,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 sep = *op;
                 op = macro_space(op + 1);
             }
-            if (op >= stop || !strchr("*+?", *op) || macro_space(op + 1) != stop)
+            if (op >= stop || !strchr("*+?", *op) || op + 1 != stop)
                 return false;
             MacroRow *tail = row;
             while (arg < end) {
@@ -5058,7 +5068,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 if (sep) {
                     if (*arg != sep) return false;
                     arg = macro_space(arg + 1);
-                    if (arg == end) return false;
+                    if (arg == end && !trailing_comma) return false;
                 }
             }
             return row->next || *op != '+';
@@ -5081,7 +5091,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         pat = macro_ident_end(kind);
         if (pat == kind) return false;
         const char *value = arg;
-        pat = macro_space(pat);
+        while (pat < stop && isspace((unsigned char)*pat)) pat++;
         if (pat == stop && repeating) {
             if (macro_close(*arg)) {
                 arg = macro_boundary(arg + 1, macro_close(*arg), false);
@@ -5090,7 +5100,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             } else arg = macro_ident_end(arg);
         } else if (pat == stop) {
             arg = macro_boundary(arg, *end, true);
-            if (arg != end) return false;
+            if (arg != end && !trailing_comma) return false;
         }
         else if (*pat == ',') arg = macro_boundary(arg, *end, true);
         else if (*pat == ']' || *pat == '}' || *pat == ')')
