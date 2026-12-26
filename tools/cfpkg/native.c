@@ -482,10 +482,131 @@ static void targets(Table *t, int lib) {
     }
 }
 
+static char *prefix, *destdir;
+static Words installed;
+
+static char *basename_of(char *path) {
+    char *slash = strrchr(path,'/');
+    return slash ? slash+1 : path;
+}
+
+static void write_atomic(char *path, char *data, size_t size, int mode) {
+    parent_dir(path);
+    char *tmp = fmt("%s.XXXXXX",path);
+    int fd = mkstemp(tmp);
+    if (fd < 0) die("cannot create %s",path);
+    FILE *f = fdopen(fd,"wb");
+    if (!f || fwrite(data,1,size,f) != size || fchmod(fd,mode) || fclose(f) || rename(tmp,path)) {
+        unlink(tmp);
+        die("cannot install %s",path);
+    }
+}
+
+static char *checksum(char *data, size_t size) {
+    CfPkgSha256 hash;
+    unsigned char digest[32];
+    char *key = calloc(65,1);
+    if (!key) die("out of memory");
+    cfpkg_sha256_init(&hash);
+    cfpkg_sha256_update(&hash,data,size);
+    cfpkg_sha256_final(&hash,digest);
+    cfpkg_sha256_hex(digest,key);
+    return key;
+}
+
+static void install_file(char *src, char *data, char *path, int mode) {
+    char *dst = fmt("%s%s/%s",destdir,prefix,path);
+    if (contains(installed,path)) die("duplicate install path %s",path);
+    push(&installed,path);
+    fprintf(stderr,"Install %s\n",dst);
+    if (plan.dry) return;
+    size_t size;
+    char error[256];
+    if (src) {
+        if (cfpkg_read_file(src,&data,&size,error,sizeof(error))) die("%s",error);
+    } else size = strlen(data);
+    write_atomic(dst,data,size,mode);
+    push(&installed,checksum(data,size));
+    free(data);
+}
+
+static char *receipt(char *name) {
+    return fmt("%s%s/share/cfpkg/%s.list",destdir,prefix,name);
+}
+
+static void uninstall(char *name) {
+    char *record = receipt(name), *text, error[256];
+    size_t size;
+    if (cfpkg_read_file(record,&text,&size,error,sizeof(error))) die("%s",error);
+    for (char *line = strtok(text,"\n"); line; line = strtok(NULL,"\n")) {
+        if (strlen(line) < 66 || line[64] != ' ') die("invalid install record");
+        line[64] = 0;
+        char *path = fmt("%s%s/%s",destdir,prefix,relative(line+65)), *data;
+        if (!cfpkg_path_exists(path)) continue;
+        if (cfpkg_read_file(path,&data,&size,error,sizeof(error))) die("%s",error);
+        if (!same(line,checksum(data,size))) die("refusing to remove changed file %s",path);
+        free(data);
+        push(&installed,path);
+    }
+    push(&installed,record);
+    each(i,installed) {
+        fprintf(stderr,"Uninstall %s\n",installed.v[i]);
+        if (!plan.dry && unlink(installed.v[i])) die("cannot remove %s",installed.v[i]);
+    }
+}
+
+static void install(char *name) {
+    Table *t = get(root,"install");
+    Words bins = list(t,"bins"), libs = list(t,"libs"), headers = paths(t,"headers");
+    Words defaults = lookup(&plan,"build")->deps;
+    if (!get(t,"bins")) each(i,defaults) {
+        if (!same(defaults.v[i],"lib")) push(&bins,defaults.v[i]);
+    }
+    if (!get(t,"libs")) {
+        Words targets = lookup(&plan,"lib")->deps;
+        each(i,targets) {
+            char *lib = strchr(targets.v[i],':')+1;
+            if (!contains(libs,lib)) push(&libs,lib);
+        }
+    }
+    each(i,bins) {
+        char *file = fmt("bin/%s",label(bins.v[i]));
+        if (!producer(&plan,fmt("%s/%s",out,file))) die("unknown binary %s",bins.v[i]);
+        install_file(fmt("%s/%s",out,file),NULL,file,0755);
+    }
+    char *link = "";
+    each(i,libs) {
+        int found = 0;
+        for (int j = 0; j < 2; j++) {
+            char *src = library(libs.v[i],j ? "static" : "shared");
+            if (!producer(&plan,src)) continue;
+            install_file(src,NULL,fmt("lib/%s",basename_of(src)),0644);
+            found = 1;
+        }
+        if (!found) die("unknown library %s",libs.v[i]);
+        link = fmt("%s -l%s",link,libs.v[i]);
+    }
+    each(i,headers) install_file(headers.v[i],NULL,fmt("include/%s",basename_of(headers.v[i])),0644);
+    Table *pc = get(t,"pkg-config");
+    if (pc && pc->kind != CFPKG_TOML_BOOL) die("install.pkg-config must be boolean");
+    if (pc && pc->as.boolean) {
+        char *data = fmt("prefix=%s\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\n"
+                         "Name: %s\nDescription: %s\nVersion: %s\nLibs: -L${libdir}%s\nCflags: -I${includedir}\n",
+                         prefix,name,value(t,"description",name),value(package,"version","0"),link);
+        install_file(NULL,data,fmt("lib/pkgconfig/%s.pc",name),0644);
+    }
+    if (!plan.dry) {
+        char *record = "";
+        for (size_t i = 0; i < installed.n; i += 2)
+            record = fmt("%s%s %s\n",record,installed.v[i+1],installed.v[i]);
+        write_atomic(receipt(name),record,strlen(record),0644);
+    }
+}
+
 int cfpkg_native(int argc, char **argv, const char *command) {
     if (!same(command,"build") && !same(command,"check") && !same(command,"run") &&
         !same(command,"task") && !same(command,"tasks") && !same(command,"test") &&
-        !same(command,"clean")) return -1;
+        !same(command,"install") && !same(command,"uninstall") && !same(command,"clean")) return -1;
     char error[256], *dir = cfpkg_find_package_root(error, sizeof(error)), *text;
     size_t len;
     CfPkgTomlError err;
@@ -506,6 +627,8 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     char *name = label(value(package, "name", NULL));
     build = get(root, "build");
     check = same(command, "check");
+    prefix = env("PREFIX",value(get(root,"install"),"prefix","/usr/local"));
+    destdir = env("DESTDIR","");
     int i = 2, db = 0;
     char *task = same(command,"test") ? "test" : NULL;
     if (same(command,"task")) {
@@ -519,6 +642,8 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         else if (same(s,"--profile") && i+1 < argc) profile_name = label(argv[++i]);
         else if (same(s,"--target") && i+1 < argc) target = label(argv[++i]);
         else if (same(s,"--bin") && i+1 < argc) bin = label(argv[++i]);
+        else if (same(s,"--prefix") && i+1 < argc) prefix = argv[++i];
+        else if (same(s,"--destdir") && i+1 < argc) destdir = argv[++i];
         else if (same(s,"--lib")) only_lib = 1;
         else if (same(s,"--compile-commands")) db = 1;
         else if (same(s,"--explain")) plan.explain = 1;
@@ -532,6 +657,11 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         else if (same(s,"--dry-run")) plan.dry = 1;
         else if (same(s,"--help") || same(s,"-h")) return -1;
         else die("unknown or incomplete option '%s'", s);
+    }
+    if (same(command,"install") || same(command,"uninstall")) {
+        if (*prefix != '/' || strstr(fmt("%s/",prefix),"/../")) die("expected an absolute prefix");
+        if (bin || only_lib) die("select installed targets in [install]");
+        if (same(command,"uninstall")) { uninstall(name); return 0; }
     }
     if (bin && only_lib) die("choose either --bin or --lib");
     out = fmt("target/%s/%s", target, profile_name);
@@ -564,6 +694,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     select_action(&plan, task ? task : bin ? bin : only_lib ? "lib" : "build");
     if (db) database(dir);
     rc = execute(&plan);
+    if (!rc && same(command,"install")) install(name);
     if (!rc && run && !plan.dry) {
         Words args = {0};
         push(&args, fmt("%s/bin/%s", out, bin));

@@ -63,6 +63,10 @@ command = "cp {input} {output}"
 [file."src/nested/add.c"]
 generated = ["src/nested/generated.h"]
 
+[install]
+headers = ["src/nested/value.h"]
+pkg-config = true
+
 [task.test]
 depends = ["build"]
 command = "echo tested"
@@ -84,6 +88,13 @@ depends = ["loop"]
     Path("src/nested/value.h").write_text("#define VALUE 123\n")
     result = run("run", "--explain", "-j", "2", expected=123)
     assert "add.c" in result.stderr and "-c demo.c" not in result.stderr
+    run("install", "--prefix", "/usr", DESTDIR="stage")
+    stage = Path("stage/usr")
+    assert (stage / "bin/demo").exists()
+    assert (stage / "include/value.h").exists()
+    assert "-lmath" in (stage / "lib/pkgconfig/demo.pc").read_text()
+    run("uninstall", "--prefix", "/usr", "--destdir", "stage")
+    assert not list(p for p in stage.rglob("*") if p.is_file())
     with manifest.open("a") as f:
         f.write('[probe.HAVE_PUTS]\nheaders = ["stdio.h"]\nfunction = "puts"\n')
     Path("demo.c").write_text("#if !HAVE_PUTS || !defined(CPU) || !defined(PLATFORM)\n"
