@@ -53,6 +53,10 @@ at the final link step. See [SwiftPM import](cfpkg.md#import-swiftpm).
 On macOS, `import Foundation` exposes `NSInteger` as `Int` and `NSNotFound`
 as the maximum signed 64-bit integer. These bindings and the built-in
 `String.replacingOccurrences(of:with:)` need no framework link step.
+The macOS `NSLock` subset uses a zero-initialized Darwin unfair lock in
+CFabric's bounded object arena. It supports `lock()`, `unlock()`, `try()`
+and `withLock { expression }` for one nonthrowing expression. This reference
+is internal to CFabric and cannot be passed to Objective-C as an NSLock.
 Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
 
 Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.

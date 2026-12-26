@@ -163,6 +163,17 @@ def check_c_calls():
                 r = compiler("--lang=swift", "-e", source)
                 assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
 
+            swift.write_text("""import Foundation
+let a = NSLock()
+let b: NSLock = a
+a.lock()
+print(b.try())
+a.unlock()
+print(b.withLock { 42 })
+""")
+            r = compiler("-o", exe, swift)
+            assert r.returncode == 0, r.stderr
+            assert subprocess.check_output([exe], timeout=10) == b"false\n42\n"
             sample = ROOT / "examples" / "swift"
             dice = sample / "dice.swift"
             r = compiler(dice)

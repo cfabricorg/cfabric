@@ -21,6 +21,8 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 int sw_type_lookup(SwiftParser *p, const char *name, int line) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
+    if (p->imports_foundation && !strcmp(name, "NSLock"))
+        return sw_type_intern(p, SW_T_LOCK, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     for (int i = 0; i < p->enum_count; i++)
@@ -782,6 +784,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
+    else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "NSLock");
     else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");
     else if (ty->kind == SW_T_OPTIONAL) {
         char inner[48];

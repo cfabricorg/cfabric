@@ -752,7 +752,7 @@ uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop
 
 
 uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) {
-    if (v.n != 1 || sw_is_struct(p, v.type))
+    if (v.n != 1 || sw_is_struct(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK))
         sw_die(line, "%s requires a scalar value", where);
     if (sw_is_array(p, v.type))
         sw_die(line, "%s cannot use an array value", where);
@@ -764,7 +764,7 @@ uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line) {
 
 
 uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
-    if (v.n != 1 || sw_is_struct(p, v.type))
+    if (v.n != 1 || sw_is_struct(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK))
         sw_die(line, "%s requires a scalar value", where);
     if (sw_is_array(p, v.type))
         sw_die(line, "%s cannot use an array value", where);
@@ -1132,6 +1132,36 @@ static SwVal sw_random_bytes(SwiftParser *p, int line) {
     return status;
 }
 
+/* A lock lives at a stable, zero-initialized address in the object arena.
+ * Copies of the Swift reference continue to use the same Darwin lock. */
+static SwVal sw_lock_method(SwiftParser *p, uint16_t addr, const char *name, int line) {
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    CType unit = {.base = TY_VOID};
+    if (!strcmp(name, "withLock")) {
+        sw_expect_sym(p, "{");
+        sw_extern_call(p, "os_unfair_lock_lock", unit, &addr, 1, &ptr, line);
+        SwVal result = sw_expr(p, 1);
+        sw_expect_sym(p, "}");
+        sw_extern_call(p, "os_unfair_lock_unlock", unit, &addr, 1, &ptr, line);
+        result.lv_var = NULL;
+        result.lv_mem = 0;
+        return result;
+    }
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    if (!strcmp(name, "try")) {
+        SwVal ok = {.type = SW_TYPE_BOOL, .n = 1};
+        ok.w[0] = sw_extern_call(p, "os_unfair_lock_trylock", (CType){.base = TY_U8},
+                                 &addr, 1, &ptr, line);
+        return ok;
+    }
+    if (strcmp(name, "lock") && strcmp(name, "unlock"))
+        sw_die(line, "unsupported NSLock method '%s'", name);
+    sw_extern_call(p, !strcmp(name, "lock") ? "os_unfair_lock_lock" : "os_unfair_lock_unlock",
+                   unit, &addr, 1, &ptr, line);
+    return sw_void_value();
+}
+
 static uint16_t sw_compare(uint8_t cc, uint16_t a, uint16_t b) {
     return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
 }
@@ -1349,6 +1379,14 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, sline);
+        }
+        if (p->imports_foundation && !strcmp(tok.text, "NSLock") &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            SwVal lock = {.type = sw_type_intern(p, SW_T_LOCK, 0, 0), .n = 1};
+            lock.w[0] = sw_alloc_words(p, 1, "NSLock", line);
+            return lock;
         }
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
@@ -1570,6 +1608,10 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK) {
+            v = sw_lock_method(p, v.w[0], field, line);
+            continue;
+        }
         if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
             uint16_t x = sw_int_wire(p, sw_expr(p, 1), "range element", line);
