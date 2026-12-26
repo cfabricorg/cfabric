@@ -2122,11 +2122,15 @@ static bool fold_eval_cc(uint8_t cc, int64_t c0, int64_t c1) {
  * the `if (local)` branch that guards supposedly-dead code. */
 typedef struct { uint8_t st; int64_t v; } FlopVal;   /* st: 0 undef, 1 const, 2 NAC */
 
-static CF_SCRATCH(uint16_t, s_flop_slots, MAX_LOCALS);
+/* A wire captures the slot at the read, even if several later writes
+ * reuse its value. Only consult the current state for reads in this
+ * block since the most recent write to that slot. */
+typedef struct { uint16_t slot; uint32_t since; } FlopConstSlot;
+static CF_SCRATCH(FlopConstSlot, s_flop_slots, MAX_LOCALS);
 
-static int flop_slot_index(const uint16_t *slots, uint32_t nslots, int32_t slot) {
+static int flop_slot_index(const FlopConstSlot *slots, uint32_t nslots, int32_t slot) {
     for (uint32_t i = 0; i < nslots; i++)
-        if (slots[i] == (uint16_t)slot) return (int)i;
+        if (slots[i].slot == (uint16_t)slot) return (int)i;
     return -1;
 }
 
@@ -2142,7 +2146,7 @@ static uint8_t *s_rd_snap_ok;
 static uint8_t *s_rd_snap_cond;
 
 static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
-                                     const uint16_t *slots, uint32_t nslots, int depth) {
+                                     const FlopConstSlot *slots, uint32_t nslots, int depth) {
     FlopVal r = {2, 0};
     if (w == WIRE_NONE || depth > 8) return r;
     uint16_t rw = resolve_copy(w);
@@ -2161,7 +2165,7 @@ static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
             return s_rd_snap_ok[rw] ? s_rd_snap[rw] : r;
         }
         int idx = flop_slot_index(slots, nslots, n->imm);
-        if (idx >= 0) return state[idx];
+        if (idx >= 0 && rw >= slots[idx].since) return state[idx];
         return r;
     }
     /* Only pure operations propagate values through their inputs; anything
@@ -2232,7 +2236,7 @@ static FlopVal flop_wire_value_depth(uint16_t w, const FlopVal *state,
 }
 
 static FlopVal flop_wire_value(uint16_t w, const FlopVal *state,
-                               const uint16_t *slots, uint32_t nslots) {
+                               const FlopConstSlot *slots, uint32_t nslots) {
     return flop_wire_value_depth(w, state, slots, nslots, 0);
 }
 
@@ -2241,7 +2245,7 @@ static FlopVal flop_wire_value(uint16_t w, const FlopVal *state,
      * Branch edges refine it: a taken BRZ proves its input zero on that
      * edge, fallthrough proves it nonzero (and vice versa for BRNZ). */
 static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
-                            const uint16_t *slots, uint32_t nslots,
+                            const FlopConstSlot *slots, uint32_t nslots,
                             const int32_t *bc_idx, uint32_t start, uint32_t end,
                             int depth) {
     if (w == WIRE_NONE || depth > 8) return 0;
@@ -2253,7 +2257,7 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
         if (s_rd_snap_ok && s_rd_snap_ok[w]) return s_rd_snap_cond[w];
         if (s_rd_snap) return 0;
         int idx = flop_slot_index(slots, nslots, n->imm);
-        if (idx < 0) return 0;
+        if (idx < 0 || w < slots[idx].since) return 0;
         uint8_t c = cond[idx];
         return c == 3 ? 0 : c;
     }
@@ -2279,7 +2283,7 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
 }
 
 static void cond_set_edge(uint16_t w, uint8_t *cond,
-                          const uint16_t *slots, uint32_t nslots,
+                          const FlopConstSlot *slots, uint32_t nslots,
                           const int32_t *bc_idx, uint32_t start, uint32_t end,
                           bool want_zero, int depth, const uint16_t *slot_wire) {
     if (w == WIRE_NONE || depth > 8) return;
@@ -2288,7 +2292,7 @@ static void cond_set_edge(uint16_t w, uint8_t *cond,
     const Node *n = &g_cf.nodes[w];
     if (n->op == OP_FFLOP_RD && n->imm >= 0) {
         int idx = flop_slot_index(slots, nslots, n->imm);
-        if (idx >= 0) {
+        if (idx >= 0 && w >= slots[idx].since) {
             cond[idx] = want_zero ? 1 : 2;
             /* The knowledge also describes the wire currently held in
              * the slot (same SSA value), which later blocks may read
@@ -2379,7 +2383,7 @@ static void fold_flop_consts(IPCore *core) {
         if (core->slots[n->imm].is_fp) continue;
         if (flop_slot_index(s_flop_slots, nslots, n->imm) < 0) {
             if (nslots >= MAX_LOCALS) return;
-            s_flop_slots[nslots++] = (uint16_t)n->imm;
+            s_flop_slots[nslots++].slot = (uint16_t)n->imm;
         }
     }
     if (!nslots) return;
@@ -2459,7 +2463,7 @@ static void fold_flop_consts(IPCore *core) {
     /* An incoming argument is a real value even on paths that never
      * assign it. Undef would let a conditional write win at the join. */
     for (uint32_t k = 0; k < nslots; k++)
-        if (s_flop_slots[k] < core->num_params) in_state[k].st = 2;
+        if (s_flop_slots[k].slot < core->num_params) in_state[k].st = 2;
     /* Seed entry state from constant-parameter records: parameters are
      * allocated flop slots 0..num_params-1 in order at core entry. */
     {
@@ -2725,7 +2729,10 @@ static void fold_flop_consts(IPCore *core) {
             memcpy(out, in_state + (size_t)b * nslots, nslots * sizeof(*out));
             uint8_t *cout = cond_on ? cond_out + (size_t)b * ncond : NULL;
             if (cond_on) memcpy(cout, cond_in + (size_t)b * ncond, ncond);
-            for (uint32_t k = 0; k < nslots; k++) slot_wire[k] = WIRE_NONE;
+            for (uint32_t k = 0; k < nslots; k++) {
+                slot_wire[k] = WIRE_NONE;
+                s_flop_slots[k].since = bs;
+            }
             const Node *bn2 = NULL;
             uint32_t taken_bb = UINT32_MAX;
             for (uint32_t i = bs; i < be; i++) {
@@ -2761,6 +2768,7 @@ static void fold_flop_consts(IPCore *core) {
                     slot_wire[idx] = n->in0 != WIRE_NONE ? resolve_copy(n->in0) : WIRE_NONE;
                     if (cond_on)
                         cout[idx] = cond_of_wire(n->in0, cout, s_flop_slots, nslots, bc_idx, start, end, 0);
+                    s_flop_slots[idx].since = i + 1;
                 }
             }
             if (cond_on) {
@@ -2819,6 +2827,7 @@ static void fold_flop_consts(IPCore *core) {
             if (!bb_reach[b]) continue;
             uint32_t bs = leaders[b], be = (b + 1 < nbb) ? leaders[b + 1] : end;
             memcpy(work, in_state + (size_t)b * nslots, nslots * sizeof(*work));
+            for (uint32_t k = 0; k < nslots; k++) s_flop_slots[k].since = bs;
             if (cond_on) {
                 memcpy(cond_work, cond_in + (size_t)b * ncond, ncond);
                 for (uint32_t k = 0; k < ncond; k++)
@@ -2875,6 +2884,7 @@ static void fold_flop_consts(IPCore *core) {
                         if (work[idx].st == 0) work[idx].st = 2;
                         if (cond_on)
                             cond_work[idx] = cond_of_wire(n->in0, cond_work, s_flop_slots, nslots, bc_idx, start, end, 0);
+                        s_flop_slots[idx].since = i + 1;
                     }
                 }
             }
@@ -3889,6 +3899,7 @@ const CfScratch cf_scratch_opt[] = {
     CF_SCRATCH_ENTRY(s_min_branch_pos),
     CF_SCRATCH_ENTRY(s_val_width),
     CF_SCRATCH_ENTRY(s_flop_epoch),
+    CF_SCRATCH_ENTRY(s_flop_slots),
     CF_SCRATCH_ENTRY(s_dsp_uses),
     CF_SCRATCH_ENTRY(s_dce_wr_next),
     CF_SCRATCH_ENTRY(s_dce_stack),

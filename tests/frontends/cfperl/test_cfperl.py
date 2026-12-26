@@ -1511,8 +1511,10 @@ def check(tmp):
                     'while (my $name = readdir($dir)) { $seen{$name}++; }'
                     'closedir $dir; print join("|", sort keys %seen);')
     streams(by_name, "", "|".join(sorted([".", "..", *os.listdir(entries)])), "")
-    run("guards", 'my $x=0; my $a=0 && ++$x; my $b=7 || ++$x;'
-        'my $c=$b ? ++$x : ++$x; print $a, $b, $c, $x;', "0711")
+    # The chosen arm writes both x and the expression result from one increment.
+    guards = write(tmp, "guards.pl", 'my $x=0; my $a=0 && ++$x; my $b=7 || ++$x;'
+                   'my $c=$b ? ++$x : ++$x; print $a, $b, $c, $x;')
+    streams(guards, "", "0711", "")
     streams(examples / "objects.pl", "", "Counter 13\nDoubleCounter 16\n", "")
     objects = write(tmp, "alias.pl", r"""
         package Geometry::Point;
