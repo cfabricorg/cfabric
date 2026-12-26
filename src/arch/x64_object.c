@@ -7,6 +7,7 @@
  * relocatable objects, executables and shared libraries in-process. */
 #include "cfabric_ir.h"
 #include "x64_elf.h"
+#include "x64_imports.h"
 #include "cf_names.h"
 #include "arch/object.h"
 #include "cf_elf.h"
@@ -490,13 +491,8 @@ static void x64_free_agg(X64Agg *agg) {
 }
 
 /* --- Dynamic ELF image (ET_EXEC and ET_DYN) ------------------------------ */
-typedef struct { char name[CF_IDENT_SIZE]; uint32_t got_off; } X64Import;
 typedef struct { char name[CF_IDENT_SIZE]; uint8_t is_code, is_tls, is_tbss; uint32_t offset, size, sym; } X64Export;
 
-static int x64_imp_find(const X64Import *im, uint32_t n, const char *name) {
-    for (uint32_t i = 0; i < n; i++) if (!strcmp(im[i].name, name)) return (int)i;
-    return -1;
-}
 static int x64_def_cmp(const void *a, const void *b) {
     return strcmp(((const X64Export *)a)->name, ((const X64Export *)b)->name);
 }
@@ -989,11 +985,10 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         return 1;
     }
     x64_index_symbols(agg, false);
-    X64Import *imports = calloc(512, sizeof(*imports));
-    uint32_t nimports = 0;
+    X64Imports imports = {0};
     X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
     uint32_t nexports = 0;
-    if (!imports || !exports) cf_die(0, "out of memory");
+    if (!exports) cf_die(0, "out of memory");
 
     /* Resolve code references and pointer initializers. */
     for (uint32_t i = 0; i < agg->nref; i++) {
@@ -1004,14 +999,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             r->space = agg->sym[sid].is_code ? 0 : 1;
             r->target = agg->sym[sid].offset;
         } else {
-            const char *nm = r->name;
-            int idx = x64_imp_find(imports, nimports, nm);
-            if (idx < 0) {
-                if (nimports >= 512) cf_die(0, "too many x86-64 ELF imports");
-                idx = (int)nimports++;
-                snprintf(imports[idx].name, sizeof(imports[idx].name), "%s", nm);
-            }
-            r->target = (uint32_t)idx;
+            r->target = x64_import_add(&imports, r->name);
         }
     }
     for (uint32_t i = 0; i < agg->nptr; i++) {
@@ -1038,25 +1026,15 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
                                (cf_elf_direct_entry() ? "exit" : "__libc_start_main");
     int start_idx = -1;
     if (!shared) {
-        start_idx = x64_imp_find(imports, nimports, entry_import);
-        if (start_idx < 0) {
-            if (nimports >= 512) cf_die(0, "too many x86-64 ELF imports");
-            start_idx = (int)nimports++;
-            snprintf(imports[start_idx].name, sizeof(imports[start_idx].name), "%s", entry_import);
-        }
-        if ((netbsd_entry || openbsd_entry) && x64_imp_find(imports, nimports, "exit") < 0) {
-            if (nimports >= 512) cf_die(0, "too many x86-64 ELF imports");
-            snprintf(imports[nimports++].name, CF_IDENT_SIZE, "%s", "exit");
-        }
+        start_idx = (int)x64_import_add(&imports, entry_import);
+        if (netbsd_entry || openbsd_entry) x64_import_add(&imports, "exit");
         if (dragonfly_entry) {
-            static const char *const dfimp[] = {"_rtld_call_init", "atexit", "exit"};
-            for (unsigned di = 0; di < 3; di++) {
-                if (x64_imp_find(imports, nimports, dfimp[di]) >= 0) continue;
-                if (nimports >= 512) cf_die(0, "too many x86-64 ELF imports");
-                snprintf(imports[nimports++].name, CF_IDENT_SIZE, "%s", dfimp[di]);
-            }
+            x64_import_add(&imports, "_rtld_call_init");
+            x64_import_add(&imports, "atexit");
+            x64_import_add(&imports, "exit");
         }
     }
+    uint32_t nimports = imports.count;
     uint32_t nvars = freebsd_entry ? 2u :
                      (netbsd_entry ? 3u : (dragonfly_entry ? 2u : 0u));
     uint32_t tls_align = agg->tls_align ? agg->tls_align : 1;
@@ -1112,7 +1090,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             const char *nm = r->name;
             if (openbsd_exe) {
                 fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", nm);
-                free(tls_rels); free(imports); free(exports);
+                free(tls_rels); free(exports);
                 return 1;
             }
             uint32_t idx = UINT32_MAX;
@@ -1206,7 +1184,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
 
     bool add_libm = false;
     for (uint32_t i = 0; i < nimports; i++)
-        if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
+        if (cf_elf_symbol_needs_libm(imports.names[i])) { add_libm = true; break; }
     const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
     add_libm = libm_name != NULL;
     const char *libc_name = cf_elf_libc_soname();
@@ -1249,7 +1227,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t libm_needed_off = add_libm ? x64_string(&dynstr, libm_name) : 0;
     uint32_t soname_off = shared ? x64_string(&dynstr, soname_s) : 0;
     for (uint32_t i = 0; i < nimports; i++)
-        imp_name_off[i] = x64_string(&dynstr, imports[i].name);
+        imp_name_off[i] = x64_string(&dynstr, imports.names[i]);
     for (uint32_t i = 0; i < nexports; i++)
         exp_name_off[i] = x64_string(&dynstr, exports[i].name);
     for (uint32_t i = 0; i < nvars; i++)
@@ -1280,7 +1258,6 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
 
     uint32_t data_off_file = x64align(rx_end, X64_ELF_PAGE);
     uint32_t got_off = x64align(agg->data_len, 8);
-    for (uint32_t i = 0; i < nimports; i++) imports[i].got_off = i * 8u;
     uint32_t exvars_off = x64align(got_off + got_size, 8);
     uint32_t tls_place_align = tls_align > 8 ? tls_align : 8;
     uint32_t tls_rel = x64align(exvars_off + nvars * 8u, tls_place_align);
@@ -1394,7 +1371,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         else if (r->space == 2) target_va = const_va + r->target;
         else {
             if (r->target >= nimports) return 1;
-            target_va = got_va + imports[r->target].got_off;
+            target_va = got_va + r->target * 8u;
             got = true;
         }
         uint8_t *loc = file + text_off + r->off;
@@ -1471,7 +1448,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x44; e[w++] = 0x89; e[w++] = 0xD7; /* mov edi,r10d */
             e[w++] = 0x4C; e[w++] = 0x89; e[w++] = 0xC9; /* mov rcx,r9 */
             e[w++] = 0x49; e[w++] = 0xB8; x64put64(e + w, main_va); w += 8;
-            uint64_t slot_va = got_va + imports[start_idx].got_off;
+            uint64_t slot_va = got_va + start_idx * 8u;
             uint32_t disp = (uint32_t)(slot_va - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0xCC;
@@ -1506,7 +1483,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[jnz_at + 1] = (uint8_t)(w - (jnz_at + 2u));
             e[w++] = 0x49; e[w++] = 0xBB; x64put64(e + w, exvars_va + 8u); w += 8;
             e[w++] = 0x49; e[w++] = 0x89; e[w++] = 0x03; /* mov [__progname],rax */
-            uint64_t init_slot = got_va + imports[start_idx].got_off;
+            uint64_t init_slot = got_va + start_idx * 8u;
             uint32_t disp = (uint32_t)(init_slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x44; e[w++] = 0x89; e[w++] = 0xF7; /* mov edi,r14d */
@@ -1515,8 +1492,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x49; e[w++] = 0xB8; x64put64(e + w, main_va); w += 8;
             e[w++] = 0x41; e[w++] = 0xFF; e[w++] = 0xD0; /* call r8 */
             e[w++] = 0x89; e[w++] = 0xC7; /* mov edi,eax */
-            int exit_idx = x64_imp_find(imports, nimports, "exit");
-            uint64_t exit_slot = got_va + imports[exit_idx].got_off;
+            int exit_idx = x64_import_find(&imports, "exit");
+            uint64_t exit_slot = got_va + exit_idx * 8u;
             disp = (uint32_t)(exit_slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x0F; e[w++] = 0x0B;
@@ -1542,7 +1519,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x4C; e[w++] = 0x89; e[w++] = 0xF7; /* mov rdi,r14 */
             e[w++] = 0x4C; e[w++] = 0x89; e[w++] = 0xFE; /* mov rsi,r15 */
             e[w++] = 0x48; e[w++] = 0x89; e[w++] = 0xDA; /* mov rdx,rbx */
-            uint64_t csu_slot = got_va + imports[start_idx].got_off;
+            uint64_t csu_slot = got_va + start_idx * 8u;
             uint32_t disp = (uint32_t)(csu_slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x48; e[w++] = 0x8B; e[w++] = 0x10; /* mov rdx,[rax] */
@@ -1551,8 +1528,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x49; e[w++] = 0xB8; x64put64(e + w, main_va); w += 8;
             e[w++] = 0x41; e[w++] = 0xFF; e[w++] = 0xD0; /* call r8 */
             e[w++] = 0x89; e[w++] = 0xC7; /* mov edi,eax */
-            int exit_idx = x64_imp_find(imports, nimports, "exit");
-            uint64_t exit_slot = got_va + imports[exit_idx].got_off;
+            int exit_idx = x64_import_find(&imports, "exit");
+            uint64_t exit_slot = got_va + exit_idx * 8u;
             disp = (uint32_t)(exit_slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x0F; e[w++] = 0x0B;
@@ -1560,12 +1537,12 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x48; e[w++] = 0x83; e[w++] = 0xE4; e[w++] = 0xF0; /* and rsp,-16 */
             e[w++] = 0x57; /* push rdi (ap) */
             e[w++] = 0x56; /* push rsi (cleanup) */
-            int init_tls_idx = x64_imp_find(imports, nimports, "_init_tls");
-            uint64_t slot = got_va + imports[init_tls_idx].got_off;
+            int init_tls_idx = x64_import_find(&imports, "_init_tls");
+            uint64_t slot = got_va + init_tls_idx * 8u;
             uint32_t disp = (uint32_t)(slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
-            int rtld_idx = x64_imp_find(imports, nimports, "_rtld_call_init");
-            slot = got_va + imports[rtld_idx].got_off;
+            int rtld_idx = x64_import_find(&imports, "_rtld_call_init");
+            slot = got_va + rtld_idx * 8u;
             disp = (uint32_t)(slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             if (agg->ninits) {
@@ -1584,8 +1561,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x4C; e[w++] = 0x8D; e[w++] = 0x68; e[w++] = 0x08; /* lea r13,[rax+8] */
             e[w++] = 0x4A; e[w++] = 0x8D; e[w++] = 0x74; e[w++] = 0xE0; e[w++] = 0x10; /* lea r14,[rax+r12*8+16] */
             e[w++] = 0x48; e[w++] = 0x89; e[w++] = 0xDF; /* mov rdi,rbx */
-            int atx_idx = x64_imp_find(imports, nimports, "atexit");
-            slot = got_va + imports[atx_idx].got_off;
+            int atx_idx = x64_import_find(&imports, "atexit");
+            slot = got_va + atx_idx * 8u;
             disp = (uint32_t)(slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x44; e[w++] = 0x89; e[w++] = 0xE7; /* mov edi,r12d */
@@ -1594,8 +1571,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x49; e[w++] = 0xB8; x64put64(e + w, main_va); w += 8;
             e[w++] = 0x41; e[w++] = 0xFF; e[w++] = 0xD0; /* call r8 */
             e[w++] = 0x89; e[w++] = 0xC7; /* mov edi,eax */
-            int exit_idx = x64_imp_find(imports, nimports, "exit");
-            slot = got_va + imports[exit_idx].got_off;
+            int exit_idx = x64_import_find(&imports, "exit");
+            slot = got_va + exit_idx * 8u;
             disp = (uint32_t)(slot - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x0F; e[w++] = 0x0B;
@@ -1615,7 +1592,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             x64put32(e + w, (uint32_t)(int64_t)(main_va - (entry_va + w + 4u)));
             w += 4;
             e[w++] = 0x89; e[w++] = 0xC7; /* mov edi,eax */
-            uint64_t slot_va = got_va + imports[start_idx].got_off;
+            uint64_t slot_va = got_va + start_idx * 8u;
             uint32_t disp = (uint32_t)(slot_va - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x0F; e[w++] = 0x0B;
@@ -1636,7 +1613,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             e[w++] = 0x31; e[w++] = 0xC9; /* xor ecx,ecx */
             e[w++] = 0x45; e[w++] = 0x31; e[w++] = 0xC0;
             e[w++] = 0x45; e[w++] = 0x31; e[w++] = 0xC9;
-            uint64_t slot_va = got_va + imports[start_idx].got_off;
+            uint64_t slot_va = got_va + start_idx * 8u;
             uint32_t disp = (uint32_t)(slot_va - (entry_va + w + 6u));
             e[w++] = 0xFF; e[w++] = 0x15; x64put32(e + w, disp); w += 4;
             e[w++] = 0x0F; e[w++] = 0x0B;
@@ -1696,7 +1673,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
-        const char *nm = idx <= nimports ? imports[idx - 1].name
+        const char *nm = idx <= nimports ? imports.names[idx - 1]
                          : idx <= nimports + nexports ? exports[idx - 1 - nimports].name
                          : idx <= nimports + nexports + nvars ? var_names[idx - 1 - nimports - nexports]
                          : tls_imports[idx - 1 - nimports - nexports - nvars].name;
@@ -1721,7 +1698,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     uint32_t ridx = 0;
     for (uint32_t i = 0; i < nimports; i++, ridx++) {
         uint8_t *r = file + rela_off + ridx * 24u;
-        x64put64(r, got_va + imports[i].got_off);
+        x64put64(r, got_va + i * 8u);
         x64put64(r + 8, ((uint64_t)(i + 1) << 32) | 6u); /* R_X86_64_GLOB_DAT */
     }
     if (shared) {
@@ -1851,7 +1828,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
     free(file); free(dynstr.data); free(imp_name_off); free(exp_name_off);
-    free(imports); free(exports); free(tls_imports); free(tls_rels); free(tls_name_off);
+    free(exports); free(tls_imports); free(tls_rels); free(tls_name_off);
     free(local_name_off); free(agg_dynsym); free(local_tls_syms);
     if (!ok) {
         fprintf(stderr, "cfabric: cannot write '%s'\n", path);
@@ -2608,16 +2585,16 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         if (!s->is_tls) continue;
         s->tlv_off = ntls++ * 24u;
     }
-    X64Import *imports = calloc(512, sizeof(*imports));
+    X64Imports imports = {0};
     X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
-    uint32_t nimports = 0, nexports = 0;
-    if (!imports || !exports) cf_die(0, "out of memory");
+    uint32_t nexports = 0;
+    if (!exports) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
         if (r->space != 3) continue;
         int sid = x64_lookup(agg, r->name);
         if (!mo_check_tls_target(agg, sid, r->name, r->tls)) {
-            free(imports); free(exports);
+            free(exports);
             return 1;
         }
         if (r->tls) {
@@ -2627,34 +2604,21 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
             continue;
         }
         if (sid >= 0) { r->space = agg->sym[sid].is_code ? 0 : 1; r->target = agg->sym[sid].offset; }
-        else {
-            int idx = x64_imp_find(imports, nimports, r->name);
-            if (idx < 0) {
-                idx = (int)nimports++;
-                snprintf(imports[idx].name, sizeof(imports[idx].name), "%s", r->name);
-            }
-            r->target = (uint32_t)idx;
-        }
+        else r->target = x64_import_add(&imports, r->name);
     }
     for (uint32_t i = 0; i < agg->nptr; i++) {
         X64Ptr *p = &agg->ptr[i];
         if (p->space != 3) continue;
         int sid = x64_lookup(agg, p->name);
         if (!mo_check_tls_target(agg, sid, p->name, false)) {
-            free(imports); free(exports);
+            free(exports);
             return 1;
         }
         if (sid >= 0) { p->space = agg->sym[sid].is_code ? 0 : 1; p->target = agg->sym[sid].offset; }
         else { fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in Mach-O\n", p->name); return 1; }
     }
-    int exit_imp = -1;
-    if (!dylib) {
-        exit_imp = x64_imp_find(imports, nimports, "exit");
-        if (exit_imp < 0) {
-            exit_imp = (int)nimports++;
-            snprintf(imports[exit_imp].name, sizeof(imports[exit_imp].name), "exit");
-        }
-    }
+    int exit_imp = dylib ? -1 : (int)x64_import_add(&imports, "exit");
+    uint32_t nimports = imports.count;
     for (uint32_t i = 0; i < agg->nsym; i++) {
         if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
         if (!strncmp(agg->sym[i].name, "cf.", 3) || !strncmp(agg->sym[i].name, ".L", 2)) continue;
@@ -2705,7 +2669,7 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     MoBuf bind = {0}, rebase = {0};
     for (uint32_t i = 0; i < nimports; i++) {
         char sym[CF_IDENT_SIZE + 2];
-        snprintf(sym, sizeof(sym), "_%s", imports[i].name);
+        snprintf(sym, sizeof(sym), "_%s", imports.names[i]);
         mo_u8(&bind, 0x11); mo_u8(&bind, 0x40);
         mo_buf(&bind, sym, strlen(sym) + 1);
         mo_u8(&bind, 0x51); mo_u8(&bind, (uint8_t)(0x70 | (data_seg & 0xf)));
@@ -2777,7 +2741,7 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     }
     for (uint32_t i = 0; i < nimports; i++) {
         char nm[CF_IDENT_SIZE + 2];
-        snprintf(nm, sizeof(nm), "_%s", imports[i].name);
+        snprintf(nm, sizeof(nm), "_%s", imports.names[i]);
         uint32_t sx = (uint32_t)strtab.len;
         mo_buf(&strtab, nm, strlen(nm) + 1);
         undef_idx[i] = nexports + i;
@@ -2966,7 +2930,7 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
     FILE *out = fopen(path, "wb");
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size && fclose(out) == 0;
     if (!ok) fprintf(stderr, "cfabric: cannot write '%s'\n", path);
-    free(file); free(imports); free(exports); free(rebase.p); free(bind.p); free(exptrie.p);
+    free(file); free(exports); free(rebase.p); free(bind.p); free(exptrie.p);
     free(nlist.p); free(strtab.p); free(indirect.p); free(undef_idx); free(rebase_offs);
     return ok ? 0 : 1;
 }
