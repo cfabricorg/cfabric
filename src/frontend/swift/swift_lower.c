@@ -728,6 +728,11 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_emit_printf(p, "", t->kind == SW_T_UINT64 ? "%llu" : "%lld", value.w[0]);
         return;
     }
+    if (t->kind == SW_T_UUID) {
+        sw_print_value(p, SW_TYPE_STRING, sw_uuid_string(p, value, line), line);
+        return;
+    }
+    if (t->kind == SW_T_LOCK) sw_die(line, "cannot print an NSLock");
     if (t->kind == SW_T_CLASS)
         sw_die(line, "print of a class is not in the subset");
     if (t->kind == SW_T_ACTOR)

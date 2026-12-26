@@ -50,7 +50,7 @@ typedef struct {
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
-    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID
 } SwTKind;
 
 
@@ -709,6 +709,7 @@ int sw_parse_generic_type_args(SwiftParser *p, SwGenericType *gt, int line);
 void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound, int *types, int ntypes, char tnames[SW_MAX_GEN_PARAMS][48], const char *name, int line);
 SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
+SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line);
 SwVal sw_primary(SwiftParser *p);
 SwVal sw_postfix(SwiftParser *p);
 SwVal sw_unary(SwiftParser *p);

@@ -1138,6 +1138,40 @@ static SwVal sw_random_bytes(SwiftParser *p, int line) {
     return status;
 }
 
+/* Keep UUIDs as two value words. Darwin's uuid routines take byte buffers. */
+static uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes) {
+    uint32_t off = p->core->local_mem_bytes;
+    p->core->local_mem_bytes += (bytes + 7u) & ~7u;
+    return sw_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
+}
+
+static SwVal sw_make_uuid(SwiftParser *p, int line) {
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    uint16_t addr = sw_stack_buffer(p, 16);
+    sw_extern_call(p, "uuid_generate_random", (CType){.base = TY_VOID}, &addr, 1, &ptr, line);
+    SwVal uuid = {.type = sw_type_intern(p, SW_T_UUID, 0, 0), .n = 2};
+    for (int i = 0; i < 2; i++)
+        uuid.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, i * 8);
+    return uuid;
+}
+
+SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line) {
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    CType types[] = {ptr, ptr};
+    uint16_t args[] = {sw_stack_buffer(p, 16), sw_stack_buffer(p, 37)};
+    for (int i = 0; i < 2; i++)
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), args[0], WIRE_NONE, uuid.w[i], i * 8);
+    sw_extern_call(p, "uuid_unparse_upper", (CType){.base = TY_VOID}, args, 2, types, line);
+    SwVal result = {.type = SW_TYPE_STRING, .n = 2};
+    result.w[0] = sw_glob_addr(sw_string_alloc_site(p, 36, "UUID string", line));
+    result.w[1] = sw_const(36);
+    for (int i = 0; i < 36; i++) {
+        uint16_t ch = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), args[1], WIRE_NONE, WIRE_NONE, i);
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), result.w[0], WIRE_NONE, ch, i * 8);
+    }
+    return result;
+}
+
 /* A lock lives at a stable, zero-initialized address in the object arena.
  * Copies of the Swift reference continue to use the same Darwin lock. */
 static SwVal sw_lock_method(SwiftParser *p, uint16_t addr, const char *name, int line) {
@@ -1387,6 +1421,10 @@ SwVal sw_primary(SwiftParser *p) {
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, sline);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
+            sw_expect_sym(p, ")");
+            return sw_make_uuid(p, line);
+        }
         if (p->imports_foundation && !strcmp(tok.text, "NSLock") &&
             p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             sw_expect_sym(p, "(");
@@ -1624,6 +1662,10 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID && !strcmp(field, "uuidString")) {
+            v = sw_uuid_string(p, v, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK) {
             v = sw_lock_method(p, v.w[0], field, line);
             continue;
@@ -2103,6 +2145,13 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
             return r;
         }
         sw_die(line, "invalid comparison between optional and non-optional");
+    }
+    if (is_eq && left.type >= 0 && left.type == right.type && p->types[left.type].kind == SW_T_UUID) {
+        SwVal result = {.type = SW_TYPE_BOOL, .n = 1};
+        uint16_t eq = sw_equal_value_wire(p, left.type, left, right, line);
+        result.w[0] = !strcmp(op, "==") ? eq :
+            sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, eq, WIRE_NONE, WIRE_NONE, 0);
+        return result;
     }
     int is_arith = !strcmp(op, "+") || !strcmp(op, "-") || !strcmp(op, "*") ||
                    !strcmp(op, "/") || !strcmp(op, "%");

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 from swift_fixtures import fixture_path, load_s2_cases
@@ -194,6 +195,23 @@ print(left.read())
             r = compiler("-o", exe, swift)
             assert r.returncode == 0, r.stderr
             assert subprocess.check_output([exe], timeout=10) == b"false\n42\ntrue\n7\n"
+            swift.write_text("""import Foundation
+func generate() -> UUID { return UUID() }
+let x = generate()
+let y = generate()
+print(x)
+print(x.uuidString)
+print(y)
+print(x == x)
+print(x != y)
+""")
+            r = compiler(swift)
+            assert r.returncode == 0, r.stderr
+            x, copy, y, equal, different = r.stdout.splitlines()
+            assert x == copy and x != y and equal == different == "true", r.stdout
+            for value in (x, y):
+                parsed = uuid.UUID(value)
+                assert parsed.version == 4 and str(parsed).upper() == value, value
             sample = ROOT / "examples" / "swift"
             dice = sample / "dice.swift"
             r = compiler(dice)

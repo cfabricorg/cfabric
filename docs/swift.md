@@ -57,6 +57,8 @@ The macOS `NSLock` subset uses a zero-initialized Darwin unfair lock in
 CFabric's bounded object arena. It supports `lock()`, `unlock()`, `try()`
 and `withLock { expression }` for one nonthrowing expression. This reference
 is internal to CFabric and cannot be passed to Objective-C as an NSLock.
+`UUID()` generates a version 4 value with Darwin's UUID routines. UUIDs
+support equality, printing and the uppercase `uuidString` property.
 Other Foundation types such as `URL`, `Data` and `Date` remain unsupported.
 
 Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.

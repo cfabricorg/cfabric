@@ -21,6 +21,8 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 int sw_type_lookup(SwiftParser *p, const char *name, int line) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
+    if (p->imports_foundation && !strcmp(name, "UUID"))
+        return sw_type_intern(p, SW_T_UUID, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSLock"))
         return sw_type_intern(p, SW_T_LOCK, 0, 0);
     if (!strcmp(name, "UInt64")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
@@ -56,7 +58,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE) return 2;
-    if (t->kind == SW_T_STRING) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID) return 2;
     return 1;
 }
 
@@ -790,6 +792,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");
+    else if (ty->kind == SW_T_UUID) snprintf(out, cap, "UUID");
     else if (ty->kind == SW_T_LOCK) snprintf(out, cap, "NSLock");
     else if (ty->kind == SW_T_ARRAY) snprintf(out, cap, "[Int]");
     else if (ty->kind == SW_T_OPTIONAL) {
