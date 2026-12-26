@@ -110,7 +110,7 @@ def compare_json_payloads(sources, tmp):
     end = source.index("\n  public init(", start)
     # Isolate the original case list from the custom encoder and decoder.
     main = tmp / "main.swift"
-    main.write_text("enum JSONValue {\n" + source[start:end] + """}
+    main.write_text("enum JSONValue: Equatable {\n" + source[start:end] + """}
 func total(_ value: JSONValue) -> Int {
     switch value {
     case .integer(let n): return n
@@ -128,11 +128,16 @@ func total(_ value: JSONValue) -> Int {
 let row = JSONValue.array([.integer(20), .null, .integer(1)])
 let table = JSONValue.object(["row": row, "n": .integer(10)])
 print(total(.array([row, table, .array([])])))
+let reversed = JSONValue.object(["n": .integer(10), "row": .array([.integer(20), .null, .integer(1)])])
+print(table == reversed, table != row)
+print(table == .object(["n": .integer(10), "row": .array([.integer(21), .null, .integer(1)])]))
+print(JSONValue.number(0.0) == JSONValue.number(-0.0))
+print(JSONValue.array([table, .string("abc")]) == .array([reversed, .string("abc")]))
 """)
     reference, result = compare_output(main, tmp, "json-payloads")
-    if result != reference or result != ["52"]:
+    if result != reference or result != ["52", "true true", "false", "true", "true"]:
         raise SystemExit(f"JSONValue traversal mismatch: expected {reference!r}, got {result!r}")
-    print("JSONValue cases with a recursive traversal matched swiftc", flush=True)
+    print("JSONValue recursive traversal and equality matched swiftc", flush=True)
 
 
 def compare_provider_models(sources, tmp):

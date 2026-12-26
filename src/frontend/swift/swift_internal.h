@@ -248,7 +248,6 @@ typedef struct {
     SwInitializer *raw_init;
     SwFunc *description_getter;
     unsigned equality_core;
-    int emitting_equality;
     int pending_layout, laying_out;
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers, *string_literal_init;
@@ -298,7 +297,7 @@ typedef struct {
     int has_payload;
     int payload_nvals;
     int string_raw, coding_key, codable, equatable, decl_line;
-    int emitting_print, emitting_equality;
+    int emitting_print;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
@@ -494,6 +493,8 @@ typedef struct {
     char entry_name[SW_FUNCTION_NAME_SIZE];
     int type_count;
     int pending_dict_line[SW_MAX_TYPES];
+    int equality_core[SW_MAX_TYPES]; /* 0 unused, -1 expanding, positive core ID */
+    int equality_count, pending_equality[SW_MAX_TYPES];
     SwType types[SW_MAX_TYPES];
     int struct_count;
     SwStruct *structs;
@@ -855,6 +856,7 @@ SwVal sw_task_value(SwiftParser *p, SwStaticLet *item, int bind, int line);
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line);
 SwVal sw_resume(SwiftParser *p, SwVal handle, int line);
 SwVal sw_unary(SwiftParser *p);
+void sw_emit_equalities(SwiftParser *p);
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line);
 SwVal sw_date_now(SwiftParser *p, int line);
 SwVal sw_date_init(SwiftParser *p, int line);

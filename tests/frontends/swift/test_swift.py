@@ -808,10 +808,34 @@ print(tokens == [Token.text("two"), Token.number(2)])
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "42\ntrue\nfalse\n", (r.stdout, r.stderr)
-    for expr in ("tree", "tree == tree"):
-        bad = source.replace("enum Tree {", "enum Tree: Equatable {") + "print(" + expr + ")"
-        r = compiler("--lang=swift", "-e", bad)
-        assert r.returncode != 0 and "recursive enum" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", source + "print(tree)")
+    assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
+
+
+def check_recursive_equality():
+    source = """enum Tree: Equatable {
+    case leaf(Int)
+    case branch([Tree])
+}
+func build(_ n: Int, _ value: Int) -> Tree {
+    if n == 0 { return .leaf(value) }
+    return .branch([.leaf(n), build(n - 1, value)])
+}
+let a = build(32, 1)
+print(a == build(32, 1), a != build(32, 2), a == build(31, 1))
+struct Node: Equatable { let children: [String: Node] }
+let leaf = Node(children: [:])
+let tree = Node(children: ["a": leaf])
+print(tree == Node(children: ["a": leaf]), tree != leaf)
+"""
+    expected = "true true false\ntrue true\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "tree"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
 def check_enum_defaults():
@@ -2511,6 +2535,7 @@ print(x != y)
 def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
+    check_recursive_equality()
     check_enum_defaults()
     check_struct_capacity()
     check_function_capacity()

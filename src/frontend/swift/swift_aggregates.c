@@ -1259,7 +1259,7 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
 /* S12: structural equality for nested optionals, with content comparison at
  * String/[Int] leaves. A value is equal when both tags are absent, or both
  * are present and the payloads compare equal recursively. */
-uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
+static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
                                     int line) {
     if (type == SW_TYPE_DOUBLE || p->types[type].kind == SW_T_DATE) {
         uint16_t lhs = sw_double_bits(p, a.w[0], 1);
@@ -1302,9 +1302,6 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     if (sw_is_enum(p, type) && p->enums[p->types[type].ref].has_payload) {
         SwEnum *en = &p->enums[p->types[type].ref];
         if (!en->equatable) sw_die(line, "enum payload comparison requires Equatable");
-        if (en->emitting_equality)
-            sw_die(line, "recursive enum equality is unsupported for '%s'", en->name);
-        en->emitting_equality = 1;
         /* Only the selected case has valid payload words. In particular a
          * string address can overlap an integer in a different case. */
         unsigned result = sw_new_slot(p->core);
@@ -1333,7 +1330,6 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
         }
         sw_write_slot(result, sw_const(1));
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        en->emitting_equality = 0;
         return sw_read_slot(result);
     }
     if (sw_is_struct(p, type) && p->structs[p->types[type].ref].equatable) {
@@ -1348,8 +1344,6 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
             }
             return sw_call_flat(p, sd->equality_core, args, 2 * a.n, SW_TYPE_BOOL, NULL, 0, line).w[0];
         }
-        if (sd->emitting_equality) sw_die(line, "recursive struct equality is unsupported");
-        sd->emitting_equality = 1;
         uint16_t eq = sw_const(1);
         for (int i = 0; i < sd->nfields; i++) {
             int ft = sd->fields[i].type, n = sw_type_nvals(p, ft);
@@ -1361,7 +1355,6 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
             uint16_t same = sw_equal_value_wire(p, ft, x, y, line);
             eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, same, WIRE_NONE, 0);
         }
-        sd->emitting_equality = 0;
         return eq;
     }
     if (p->types[type].kind == SW_T_URL) {
@@ -1386,6 +1379,67 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     return eq;
 }
 
+
+/* Inline ordinary comparisons. When a collection leads back to a type
+ * already being expanded, call a shared comparison function for that type.
+ * Its body must be emitted after the caller's contiguous node range. */
+uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b, int line) {
+    if (!sw_is_enum(p, type) && !sw_is_struct(p, type))
+        return sw_equal_body(p, type, a, b, line);
+    int *core = &p->equality_core[type];
+    if (!*core) {
+        *core = -1;
+        uint16_t result = sw_equal_body(p, type, a, b, line);
+        if (*core == -1) *core = 0;
+        return result;
+    }
+    int n = sw_type_nvals(p, type);
+    if (a.n != n || b.n != n || 2 * n > MAX_CALL_ARGS)
+        sw_die(line, "invalid operands for recursive equality");
+    if (*core == -1) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many comparison functions");
+        *core = (int)g_cf.core_count++;
+        p->pending_equality[p->equality_count++] = type;
+    }
+    uint16_t args[2 * SW_MAX_WIRES];
+    for (int i = 0; i < n; i++) {
+        args[i] = a.w[i];
+        args[n+i] = b.w[i];
+    }
+    return sw_call_flat(p, *core, args, 2*n, SW_TYPE_BOOL, NULL, 0, line).w[0];
+}
+
+void sw_emit_equalities(SwiftParser *p) {
+    IPCore *saved = p->core;
+    for (int i = 0; i < p->equality_count; i++) {
+        int type = p->pending_equality[i];
+        SwType t = p->types[type];
+        int line = t.kind == SW_T_ENUM ? p->enums[t.ref].decl_line : p->structs[t.ref].decl_line;
+        int n = sw_type_nvals(p, type);
+        IPCore *core = &g_cf.cores[p->equality_core[type]];
+        cf_reset_core(core);
+        snprintf(core->name, sizeof(core->name), "__swift_equal_%d", type);
+        core->is_static = core->is_defined = true;
+        core->ret_type = (CType){.base = TY_I64};
+        core->num_params = (uint8_t)(2*n);
+        core->param_offset = cf_reserve_param_types(core->num_params);
+        for (int j = 0; j < 2*n; j++) {
+            g_cf.param_types[core->param_offset+j] = (CType){.base = TY_I64};
+            (void)sw_new_slot(core);
+        }
+        p->core = core;
+        core->start_node = g_cf.node_count;
+        SwVal a = {.type = type, .n = n}, b = a;
+        for (int j = 0; j < n; j++) {
+            a.w[j] = sw_read_slot(j);
+            b.w[j] = sw_read_slot(n+j);
+        }
+        uint16_t equal = sw_equal_body(p, type, a, b, line);
+        sw_node(OP_RET, 0, 0, equal, WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+    }
+    p->core = saved;
+}
 
 /* Dictionaries use a base/count pair over immutable, interleaved key/value
  * words. A write publishes a new block so copies remain independent. */

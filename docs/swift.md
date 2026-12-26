@@ -587,7 +587,8 @@ S2 additions:
   `count`, `isEmpty`, iteration and equality for equatable elements. An enum
   can contain an array of its own type, such as `case branch([Tree])`.
   Recursive enum values support traversal through pattern matching.
-  Printing and synthesized comparisons of recursive enums are unsupported.
+  Synthesized equality for recursive enums and structs follows nested arrays
+  and dictionaries at runtime. Printing recursive enums is unsupported.
   A typed empty array can use `[]`. Only integer arrays support mutation.
 - arrays (S6a/S6b/S6c/S6d/S6e/S6f): bounded `[Int]` values, array literals such as
   `[1, 2, 3]`, explicit `[Int]` annotations, `.count`, dynamic subscript reads
