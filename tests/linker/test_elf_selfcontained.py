@@ -407,6 +407,9 @@ def check_hidden_exports():
             for flags in ([], ["--link"]):
                 subprocess.check_call([CF, "--target=" + target, *flags, "-shared", "-o", lib, src])
                 names = subprocess.check_output([readelf, "--dyn-syms", lib], text=True).split()
+                if not names:
+                    # GNU readelf needs the dynamic table for sectionless images.
+                    names = subprocess.check_output([readelf, "-Ds", lib], text=True).split()
                 assert "public_fn" in names and "secret" not in names and "hidden_data" not in names, names
 
 
