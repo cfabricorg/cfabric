@@ -207,7 +207,7 @@ static Value default_value(Lower *l, Type t) {
         if (record(l, t)) {
             Wire dest = frame(l, t);
             copy_bytes(dest, WIRE_NONE, layout(l, t).size);
-            store(scalar(RS_TY_I32), dest, 0, num(vid));
+            tag_store(l, dest, t, num(vid));
             return value(t, dest);
         }
         return value(t, num(vid));
@@ -540,7 +540,7 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
                 if (pt.kind == a.type.kind &&
                     (pt.kind < RS_TY_STRUCT || pt.id == a.type.id)) {
                     Wire dest = frame(l, t);
-                    store(scalar(RS_TY_I32), dest, 0, num(sv));
+                    tag_store(l, dest, t, num(sv));
                     put(l, dest, layout(l, t).offsets[0],
                         convert(l, pt, a));
                     return value(t, dest);
@@ -575,8 +575,39 @@ static Value typed_expr(Lower *l, const RsExpr *e, Type t) {
     return convert(l, t, ev);
 }
 
+/* Discriminant scalar type for a payload enum: repr type if given,
+ * else the smallest unsigned type fitting the variant count
+ * (matching the layout computation in lower.c). */
+static Type enum_discr_type_ed(Lower *l, const RsEnumDef *ed) {
+    (void)l;
+    if (!ed) return scalar(RS_TY_I32);
+    if (!rs_type_is_unresolved(ed->repr_int_type))
+        return scalar(ed->repr_int_type);
+    size_t vc = ed->variant_count;
+    return scalar(vc <= 256 ? RS_TY_U8 : vc <= 65536 ? RS_TY_U16 : RS_TY_U32);
+}
+
+static Type enum_discr_type(Lower *l, Type t) {
+    if (t.kind != RS_TY_ENUM || t.id < 0 ||
+        (size_t)t.id >= l->mod->enum_count)
+        return scalar(RS_TY_I32);
+    return enum_discr_type_ed(l, &l->mod->enums[t.id]);
+}
+
+static void tag_store_ed(Lower *l, Wire dest, const RsEnumDef *ed, Wire v) {
+    store(enum_discr_type_ed(l, ed), dest, 0, v);
+}
+
 static Wire tag(Lower *l, Value v) {
-    return record(l, v.type) ? load(scalar(RS_TY_I32), v.w, 0) : v.w;
+    return record(l, v.type) ? load(enum_discr_type(l, v.type), v.w, 0) : v.w;
+}
+
+static void tag_store(Lower *l, Wire dest, Type et, Wire v) {
+    if (et.kind == RS_TY_ENUM && et.id >= 0 &&
+        (size_t)et.id < l->mod->enum_count)
+        tag_store_ed(l, dest, &l->mod->enums[et.id], v);
+    else
+        store(scalar(RS_TY_I32), dest, 0, v);
 }
 static Value payload(Lower *l, Value v, int variant) {
     const RsEnumVariant *ev = &l->mod->enums[v.type.id].variants[variant];
@@ -1540,13 +1571,13 @@ static Value path_expr(Lower *l, const RsExpr *e) {
             copy_bytes(dest, WIRE_NONE, layout(l, t).size);
             unsigned is_ok = label(), done = label();
             branch(OP_BRNZ, ok, is_ok);
-            store(scalar(RS_TY_I32), dest, 0, num(err_v));
+            tag_store(l, dest, t, num(err_v));
             if (err_v >= 0 && ed->variants[err_v].has_payload)
                 put(l, dest, layout(l, t).offsets[0],
                     default_value(l, variant_type(&ed->variants[err_v])));
             jump(done);
             mark(is_ok);
-            store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+            tag_store(l, dest, t, num(ok_v));
             if (ok_v >= 0 && ed->variants[ok_v].has_payload)
                 put(l, dest, layout(l, t).offsets[0],
                     convert(l, variant_type(&ed->variants[ok_v]), a));
@@ -1564,7 +1595,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         const RsEnumDef *ed = &l->mod->enums[t.id];
         int okv = rs_find_enum_variant(ed, "Ok", 2);
         Wire dest = frame(l, t);
-        store(scalar(RS_TY_I32), dest, 0, num(okv));
+        tag_store(l, dest, t, num(okv));
         Type pt = variant_type(&ed->variants[okv]);
         put(l, dest, layout(l, t).offsets[0], default_value(l, pt));
         return value(t, dest);
@@ -1609,7 +1640,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
                 }
             }
             Wire dest = frame(l, t);
-            store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+            tag_store(l, dest, t, num(ok_v));
             put(l, dest, layout(l, t).offsets[0], value(at, arr));
             return value(t, dest);
         }
@@ -1670,7 +1701,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
     if (vid < 0) return default_value(l, t);
     if (!ed->has_any_payload) return value(t, num(vid));
     Wire dest = frame(l, t);
-    store(scalar(RS_TY_I32), dest, 0, num(vid));
+    tag_store(l, dest, t, num(vid));
     const RsEnumVariant *v = &ed->variants[vid];
     bool payload_struct = v->has_payload && v->payload_type == RS_TY_STRUCT &&
                           v->payload_struct_id >= 0 &&
@@ -1831,11 +1862,11 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
                     unsigned iserr9 = label(), end99 = label();
                     branch(OP_BRNZ, cmp(CC_NE, consumed9, s.hi), iserr9);
                     branch(OP_BRZ, consumed9, iserr9);
-                    store(scalar(RS_TY_I32), dest9, 0, num(okv));
+                    tag_store(l, dest9, t, num(okv));
                     put(l, dest9, (int)lr9.offsets[0], convert(l, pt, value(scalar(RS_TY_F64), dv9)));
                     jump(end99);
                     mark(iserr9);
-                    store(scalar(RS_TY_I32), dest9, 0, num(errv));
+                    tag_store(l, dest9, t, num(errv));
                     {
                         unsigned esz9 = layout(l, variant_type(&ped->variants[errv])).size;
                         for (unsigned off9 = 0; off9 < esz9; off9 += 8)
@@ -1924,7 +1955,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
                     unsigned iserr = label(), end9 = label();
                     branch(OP_BRNZ, cmp(CC_NE, load(scalar(RS_TY_U64), errw, 0), num(0)), iserr);
                     branch(OP_BRZ, load(scalar(RS_TY_U64), anyw, 0), iserr);
-                    store(scalar(RS_TY_I32), dest, 0, num(okv));
+                    tag_store(l, dest, t, num(okv));
                     {
                         Wire accv = load(scalar(RS_TY_U64), accw, 0);
                         Wire signed9 = mux(load(scalar(RS_TY_U64), negw, 0), op2(OP_SUB, num(0), accv), accv);
@@ -1933,7 +1964,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
                     }
                     jump(end9);
                     mark(iserr);
-                    store(scalar(RS_TY_I32), dest, 0, num(errv));
+                    tag_store(l, dest, t, num(errv));
                     {
                         unsigned esz9 = layout(l, variant_type(&ped->variants[errv])).size;
                         for (unsigned off9 = 0; off9 < esz9; off9 += 8)
@@ -2041,7 +2072,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
         int ok = rs_find_enum_variant(ed, "Ok", 2);
         if (ok >= 0 && ed->variants[ok].has_payload) {
             Wire dest = frame(l, t);
-            store(scalar(RS_TY_I32), dest, 0, num(ok));
+            tag_store(l, dest, t, num(ok));
             Type pt = variant_type(&ed->variants[ok]);
             put(l, dest, layout(l, t).offsets[0], (Value){pt, s.w, s.hi});
             return value(t, dest);
@@ -2147,7 +2178,7 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
             if (some >= 0) {
                 Type ot = type(td->types[1], td->struct_ids[1]);
                 Wire od = frame(l, ot);
-                store(scalar(RS_TY_I32), od, 0, num(some));
+                tag_store(l, od, ot, num(some));
                 put(l, od, layout(l, ot).offsets[0],
                     value(scalar(RS_TY_USIZE), s.hi));
                 put(l, dest, rl.offsets[1], value(ot, od));
@@ -2207,9 +2238,9 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
                 ? convert(l, scalar(RS_TY_USIZE), expression(l, garg->u.range_expr.hi))
                 : value(scalar(RS_TY_USIZE), s.hi);
             Wire ok = op2(OP_AND, cmp(CC_LE, lo.w, hi.w), cmp(CC_LE, hi.w, s.hi));
-            store(scalar(RS_TY_I32), dest, 0, num(none_v));
+            tag_store(l, dest, t, num(none_v));
             branch(OP_BRZ, ok, done);
-            store(scalar(RS_TY_I32), dest, 0, num(some_v));
+            tag_store(l, dest, t, num(some_v));
             Type pt = variant_type(&ed->variants[some_v]);
             unsigned esz = layout(l, el).size;
             Wire addr = op2(OP_ADD, s.w, esz == 1 ? lo.w : op2(OP_MUL, lo.w, num(esz)));
@@ -2218,9 +2249,9 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
             mark(done);
             return value(t, dest);
         }
-        store(scalar(RS_TY_I32), dest, 0, num(none_v));
+        tag_store(l, dest, t, num(none_v));
         branch(OP_BRNZ, cmp(CC_HS, args[0].w, s.hi), done);
-        store(scalar(RS_TY_I32), dest, 0, num(some_v));
+        tag_store(l, dest, t, num(some_v));
         Wire ptr = indexed(l, s.w, el, args[0].w);
         put(l, dest, layout(l, t).offsets[0], value(variant_type(&ed->variants[some_v]), ptr));
         mark(done);
@@ -2245,9 +2276,9 @@ static Value slice_method(Lower *l, const RsExpr *e, Value s, Value *args) {
     const RsEnumDef *ed = &l->mod->enums[t.id];
     Wire dest = frame(l, t);
     unsigned done = label();
-    store(scalar(RS_TY_I32), dest, 0, num(rs_find_enum_variant(ed, "None", 4)));
+    tag_store(l, dest, t, num(rs_find_enum_variant(ed, "None", 4)));
     branch(OP_BRZ, s.hi, done);
-    store(scalar(RS_TY_I32), dest, 0, num(rs_find_enum_variant(ed, "Some", 4)));
+    tag_store(l, dest, t, num(rs_find_enum_variant(ed, "Some", 4)));
     Wire ptr = last ? indexed(l, s.w, el, op2(OP_SUB, s.hi, num(1))) : s.w;
     put(l, dest, layout(l, t).offsets[0], fetch(l, el, ptr, 0));
     mark(done);
@@ -3177,10 +3208,10 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
         Wire out = frame(l, out_t);
         Wire ok = vec_pop_field(l, field, out);
         Wire dest = frame(l, rt);
-        store(scalar(RS_TY_I32), dest, 0, num(none_v));
+        tag_store(l, dest, rt, num(none_v));
         unsigned done = label();
         branch(OP_BRZ, ok, done);
-        store(scalar(RS_TY_I32), dest, 0, num(some_v));
+        tag_store(l, dest, rt, num(some_v));
         if (some_v >= 0 && ed->variants[some_v].has_payload)
             put(l, dest, layout(l, rt).offsets[0], fetch(l, et, out, 0));
         mark(done);
@@ -3475,7 +3506,7 @@ static Value iter_option(Lower *l, int oeid, bool some, Value payload_v) {
     const RsEnumDef *ed = &l->mod->enums[oeid];
     int vid = rs_find_enum_variant(ed, some ? "Some" : "None", 4);
     Wire dest = frame(l, ot);
-    store(scalar(RS_TY_I32), dest, 0, num(vid));
+    tag_store(l, dest, ot, num(vid));
     if (some)
         put(l, dest, layout(l, ot).offsets[0], payload_v);
     return value(ot, dest);
@@ -3628,11 +3659,11 @@ static Value iter_convert_option(Lower *l, Value src, int dst_eid) {
     Wire dest = frame(l, dt);
     unsigned empty = label(), have = label(), done = label();
     branch(OP_BRNZ, cmp(CC_EQ, tag(l, src), num(ssome)), have);
-    store(scalar(RS_TY_I32), dest, 0, num(dnone));
+    tag_store(l, dest, dt, num(dnone));
     (void)snone;
     jump(done);
     mark(have);
-    store(scalar(RS_TY_I32), dest, 0, num(dsome));
+    tag_store(l, dest, dt, num(dsome));
     Value sp = payload(l, src, ssome);
     Type dpt = variant_type(&ded->variants[dsome]);
     Value dp;
@@ -4653,14 +4684,14 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
                         mark(fail9);
                         {
                             Wire nf9 = frame(l, rt9);
-                            store(scalar(RS_TY_I32), nf9, 0, num(err9));
+                            tag_store(l, nf9, rt9, num(err9));
                             set(l, result9, value(rt9, nf9));
                         }
                         jump(done9);
                         mark(exh9);
                         {
                             Wire sf9 = frame(l, rt9);
-                            store(scalar(RS_TY_I32), sf9, 0, num(ok9));
+                            tag_store(l, sf9, rt9, num(ok9));
                             put(l, sf9, (int)layout(l, rt9).offsets[0], value(vpt9, dest9));
                             set(l, result9, value(rt9, sf9));
                         }
@@ -5061,7 +5092,7 @@ static Value iter_method(Lower *l, const RsExpr *e, Value recv, const RsExprList
             mark(found);
             {
                 Wire ok = frame(l, rt);
-                store(scalar(RS_TY_I32), ok, 0, num(some_v));
+                tag_store(l, ok, rt, num(some_v));
                 put(l, ok, layout(l, rt).offsets[0], get(l, idx));
                 set(l, result, value(rt, ok));
             }
@@ -5430,7 +5461,7 @@ static Value convert_from_fn(Lower *l, Type t, Value v) {
             const RsEnumVariant *ev = &ed->variants[chosen];
             Type pt = variant_type(ev);
             Wire dest = frame(l, t);
-            store(scalar(RS_TY_I32), dest, 0, num(chosen));
+            tag_store(l, dest, t, num(chosen));
             Value pv;
             if (pt.kind == v.type.kind && pt.id == v.type.id) pv = v;
             else if (pt.kind == v.type.kind && pt.id != v.type.id &&
@@ -5825,7 +5856,7 @@ static Value method(Lower *l, const RsExpr *e) {
                     Wire inner3 = load(scalar(RS_TY_PTR), a.w, 0);
                     Wire st = load(scalar(RS_TY_I32), inner3, 0);
                     branch(OP_BRNZ, cmp(CC_EQ, st, num(2)), errlab);
-                    store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+                    tag_store(l, dest, rt, num(ok_v));
                     if (red->variants[ok_v].has_payload) {
                         Type pt = variant_type(&red->variants[ok_v]);
                         put(l, dest, layout(l, rt).offsets[0],
@@ -5834,7 +5865,7 @@ static Value method(Lower *l, const RsExpr *e) {
                     jump(donelab);
                 }
                 mark(errlab);
-                store(scalar(RS_TY_I32), dest, 0, num(err_v));
+                tag_store(l, dest, rt, num(err_v));
                 mark(donelab);
                 return value(rt, dest);
             }
@@ -6007,7 +6038,7 @@ static Value method(Lower *l, const RsExpr *e) {
                               call(l, true, runtime_strlen(), scalar(RS_TY_USIZE), one9, 1));
                     }
 
-                    store(scalar(RS_TY_I32), dest9, 0, num(some9));
+                    tag_store(l, dest9, rt, num(some9));
 
                     put(l, dest9, layout(l, rt).offsets[0], value(pt9, sd9));
 
@@ -6027,7 +6058,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 int nonev9 = rs_find_enum_variant(ed9, "None", 4);
 
-                if (nonev9 >= 0) store(scalar(RS_TY_I32), dest9, 0, num(nonev9));
+                if (nonev9 >= 0) tag_store(l, dest9, rt, num(nonev9));
 
             }
 
@@ -6082,7 +6113,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 Wire dest9 = frame(l, rt9);
 
-                store(scalar(RS_TY_I32), dest9, 0, num(sv9 >= 0 ? sv9 : 0));
+                tag_store(l, dest9, rt9, num(sv9 >= 0 ? sv9 : 0));
 
                 if (sv9 >= 0 && ed9->variants[sv9].has_payload)
 
@@ -6190,7 +6221,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 int err9 = rs_find_enum_variant(ed9, "Err", 3);
 
-                if (err9 >= 0) store(scalar(RS_TY_I32), dest9, 0, num(err9));
+                if (err9 >= 0) tag_store(l, dest9, rt, num(err9));
 
             }
 
@@ -6290,7 +6321,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                         }
 
-                        store(scalar(RS_TY_I32), dest9, 0, num(okv9));
+                        tag_store(l, dest9, rt, num(okv9));
 
                         put(l, dest9, layout(l, rt).offsets[0], value(pt9, od9));
 
@@ -6300,7 +6331,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                         store(scalar(RS_TY_I32), sd9, 0, code9);
 
-                        store(scalar(RS_TY_I32), dest9, 0, num(okv9));
+                        tag_store(l, dest9, rt, num(okv9));
 
                         put(l, dest9, layout(l, rt).offsets[0], value(pt9, sd9));
 
@@ -6360,7 +6391,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 int err9 = rs_find_enum_variant(ed9, "Err", 3);
 
-                if (err9 >= 0) store(scalar(RS_TY_I32), dest9, 0, num(err9));
+                if (err9 >= 0) tag_store(l, dest9, rt, num(err9));
 
             }
 
@@ -6378,7 +6409,7 @@ static Value method(Lower *l, const RsExpr *e) {
 
                 if (okv9 >= 0) {
 
-                    store(scalar(RS_TY_I32), dest9, 0, num(okv9));
+                    tag_store(l, dest9, rt, num(okv9));
 
                     Type pt9 = variant_type(&ed9->variants[okv9]);
 
@@ -6465,7 +6496,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         int sv = rs_find_enum_variant(ped2, "Some", 4);
                         if (sv >= 0 && ped2->variants[sv].has_payload) {
                             Wire dest = frame(l, rt2);
-                            store(scalar(RS_TY_I32), dest, 0, num(sv));
+                            tag_store(l, dest, rt2, num(sv));
                             put(l, dest, layout(l, rt2).offsets[0], ov);
                             return value(rt2, dest);
                         }
@@ -6651,7 +6682,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         Wire eq = binary(l, RS_BIN_EQ, cur,
                                          convert(l, lt, argvals[0])).w;
                         if (ok_v >= 0 && err_v >= 0) {
-                            store(scalar(RS_TY_I32), dest, 0,
+                            tag_store(l, dest, ot,
                                   mux(eq, num(ok_v), num(err_v)));
                             {
                                 Value nv2 = value(lt, mux(eq, convert(l, lt, argvals[1]).w, cur.w));
@@ -6718,7 +6749,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 const RsEnumDef *ed = &l->mod->enums[rt.id];
                 int ok_v = rs_find_enum_variant(ed, "Ok", 2);
                 Wire dest = frame(l, rt);
-                store(scalar(RS_TY_I32), dest, 0, num(ok_v < 0 ? 0 : ok_v));
+                tag_store(l, dest, rt, num(ok_v < 0 ? 0 : ok_v));
                 return value(rt, dest);
             }
             return unit();
@@ -6749,7 +6780,7 @@ static Value method(Lower *l, const RsExpr *e) {
             Wire len = vec_len_field(l, handle);
             unsigned empty = label(), done = label();
             branch(OP_BRNZ, cmp(CC_EQ, len, num(0)), empty);
-            store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+            tag_store(l, dest, rt, num(ok_v));
             {
                 Type pt = variant_type(&ed->variants[ok_v]);
                 if ((rs_type_is_unresolved(et.kind) ||
@@ -6774,7 +6805,7 @@ static Value method(Lower *l, const RsExpr *e) {
             }
             jump(done);
             mark(empty);
-            store(scalar(RS_TY_I32), dest, 0, num(err_v));
+            tag_store(l, dest, rt, num(err_v));
             mark(done);
             return value(rt, dest);
         }
@@ -6794,11 +6825,11 @@ static Value method(Lower *l, const RsExpr *e) {
                 Type cty = type(cf->ret_type, cf->ret_struct_id);
                 Wire dest = frame(l, rt);
                 copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
-                store(scalar(RS_TY_I32), dest, 0, num(none_v));
+                tag_store(l, dest, rt, num(none_v));
                 unsigned end = label();
                 branch(OP_BRNZ, a.w, end);
                 Value inner = call_fn_value(l, fid, cty, NULL, 0);
-                store(scalar(RS_TY_I32), dest, 0, num(some_v));
+                tag_store(l, dest, rt, num(some_v));
                 Type pt = variant_type(&red->variants[some_v]);
                 put(l, dest, layout(l, rt).offsets[0], convert(l, pt, inner));
                 mark(end);
@@ -7095,10 +7126,10 @@ static Value method(Lower *l, const RsExpr *e) {
                     copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
                     unsigned is_some = label(), done = label();
                     branch(OP_BRNZ, ok, is_some);
-                    store(scalar(RS_TY_I32), dest, 0, num(none));
+                    tag_store(l, dest, rt, num(none));
                     jump(done);
                     mark(is_some);
-                    store(scalar(RS_TY_I32), dest, 0, num(some));
+                    tag_store(l, dest, rt, num(some));
                     Value dv = lower_duration_make(l, dt, secs, nanos);
                     if (some >= 0 && red->variants[some].has_payload) {
                         Type pt = variant_type(&red->variants[some]);
@@ -7175,7 +7206,7 @@ static Value method(Lower *l, const RsExpr *e) {
             int okv = rs_find_enum_variant(red, "Ok", 2);
             Wire dest = frame(l, rt);
             copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
-            store(scalar(RS_TY_I32), dest, 0, num(okv));
+            tag_store(l, dest, rt, num(okv));
             if (okv >= 0 && red->variants[okv].has_payload) {
                 Type pt = variant_type(&red->variants[okv]);
                 put(l, dest, (int)layout(l, rt).offsets[0],
@@ -7199,7 +7230,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 unsigned have = label(), make_some = label(), done = label();
                 branch(OP_BRNZ, is_some, have);
                 mark(make_some);
-                store(scalar(RS_TY_I32), dest, 0, num(some_v));
+                tag_store(l, dest, a.type, num(some_v));
                 if (oed->variants[some_v].has_payload) {
                     Type pt = variant_type(&oed->variants[some_v]);
                     int fid = find_fn_idx(l->mod, list->items[0]);
@@ -7280,7 +7311,7 @@ static Value method(Lower *l, const RsExpr *e) {
             int vid = rs_find_enum_variant(bed, is_start ? "Included" : "Excluded", 8);
             if (vid < 0) vid = 0;
             Wire dest = frame(l, bt);
-            store(scalar(RS_TY_I32), dest, 0, num(vid));
+            tag_store(l, dest, bt, num(vid));
             if (bed->variants[vid].has_payload) {
                 Type pt = variant_type(&bed->variants[vid]);
                 put(l, dest, layout(l, bt).offsets[0], convert(l, pt, bv));
@@ -7341,7 +7372,7 @@ static Value method(Lower *l, const RsExpr *e) {
             bool incl = rsd->name_len >= 14 &&
                 memcmp(rsd->name, "RangeInclusive", 14) == 0;
             Wire dest = frame(l, ret);
-            store(scalar(RS_TY_I32), dest, 0, num(none_v));
+            tag_store(l, dest, ret, num(none_v));
             unsigned done = label(), take = label();
             if (incl && rsd->field_count >= 3) {
                 Value ex = fetch(l, scalar(RS_TY_BOOL), a.w, (int)rl.offsets[2]);
@@ -7354,7 +7385,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 put(l, a.w, (int)rl.offsets[2], value(scalar(RS_TY_BOOL), num(1)));
                 jump(empty);
                 mark(take);
-                store(scalar(RS_TY_I32), dest, 0, num(some_v));
+                tag_store(l, dest, ret, num(some_v));
                 put(l, dest, layout(l, ret).offsets[0], start);
                 unsigned not_last = label();
                 branch(OP_BRNZ, cmp(CC_NE, start.w, end.w), not_last);
@@ -7368,7 +7399,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 return value(ret, dest);
             }
             branch(OP_BRNZ, cmp(CC_GE, start.w, end.w), done);
-            store(scalar(RS_TY_I32), dest, 0, num(some_v));
+            tag_store(l, dest, ret, num(some_v));
             put(l, dest, layout(l, ret).offsets[0], start);
             Value next = binary(l, RS_BIN_ADD, start,
                                 convert(l, ety, value(scalar(RS_TY_USIZE), num(1))));
@@ -7750,7 +7781,7 @@ static Value method(Lower *l, const RsExpr *e) {
                     const RsEnumDef *red = &l->mod->enums[rt.id];
                     int sv = rs_find_enum_variant(red, "Some", 4);
                     Wire dest = frame(l, rt);
-                    store(scalar(RS_TY_I32), dest, 0, num(sv));
+                    tag_store(l, dest, rt, num(sv));
                     Type pt = variant_type(&red->variants[sv]);
                     put(l, dest, layout(l, rt).offsets[0], value(pt, ord));
                     return value(rt, dest);
@@ -7826,7 +7857,7 @@ static Value method(Lower *l, const RsExpr *e) {
             int some = rs_find_enum_variant(red, "Some", 4);
             if (some >= 0) {
                 Wire dest = frame(l, rt);
-                store(scalar(RS_TY_I32), dest, 0, num(some));
+                tag_store(l, dest, rt, num(some));
                 Type pt = variant_type(&red->variants[some]);
                 put(l, dest, layout(l, rt).offsets[0],
                     convert(l, pt, a));
@@ -8050,12 +8081,12 @@ static Value method(Lower *l, const RsExpr *e) {
                         Wire dest9 = frame(l, rt9);
                         unsigned some9 = label(), endi9 = label();
                         branch(OP_BRZ, had9, endi9);
-                        store(scalar(RS_TY_I32), dest9, 0, num(sv9));
+                        tag_store(l, dest9, rt9, num(sv9));
                         put(l, dest9, (int)layout(l, rt9).offsets[0],
                             fetch(l, variant_type(&ped9->variants[sv9]), old9, 0));
                         jump(endi9);
                         mark(some9);
-                        store(scalar(RS_TY_I32), dest9, 0, num(nv9));
+                        tag_store(l, dest9, rt9, num(nv9));
                         (void)some9;
                         mark(endi9);
                         return value(rt9, dest9);
@@ -8131,7 +8162,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         Wire had9 = vec_cfrt_call(l, "cf_map_remove", scalar(RS_TY_U64), rargs9, 4);
                         unsigned some9 = label();
                         branch(OP_BRZ, had9, none9);
-                        store(scalar(RS_TY_I32), dest9, 0, num(sv9));
+                        tag_store(l, dest9, rt9, num(sv9));
                         put(l, dest9, (int)layout(l, rt9).offsets[0],
                             fetch(l, variant_type(&ped9->variants[sv9]), out9, 0));
                         jump(endg9);
@@ -8142,7 +8173,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         Wire got9 = vec_cfrt_call(l, "cf_map_get", scalar(RS_TY_PTR), gargs9, 3);
                         unsigned some9 = label();
                         branch(OP_BRZ, got9, none9);
-                        store(scalar(RS_TY_I32), dest9, 0, num(sv9));
+                        tag_store(l, dest9, rt9, num(sv9));
                         {
                             Type pt9 = variant_type(&ped9->variants[sv9]);
                             put(l, dest9, (int)layout(l, rt9).offsets[0],
@@ -8155,7 +8186,7 @@ static Value method(Lower *l, const RsExpr *e) {
                         (void)some9;
                     }
                     mark(none9);
-                    store(scalar(RS_TY_I32), dest9, 0, num(nv9));
+                    tag_store(l, dest9, rt9, num(nv9));
                     mark(endg9);
                     return value(rt9, dest9);
                 }
@@ -8202,7 +8233,7 @@ static Value method(Lower *l, const RsExpr *e) {
                     if (vid < 0) vid = 0;
                     Wire dest = frame(l, rt);
                     copy_bytes(dest, WIRE_NONE, layout(l, rt).size);
-                    store(scalar(RS_TY_I32), dest, 0, num(vid));
+                    tag_store(l, dest, rt, num(vid));
                     return value(rt, dest);
                 }
             }
@@ -8495,10 +8526,10 @@ static Value method(Lower *l, const RsExpr *e) {
                     Wire nz = cmp(CC_NE, a.w, num(0));
                     unsigned have = label(), done = label();
                     branch(OP_BRNZ, nz, have);
-                    store(scalar(RS_TY_I32), dest, 0, num(none));
+                    tag_store(l, dest, rt, num(none));
                     jump(done);
                     mark(have);
-                    store(scalar(RS_TY_I32), dest, 0, num(some));
+                    tag_store(l, dest, rt, num(some));
                     if (red->variants[some].has_payload) {
                         Type pt = variant_type(&red->variants[some]);
                         put(l, dest, (int)layout(l, rt).offsets[0],
@@ -8622,7 +8653,7 @@ static Value method(Lower *l, const RsExpr *e) {
             Value keyval = typed_expr(l, list->items[0], key_type);
             Binding res = temporary(l, rt);
             Wire init = frame(l, rt);
-            store(scalar(RS_TY_I32), init, 0, num(err_v));
+            tag_store(l, init, rt, num(err_v));
             put(l, init, layout(l, rt).offsets[0],
                 value(scalar(RS_TY_USIZE), count));
             set(l, res, value(rt, init));
@@ -8643,7 +8674,7 @@ static Value method(Lower *l, const RsExpr *e) {
             branch(OP_BRZ, eq, next);
             {
                 Wire ok = frame(l, rt);
-                store(scalar(RS_TY_I32), ok, 0, num(ok_v));
+                tag_store(l, ok, rt, num(ok_v));
                 put(l, ok, layout(l, rt).offsets[0],
                     value(scalar(RS_TY_USIZE), i));
                 set(l, res, value(rt, ok));
@@ -8675,7 +8706,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 if (err_v < 0) err_v = ok_v;
                 Binding res = temporary(l, rt);
                 Wire init = frame(l, rt);
-                store(scalar(RS_TY_I32), init, 0, num(err_v));
+                tag_store(l, init, rt, num(err_v));
                 put(l, init, layout(l, rt).offsets[0],
                     value(scalar(RS_TY_USIZE), count));
                 set(l, res, value(rt, init));
@@ -8708,7 +8739,7 @@ static Value method(Lower *l, const RsExpr *e) {
                     branch(OP_BRNZ, num(0), next);
                 {
                     Wire ok = frame(l, rt);
-                    store(scalar(RS_TY_I32), ok, 0, num(ok_v));
+                    tag_store(l, ok, rt, num(ok_v));
                     put(l, ok, layout(l, rt).offsets[0],
                         value(scalar(RS_TY_USIZE), i));
                     set(l, res, value(rt, ok));
@@ -8788,7 +8819,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 const RsEnumDef *red = &l->mod->enums[rt.id];
                 int none_v = rs_find_enum_variant(red, "None", 4);
                 int some_v = rs_find_enum_variant(red, "Some", 4);
-                store(scalar(RS_TY_I32), dest, 0, num(none_v));
+                tag_store(l, dest, rt, num(none_v));
                 set(l, res, value(rt, dest));
                 Binding idx = temporary(l, scalar(RS_TY_USIZE));
                 set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
@@ -8806,7 +8837,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 branch(OP_BRZ, pred, next);
                 {
                     Wire nd = frame(l, rt);
-                    store(scalar(RS_TY_I32), nd, 0, num(some_v));
+                    tag_store(l, nd, rt, num(some_v));
                     put(l, nd, layout(l, rt).offsets[0],
                         value(scalar(RS_TY_USIZE), i));
                     set(l, res, value(rt, nd));
@@ -9061,7 +9092,7 @@ static Value method(Lower *l, const RsExpr *e) {
         if (arg.type.kind == RS_TY_ENUM && arg.type.id == rt.id) return arg;
         if (sv >= 0 && ed->variants[sv].has_payload) {
             Wire dest = frame(l, rt);
-            store(scalar(RS_TY_I32), dest, 0, num(sv));
+            tag_store(l, dest, rt, num(sv));
             put(l, dest, layout(l, rt).offsets[0],
                 convert(l, variant_type(&ed->variants[sv]), arg));
             return value(rt, dest);
@@ -9208,7 +9239,7 @@ static Value method(Lower *l, const RsExpr *e) {
                                 int sv = rs_find_enum_variant(oed, "Some", 4);
                                 if (sv >= 0 && oed->variants[sv].has_payload) {
                                     Wire ed = frame(l, oft);
-                                    store(scalar(RS_TY_I32), ed, 0, num(sv));
+                                    tag_store(l, ed, oft, num(sv));
                                     put(l, ed, layout(l, oft).offsets[0],
                                         convert(l, variant_type(&oed->variants[sv]), fv));
                                     mv = value(oft, ed);
@@ -9246,7 +9277,7 @@ static Value method(Lower *l, const RsExpr *e) {
                 int sv = rs_find_enum_variant(oed, "Some", 4);
                 if (sv >= 0 && oed->variants[sv].has_payload) {
                     Wire dest = frame(l, rt);
-                    store(scalar(RS_TY_I32), dest, 0, num(sv));
+                    tag_store(l, dest, rt, num(sv));
                     Type pt = variant_type(&oed->variants[sv]);
                     put(l, dest, layout(l, rt).offsets[0], default_value(l, pt));
                     return value(rt, dest);
@@ -9606,10 +9637,10 @@ if (!list->count &&
                 Wire dest = frame(l, rt);
                 Wire is_some = cmp(CC_EQ, tag(l, a), num(ok));
                 unsigned have = label(), end = label();
-                store(scalar(RS_TY_I32), dest, 0, num(rnone));
+                tag_store(l, dest, rt, num(rnone));
                 branch(OP_BRZ, is_some, end);
                 mark(have);
-                store(scalar(RS_TY_I32), dest, 0, num(rsome));
+                tag_store(l, dest, rt, num(rsome));
                 Value spv = payload(l, a, ok);
                 Value rv = spv;
                 if (spt.kind == RS_TY_PTR && rpt.kind != RS_TY_PTR)
@@ -9671,7 +9702,7 @@ if (!list->count &&
                     Wire ist = cmp(CC_EQ, tag(l, inner), num(rsome));
                     unsigned keep = label();
                     branch(OP_BRNZ, ist, keep);
-                    store(scalar(RS_TY_I32), dest, 0, num(rnone));
+                    tag_store(l, dest, rt, num(rnone));
                     jump(end);
                     mark(keep);
                     copy_bytes(dest, inner.w, layout(l, rt).size);
@@ -9694,10 +9725,10 @@ if (!list->count &&
                 Wire dest = frame(l, rt);
                 Wire test = cmp(CC_EQ, tag(l, a), num(src_some));
                 unsigned have = label(), end = label();
-                store(scalar(RS_TY_I32), dest, 0, num(dst_none));
+                tag_store(l, dest, rt, num(dst_none));
                 branch(OP_BRZ, test, end);
                 mark(have);
-                store(scalar(RS_TY_I32), dest, 0, num(dst_some));
+                tag_store(l, dest, rt, num(dst_some));
                 Layout al = layout(l, a.type);
                 Type dst_pt = variant_type(&red->variants[dst_some]);
                 put(l, dest, layout(l, rt).offsets[0],
@@ -9766,14 +9797,14 @@ if (!list->count &&
                     }
                 }
                 Wire edest = frame(l, rt);
-                store(scalar(RS_TY_I32), edest, 0, num(rerr));
+                tag_store(l, edest, rt, num(rerr));
                 put(l, edest, layout(l, rt).offsets[0], errv);
                 set(l, result, value(rt, edest));
                 jump(end);
                 mark(some_lbl);
                 Value pv = payload(l, a, ok);
                 Wire odest = frame(l, rt);
-                store(scalar(RS_TY_I32), odest, 0, num(rok));
+                tag_store(l, odest, rt, num(rok));
                 Type okpt = variant_type(&red->variants[rok]);
                 put(l, odest, layout(l, rt).offsets[0], convert(l, okpt, pv));
                 set(l, result, value(rt, odest));
@@ -9806,7 +9837,7 @@ if (!list->count &&
                 if (pair(ev.type)) argv[n++] = ev.hi;
                 Value mapped = call_fn_value(l, fid, closure_ret, argv, n);
                 Wire dest = frame(l, rt);
-                store(scalar(RS_TY_I32), dest, 0, num(rerr));
+                tag_store(l, dest, rt, num(rerr));
                 put(l, dest, layout(l, rt).offsets[0],
                     convert(l, closure_ret, mapped));
                 set(l, result, value(rt, dest));
@@ -9815,7 +9846,7 @@ if (!list->count &&
                 Value okp = payload(l, a, ok);
                 Type ok_dst = variant_type(&red->variants[rok]);
                 Wire odest = frame(l, rt);
-                store(scalar(RS_TY_I32), odest, 0, num(rok));
+                tag_store(l, odest, rt, num(rok));
                 put(l, odest, layout(l, rt).offsets[0],
                     convert(l, ok_dst, okp));
                 set(l, result, value(rt, odest));
@@ -9911,12 +9942,12 @@ if (!list->count &&
                 Wire test = cmp(CC_EQ, tag(l, a), num(ok));
                 unsigned good = label(), end = label();
                 branch(OP_BRNZ, test, good);
-                store(scalar(RS_TY_I32), dest, 0, num(miss_v));
+                tag_store(l, dest, rt, num(miss_v));
                 jump(end);
                 mark(good);
                 Type pt = variant_type(&red->variants[out_v]);
                 Value mapped = default_value(l, pt);
-                store(scalar(RS_TY_I32), dest, 0, num(out_v));
+                tag_store(l, dest, rt, num(out_v));
                 put(l, dest, layout(l, rt).offsets[0], mapped);
                 mark(end);
                 return value(rt, dest);
@@ -9937,7 +9968,7 @@ if (!list->count &&
             branch(OP_BRNZ, test, good);
             if (result_map) {
                 int lerr = rs_find_enum_variant(ed, "Err", 3);
-                store(scalar(RS_TY_I32), dest, 0, num(miss_v));
+                tag_store(l, dest, rt, num(miss_v));
                 if (lerr >= 0) {
                     Value ev = payload(l, a, lerr);
                     Type rpt = variant_type(&red->variants[miss_v]);
@@ -9945,7 +9976,7 @@ if (!list->count &&
                         convert(l, rpt, ev));
                 }
             } else {
-                store(scalar(RS_TY_I32), dest, 0, num(miss_v));
+                tag_store(l, dest, rt, num(miss_v));
             }
             jump(end);
             mark(good);
@@ -9956,7 +9987,7 @@ if (!list->count &&
             if (pair(pv.type)) argv[n++] = pv.hi;
             Type pt = variant_type(&red->variants[out_v]);
             Value mapped = call_fn_value(l, fid, pt, argv, n);
-            store(scalar(RS_TY_I32), dest, 0, num(out_v));
+            tag_store(l, dest, rt, num(out_v));
             put(l, dest, layout(l, rt).offsets[0], mapped);
             mark(end);
             return value(rt, dest);
@@ -9973,7 +10004,7 @@ if (!list->count &&
             unsigned good = label(), end = label();
             branch(OP_BRNZ, test, good);
             Wire nd = frame(l, rt);
-            store(scalar(RS_TY_I32), nd, 0, num(r_none));
+            tag_store(l, nd, rt, num(r_none));
             set(l, result, value(rt, nd));
             jump(end);
             mark(good);
@@ -9998,14 +10029,14 @@ if (!list->count &&
         mark(miss);
         if (rnone >= 0) {
             Wire nd = frame(l, rt);
-            store(scalar(RS_TY_I32), nd, 0, num(rnone));
+            tag_store(l, nd, rt, num(rnone));
             set(l, result, value(rt, nd));
         } else {
             int lerr = rs_find_enum_variant(ed, "Err", 3);
             int rerr = rs_find_enum_variant(red, "Err", 3);
             if (lerr >= 0 && rerr >= 0) {
                 Wire nd = frame(l, rt);
-                store(scalar(RS_TY_I32), nd, 0, num(rerr));
+                tag_store(l, nd, rt, num(rerr));
                 Type rpt = variant_type(&red->variants[rerr]);
                 put(l, nd, layout(l, rt).offsets[0],
                     convert(l, rpt, payload(l, a, lerr)));
@@ -10069,7 +10100,7 @@ if (!list->count &&
             branch(OP_BRNZ, test, good);
             mark(mk_none);
             Wire nd = frame(l, rt);
-            store(scalar(RS_TY_I32), nd, 0, num(none_v));
+            tag_store(l, nd, rt, num(none_v));
             set(l, result, value(rt, nd));
             jump(end);
             mark(good);
@@ -10125,10 +10156,10 @@ if (!list->count &&
         Wire test = cmp(CC_EQ, tag(l, a), num(ok));
         unsigned good = label(), end = label();
         branch(OP_BRNZ, test, good);
-        store(scalar(RS_TY_I32), dest, 0, num(r_none));
+        tag_store(l, dest, rt, num(r_none));
         jump(end);
         mark(good);
-        store(scalar(RS_TY_I32), dest, 0, num(r_some));
+        tag_store(l, dest, rt, num(r_some));
         put(l, dest, layout(l, rt).offsets[0], payload(l, a, ok));
         mark(end);
         return value(rt, dest);
@@ -10331,7 +10362,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
                         subject.type.kind == RS_TY_STRUCT ||
                         subject.type.kind == RS_TY_ARRAY ||
                         subject.type.kind == RS_TY_TUPLE)
-                        tagw3 = load(scalar(RS_TY_I32), subject.w, 0);
+                        tagw3 = tag(l, value(type(RS_TY_ENUM, ei2), subject.w));
                     else
                         tagw3 = op2(OP_AND, subject.w,
                                     num((int64_t)0xffffffffLL));
@@ -10367,7 +10398,7 @@ static Wire pattern_value(Lower *l, Value subject, const RsExpr *lo) {
                     subject.type.kind == RS_TY_STRUCT ||
                     subject.type.kind == RS_TY_ARRAY ||
                     subject.type.kind == RS_TY_TUPLE)
-                    tagw2 = load(scalar(RS_TY_I32), subject.w, 0);
+                    tagw2 = tag(l, value(type(RS_TY_ENUM, eid2), subject.w));
                 else
                     tagw2 = op2(OP_AND, subject.w, num((int64_t)0xffffffffLL));
                 return cmp(CC_EQ, tagw2, num(vid2));
@@ -12829,7 +12860,7 @@ static Value expression(Lower *l, const RsExpr *e) {
             int ok_v = rs_find_enum_variant(red, "Ok", 2);
             if (ok_v < 0) return default_value(l, rt);
             Wire dest = frame(l, rt);
-            store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+            tag_store(l, dest, rt, num(ok_v));
             Type pt = variant_type(&red->variants[ok_v]);
             put(l, dest, layout(l, rt).offsets[0],
                 typed_expr(l, e->u.call.args.items[0], pt));
@@ -13663,14 +13694,14 @@ static Value expression(Lower *l, const RsExpr *e) {
             int de = rs_find_enum_variant(ded, "Err", 3);
             if (sn >= 0 && dn >= 0) {
                 Wire dest = frame(l, ret);
-                store(scalar(RS_TY_I32), dest, 0, num(dn));
+                tag_store(l, dest, ret, num(dn));
                 if (ded->variants[dn].has_payload)
                     put(l, dest, layout(l, ret).offsets[0],
                         default_value(l, variant_type(&ded->variants[dn])));
                 early = value(ret, dest);
             } else if (se >= 0 && de >= 0) {
                 Wire dest = frame(l, ret);
-                store(scalar(RS_TY_I32), dest, 0, num(de));
+                tag_store(l, dest, ret, num(de));
                 Type spt = variant_type(&sed->variants[se]);
                 Type dpt = variant_type(&ded->variants[de]);
                 Value ev = payload(l, v, se);

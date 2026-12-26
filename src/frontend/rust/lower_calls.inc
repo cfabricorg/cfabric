@@ -992,7 +992,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             int err_v = rs_find_enum_variant(ed, is_os ? "None" : "Err",
                                              is_os ? 4 : 3);
             if (err_v >= 0) {
-                store(scalar(RS_TY_I32), dest, 0, num(err_v));
+                tag_store(l, dest, t, num(err_v));
                 if (ed->variants[err_v].has_payload)
                     put(l, dest, layout(l, t).offsets[0],
                         default_value(l, variant_type(&ed->variants[err_v])));
@@ -1026,7 +1026,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                           call(l, true, runtime_strlen(),
                                scalar(RS_TY_USIZE), one9, 1));
                 }
-                store(scalar(RS_TY_I32), dest, 0, num(ok_v));
+                tag_store(l, dest, t, num(ok_v));
                 put(l, dest, layout(l, t).offsets[0], value(pt, sdest));
             }
         }
@@ -1539,7 +1539,7 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         }
         (void)bname;
         (void)blen;
-        Wire tagw = record(l, t) ? load(scalar(RS_TY_I32), v.w, 0) : v.w;
+        Wire tagw = tag(l, v);
         Layout r = layout(l, t);
         unsigned done = label();
         for (size_t i = 0; i < ed->variant_count; i++) {
@@ -1749,7 +1749,7 @@ static Value fmt_ok_result(Lower *l, Type rt) {
         const RsEnumDef *ed = &l->mod->enums[rt.id];
         int okv = rs_find_enum_variant(ed, "Ok", 2);
         Wire dest = frame(l, rt);
-        store(scalar(RS_TY_I32), dest, 0, num(okv >= 0 ? okv : 0));
+        tag_store(l, dest, rt, num(okv >= 0 ? okv : 0));
         return value(rt, dest);
     }
     return unit();
@@ -2431,7 +2431,7 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
             call_resolved(l, ud9, scalar(RS_TY_VOID), &a9, 1);
         }
         if (ed9->has_any_payload && record(l, t)) {
-            Wire tag9 = load(scalar(RS_TY_I32), eaddr9, 0);
+            Wire tag9 = tag(l, value(t, eaddr9));
             Layout lay9 = layout(l, t);
             for (size_t vi9 = 0; vi9 < ed9->variant_count; vi9++) {
                 const RsEnumVariant *ev9 = &ed9->variants[vi9];

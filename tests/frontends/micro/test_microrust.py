@@ -9930,6 +9930,33 @@ def test_general_vec_element_drops():
     run_rs(src)
 
 
+def test_general_small_enum_layout():
+    # Payload enums size their discriminant to the variant count
+    # (Option<u8> is 2 bytes), payload-free enum values fetch/store
+    # at layout width, and nested Option patterns still match.
+    src = (
+        "use std::mem;\n"
+        "enum Direction { North, East, South, West }\n"
+        "const NONE: Option<Direction> = None;\n"
+        "fn main() {\n"
+        "    assert_eq!(mem::size_of::<Option<u8>>(), 2);\n"
+        "    assert_eq!(mem::size_of::<Option<i16>>(), 4);\n"
+        "    assert_eq!(mem::size_of::<Option<Option<Direction>>>(), 3);\n"
+        "    let r = match Some(Some(Direction::North)) {\n"
+        "        Some(NONE) => 1,\n"
+        "        Some(Some(Direction::North)) => 2,\n"
+        "        _ => 4,\n"
+        "    };\n"
+        "    assert_eq!(r, 2);\n"
+        "    static S: Option<u8> = Some(129);\n"
+        "    let v: Option<u8> = Some(129);\n"
+        "    assert_eq!(S, v);\n"
+        "    println!(\"ok {:?}\", Some(Some(Direction::North)));\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok Some(Some(North))")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10324,6 +10351,7 @@ def main():
     test_general_vec_lit_elem_unification()
     test_general_float_lit_bound_inference()
     test_general_vec_element_drops()
+    test_general_small_enum_layout()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

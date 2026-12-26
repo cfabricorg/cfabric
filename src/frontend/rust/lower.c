@@ -116,6 +116,9 @@ typedef struct {
 } Lower;
 
 static Value expression(Lower *l, const RsExpr *e);
+static void tag_store_ed(Lower *l, Wire dest, const RsEnumDef *ed, Wire v);
+static void tag_store(Lower *l, Wire dest, Type et, Wire v);
+static Wire tag(Lower *l, Value v);
 static Wire vec_data_of(Lower *l, Wire h);
 static Value block(Lower *l, const RsBlock *b, Type expected);
 static void statement(Lower *l, const RsStmt *s);
@@ -365,9 +368,19 @@ static Layout layout(Lower *l, Type t) {
             if (item.align > r->align) r->align = item.align;
             if (item.size > r->size) r->size = item.size;
         }
+        /* Discriminant width: repr type if given, else the smallest
+         * unsigned type fitting the variant count (tags store the
+         * variant index). Payload follows at its alignment. */
+        uint32_t discr_sz = 4;
+        if (!rs_type_is_unresolved(ed->repr_int_type)) {
+            discr_sz = cf_type_size(abi_type(scalar(ed->repr_int_type)));
+        } else {
+            size_t vc9 = ed->variant_count;
+            discr_sz = vc9 <= 256 ? 1 : vc9 <= 65536 ? 2 : 4;
+        }
         r->offsets = rs_alloc(&l->mod->arena, sizeof(uint32_t));
-        r->offsets[0] = aligned(l, 4, r->align);
-        if (r->align < 4) r->align = 4;
+        r->offsets[0] = aligned(l, discr_sz, r->align);
+        if (r->align < discr_sz) r->align = discr_sz;
         r->size = aligned(l, r->offsets[0] + (uint64_t)r->size, r->align);
     } else if (t.kind == RS_TY_STRUCT && m->structs[t.id].is_union) {
         const RsStructDef *sd = &m->structs[t.id];
@@ -541,8 +554,19 @@ static Wire load(Type t, Wire addr, int off) {
 static void store(Type t, Wire addr, int off, Wire w) {
     node(OP_MEM_ST, flags(t) & (FLAG_FLOAT | FLAG_F32), mem_kind(t), addr, WIRE_NONE, w, off);
 }
+/* Scalar load/store width for a payload-free enum value: its
+ * layout size (discriminant range), not the ABI part width. */
+static Type enum_size_scalar(unsigned sz) {
+    return scalar(sz >= 8 ? RS_TY_U64 : sz >= 4 ? RS_TY_U32 :
+                  sz >= 2 ? RS_TY_U16 : RS_TY_U8);
+}
+
 static Value fetch(Lower *l, Type t, Wire addr, int off) {
     if (record(l, t)) return value(t, offset(addr, off));
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count &&
+        !l->mod->enums[t.id].has_any_payload)
+        return value(t, load(enum_size_scalar(layout(l, t).size), addr, off));
     Type low = part(t, 0);
     Value v = value(t, load(low, addr, off));
     if (pair(t)) v.hi = load(part(t, 1), addr, off + width(low) / 8);
@@ -593,6 +617,10 @@ static void put(Lower *l, Wire addr, int off, Value v) {
             temp_unregister(l, v.w);
     } else {
         Type low = part(v.type, 0);
+        if (v.type.kind == RS_TY_ENUM && v.type.id >= 0 &&
+            (size_t)v.type.id < l->mod->enum_count &&
+            !l->mod->enums[v.type.id].has_any_payload)
+            low = enum_size_scalar(layout(l, v.type).size);
         store(low, addr, off, v.w);
         if (pair(v.type)) store(part(v.type, 1), addr, off + width(low) / 8, v.hi);
     }

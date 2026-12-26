@@ -1110,9 +1110,9 @@ static Value convert(Lower *l, Type t, Value v) {
         if (same_enum_tpl) {
             Wire dest = frame(l, t);
             Layout tl = layout(l, t), fl = layout(l, from);
-            Wire tag = load(scalar(RS_TY_I32), v.w, 0);
+            Wire tagw = tag(l, v);
             copy_bytes(dest, WIRE_NONE, tl.size);
-            store(scalar(RS_TY_I32), dest, 0, tag);
+            tag_store(l, dest, t, tagw);
             unsigned end = label();
             for (size_t fi = 0; fi < fd->variant_count; fi++) {
                 const RsEnumVariant *fv = &fd->variants[fi];
@@ -1120,7 +1120,7 @@ static Value convert(Lower *l, Type t, Value v) {
                 int tv = rs_find_enum_variant(td, fv->name, fv->name_len);
                 if (tv < 0 || !td->variants[tv].has_payload) continue;
                 unsigned next = label();
-                branch(OP_BRNZ, cmp(CC_NE, tag, num(fi)), next);
+                branch(OP_BRNZ, cmp(CC_NE, tagw, num(fi)), next);
                 Type spt = variant_type(fv);
                 Type dpt = variant_type(&td->variants[tv]);
                 Value dv;
@@ -2057,12 +2057,12 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
                     (size_t)pc.type.id < l->mod->enum_count) {
                     const RsEnumDef *ped = &l->mod->enums[pc.type.id];
                     int some_v = rs_find_enum_variant(ped, "Some", 4);
-                    Wire otag = load(scalar(RS_TY_I32),
-                                     offset(pc.w,
-                                            (int)layout(l, pc.type).offsets[0]),
-                                     0);
-                    Wire is_some = cmp(CC_EQ, load(scalar(RS_TY_I32), pc.w, 0),
-                                       num(some_v));
+                    Wire otag = tag(l, value(
+                                        some_v >= 0 ? variant_type(&ped->variants[some_v])
+                                                  : scalar(RS_TY_I32),
+                                        offset(pc.w,
+                                               (int)layout(l, pc.type).offsets[0])));
+                    Wire is_some = cmp(CC_EQ, tag(l, pc), num(some_v));
                     Wire is_less = cmp(CC_EQ, otag, num(less_v));
                     Wire is_equal = cmp(CC_EQ, otag, num(equal_v));
                     Wire cond2;
@@ -2543,8 +2543,8 @@ static Wire equal_values(Lower *l, Value a, Value b, Type t) {
             return cmp(CC_EQ, enum_discr_wire(l, ed, a.w),
                        enum_discr_wire(l, ed, b.w));
         }
-        Wire ta = load(scalar(RS_TY_I32), a.w, 0);
-        Wire tb = load(scalar(RS_TY_I32), b.w, 0);
+        Wire ta = tag(l, a);
+        Wire tb = tag(l, b);
         Wire result = cmp(CC_EQ, ta, tb);
         /* Same-template instances with different payload types (e.g.
          * Option<u32> vs an inferred Option<i64>): compare tags and
@@ -2672,7 +2672,7 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
             int some_v = rs_find_enum_variant(ed, "Some", 4);
             if (some_v >= 0 && ed->variants[some_v].has_payload) {
                 Wire dest = frame(l, rt);
-                store(scalar(RS_TY_I32), dest, 0, num(some_v));
+                tag_store(l, dest, rt, num(some_v));
                 Type pt = variant_type(&ed->variants[some_v]);
                 put(l, dest, layout(l, rt).offsets[0], convert(l, pt, a));
                 return value(rt, dest);
@@ -2746,7 +2746,7 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
         Wire desired = convert(l, t, args[1]).w;
         Wire equal = cmp(CC_EQ, x, expected);
         if (ok_v >= 0 && err_v >= 0) {
-            store(scalar(RS_TY_I32), dest, 0,
+            tag_store(l, dest, ot,
                   mux(equal, num(ok_v), num(err_v)));
             Type pt = variant_type(&ed->variants[ok_v]);
             put(l, dest, layout(l, ot).offsets[0],
@@ -2933,7 +2933,7 @@ static Value numeric_method(Lower *l, const RsExpr *e, Value a, Value *args) {
                 Wire safe_y = mux(ok, y, num(1));
                 r = narrow(t, mux(ok, op2(uns(t) ? OP_UDIV : OP_SDIV, x, safe_y), num(0)));
             }
-            store(scalar(RS_TY_I32), dest, 0, mux(ok, num(1), num(0)));
+            tag_store(l, dest, ot, mux(ok, num(1), num(0)));
             store(t, dest, layout(l, ot).offsets[0], r);
             return value(ot, dest);
         }
