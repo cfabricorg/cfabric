@@ -143,8 +143,8 @@ else {
     }
 }
 
-# Each thread owns a chunk of paths. Joining in launch order preserves
-# the traversal order without locking stdout for each matching file.
+# Keep the read/test loops simple so CFPerl can scan blocks and copy only
+# the selected lines. Each worker returns one string for its chunk of paths.
 sub count_files {
     my ($pattern, @paths) = @_;
     my @out;
@@ -161,8 +161,29 @@ sub count_files {
     return join("", @out);
 }
 
+sub matching_lines {
+    my ($pattern, @paths) = @_;
+    my @out;
+    my @matches;
+    for my $file (@paths) {
+        @matches = ();
+        open INPUT, "<", $file or die "Cannot open file\n";
+        if (-B INPUT) { close INPUT; next; }
+        while (my $text = <INPUT>) {
+            if ($text =~ /$pattern/) { push @matches, $text; }
+        }
+        close INPUT;
+        my $prefix = $file . ":";
+        for my $text (@matches) {
+            push @out, $prefix, $text;
+            if ($text !~ /\n/) { push @out, "\n"; }
+        }
+    }
+    return join("", @out);
+}
+
 my $found = 0;
-my $simple_count = $count && !$list && !$quiet && !$invert && !$fold && !$fixed;
+my $parallel = ($count || !$numbers) && !$list && !$quiet && !$invert && !$fold && !$fixed;
 my @batch;
 for my $file (@files) {
     if ($git) {
@@ -173,13 +194,13 @@ for my $file (@files) {
     }
     if (length($filter) && $file !~ /$filter/) { next; }
     if ($files_only) { print $file, "\n"; $found = 1; next; }
-    if ($simple_count) { push @batch, $file; next; }
+    if ($parallel) { push @batch, $file; next; }
 
-    if (-B $file) { next; }
-    open my $fh, "<", $file or die "Cannot open file\n";
+    open INPUT, "<", $file or die "Cannot open file\n";
+    if (-B INPUT) { close INPUT; next; }
     my $hits = 0;
     my $line = 0;
-    while (my $text = <$fh>) {
+    while (my $text = <INPUT>) {
         if ($numbers) { $line++; }
         my $hit = $fixed ? index($text, $pattern) >= 0 : ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/);
         if ($hit == $invert) { next; }
@@ -190,11 +211,11 @@ for my $file (@files) {
         if (!$count) {
             print $file, ":";
             if ($numbers) { print $line, ":"; }
-            chomp($text);
-            print $text, "\n";
+            print $text;
+            if ($text !~ /\n/) { print "\n"; }
         }
     }
-    close $fh;
+    close INPUT;
     if ($count && $hits) { print $file, ":", $hits, "\n"; }
 }
 
@@ -202,19 +223,26 @@ if (scalar @batch) {
     if (!$jobs) { $jobs = 12; }
     my $size = int((scalar @batch + $jobs - 1) / $jobs);
     my @workers;
+    my @chunk;
     my $i = 0;
     while ($i < scalar @batch) {
-        my @chunk;
+        @chunk = ();
         while ($i < scalar @batch && scalar @chunk < $size) {
             push @chunk, $batch[$i++];
         }
-        my $worker = threads->create("count_files", $pattern, @chunk);
+        my $worker;
+        if ($count) { $worker = threads->create("count_files", $pattern, @chunk); }
+        else { $worker = threads->create("matching_lines", $pattern, @chunk); }
         push @workers, $worker;
     }
+    # Join in discovery order. Printing the list avoids another full copy.
+    my @results;
     for my $worker (@workers) {
         my $output = $worker->join();
-        if (length($output)) { print $output; $found = 1; }
+        if (!defined($output)) { die "Search worker failed\n"; }
+        if (length($output)) { push @results, $output; $found = 1; }
     }
+    print @results;
 }
 exit ($found ? 0 : 1);
 
@@ -257,10 +285,11 @@ even if the pattern matches several times.
 
 =item B<-j> I<N>
 
-Use up to I<N> workers for plain B<-c> searches. Set I<N> to 1 through
-32, or use 0 (the default) for up to 12 workers. Workers return their
-output in batches, printed in file discovery order. Other output modes
-and B<-v>, B<-i> or B<-F> use the serial search loop.
+Use up to I<N> workers for plain matches or B<-c> counts. Set I<N> to 1
+through 32, or use 0 (the default) for up to 12 workers. The main thread
+buffers the results and prints them in file discovery order after all
+workers finish. Numbered lines, B<-l>, B<-q>, B<-v>, B<-i> and B<-F>
+use the serial search loop.
 
 =item B<-l>
 

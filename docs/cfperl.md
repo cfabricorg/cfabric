@@ -152,7 +152,7 @@ From the repository root, try the following commands.
 perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 ```
 
-The script uses standard Perl `use threads;` for parallel counts. Both
+The script uses standard Perl `use threads;` for counts and plain matches. Both
 runtimes run the same code.
 
 On Linux and macOS, a `readdir` loop can use the directory entry's file
@@ -213,6 +213,11 @@ can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A newline resets matching. Patterns
 that can consume a newline and inverted matches use the record-by-record
 matcher.
+
+For plain searches and `-c`, `grep.pl` assigns chunks of files to up to 12
+workers by default. Each returns a string. The main thread prints the
+list once in file discovery order. This buffers the output until all
+workers finish, so memory use grows with the size of the results.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files

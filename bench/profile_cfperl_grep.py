@@ -24,20 +24,20 @@ def variants(work):
     # Keep the actual CLI and file selection logic. Change one stage at a time.
     source = SCRIPT.read_text()
     source = source[:source.index("sub count_files")] + source[source.index("my $found = 0;"):]
-    source = source.replace("    if ($simple_count) { push @batch, $file; next; }", "")
+    source = source.replace("    if ($parallel) { push @batch, $file; next; }", "")
     start = source.index("    my $line = 0;")
-    end = source.index("    close $fh;", start)
+    end = source.index("    close INPUT;", start)
     head = source[:start]
     tail = source[end:source.index("if (scalar @batch)")] + "exit ($found ? 0 : 1);\n"
     probe = tail.replace("if ($count && $hits)", "if ($count)").replace("exit ($found ? 0 : 1);", "exit 0;")
-    binary = "    if (-B $file) { next; }"
+    binary = "    if (-B INPUT) { close INPUT; next; }"
     assert binary in head
-    build(work, "serial", head + "    while (my $text = <$fh>) { if ($text =~ /$pattern/) { $hits++; } }\n"
+    build(work, "serial", head + "    while (my $text = <INPUT>) { if ($text =~ /$pattern/) { $hits++; } }\n"
           "    if ($hits) { $found = 1; }\n" + tail)
     build(work, "open", head.replace(binary, "") + probe)
     build(work, "binary", head + probe)
-    build(work, "lines", head + "    while (my $text = <$fh>) { $hits++; }\n" + probe)
-    build(work, "dynamic", head + "    while (my $text = <$fh>) { if ($text =~ /$pattern/) { $hits++; $found = 1; } }\n" + tail)
+    build(work, "lines", head + "    while (my $text = <INPUT>) { $hits++; }\n" + probe)
+    build(work, "dynamic", head + "    while (my $text = <INPUT>) { if ($text =~ /$pattern/) { $hits++; $found = 1; } }\n" + tail)
     return head, tail
 
 
@@ -96,7 +96,7 @@ def main():
             "also count all lines": (["./lines", "-c", "return", "src"], lines),
         })
         for pattern in ("return", "^static ", "(return|break|continue)[ ;]"):
-            build(work, "constant", head + "    while (my $text = <$fh>) { if ($text =~ /" + pattern +
+            build(work, "constant", head + "    while (my $text = <INPUT>) { if ($text =~ /" + pattern +
                   "/) { $hits++; $found = 1; } }\n" + tail)
             rg = ["rg", "--no-config", "-c", pattern, "src"]
             git = ["git", "grep", "-c", "-E", pattern, "--", "src"]

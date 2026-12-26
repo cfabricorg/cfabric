@@ -396,7 +396,7 @@ def check(tmp):
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
-    for helper in ("entry_link", "read_block", "count_literal", "count_shift"):
+    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "save_line"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
     for args, lines, status in [
@@ -405,6 +405,7 @@ def check(tmp):
         (["-c", "-j", "0", "error:"], ["lib/source.c:1", "new file:1"], 0),
         (["-c", "-j", "33", "error:"], [], 2),
         (["-c", "absent"], [], 1),
+        (["absent"], [], 1),
         (["-i", "-c", "^error:"], ["lib/source.c:2", "new file:1"], 0),
         (["-n", "--tracked", "(read|write)$"], ["lib/source.c:2:Error: read", "lib/source.c:3:error: write"], 0),
         (["--hidden", "-l", "-F", "error:"], [".hidden", "lib/source.c", "new file"], 0),
@@ -416,6 +417,22 @@ def check(tmp):
     ]:
         r = subprocess.run([search, *args], cwd=tree, text=True, capture_output=True, timeout=10)
         assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
+        count += 1
+
+    # Use the walker's actual order. A worker can have no hits, and a final
+    # unterminated record must not run into the following file's prefix.
+    ordered = Path(tmp) / "ordered"
+    ordered.mkdir()
+    for i in range(9):
+        write(ordered, f"file{i}", "miss\n" if i % 3 == 0 else f"hit hit\nmiss\nhit {i}")
+    (ordered / "binary").write_bytes(b"hit\0\n")
+    paths = subprocess.check_output([search, "--no-ignore", "--files"], cwd=ordered, text=True).splitlines()
+    expected = "".join(f"{p}:{line}\n" for p in paths if p != "binary"
+                       for line in (ordered / p).read_text().splitlines() if "hit" in line)
+    for jobs in ("1", "3", "0"):
+        r = subprocess.run([search, "--no-ignore", "-j", jobs, "hit"], cwd=ordered,
+                           text=True, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout, r.stderr) == (0, expected, ""), (jobs, r)
         count += 1
 
     # Retained worker arenas must still deliver each joined string to the caller.
@@ -442,6 +459,12 @@ def check(tmp):
         r = subprocess.run([cmd, "--no-ignore", "-c", "(abc|def)", "."], cwd=corpus,
                            text=True, capture_output=True, timeout=10)
         assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["long:2", "text:3"], r
+        count += 1
+        r = subprocess.run([cmd, "--no-ignore", "(abc|def)", "."], cwd=corpus,
+                           text=True, capture_output=True, timeout=10)
+        expected = ["long:" + "x" * 65535 + "abc" + "x" * 150000, "long:def",
+                    "text:abc" + "x" * 8189 + "\0abc", "text:\0abc", "text:abc"]
+        assert r.returncode == 0 and sorted(r.stdout.splitlines()) == sorted(expected), r
         count += 1
     for path in ("empty", "binary"):
         r = subprocess.run([search, "-c", "(", path], cwd=corpus, text=True, capture_output=True, timeout=10)
