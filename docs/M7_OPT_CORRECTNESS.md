@@ -33,6 +33,47 @@ CFabric's optimization and backend pipeline uses FPGA-inspired terminology that 
 10. **Spill Handling (`g_cf_remat`, `src/ir/pnr.c`)**: Only pure, invariant expressions (e.g., constants, `OP_GLOB_ADDR`) are rematerialized; other spills use dedicated stack slots.
 11. **Instruction Selection (`pass_dsp_fusion`, `bitstream_*.c`)**: Fused `MADD`/`MSUB`/`ADD_SHL`/`FMADD`/`FMSUB` and target encodings preserve exact integer wraparound and IEEE-754 semantics.
 
+## Demand across direct calls
+
+After inlining, [the demand pass](../src/ir/opt_demand.inc) follows uses
+backward through the shared IR. At a control-flow join, a slot is live if
+any successor needs its old value. A write ends that lifetime. The pass
+solves loop back edges before removing writes and keeps uncertain cases
+when it reaches its iteration bound.
+
+For private direct calls, the pass checks which incoming values can reach
+a read. It can discard computations feeding unused arguments and remove a
+trailing group of arguments if every caller has a compatible argument
+layout. Side effects of evaluating those arguments survive. An unused
+return can disappear independently of the call. Removing the whole call
+requires proof that the callee terminates and has no observable effects.
+
+The optimizer distinguishes two forms of output.
+
+- A frontend can mark private result transfers with `MEM_AUX_RESULT`. Each
+  aligned 64-bit word has its own demand bit. The callee writes the tuple
+  and returns its base. The caller must load the words immediately through
+  the call result, before another call can reuse the storage. Swift uses
+  this for aggregate results, updated receivers and `inout` write-back.
+  Any unrecognized use of the address keeps all the words.
+- A pointer parameter can qualify as write-only if every use is a direct
+  ordinary store. To discard such a store the caller must pass its only
+  stack address directly to that argument and have no other use of it.
+  Escapes, alias uncertainty, reads and volatile accesses prevent removal.
+
+If callers need different subsets of the output, the specialization pass
+can create one extra version per private function. Each version has its own
+labels and local slots. The limits are 192 nodes per original body, 32
+copies and 2,048 additional nodes per unit. The passes preserve entry points,
+address-taken functions and library functions visible through JIT lookup.
+Cross-call analysis skips batched object IR, bare metal, GPU, Verilog and
+Wasm targets.
+
+Run `python3 tests/core/test_demand.py` to compare execution and netlists
+with inlining disabled. Use `CF_SKIP_PASS=specialize` to suppress cloning
+or `CF_SKIP_PASS=demand` to disable both passes. `CF_OPT_TRACE=1` reports
+their compile times.
+
 ## Verification
 - `tests/core/test_opt_correctness.py`: A/B (`-O0` vs `-O2`) regression suite covering all 11 areas + performance timing comparison.
 - `tests/core/test_ir_invariants.py` & `tests/core/test_correctness_fixes.py`: IR invariant and correctness regression suites.
