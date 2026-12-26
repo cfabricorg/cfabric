@@ -15,7 +15,13 @@ typedef struct {
     size_t array_len;
 } RsSym;
 
+typedef struct ConstScope {
+    size_t head;
+    const struct ConstScope *parent;
+} ConstScope;
+
 typedef struct {
+    const ConstScope *constants;
     RsModule *mod;
     const RsFn *fn;
     bool unsafe_context;
@@ -147,7 +153,17 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     case RS_EXPR_VAR: {
         const RsSym *s = find_sym(ctx, e->u.var.name, e->u.var.len);
         if (!s) {
-            int cid = rs_find_const(ctx->mod, e->u.var.name, e->u.var.len);
+            int cid = -1;
+            for (const ConstScope *scope = ctx->constants; scope && cid < 0; scope = scope->parent) {
+                for (size_t i = scope->head; i; i = ctx->mod->consts[i - 1].next_local) {
+                    const RsConstDef *cd = &ctx->mod->consts[i - 1];
+                    if (cd->name_len == e->u.var.len && !memcmp(cd->name, e->u.var.name, cd->name_len)) {
+                        cid = (int)i - 1;
+                        break;
+                    }
+                }
+            }
+            if (cid < 0) cid = rs_find_const(ctx->mod, e->u.var.name, e->u.var.len);
             if (cid >= 0) {
                 e->constant = cid + 1;
                 e->type = ctx->mod->consts[cid].type;
@@ -1594,14 +1610,25 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
     }
 }
 
+static void check_block_constants(RsModule *mod, const ConstScope *scope) {
+    RsCheckCtx init = {.mod = mod, .constants = scope};
+    for (size_t i = scope->head; i; i = mod->consts[i - 1].next_local)
+        check_expr(&init, mod->consts[i - 1].value);
+}
+
 static void check_block(RsCheckCtx *ctx, RsBlock *blk) {
     size_t saved = ctx->sym_count;
+    ConstScope scope = {blk->local_constants, ctx->constants};
+    ctx->constants = &scope;
+    /* Item visibility spans the whole block. Initializers cannot capture locals. */
+    if (scope.head) check_block_constants(ctx->mod, &scope);
     for (size_t i = 0; i < blk->count; i++) {
         check_stmt(ctx, blk->items[i]);
     }
     if (blk->tail) {
         check_expr(ctx, blk->tail);
     }
+    ctx->constants = scope.parent;
     ctx->sym_count = saved;
 }
 
@@ -1659,6 +1686,7 @@ void rs_check_module(RsModule *mod) {
         }
     }
     for (size_t i = 0; i < mod->const_count; i++) {
+        if (mod->consts[i].local) continue;
         RsCheckCtx ctx;
         memset(&ctx, 0, sizeof(ctx));
         ctx.mod = mod;

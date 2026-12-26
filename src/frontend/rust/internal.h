@@ -235,6 +235,7 @@ typedef struct {
     size_t count;
     size_t cap;
     RsExpr *tail;
+    size_t local_constants; /* one-based head in mod->consts */
 } RsBlock;
 
 typedef struct {
@@ -481,6 +482,8 @@ typedef struct {
     int struct_id;
     RsExpr *value;
     RsSpan span;
+    bool local;
+    size_t next_local;
 } RsConstDef;
 
 typedef struct RsFn {

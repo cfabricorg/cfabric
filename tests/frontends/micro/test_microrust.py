@@ -2252,6 +2252,18 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        fn other() -> i32 { const N: i32 = 1; N }
+        fn main() -> i32 {
+            let a = N;
+            const N: i32 = M + 1;
+            const M: i32 = 40;
+            { const N: i32 = 5; assert_eq!(N, 5); }
+            a + other() - 42
+        }
+    """)
+    run_rs("fn main() -> i32 { { const N: i32 = 1; } N }", expect_fail=True)
+    run_rs("fn main() -> i32 { let n = 2; const N: i32 = n; N }", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

@@ -75,6 +75,7 @@ static void clone_block(RsArena *arena, const RsBlock *src, RsBlock *dst) {
     for (size_t i = 0; i < src->count; i++) {
         rs_block_push(arena, dst, clone_stmt(arena, src->items[i]));
     }
+    dst->local_constants = src->local_constants;
     dst->tail = clone_expr(arena, src->tail);
 }
 

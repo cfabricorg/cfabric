@@ -2837,6 +2837,28 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             }
         }
         RsTok tok = *cur(p);
+        if (tok.kind == RS_TOK_CONST) {
+            advance(p);
+            RsTok name = expect(p, RS_TOK_ID);
+            expect(p, RS_TOK_COLON);
+            int sid = -1;
+            RsTypeKind type = parse_type(p, &sid);
+            expect(p, RS_TOK_EQ);
+            RsExpr *value = parse_expr(p);
+            expect(p, RS_TOK_SEMI);
+            for (size_t i = blk->local_constants; i; i = p->mod->consts[i - 1].next_local) {
+                const RsConstDef *prev = &p->mod->consts[i - 1];
+                if (!mg_text_eq(name.text, name.text_len, "_") && name.text_len == prev->name_len &&
+                    !memcmp(name.text, prev->name, name.text_len))
+                    cf_micro_diag_error_at(name.span.line, name.span.col, "duplicate block constant");
+            }
+            push_const(p->mod, (RsConstDef){
+                .name = name.text, .name_len = name.text_len, .type = type, .struct_id = sid,
+                .value = value, .span = name.span, .local = true, .next_local = blk->local_constants
+            });
+            blk->local_constants = p->mod->const_count;
+            continue;
+        }
         if (tok.kind == RS_TOK_LET) {
             advance(p);
             if (match(p, RS_TOK_LPAREN)) {

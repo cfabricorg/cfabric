@@ -157,7 +157,7 @@ int rs_intern_tuple(RsModule *mod, const RsTypeKind *types, const int *struct_id
 int rs_find_const(const RsModule *mod, const char *name, size_t len) {
     for (size_t i = 0; i < mod->const_count; i++) {
         const RsConstDef *cd = &mod->consts[i];
-        if (cd->name_len == len && memcmp(cd->name, name, len) == 0) {
+        if (!cd->local && cd->name_len == len && memcmp(cd->name, name, len) == 0) {
             return (int)i;
         }
     }
