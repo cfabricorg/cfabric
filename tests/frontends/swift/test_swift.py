@@ -153,6 +153,21 @@ print(job ?? -1)
 
 
 def check_structs():
+    source = """struct Pair: Equatable {
+    let a: Int
+    let b: Int
+    public init(a: Int, b: Int) { self.a = a; self.b = b }
+}
+print(Pair(a: 2, b: 3) == Pair(a: 2, b: 3))
+print(Pair(a: 2, b: 3).b)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n3\n", (r.stdout, r.stderr)
+    for invalid in [source.replace("self.a = a", "self.a = b"),
+                    source.replace("self.b = b", "self.b = b + 1"),
+                    source.replace("a: 2, b: 3", "b: 3, a: 2")]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0, invalid
     r = compiler("--lang=swift", "-e", """struct Name: Equatable { let label: String }
 struct Record: Equatable, Sendable { let name: Name; let count: Int? }
 let a = Record(name: Name(label: "ab"), count: nil)

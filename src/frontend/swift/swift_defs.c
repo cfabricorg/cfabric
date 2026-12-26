@@ -238,6 +238,33 @@ static int sw_equatable_field(SwiftParser *p, int type) {
     }
 }
 
+/* Reuse the memberwise constructor only when every parameter maps directly
+ * to its own field. Check the entire body before using that lowering. */
+static void sw_memberwise_init(SwiftParser *p, SwStruct *sd) {
+    int line = p->lex.t.line;
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    for (int i = 0; i < sd->nfields; i++) {
+        if (i) sw_expect_sym(p, ",");
+        sw_expect_word(p, sd->fields[i].name);
+        sw_expect_sym(p, ":");
+        if (sw_parse_type(p) != sd->fields[i].type)
+            sw_die(line, "initializer type differs from field '%s'", sd->fields[i].name);
+    }
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, "{");
+    for (int i = 0; i < sd->nfields; i++) {
+        sw_expect_word(p, "self");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, sd->fields[i].name);
+        sw_expect_sym(p, "=");
+        sw_expect_word(p, sd->fields[i].name);
+        (void)sw_accept_sym(p, ";");
+    }
+    sw_expect_sym(p, "}");
+    (void)sw_accept_sym(p, ";");
+}
+
 void sw_struct_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
@@ -267,6 +294,12 @@ void sw_struct_def(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            if (sd->memberwise_init) sw_die(line, "duplicate struct initializer");
+            sd->memberwise_init = 1;
+            sw_memberwise_init(p, sd);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &sd->naliases, sd->alias_names,
                                sd->alias_types, line);
@@ -316,6 +349,7 @@ void sw_struct_def(SwiftParser *p) {
         if (p->lex.t.kind != SW_ID ||
             (strcmp(p->lex.t.text, "var") && strcmp(p->lex.t.text, "let")))
             sw_die(p->lex.t.line, "expected 'var', 'let' or 'func' in struct");
+        if (sd->memberwise_init) sw_die(line, "declare all fields before the initializer");
         int is_let = !strcmp(p->lex.t.text, "let");
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
@@ -1060,7 +1094,7 @@ void sw_actor_def(SwiftParser *p) {
 
 static void sw_expect_word(SwiftParser *p, const char *word) {
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, word))
-        sw_die(p->lex.t.line, "expected '%s' in C declaration", word);
+        sw_die(p->lex.t.line, "expected '%s', found '%s'", word, p->lex.t.text);
     sw_next(&p->lex);
 }
 
@@ -1696,6 +1730,10 @@ void sw_struct_functions(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
+            sw_memberwise_init(p, sd);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);

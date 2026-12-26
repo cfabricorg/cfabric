@@ -1660,6 +1660,8 @@ SwVal sw_primary(SwiftParser *p) {
                             p->lex.t = save.t;
                         }
                     }
+                    if (sd->memberwise_init && idx != next_field)
+                        sw_die(line, "expected initializer labels in declaration order");
                     if (idx < 0) idx = next_field;
                     if (idx >= sd->nfields)
                         sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
