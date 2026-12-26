@@ -4925,6 +4925,7 @@ typedef struct {
     size_t name_len;
     const char *params[8];
     size_t param_lens[8];
+    bool attribute[8];
     size_t param_count;
     const char *body;
     size_t body_len;
@@ -5098,6 +5099,8 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         const char *ps = p;
                         while (isalnum((unsigned char)*p) || *p == '_') p++;
                         if (r.param_count < 8 && (size_t)(p - ps) > 0) {
+                            r.attribute[r.param_count] = ps >= ns + 3 &&
+                                !memcmp(ps - 3, "#[$", 3);
                             r.params[r.param_count] = ps;
                             r.param_lens[r.param_count] = (size_t)(p - ps);
                             r.param_count++;
@@ -5188,6 +5191,17 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                     for (size_t ri = 0; ri < rule_count; ri++) {
                         if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0 &&
                             rules[ri].param_count == ac) {
+                            bool fits = true;
+                            for (size_t j = 0; j < ac; j++) {
+                                if (!rules[ri].attribute[j]) continue;
+                                size_t n = arg_lens[j];
+                                while (n && isspace((unsigned char)args[j][n - 1])) n--;
+                                if (n < 3 || memcmp(args[j], "#[", 2) || args[j][n - 1] != ']') {
+                                    fits = false;
+                                    break;
+                                }
+                            }
+                            if (!fits) continue;
                             matched = (int)ri;
                             break;
                         }
@@ -5197,6 +5211,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                         continue;
                     }
                     const RsMacroRule *r = &rules[matched];
+                    for (size_t j = 0; j < ac; j++) {
+                        if (!r->attribute[j]) continue;
+                        while (isspace((unsigned char)args[j][arg_lens[j] - 1])) arg_lens[j]--;
+                        args[j] += 2;
+                        arg_lens[j] -= 3;
+                    }
                     /* Expand body substituting $param -> arg */
                     const char *bp = r->body;
                     const char *be = r->body + r->body_len;
