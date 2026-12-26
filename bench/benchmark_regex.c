@@ -15,6 +15,13 @@ static int search(const CfReDfa *d, const unsigned char *p) {
 }
 
 int main(void) {
+    /* The prefix filter must preserve offsets, overlaps and nullable tails. */
+    if (cfrt_re_search("aab", "aaaab") != 2 ||
+        cfrt_re_search("id=\\d+", "id=x id=12") != 5 ||
+        cfrt_re_search("abc?", "zzab") != 2 ||
+        cfrt_re_search("a*", "zzz") != 0 ||
+        cfrt_re_search("xy{0,2}$", "x") != 0 ||
+        cfrt_re_search("abc$", "abcd") != -1) return 1;
     const char *patterns[] = {"^[a-z]+=[0-9]+$", "id=\\d+", "(error|warning):", "^x.*z$"};
     const char *texts[] = {"id=42", "error: file", "x", "warning: id=1234", "z",
                            "name=1234567", "xxxyz", "log: nothing to report"};

@@ -219,8 +219,29 @@ uint64_t cfrt_re_match(const char *pattern, const char *text) {
 long long cfrt_re_search(const char *pattern, const char *text) {
     if (!pattern || !text) return -1;
     if (*pattern == '^') return cf_re_here(pattern + 1, text) ? 0 : -1;
+    /* Decode the required literal run once. Leave quantified atoms to
+     * the matcher, since their length can vary or they may be absent. */
+    const char *end = pattern;
+    while (*end) end++;
+    const char *tail = pattern;
+    while (tail < end) {
+        char c = *tail;
+        if (c == '.' || c == '[' || c == '(' || c == '\\' || c == '$') break;
+        char q = tail[1];
+        if (q == '*' || q == '+' || q == '?' || q == '{') break;
+        tail++;
+    }
+    if (tail != pattern) {
+        for (const char *s = text; *s; s++) {
+            if (*s != *pattern) continue;
+            const char *p = pattern + 1, *t = s + 1;
+            while (p < tail && *p == *t) { p++; t++; }
+            if (p == tail && (tail == end || cf_re_seq(tail, end, "", t))) return s - text;
+        }
+        return -1;
+    }
     for (long long i = 0; ; i++) {
-        if (cf_re_here(pattern, text + i)) return i;
+        if (cf_re_seq(pattern, end, "", text + i)) return i;
         if (text[i] == '\0') break;
     }
     return -1;
