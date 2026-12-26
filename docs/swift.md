@@ -13,6 +13,16 @@ cfabric --lang=swift -e 'var i = 0; var s = 0; while i < 10 { s = s + i; i = i +
 cfabric --verilog --tb --lang=swift -e 'func fact(_ n: Int) -> Int { if n < 2 { return 1 }; return n * fact(n - 1) }; print(fact(10))'
 ```
 
+## Standalone examples
+
+Run these from the repository root. Each file also runs with Apple Swift.
+
+| Command | Features |
+| --- | --- |
+| `./cfabric examples/swift/features/parcels.swift` | Generic shipping calculator, protocol conformance and enum payloads |
+| `./cfabric examples/swift/features/scores.swift` | Optional parsing, dictionary updates and iteration over a snapshot |
+| `./cfabric examples/swift/features/replies.swift` | macOS UUID lookup, one-shot replies and cancellation |
+
 ## Multiple Swift sources
 
 Pass consecutive Swift paths in declaration order, for example

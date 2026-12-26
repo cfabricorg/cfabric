@@ -8,7 +8,7 @@ let package = Package(
         .executableTarget(
             name: "Dice",
             path: ".",
-            exclude: ["cfabric.toml", "cfpkg.lock", "target"].filter {
+            exclude: ["cfabric.toml", "cfpkg.lock", "target", "features"].filter {
                 FileManager.default.fileExists(atPath: $0)
             },
             sources: ["dice.swift"],
