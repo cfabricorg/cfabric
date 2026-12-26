@@ -1216,13 +1216,27 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
             ap.w[i] = a.w[1 + i];
             bp.w[i] = b.w[1 + i];
         }
-        uint16_t inner_eq = sw_equal_value_wire(p, inner, ap, bp, line);
-        return sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, both_none,
-                       sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, both_some,
-                               inner_eq, WIRE_NONE, 0), WIRE_NONE, 0);
+        /* A user-defined comparison must never run on absent payloads. */
+        unsigned result = sw_new_slot(p->core);
+        uint32_t done = cf_new_label(line);
+        sw_write_slot(result, both_none);
+        sw_node(OP_BRZ, 0, 0, both_some, WIRE_NONE, WIRE_NONE, done);
+        sw_write_slot(result, sw_equal_value_wire(p, inner, ap, bp, line));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return sw_read_slot(result);
     }
     if (sw_is_struct(p, type) && p->structs[p->types[type].ref].equatable) {
         SwStruct *sd = &p->structs[p->types[type].ref];
+        if (sd->equality_core) {
+            uint16_t args[MAX_CALL_ARGS];
+            if (a.n != sd->total_nvals || b.n != a.n || 2 * a.n > MAX_CALL_ARGS)
+                sw_die(line, "invalid operands for static ==");
+            for (int j = 0; j < a.n; j++) {
+                args[j] = a.w[j];
+                args[a.n + j] = b.w[j];
+            }
+            return sw_call_flat(p, sd->equality_core, args, 2 * a.n, SW_TYPE_BOOL, NULL, 0, line).w[0];
+        }
         uint16_t eq = sw_const(1);
         for (int i = 0; i < sd->nfields; i++) {
             int ft = sd->fields[i].type, n = sw_type_nvals(p, ft);

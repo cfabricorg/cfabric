@@ -519,6 +519,45 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_custom_equality():
+    source = """struct Workspace: Equatable {
+    let version: Int
+    let chats: [String]
+    let dirty: Bool
+    static func == (lhs: Workspace, rhs: Workspace) -> Bool {
+        lhs.version == rhs.version && lhs.chats == rhs.chats
+    }
+}
+let a = Workspace(version: 1, chats: ["a"], dirty: true)
+let b = Workspace(version: 1, chats: ["a"], dirty: false)
+let c = Workspace(version: 1, chats: ["b"], dirty: true)
+print(a == b)
+print(a != c)
+print([a] == [b])
+let x: Workspace? = a
+let y: Workspace? = b
+print(x == y)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n" * 4, (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("rhs: Workspace", "rhs: Int"))
+    assert r.returncode != 0 and "static == requires two operands" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", """struct Trace: Equatable {
+    let n: Int
+    static func == (lhs: Trace, rhs: Trace) -> Bool {
+        print(42)
+        return lhs.n == rhs.n
+    }
+}
+let x: Trace? = nil
+let y: Trace? = Trace(n: 1)
+print(x == x)
+print(x == y)
+print(y == y)
+""")
+    assert r.returncode == 0 and r.stdout == "true\nfalse\n42\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_private_setters():
     source = """public struct Workspace {
     public private(set) var selected: Int
@@ -1131,6 +1170,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_custom_equality()
     check_private_setters()
     check_struct_getters()
     check_initializer_labels()

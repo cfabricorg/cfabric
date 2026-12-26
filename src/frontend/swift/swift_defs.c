@@ -1102,6 +1102,7 @@ static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
         const char *name = p->protocols[sd->protos[i]].name;
         int coding = sw_encoding_protocol(name);
         if (coding && sd->encoder_body.line) continue;
+        if (!strcmp(name, "Equatable") && sd->equality_core) continue;
         if (!coding && strcmp(name, "Equatable")) continue;
         for (int j = 0; j < sd->nfields; j++) {
             if (coding && sd->coding_keys && sd->key_index[j] < 0) {
@@ -1161,6 +1162,13 @@ static void sw_resolve_functions(SwiftParser *p) {
         f->nparams = (int)nparams;
         f->inout_mask = p->sig_inout_mask;
         f->has_result = p->sig_has_result;
+        SwStruct *owner = p->struct_scope;
+        if (owner && owner->equality_core == f->core) {
+            if (nparams != 2 || f->ptypes[0] != owner->type_id || f->ptypes[1] != owner->type_id ||
+                f->ret_type != SW_TYPE_BOOL || f->nil_defaults || f->inout_mask)
+                sw_die(sig.line, "static == requires two operands of type '%s' and a Bool result", owner->name);
+            owner->equatable = 1;
+        }
         /* Reuse the resolved signature and resume at the body in pass 2. */
         p->function_signatures[i] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         sw_expect_sym(p, "{");
@@ -1852,12 +1860,19 @@ void sw_static_name(char *out, const char *owner, const SwToken *member) {
         sw_die(member->line, "qualified static method name exceeds 47 characters");
 }
 
+static SwToken sw_function_name(SwiftParser *p, const char *owner) {
+    SwToken name = p->lex.t;
+    if (name.kind != SW_ID && !(owner && p->struct_scope &&
+        !strcmp(owner, p->struct_scope->name) && name.kind == SW_SYM && !strcmp(name.text, "==")))
+        sw_die(name.line, "expected a function name");
+    if (owner) sw_static_name(name.text, owner, &p->lex.t);
+    return name;
+}
+
 void sw_declare_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* func */
-    if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a function name");
-    SwToken name = p->lex.t;
-    if (owner) sw_static_name(name.text, owner, &p->lex.t);
+    SwToken name = sw_function_name(p, owner);
     if (sw_func(p, name.text) || sw_generic(p, name.text))
         sw_die(line, "duplicate function '%s'", name.text);
     sw_next(&p->lex);
@@ -1872,6 +1887,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     snprintf(f->name, sizeof(f->name), "%s", name.text);
     if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many function cores");
     f->core = g_cf.core_count++;
+    if (name.kind == SW_SYM) p->struct_scope->equality_core = f->core;
     p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->function_scopes[p->func_count++] = p->struct_scope;
     sw_expect_sym(p, "(");
@@ -1961,9 +1977,7 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
 void sw_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                        /* func */
-    if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a function name");
-    SwToken name = p->lex.t;
-    if (owner) sw_static_name(name.text, owner, &p->lex.t);
+    SwToken name = sw_function_name(p, owner);
     sw_next(&p->lex);
     if (sw_generic(p, name.text)) {
         /* S8a: generic bodies are emitted once per instantiation after

@@ -224,6 +224,7 @@ typedef struct {
     int nfields;
     int is_tuple;
     int equatable, codable, decl_line;
+    unsigned equality_core;
     int pending_layout, laying_out;
     struct {
         char name[48];
