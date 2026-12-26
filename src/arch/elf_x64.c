@@ -13,7 +13,6 @@
 
 #define EX_BASE   0x400000ULL
 #define EX_PAGE   0x1000u
-#define EX_R_X86_64_TPOFF64 18u
 
 typedef struct {
     uint32_t thunk_off, got_off;
@@ -822,32 +821,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         for (uint32_t i = 0; i < layout.refs.count; i++) {
             const X64TlsRel *r = &layout.refs.data[i];
             if (!r->is_leader) continue;
-            if (r->kind == 2) {
-                uint8_t *re = file + rela_off + ri * 24u;
-                ex_put64(re + 0, got_va + r->got_off);
-                ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPMOD64);
-                ex_put64(re + 16, 0);
-                ri++;
-                re = file + rela_off + ri * 24u;
-                ex_put64(re + 0, got_va + r->got_off + 8u);
-                ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPOFF64);
-                ex_put64(re + 16, 0);
-                ri++;
-                continue;
-            }
-            if (r->kind == 3) {
-                uint8_t *re = file + rela_off + ri * 24u;
-                ex_put64(re + 0, got_va + r->got_off);
-                ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_TLSDESC);
-                ex_put64(re + 16, 0);
-                ri++;
-                continue;
-            }
-            uint8_t *re = file + rela_off + ri * 24u;
-            ex_put64(re + 0, got_va + r->got_off);
-            ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | EX_R_X86_64_TPOFF64);
-            ex_put64(re + 16, 0);
-            ri++;
+            ri += x64_tls_emit_rela(file + rela_off + ri * 24u, got_va, r);
         }
     }
     /* Dynamic table. */
@@ -1281,32 +1255,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (uint32_t i = 0; i < layout.refs.count; i++) {
         const X64TlsRel *r = &layout.refs.data[i];
         if (!r->is_leader) continue;
-        if (r->kind == 2) {
-            uint8_t *re = file + rela_off + rpos * 24u;
-            ex_put64(re, got_va + r->got_off);
-            ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPMOD64);
-            ex_put64(re + 16, 0);
-            rpos++;
-            re = file + rela_off + rpos * 24u;
-            ex_put64(re, got_va + r->got_off + 8u);
-            ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_DTPOFF64);
-            ex_put64(re + 16, 0);
-            rpos++;
-            continue;
-        }
-        if (r->kind == 3) {
-            uint8_t *re = file + rela_off + rpos * 24u;
-            ex_put64(re, got_va + r->got_off);
-            ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | R_X86_64_TLSDESC);
-            ex_put64(re + 16, 0);
-            rpos++;
-            continue;
-        }
-        uint8_t *re = file + rela_off + rpos * 24u;
-        ex_put64(re, got_va + r->got_off);
-        ex_put64(re + 8, ((uint64_t)r->sym_idx << 32) | EX_R_X86_64_TPOFF64);
-        ex_put64(re + 16, 0);
-        rpos++;
+        rpos += x64_tls_emit_rela(file + rela_off + rpos * 24u, got_va, r);
     }
     for (uint32_t i = 0; i < xd.nptr; i++) {
         const GlobalInit *init = xd.ptrs[i].init;

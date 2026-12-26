@@ -2,6 +2,7 @@
 #define CF_X64_ELF_H
 
 #include "cfabric_ir.h"
+#include "cf_elf.h"
 #include "cf_vec.h"
 #include "cf_names.h"
 
@@ -108,6 +109,20 @@ static inline uint32_t x64_tls_assign_got(X64TlsLayout *layout, uint32_t size,
     }
     free(slots);
     return size;
+}
+
+/* Only the first reference owns relocations. General-dynamic uses
+ * two adjacent GOT words, one each for the module and offset. */
+static inline uint32_t x64_tls_emit_rela(uint8_t *out, uint64_t got_va, const X64TlsRel *r) {
+    uint32_t type = r->kind == 2 ? R_X86_64_DTPMOD64 :
+                    r->kind == 3 ? R_X86_64_TLSDESC : R_X86_64_TPOFF64;
+    Elf64_Rela entry = {got_va + r->got_off, ELF64_R_INFO(r->sym_idx, type), 0};
+    memcpy(out, &entry, sizeof(entry));
+    if (r->kind != 2) return 1;
+    entry.r_offset += 8;
+    entry.r_info = ELF64_R_INFO(r->sym_idx, R_X86_64_DTPOFF64);
+    memcpy(out + sizeof(entry), &entry, sizeof(entry));
+    return 2;
 }
 
 #endif

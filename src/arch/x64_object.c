@@ -1664,32 +1664,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             }
             continue;
         }
-        if (tr->kind == 2) {
-            uint8_t *r = file + rela_off + ridx * 24u;
-            x64put64(r, got_va + tr->got_off);
-            x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_DTPMOD64);
-            x64put64(r + 16, 0);
-            ridx++;
-            r = file + rela_off + ridx * 24u;
-            x64put64(r, got_va + tr->got_off + 8u);
-            x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_DTPOFF64);
-            x64put64(r + 16, 0);
-            ridx++;
-            continue;
-        }
-        if (tr->kind == 3) {
-            uint8_t *r = file + rela_off + ridx * 24u;
-            x64put64(r, got_va + tr->got_off);
-            x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_TLSDESC);
-            x64put64(r + 16, 0);
-            ridx++;
-            continue;
-        }
-        uint8_t *r = file + rela_off + ridx * 24u;
-        x64put64(r, got_va + tr->got_off);
-        x64put64(r + 8, ((uint64_t)tr->sym_idx << 32) | R_X86_64_TPOFF64);
-        x64put64(r + 16, 0);
-        ridx++;
+        ridx += x64_tls_emit_rela(file + rela_off + ridx * 24u, got_va, tr);
     }
     /* Dynamic table. */
     uint8_t *dyn = file + data_off_file + dynamic_rel;
