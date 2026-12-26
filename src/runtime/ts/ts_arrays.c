@@ -122,13 +122,19 @@ CfTsAny *__cf_ts_sort(CfTsAny *array, CfTsAny *fn, bool copy) {
             size_t end = mid + width < n ? mid + width : n;
             size_t l = start, r = mid;
             for (size_t i = start; i < end; i++) {
-                int cmp = l == mid ? 1 : r == end ? -1 : cf_ts_sort_compare(fn, cf_ts_slot_box(out->as.collection, &items[l]), cf_ts_slot_box(out->as.collection, &items[r]));
+                /* Ask whether the later item precedes the earlier one.
+                 * This keeps equal items stable and matches the operand
+                 * order of Node's two-element sorts for JS callbacks. */
+                if (l == mid) { temp[i] = items[r++]; continue; }
+                if (r == end) { temp[i] = items[l++]; continue; }
+                int cmp = cf_ts_sort_compare(fn, cf_ts_slot_box(out->as.collection, &items[r]),
+                                             cf_ts_slot_box(out->as.collection, &items[l]));
                 if (cmp == 2) {
                     free(temp);
                     __cf_ts_any_release(out);
                     return 0;
                 }
-                if (cmp <= 0) temp[i] = items[l++];
+                if (cmp >= 0) temp[i] = items[l++];
                 else temp[i] = items[r++];
             }
             memcpy(items + start, temp + start, (end - start) * sizeof(CfTsProperty));

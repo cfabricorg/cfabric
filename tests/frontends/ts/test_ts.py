@@ -3337,6 +3337,11 @@ def test_spread_and_destructure():
 
 def test_collection_helpers():
     run("--lang=ts", "-e", """
+        const keys = ["first", "second"];
+        keys.sort((a, b) => { console.log(a, b); return 0; });
+        console.log(keys.join(","));
+    """, stdout="second first\nfirst,second\n")
+    run("--lang=ts", "-e", """
         const keys = ["a","b"];
         console.log(JSON.stringify(Object.fromEntries(keys.map((key) => [key, []]))));
         console.log(JSON.stringify(Object.fromEntries(new Map([["x",1]]))));
