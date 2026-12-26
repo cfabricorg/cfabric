@@ -255,6 +255,11 @@ def test_languages():
                           ("swift", r'let s = "outer \(foo("a,b=c"))"'),
                           ("rust", r'let value = r"a\"; let b = "a,b=c";')):
         assert run("--no-config", "--lang", lang, "-", src=literal + "\n") == literal + "\n", lang
+    for lang, literal in (("ts", '`a ${x}`'), ("js", '`a ${`x,y=z`}`'),
+                          ("swift", r'"a \(x)"'), ("swift", r'"a \(foo("a,b=c"))"')):
+        src = f'before=1\ns={literal}\nafter=f(1,2)\n'
+        expected = f'before = 1\ns = {literal}\nafter = f(1, 2)\n'
+        assert run("--no-config", "--lang", lang, "-", src=src) == expected, lang
     run("--lang", "unknown", "-", src="x", status=1)
 
 

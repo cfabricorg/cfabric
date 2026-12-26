@@ -46,12 +46,39 @@ FmtLayout fmt_layout(const char *lang, int compact, int idiomatic) {
     return l;
 }
 
-static const char *quoted(const char *p) {
+static const char *quoted(const char *p, const char *lang, unsigned depth);
+
+/* Preserve the entire expression, including nested strings. A slash could
+ * begin a regex, so leave the rest untouched when we cannot find a safe end. */
+static const char *interpolation(const char *p, const char *lang, unsigned depth) {
+    char open = *p++, close = open == '(' ? ')' : '}';
+    size_t levels = 1;
+    while (*p) {
+        if (*p == '/') return p + strlen(p);
+        if (strchr("\"'`", *p)) {
+            p = quoted(p, lang, depth + 1);
+            continue;
+        }
+        if (*p == open) levels++;
+        if (*p == close && !--levels) return p + 1;
+        p++;
+    }
+    return p;
+}
+
+static const char *quoted(const char *p, const char *lang, unsigned depth) {
+    if (depth >= 32) return p + strlen(p);
     char quote = *p;
+    int swift = quote == '"' && !strcmp(lang, "swift");
+    int template = (quote == '`' && among(lang, "microjs ts")) || !strcmp(lang, "v");
     int width = p[1] == quote && p[2] == quote ? 3 : 1;
     p += width;
     while (*p) {
         if (*p == quote && (width == 1 || (p[1] == quote && p[2] == quote))) return p + width;
+        if ((template && *p == '$' && p[1] == '{') || (swift && *p == '\\' && p[1] == '(')) {
+            p = interpolation(p + 1, lang, depth);
+            continue;
+        }
         if (*p == '\\' && p[1]) p++;
         p++;
     }
@@ -66,10 +93,6 @@ static int operator_char(char c) {
 
 /* Avoid interpreting embedded text whose delimiters require a language parser. */
 static int opaque(const char *src, const char *lang) {
-    /* An interpolation can contain another literal with the outer delimiter.
-     * The flat scanner cannot establish the enclosing string's end safely. */
-    if (among(lang, "microjs ts v") && strstr(src, "${")) return 1;
-    if (!strcmp(lang, "swift") && strstr(src, "\\(")) return 1;
     if (among(lang, "cfperl ruby microphp") && strstr(src, "<<")) return 1;
     if (among(lang, "lua microlua") && (strstr(src, "[[") || strstr(src, "[="))) return 1;
     if (among(lang, "swift rust microcpp") && (strstr(src, "#\"") || strstr(src, "R\""))) return 1;
@@ -144,7 +167,7 @@ void format_language(FILE *out, const char *src, const char *lang,
             end = close ? close + 1 : p + strlen(p);
         } else if (strchr("\"'\x60", *p) && !(isalpha((unsigned char)p[1]) &&
                    *p == '\'' && !strcmp(lang, "rust") && p[2] != '\'')) {
-            end = quoted(p);
+            end = quoted(p, lang, 0);
         } else if (assignment || (l.commas && *p == ',')) {
             fputc(*p++, out);
             while (horizontal(*p)) p++;
