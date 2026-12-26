@@ -818,7 +818,7 @@ SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit
 SwVal sw_json_encode(SwiftParser *p, int line);
 uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line);
-uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args);
+uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams);
 SwVal sw_file_handle(SwiftParser *p, int line);
 SwVal sw_handle_member(SwiftParser *p, SwVal handle, const char *name, int line);
 SwVal sw_file_url(SwiftParser *p, int line);

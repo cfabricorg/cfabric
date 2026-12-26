@@ -613,11 +613,10 @@ uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret,
                                const uint16_t *args, uint8_t nparams,
                                const CType *ptypes, int line) {
     (void)line;
-    return sw_call_import(p, sw_extern_id(p, name, ret, nparams, ptypes), args);
+    return sw_call_import(p, sw_extern_id(p, name, ret, nparams, ptypes), args, nparams);
 }
 
-uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args) {
-    uint8_t nparams = g_cf.externs[eid].num_params;
+uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams) {
     for (uint8_t i = 0; i < nparams; i++) {
         uint16_t an = sw_node(OP_ARG, 0, i, args[i], WIRE_NONE,
                               WIRE_NONE, 8);

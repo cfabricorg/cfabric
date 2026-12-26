@@ -3,7 +3,7 @@
 static uint16_t sw_objc_lookup(SwiftParser *p, const char *symbol, const char *name) {
     uint32_t off = cf_store_literal(name, strlen(name) + 1);
     uint16_t string = sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
-    return sw_call_import(p, cf_objc_extern(symbol, '@', "*"), &string);
+    return sw_call_import(p, cf_objc_extern(symbol, '@', "*"), &string, 1);
 }
 
 static uint16_t sw_objc_send(SwiftParser *p, const char *cls, const char *selector,
@@ -13,7 +13,7 @@ static uint16_t sw_objc_send(SwiftParser *p, const char *cls, const char *select
         sw_die(p->lex.t.line, "invalid Objective-C binding for '%s'", selector);
     uint16_t args[5] = {receiver, sw_objc_lookup(p, "sel_registerName", selector)};
     for (unsigned i = 0; i < count; i++) args[2 + i] = params[i];
-    return sw_call_import(p, cf_objc_dispatch(method), args);
+    return sw_call_import(p, cf_objc_dispatch(method), args, (uint8_t)(2 + count));
 }
 
 /* Keep the immutable UTF-8 value in Swift storage. Materialize a temporary
