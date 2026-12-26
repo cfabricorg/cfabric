@@ -991,6 +991,14 @@ def test_tier12_13_drop_labels_macros():
 
 
 def test_decl_macros():
+    run_rs("""
+        #[cfg(feature = "disabled")]
+        macro_rules! result { () => { 0 }; }
+        macro_rules! result { () => { 42 }; }
+        fn main() -> i32 { println!("{}", result!()); 0 }
+        #[macro_export]
+        macro_rules! last { () => { 1 }; }
+    """, "42")
     definitions = "".join(f"macro_rules! m{i} {{ () => {{ {i} }}; }}\n" for i in range(80))
     run_rs(definitions + 'fn main() -> i32 { println!("{}", m0!() + m79!()); 0 }', "79")
     run_rs("""

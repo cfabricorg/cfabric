@@ -5003,9 +5003,18 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             mb_grow_copy(&out, &olen, &ocap, ss, (size_t)(p - ss));
             continue;
         }
+        /* Outer attributes belong to the definition being consumed. Do not
+         * leave them on the next item or register a disabled macro. */
+        const char *start = p;
+        int enabled = 1;
+        if (p[0] == '#' && p[1] == '[') {
+            RsLexer attrs;
+            rs_lex_init(&attrs, p);
+            enabled = mskip_attributes(&attrs);
+            p += mcur(&attrs)->span.pos;
+        }
         const char *decl = macro_decl_name(p);
         if (decl || !strncmp(p, "macro_rules!", 12)) {
-            const char *start = p;
             p = decl ? decl : p + 12;
             while (isspace((unsigned char)*p)) p++;
             if (macro_raw_id(p)) p += 2;
@@ -5076,6 +5085,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 r.body = bs;
                 r.body_len = (size_t)(p - bs);
                 if (*p == '}') p++;
+                if (!enabled) {
+                    if (single) break;
+                    continue;
+                }
                 if (rule_count == rule_capacity) {
                     rule_capacity = rule_capacity ? rule_capacity * 2 : 16;
                     RsMacroRule *grown = rs_alloc(arena, rule_capacity * sizeof(*rules));
@@ -5089,6 +5102,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             for (const char *q = start; q < p; q++)
                 if (*q == '\n') mb_grow_copy(&out, &olen, &ocap, q, 1);
             if (start < p) mb_grow_copy(&out, &olen, &ocap, " ", 1);
+            continue;
+        }
+        if (start != p) {
+            mb_grow_copy(&out, &olen, &ocap, start, (size_t)(p - start));
             continue;
         }
         /* Check if current identifier matches a macro call `name!(...)` */
