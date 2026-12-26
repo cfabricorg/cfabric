@@ -337,6 +337,16 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
     return false;
 }
 
+/* Save the surrounding loop depth so a branch only drains pools whose
+ * lexical scope it leaves. Emitting a branch does not end the parse scope. */
+static struct { ExprVal token; int loop_depth; } objc_pools[32];
+static unsigned objc_pool_depth;
+
+static void objc_drain_pools(int target_depth) {
+    for (unsigned i = objc_pool_depth; i && objc_pools[i - 1].loop_depth >= target_depth; i--)
+        objc_call(cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &objc_pools[i - 1].token);
+}
+
 static void synth_stmt_value(ExprVal *value) {
     if (CF_DEBUG) cf_debug_at(cf_token_pos, cur_line());
     CF_CHECK_STACK();
@@ -366,6 +376,16 @@ static void synth_stmt_value(ExprVal *value) {
         (k == TOK_KW_FOR || k == TOK_KW_WHILE || k == TOK_KW_DO || k == TOK_KW_SWITCH))
         cf_die((int)cur_line(), "nested loops/switches exceed %d", 32);
 
+    if (k == TOK_OBJC_AT && tok_is_ident_eq(cur_tok() + 1, CF_STR_LIT("autoreleasepool"))) {
+        cf_token_pos += 2;
+        if (peek_kind() != TOK_LBRACE) cf_die(cur_line(), "expected block after @autoreleasepool");
+        if (objc_pool_depth == 32) cf_die(cur_line(), "too many nested autorelease pools");
+        objc_pools[objc_pool_depth].loop_depth = s_loop_sp;
+        objc_pools[objc_pool_depth++].token = objc_call(cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL);
+        synth_block(NULL);
+        objc_call(cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &objc_pools[--objc_pool_depth].token);
+        return;
+    }
     if (k == TOK_SEMI) { cf_token_pos++; return; }
     if (k == TOK_LBRACE) { synth_block(NULL); return; }
     const Token *next = cur_tok() + 1;
@@ -381,6 +401,7 @@ static void synth_stmt_value(ExprVal *value) {
 
     /* User label: `ident: stmt` */
     if (k == TOK_IDENT && g_cf.tokens[cf_token_pos + 1].kind == TOK_COLON) {
+        if (objc_pool_depth) cf_die(cur_line(), "labels inside @autoreleasepool are unsupported");
         CfStr lname = tok_name(cur_tok());
         cf_token_pos += 2;
         flush_and_invalidate_flops();
@@ -395,6 +416,7 @@ static void synth_stmt_value(ExprVal *value) {
     }
 
     if (k == TOK_KW_GOTO) {
+        if (objc_pool_depth) cf_die(cur_line(), "goto inside @autoreleasepool is unsupported");
         cf_token_pos++;
         if (peek_kind() == TOK_STAR) {
             check_computed_goto_target();
@@ -423,11 +445,12 @@ static void synth_stmt_value(ExprVal *value) {
         if (peek_kind() == TOK_SEMI) {
             cf_token_pos++;
             flush_and_invalidate_flops();
+            objc_drain_pools(0);
             emit_node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
             return;
         }
         /* Check for direct self-tail-call: return <cur_core_name>(args); */
-        if (peek_kind() == TOK_IDENT &&
+        if (!objc_pool_depth && peek_kind() == TOK_IDENT &&
             tok_is_ident_eq(cur_tok(), symbol_name(SYM_CORE, s_cur_core_id)) &&
             g_cf.tokens[cf_token_pos + 1].kind == TOK_LPAREN &&
             s_cur_core->local_mem_bytes == 0 &&
@@ -448,6 +471,7 @@ static void synth_stmt_value(ExprVal *value) {
         expect_tok(TOK_SEMI, "';' after return");
         uint16_t rw = convert_value(rv.wire, rv.type, s_cur_core->ret_type);
         flush_and_invalidate_flops();
+        objc_drain_pools(0);
         emit_node(OP_RET, type_wire_flags(s_cur_core->ret_type), ty_is_quad(s_cur_core->ret_type) ? ARG_QUAD : 0,
                   rw, WIRE_NONE, WIRE_NONE, ty_is_wide_int(s_cur_core->ret_type) ? (int32_t)cf_wide_bytes() : 0);
         return;
@@ -1739,6 +1763,7 @@ generic_for: ;
         expect_tok(TOK_SEMI, "';'");
         if (s_loop_sp <= 0) cf_die((int)cur_line(), "break outside loop/switch");
         flush_and_invalidate_flops();
+        objc_drain_pools(s_loop_sp);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)s_break_lbl[s_loop_sp - 1]);
         return;
     }
@@ -1749,6 +1774,7 @@ generic_for: ;
         while (sp >= 0 && s_loop_is_switch[sp]) sp--;
         if (sp < 0) cf_die((int)cur_line(), "continue outside loop");
         flush_and_invalidate_flops();
+        objc_drain_pools(sp + 1);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)s_cont_lbl[sp]);
         return;
     }

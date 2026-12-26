@@ -51,3 +51,21 @@ nm -u "$dir/native.o" | grep -q '_objc_msgSend'
 echo 'int main(void) { return [@"x" mystery]; }' > "$dir/bad.m"
 if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
 grep -q 'unsupported Objective-C selector' "$dir/error"
+cat > "$dir/pool.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+long countChars(long n) {
+    @autoreleasepool {
+        for (int i = 0; i < 10; i++) {
+            @autoreleasepool {
+                if (i < 2) continue;
+                if (i == 2) break;
+            }
+        }
+        if (n) return [@"hello" length];
+    }
+    return 0;
+}
+OBJC
+"$cf" --objc-compiler=cfabric -o "$dir/pool" "$dir/main.swift" "$dir/pool.m"
+[ "$("$dir/pool")" = 5 ]
+"$cf" --objc-compiler=cfabric -DEXPECTED=5 "$dir/main.m"

@@ -2416,6 +2416,7 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_scope_current  = 0;
         s_current_scope  = 0;
         s_loop_sp        = 0;
+        objc_pool_depth = 0;
         s_user_lbl_count = s_user_lbl_highwater = 0;
         for (uint32_t i = 0; i < MAX_LOCALS; i++) {
             s_var_wire[i]  = WIRE_NONE;
