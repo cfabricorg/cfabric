@@ -6039,7 +6039,18 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
             continue;
         }
         if (*p == '{') {
-            if (module_body && brace_depth == module_depth) module_depth++;
+            if (module_body && brace_depth == module_depth) {
+                /* The child owns its declarations, including macro items.
+                 * Expand them only when its module scope has been created. */
+                const char *end = macro_boundary(p + 1, '}', false);
+                if (*end == '}') {
+                    mb_grow_copy(&out, &olen, &ocap, p, (size_t)(end + 1 - p));
+                    p = end + 1;
+                    module_name = module_body = false;
+                    continue;
+                }
+                module_depth++;
+            }
             brace_depth++;
         } else if (*p == '}' && brace_depth) {
             if (brace_depth == module_depth) module_depth--;

@@ -63,6 +63,7 @@ typedef enum {
     RS_TOK_DOTDOT,
     RS_TOK_DOTDOTEQ,
     RS_TOK_AT,
+    RS_TOK_DOLLAR,
     RS_TOK_HASH,
     RS_TOK_BANG,
     RS_TOK_QUESTION,

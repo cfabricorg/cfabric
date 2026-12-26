@@ -1722,6 +1722,15 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        mod defs { pub(crate) macro add($n:expr) { $n + 2 } }
+        use defs::add;
+        fn main() -> i32 { add!(40) - 42 }
+    """)
+    run_rs("""
+        mod defs { macro_rules! private { () => { 0 } } }
+        fn main() -> i32 { private!() }
+    """, expect_fail=True)
+    run_rs("""
         mod api { pub enum State { Ready, Waiting } }
         use api::State::{self as S, Ready, Waiting};
         fn check(s: S) -> i32 { match s { Ready => 0, Waiting => 1 } }
