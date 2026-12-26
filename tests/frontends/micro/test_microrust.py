@@ -991,6 +991,8 @@ def test_tier12_13_drop_labels_macros():
 
 
 def test_decl_macros():
+    definitions = "".join(f"macro_rules! m{i} {{ () => {{ {i} }}; }}\n" for i in range(80))
+    run_rs(definitions + 'fn main() -> i32 { println!("{}", m0!() + m79!()); 0 }', "79")
     run_rs("""
         macro_rules! r#try { ($x:expr) => { $x + 1 }; }
         fn main() -> i32 {

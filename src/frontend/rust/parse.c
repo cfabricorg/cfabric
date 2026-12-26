@@ -4962,7 +4962,8 @@ static const char *macro_decl_name(const char *p) {
 
 static const char *expand_macro_rules(const char *src, RsArena *arena) {
     if (!strstr(src, "macro")) return src;
-    RsMacroRule rules[32];
+    RsMacroRule *rules = NULL;
+    size_t rule_capacity = 0;
     size_t rule_count = 0;
 
     char *out = NULL;
@@ -5003,7 +5004,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
             continue;
         }
         const char *decl = macro_decl_name(p);
-        if ((decl || !strncmp(p, "macro_rules!", 12)) && rule_count < 32) {
+        if (decl || !strncmp(p, "macro_rules!", 12)) {
             const char *start = p;
             p = decl ? decl : p + 12;
             while (isspace((unsigned char)*p)) p++;
@@ -5075,7 +5076,13 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
                 r.body = bs;
                 r.body_len = (size_t)(p - bs);
                 if (*p == '}') p++;
-                if (rule_count < 32) rules[rule_count++] = r;
+                if (rule_count == rule_capacity) {
+                    rule_capacity = rule_capacity ? rule_capacity * 2 : 16;
+                    RsMacroRule *grown = rs_alloc(arena, rule_capacity * sizeof(*rules));
+                    if (rule_count) memcpy(grown, rules, rule_count * sizeof(*rules));
+                    rules = grown;
+                }
+                rules[rule_count++] = r;
                 if (single) break;
             }
             /* Preserve source lines for diagnostics after a definition. */
