@@ -4394,6 +4394,14 @@ alive 0
 
 
 def test_module_variables():
+    overload = """
+        function read<T>(x: T): T;
+        function read(x: string): string;
+        function read(x: any): any { return x; }
+        console.log(read("item"), read(42));
+    """
+    run("--parse-only", "--lang=ts", "-e", overload)
+    run("--lang=ts", "-e", overload, stdout="item 42\n")
     mapped = """
         type Copy<T> = { -readonly [K in keyof T]-?: T[K] };
         type Result<T> = [T] extends [never] ? string : Copy<T>;

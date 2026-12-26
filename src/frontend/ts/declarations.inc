@@ -147,6 +147,7 @@ static void register_function(TsParser *p, bool exported, bool is_default, bool 
     TsToken fallback = {CF_STR_LIT("default"), TS_DEFAULT, p->lex.token.line};
     bool anonymous = is_default && (p->lex.token.kind == '(' || p->lex.token.kind == '<');
     TsToken name = anonymous ? fallback : name_token(p);
+    if (!anonymous && !generator && !js_class_file(files[p->file].path) && take_overload(p, name)) return;
     uint32_t id = register_callable(p, name, 0, async || generator || p->file || files[p->file].wrapped, -1);
     g_cf.cores[id].py_export = exported;
     /* Private helpers in imported modules have no external ABI. Keep a

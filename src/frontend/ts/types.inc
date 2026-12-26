@@ -107,6 +107,29 @@ static void type_parameters(TsParser *p, bool bind) {
     p->syntax_only = syntax;
 }
 
+/* An overload signature contributes no runtime binding. Only erase it
+ * when another declaration with the same name immediately follows. */
+static bool take_overload(TsParser *p, TsToken name) {
+    if (p->lex.token.kind != '(' && p->lex.token.kind != '<') return false;
+    TsLexer saved = p->lex;
+    bool syntax = p->syntax_only;
+    p->syntax_only = true;
+    type_parameters(p, false);
+    skip_type_group(p, '(', ')');
+    if (take(p, ':')) parse_type(p, true, false, false);
+    p->syntax_only = syntax;
+    if (take(p, ';')) {
+        TsLexer next = p->lex;
+        if (next.token.kind == TS_EXPORT) advance(&next);
+        if (next.token.kind == TS_FUNCTION) {
+            advance(&next);
+            if (cf_str_eq(next.token.text, name.text)) return true;
+        }
+    }
+    p->lex = saved;
+    return false;
+}
+
 /* Bit 0 selects sets, bit 1 selects weak keys. */
 static int collection_kind(CfStr name) {
     if (cf_str_eq(name, CF_STR_LIT("Map"))) return 0;

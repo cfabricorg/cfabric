@@ -557,7 +557,15 @@ static void syntax_declaration(TsParser *p, bool exported, bool ambient) {
             name_token(p);
             syntax_parameters(p);
             syntax_end(p);
-        } else syntax_function(p, def);
+        } else {
+            TsLexer head = p->lex;
+            if (!def && p->lex.token.kind == TS_NAME) {
+                TsToken name = name_token(p);
+                if (take_overload(p, name)) return;
+                p->lex = head;
+            }
+            syntax_function(p, def);
+        }
     } else if (take(p, TS_CLASS)) syntax_class(p, def);
     else if (!def && p->lex.token.kind == TS_NAME && peek_kind(p) == TS_NAME &&
              take_word(p, CF_STR_LIT("namespace"))) register_namespace(p, exported);
