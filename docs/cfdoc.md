@@ -32,6 +32,14 @@ untracked local experiments stay out. The index represents the working copy.
   include inactive conditional branches. C fragments in `.inc` always use
   this mode. These results are marked `outline`.
 
+### Navigating source
+
+Expand **Source code** or follow a line number. Click or tap an underlined
+identifier to preview its declaration, browse documentation, jump to the
+definition line, open the file, or expand **References**. Press Escape to
+return to the listing. Indexed imports and includes link to files. When
+several declarations match a name, choose one by owner and path.
+
 ### Browsing fields and methods
 
 Select a struct, union, class or interface to see its declaration and indexed
@@ -44,6 +52,16 @@ a unique name in the same file first, then in the index. This is a navigation ai
 C struct and union fields retain the declaration, including array sizes,
 bit widths and function pointer parameters. Comments beside a field appear
 under its signature. An opaque declaration has no body to index.
+
+Open **References** on a type, function or individual member to see matching
+lines across indexed files, including function bodies. Function results include
+calls and uses as callbacks. Field and property results look for member access
+such as `point.x`, `point->x` and `Point::x`, including C initializers like
+`.x = 1`. Click a path
+to open the source at that line. This offline search matches identifiers by
+name, so unrelated names can appear and aliases can be missed. It skips the
+declaration line and common comment and string forms. In a packed site,
+searching loads the remaining parts on demand.
 
 Vala and VAPI outlines include fields, properties, constructors and methods.
 TypeScript constructor parameter properties appear alongside ordinary properties.
@@ -73,6 +91,11 @@ filtering and opening a folded source listing at a specific line. The default
 theme follows the system color scheme. To customize it, put CSS such as
 `:root { --accent: #9060cb; }` in a file and pass `--css theme.css`.
 CFDoc copies it to `custom.css` beside the page.
+
+Short flags can be combined. For example, `cfdoc -rdO` scans recursively
+with dependencies and C outlines. Use `-0` for `--files0`, `-c` for `--css`,
+`-f` for `--format`, `-o` for `--output` and `-q` for `query`.
+Run `cfdoc -h` for all options.
 
 With no arguments CFDoc reads the current project and writes `doc/index.html`.
 The output directory is relative to the shell's working directory. Its parent
@@ -108,9 +131,11 @@ CFDoc and [the LSP](lsp.md) share metadata discovery, target language selection,
 C include directories and the isolated analysis worker. CFDoc reads saved files
 once per invocation. Neither tool runs package build scripts for discovery.
 
-CFDoc recursively scans package directories under the selected root, using
-the frontend extension table and target metadata. Pass `--deps` to include local
-packages outside that root. Nested manifests are handled separately. Discovery
+By default CFDoc indexes files at each workspace package root, the `src/` and
+`include/` trees, and explicit target files. Use `--recursive` for other
+directories such as tests and examples. Use `--deps` to include dependency
+packages, even those inside the checkout. Combine both flags for a full scan.
+Nested manifests are handled separately. Discovery
 skips symlinks, hidden entries, build, target, vendor, third_party and node_modules
 directories. Explicit targets may use other extensions. Use UTF-8 text files
 up to 8 MiB each. C struct, union and enum names come from a text outline, including

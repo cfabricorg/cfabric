@@ -16,7 +16,7 @@ typedef struct Module {
     struct Module *next;
 } Module;
 
-Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outline_only);
+Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outline_only, bool recursive);
 void cf_catalog_free(Module *modules);
 char *cf_catalog_read(const char *path);
 #endif

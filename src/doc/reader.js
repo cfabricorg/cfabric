@@ -3,21 +3,23 @@ const tokens = /\/\/.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:
 const keywords = new Set(('abstract async await break case catch class const constructor continue declare def default do else enum export extends extern false for from function get if implements import in interface let namespace new null override private protected public readonly return set static struct super switch this throw true try type typedef undefined union var virtual while').split(' '));
 const primitives = new Set('any bigint bool boolean char double float int long never number object short signed size_t string unknown unsigned void'.split(' '));
 
-function highlight(node, self, nearby, member) {
+function highlight(node, self, nearby, member, file) {
     if (node.dataset.colored) return;
     const text = node.textContent;
     const fragment = document.createDocumentFragment();
     let pos = 0;
-    for (const match of text.matchAll(tokens)) {
+    const pattern = file && /^\s*#\s*include\s*</.test(text) ? /<[^>]+>/g : tokens;
+    for (const match of text.matchAll(pattern)) {
         const word = match[0];
-        const kind = word === member ? 'member' : word.startsWith('/') ? 'comment' : /^["'`]/.test(word) ? 'string'
+        const kind = word.startsWith('<') ? 'string' : word === member ? 'member' : word.startsWith('/') ? 'comment' : /^["'`]/.test(word) ? 'string'
             : keywords.has(word) ? 'keyword' : /^\d/.test(word) ? 'number'
             : primitives.has(word) || /^[A-Z]|^u?int(8|16|32|64)_t$/.test(word) ? 'type'
             : /^\??\s*\(/.test(text.slice(match.index + word.length, match.index + word.length + 12)) ? 'call' : '';
-        if (!kind) continue;
+        const action = file && sourceToken(word, kind, file, text.slice(Math.max(0, match.index - 80), match.index));
+        if (!kind && !action) continue;
         const destination = kind === 'type' && node.tagName === 'CODE' && (nearby?.get(word) || typeLinks.get(word));
-        const token = destination && destination !== self ? ref(word, destination) : document.createElement('span');
-        token.className = 'tok-' + kind;
+        const token = action || (destination && destination !== self ? ref(word, destination) : document.createElement('span'));
+        if (kind) token.className = 'tok-' + kind;
         token.textContent = word;
         fragment.append(text.slice(pos, match.index), token);
         pos = match.index + word.length;
@@ -32,12 +34,12 @@ function colorSource(details) {
         if (line.dataset.colored) continue;
         const anchor = line.firstElementChild;
         anchor.remove();
-        highlight(line);
+        highlight(line, null, null, null, bySection.get(details.parentNode));
         line.prepend(anchor);
     }
 }
 
-const typeKinds = new Set(['class', 'interface', 'struct', 'union']);
+const typeKinds = new Set(['class', 'interface', 'struct', 'union', 'enum']);
 const memberKinds = new Set(['field', 'method', 'property']);
 
 function classFor(file, id) {
@@ -53,6 +55,88 @@ function ref(text, id) {
     const link = label('a', text);
     link.href = '#' + id;
     return link;
+}
+
+// Search original source, including function bodies, without numbering or
+// highlighting every file. Expanded listings already have line anchors.
+function sourceText(section) {
+    const pre = section.querySelector('pre');
+    if (pre.hasAttribute('data-raw')) return pre.textContent;
+    return Array.from(pre.children, line =>
+        line.textContent.slice(line.firstElementChild.textContent.length)).join('\n');
+}
+
+function* referenceLines(text, name, declaration, python, field = false) {
+    if (!text.includes(name)) return;
+    const pattern = python ? /#.*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*/g : tokens;
+    let start = 0, number = 1, last = 0;
+    for (const match of text.matchAll(pattern)) {
+        if (match[0] !== name) continue;
+        // A bare variable with the same spelling is not a field access.
+        if (field && !/(?:\.|->|::)\s*$/.test(text.slice(Math.max(0, match.index - 64), match.index))) continue;
+        let newline;
+        while ((newline = text.indexOf('\n', start)) !== -1 && newline < match.index) {
+            start = newline + 1;
+            number++;
+        }
+        if (number === last || number === declaration) continue;
+        last = number;
+        const end = newline < 0 ? text.length : newline;
+        const left = Math.max(start, match.index - 100);
+        const right = Math.min(end, match.index + name.length + 140);
+        yield {number, snippet: (left > start ? '…' : '') + text.slice(left, right).trim() + (right < end ? '…' : '')};
+    }
+}
+
+function references(symbol, declaration) {
+    const member = memberKinds.has(symbol.kind);
+    const name = member ? symbol.name.split('.').pop() : symbol.name;
+    const field = symbol.kind === 'field' || symbol.kind === 'property';
+    const panel = document.createElement('details');
+    panel.className = 'references';
+    const summary = label('summary', 'References');
+    summary.setAttribute('aria-label', 'References to ' + symbol.name);
+    panel.append(summary);
+    const origin = declaration.querySelector('a').hash.slice(1).split('L');
+    panel.ontoggle = async () => {
+        if (!panel.open) return;
+        panel.ontoggle = null;
+        summary.textContent = 'Finding references…';
+        const hits = [];
+        for (const [section, file] of bySection) {
+            if (!panel.isConnected) return;
+            if (packed) {
+                try {
+                    await load(+section.dataset.part);
+                } catch {
+                    summary.textContent = 'Cannot search references. Check the offline part files.';
+                    return;
+                }
+            }
+            const skip = file.id === origin[0] ? Number(origin[1]) : 0;
+            for (const hit of referenceLines(sourceText(section), name, skip, file.name.endsWith('.py'), field))
+                hits.push({...hit, file});
+        }
+        summary.textContent = 'References (' + hits.length + ')';
+        panel.append(label('p', 'Source lines matching this name. Unrelated symbols with the same name may appear.'));
+        const more = label('button', 'Show more');
+        let offset = 0;
+        function page() {
+            for (const {file, number, snippet} of hits.slice(offset, offset + 40)) {
+                const row = document.createElement('div');
+                const code = label('code', snippet);
+                highlight(code, symbol.id, null, name);
+                row.append(ref(file.context + ' / ' + file.name + ':' + number, file.id + 'L' + number), code);
+                panel.append(row);
+                offset++;
+            }
+            if (offset < hits.length) panel.append(more);
+            else more.remove();
+        }
+        more.onclick = page;
+        page();
+    };
+    return panel;
 }
 
 function readClass(file, type, target) {
@@ -71,7 +155,7 @@ function readClass(file, type, target) {
     // Resolve local types even when other packages reuse the same name.
     const nearby = new Map();
     for (const s of file.symbols) {
-        if (typeKinds.has(s.kind) || s.kind === 'enum')
+        if (typeKinds.has(s.kind))
             nearby.set(s.name, nearby.has(s.name) ? null : s.id);
     }
     highlight(code, type.id, nearby);
@@ -143,6 +227,7 @@ function readClass(file, type, target) {
             row.append(anchor, signature, source);
             const comment = article.querySelector('p');
             if (comment) row.append(comment.cloneNode(true));
+            row.append(references(s, article));
             rows.push({row, category, entry: s, text: (sig + ' ' + (comment?.textContent || '')).toLowerCase()});
             block.append(row);
         }
@@ -164,9 +249,9 @@ function readClass(file, type, target) {
         if (members.length && bar.getBoundingClientRect().top <= 0) body.scrollIntoView();
     }
     search.oninput = () => select(focus);
-    reader.replaceChildren(heading);
+    reader.replaceChildren(heading, references(type, declaration));
     if (members.length) reader.append(bar, body);
-    else reader.append(label('p', 'No members indexed for this declaration. Open the source to inspect it.'));
+    else if (type.kind !== 'enum') reader.append(label('p', 'No members indexed for this declaration. Open the source to inspect it.'));
     reader.hidden = false;
     window.scrollTo(0, 0);
     select('All');

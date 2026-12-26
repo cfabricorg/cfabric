@@ -715,10 +715,13 @@ typedef struct {
     bool outline_only;
 } Package;
 
-static void scan(Package *pkg, const char *path, bool target) {
+enum ScanMode { ROOT, TREE, FILE_ONLY, TARGET };
+
+static void scan(Package *pkg, const char *path, enum ScanMode mode) {
     struct stat st;
     if (lstat(path, &st)) return;
     if (S_ISDIR(st.st_mode)) {
+        if (mode == FILE_ONLY || mode == TARGET) return;
         char child[PATH_MAX];
         if (strcmp(path, pkg->root) && snprintf(child, sizeof child, "%s/cfabric.toml", path) < PATH_MAX &&
             !access(child, F_OK))
@@ -731,7 +734,9 @@ static void scan(Package *pkg, const char *path, bool target) {
             if (*name == '.' || !strcmp(name, "target") || !strcmp(name, "build") ||
                 !strcmp(name, "node_modules") || !strcmp(name, "vendor") || !strcmp(name, "third_party"))
                 continue;
-            if (snprintf(child, sizeof child, "%s/%s", path, name) < PATH_MAX) scan(pkg, child, false);
+            bool descend = mode == TREE || !strcmp(name, "src") || !strcmp(name, "include");
+            if (snprintf(child, sizeof child, "%s/%s", path, name) < PATH_MAX)
+                scan(pkg, child, descend ? TREE : FILE_ONLY);
         }
         closedir(d);
         return;
@@ -744,7 +749,7 @@ static void scan(Package *pkg, const char *path, bool target) {
     bool header = ext && !strcmp(ext, ".h");
     if (fragment) lang = CF_LANG_C;
     if (ext && !strcmp(ext, ".vapi")) lang = CF_LANG_VALA;
-    if (lang == CF_LANG_AUTO && !target &&
+    if (lang == CF_LANG_AUTO && mode != TARGET &&
         (!ext || (strcmp(ext, ".src") && strcmp(ext, ".def") && strcmp(ext, ".asm"))))
         return;
     const char *relative = path + strlen(pkg->root) + 1;
@@ -782,7 +787,20 @@ static void scan(Package *pkg, const char *path, bool target) {
     }
 }
 
-Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outline_only) {
+static bool workspace_member(Json *j, size_t package) {
+    size_t members = json_get(j, 1, "workspace_members");
+    char *id = json_string(j, json_get(j, package, "id"));
+    bool found = false;
+    for (size_t i = json_first(j, members); id && i && !found; i = json_next(j, members, i)) {
+        char *member = json_string(j, i);
+        found = member && !strcmp(id, member);
+        free(member);
+    }
+    free(id);
+    return found;
+}
+
+Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outline_only, bool recursive) {
     Json *j = &project->project;
     Module *head = NULL;
     size_t packages = json_get(j, 1, "packages");
@@ -794,9 +812,7 @@ Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outl
                        json_string(j, json_get(j, p, "version")),
                        outline_only};
         char *slash = pkg.root ? strrchr(pkg.root, '/') : NULL;
-        size_t len = strlen(project->root);
-        if (slash && pkg.name && pkg.version &&
-            (dependencies || (!strncmp(pkg.root, project->root, len) && pkg.root[len] == '/'))) {
+        if (slash && pkg.name && pkg.version && (dependencies || workspace_member(j, p))) {
             *slash = 0;
             if (files && !strcmp(pkg.root, project->root)) {
                 char *entry = NULL;
@@ -812,7 +828,7 @@ Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outl
                         fprintf(stderr, "cfdoc: invalid source path %s\n", entry);
                         exit(1);
                     }
-                    scan(&pkg, path, false);
+                    scan(&pkg, path, FILE_ONLY);
                 }
                 if (ferror(files)) {
                     perror("cfdoc: input");
@@ -820,14 +836,14 @@ Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outl
                 }
                 free(entry);
             } else if (!files) {
-                scan(&pkg, pkg.root, false);
+                scan(&pkg, pkg.root, recursive ? TREE : ROOT);
                 size_t targets = json_get(j, p, "targets");
                 for (size_t t = json_first(j, targets); t; t = json_next(j, targets, t)) {
                     char *path = json_string(j, json_get(j, t, "src_path"));
                     char resolved[PATH_MAX];
                     if (path && realpath(path, resolved) && !strcmp(path, resolved) &&
                         !strncmp(path, pkg.root, strlen(pkg.root)) && path[strlen(pkg.root)] == '/')
-                        scan(&pkg, path, true);
+                        scan(&pkg, path, TARGET);
                     free(path);
                 }
             }

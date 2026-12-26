@@ -125,6 +125,125 @@ function markSymbol(link, kind) {
     link.prepend(svg);
 }
 
+// The symbol list is available even before packed source files are loaded.
+const definitions = new Map();
+const paths = new Map();
+function indexName(index, name, value) {
+    if (!index.has(name)) index.set(name, []);
+    index.get(name).push(value);
+}
+for (const file of groups.Files) {
+    indexName(paths, file.name.split('/').pop(), file);
+    for (const symbol of file.symbols)
+        indexName(definitions, symbol.name.split('.').pop(), {file, symbol});
+}
+
+function sourceFiles(path, file) {
+    const parts = file.name.split('/').slice(0, -1);
+    for (const part of path.split('/')) {
+        if (part === '..') parts.pop();
+        else if (part !== '.') parts.push(part);
+    }
+    const localPath = parts.join('/');
+    const name = parts.at(-1);
+    const matches = (paths.get(name) || []).slice();
+    if (!name.includes('.') || name.endsWith('.js')) {
+        const base = name.replace(/\.js$/, '');
+        for (const suffix of ['.ts', '.js', '.tsx', '.jsx'])
+            if (base + suffix !== name) matches.push(...(paths.get(base + suffix) || []));
+    }
+    const local = matches.filter(f => f.context === file.context && f.name === localPath);
+    return local.length ? local : matches;
+}
+
+function sourceToken(word, kind, file, prefix) {
+    if (kind === 'comment' || kind === 'number') return;
+    let items;
+    if (kind === 'string') {
+        if (!/(?:\bfrom|\bimport|\binclude|\brequire\s*\(|\bimport\s*\()\s*$/.test(prefix)) return;
+        items = sourceFiles(word.slice(1, -1), file).map(file => ({file}));
+    } else {
+        const access = /(?:\.|->|::)\s*$/.test(prefix);
+        if (!access && (kind === 'keyword' || primitives.has(word))) return;
+        items = definitions.get(word);
+        if (!items) return;
+        if (access) {
+            const members = items.filter(item => memberKinds.has(item.symbol.kind));
+            if (members.length) items = members;
+        }
+    }
+    if (!items.length) return;
+    const button = label('button', word);
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.onclick = () => openActions(word, items, file);
+    return button;
+}
+
+const actions = document.createElement('dialog');
+actions.id = 'actions';
+actions.setAttribute('aria-labelledby', 'action-title');
+document.body.append(actions);
+actions.onclick = event => {
+    const link = event.target.closest('a');
+    if (link) {
+        actions.close();
+        if (link.hash === location.hash) jump();
+    } else if (event.target === actions) {
+        const box = actions.getBoundingClientRect();
+        if (event.clientX < box.left || event.clientX > box.right ||
+            event.clientY < box.top || event.clientY > box.bottom) actions.close();
+    }
+};
+actions.onclose = () => actions.replaceChildren();
+addEventListener('hashchange', () => actions.close());
+
+function openActions(word, items, from) {
+    const close = label('button', 'Close');
+    close.onclick = () => actions.close();
+    const title = label('h2', word);
+    title.id = 'action-title';
+    actions.replaceChildren(close, title);
+    const choices = [...items].sort((a, b) => Number(b.file === from) - Number(a.file === from));
+    if (choices.length > 1) actions.append(label('p', 'Choose a matching declaration or file.'));
+    for (const {file, symbol} of choices) {
+        const path = file.context + ' / ' + file.name;
+        if (!symbol) {
+            actions.append(ref(path, file.id), ref('Open source', file.id + 'L1'));
+            continue;
+        }
+        const item = document.createElement('details');
+        const summary = label('summary', symbol.name);
+        markSymbol(summary, symbol.kind);
+        summary.append(label('small', path));
+        item.append(summary);
+        actions.append(item);
+        item.ontoggle = async () => {
+            if (!item.open) return;
+            item.ontoggle = null;
+            const section = document.getElementById(file.id);
+            if (packed) {
+                try {
+                    await load(+section.dataset.part);
+                } catch {
+                    item.append(label('p', 'Cannot load declaration. Check the offline part files.'));
+                    return;
+                }
+            }
+            const article = document.getElementById(symbol.id);
+            const signature = label('code', article.querySelector('code').textContent);
+            highlight(signature, symbol.id);
+            const links = document.createElement('div');
+            const source = article.querySelector('a');
+            links.append(ref('View documentation', symbol.id), ref('Go to definition', source.hash.slice(1)),
+                ref('Open file', file.id));
+            item.append(signature, links, references(symbol, article));
+        };
+        item.open = choices.length === 1;
+    }
+    actions.showModal();
+    actions.scrollTop = 0;
+}
+
 function group(name, entries, open = false, context = false) {
     const details = document.createElement('details');
     const summary = label('summary', name);
@@ -222,7 +341,7 @@ function numberLines(details) {
     });
 }
 document.addEventListener('toggle', e => {
-    if (e.target.open && e.target.closest('main')) {
+    if (e.target.open && e.target.matches('section > details')) {
         numberLines(e.target);
         colorSource(e.target);
     }
@@ -266,8 +385,13 @@ async function show(section, line) {
     section.hidden = false;
     for (const code of section.querySelectorAll('article code')) highlight(code);
     for (const entry of file.symbols) {
+        const article = document.getElementById(entry.id);
+        if (entry.kind === 'function') {
+            if (!article.querySelector('.references')) article.append(references(entry, article));
+            continue;
+        }
         if (!typeKinds.has(entry.kind) && !memberKinds.has(entry.kind)) continue;
-        const strong = document.getElementById(entry.id).querySelector('strong');
+        const strong = article.querySelector('strong');
         if (!strong.firstElementChild) strong.replaceChildren(ref(entry.name, entry.id));
     }
     if (!compact && !line && location.hash === '#' + file.id) section.scrollIntoView();
@@ -279,7 +403,7 @@ async function show(section, line) {
     if (line && line.includes('S')) {
         document.getElementById(line)?.scrollIntoView({block: 'start'});
     } else if (line) {
-        const details = section.querySelector('details');
+        const details = section.querySelector(':scope > details');
         numberLines(details);
         colorSource(details);
         details.open = true;

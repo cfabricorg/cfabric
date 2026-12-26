@@ -26,8 +26,22 @@ with tempfile.TemporaryDirectory() as tmp:
                     ignore=shutil.ignore_patterns("target", "cfpkg.lock"))
     app = root / "app"
     out = root / "docs"
+    # Dependencies may live inside the package checkout.
+    shutil.move(root / "pricing", app / "pricing")
+    shutil.move(root / "charge", app / "charge")
+    manifest = app / "cfabric.toml"
+    manifest.write_text(manifest.read_text().replace("../pricing", "pricing"))
+    (app / "unrelated").mkdir()
+    (app / "unrelated/tool.py").write_text("def helper(): pass\n")
+    assert len(json.loads(run("--recursive", "query", "modules", app))) == 3
+    assert len(json.loads(run("--recursive", "--deps", "query", "modules", app))) == 5
     assert len(json.loads(run("query", "modules", app))) == 2
     assert len(json.loads(run("--deps", "query", "modules", app))) == 4
+    assert run("-rdOq", "modules", app) == run("--recursive", "--deps", "--outline", "query", "modules", app)
+    assert run("-fjson", app) == run("--format", "json", app)
+    assert run("-h") == run("--help")
+    run("-z", app, ok=False)
+    run("-f", ok=False)
     quote, = json.loads(run("query", "methods", "Spec", app))
     assert quote["name"] == "quote" and quote["analysis"] == "outline"
     assert json.loads(run("query", "methods", "Other", app)) == []
@@ -102,6 +116,7 @@ export class Writer {
     theme = root / "theme.css"
     theme.write_text(":root { --accent: red }")
     run("--deps", "--css", theme, "-o", out, app)
+    run("-c", theme, "--output", out, app)
     assert (out / "custom.css").read_bytes() == theme.read_bytes()
     html = (out / "index.html").read_text()
     assert "custom.css" in html and "&lt;script&gt; &amp; hello" in html
@@ -129,6 +144,11 @@ with tempfile.TemporaryDirectory() as tmp:
         "/** Bounds. */\ntypedef struct {\n    int lo, hi;\n} Bounds;\n"
         "enum State { READY, DONE };\ntypedef union { int integer; float real; } Value;\n"
         "typedef struct Handle Handle;\nstruct Handle *get_handle(void);\n")
+    (project / "include/detail").mkdir(parents=True)
+    (project / "include/detail/example.h").write_text("void init(Bounds *bounds);\n")
+    paths = {m["path"] for m in json.loads(run("--outline", "query", "modules", project))}
+    assert {"include/detail/example.h", "src/lib.c", "types.h"} <= paths
+    run("--files0", "--recursive", project, ok=False)
     types = json.loads(run("query", "structs", project))
     assert [(s["name"], s["line"]) for s in types] == [("Bounds", 2), ("Handle", 7)]
     assert types[0]["comment"] == "Bounds." and types[0]["analysis"] == "outline"
@@ -150,6 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
     files = b"api.h\0body.inc\0types.h\0"
     args = [DOC, "--outline", "--files0"]
     data = subprocess.check_output(args + ["--format", "json", project], input=files)
+    assert data == subprocess.check_output([DOC, "-O0", "-f", "json", project], input=files)
     assert [r["name"] for r in json.loads(data)] == ["read_count", "inner", "Bounds", "lo", "hi", "State", "Value", "integer", "real", "Handle", "get_handle"]
     assert subprocess.run(args + [project], input=b"../outside.c\0", capture_output=True).returncode
     subprocess.run(args + ["-o", project / "raw", project], input=files, check=True, stdout=subprocess.PIPE)
@@ -166,3 +187,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "excluded" not in unpacked
     assert "<article id='m3S4'>" in unpacked and "href='#m3L5'" in unpacked
 print("CFDoc file selection, C outlines and offline compression OK")
+
+# Exercise the offline viewer's identifier matching when Node is available.
+if shutil.which("node"):
+    reader = (ROOT / "src/doc/reader.js").read_text()
+    subprocess.run(["node"], input=reader + r"""
+const assert = require('node:assert/strict');
+const sample = [
+    "typedef struct { int x; } Point;",
+    "Point make(Point p) {",
+    "  /* Point",
+    "     Point */ Point copy = p;",
+    '  puts("Point"); // Point',
+    "  PointList list;",
+    "  return (Point){0};",
+    "}"
+].join('\n');
+const hits = [...referenceLines(sample, 'Point', 1, false)];
+assert.deepEqual(hits.map(hit => hit.number), [2, 4, 7]);
+assert.equal(hits[2].snippet, 'return (Point){0};');
+assert.deepEqual([...referenceLines('# Point\nx = Point()', 'Point', 0, true)],
+                 [{number: 2, snippet: 'x = Point()'}]);
+const uses = 'int x;\np.x = 1;\np->x++;\nreturn make(p);\ncallback = make;\nPoint p = {.x = 1};';
+assert.deepEqual([...referenceLines(uses, 'x', 0, false, true)].map(hit => hit.number), [2, 3, 6]);
+assert.deepEqual([...referenceLines(uses, 'make', 0, false)].map(hit => hit.number), [4, 5]);
+""", text=True, check=True)
+    print("CFDoc reference matching OK")

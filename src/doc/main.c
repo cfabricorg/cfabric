@@ -7,12 +7,18 @@
 #include <unistd.h>
 
 static int usage(FILE *out) {
-    fputs("Usage: cfdoc [--deps] [--outline] [--files0] [--format html|markdown|info|json] [-o DIR] [--css "
-          "FILE] [PROJECT]\n"
-          "       cfdoc [--deps] [--outline] [--files0] query "
+    fputs("Usage: cfdoc [-drO0] [-f html|markdown|info|json] [-o DIR] [-c FILE] [PROJECT]\n"
+          "       cfdoc [-drO0] query "
           "modules|functions|classes|structs|enums|unions|methods|fields|members [TYPE] [PROJECT]\n"
-          "  --files0    Read NUL-separated paths relative to the root package from stdin.\n"
-          "  --outline   Extract C declarations without compiling translation units.\n"
+          "  -r, --recursive   Scan beyond root files, src, include and targets.\n"
+          "  -d, --deps        Include dependency packages.\n"
+          "  -0, --files0      Read NUL-separated paths from stdin instead of scanning.\n"
+          "  -O, --outline     Extract C declarations without compiling translation units.\n"
+          "  -f, --format FMT  Select the output format (default html).\n"
+          "  -o, --output DIR  Write documentation to DIR.\n"
+          "  -c, --css FILE    Add a custom HTML stylesheet.\n"
+          "  -q, query         Query symbols or modules as JSON.\n"
+          "  -h, --help        Show this help.\n"
           "Default output: doc/index.html. JSON and queries go to stdout.\n",
           out);
     return out == stderr ? 2 : 0;
@@ -46,38 +52,53 @@ static bool finish(FILE *out, char *path) {
 
 int main(int argc, char **argv) {
     const char *format = "html", *dir = "doc", *root = NULL, *css = NULL, *query = NULL, *owner = NULL;
-    bool deps = false, files = false, outline = false;
+    bool deps = false, files = false, outline = false, recursive = false;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
-        if (!strcmp(a, "--help") || !strcmp(a, "-h")) return usage(stdout);
-        if (!strcmp(a, "--deps"))
-            deps = true;
-        else if (!strcmp(a, "--files0"))
-            files = true;
-        else if (!strcmp(a, "--outline"))
-            outline = true;
-        else if (!strcmp(a, "--format") && i + 1 < argc)
-            format = argv[++i];
-        else if (!strcmp(a, "-o") && i + 1 < argc)
-            dir = argv[++i];
-        else if (!strcmp(a, "--css") && i + 1 < argc)
-            css = argv[++i];
-        else if (!strcmp(a, "query") && i + 1 < argc && !query) {
-            query = argv[++i];
-            if (!strcmp(query, "methods") || !strcmp(query, "fields") || !strcmp(query, "members")) {
-                if (++i >= argc) return usage(stderr);
-                owner = argv[i];
-            } else if (strcmp(query, "modules") && strcmp(query, "classes") && strcmp(query, "structs") &&
-                       strcmp(query, "enums") && strcmp(query, "unions") && strcmp(query, "functions"))
-                return usage(stderr);
-        } else if (*a == '-' || root)
-            return usage(stderr);
-        else
+        if (!strcmp(a, "--help")) a = "-h";
+        else if (!strcmp(a, "--deps")) a = "-d";
+        else if (!strcmp(a, "--recursive")) a = "-r";
+        else if (!strcmp(a, "--files0")) a = "-0";
+        else if (!strcmp(a, "--outline")) a = "-O";
+        else if (!strcmp(a, "--format")) a = "-f";
+        else if (!strcmp(a, "--output")) a = "-o";
+        else if (!strcmp(a, "--css")) a = "-c";
+        else if (!strcmp(a, "query")) a = "-q";
+        if (*a != '-') {
+            if (root) return usage(stderr);
             root = a;
+            continue;
+        }
+        if (!a[1]) return usage(stderr);
+        for (const char *flag = a + 1; *flag; flag++) {
+            if (*flag == 'h') return usage(stdout);
+            if (*flag == 'd') deps = true;
+            else if (*flag == 'r') recursive = true;
+            else if (*flag == '0') files = true;
+            else if (*flag == 'O') outline = true;
+            else if (strchr("focq", *flag)) {
+                const char *value = flag[1] ? flag + 1 : ++i < argc ? argv[i] : NULL;
+                if (!value) return usage(stderr);
+                if (*flag == 'f') format = value;
+                else if (*flag == 'o') dir = value;
+                else if (*flag == 'c') css = value;
+                else {
+                    if (query) return usage(stderr);
+                    query = value;
+                    if (!strcmp(query, "methods") || !strcmp(query, "fields") || !strcmp(query, "members")) {
+                        if (++i >= argc) return usage(stderr);
+                        owner = argv[i];
+                    } else if (strcmp(query, "modules") && strcmp(query, "classes") && strcmp(query, "structs") &&
+                               strcmp(query, "enums") && strcmp(query, "unions") && strcmp(query, "functions"))
+                        return usage(stderr);
+                }
+                break;
+            } else return usage(stderr);
+        }
     }
     bool html = !strcmp(format, "html"), info = !strcmp(format, "info"),
          json = query || !strcmp(format, "json");
-    if ((files && deps) || (!html && !info && !json && strcmp(format, "markdown")) ||
+    if ((files && (deps || recursive)) || (!html && !info && !json && strcmp(format, "markdown")) ||
         (css && (!html || json)))
         return usage(stderr);
     CfProject project;
@@ -92,7 +113,7 @@ int main(int argc, char **argv) {
         fputs("cfdoc: expected cfabric.toml and cfpkg metadata\n", stderr);
         return 1;
     }
-    Module *modules = cf_catalog(&project, deps, files ? stdin : NULL, outline);
+    Module *modules = cf_catalog(&project, deps, files ? stdin : NULL, outline, recursive);
     if (!modules) {
         fputs("cfdoc: no sources found\n", stderr);
         return 1;
