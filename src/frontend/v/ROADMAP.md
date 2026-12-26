@@ -1101,9 +1101,42 @@ VTK's terminal backend uses C types and constants from system headers.
 ## Compiling Vinix
 
 CFabric compiles the [Vinix](https://github.com/vinixorg/vinix) kernel
-(x86-64) to a relocatable object. Use the Makefile-filtered source tree
-from a native Vinix build (`make -C kernel obj/blob.c.o` generates
-`kernel/obj/vsrc`, which excludes files for other architectures), then:
+(x86-64) to a relocatable object. This section is the working handoff
+for that effort: exact commands, verified state, caveats, and the
+remaining steps toward a bootable image.
+
+### Setup
+
+- CFabric worktree: branch `vinix-build` in
+  `/root/git/cfabric-vinix-build` (the `/root/git/cfabric` checkout is
+  `main`; keep the two in sync by rebasing `vinix-build` onto
+  `origin/main` and pushing `vinix-build:main`).
+- Vinix checkout: `/root/git/vinix`, kept pristine — do not modify
+  Vinix sources; fixes belong in CFabric. (Only untracked
+  `build-tools/` bootstrap artifacts are expected.)
+- Pinned native V 0.5.2 lives at
+  `/root/git/vinix/build-tools/v-kernel/v` (baseline compiler and
+  `VROOT` for vlib).
+- Rebuild CFabric in the worktree with `make -j32 cfabric`. Note:
+  shell commands without an explicit workdir run in
+  `/root/git/cfabric`, not the `vinix-build` worktree — always pass
+  the workdir or absolute paths.
+
+### Native baseline (for comparison)
+
+- `make -C kernel obj/blob.c.o` with the pinned V transpiles the
+  kernel to a ~14 MiB `blob.c`; the exact kernel clang flags compile
+  it to a ~30 MiB object.
+- Use the Makefile-filtered tree `kernel/obj/vsrc` as the CFabric
+  entry point, not `kernel/` directly: the unfiltered tree pulls in
+  files the native build excludes for x86-64 (e.g.
+  `syscall/common.v`, which then duplicates definitions).
+- The pristine native full build currently fails at link time with
+  undefined `dev__serial__panic_out` (upstream bug in
+  `kernel/lib/stack_diagnostics_amd64.v`; the real symbol is
+  `serial__panic_out`). Reported, not patched — Vinix stays pristine.
+
+### CFabric compile command
 
 ```sh
 VROOT=/path/to/vinix/build-tools/v-kernel ./cfabric --lang=v -c -o vinix.o \
@@ -1112,13 +1145,73 @@ VROOT=/path/to/vinix/build-tools/v-kernel ./cfabric --lang=v -c -o vinix.o \
     vinix/kernel/obj/vsrc
 ```
 
-This exercises x86-64 `asm volatile amd64 { … }` blocks (register,
-memory and flags operands, `rip`-relative operands, and numeric or
-named labels), freestanding C header bridges, and by-value C struct
-arguments and exports. Scope is the kernel object only: linking the
-full kernel image additionally needs V-mangled alias symbols for the
-few V functions that Vinix C code references directly
-(`event__trigger`, `krandom__fill`, `time__monotonic_ns`).
+Verified result: exit 0, a ~13 MiB x86-64 relocatable object with
+~9,800 symbols, vs the native object's 194 undefined symbols
+(CFabric: 205; the extras are mostly ordinary C symbols supplied by
+Vinix C objects at link time). This exercises x86-64
+`asm volatile amd64 { … }` blocks (register, memory and flags
+operands, `rip`-relative operands, numeric and named labels),
+freestanding C header bridges, and by-value C struct arguments and
+exports (eightbyte expansion).
+
+### Caveats and known gaps
+
+- **Not bootable yet.** Scope so far is the kernel object only. A
+  bootable image still needs: linking the CFabric object with the
+  Vinix C objects under the kernel linker script, packaging the
+  Limine ISO, and a QEMU boot test comparing serial output with the
+  native build.
+- **V-mangled aliases missing.** Vinix C code references a few V
+  functions directly by their V-mangled names; CFabric emits cores
+  under generated names, so these are undefined in the object:
+  `event__trigger`, `krandom__fill`, `time__monotonic_ns`. Emit
+  mangled-name aliases for pub functions (or at least for these) so
+  the final link can resolve them. Three `.Lcf_v_*` local labels
+  also leak as undefined; check whether they are genuinely
+  unreferenced at link time.
+- **Layout probe noise.** Probing `struct ip4_addr_p` fails
+  (incomplete type in the probe TU) and falls back to an opaque
+  record; harmless but noisy in logs.
+- **Remaining language gaps** (from per-module sweeps): by-value
+  foreign *results* (struct returns), `u128` foreign parameters,
+  and remaining asm instruction coverage. `LINUXKPI=1` fixtures and
+  non-x86-64 targets are out of scope for this effort.
+- **No KVM on the dev host.** Privileged instructions (`mov cr0`,
+  `invept`, VMX) fault in ring 3 — verify those by object
+  disassembly, not execution.
+- **Never use `-o /dev/null`** for CFabric sweeps: output staging
+  under `/dev` (small tmpfs) spuriously fails compiles.
+
+### Regression testing
+
+- `tests/frontends/v/test_v.py` stops at the first failure, and
+  several tests fail on this host at the parent commit too
+  (`test_examples`, `test_modules`,
+  `test_global_array_storage`, `test_constant_initialization`, plus
+  a batch of comptime/upstream-runner cases). Always baseline
+  against the parent commit (e.g. a separate worktree at the
+  pre-change commit) before treating a failure as a regression.
+- Run individual test functions by importing the module and calling
+  them directly; the C-bridge set that must stay green includes
+  `test_c_headers`, `test_c_callbacks`, `test_c_exports`,
+  `test_c_imports`, `test_c_record_storage`,
+  `test_c_global_initializers`, `test_scalar_global_storage`,
+  `test_c_extern_globals_and_renames`, and `test_mutable_maps`.
+- Re-run the Vinix compile command above after any V-frontend
+  change; it is the fastest whole-program regression check.
+
+### Relevant code
+
+- `src/frontend/v/v.c` — parsing, coercion, assignments, address
+  paths, asm statements, foreign ABI.
+- `src/frontend/v/declarations.inc`, `constants.inc`,
+  `module.c` — declaration registration, constant folding, module
+  loading and limits.
+- `src/frontend/v/cbridge.c` — layout/integer probes, textual
+  header-scan fallback, bridge TU generation (freestanding-safe
+  preamble, extern declarations for V-only `fn C.` functions).
+- `src/frontend/assembly.c` — x86-64 asm encoder
+  (`cf_x64_asm_encode`), shared with C inline asm.
 
 ## Upstream tests
 
