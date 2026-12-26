@@ -96,14 +96,19 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_resolve_protocols(&p);
     sw_validate_all_conformers(&p);
     sw_actor_discover_instances(&p);
+    int defer_dispatch = 0;
+    for (int i = 0; i < p.generic_count; i++)
+        if (p.generics[i].owner_kind == SW_GENERIC_ACTOR) defer_dispatch = 1;
     if (sw_actor_total_instances(&p) > 0) {
         (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_INIT);
         (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_SEND);
         (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_RECV);
         (void)sw_cap_core(&p, CF_RT_CAP_ACTOR_READY);
-        sw_actor_dispatch_begin(&p);
-        sw_actor_dispatch_generate(&p);
-        sw_actor_dispatch_end(&p);
+        if (!defer_dispatch) {
+            sw_actor_dispatch_begin(&p);
+            sw_actor_dispatch_generate(&p);
+            sw_actor_dispatch_end(&p);
+        }
     }
 
     /* Pass 2a: emit every function body first, so each function core owns a
@@ -221,6 +226,14 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.core = main;
     sw_node(OP_RET, 0, 0, zero, WIRE_NONE, WIRE_NONE, 0);
     main->end_node = g_cf.node_count;
+
+    /* Actor calls in main determine which generic handlers are needed.
+     * The dispatcher core ID was reserved when the actor was declared. */
+    if (defer_dispatch && sw_actor_total_instances(&p) > 0) {
+        sw_actor_dispatch_begin(&p);
+        sw_actor_dispatch_generate(&p);
+        sw_actor_dispatch_end(&p);
+    }
 
     /* S8a/S8b/S8c: emit requested generic instances and generic-type instance
      * methods. Emitting a body can request more instances/types, so iterate

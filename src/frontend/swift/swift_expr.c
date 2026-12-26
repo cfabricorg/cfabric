@@ -978,6 +978,73 @@ uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
 
 
 
+/* Only immutable payloads can be shared with a queued actor handler. */
+static int actor_value_type(SwiftParser *p, int type) {
+    switch (p->types[type].kind) {
+    case SW_T_INT: case SW_T_BOOL: case SW_T_UINT64: return 1;
+    case SW_T_STRING: case SW_T_URL: case SW_T_UUID: return !(g_cf.cli_flags & CLI_VERILOG);
+    case SW_T_OPTIONAL: return actor_value_type(p, p->types[type].inner);
+    case SW_T_STRUCT: {
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        for (int i = 0; i < sd->nfields; i++)
+            if (!actor_value_type(p, sd->fields[i].type)) return 0;
+        return 1;
+    }
+    default: return 0;
+    }
+}
+
+int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
+                         unsigned *nargs, int line) {
+    SwFunc *m = &ac->methods[mi];
+    if (!m->is_generic) {
+        sw_parse_call_args(p, args, nargs, line);
+        return mi;
+    }
+    SwGeneric *g = &p->generics[m->gen_index];
+    char labels[16][48];
+    SwVal supplied[16];
+    unsigned count = 0, next = 0;
+    sw_labeled_args(p, supplied, &count, line, labels);
+    for (int i = 0; i < g->nparams; i++) {
+        if (next < count && !strcmp(g->actor_labels[i], labels[next]))
+            args[i] = supplied[next++];
+        else if (g->actor_nil_defaults & (1u << i))
+            args[i] = (SwVal){.type = SW_TYPE_NIL};
+        else
+            sw_die(line, "expected argument '%s' for '%s'", g->actor_labels[i], g->name);
+    }
+    if (next != count) sw_die(line, "unexpected argument for '%s'", g->name);
+    *nargs = g->nparams;
+    /* Reuse a dispatcher ID only when every inferred type matches. */
+    int types[SW_MAX_GEN_PARAMS];
+    sw_generic_infer_types(p, g, args, *nargs, line, types);
+    for (int i = 0; i < ac->nmethods; i++)
+        if (ac->template_id[i] == mi + 1 &&
+            !memcmp(ac->bindings[i], types, sizeof(types))) return i;
+    if (ac->nmethods == SW_MAX_METHODS)
+        sw_die(line, "too many specialized methods in actor '%s'", ac->name);
+    int id = ac->nmethods++;
+    ac->template_id[id] = mi + 1;
+    memcpy(ac->bindings[id], types, sizeof(types));
+    SwFunc *f = &ac->methods[id];
+    *f = *m;
+    f->is_generic = 0;
+    f->has_result = g->has_result;
+    f->body_pos = g->body_pos;
+    f->body_line = g->body_line;
+    f->body_tok = g->body_tok;
+    f->ret_type = sw_subst_type(p, g->ret_type, types, g->ntypes);
+    if (f->ret_type != SW_TYPE_INT)
+        sw_die(line, "generic actor method result must be Int");
+    for (int i = 0; i < f->nparams; i++) {
+        int type = sw_subst_type(p, g->ptypes[i], types, g->ntypes);
+        if (!actor_value_type(p, type)) sw_die(line, "unsupported generic actor argument type");
+        f->ptypes[i] = type;
+    }
+    return id;
+}
+
 unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                                   SwVal *args, unsigned nargs, int line,
                                   uint16_t *flat) {
@@ -988,6 +1055,8 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
     unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
         SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
+        /* A queued call can outlive a mutable String's current contents. */
+        a = sw_copy_aggregate_field(p, a, f->ptypes[i], line);
         if (a.n != sw_type_nvals(p, f->ptypes[i]) || words + a.n > MAX_CALL_ARGS)
             sw_die(line, "invalid actor argument width");
         for (int j = 0; j < a.n; j++) flat[words++] = a.w[j];
@@ -1062,7 +1131,7 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
 
 
 
-SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m,
+SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac,
                                   int mi, SwVal receiver, int line) {
     if (!p->in_top_level)
         sw_die(line, "actor calls are only supported at top level in the S5b subset");
@@ -1070,7 +1139,8 @@ SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m,
         sw_die(line, "malformed actor value");
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, line);
+    mi = sw_actor_method_args(p, ac, mi, args, &nargs, line);
+    SwFunc *m = &ac->methods[mi];
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
@@ -2544,7 +2614,7 @@ SwVal sw_postfix(SwiftParser *p) {
             if (mi >= 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
                 if (p->in_actor_method)
                     sw_die(line, "calling an actor method on self is not in the S5b subset");
-                v = sw_actor_call_method(p, ac, &ac->methods[mi], mi, v, line);
+                v = sw_actor_call_method(p, ac, mi, v, line);
                 continue;
             }
             if (fi >= 0)

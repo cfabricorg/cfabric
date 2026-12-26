@@ -104,6 +104,36 @@ print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
     print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
 
 
+def compare_record(sources, tmp):
+    source = (sources / "AgentDebugLog.swift").read_text()
+    start = source.index("  public func record<Value: Encodable>")
+    end = source.index("{", start) + 1
+    # Keep the real signature, including the nil defaults before value.
+    # Measure encoded payloads without the logger's filesystem dependencies.
+    main = tmp / "main.swift"
+    main.write_text("""import Foundation
+public actor AgentDebugLog {
+""" + source[start:end] + """
+    let bytes = try! JSONEncoder().encode(value)
+    print(kind)
+    print(provider ?? "local")
+    print(attempt ?? 0)
+    print(bytes.count)
+  }
+}
+public struct AgentEventContext: Sendable { let id: Int }
+struct Payload: Encodable { let n: Int }
+let log = AgentDebugLog()
+await log.record("number", value: 42)
+await log.record("text", provider: "sample", attempt: 2, value: "abc")
+await log.record("model", context: AgentEventContext(id: 1), value: Payload(n: 123))
+""")
+    reference, result = compare_output(main, tmp, "record")
+    if len(reference) != 12 or result != reference:
+        raise SystemExit(f"AgentDebugLog.record mismatch: expected {reference!r}, got {result!r}")
+    print("AgentDebugLog.record signature with a reduced body matched swiftc", flush=True)
+
+
 def compare_definitions(sources, tmp):
     source = (sources / "AgentContextTools.swift").read_text()
     start = source.index("public enum MaiContextTools")
@@ -297,6 +327,7 @@ def main():
         compare_enums(core, tmp)
         compare_group(core, tmp)
         compare_definitions(core, tmp)
+        compare_record(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 

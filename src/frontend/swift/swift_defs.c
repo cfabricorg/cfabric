@@ -597,7 +597,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
 }
 
 
-static int sw_derivable_field(SwiftParser *p, int type, int coding) {
+int sw_derivable_field(SwiftParser *p, int type, int coding) {
     while (sw_is_optional(p, type)) type = p->types[type].inner;
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
@@ -1143,6 +1143,9 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line, unsigned *defaults,
                               char labels[16][48], int allow_effects) {
     unsigned nil_defaults = 0;
+    SwGeneric *actor = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
+    if (actor && actor->owner_kind != SW_GENERIC_ACTOR) actor = NULL;
+    if (actor) labels = actor->actor_labels;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         sw_die(p->lex.t.line,
                "generic methods are only supported on concrete structs, enums and classes in the S8b subset");
@@ -1195,12 +1198,13 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                        "the S6d subset");
             inout_mask |= 1u << nparams;
         }
-        if (defaults && sw_accept_sym(p, "=")) {
+        if ((defaults || actor) && sw_accept_sym(p, "=")) {
             if (is_inout || !sw_is_optional(p, ptypes[nparams]) ||
                 p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "nil"))
                 sw_die(line, "only nil defaults on optional parameters are supported");
             sw_next(&p->lex);
-            nil_defaults++;
+            if (actor) actor->actor_nil_defaults |= 1u << nparams;
+            else nil_defaults++;
         } else if (nil_defaults) {
             sw_die(line, "default parameters must be trailing");
         }
@@ -1665,6 +1669,22 @@ void sw_resolve_protocols(SwiftParser *p) {
     }
     sw_resolve_extensions(p);
     sw_resolve_functions(p);
+    /* Actor method signatures can name models declared in later files. */
+    SwLexer saved = p->lex;
+    for (int ai = 0; ai < p->actor_count; ai++) {
+        SwActor *ac = &p->actors[ai];
+        for (int mi = 0; mi < ac->nmethods; mi++) {
+            SwFunc *m = &ac->methods[mi];
+            if (!m->is_generic) continue;
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            char name[48];
+            snprintf(name, sizeof(name), "%s", m->name);
+            sw_declare_generic_method(p, m, name, SW_GENERIC_ACTOR, ai, mi, 0, m->body_line);
+        }
+    }
+    p->lex = saved;
     for (int i = 0; i < p->class_count; i++)
         sw_resolve_class_members(p, &p->classes[i]);
     for (int i = 0; i < p->struct_count; i++)
@@ -2265,12 +2285,21 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(mline, "duplicate actor method '%s'", mname);
             if (ac->nmethods == SW_MAX_METHODS)
                 sw_die(mline, "too many methods in actor '%s'", ac->name);
+            SwFunc *m = &ac->methods[ac->nmethods++];
+            if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+                strcpy(m->name, mname);
+                m->is_generic = 1;
+                m->body_pos = p->lex.pos;
+                m->body_line = p->lex.line;
+                m->body_tok = p->lex.t;
+                sw_parse_generic_skip(p);
+                continue;
+            }
             char params[16][48];
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            SwFunc *m = &ac->methods[ac->nmethods++];
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
             sw_actor_check_sig(p, ac, "method", m, mline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};

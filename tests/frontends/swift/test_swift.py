@@ -235,6 +235,57 @@ print(missing == nil)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_generic_actor_methods():
+    identity = """actor Box {
+    func get<T>(_ value: T) -> T { value }
+}
+let box = Box()
+print(await box.get(42))
+"""
+    r = compiler("--lang=swift", "-e", identity)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+actor Log {
+    func record<Value: Encodable>(
+        _ kind: String,
+        context: Context? = nil,
+        provider: String? = nil,
+        attempt: Int? = nil,
+        value: Value
+    ) -> Int {
+        let copy: Value = value
+        let data = try! JSONEncoder().encode(copy)
+        return kind.count + data.count + (attempt ?? 0)
+    }
+}
+struct Context { let id: Int }
+struct Entry: Encodable { let n: Int }
+let log = Log()
+print(await log.record("a", value: 42))
+async let text = log.record("bc", provider: "test", attempt: 3, value: "hello")
+async let entry = log.record("", context: Context(id: 1), value: Entry(n: 123))
+print(await entry)
+print(await text)
+print(await log.record("other", value: 7))
+"""
+    expected = "3\n9\n12\n6\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "generic-actor"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad, replacement, error in (
+        ("Entry: Encodable", "Entry", "does not conform to Encodable"),
+        ("value: 42", "wrong: 42", "expected argument 'value'"),
+    ):
+        r = compiler("--lang=swift", "-e", source.replace(bad, replacement))
+        assert r.returncode > 0 and error in r.stderr, r.stderr
+
+
 def check_actor_deinit():
     source = """actor Counter {
     var count: Int
@@ -2028,6 +2079,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_value_arrays()
     check_file_handles()
+    check_generic_actor_methods()
     check_actor_deinit()
     check_throwing_actor_init()
     check_actor_urls()
@@ -2444,8 +2496,8 @@ def run_fast_tier(s2_cases):
          "default method 'P.f' does not match the requirement"),
         ("protocol P { func f<T>() -> T }; print(1)",
          "cannot infer generic type parameter 'T' for 'f'"),
-        ("actor A { init() {}; func f<T>(_ x: T) -> T { return x } }\nprint(1)",
-         "generic methods are only supported on concrete structs, enums and classes in the S8b subset"),
+        ("actor A { func f<T>(_ x: T) -> T { return x } }\nlet a = A(); print(await a.f(true))",
+         "generic actor method result must be Int"),
         ("class Box<T> { init<U>() {} }\nprint(1)",
          "cannot infer generic type parameter 'U' for 'init'"),
         ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\n"

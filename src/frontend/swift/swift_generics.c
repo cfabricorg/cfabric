@@ -589,6 +589,9 @@ void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
         if (!bound[k])
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",
                    g->tnames[k], g->name);
+    for (int k = 0; k < g->ntypes; k++)
+        if ((g->encodable_mask & (1u << k)) && !sw_derivable_field(p, types[k], 1))
+            sw_die(line, "type does not conform to Encodable for '%s'", g->name);
     sw_check_generic_constraints(p, g->name, g->tnames, g->ntypes,
                                  g->nconstraints, g->constraints, types, line);
     sw_check_generic_equalities(p, g->name, g->neq, g->eq_lhs, g->eq_rhs,
@@ -919,8 +922,15 @@ void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
         sw_next(&p->lex);
         int ncon = 0;
         int con[SW_MAX_CONSTRAINTS];
-        if (sw_accept_sym(p, ":"))
-            sw_parse_protocol_constraints(p, &ncon, con, tline);
+        if (sw_accept_sym(p, ":")) {
+            if (g->owner_kind == SW_GENERIC_ACTOR && p->lex.t.kind == SW_ID &&
+                !strcmp(p->lex.t.text, "Encodable")) {
+                g->encodable_mask |= 1u << g->ntypes;
+                sw_next(&p->lex);
+            } else {
+                sw_parse_protocol_constraints(p, &ncon, con, tline);
+            }
+        }
         if (g->ntypes == SW_MAX_GEN_PARAMS)
             sw_die(tline,
                    "generic functions support at most %d type parameters in the S8a subset",

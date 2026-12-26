@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentDebugLog.swift:39` declares the generic actor method `record<Value: Encodable>`. |
+| MaiCore | 147 | `AgentDebugLog.swift:59` declares the generic struct `Entry<Value: Encodable>` inside an actor. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -79,6 +79,9 @@ also rejects extensions on a known actor.
    CFabric accepts the throwing actor initializer signature and the
    `deinit` block that closes the log at dispatcher shutdown. The full
    body still depends on `FileManager` and other Foundation types.
+   The probe uses the original `record<Value: Encodable>` signature with
+   a reduced body and context model. It compares three encoded payload
+   lengths and the supplied or defaulted arguments against Apple Swift.
    CFabric can open an existing log, seek to the end and write encoded
    bytes with a stored default `JSONEncoder`. The logger also configures
    date encoding and key ordering, which still need support. The package imports C modules including

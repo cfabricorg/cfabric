@@ -105,6 +105,9 @@ typedef struct {
     int owner_index;
     int method_index;
     int is_mutating;
+    unsigned encodable_mask;
+    unsigned actor_nil_defaults;
+    char actor_labels[16][48];
     /* S8d: protocol constraints per type parameter. */
     int nconstraints[SW_MAX_GEN_PARAMS];
     int constraints[SW_MAX_GEN_PARAMS][SW_MAX_CONSTRAINTS];
@@ -113,6 +116,8 @@ typedef struct {
     int eq_lhs[SW_MAX_GEN_EQS];
     int eq_rhs[SW_MAX_GEN_EQS];
 } SwGeneric;
+
+enum { SW_GENERIC_ACTOR = 7 };
 
 
 typedef struct {
@@ -404,6 +409,9 @@ typedef struct {
     SwSave deinit_body;
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
+    /* Each specialized method has its own mailbox ID and type bindings. */
+    int template_id[SW_MAX_METHODS]; /* one-based, zero for declarations */
+    int bindings[SW_MAX_METHODS][SW_MAX_GEN_PARAMS];
     int ninstances;
     int next_construct;
     SwActorInstance inst[SW_MAX_ACTOR_INSTANCES];
@@ -757,11 +765,12 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, S
 uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, SwVal receiver, SwVal value, int line);
 uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line);
+int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args, unsigned *nargs, int line);
 unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *args, unsigned nargs, int line, uint16_t *flat);
 uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, const uint16_t *flat, unsigned nargs, int line);
 void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line);
-SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m, int mi, SwVal receiver, int line);
+SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, int mi, SwVal receiver, int line);
 uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_cond(SwiftParser *p, SwVal v, int line);
 int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line);
@@ -891,6 +900,7 @@ void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[1
 void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int method_index, int is_mutating, int line);
 int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int line);
 void sw_protocol_def(SwiftParser *p);
+int sw_derivable_field(SwiftParser *p, int type, int coding);
 void sw_resolve_protocols(SwiftParser *p);
 void sw_collect_extensions(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);

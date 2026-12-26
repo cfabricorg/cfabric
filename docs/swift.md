@@ -486,6 +486,14 @@ S2 additions:
   through the mailbox. Synchronous throwing initializers support `try`,
   `try?` and `try!`. The dispatcher replies with a success flag so an
   initializer that throws never returns a usable actor handle.
+  Generic actor methods infer concrete types at the call site. Each
+  distinct specialization and each declaration uses one of 16 method
+  slots per actor. Generic handlers accept scalar values, immutable
+  structs and optionals of supported types. On native macOS they can
+  also receive strings, UUIDs and file URLs. String arguments are copied
+  before sending. A parameter such as `Value: Encodable` checks the
+  supported encoding subset. Labeled arguments with `nil` defaults can
+  be omitted before a required argument.
   Methods return `Int` or omit the return. Fields can be read by name or
   through `self`. At normal dispatcher shutdown, after pending calls finish,
   `deinit` runs once per initialized instance. Skipped and failed initializers
@@ -865,7 +873,7 @@ Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
 optional aggregate actor fields, array parameters or non-Int results in actor
 methods, rvalue field mutation, `inout` parameters on methods or aggregate
 fields, arrays in actor programs, array element compound assignment, string
-methods beyond the S7e set and Unicode strings, generic methods on actors,
+methods beyond the S7e set and Unicode strings,
 generic initializers on structs/actors, explicit generic type arguments in
 calls, standard-library protocols, existential protocols with associated
 types, closures, ARC, throwing functions, and the full Swift standard library.

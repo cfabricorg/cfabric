@@ -1256,7 +1256,7 @@ static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst
             sw_write_slot(v->slots[j], arg);
         }
     }
-    sw_block(p);
+    sw_function_block(p, f && f->has_result);
     sw_emit_return(p, 0, (SwVal){0}, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);
@@ -1300,6 +1300,7 @@ void sw_actor_dispatch_generate(SwiftParser *p) {
                     (int32_t)p->actor_done_label);
             uint16_t token = sw_actor_recv_token(p, inst->mbox_off, 0);
             for (int id = 0; id <= ac->nmethods; id++) {
+                if (id && ac->methods[id - 1].is_generic) continue;
                 uint16_t cmp = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
                                        header, sw_const(id), WIRE_NONE, 0);
                 sw_node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, WIRE_NONE,
@@ -1318,10 +1319,16 @@ void sw_actor_dispatch_generate(SwiftParser *p) {
             }
             for (int mi = 0; mi < ac->nmethods; mi++) {
                 SwFunc *m = &ac->methods[mi];
+                if (m->is_generic) continue;
+                if (ac->template_id[mi]) {
+                    p->gen_active_generic = m->gen_index;
+                    memcpy(p->gen_active_types, ac->bindings[mi], sizeof(p->gen_active_types));
+                }
                 p->lex.pos = m->body_pos;
                 p->lex.line = m->body_line;
                 p->lex.t = m->body_tok;
                 sw_actor_emit_case(p, ac, inst, mi + 1, m, token, m->body_line);
+                p->gen_active_generic = -1;
             }
         }
     }

@@ -874,7 +874,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
         sw_die(mline, "async let initializer must be an actor method call");
     SwVal args[64];
     unsigned nargs = 0;
-    sw_parse_call_args(p, args, &nargs, mline);
+    mi = sw_actor_method_args(p, ac, mi, args, &nargs, mline);
     SwFunc *m = &ac->methods[mi];
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
