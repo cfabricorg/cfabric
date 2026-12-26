@@ -514,6 +514,17 @@ def check(tmp):
                     "text:abc" + "x" * 8189 + "\0abc", "text:\0abc", "text:abc"]
         assert r.returncode == 0 and sorted(r.stdout.splitlines()) == sorted(expected), r
         count += 1
+    records = [b"abc", b"", b"abcabc", b"xabc", b"abc\r", b"a", b"x" * 65536 + b"abc",
+               b"abc" + b"x" * 70000, b"abc", b"abc"]
+    (corpus / "anchors").write_bytes(b"\n".join(records))
+    for pat in ("^abc", "abc$", "^abc$", "^a", "c$", "^x" + "x" * 80):
+        selected = [(i, s) for i, s in enumerate(records, 1) if re.search(pat.encode(), s)]
+        for flag in ("-c", "-n"):
+            expected = (f"anchors:{len(selected)}\n".encode() if flag == "-c" else
+                        b"".join(f"anchors:{i}:".encode() + s + b"\n" for i, s in selected))
+            r = subprocess.run([search, flag, pat, "anchors"], cwd=corpus, capture_output=True, timeout=10)
+            assert (r.returncode, r.stdout == expected, r.stderr) == (0, True, b""), (flag, pat)
+            count += 1
     # Count LF across full blocks with no matches, including consecutive
     # separators, nearby vertical tabs and a long unterminated record.
     skipped = b"\n\v\n\n\xff\n" * 25000

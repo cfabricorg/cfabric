@@ -701,6 +701,47 @@ static const char *finish_match(Collector *out, const char *base, const char *p,
     }
     return next;
 }
+/* Each block begins at a line boundary. Search for LF next to the
+ * literal's first or last byte and verify only those candidates. Handle
+ * the first prefix and the final unterminated suffix separately. */
+static V count_anchored(const char *p, const char *end, const char *text, size_t len,
+                        int start, int stop, Collector *out) {
+    const char *base = p;
+    V hits = 0;
+    char pair[2];
+    if (start) {
+        pair[0] = 10;
+        pair[1] = text[0];
+        while ((size_t)(end-p) >= len) {
+            if ((!stop || p+len == end || p[len] == 10) && !memcmp(p, text, len)) {
+                hits++;
+                if (out) {
+                    const char *nl = memchr(p+len, 10, end-p-len);
+                    out->save(out->array, p, nl ? nl+1-p : end-p);
+                    if (!nl) break;
+                    p = nl;
+                }
+            }
+            const char *hit = find_bytes(p, end-p, pair, 2);
+            if (!hit) break;
+            p = hit+1;
+        }
+    } else {
+        pair[0] = text[len-1];
+        pair[1] = 10;
+        while (p < end) {
+            const char *hit = find_bytes(p, end-p, pair, 2);
+            const char *last = hit ? hit+1 : end;
+            if ((size_t)(last-p) >= len && !memcmp(last-len, text, len)) {
+                hits++;
+                if (out) finish_match(out, base, last, end);
+            }
+            if (!hit) break;
+            p = last+1;
+        }
+    }
+    return hits;
+}
 static V count_literal(const char *p, const char *end, const char *text, size_t len, Collector *out) {
     const char *base = p;
     V hits = 0;
@@ -911,8 +952,11 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     Pattern *cache = &q->cache->re;
     CfReShift *shift = &q->cache->shift;
     CfReLiteral *lit = &cache->lit;
-    if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
+    if (!invert && cache->literal && lit->len) {
+        if (lit->anchored || lit->end)
+            return count_anchored(p, end, lit->text, lit->len, lit->anchored, lit->end, out);
         return count_literal(p, end, lit->text, lit->len, out);
+    }
     CfReDfa *d = cache->d;
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
     if (!invert && !cache->literal && shift->distance)

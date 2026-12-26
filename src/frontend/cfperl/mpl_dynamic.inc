@@ -791,11 +791,13 @@ static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
     if (previous == d->regexes) return id;
     mpl_add(&d->globals, mpl_fmt("static V scan%u(void *ctx,const char *p,const char *end,int invert,Collector *out){", id));
     CfReLiteral lit;
-    if (!(match->num & MPL_RE_FOLD) &&
-        mpl_literal_bytes(&lit, match->text) &&
-        !lit.anchored && !lit.end && lit.len)
-        mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu,out);",
-                                      mpl_quoted(cf_str(lit.text, lit.len)), lit.len));
+    if (!(match->num & MPL_RE_FOLD) && mpl_literal_bytes(&lit, match->text) && lit.len) {
+        const char *text = mpl_quoted(cf_str(lit.text, lit.len));
+        if (lit.anchored || lit.end)
+            mpl_add(&d->globals, mpl_fmt("if(!invert)return count_anchored(p,end,%s,%zu,%d,%d,out);",
+                                          text, lit.len, lit.anchored, lit.end));
+        else mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu,out);", text, lit.len));
+    }
     mpl_add(&d->globals, mpl_fmt(mpl_count_constant, id));
     return id;
 }
