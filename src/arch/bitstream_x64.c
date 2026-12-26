@@ -86,6 +86,7 @@ static uint32_t x64_add_fp_pool(uint64_t val) {
     for (uint32_t i = 0; i < s_fp_pool_cnt; i++) {
         if (s_fp_pool[i] == val) return i;
     }
+    if (s_fp_pool_cnt >= X64_FP_POOL_MAX) cf_die(0, "x64: floating constant pool exhausted");
     uint32_t idx = s_fp_pool_cnt++;
     s_fp_pool[idx] = val;
     return idx;
