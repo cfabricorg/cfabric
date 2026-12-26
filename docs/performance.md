@@ -378,14 +378,62 @@ its xyz tables are 2-D now, with frames bit-identical to the flattened version
 
 Full provenance, deviations and the animation design: [`examples/c/juggler/README.md`](../examples/c/juggler/README.md).
 
+### 5.6 FTLC (experimental a64-macos) — added 2026-12-26
+
+[FTLC](https://github.com/rysana-os/ftlc) 0.4.23 (a64-macos, experimental) now
+joins both C matrices as an optional fifth engine: located via `$FTLC`,
+`~/.ftlc/bin/ftlc`, `/opt/homebrew/bin/ftlc`, `/usr/local/bin/ftlc`, then PATH,
+and reported as `-` when absent (`make bench-compile`, `make bench-examples`).
+It is invoked at explicit `-O2` like GCC/Clang (its own default is `-O3`) and
+keeps its default multicore parallelism. Numbers below are from this host
+(Apple Silicon, arm64 macOS), **not** comparable with the Linux x86-64 figures
+in §2a/§6, and were taken under load (host load ≈ 2.4–3.9), so ratios matter
+more than absolutes. TinyCC is `mob` 0.9.28rc (2026-12-26, `mob@99bb05f`,
+AArch64 Darwin, built from source against the macOS SDK).
+
+Compile-time / code-size geomeans over all 58 programs (53 `tests/programs/*.c`
++ the 5 examples; fastest of 5, wall-to-wall):
+
+| Engine | Compile geomean | Empty program | `__text` geomean | Exe size geomean |
+| :--- | ---: | ---: | ---: | ---: |
+| **CFabric (wall)** | **5.68 ms** | **5.66 ms** | 967 B (`code=`) | — (JIT) |
+| **FTLC `-O2`** | **11.8 ms** | **7.9 ms** | 5120 B* | 55276 B |
+| TinyCC `mob` | 33.1 ms | 31.1 ms | 1150 B | 39892 B |
+| Clang `-O2` | 96.5 ms | 77.5 ms | 370 B | 35967 B |
+| GCC 16 `-O2` | 174.6 ms | 147.6 ms | 373 B | 36201 B |
+
+\* FTLC `__text` statically embeds the parts of its own runtime/libc the
+program pulls in, so it is not comparable with the other engines' `__text` on
+small programs; total file size is the fairer comparison. FTLC built all 58
+programs (no failures).
+
+Native ARM64 examples (`bench/examples_matrix.py`; exec net of each engine's
+own ~2.7 ms process startup; FTLC stdout matched Clang `-O3` on 5/5):
+
+| Example | CFabric compile | CFabric exec | FTLC `-O2` compile | FTLC exec | Clang `-O3` exec |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| raytracer | **7.22 ms** | **2.432 ms** | 7.84 ms | 2.650 ms | 2.656 ms |
+| sort_merge | **7.01 ms** | **4.303 ms** | 7.94 ms | 6.771 ms | 5.079 ms |
+| sort_quick | **5.89 ms** | **7.785 ms** | 7.82 ms | 8.805 ms | 8.763 ms |
+| sudoku | **8.15 ms** | **2.006 ms** | 11.36 ms | 3.265 ms | 3.494 ms |
+| sudoku_dlx | 10.59 ms | **4.321 ms** | **7.72 ms** | 4.695 ms | 4.492 ms |
+
+FTLC is the closest native competitor in compile latency (same order as
+CFabric, ~8–15× ahead of GCC/Clang and ~2.8× ahead of TinyCC on this host)
+and runs within ~33% of Clang `-O3` on the examples. It has no x64-macOS or
+RV64 target, so it appears in the native ARM64 tables only. Raw output:
+[`bench/compile_results.txt`](../bench/compile_results.txt),
+[`bench/examples_results.txt`](../bench/examples_results.txt).
+
 ---
 
-## 6. Compile Time & Code Size (CFabric vs GCC vs TinyCC vs Clang)
+## 6. Compile Time & Code Size (CFabric vs GCC vs TinyCC vs Clang vs FTLC)
 
 `bench/compile_matrix.py` (`make bench-compile`) compiles the differential-suite
 programs plus the 5 examples (34 sources at the time of writing) — for the host
 ISA (arm64 here)
-with all four engines. Native compilers get `-std=c99 -O2`; CFabric implements C99
+with all four engines, plus FTLC when installed (optional fifth column; see §5.6
+for its numbers — the tables below predate it). Native compilers get `-std=c99 -O2`; CFabric implements C99
 and has no optimisation levels. Per-program raw output:
 [`bench/compile_results.txt`](../bench/compile_results.txt). §6.4 adds a real
 workload (doomgeneric, 82 translation units) via `make bench-doom`.

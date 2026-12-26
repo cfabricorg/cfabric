@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Compile-time and code-size matrix: CFabric vs GCC vs TinyCC vs Clang.
+"""Compile-time and code-size matrix: CFabric vs GCC vs TinyCC vs Clang vs FTLC.
 
-All four compile the *same* source for the host ISA (arm64 here). Different
+All five compile the *same* source for the host ISA (arm64 here). Different
 artefact models, so two kinds of number are reported:
 
   compile time
     - Wall-to-wall is the only cross-engine basis: each figure times a whole
       process invocation (exec, dynamic loading, system headers, codegen and,
-      for GCC/TinyCC/Clang, linking).  CFabric is timed with `--emit-only`
+      for GCC/TinyCC/Clang/FTLC, linking).  CFabric is timed with `--emit-only`
       (compile+emit, never executes), matching the native engines' build.
     - CFabric's in-process pipeline (`--stats compile=`) is reported
       separately as informational: its counter starts once the compiler is
@@ -15,8 +15,15 @@ artefact models, so two kinds of number are reported:
       compared with the wall figures.  A one-time empty-program cost is also
       measured for each engine so a marginal (wall - one-time) rate can be
       derived.
-    - GCC / TinyCC / Clang: wall time of a full `-std=c99 -O2 -o <exe>` build, i.e.
-      parse + codegen + write Mach-O, including process start.
+    - GCC / TinyCC / Clang / FTLC: wall time of a full `-std=c99 -O2 -o <exe>`
+      build, i.e. parse + codegen + write Mach-O, including process start.
+      FTLC is invoked at explicit `-O2` like GCC/Clang (its own default is
+      `-O3`) and keeps its default multicore parallelism (`-j` per core),
+      which is part of what is being measured. A program FTLC fails to build
+      is reported as `-` (NaN), never as a fast time.
+    - FTLC is optional, like TinyCC: located via $FTLC, ~/.ftlc/bin/ftlc,
+      /opt/homebrew/bin/ftlc, /usr/local/bin/ftlc, then PATH. When absent its
+      columns are `-` and the rest of the matrix is unaffected.
 
   code size
     - CFabric: `code=` from --stats: the bytes of machine code + literal pool it
@@ -25,6 +32,10 @@ artefact models, so two kinds of number are reported:
     - GCC / TinyCC / Clang: the `__text` section of the produced executable
       (generated machine code, excluding CRT/PLT/strings), plus total file size
       for context.
+    - FTLC: `__text` of its executable, which statically embeds the parts of
+      FTLC's own runtime/libc the program pulls in, so it is not directly
+      comparable with the other engines' `__text` on small programs. Total
+      file size is the fairer FTLC comparison.
 
 Usage:  python3 bench/compile_matrix.py [--quick]
 """
@@ -42,6 +53,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "cfabric")
 
 TCC_CANDIDATES = ["/tmp/tinycc/tcc", "/tmp/tcc-inst/bin/tcc", "/tmp/tcc-bench/arm64/bin/tcc"]
+FTLC_CANDIDATES = [os.path.expanduser("~/.ftlc/bin/ftlc"), "/opt/homebrew/bin/ftlc",
+                   "/usr/local/bin/ftlc"]
 CLANG = shutil.which("clang") or "/usr/bin/clang"
 SIZE = shutil.which("size")
 
@@ -51,6 +64,16 @@ def find_tcc():
         if os.path.exists(c):
             return c
     return shutil.which("tcc")
+
+
+def find_ftlc():
+    env = os.environ.get("FTLC")
+    if env:
+        return env if os.path.exists(env) else shutil.which(env)
+    for c in FTLC_CANDIDATES:
+        if os.path.exists(c):
+            return c
+    return shutil.which("ftlc")
 
 
 def find_gcc():
@@ -72,6 +95,7 @@ def find_gcc():
 
 
 TCC = find_tcc()
+FTLC = find_ftlc()
 GCC = find_gcc()
 
 FILES = sorted(glob.glob(os.path.join(ROOT, "tests", "programs", "*.c")))
@@ -153,11 +177,13 @@ def main():
         return 1
 
     rows = []
+    ftlc_failures = []
     print("Compile-time / code-size matrix (%d programs)" % len(files))
     print("  timings: fastest of 5 runs; host load %.2f %.2f %.2f" % os.getloadavg())
-    print("  engines: CFabric, %s, %s, %s\n" % (
+    print("  engines: CFabric, %s, %s, %s, %s\n" % (
         ("GCC " + GCC) if GCC else "GCC MISSING",
-        ("TinyCC " + TCC) if TCC else "TinyCC MISSING", CLANG))
+        ("TinyCC " + TCC) if TCC else "TinyCC MISSING", CLANG,
+        ("FTLC " + FTLC) if FTLC else "FTLC MISSING"))
 
     for src in files:
         name = os.path.relpath(src, ROOT)
@@ -192,12 +218,26 @@ def main():
                 cl_text = text_bytes(out)
                 cl_file = os.path.getsize(out)
 
+        ft_ms = ft_text = ft_file = float("nan")
+        if FTLC:
+            with tempfile.TemporaryDirectory() as td:
+                out = os.path.join(td, "a.out")
+                ft_ms, r = best_clock([FTLC, "-std=c99", "-O2", "-o", out, src], runs=5)
+                if r.returncode == 0 and os.path.exists(out):
+                    ft_text = text_bytes(out)
+                    ft_file = os.path.getsize(out)
+                else:
+                    # A failed build must not count as a fast compile.
+                    ft_ms = float("nan")
+                    ftlc_failures.append(name)
+
         rows.append(dict(name=name, nlines=nlines, cf_us=cf_us, cf_code=cf_code, cf_wall=cf_wall,
                          gcc_ms=gcc_ms, gcc_text=gcc_text, gcc_file=gcc_file,
                          tcc_ms=tcc_ms, tcc_text=tcc_text, tcc_file=tcc_file,
-                         cl_ms=cl_ms, cl_text=cl_text, cl_file=cl_file))
-        print("  %-42s cf %6.3f ms | gcc %6.1f ms | tcc %6.1f ms | clang %6.1f ms" %
-              (name, cf_wall, gcc_ms, tcc_ms, cl_ms))
+                         cl_ms=cl_ms, cl_text=cl_text, cl_file=cl_file,
+                         ft_ms=ft_ms, ft_text=ft_text, ft_file=ft_file))
+        print("  %-42s cf %6.3f ms | gcc %6.1f ms | tcc %6.1f ms | clang %6.1f ms | ftlc %6.1f ms" %
+              (name, cf_wall, gcc_ms, tcc_ms, cl_ms, ft_ms))
 
     def geo(vals):
         vals = [v for v in vals if v == v and v > 0]
@@ -205,7 +245,7 @@ def main():
 
     # One-time cost: an empty program, built the same way each engine is used.
     fixed = {"cf": float("nan"), "gcc": float("nan"),
-             "tcc": float("nan"), "cl": float("nan")}
+             "tcc": float("nan"), "cl": float("nan"), "ft": float("nan")}
     with tempfile.TemporaryDirectory() as td:
         esrc = os.path.join(td, "empty.c")
         with open(esrc, "w") as f:
@@ -217,6 +257,9 @@ def main():
         if TCC:
             fixed["tcc"] = best_clock([TCC, "-std=c99", "-o", eout, esrc], runs=7)[0]
         fixed["cl"] = best_clock([CLANG, "-std=c99", "-O2", "-o", eout, esrc], runs=7)[0]
+        if FTLC:
+            ft_fixed_ms, r = best_clock([FTLC, "-std=c99", "-O2", "-o", eout, esrc], runs=7)
+            fixed["ft"] = ft_fixed_ms if r.returncode == 0 else float("nan")
 
     def klps(r, key, subtract=0.0):
         denom = r[key] - subtract
@@ -230,34 +273,37 @@ def main():
     print("\n## Compile time, wall-to-wall, ms (lower is better)\n")
     print("Each figure times a whole process invocation: exec, dynamic loading, "
           "system headers, codegen and (for the native engines) linking.\n")
-    print("| Program | **CFabric** | **GCC `-O2`** | **TinyCC** | **Clang `-O2`** |")
-    print("| :--- | ---: | ---: | ---: | ---: |")
+    print("| Program | **CFabric** | **GCC `-O2`** | **TinyCC** | **Clang `-O2`** | **FTLC `-O2`** |")
+    print("| :--- | ---: | ---: | ---: | ---: | ---: |")
     for r in rows:
-        print("| %s | **%.3f** | %s | %s | %s |" %
+        print("| %s | **%.3f** | %s | %s | %s | %s |" %
               (r["name"], r["cf_wall"],
-               fnum(r["gcc_ms"]), fnum(r["tcc_ms"]), fnum(r["cl_ms"])))
-    print("| **Geometric mean** | **%.3f** | **%s** | **%s** | **%s** |" %
+               fnum(r["gcc_ms"]), fnum(r["tcc_ms"]), fnum(r["cl_ms"]), fnum(r["ft_ms"])))
+    print("| **Geometric mean** | **%.3f** | **%s** | **%s** | **%s** | **%s** |" %
           (geo([r["cf_wall"] for r in rows]),
            fnum(geo([r["gcc_ms"] for r in rows])), fnum(geo([r["tcc_ms"] for r in rows])),
-           fnum(geo([r["cl_ms"] for r in rows]))))
-    print("| **Empty program (one-time)** | **%s** | **%s** | **%s** | **%s** |" %
-          (fnum(fixed["cf"], 2), fnum(fixed["gcc"]), fnum(fixed["tcc"]), fnum(fixed["cl"])))
+           fnum(geo([r["cl_ms"] for r in rows])), fnum(geo([r["ft_ms"] for r in rows]))))
+    print("| **Empty program (one-time)** | **%s** | **%s** | **%s** | **%s** | **%s** |" %
+          (fnum(fixed["cf"], 2), fnum(fixed["gcc"]), fnum(fixed["tcc"]),
+           fnum(fixed["cl"]), fnum(fixed["ft"])))
 
     print("\n## Throughput, geometric-mean Klps (wall; higher is better)\n")
     print("Tiny programs are dominated by the one-time cost, which is the point: "
           "the marginal row subtracts the empty-program baseline.\n")
-    print("| | **CFabric** | **GCC `-O2`** | **TinyCC** | **Clang `-O2`** |")
-    print("| :--- | ---: | ---: | ---: | ---: |")
-    print("| Wall | **%s** | %s | %s | %s |" % (
+    print("| | **CFabric** | **GCC `-O2`** | **TinyCC** | **Clang `-O2`** | **FTLC `-O2`** |")
+    print("| :--- | ---: | ---: | ---: | ---: | ---: |")
+    print("| Wall | **%s** | %s | %s | %s | %s |" % (
         kfmt(geo([klps(r, "cf_wall") for r in rows])),
         kfmt(geo([klps(r, "gcc_ms") for r in rows])),
         kfmt(geo([klps(r, "tcc_ms") for r in rows])),
-        kfmt(geo([klps(r, "cl_ms") for r in rows]))))
-    print("| Wall − one-time | %s | %s | %s | %s |" % (
+        kfmt(geo([klps(r, "cl_ms") for r in rows])),
+        kfmt(geo([klps(r, "ft_ms") for r in rows]))))
+    print("| Wall − one-time | %s | %s | %s | %s | %s |" % (
         kfmt(geo([klps(r, "cf_wall", fixed["cf"]) for r in rows])),
         kfmt(geo([klps(r, "gcc_ms", fixed["gcc"]) for r in rows])),
         kfmt(geo([klps(r, "tcc_ms", fixed["tcc"]) for r in rows])),
-        kfmt(geo([klps(r, "cl_ms", fixed["cl"]) for r in rows]))))
+        kfmt(geo([klps(r, "cl_ms", fixed["cl"]) for r in rows])),
+        kfmt(geo([klps(r, "ft_ms", fixed["ft"]) for r in rows]))))
 
     print("\n## CFabric core pipeline, ms — informational (excludes process start/dylib load)\n")
     print("Not comparable with the wall figures above; useful for tracking the "
@@ -269,28 +315,34 @@ def main():
     print("| **Geometric mean** | **%.3f** |" % geo([r["cf_us"] / 1000.0 for r in rows]))
 
     print("\n## Generated machine code, bytes (lower is better)\n")
-    print("| Program | **CFabric `code=`** | GCC `-O2` `__text` | TinyCC `__text` | Clang `-O2` `__text` | CFabric vs best |")
-    print("| :--- | ---: | ---: | ---: | ---: | ---: |")
+    print("| Program | **CFabric `code=`** | GCC `-O2` `__text` | TinyCC `__text` | Clang `-O2` `__text` | FTLC `-O2` `__text` | CFabric vs best |")
+    print("| :--- | ---: | ---: | ---: | ---: | ---: | ---: |")
     for r in rows:
-        print("| %s | **%d** | %s | %s | %s | %s |" %
+        print("| %s | **%d** | %s | %s | %s | %s | %s |" %
               (r["name"], r["cf_code"], fint(r["gcc_text"]), fint(r["tcc_text"]),
-               fint(r["cl_text"]),
-               fbest([r["gcc_text"], r["tcc_text"], r["cl_text"]], r["cf_code"])))
+               fint(r["cl_text"]), fint(r["ft_text"]),
+               fbest([r["gcc_text"], r["tcc_text"], r["ft_text"], r["cl_text"]], r["cf_code"])))
     g_cf = geo([r["cf_code"] for r in rows])
-    g_all = [geo([r[k] for r in rows]) for k in ("cf_code", "gcc_text", "tcc_text", "cl_text")]
-    print("| **Geometric mean** | **%.0f** | **%.0f** | **%.0f** | **%.0f** | **%s** |" %
-          (g_cf, g_all[1], g_all[2], g_all[3],
+    g_all = [geo([r[k] for r in rows]) for k in ("cf_code", "gcc_text", "tcc_text", "cl_text", "ft_text")]
+    print("| **Geometric mean** | **%.0f** | **%.0f** | **%.0f** | **%.0f** | **%.0f** | **%s** |" %
+          (g_cf, g_all[1], g_all[2], g_all[3], g_all[4],
            fbest(g_all[1:], g_cf)))
+    print("\nFTLC `__text` includes the parts of its statically embedded "
+          "runtime/libc the program pulls in; see the docstring.")
 
-    print("\n## Total executable size, bytes (GCC/TinyCC/Clang; CFabric is a JIT)\n")
-    print("| Program | GCC `-O2` | TinyCC | Clang `-O2` |")
-    print("| :--- | ---: | ---: | ---: |")
+    print("\n## Total executable size, bytes (GCC/TinyCC/Clang/FTLC; CFabric is a JIT)\n")
+    print("| Program | GCC `-O2` | TinyCC | Clang `-O2` | FTLC `-O2` |")
+    print("| :--- | ---: | ---: | ---: | ---: |")
     for r in rows:
-        print("| %s | %s | %s | %s |" %
-              (r["name"], fint(r["gcc_file"]), fint(r["tcc_file"]), fint(r["cl_file"])))
-    print("| **Geometric mean** | **%.0f** | **%.0f** | **%.0f** |" %
+        print("| %s | %s | %s | %s | %s |" %
+              (r["name"], fint(r["gcc_file"]), fint(r["tcc_file"]), fint(r["cl_file"]),
+               fint(r["ft_file"])))
+    print("| **Geometric mean** | **%.0f** | **%.0f** | **%.0f** | **%.0f** |" %
           (geo([r["gcc_file"] for r in rows]), geo([r["tcc_file"] for r in rows]),
-           geo([r["cl_file"] for r in rows])))
+           geo([r["cl_file"] for r in rows]), geo([r["ft_file"] for r in rows])))
+    if ftlc_failures:
+        print("\nFTLC failed to build %d/%d programs: %s" %
+              (len(ftlc_failures), len(rows), ", ".join(ftlc_failures)))
     return 0
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark the example programs: CFabric vs Clang (native) and vs GCC/Clang (RV64).
+"""Benchmark the example programs: CFabric vs Clang/FTLC (native) and vs GCC/Clang (RV64).
 
 Scope
 -----
@@ -8,6 +8,8 @@ malloc, unlike the micro-kernels in benchmark_vs_clang.py. They are measured in
 three places:
 
   1. ARM64 native (this host): real compile time and real execution time.
+     FTLC (when found on PATH / ~/.ftlc/bin / $FTLC) joins this table only:
+     upstream ships no x64-macOS or RV64 target.
   2. x86-64 native (Rosetta 2): real compile time and real execution time.
   3. RV64 bare metal (QEMU virt): compile time and *instructions retired*.
 
@@ -67,6 +69,20 @@ CLANG = find_riscv_clang()
 NATIVE_CLANG = shutil.which("clang") or "/usr/bin/clang"
 
 
+def find_ftlc():
+    env = os.environ.get("FTLC")
+    if env:
+        return env if os.path.exists(env) else shutil.which(env)
+    for c in (os.path.expanduser("~/.ftlc/bin/ftlc"), "/opt/homebrew/bin/ftlc",
+              "/usr/local/bin/ftlc"):
+        if os.path.exists(c):
+            return c
+    return shutil.which("ftlc")
+
+
+FTLC = find_ftlc()
+
+
 def run(cmd, timeout=300):
     return subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
 
@@ -112,27 +128,34 @@ def cf_native_wall(cf_cmd, src, runs=7):
     return median(comp)
 
 
-def measure_startup(extra, runs=25):
+def measure_startup(build_cmd, run_prefix=None, runs=25):
     """Wall time of a do-nothing binary built/run exactly like the examples.
 
-    On macOS a trivial dynamic executable costs ~2.8 ms (dyld + libc init +
-    exit). The examples run in 2-12 ms, so that constant is subtracted from the
-    measured wall time to compare against CFabric, whose --stats `exec` value is
-    an in-process measurement taken after the JIT.
+    `build_cmd(src, binp)` returns the compiler command for one engine, so
+    each engine subtracts its own startup (FTLC's static binary differs from
+    Clang's dynamic one). On macOS a trivial dynamic executable costs ~2.8 ms
+    (dyld + libc init + exit). The examples run in 2-12 ms, so that constant
+    is subtracted from the measured wall time to compare against CFabric,
+    whose --stats `exec` value is an in-process measurement taken after the JIT.
     """
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "noop.c")
         open(src, "w").write("int main(void){return 0;}\n")
         binp = os.path.join(td, "noop")
-        r = run([NATIVE_CLANG] + extra + ["-o", binp, src])
+        r = run(build_cmd(src, binp))
         if r.returncode != 0:
             raise RuntimeError(f"noop build failed: {r.stderr[:300]}")
         vals = []
         for _ in range(runs):
             t0 = time.perf_counter()
-            subprocess.run(extra_run(extra) + [binp], stdout=subprocess.DEVNULL)
+            subprocess.run((run_prefix or []) + [binp], stdout=subprocess.DEVNULL)
             vals.append((time.perf_counter() - t0) * 1000.0)
     return min(vals)   # min: startup is the floor, so the minimum is the estimate
+
+
+def clang_startup(extra):
+    return measure_startup(lambda s, b: [NATIVE_CLANG] + extra + ["-o", b, s],
+                           extra_run(extra))
 
 
 def clang_native(src, extra, startup_ms=0.0, runs=25):
@@ -156,6 +179,38 @@ def clang_native(src, extra, startup_ms=0.0, runs=25):
             etimes.append((time.perf_counter() - t0) * 1000.0)
         if r.returncode != 0:
             raise RuntimeError(f"clang run failed for {src}: {r.stderr[:400]}")
+    net = max(0.001, min(etimes) - startup_ms)
+    return median(ctimes), net, r.stdout
+
+
+def ftlc_native(src, startup_ms=0.0, runs=25):
+    """FTLC counterpart of clang_native(): `-c` compile wall, then full-build exec.
+
+    FTLC needs no `-lm` (its runtime provides libm). Explicit `-O2` matches
+    the compile-matrix column; FTLC's default multicore parallelism is kept.
+    Returns (compile_ms, net_exec_ms, stdout); stdout is checked by the caller
+    against the Clang -O3 reference output.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        binp = os.path.join(td, "prog")
+        obj = os.path.join(td, "prog.o")
+        ctimes = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            r = run([FTLC, "-std=c99", "-O2", "-c", "-o", obj, src])
+            ctimes.append((time.perf_counter() - t0) * 1000.0)
+        if r.returncode != 0:
+            raise RuntimeError(f"ftlc -c failed for {src}: {r.stderr[:400]}")
+        r = run([FTLC, "-std=c99", "-O2", "-o", binp, src])
+        if r.returncode != 0:
+            raise RuntimeError(f"ftlc build failed for {src}: {r.stderr[:400]}")
+        etimes = []
+        for _ in range(runs):
+            t0 = time.perf_counter()
+            r = run([binp])
+            etimes.append((time.perf_counter() - t0) * 1000.0)
+        if r.returncode != 0:
+            raise RuntimeError(f"ftlc run failed for {src}: {r.stderr[:400]}")
     net = max(0.001, min(etimes) - startup_ms)
     return median(ctimes), net, r.stdout
 
@@ -417,12 +472,16 @@ def main():
     os.makedirs(BUILD, exist_ok=True)
 
     arm, x64, rv = [], [], []
-    startup_arm_o0 = measure_startup(["-O0"])
-    startup_arm_o3 = measure_startup(["-O3"])
-    startup_x64_o3 = measure_startup(["-arch", "x86_64", "-O3"]) if os.path.exists(CF_X64) else 0.0
+    startup_arm_o0 = clang_startup(["-O0"])
+    startup_arm_o3 = clang_startup(["-O3"])
+    startup_x64_o3 = clang_startup(["-arch", "x86_64", "-O3"]) if os.path.exists(CF_X64) else 0.0
+    startup_ftlc = (measure_startup(lambda s, b: [FTLC, "-std=c99", "-O2", "-o", b, s])
+                    if FTLC else 0.0)
     print("Native + RV64 example matrix")
     print("  process-startup overhead subtracted: ARM64 -O0 %.2f ms, ARM64 -O3 %.2f ms, "
-          "x86-64 -O3 %.2f ms\n" % (startup_arm_o0, startup_arm_o3, startup_x64_o3))
+          "x86-64 -O3 %.2f ms, FTLC %s\n" % (
+              startup_arm_o0, startup_arm_o3, startup_x64_o3,
+              ("%.2f ms" % startup_ftlc) if FTLC else "n/a (FTLC not found)"))
 
     for name in EXAMPLES:
         src = os.path.join("examples", "c", name + ".c")
@@ -434,7 +493,17 @@ def main():
         _, cf_e = cf_native([CF], src)
         c0_c, c0_e, _ = clang_native(src, ["-O0"], startup_arm_o0)
         c3_c, c3_e, ref_out = clang_native(src, ["-O3"], startup_arm_o3)
-        arm.append((name, cf_c, cf_e, c0_c, c0_e, c3_c, c3_e))
+        ft_c = ft_e = float("nan")
+        ft_ok = None
+        if FTLC:
+            try:
+                ft_c, ft_e, ft_out = ftlc_native(src, startup_ftlc)
+                ft_ok = (ft_out == ref_out)
+                if not ft_ok:
+                    print(f"    [WARN] FTLC output differs from Clang -O3 for {name}")
+            except Exception as ex:
+                print(f"    [WARN] FTLC failed for {name}: {ex}")
+        arm.append((name, cf_c, cf_e, c0_c, c0_e, c3_c, c3_e, ft_c, ft_e, ft_ok))
 
         # ---- x86-64 native (Rosetta)
         x_cf_c = x_cf_e = x_cl_c = x_cl_e = float("nan")
@@ -462,13 +531,24 @@ def main():
             print("    [SKIP] RV64 engines (need riscv64-elf-gcc, riscv64 clang, qemu)")
 
     # ------------------------------------------------------------------ tables
+    def fms(v, nd=2):
+        return ("%%.%df ms" % nd) % v if v == v else "-"
+
+    def fx(v):
+        return "%.2fx" % v if v == v else "-"
+
     print("\n## ARM64 native (Apple M1): wall-to-wall compile + execution time\n")
     print("| Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* "
-          "| Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | CFabric exec vs -O3 |")
-    print("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
-    for n, cc, ce, zc, ze, tc, te in arm:
+          "| Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2` compile (`-c`, wall) | FTLC exec* "
+          "| CFabric exec vs -O3 | CFabric exec vs FTLC |")
+    print("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
+    for n, cc, ce, zc, ze, tc, te, fc, fe, _ok in arm:
         print(f"| {n} | **{cc:.2f} ms** | **{ce:.3f} ms** | {zc:.0f} ms | {ze:.3f} ms "
-              f"| {tc:.0f} ms | {te:.3f} ms | {ce/te:.2f}x |")
+              f"| {tc:.0f} ms | {te:.3f} ms | {fms(fc)} | {fms(fe, 3)} | {ce/te:.2f}x | {fx(ce/fe)} |")
+    if FTLC:
+        nok = sum(1 for r in arm if r[9])
+        print(f"\nFTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched "
+              f"Clang -O3 on {nok}/{len(arm)} examples.")
 
     if os.path.exists(CF_X64):
         print("\n## x86-64 native (SysV AMD64 via Rosetta 2)\n")

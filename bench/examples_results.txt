@@ -1,5 +1,5 @@
 Native + RV64 example matrix
-  process-startup overhead subtracted: ARM64 -O0 3.75 ms, ARM64 -O3 3.67 ms, x86-64 -O3 15.80 ms
+  process-startup overhead subtracted: ARM64 -O0 2.74 ms, ARM64 -O3 2.71 ms, x86-64 -O3 0.00 ms, FTLC 2.79 ms
 
   raytracer
   sort_merge
@@ -9,33 +9,25 @@ Native + RV64 example matrix
 
 ## ARM64 native (Apple M1): wall-to-wall compile + execution time
 
-| Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* | Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | CFabric exec vs -O3 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| raytracer | **8.00 ms** | **3.880 ms** | 53 ms | 12.132 ms | 68 ms | 4.343 ms | 0.89x |
-| sort_merge | **8.46 ms** | **6.938 ms** | 54 ms | 19.167 ms | 152 ms | 7.571 ms | 0.92x |
-| sort_quick | **7.59 ms** | **12.480 ms** | 54 ms | 23.709 ms | 74 ms | 13.598 ms | 0.92x |
-| sudoku | **9.51 ms** | **3.179 ms** | 48 ms | 8.613 ms | 114 ms | 4.241 ms | 0.75x |
-| sudoku_dlx | **13.62 ms** | **6.857 ms** | 51 ms | 18.341 ms | 333 ms | 6.317 ms | 1.09x |
+| Example | CFabric compile (`-c`, wall) | CFabric exec | Clang -O0 compile (`-c`, wall) | Clang -O0 exec* | Clang -O3 compile (`-c`, wall) | Clang -O3 exec* | FTLC `-O2` compile (`-c`, wall) | FTLC exec* | CFabric exec vs -O3 | CFabric exec vs FTLC |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| raytracer | **7.22 ms** | **2.432 ms** | 60 ms | 8.557 ms | 69 ms | 2.656 ms | 7.84 ms | 2.650 ms | 0.92x | 0.92x |
+| sort_merge | **7.01 ms** | **4.303 ms** | 57 ms | 12.837 ms | 89 ms | 5.079 ms | 7.94 ms | 6.771 ms | 0.85x | 0.64x |
+| sort_quick | **5.89 ms** | **7.785 ms** | 50 ms | 15.085 ms | 65 ms | 8.763 ms | 7.82 ms | 8.805 ms | 0.89x | 0.88x |
+| sudoku | **8.15 ms** | **2.006 ms** | 53 ms | 6.505 ms | 105 ms | 3.494 ms | 11.36 ms | 3.265 ms | 0.57x | 0.61x |
+| sudoku_dlx | **10.59 ms** | **4.321 ms** | 48 ms | 12.314 ms | 241 ms | 4.492 ms | 7.72 ms | 4.695 ms | 0.96x | 0.92x |
 
-## x86-64 native (SysV AMD64 via Rosetta 2)
-
-| Example | CFabric compile | CFabric exec | Clang -O3 compile | Clang -O3 exec | CFabric exec vs -O3 |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| raytracer | **40.68 ms** | **7.912 ms** | 65 ms | 4.259 ms | 1.86x |
-| sort_merge | **38.38 ms** | **14.719 ms** | 104 ms | 11.724 ms | 1.26x |
-| sort_quick | **41.87 ms** | **14.345 ms** | 72 ms | 13.658 ms | 1.05x |
-| sudoku | **41.23 ms** | **5.346 ms** | 93 ms | 4.478 ms | 1.19x |
-| sudoku_dlx | **47.39 ms** | **10.070 ms** | 252 ms | 6.725 ms | 1.50x |
+FTLC (native ARM64 only; no x64-macOS/RV64 target): stdout matched Clang -O3 on 5/5 examples.
 
 ## RV64 bare metal (QEMU virt): compile time & instructions retired
 
 | Example | CFabric compile | GCC -O2 compile | GCC -O3 compile | Clang -O2 compile | Clang -O3 compile | CFabric instr | GCC -O2 instr | GCC -O3 instr | Clang -O2 instr | Clang -O3 instr | CFabric vs best |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| raytracer | 9.2 ms | 163.3 ms | 228.3 ms | 378.3 ms | 448.2 ms | 44,423,100 | 29,774,000 | **25,009,700** | 28,418,200 | 28,418,200 | 1.776 |
-| sort_merge | 8.6 ms | 191.8 ms | 275.7 ms | 412.2 ms | 367.6 ms | 41,312,200 | 34,084,600 | **33,231,400** | 37,358,800 | 34,794,000 | 1.243 |
-| sort_quick | 7.8 ms | 155.5 ms | 179.0 ms | 364.0 ms | 361.4 ms | 51,122,800 | **42,265,200** | 42,350,000 | 42,673,800 | 42,685,400 | 1.210 |
-| sudoku | 9.1 ms | 174.6 ms | 354.0 ms | 368.2 ms | 391.0 ms | 26,847,800 | 16,824,000 | **16,129,100** | 18,939,600 | 18,185,200 | 1.665 |
-| sudoku_dlx | 12.2 ms | 365.0 ms | 939.1 ms | 441.7 ms | 503.3 ms | 53,362,900 | 46,863,500 | **37,116,300** | 70,662,200 | 66,803,600 | 1.438 |
+| raytracer | 6.7 ms | 129.2 ms | 168.0 ms | 350.7 ms | 334.9 ms | 40,622,300 | 29,774,000 | **25,009,700** | 28,418,200 | 28,418,200 | 1.624 |
+| sort_merge | 6.7 ms | 145.4 ms | 206.9 ms | 332.8 ms | 345.2 ms | 41,312,200 | 34,084,600 | **33,231,400** | 37,358,800 | 34,794,000 | 1.243 |
+| sort_quick | 6.5 ms | 118.9 ms | 134.1 ms | 334.3 ms | 345.6 ms | 51,122,800 | **42,265,200** | 42,350,000 | 42,673,800 | 42,685,400 | 1.210 |
+| sudoku | 8.8 ms | 145.7 ms | 271.0 ms | 350.5 ms | 347.5 ms | 26,847,800 | 16,824,000 | **16,129,100** | 18,939,600 | 18,185,200 | 1.665 |
+| sudoku_dlx | 9.9 ms | 335.5 ms | 982.1 ms | 466.1 ms | 511.2 ms | 53,362,900 | 46,863,500 | **37,116,300** | 70,662,200 | 66,803,600 | 1.438 |
 
 ### Output verification (RV64 vs native stdout, FNV-1a 64)
 
