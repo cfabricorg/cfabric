@@ -3135,6 +3135,21 @@ static int emit_or_run(const char *input_arg, const char *out_path,
                        int argc, char **argv, int prog_arg_start);
 
 #if CF_FRONTEND_LUA && defined(CF_HOSTED_POSIX)
+typedef struct {
+    dev_t dev;
+    ino_t ino;
+} LuaFileId;
+
+static int lua_file_order(const void *a, const void *b) {
+    const LuaFileId *x = a, *y = b;
+    if (x->dev != y->dev) return x->dev < y->dev ? -1 : 1;
+    return (x->ino > y->ino) - (x->ino < y->ino);
+}
+
+static int lua_name_order(const void *a, const void *b) {
+    return strcasecmp(*(char *const *)a, *(char *const *)b);
+}
+
 /* Independent native executables share compiler initialization and scratch
  * space, but each chunk gets its own frontend, IR and link state. */
 static int lua_batch(const char *dir, int count, char **paths) {
@@ -3144,8 +3159,10 @@ static int lua_batch(const char *dir, int count, char **paths) {
     if (cf_safe_enabled())
         cf_die(0, "--lua-batch does not accept additional options");
     char **outputs = calloc(count, sizeof(*outputs));
-    struct stat *inputs = calloc(count, sizeof(*inputs));
-    if (!outputs || !inputs) cf_die(0, "out of memory");
+    LuaFileId *inputs = calloc(count, sizeof(*inputs));
+    char **names = calloc(count, sizeof(*names));
+    if (!outputs || !inputs || !names) cf_die(0, "out of memory");
+    size_t dir_len = strlen(dir);
     /* Validate names before publishing the first image. An output must
      * never be another input, including a name such as a.lua.lua. */
     for (int i = 0; i < count; i++) {
@@ -3154,10 +3171,11 @@ static int lua_batch(const char *dir, int count, char **paths) {
         const char *suffix = strrchr(name, '.');
         if (!suffix || suffix == name || cf_frontend_extension(name) != CF_LANG_LUA)
             cf_die(0, "expected a Lua file, got '%s'", paths[i]);
-        if (stat(paths[i], &inputs[i]) != 0 || !S_ISREG(inputs[i].st_mode))
+        if (stat(paths[i], &st) != 0 || !S_ISREG(st.st_mode))
             cf_die(0, "expected a regular file, got '%s'", paths[i]);
+        inputs[i] = (LuaFileId){st.st_dev, st.st_ino};
         int len = (int)(suffix - name);
-        size_t size = strlen(dir) + len + 2;
+        size_t size = dir_len + len + 2;
         if (size > PATH_MAX) cf_die(0, "output path is too long");
         outputs[i] = malloc(size);
         if (!outputs[i]) cf_die(0, "out of memory");
@@ -3165,15 +3183,20 @@ static int lua_batch(const char *dir, int count, char **paths) {
         if (cf_frontend_extension(outputs[i]) == CF_LANG_LUA ||
             (len == 1 && name[0] == '.') || (len == 2 && !strncmp(name, "..", 2)))
             cf_die(0, "invalid Lua output name '%s'", outputs[i]);
-        for (int j = 0; j < i; j++)
-            if (!strcasecmp(outputs[i], outputs[j]))
-                cf_die(0, "duplicate Lua output '%s'", outputs[i]);
+        names[i] = outputs[i] + dir_len + 1;
     }
+    /* Sort only basenames, keeping paths and outputs in command-line order. */
+    qsort(names, count, sizeof(*names), lua_name_order);
+    for (int i = 1; i < count; i++)
+        if (!strcasecmp(names[i - 1], names[i]))
+            cf_die(0, "duplicate Lua output '%s/%s'", dir, names[i]);
+    free(names);
+    qsort(inputs, count, sizeof(*inputs), lua_file_order);
     for (int i = 0; i < count; i++) {
         if (stat(outputs[i], &st)) continue;
-        for (int j = 0; j < count; j++)
-            if (inputs[j].st_dev == st.st_dev && inputs[j].st_ino == st.st_ino)
-                cf_die(0, "output '%s' is an input file", outputs[i]);
+        LuaFileId id = {st.st_dev, st.st_ino};
+        if (bsearch(&id, inputs, count, sizeof(*inputs), lua_file_order))
+            cf_die(0, "output '%s' is an input file", outputs[i]);
     }
     free(inputs);
     if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric");

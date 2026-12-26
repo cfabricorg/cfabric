@@ -129,6 +129,12 @@ with tempfile.TemporaryDirectory() as tmp:
     for args in [(scripts[0], scripts[0]), (scripts[0], batch / "missing.lua")]:
         p = subprocess.run([CF, "--lua-batch", batch, *args], capture_output=True, timeout=5)
         assert p.returncode > 0 and p.stderr
+    alias = batch / "alias"
+    alias.symlink_to(scripts[-1])
+    other = Path(tmp) / "alias.lua"
+    other.write_text("print(1)")
+    p = subprocess.run([CF, "--lua-batch", batch, other, *scripts], capture_output=True, timeout=5)
+    assert p.returncode > 0 and b"is an input file" in p.stderr and alias.is_symlink()
     for bad in ["local t = {1} local function replace() t = {2} end replace()",
                 "print([=[unfinished)", r'print("\256")',
                 "for i,v in ipairs(3) do print(i) end",
