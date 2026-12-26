@@ -111,15 +111,15 @@ The compiler limits automata to 63 consuming atoms, 32 nested groups and
 
 ### Search a source tree
 
-[rg.pl](../examples/miniperl/rg.pl) runs under Perl and as a native executable.
+[grep.pl](../examples/miniperl/grep.pl) runs under Perl and as a native executable.
 From the repository root, try the following commands.
 
 ```sh
-./cfabric --exe -o /tmp/minirg examples/miniperl/rg.pl
+./cfabric --exe -o /tmp/minirg examples/miniperl/grep.pl
 /tmp/minirg -n -i '^(error|warn)' src
 /tmp/minirg --tracked -c 'return' src
 /tmp/minirg --files --path-regex '\.pl$' examples
-perl examples/miniperl/rg.pl -l -F 'cf_re_compile' src
+perl examples/miniperl/grep.pl -l -F 'cf_re_compile' src
 ```
 
 Use separate flags. `-n` prints line numbers, `-c` counts matching lines per

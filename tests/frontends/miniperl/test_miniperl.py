@@ -260,7 +260,7 @@ def check(tmp):
     (tree / "link").symlink_to("lib/source.c")
     (tree / "blob").write_bytes(b"error: binary\0")
     search = Path(tmp) / "rg"
-    r = compiler("--exe", "-o", search, examples / "rg.pl")
+    r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     for args, lines, status in [
         (["-i", "-c", "^error:"], ["lib/source.c:2", "new file:1"], 0),

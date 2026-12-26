@@ -13,7 +13,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, LC_ALL="C")
-SCRIPT = ROOT / "examples/miniperl/rg.pl"
+SCRIPT = ROOT / "examples/miniperl/grep.pl"
 
 
 def snapshot(work):

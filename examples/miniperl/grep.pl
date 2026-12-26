@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # Run from the repository root. All command strings are constant.
-my $usage = 'usage: rg.pl [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
+my $usage = 'usage: grep.pl [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
 my $numbers = 0;
 my $count = 0;
 my $list = 0;
