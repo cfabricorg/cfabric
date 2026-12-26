@@ -394,7 +394,9 @@ static void mconst_trait_or_impl(RsLexer *lex) {
     if (mcur(lex)->kind != RS_TOK_CONST) return;
     RsLexer next = *lex;
     madv(&next);
-    if (mcur(&next)->kind == RS_TOK_TRAIT || mcur(&next)->kind == RS_TOK_IMPL)
+    RsLexer item = next;
+    if (mg_text_eq(mcur(&item)->text, mcur(&item)->text_len, "unsafe")) madv(&item);
+    if (mcur(&item)->kind == RS_TOK_TRAIT || mcur(&item)->kind == RS_TOK_IMPL)
         *lex = next;
 }
 
@@ -778,8 +780,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         unsigned vis = mparse_visibility(&lex, module_id);
         mextern_prefix(&lex);
         (void)munsafe_fn(&lex);
-        (void)munsafe_trait_or_impl(&lex);
         mconst_trait_or_impl(&lex);
+        (void)munsafe_trait_or_impl(&lex);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
             mskip_disabled_item(&lex, tok.kind);

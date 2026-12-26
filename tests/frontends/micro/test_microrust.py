@@ -1670,6 +1670,12 @@ def test_union():
 
 
 def test_const_impl():
+    run_rs("""
+        pub const unsafe trait Marker {}
+        struct X { v: i32 }
+        unsafe impl const Marker for X {}
+        fn main() -> i32 { 0 }
+    """)
     run_rs("const _: i32 = 1; const _: i32 = 2; fn main() -> i32 { 0 }")
     run_rs("const _: i32 = 1; fn main() -> i32 { _ }", expect_fail=True)
     run_rs("const _: i32 = missing(); fn main() -> i32 { 0 }", expect_fail=True)

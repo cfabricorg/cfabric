@@ -2677,8 +2677,8 @@ static void skip_parser_if_stmt(RsParser *p) {
 static void skip_disabled_top_item(RsParser *p) {
     mextern_prefix(&p->lex);
     (void)munsafe_fn(&p->lex);
-    (void)munsafe_trait_or_impl(&p->lex);
     mconst_trait_or_impl(&p->lex);
+    (void)munsafe_trait_or_impl(&p->lex);
     RsTokKind kind = cur(p)->kind;
     if (kind == RS_TOK_MOD) {
         advance(p);
