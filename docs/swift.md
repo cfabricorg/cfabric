@@ -114,8 +114,9 @@ python3 tests/frontends/swift/check_maicore.py ../pmai --scan
 
 ## Dictionaries
 
-Use `var scores: [String: Int] = [:]` or a nonempty literal. Keys can be
-`Int`, `UInt64`, `Bool`, `String` or macOS `UUID`. Subscript reads return
+Use `var scores: [String: Int] = [:]` or a nonempty literal. Typed struct
+fields also accept `[:]` as a default. Keys can be `Int`, `UInt64`, `Bool`,
+`String` or macOS Foundation `UUID` and file `URL` values. Subscript reads return
 optionals. Subscript writes insert or replace, and assigning `nil` removes
 an entry. The subset includes `count`, `isEmpty`, `removeValue(forKey:)`,
 `removeAll()` and iteration over `values`. `Array(d.values)` captures a
@@ -153,9 +154,9 @@ allows up to 63 consuming atoms and 127 live states. Unsupported patterns
 produce a compile error. `firstMatch` and `wholeMatch` require an immediate
 `== nil` or `!= nil` check. Match objects and captures are unavailable.
 
-## String and UUID sets
+## String, UUID and URL sets
 
-Immutable `Set<String>` and macOS Foundation `Set<UUID>` values support
+Immutable `Set<String>`, `Set<UUID>` and `Set<URL>` values support
 array literals, construction from matching arrays, empty constructors,
 membership with `contains`, `count`, `isEmpty`,
 iteration and order-independent equality. Construction removes duplicates
@@ -337,12 +338,13 @@ support equality, printing and the uppercase `uuidString` property.
 `URL(fileURLWithPath:)` accepts absolute POSIX paths and supports `path`,
 `isFileURL`, `lastPathComponent`, `deletingLastPathComponent()` and
 `appendingPathComponent(_:)`. The initializer and append method accept
-an optional `isDirectory:` argument. Only the path is stored. The directory
-hint is evaluated but does not change these path operations. The path
-retains its UTF-8 bytes without filesystem normalization. Trailing slashes
-are removed except at the root. Relative literal paths are rejected.
+an optional `isDirectory:` argument. Equality compares the UTF-8 path bytes
+and `hasDirectoryPath`. Without a hint, CFabric infers directories from a
+trailing slash or the root path and does not consult the filesystem.
+The path retains its UTF-8 bytes without filesystem normalization. Trailing
+slashes are removed except at the root. Relative literal paths are rejected.
 Computed relative paths and appends exceeding the string limit trap.
-Network URLs, URL equality and `standardizedFileURL` remain unsupported.
+Network URLs and `standardizedFileURL` remain unsupported.
 
 On native macOS, `FileHandle(forWritingTo:)` opens an existing file without
 truncating it. Use `try handle.seekToEnd()` before appending. The standard

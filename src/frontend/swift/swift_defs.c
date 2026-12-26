@@ -603,6 +603,7 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
     case SW_T_DATE: case SW_T_UUID: case SW_T_ARRAY: return 1;
+    case SW_T_URL: return !coding;
     case SW_T_ENUM: {
         SwEnum *en = &p->enums[p->types[type].ref];
         return coding ? en->codable : en->equatable || !en->has_payload;
@@ -770,11 +771,17 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (parameter) sw_resolve_enum_default(p, type, &token);
         inferred = type;
     } else if (token.kind == SW_SYM && !strcmp(token.text, "[")) {
+        sw_next(&p->lex);
+        if (sw_accept_sym(p, ":")) {
+            if (!annotated || !(type < 0 ? sd->deferred[i].dict_key >= 0 : p->types[type].kind == SW_T_DICT))
+                sw_die(token.line, "empty dictionary default requires a dictionary field type");
+            sw_expect_sym(p, "]");
+            if (declare) *dest = token;
+            return type;
+        }
         if (!annotated || !(type < 0 ? sd->deferred[i].array :
               (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)))
             sw_die(token.line, "empty array default requires an array field type");
-        inferred = type;
-        sw_next(&p->lex);
         sw_expect_sym(p, "]");
         if (declare) *dest = token;
         return type;

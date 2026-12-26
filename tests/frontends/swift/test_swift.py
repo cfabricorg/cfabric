@@ -469,6 +469,44 @@ FileHandle.standardOutput.write(Data("\n".utf8))
         assert r.returncode != 0, bad
 
 
+def check_url_collections():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Cache {
+    var contents: [URL: String] = [:]
+    var directories: Set<URL> = []
+}
+let root = URL(fileURLWithPath: "/", isDirectory: true)
+let file = root.appendingPathComponent("猫", isDirectory: false)
+let same = URL(fileURLWithPath: "/猫", isDirectory: false)
+let dir = URL(fileURLWithPath: "/猫", isDirectory: true)
+var cache = Cache()
+print(cache.contents.count, cache.directories.isEmpty)
+cache.contents[file] = "one"
+cache.contents[dir] = "two"
+print(cache.contents[same]!)
+print(cache.contents[dir]!)
+print(file == same, file != dir, dir.hasDirectoryPath)
+let seen: Set<URL> = [file, same, dir]
+print(seen.count, seen.contains(same), seen.contains(root))
+print(dir.deletingLastPathComponent() == root)
+"""
+    expected = "0 true\none\ntwo\ntrue true true\n2 true false\ntrue\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "url-cache"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in ("struct Cache { var items: [String] = [:] }",
+                "struct Cache { var items: [URL: String] = [] }",
+                'var cache: [URL: String] = [:]; cache["path"] = "value"'):
+        r = compiler("--lang=swift", "-e", "import Foundation\n" + bad)
+        assert r.returncode != 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_file_urls():
     if sys.platform != "darwin":
         return
@@ -2309,6 +2347,7 @@ def run_fast_tier(s2_cases):
     check_throwing_actor_init()
     check_actor_urls()
     check_dates()
+    check_url_collections()
     check_file_urls()
     check_uuid_sets()
     check_string_sets()

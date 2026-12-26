@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentInstructionsContext.swift:8` uses `URL` as a dictionary key. |
+| MaiCore | 147 | `AgentModels.swift:13` assigns a string literal to a `ProviderID` static constant. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -76,7 +76,9 @@ also rejects extensions on a known actor.
 4. **Support the host APIs and package dependencies.** Startup reads
    `CommandLine.arguments` and `ProcessInfo.processInfo.environment`.
    Absolute file URLs support path access, appending components and
-   extracting the last component or parent. MaiCore still needs relative
+   extracting the last component or parent. The `[URL: String]` and
+   `Set<URL>` fields in `AgentInstructionsContext` now parse, including
+   their empty defaults. MaiCore still needs set insertion, relative
    paths, `standardizedFileURL`, `FileManager` and JSON decoding.
    CFabric accepts the throwing actor initializer signature and the
    `deinit` block that closes the log at dispatcher shutdown. The full

@@ -122,7 +122,8 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_URL || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
+    if (t->kind == SW_T_URL) return 3; /* path, byte count, directory flag */
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }
 
@@ -698,8 +699,9 @@ int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
 
 
 int sw_set_type(SwiftParser *p, int elem, int line) {
-    if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_UUID))
-        sw_die(line, "only Set<String> and Set<UUID> are supported");
+    if (elem < 0 || (elem != SW_TYPE_STRING && p->types[elem].kind != SW_T_UUID &&
+                     p->types[elem].kind != SW_T_URL))
+        sw_die(line, "only Set<String>, Set<UUID> and Set<URL> are supported");
     return sw_type_intern(p, SW_T_SET, elem, elem);
 }
 

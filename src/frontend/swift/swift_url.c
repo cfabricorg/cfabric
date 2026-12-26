@@ -29,20 +29,31 @@ static void require_path(uint16_t valid, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
 }
 
-static SwVal path_argument(SwiftParser *p, int line) {
+static SwVal path_argument(SwiftParser *p, uint16_t *directory, int line) {
     SwVal path = sw_expr(p, 1);
     if (!sw_is_string(p, path.type)) sw_die(line, "file URL requires a String path");
-    /* The directory hint has no effect on the supported path projections.
-     * Evaluate the argument for its side effects and validate its type. */
+    *directory = WIRE_NONE;
     if (sw_accept_sym(p, ",")) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "isDirectory"))
             sw_die(line, "expected isDirectory argument");
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
-        (void)sw_bool_wire(p, sw_expr(p, 1), "isDirectory", line);
+        *directory = sw_bool_wire(p, sw_expr(p, 1), "isDirectory", line);
     }
     sw_expect_sym(p, ")");
     return path;
+}
+
+/* .path omits the trailing slash. Preserve directory identity separately
+ * for comparisons, including keys made by appending a path component. */
+static void finish_url(SwiftParser *p, SwVal *path, uint16_t directory, int line) {
+    uint16_t length = path_end(p, *path, 1, line);
+    if (directory == WIRE_NONE)
+        directory = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, length, path->w[1], WIRE_NONE, 0);
+    uint16_t root = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, length, sw_const(1), WIRE_NONE, 0);
+    path->w[1] = length;
+    path->w[2] = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, directory, root, WIRE_NONE, 0);
+    path->n = 3;
 }
 
 SwVal sw_file_url(SwiftParser *p, int line) {
@@ -57,16 +68,20 @@ SwVal sw_file_url(SwiftParser *p, int line) {
         if (look.t.kind == SW_SYM && (!strcmp(look.t.text, ")") || !strcmp(look.t.text, ",")))
             sw_die(line, "file URL requires an absolute path");
     }
-    SwVal path = path_argument(p, line);
+    uint16_t directory;
+    SwVal path = path_argument(p, &directory, line);
     SwVal slash = sw_string_value(p, "/", 1, line);
     require_path(sw_string_has_affix(p, path, slash, 0, line).w[0], line);
-    path.w[1] = path_end(p, path, 1, line);
-    return sw_materialize_field_payload(p, path, sw_type_intern(p, SW_T_URL, 0, 0), line);
+    SwVal url = sw_materialize_field_payload(p, path, sw_type_intern(p, SW_T_URL, 0, 0), line);
+    finish_url(p, &url, directory, line);
+    return url;
 }
 
 SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     SwVal path = {.type = SW_TYPE_STRING, .n = 2, .w = {url.w[0], url.w[1]}};
     if (!strcmp(name, "path")) return path;
+    if (!strcmp(name, "hasDirectoryPath"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {url.w[2]}};
     if (!strcmp(name, "isFileURL"))
         return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_const(1)}};
     if (!strcmp(name, "lastPathComponent")) {
@@ -81,13 +96,14 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
         path.w[1] = path_end(p, path, 0, line);
-        path.w[1] = path_end(p, path, 1, line);
+        finish_url(p, &path, sw_const(1), line);
         path.type = url.type;
         return path;
     }
     if (!strcmp(name, "appendingPathComponent")) {
         sw_expect_sym(p, "(");
-        SwVal component = path_argument(p, line);
+        uint16_t directory;
+        SwVal component = path_argument(p, &directory, line);
         SwVal slash = sw_string_value(p, "/", 1, line);
         uint16_t leading = sw_string_has_affix(p, component, slash, 0, line).w[0];
         uint16_t root = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, path.w[1], sw_const(1), WIRE_NONE, 0);
@@ -106,7 +122,7 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
         sw_array_copy_dynamic(p, sw_array_elem_addr(p, dst, path.w[1], line), slash.w[0], slash.w[1], line);
         sw_array_copy_dynamic(p, sw_array_elem_addr(p, dst, prefix, line), component.w[0], component.w[1], line);
         SwVal result = {.type = url.type, .n = 2, .w = {dst, size}};
-        result.w[1] = path_end(p, result, 1, line);
+        finish_url(p, &result, directory, line);
         return result;
     }
     sw_die(line, "unsupported URL member '%s'", name);

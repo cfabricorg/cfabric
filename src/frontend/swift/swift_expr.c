@@ -177,7 +177,8 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
     if (token->kind == SW_STATIC_STRINGS)
         return sw_string_array_constant(p, type, token, line);
     if (token->kind == SW_SYM)
-        return sw_convert(p, (SwVal){.type = SW_TYPE_EMPTY_ARRAY, .n = 2,
+        return sw_convert(p, (SwVal){.type = p->types[type].kind == SW_T_DICT ?
+                          SW_TYPE_EMPTY_DICT : SW_TYPE_EMPTY_ARRAY, .n = 2,
                           .w = {sw_const(0), sw_const(0)}}, type, line);
     return (SwVal){.type = type, .n = 1, .w = {sw_const(token->value)}};
 }
@@ -3009,7 +3010,8 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         sw_die(line, "invalid comparison between optional and non-optional");
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
-        (p->types[left.type].kind == SW_T_UUID || p->types[left.type].kind == SW_T_SET || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
+        (p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
+         p->types[left.type].kind == SW_T_SET || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
          (sw_is_enum(p, left.type) && p->enums[p->types[left.type].ref].equatable) ||
          (sw_is_struct(p, left.type) && p->structs[p->types[left.type].ref].equatable))) {
         SwVal result = {.type = SW_TYPE_BOOL, .n = 1};

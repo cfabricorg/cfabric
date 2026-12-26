@@ -1337,8 +1337,11 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
         }
         return eq;
     }
-    if (p->types[type].kind == SW_T_URL)
-        sw_die(line, "URL equality is unsupported");
+    if (p->types[type].kind == SW_T_URL) {
+        uint16_t same = sw_string_compare(p, a, b, "==", line).w[0];
+        uint16_t dir = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, a.w[2], b.w[2], WIRE_NONE, 0);
+        return sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, same, dir, WIRE_NONE, 0);
+    }
     if (sw_is_string(p, type))
         return sw_string_compare(p, a, b, "==", line).w[0];
     if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)
@@ -1361,7 +1364,7 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
 int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     if (key < 0 || value < 0) sw_die(line, "cannot infer dictionary entry type");
     SwTKind k = p->types[key].kind;
-    if (k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID &&
+    if (k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID && k != SW_T_URL &&
         k != SW_T_BOOL && k != SW_T_UINT64)
         sw_die(line, "unsupported dictionary key type");
     if (sw_type_has_param(p, value)) sw_die(line, "unsupported dictionary value type");
