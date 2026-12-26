@@ -5759,6 +5759,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
         }
         const char *decl = macro_decl_name(p);
         if (decl || !strncmp(p, "macro_rules!", 12)) {
+            unsigned visibility = RS_MG_VIS_PRIVATE;
+            if (decl) {
+                RsLexer prefix;
+                rs_lex_init(&prefix, p);
+                visibility = mparse_visibility(&prefix, scope->module);
+            }
             p = decl ? decl : p + 12;
             while (isspace((unsigned char)*p)) p++;
             if (macro_raw_id(p)) p += 2;
@@ -5784,6 +5790,13 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                 RsMacroRule r;
                 memset(&r, 0, sizeof(r));
                 r.exported = exported;
+                if (decl) {
+                    r.owner = scope->module;
+                    r.def_crate = mg_module_crate(scope->module);
+                    r.reexport = true;
+                    r.visibility = visibility;
+                    r.exported = visibility == RS_MG_VIS_PUB;
+                }
                 r.name = ns;
                 r.name_len = nl;
                 r.pattern = p;

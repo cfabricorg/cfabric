@@ -1665,6 +1665,13 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "main.rs"), "w") as f:
+            f.write("mod defs; use defs::value; fn main() -> i32 { value!() - 42 }")
+        with open(os.path.join(tmp, "defs.rs"), "w") as f:
+            f.write("#[doc(hidden)] pub(crate) macro value() { 42 }")
+        subprocess.run([CF, os.path.join(tmp, "main.rs")], check=True)
+
     run_rs("""
         mod api {
             pub struct entry { pub code: i32 }
