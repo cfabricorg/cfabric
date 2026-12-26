@@ -1,5 +1,6 @@
 /* Self-contained x86-64 Linux ELF64 executable writer (ET_EXEC). */
 #include "cfabric_ir.h"
+#include "x64_imports.h"
 #include "arch/object.h"
 #include "arch/cf_elf.h"
 #include "arch/dwarf.h"
@@ -11,16 +12,14 @@
 
 #define EX_BASE   0x400000ULL
 #define EX_PAGE   0x1000u
-#define EX_MAX_IMPORTS 512u
 #define EX_R_X86_64_TPOFF64 18u
 
 typedef struct {
-    char name[CF_IDENT_SIZE];
     uint32_t thunk_off, got_off;
 } ExImport;
 
-static ExImport s_ex_imports[EX_MAX_IMPORTS];
-static uint32_t s_ex_import_count;
+static ExImport s_ex_imports[X64_MAX_IMPORTS];
+static X64Imports s_names;
 static uint64_t s_ex_code_va;
 static uint64_t s_ex_got_va;
 
@@ -29,28 +28,14 @@ static void ex_put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 static void ex_put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void ex_put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
-static int ex_find_import(const char *name) {
-    for (uint32_t i = 0; i < s_ex_import_count; i++)
-        if (!strcmp(s_ex_imports[i].name, name)) return (int)i;
-    return -1;
-}
-
 static uint64_t ex_import_va(const char *name) {
-    int i = ex_find_import(name);
+    int i = x64_import_find(&s_names, name);
     if (i < 0) cf_die(0, "ELF image: no import for '%s'", name);
     return s_ex_code_va + s_ex_imports[i].thunk_off;
 }
 
-static uint32_t ex_add_import(const char *name) {
-    int existing = ex_find_import(name);
-    if (existing >= 0) return (uint32_t)existing;
-    if (s_ex_import_count >= EX_MAX_IMPORTS) cf_die(0, "too many ELF imports");
-    snprintf(s_ex_imports[s_ex_import_count].name, CF_IDENT_SIZE, "%s", name);
-    return s_ex_import_count++;
-}
-
 static uint64_t ex_got_va(const char *name) {
-    int i = ex_find_import(name);
+    int i = x64_import_find(&s_names, name);
     if (i < 0) cf_die(0, "ELF image: no GOT slot for '%s'", name);
     return s_ex_got_va + (uint64_t)(uint32_t)i * 8u;
 }
@@ -299,32 +284,27 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         return 1;
     }
     memset(s_ex_imports, 0, sizeof(s_ex_imports));
-    s_ex_import_count = 0;
-    for (uint32_t i = 0; ; i++) {
-        const char *name = cf_x64_import_name(i);
-        if (!name) break;
-        ex_add_import(name);
-    }
+    cf_x64_collect_imports(&s_names, NULL);
     bool direct_entry = cf_elf_direct_entry();
     bool freebsd_entry = g_cf.target_os == CF_OS_FREEBSD;
     bool netbsd_entry = g_cf.target_os == CF_OS_NETBSD;
     bool openbsd_entry = g_cf.target_os == CF_OS_OPENBSD;
     bool dragonfly_entry = g_cf.target_os == CF_OS_DRAGONFLY;
-    ex_add_import(freebsd_entry ? "__libc_start1" :
+    x64_import_add(&s_names, freebsd_entry ? "__libc_start1" :
                   netbsd_entry ? "_libc_init" :
                   openbsd_entry ? "_csu_finish" :
                   dragonfly_entry ? "_init_tls" :
                   (direct_entry ? "exit" : "__libc_start_main"));
-    if (netbsd_entry || openbsd_entry) ex_add_import("exit");
+    if (netbsd_entry || openbsd_entry) x64_import_add(&s_names, "exit");
     if (dragonfly_entry) {
-        ex_add_import("_rtld_call_init");
-        ex_add_import("atexit");
-        ex_add_import("exit");
+        x64_import_add(&s_names, "_rtld_call_init");
+        x64_import_add(&s_names, "atexit");
+        x64_import_add(&s_names, "exit");
     }
-    uint32_t nimports = s_ex_import_count;
+    uint32_t nimports = s_names.count;
     bool add_libm = false;
     for (uint32_t i = 0; i < nimports; i++)
-        if (cf_elf_symbol_needs_libm(s_ex_imports[i].name)) { add_libm = true; break; }
+        if (cf_elf_symbol_needs_libm(s_names.names[i])) { add_libm = true; break; }
     const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
     add_libm = libm_name != NULL;
     ExTlsBuild tls;
@@ -501,9 +481,9 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     }
     for (uint32_t i = 0; i < nimports; i++) {
         name_off[i] = dynstr_len;
-        size_t n = strlen(s_ex_imports[i].name) + 1;
+        size_t n = strlen(s_names.names[i]) + 1;
         if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, s_ex_imports[i].name, n);
+        memcpy(dynstr + dynstr_len, s_names.names[i], n);
         dynstr_len += (uint32_t)n;
     }
     for (uint32_t i = 0; i < nexports; i++) {
@@ -694,7 +674,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x44; entry[w++] = 0x89; entry[w++] = 0xD7; /* mov edi,r10d */
         entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xC9; /* mov rcx,r9 */
         entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8; /* movabs r8,main */
-        uint64_t start_va = thunks_va + (uint32_t)ex_find_import("__libc_start1") * 6u;
+        uint64_t start_va = thunks_va + (uint32_t)x64_import_find(&s_names, "__libc_start1") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(start_va - (entry_va + w + 4u)));
         w += 4;
@@ -731,7 +711,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[jnz_at + 1] = (uint8_t)(w - (jnz_at + 2u));
         entry[w++] = 0x49; entry[w++] = 0xBB; ex_put64(entry + w, exvars_va + 8u); w += 8;
         entry[w++] = 0x49; entry[w++] = 0x89; entry[w++] = 0x03; /* mov [__progname],rax */
-        uint64_t libc_init_va = thunks_va + (uint32_t)ex_find_import("_libc_init") * 6u;
+        uint64_t libc_init_va = thunks_va + (uint32_t)x64_import_find(&s_names, "_libc_init") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(libc_init_va - (entry_va + w + 4u)));
         w += 4;
@@ -741,7 +721,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8; /* movabs r8,main */
         entry[w++] = 0x41; entry[w++] = 0xFF; entry[w++] = 0xD0; /* call r8 */
         entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
-        uint64_t exit_va = thunks_va + (uint32_t)ex_find_import("exit") * 6u;
+        uint64_t exit_va = thunks_va + (uint32_t)x64_import_find(&s_names, "exit") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
         w += 4;
@@ -769,7 +749,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xF7; /* mov rdi,r14 */
         entry[w++] = 0x4C; entry[w++] = 0x89; entry[w++] = 0xFE; /* mov rsi,r15 */
         entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xDA; /* mov rdx,rbx */
-        uint64_t csu_va = thunks_va + (uint32_t)ex_find_import("_csu_finish") * 6u;
+        uint64_t csu_va = thunks_va + (uint32_t)x64_import_find(&s_names, "_csu_finish") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(csu_va - (entry_va + w + 4u)));
         w += 4;
@@ -779,7 +759,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8;
         entry[w++] = 0x41; entry[w++] = 0xFF; entry[w++] = 0xD0; /* call r8 */
         entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
-        uint64_t exit_va = thunks_va + (uint32_t)ex_find_import("exit") * 6u;
+        uint64_t exit_va = thunks_va + (uint32_t)x64_import_find(&s_names, "exit") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
         w += 4;
@@ -788,11 +768,11 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x48; entry[w++] = 0x83; entry[w++] = 0xE4; entry[w++] = 0xF0; /* and rsp,-16 */
         entry[w++] = 0x57; /* push rdi (ap) */
         entry[w++] = 0x56; /* push rsi (cleanup) */
-        uint64_t initva = thunks_va + (uint32_t)ex_find_import("_init_tls") * 6u;
+        uint64_t initva = thunks_va + (uint32_t)x64_import_find(&s_names, "_init_tls") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(initva - (entry_va + w + 4u)));
         w += 4;
-        uint64_t rtldva = thunks_va + (uint32_t)ex_find_import("_rtld_call_init") * 6u;
+        uint64_t rtldva = thunks_va + (uint32_t)x64_import_find(&s_names, "_rtld_call_init") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(rtldva - (entry_va + w + 4u)));
         w += 4;
@@ -810,7 +790,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x4C; entry[w++] = 0x8D; entry[w++] = 0x68; entry[w++] = 0x08; /* lea r13,[rax+8] */
         entry[w++] = 0x4A; entry[w++] = 0x8D; entry[w++] = 0x74; entry[w++] = 0xE0; entry[w++] = 0x10; /* lea r14,[rax+r12*8+16] */
         entry[w++] = 0x48; entry[w++] = 0x89; entry[w++] = 0xDF; /* mov rdi,rbx */
-        uint64_t atxva = thunks_va + (uint32_t)ex_find_import("atexit") * 6u;
+        uint64_t atxva = thunks_va + (uint32_t)x64_import_find(&s_names, "atexit") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(atxva - (entry_va + w + 4u)));
         w += 4;
@@ -820,7 +800,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x49; entry[w++] = 0xB8; ex_put64(entry + w, main_va); w += 8;
         entry[w++] = 0x41; entry[w++] = 0xFF; entry[w++] = 0xD0; /* call r8 */
         entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
-        uint64_t exit_va = thunks_va + (uint32_t)ex_find_import("exit") * 6u;
+        uint64_t exit_va = thunks_va + (uint32_t)x64_import_find(&s_names, "exit") * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
         w += 4;
@@ -842,7 +822,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         ex_put32(entry + w, (uint32_t)(int64_t)(main_va - (entry_va + w + 4u)));
         w += 4;
         entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
-        int exit_idx = ex_find_import("exit");
+        int exit_idx = x64_import_find(&s_names, "exit");
         uint64_t exit_va = thunks_va + (uint32_t)exit_idx * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(exit_va - (entry_va + w + 4u)));
@@ -860,7 +840,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         entry[w++] = 0x31; entry[w++] = 0xC9; /* xor ecx,ecx */
         entry[w++] = 0x45; entry[w++] = 0x31; entry[w++] = 0xC0; /* xor r8d,r8d */
         entry[w++] = 0x45; entry[w++] = 0x31; entry[w++] = 0xC9; /* xor r9d,r9d */
-        int start_idx = ex_find_import("__libc_start_main");
+        int start_idx = x64_import_find(&s_names, "__libc_start_main");
         uint64_t start_va = thunks_va + (uint32_t)start_idx * 6u;
         entry[w++] = 0xE8;
         ex_put32(entry + w, (uint32_t)(int64_t)(start_va - (entry_va + w + 4u)));
@@ -924,7 +904,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     uint32_t *buckets = calloc(nbucket, 4), *chains = calloc(nsyms, 4);
     if (!buckets || !chains) cf_die(0, "out of memory");
     for (uint32_t idx = 1; idx <= nglobal_syms; idx++) {
-        const char *symname = idx <= nimports ? s_ex_imports[idx - 1].name
+        const char *symname = idx <= nimports ? s_names.names[idx - 1]
             : idx <= nimports + nexports ? exp_name[idx - 1 - nimports]
             : idx <= nimports + nexports + nvars ? var_names[idx - 1 - nimports - nexports]
             : tls_imports[idx - 1 - nimports - nexports - nvars].name;

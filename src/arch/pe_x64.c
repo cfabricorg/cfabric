@@ -9,6 +9,7 @@
  *     jmp qword ptr [rip + iat_slot]
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "x64_imports.h"
 #include "policy.h"
 #include "arch/object.h"
 #include "util.h"
@@ -22,11 +23,9 @@
 #define PE_FILE_ALIGN       0x200u
 #define PE_TEXT_RVA         0x1000u
 #define PE_HEADERS_SIZE     0x400u
-#define PE_MAX_IMPORTS      512u
 
 typedef struct {
-    char         source[CF_IDENT_SIZE]; /* name as written in the source */
-    char         name[CF_IDENT_SIZE];   /* exported name in the DLL */
+    const char  *name;
     const char  *dll;
     uint32_t     thunk_off;             /* offset within .text */
     uint32_t     iat_off;               /* offset within .data */
@@ -35,17 +34,18 @@ typedef struct {
 } PeImport;
 
 typedef struct {
-    PeImport imports[PE_MAX_IMPORTS];
+    PeImport imports[X64_MAX_IMPORTS];
     uint32_t count;
 } PeImports;
 
 static PeImports s_imports;
+static X64Imports s_names;
 
 static uint32_t align_up(uint32_t v, uint32_t a) {
     return (v + a - 1u) & ~(a - 1u);
 }
 
-static const char *win_export_name(const char *name, char *buf, size_t cap) {
+static const char *win_export_name(const char *name) {
     /* UCRT uses underscored names for a few POSIX-flavoured entry points. */
     if (!strcmp(name, "stat"))        return "_stat64";
     if (!strcmp(name, "fstat"))       return "_fstat64";
@@ -56,8 +56,6 @@ static const char *win_export_name(const char *name, char *buf, size_t cap) {
     if (!strcmp(name, "strcasecmp"))  return "_stricmp";
     if (!strcmp(name, "strncasecmp")) return "_strnicmp";
     if (!strcmp(name, "errno"))       return "_errno";
-    (void)buf;
-    (void)cap;
     return name;
 }
 
@@ -89,49 +87,11 @@ static const char *win_dll_name(const char *export_name) {
     return "ucrtbase.dll";
 }
 
-static int find_import_export(const char *dll, const char *name) {
-    for (uint32_t i = 0; i < s_imports.count; i++)
-        if (!strcmp(s_imports.imports[i].dll, dll) &&
-            !strcmp(s_imports.imports[i].name, name))
-            return (int)i;
-    return -1;
-}
-
-static int add_import(const char *source, const char *export_name) {
-    const char *dll = win_dll_name(export_name);
-    int existing = find_import_export(dll, export_name);
-    if (existing >= 0) {
-        if (cf_safe_getenv("CF_WIN_IMPORT_TRACE"))
-            fprintf(stderr, "[win] dedup %s -> %s[%d]\n", source, export_name, existing);
-        /* Another source spelling maps to the same export.  Keep the first
-         * thunk; the resolver below maps both spellings to it. */
-        return existing;
-    }
-    if (s_imports.count >= PE_MAX_IMPORTS)
-        cf_die(0, "too many Windows imports (max %u)", PE_MAX_IMPORTS);
-    PeImport *imp = &s_imports.imports[s_imports.count];
-    memset(imp, 0, sizeof(*imp));
-    snprintf(imp->source, sizeof(imp->source), "%s", source);
-    snprintf(imp->name, sizeof(imp->name), "%s", export_name);
-    imp->dll = dll;
-    if (cf_safe_getenv("CF_WIN_IMPORT_TRACE"))
-        fprintf(stderr, "[win] add %s -> %s!%s [%u]\n", source, dll, export_name, s_imports.count);
-    return (int)s_imports.count++;
-}
-
 static uint64_t s_text_va, s_data_va, s_string_va;
 static uint32_t s_text_rva, s_data_rva, s_string_rva;
 
 static uint64_t win_import_thunk_va(const char *source_name) {
-    char export_buf[CF_IDENT_SIZE];
-    const char *export_name = win_export_name(source_name, export_buf, sizeof(export_buf));
-    const char *dll = win_dll_name(export_name);
-    int idx = find_import_export(dll, export_name);
-    if (idx < 0) {
-        /* Resolve by source spelling if the canonical-name lookup missed. */
-        for (uint32_t i = 0; i < s_imports.count; i++)
-            if (!strcmp(s_imports.imports[i].source, source_name)) { idx = (int)i; break; }
-    }
+    int idx = x64_import_find(&s_names, win_export_name(source_name));
     if (idx < 0) cf_die(0, "Windows image: no import for '%s'", source_name);
     return s_text_va + s_imports.imports[idx].thunk_off;
 }
@@ -241,6 +201,25 @@ static int win_import_sort(const void *ap, const void *bp) {
     return strcmp(a->name, b->name);
 }
 
+static void win_collect_imports(bool executable) {
+    cf_x64_collect_imports(&s_names, win_export_name);
+    if (executable) x64_import_add(&s_names, "ExitProcess");
+    s_imports.count = s_names.count;
+    for (uint32_t i = 0; i < s_names.count; i++) {
+        const char *name = s_names.names[i];
+        s_imports.imports[i] = (PeImport){.name = name, .dll = win_dll_name(name)};
+    }
+    qsort(s_imports.imports, s_imports.count, sizeof(PeImport), win_import_sort);
+    /* Thunk indices follow DLL order, not first reference order. */
+    memset(&s_names, 0, sizeof(s_names));
+    bool trace = cf_safe_getenv("CF_WIN_IMPORT_TRACE") != NULL;
+    for (uint32_t i = 0; i < s_imports.count; i++) {
+        const PeImport *imp = &s_imports.imports[i];
+        x64_import_add(&s_names, imp->name);
+        if (trace) fprintf(stderr, "[win] %s!%s [%u]\n", imp->dll, imp->name, i);
+    }
+}
+
 int cf_pe_x64_write(const char *path, bool linked) {
     uint32_t entry_jit_off;
     uint32_t n_inits;
@@ -259,25 +238,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
     if (!linked) cf_pe_x64_snapshot_tls(0);
     bool has_tls = s_pe_tls.buf != NULL;
 
-    memset(&s_imports, 0, sizeof(s_imports));
-
-    /* Every extern referenced by the emitted code. */
-    uint32_t n = cf_x64_import_count();
-    if (cf_safe_getenv("CF_WIN_IMPORT_TRACE")) {
-        int ic = 0; uint32_t io = 0;
-        fprintf(stderr, "[win] %u import fixups; printf linked=%d\n", n,
-                cf_link_lookup_off("printf", &ic, &io));
-    }
-    for (uint32_t i = 0; i < n; i++) {
-        const char *name = cf_x64_import_name(i);
-        if (!name) continue;
-        char export_buf[CF_IDENT_SIZE];
-        add_import(name, win_export_name(name, export_buf, sizeof(export_buf)));
-    }
-    add_import("ExitProcess", "ExitProcess");
-
-    /* Group by DLL in a stable order so the descriptor table is simple. */
-    qsort(s_imports.imports, s_imports.count, sizeof(s_imports.imports[0]), win_import_sort);
+    win_collect_imports(true);
 
     /* --- .text layout ---------------------------------------------------- */
     uint32_t code_size = align_up(g_cf.jit_len, 16u);
@@ -427,7 +388,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
         put32(p + w, (uint32_t)rel_main); w += 4;
         p[w++] = 0x89; p[w++] = 0xC1;                               /* mov ecx,eax */
         p[w++] = 0xE8;                                              /* call [ExitProcess] */
-        int exit_idx = find_import_export("kernel32.dll", "ExitProcess");
+        int exit_idx = x64_import_find(&s_names, "ExitProcess");
         if (exit_idx < 0) cf_die(0, "Windows image: missing ExitProcess import");
         int32_t rel_exit = (int32_t)(s_text_va + s_imports.imports[exit_idx].thunk_off -
                                      (s_text_va + entry_off + w + 4u));
@@ -593,14 +554,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     uint32_t data_used = linked ? cf_link_data_end() : g_cf.data_used;
     uint32_t n_inits = linked ? cf_link_init_count() : (g_cf.init_core_id >= 0 ? 1u : 0u);
     bool has_tls = s_pe_tls.buf != NULL;
-    memset(&s_imports, 0, sizeof(s_imports));
-    for (uint32_t i = 0; ; i++) {
-        const char *name = cf_x64_import_name(i);
-        if (!name) break;
-        char export_buf[CF_IDENT_SIZE];
-        add_import(name, win_export_name(name, export_buf, sizeof(export_buf)));
-    }
-    qsort(s_imports.imports, s_imports.count, sizeof(s_imports.imports[0]), win_import_sort);
+    win_collect_imports(false);
     uint32_t import_count = s_imports.count;
 
     uint32_t link_syms = linked ? cf_link_sym_count() : 0;

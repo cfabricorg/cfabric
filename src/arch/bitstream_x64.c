@@ -8,6 +8,7 @@
  *   - Conflict-free SysV AMD64 call staging (guarantees 16B rsp alignment & al=#xmm)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "x64_imports.h"
 #include "policy.h"
 #include "object.h"
 #ifdef CF_EMBED
@@ -3822,31 +3823,20 @@ void cf_x64_patch_image(uint64_t text_va, uint64_t data_va, uint64_t string_va,
                           import_va, import_va);
 }
 
-static bool x64_fix_is_import(const X64Fixup *fx) {
-    return fx->kind == XFIX_ABS_EXTERN || fx->kind == XFIX_GOT_EXTERN_REL32;
-}
-
-const char *cf_x64_import_name(uint32_t index) {
-    uint32_t count = 0;
+/* First reference wins. Local definitions never need an import. */
+void cf_x64_collect_imports(X64Imports *im, const char *(*spelling)(const char *)) {
+    memset(im, 0, sizeof(*im));
     for (uint32_t i = 0; i < s_fix_cnt; i++) {
-        if (!x64_fix_is_import(&s_fixups[i])) continue;
+        const X64Fixup *fx = &s_fixups[i];
+        if (fx->kind != XFIX_ABS_EXTERN && fx->kind != XFIX_GOT_EXTERN_REL32) continue;
         const char *name = x64_fix_extern_name(i);
         if (cf_link_lookup_off(name, NULL, NULL)) continue;
-        if (s_fixups[i].kind == XFIX_ABS_EXTERN && s_fixups[i].extern_is_var)
-            cf_die(0, "Windows image: extern data symbol '%s' is not supported yet", name);
-        bool seen = false;
-        for (uint32_t j = 0; j < i; j++) {
-            if (!x64_fix_is_import(&s_fixups[j])) continue;
-            if (!strcmp(x64_fix_extern_name(j), name)) { seen = true; break; }
-        }
-        if (seen) continue;
-        if (count++ == index) return name;
+        if (fx->kind == XFIX_ABS_EXTERN && fx->extern_is_var)
+            cf_die(0, "image writer: extern data symbol '%s' is not supported yet", name);
+        x64_import_add(im, spelling ? spelling(name) : name);
     }
-    return NULL;
 }
 
-/* Unique externs referenced by the emitted code, for the Windows import
- * directory.  The order is stable (first reference wins). */
 uint32_t cf_x64_fixup_count(void) { return s_fix_cnt; }
 
 uint32_t cf_x64_label_offset(uint32_t id) {
@@ -3863,23 +3853,6 @@ void cf_x64_fixup_get(uint32_t i, uint32_t *patch_off, uint32_t *kind, uint32_t 
     if (patch_off) *patch_off = s_fixups[i].patch_off;
     if (kind) *kind = s_fixups[i].kind;
     if (target_id) *target_id = s_fixups[i].target_id;
-}
-
-uint32_t cf_x64_import_count(void) {
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < s_fix_cnt; i++) {
-        if (!x64_fix_is_import(&s_fixups[i])) continue;
-        const char *name = x64_fix_extern_name(i);
-        int is_code = 0; uint32_t off = 0;
-        if (cf_link_lookup_off(name, &is_code, &off)) continue;
-        bool seen = false;
-        for (uint32_t j = 0; j < i; j++) {
-            if (!x64_fix_is_import(&s_fixups[j])) continue;
-            if (!strcmp(x64_fix_extern_name(j), name)) { seen = true; break; }
-        }
-        if (!seen) count++;
-    }
-    return count;
 }
 
 #ifdef CF_EMBED

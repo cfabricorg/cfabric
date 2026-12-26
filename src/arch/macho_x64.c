@@ -6,6 +6,7 @@
  * adds an ad-hoc code signature.  No external linker or assembler is used.
  */
 #include "cfabric_ir.h"
+#include "x64_imports.h"
 #include "arch/dwarf.h"
 #include "arch/object.h"
 #include "util.h"
@@ -16,16 +17,14 @@
 
 #define XM_BASE   0x100000000ULL
 #define XM_PAGE   0x1000u
-#define XM_MAX_IMPORTS 512u
 
 typedef struct {
-    char name[CF_IDENT_SIZE];
     uint32_t thunk_off, got_off;
     bool weak;
 } XmImport;
 
-static XmImport s_imports[XM_MAX_IMPORTS];
-static uint32_t s_import_count;
+static XmImport s_imports[X64_MAX_IMPORTS];
+static X64Imports s_names;
 static uint64_t s_text_va, s_data_va, s_string_va;
 
 static uint32_t xm_align(uint32_t v, uint32_t a) { return (v + a - 1u) & ~(a - 1u); }
@@ -35,28 +34,14 @@ static void xm_put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
 static void xm_put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 static void xm_put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
 
-static int xm_find_import(const char *name) {
-    for (uint32_t i = 0; i < s_import_count; i++)
-        if (!strcmp(s_imports[i].name, name)) return (int)i;
-    return -1;
-}
-
 static uint64_t xm_import_va(const char *name) {
-    int i = xm_find_import(name);
+    int i = x64_import_find(&s_names, name);
     if (i < 0) cf_die(0, "Mach-O image: no import for '%s'", name);
     return s_text_va + s_imports[i].thunk_off;
 }
 
-static uint32_t xm_add_import(const char *name) {
-    int existing = xm_find_import(name);
-    if (existing >= 0) return (uint32_t)existing;
-    if (s_import_count >= XM_MAX_IMPORTS) cf_die(0, "too many Mach-O imports");
-    snprintf(s_imports[s_import_count].name, CF_IDENT_SIZE, "%s", name);
-    return s_import_count++;
-}
-
 static uint64_t xm_got_va(const char *name) {
-    int i = xm_find_import(name);
+    int i = x64_import_find(&s_names, name);
     if (i < 0) cf_die(0, "Mach-O image: no GOT slot for '%s'", name);
     return s_data_va + s_imports[i].got_off;
 }
@@ -113,7 +98,7 @@ static uint32_t xm_dyld_bind(uint8_t *buf, uint32_t ngot, uint64_t got_base, int
     uint8_t *p = buf;
     for (uint32_t i = 0; i < ngot; i++) {
         char sym[CF_IDENT_SIZE + 2];
-        snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_imports[i].name));
+        snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_names.names[i]));
         *p++ = 0x11; /* SET_DYLIB_ORDINAL_IMM | 1 */
         *p++ = 0x40 | (s_imports[i].weak ? 1 : 0); /* BIND_SYMBOL_FLAGS_WEAK_IMPORT */
         size_t n = strlen(sym) + 1;
@@ -314,24 +299,19 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     }
     if (g_cf.jit_len > 0x7fffffff) cf_die(0, "Mach-O image is too large");
     memset(s_imports, 0, sizeof(s_imports));
-    s_import_count = 0;
-    for (uint32_t i = 0; ; i++) {
-        const char *name = cf_x64_import_name(i);
-        if (!name) break;
-        xm_add_import(name);
-    }
+    cf_x64_collect_imports(&s_names, NULL);
     bool binds_weak = false;
     for (uint32_t i = 0; i < g_cf.extern_count; i++) {
         const ExternFn *ef = &g_cf.externs[i];
         if (!ef->weak || !strcmp(ef->name, "exit")) continue;
-        int id = xm_find_import(ef->name);
+        int id = x64_import_find(&s_names, ef->name);
         if (id >= 0) {
             s_imports[id].weak = true;
             binds_weak = true;
         }
     }
-    xm_add_import("exit");
-    uint32_t ngot = s_import_count;
+    x64_import_add(&s_names, "exit");
+    uint32_t ngot = s_names.count;
 
     uint32_t code_size = g_cf.jit_len;
     uint32_t entry_off_rel = xm_align(code_size, 16);
@@ -486,12 +466,12 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
                                     : globals_va + var->data_off);
         nlist_len += 16; nextdef++;
     }
-    uint32_t undef_idx[XM_MAX_IMPORTS];
-    uint8_t indirect[4 * XM_MAX_IMPORTS];
+    uint32_t undef_idx[X64_MAX_IMPORTS];
+    uint8_t indirect[4 * X64_MAX_IMPORTS];
     uint32_t indirect_len = 0;
     for (uint32_t i = 0; i < ngot; i++) {
         char sym[CF_IDENT_SIZE + 2];
-        snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_imports[i].name));
+        snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_names.names[i]));
         uint32_t sx = strtab_len;
         size_t n = strlen(sym) + 1;
         if (strtab_len + n > strcap) cf_die(0, "Mach-O string table overflow");
@@ -585,7 +565,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     entry[w++] = 0xE8;
     xm_put32(entry + w, (uint32_t)((int64_t)(code_va + main_off) - (int64_t)(entry_va + w + 4))); w += 4;
     entry[w++] = 0x89; entry[w++] = 0xC7; /* mov edi,eax */
-    int exit_idx = xm_find_import("exit");
+    int exit_idx = x64_import_find(&s_names, "exit");
     uint64_t exit_va = thunks_va + (uint32_t)exit_idx * 6u;
     entry[w++] = 0xE8;
     xm_put32(entry + w, (uint32_t)((int64_t)exit_va - (int64_t)(entry_va + w + 4))); w += 4;

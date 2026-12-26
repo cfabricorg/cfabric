@@ -2068,8 +2068,6 @@ void     cf_x64_patch_image(uint64_t text_va, uint64_t data_va, uint64_t string_
 void     cf_x64_patch_image_ex(uint64_t text_va, uint64_t data_va, uint64_t string_va,
                                bool strings_in_data, uint64_t (*import_va)(const char *),
                                uint64_t (*import_got_va)(const char *));
-uint32_t cf_x64_import_count(void);
-const char *cf_x64_import_name(uint32_t index);
 void     cf_pe_x64_snapshot_tls(uint32_t base);
 int      cf_pe_x64_write(const char *path, bool linked);
 int      cf_pe_x64_write_dll(const char *path, bool linked);
