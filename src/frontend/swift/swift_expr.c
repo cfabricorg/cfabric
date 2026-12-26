@@ -2034,6 +2034,15 @@ SwVal sw_primary(SwiftParser *p) {
                 if (item) return sw_static_value(p, item, line);
             }
             SwVar *self = sw_find_var(p, "self");
+            if (self && sw_is_enum(p, self->type)) {
+                SwEnum *en = &p->enums[p->types[self->type].ref];
+                if (en->string_raw && !strcmp(tok.text, "rawValue"))
+                    return sw_enum_raw_string(p, sw_read_var(p, self), line);
+                int mi = sw_enum_method_index(en, tok.text);
+                if (mi >= 0 && en->methods[mi].is_getter)
+                    return sw_value_call_method(p, self->type, en->name, &en->methods[mi],
+                                                sw_read_var(p, self), line);
+            }
             if (self && sw_is_struct(p, self->type)) {
                 SwStruct *sd = &p->structs[p->types[self->type].ref];
                 for (int i = 0; i < sd->nfields; i++)
@@ -2533,6 +2542,12 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             int mi = sw_enum_method_index(en, field);
+            if (mi >= 0 && en->methods[mi].is_getter) {
+                if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
+                    sw_die(line, "computed property '%s' is not callable", field);
+                v = sw_value_call_method(p, v.type, en->name, &en->methods[mi], v, line);
+                continue;
+            }
             if (mi >= 0 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "<") && en->methods[mi].is_generic)
                 sw_die(line, "explicit generic arguments are not in the S8b subset");

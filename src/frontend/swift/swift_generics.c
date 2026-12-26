@@ -1617,6 +1617,9 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
                        kind, name, pr->name, req->name);
             }
             SwFunc *got = &methods[mi];
+            if (got->is_getter)
+                sw_die(line, "computed property '%s' cannot implement protocol method '%s.%s'",
+                       got->name, pr->name, req->name);
             if (req->is_generic) {
                 if (!got->is_generic || !sw_generic_requirement_matches(
                         p, &p->generics[req->gen_index],

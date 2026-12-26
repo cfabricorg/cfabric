@@ -59,8 +59,13 @@ def compare_enums(sources, tmp):
     source = (sources / "AgentModels.swift").read_text()
     start = source.index("public enum AgentRole:")
     end = source.index("public enum BinarySource:", start)
+    delegation = (sources / "AgentDelegation.swift").read_text()
+    first = delegation.index("public enum AgentToolDelegation:")
+    role = delegation[first:delegation.index("\n}", first) + 2]
     main = tmp / "main.swift"
-    main.write_text("import Foundation\n" + source[start:end] + """
+    main.write_text("import Foundation\n" + source[start:end] + role + """
+print(AgentToolDelegation.inline.delegatesTools)
+print(AgentToolDelegation.subagent.delegatesTools)
 print(AgentRole.assistant.rawValue)
 print(AgentRole(rawValue: "user") == AgentRole.user)
 print(AgentRole(rawValue: "invalid") == nil)
@@ -69,9 +74,9 @@ let encoded = try JSONEncoder().encode(ImageDetail.automatic)
 for byte in encoded { print(byte) }
 """)
     reference, result = compare_output(main, tmp, "enums")
-    if result != reference or json.loads(bytes(map(int, result[4:]))) != "auto":
-        raise SystemExit(f"AgentModels enum mismatch: expected {reference!r}, got {result!r}")
-    print("AgentRole lookup and ImageDetail JSON encoding matched swiftc", flush=True)
+    if result != reference or json.loads(bytes(map(int, result[6:]))) != "auto":
+        raise SystemExit(f"MaiCore enum mismatch: expected {reference!r}, got {result!r}")
+    print("AgentToolDelegation getter, AgentRole lookup and ImageDetail encoding matched swiftc", flush=True)
 
 
 def compare_titles(sources, tmp):

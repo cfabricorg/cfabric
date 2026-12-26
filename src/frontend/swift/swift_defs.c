@@ -249,6 +249,38 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     return 1;
 }
 
+/* An enum var must be computed. Reuse the value-method calling convention
+ * so a getter sees the same tag and payload as an ordinary method. */
+static int sw_enum_getter(SwiftParser *p, SwEnum *en, int declare) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "var")) return 0;
+    sw_next(&p->lex);
+    SwToken name = p->lex.t;
+    if (name.kind != SW_ID || strlen(name.text) >= 48)
+        sw_die(name.line, "expected an enum property name of at most 47 characters");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    int type = sw_parse_type(p);
+    int mi = sw_enum_method_index(en, name.text);
+    if (declare) {
+        if (mi >= 0 || (en->string_raw && !strcmp(name.text, "rawValue")) ||
+            (en->coding_key && (!strcmp(name.text, "stringValue") || !strcmp(name.text, "intValue"))))
+            sw_die(name.line, "duplicate member '%s'", name.text);
+        if (en->nmethods == SW_MAX_METHODS || g_cf.core_count >= MAX_CORES)
+            sw_die(name.line, "too many methods in enum '%s'", en->name);
+        SwFunc *getter = &en->methods[en->nmethods++];
+        sw_store_callable(getter, name.text, g_cf.core_count++, NULL, NULL, 0, type, 0);
+        getter->is_getter = 1;
+        sw_skip_block(p);
+    } else {
+        if (mi < 0 || !en->methods[mi].is_getter)
+            sw_die(name.line, "undeclared enum property '%s'", name.text);
+        sw_emit_value_callable(p, en->name, en->type_id, &en->methods[mi],
+                               NULL, NULL, 0, name.line, -1);
+    }
+    (void)sw_accept_sym(p, ";");
+    return 1;
+}
+
 static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension);
 
 static void sw_enum_def_in(SwiftParser *p, SwStruct *owner) {
@@ -295,6 +327,7 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
         if (sw_static_member(p, en->type_id, en->name, 1)) continue;
+        if (sw_enum_getter(p, en, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &en->naliases, en->alias_names,
                                en->alias_types, line);
@@ -339,9 +372,9 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
             continue;
         }
         if (extension)
-            sw_die(p->lex.t.line, "expected a method, static member or typealias in enum extension");
+            sw_die(p->lex.t.line, "expected a method, property or typealias in enum extension");
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "case"))
-            sw_die(p->lex.t.line, "expected 'case' or 'func' in enum");
+            sw_die(p->lex.t.line, "expected 'case', 'var' or 'func' in enum");
         sw_next(&p->lex);
         for (;;) {
             if (p->lex.t.kind != SW_ID)
@@ -2903,6 +2936,7 @@ static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
         if (sw_static_member(p, en->type_id, en->name, 0)) continue;
+        if (sw_enum_getter(p, en, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
@@ -2914,6 +2948,7 @@ static void sw_enum_functions_in(SwiftParser *p, SwStruct *owner) {
             sw_next(&p->lex);
             while (p->lex.t.kind != SW_EOF &&
                    !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
+                                                !strcmp(p->lex.t.text, "var") ||
                                                 !strcmp(p->lex.t.text, "static") ||
                                                 !strcmp(p->lex.t.text, "func") ||
                                                 !strcmp(p->lex.t.text, "mutating"))) &&

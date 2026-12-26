@@ -118,6 +118,30 @@ print(Mode.hello.label())""")
     assert r.returncode != 0 and "enum extension" in r.stderr, r.stderr
 
 
+def check_enum_getters():
+    source = """enum Role: String {
+    case primary, helper
+    var delegated: Bool { self == .helper }
+    var id: String { rawValue }
+}
+extension Role { var title: String { get { delegated ? id : "main" } } }
+enum Result {
+    case value(Int)
+    var number: Int { switch self { case .value(let n): return n } }
+}
+"""
+    r = compiler("--lang=swift", "-e", source + """
+print(Role.primary.title)
+print(Role.helper.title)
+print(Result.value(42).number)""")
+    assert r.returncode == 0 and r.stdout == "main\nhelper\n42\n", (r.stdout, r.stderr)
+    for bad in ("print(Role.helper.id())", "extension Role { var id: Int { 1 } }",
+                "enum E { case a; var stored: Int = 0 }",
+                "protocol P { func id() -> Int }\nenum E: P { case a; var id: Int { 1 } }"):
+        r = compiler("--lang=swift", "-e", source + bad)
+        assert r.returncode != 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_protocol_inheritance():
     r = compiler("--lang=swift", "-e", """struct Chat: Paged { let count: Int; func size() -> Int { self.count + 30 } }
 protocol Paged: Stored, Extra { }
@@ -1675,6 +1699,7 @@ def run_fast_tier(s2_cases):
     check_struct_method_limit()
     check_struct_extensions()
     check_enum_extensions()
+    check_enum_getters()
     check_constrained_extensions()
     check_method_overloads()
     check_discardable_result()

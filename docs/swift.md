@@ -182,9 +182,10 @@ A concrete struct can define `static func ==` with two operands of its own
 type and a `Bool` result. Equality comparisons also use this implementation
 inside arrays, optionals and other equatable structs.
 
-Structs support read-only computed properties with an implicit getter or
-an explicit `get` block. Getters can read stored fields and other getters.
-They take no space in the stored layout or memberwise initializer.
+Concrete structs and enums support read-only computed properties with an
+implicit getter or an explicit `get` block. Getters can read other getters,
+stored struct fields and the `rawValue` of string enums. They take no space
+in the stored layout or memberwise initializer.
 
 Concrete struct stored properties can use `private(set)` or
 `public private(set)`. The declaring struct can write them, and callers
