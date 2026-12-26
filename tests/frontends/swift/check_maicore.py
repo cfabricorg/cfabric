@@ -28,7 +28,7 @@ def compare(sources, tmp):
     inputs = [sources / "ListIndex.swift", main]
     expected = tmp / "reference"
     actual = tmp / "candidate"
-    subprocess.run(["swiftc", "-module-cache-path", tmp / "cache", *inputs,
+    subprocess.run(["swiftc", "-swift-version", "6", "-module-cache-path", tmp / "cache", *inputs,
                     "-o", expected], check=True, timeout=120)
     subprocess.run([COMPILER, "-o", actual, *inputs], check=True, timeout=60)
     reference = subprocess.check_output([expected], timeout=10)
@@ -42,7 +42,7 @@ def compare_output(main, tmp, label):
     outputs = []
     for compiler in ("swiftc", COMPILER):
         exe = tmp / (label + "-" + Path(compiler).name)
-        flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        flags = ["-swift-version", "6", "-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
         subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
         outputs.append(subprocess.check_output([exe], text=True, timeout=10).splitlines())
     return outputs
@@ -120,7 +120,7 @@ for byte in encoded { print(byte) }
 """)
     for compiler in ("swiftc", COMPILER):
         exe = tmp / ("fragments-" + Path(compiler).name)
-        flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        flags = ["-swift-version", "6", "-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
         subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
         lines = subprocess.check_output([exe], text=True, timeout=10).splitlines()
         original, legacy, first, second, same, different, *tail = lines

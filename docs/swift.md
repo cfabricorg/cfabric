@@ -13,6 +13,13 @@ cfabric --lang=swift -e 'var i = 0; var s = 0; while i < 10 { s = s + i; i = i +
 cfabric --verilog --tb --lang=swift -e 'func fact(_ n: Int) -> Int { if n < 2 { return 1 }; return n * fact(n - 1) }; print(fact(10))'
 ```
 
+## Language target
+
+The frontend targets the current Swift language only. The macOS reference
+toolchain for these checks is Apple Swift 6.4.2 with `-swift-version 6`.
+Update the reference as Swift advances. The project does not maintain
+older language modes. The features below describe the implemented subset.
+
 ## Standalone examples
 
 Run these from the repository root. Each file also runs with Apple Swift.

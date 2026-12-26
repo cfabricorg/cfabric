@@ -898,7 +898,7 @@ print(x != y)
             r = compiler(dice)
             assert r.returncode == 0 and int(r.stdout) in range(1, 7), r.stderr
             if shutil.which("swiftc"):
-                subprocess.run(["swiftc", dice, "-o", exe], check=True, timeout=90)
+                subprocess.run(["swiftc", "-swift-version", "6", dice, "-o", exe], check=True, timeout=90)
                 assert int(subprocess.check_output([exe], timeout=10)) in range(1, 7)
             for decl, count in (("let", 1), ("var", 9)):
                 r = compiler("--lang=swift", "-e", f"import Security\n{decl} x = 0\n"
@@ -1381,7 +1381,7 @@ def run_fast_tier(s2_cases):
             for name, (source, want) in s2_cases.items():
                 path = Path(s2tmp) / f"{name}.swift"
                 path.write_text(source)
-                oracle = subprocess.run(["swiftc", "-O", str(path), "-o",
+                oracle = subprocess.run(["swiftc", "-swift-version", "6", "-O", str(path), "-o",
                                          str(Path(s2tmp) / name)],
                                         capture_output=True, text=True, timeout=180)
                 assert oracle.returncode == 0, oracle.stderr
