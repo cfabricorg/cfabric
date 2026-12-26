@@ -128,6 +128,29 @@ Key rules:
 - Binary and library target paths must be relative and stay inside the package.
 - Only path dependencies are supported.
 
+## Native libraries with pkg-config
+
+List system libraries in the package that uses them. For example, a C
+executable can request both zlib and SQLite with the following manifest.
+
+```toml
+[package]
+name = "demo"
+version = "0.1.0"
+language = "c"
+pkg-config = ["zlib >= 1.2", "sqlite3"]
+```
+
+For native CFabric builds, cfpkg passes each request from the package and
+its active path dependencies to the compiler as a separate `--pkg` argument.
+CFabric reads the `.pc` files directly, including their requirements, compiler
+flags and linker flags. Set `PKG_CONFIG_PATH` to search additional directories
+or `PKG_CONFIG_LIBDIR` to replace the default search directories.
+
+System libraries are installed separately and are outside `cfpkg.lock`.
+Builds and checks with these requests always rerun the compiler so changes
+to installed packages take effect. External toolchains manage their own flags.
+
 ## Commands
 
 | Command | Purpose |

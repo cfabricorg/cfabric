@@ -3883,6 +3883,32 @@ static int fingerprint_file_matches(const char *path, const char *expected) {
     return match;
 }
 
+static int build_with_packages(const CfPkgProvider *provider, const CfPkgBuildRequest *request,
+                               size_t pkg_count, char *error, size_t error_size) {
+    if (!pkg_count) return provider->build(request, error, error_size);
+
+    CfPkgProfile profile = *request->profile;
+    profile.flags = calloc(profile.flag_count + 2 * pkg_count, sizeof(*profile.flags));
+    if (!profile.flags) {
+        snprintf(error, error_size, "out of memory");
+        return 1;
+    }
+    for (size_t i = 0; i < profile.flag_count; i++)
+        profile.flags[i] = request->profile->flags[i];
+    for (size_t i = 0; i < request->graph->node_count; i++) {
+        const CfPkgManifest *m = request->graph->nodes[i].manifest;
+        for (size_t j = 0; j < m->pkg_config_count; j++) {
+            profile.flags[profile.flag_count++] = "--pkg";
+            profile.flags[profile.flag_count++] = m->pkg_config[j];
+        }
+    }
+    CfPkgBuildRequest build = *request;
+    build.profile = &profile;
+    int status = provider->build(&build, error, error_size);
+    free(profile.flags);
+    return status;
+}
+
 static int do_build(const CfPkgManifest *manifest,
                     const CfPkgProfile *profile,
                     const CfPkgPackageGraph *graph,
@@ -3906,6 +3932,13 @@ static int do_build(const CfPkgManifest *manifest,
         /* Backends without a library artifact can still validate the graph. */
         library_object = 0;
         check_only = 1;
+    }
+    size_t pkg_count = 0;
+    for (size_t i = 0; i < graph->node_count; i++)
+        pkg_count += graph->nodes[i].manifest->pkg_config_count;
+    if (pkg_count && strcmp(backend, "native")) {
+        errorf("package.pkg-config requires a native target");
+        return 1;
     }
     FeatureSet effective_features = *features;
     for (size_t n = 0; n < graph->node_count; n++) {
@@ -3954,7 +3987,7 @@ static int do_build(const CfPkgManifest *manifest,
         return 1;
     }
     char fingerprint[65];
-    if (compute_build_fingerprint(manifest, profile, graph, target,
+    if (!pkg_count && compute_build_fingerprint(manifest, profile, graph, target,
                                   &effective_features, spec, &build_cfgs,
                                   &build_envs, cfabric_path, target_dir, check_only,
                                   test_mode, fingerprint, error,
@@ -4024,7 +4057,9 @@ static int do_build(const CfPkgManifest *manifest,
     }
     snprintf(fp_path, fp_path_len, "%s/cfg/fingerprints/%s__%s__%s%s.fp",
              target_dir, target->name, profile->name, base_name, fp_key_mode);
-    int cache_hit = fingerprint_file_matches(fp_path, fingerprint);
+    /* The compiler resolves .pc files and their transitive requirements.
+     * Their contents and search paths are outside the source fingerprint. */
+    int cache_hit = !pkg_count && fingerprint_file_matches(fp_path, fingerprint);
     if (cache_hit && !check_only && !cfpkg_is_regular_file(artifact))
         cache_hit = 0;
     if (cache_hit) {
@@ -4077,7 +4112,7 @@ static int do_build(const CfPkgManifest *manifest,
     request.env_count = build_envs.count;
     request.check_only = check_only;
     request.test_mode = test_mode;
-    int status = provider->build(&request, error, sizeof(error));
+    int status = build_with_packages(provider, &request, pkg_count, error, sizeof(error));
     if (status != 0) {
         if (error[0]) errorf("%s", error);
         free(fp_path);
@@ -4089,7 +4124,7 @@ static int do_build(const CfPkgManifest *manifest,
         return status;
     }
     size_t fp_dir_len = strlen(target_dir) + 32;
-    char *fp_dir = (char *)malloc(fp_dir_len);
+    char *fp_dir = pkg_count ? NULL : (char *)malloc(fp_dir_len);
     if (fp_dir) {
         snprintf(fp_dir, fp_dir_len, "%s/cfg/fingerprints", target_dir);
         if (cfpkg_mkdir_p(fp_dir, error, sizeof(error)) == 0) {

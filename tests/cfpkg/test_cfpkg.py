@@ -3367,6 +3367,36 @@ def test_all_frontend_providers():
             assert run(["check", "--cfabric", str(CFABRIC)], cwd=app).returncode == 0
 
 
+def test_pkg_config():
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app"
+        env = dict(os.environ, PKG_CONFIG_PATH=tmp, PKG_CONFIG_LIBDIR="")
+        manifest = simple_manifest(extra='pkg-config = ["probe >= 2"]\n').replace('"rust"', '"c"')
+        write_project(app, manifest + '[dependencies]\nhelper = { path = "helper" }\n', None)
+        (app / "src/main.c").write_text("int helper(void); int main(void) { return helper() + BASE; }\n")
+        dep = app / "helper"
+        write_project(dep, '[package]\nname = "helper"\nversion = "1.0.0"\nlanguage = "c"\n'
+                      'kind = "lib"\npkg-config = ["extra"]\n', None)
+        (dep / "src/lib.c").write_text("int helper(void) { return EXTRA; }\n")
+        (Path(tmp) / "extra.pc").write_text("Name: extra\nVersion: 1\nCflags: -DEXTRA=2\n")
+        pc = Path(tmp) / "probe.pc"
+        pc.write_text("Name: probe\nVersion: 2\nCflags: -DBASE=40\n")
+
+        def invoke(command):
+            return run([command, "--cfabric", str(CFABRIC)], cwd=app, env=env)
+
+        checked = invoke("check")
+        assert checked.returncode == 0, checked.stderr
+        result = invoke("run")
+        assert result.returncode == 42, result.stderr
+        pc.write_text("Name: probe\nVersion: 1\nCflags: -DBASE=40\n")
+        result = invoke("build")
+        assert result.returncode != 0 and "requires >= 2" in result.stderr, result.stderr
+        (app / "cfabric.toml").write_text(manifest.replace("probe >= 2", ""))
+        result = run(["metadata"], cwd=app)
+        assert result.returncode != 0 and "package.pkg-config" in result.stderr, result.stderr
+
+
 def test_polyglot_native_package():
     import platform
     if sys.platform != "linux" or platform.machine() != "x86_64":
@@ -3708,6 +3738,7 @@ def main():
         test_examples_cargo_import_demo,
         test_profile_options,
         test_all_frontend_providers,
+        test_pkg_config,
         test_polyglot_native_package,
         test_cfabric_override_and_run_args,
     ]

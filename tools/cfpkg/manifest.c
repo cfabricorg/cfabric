@@ -185,6 +185,10 @@ static char *require_string(Ctx *ctx, const CfPkgTomlValue *table,
     return take_string(ctx, entry->value, label);
 }
 
+static int extract_string_array(Ctx *ctx, const CfPkgTomlValue *value,
+                                const char *label, char ***out,
+                                size_t *out_count);
+
 static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
                             CfPkgManifest *manifest) {
     CfPkgTomlEntry *package_entry = find_entry(root, "package");
@@ -199,7 +203,7 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
     }
     const CfPkgTomlValue *package = package_entry->value;
     static const char *allowed[] = {"name", "version", "language", "kind",
-                                    "build", "toolchain", NULL};
+                                    "build", "toolchain", "pkg-config", NULL};
     for (size_t i = 0; i < package->as.table.count; i++) {
         CfPkgTomlEntry *entry = &package->as.table.entries[i];
         int ok = 0;
@@ -276,6 +280,25 @@ static int validate_package(Ctx *ctx, const CfPkgTomlValue *root,
             fail(ctx, tool->line, tool->column,
                  "package.toolchain must be 'cfabric', 'make'/'configure'/'meson'/'cmake' for C, or, for Rust, 'cargo'");
             return 0;
+        }
+    }
+    CfPkgTomlEntry *pc = find_entry(package, "pkg-config");
+    if (pc) {
+        if (!extract_string_array(ctx, pc->value, "package.pkg-config",
+                                  &manifest->pkg_config, &manifest->pkg_config_count))
+            return 0;
+        if (manifest->use_cargo || manifest->use_make || manifest->use_configure ||
+            manifest->use_meson || manifest->use_cmake || !strcmp(manifest->language, "wrenvm")) {
+            fail(ctx, pc->line, pc->column, "package.pkg-config requires a native cfabric build");
+            return 0;
+        }
+        for (size_t i = 0; i < manifest->pkg_config_count; i++) {
+            const char *name = manifest->pkg_config[i];
+            if (!*name || *name == '-' || strpbrk(name, "\r\n") ||
+                strspn(name, " \t,") == strlen(name)) {
+                fail(ctx, pc->line, pc->column, "invalid package.pkg-config entry '%s'", name);
+                return 0;
+            }
         }
     }
     CfPkgTomlEntry *kind_entry = find_entry(package, "kind");
@@ -579,10 +602,6 @@ static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
 }
 
 static int valid_list_name(const char *name, size_t len);
-static int extract_string_array(Ctx *ctx, const CfPkgTomlValue *value,
-                                const char *label, char ***out,
-                                size_t *out_count);
-
 static const CfPkgDependency *find_dependency(const CfPkgManifest *manifest,
                                                const char *name, size_t length) {
     for (size_t i = 0; i < manifest->dependency_count; i++) {
@@ -1394,6 +1413,9 @@ void cfpkg_manifest_free(CfPkgManifest *manifest) {
     free(manifest->version);
     free(manifest->language);
     free(manifest->kind);
+    for (size_t i = 0; i < manifest->pkg_config_count; i++)
+        free(manifest->pkg_config[i]);
+    free(manifest->pkg_config);
     free(manifest->build_script_path);
     free(manifest->bin_name);
     free(manifest->bin_path);
