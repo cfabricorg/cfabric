@@ -1979,9 +1979,13 @@ void sw_resolve_protocols(SwiftParser *p) {
     }
     for (int i = 0; i < p->enum_count; i++)
         if (p->enums[i].pending_layout) sw_layout_enum(p, &p->enums[i]);
-    for (int i = 0; i < p->type_count; i++)
-        if (p->pending_dict_line[i] && sw_type_nvals(p, p->types[i].inner) >= SW_MAX_WIRES)
+    for (int i = 0; i < p->type_count; i++) {
+        if (!p->pending_dict_line[i]) continue;
+        if (sw_type_nvals(p, p->types[i].ref) > SW_MAX_WIRES)
+            sw_die(p->pending_dict_line[i], "unsupported dictionary key width");
+        if (sw_type_nvals(p, p->types[i].inner) >= SW_MAX_WIRES)
             sw_die(p->pending_dict_line[i], "unsupported dictionary value type");
+    }
     /* Resolve widths after layout, including Scope.current: Scope?. */
     for (int i = 0; i < p->nstatic_lets; i++) {
         SwStaticLet *item = &p->static_lets[i];

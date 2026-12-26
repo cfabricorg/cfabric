@@ -804,6 +804,18 @@ print(store.read(input).title)
 
 
 def check_dictionary_layout():
+    source = """struct PID: Hashable { let value: Int }
+var byParent: [PID?: Int] = [:]
+let root: PID? = nil
+let child = PID(value: 0)
+byParent[root] = 4
+byParent[child] = 9
+print(byParent[nil] ?? -1, byParent[child] ?? -1)
+byParent[nil] = nil
+print(byParent[root] ?? -1, byParent[child] ?? -1)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4 9\n-1 9\n", (r.stdout, r.stderr)
     source = """struct Context {
     struct Revision {
         let providerState: [String: JSONValue]?

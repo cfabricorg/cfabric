@@ -1445,8 +1445,10 @@ void sw_emit_equalities(SwiftParser *p) {
  * words. A write publishes a new block so copies remain independent. */
 int sw_dict_type(SwiftParser *p, int key, int value, int line) {
     if (key < 0 || value < 0) sw_die(line, "cannot infer dictionary entry type");
-    SwTKind k = p->types[key].kind;
-    if (!(k == SW_T_STRUCT && p->structs[p->types[key].ref].hashable) &&
+    int base = key;
+    while (sw_is_optional(p, base)) base = p->types[base].inner;
+    SwTKind k = p->types[base].kind;
+    if (!(k == SW_T_STRUCT && p->structs[p->types[base].ref].hashable) &&
         k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID && k != SW_T_URL &&
         k != SW_T_BOOL && k != SW_T_UINT64)
         sw_die(line, "unsupported dictionary key type");
@@ -1456,9 +1458,12 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
      * needed only after declarations, when forward references resolve. */
     int leaf = value;
     while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
-    if ((sw_is_struct(p, leaf) && p->structs[p->types[leaf].ref].pending_layout) ||
+    if ((sw_is_struct(p, base) && p->structs[p->types[base].ref].pending_layout) ||
+        (sw_is_struct(p, leaf) && p->structs[p->types[leaf].ref].pending_layout) ||
         (sw_is_enum(p, leaf) && p->enums[p->types[leaf].ref].pending_layout)) {
         if (!p->pending_dict_line[type]) p->pending_dict_line[type] = line;
+    } else if (sw_type_nvals(p, key) > SW_MAX_WIRES) {
+        sw_die(line, "unsupported dictionary key width");
     } else if (sw_type_nvals(p, value) >= SW_MAX_WIRES) {
         sw_die(line, "unsupported dictionary value type");
     }
