@@ -55,6 +55,8 @@ static void write_sna(const char *out_path, const uint8_t *code, uint32_t code_l
 static void write_msx_rom(const char *out_path, const uint8_t *code, uint32_t code_len,
                           uint32_t entry_off, const uint8_t *str_pool, uint32_t str_len) {
     /* 16KB MSX1 cartridge ROM at 0x4000..0x7FFF */
+    if (0x12u + (uint64_t)code_len + str_len > 16384u)
+        cf_die(0, "Z80: program too large for MSX ROM");
     uint8_t *rom = (uint8_t *)calloc(1, 16384u);
     if (!rom) cf_die(0, "out of memory for .ROM");
 
@@ -68,9 +70,9 @@ static void write_msx_rom(const char *out_path, const uint8_t *code, uint32_t co
     z80_call(&b, (uint16_t)(0x4012u + entry_off));
     z80_halt(&b);
 
-    if (code_len > 0 && 0x12u + code_len <= 16384u)
+    if (code_len)
         memcpy(rom + 0x12u, code, code_len);
-    if (str_len > 0 && 0x12u + code_len + str_len <= 16384u)
+    if (str_len)
         memcpy(rom + 0x12u + code_len, str_pool, str_len);
 
     FILE *f = fopen(out_path, "wb");
