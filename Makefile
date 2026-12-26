@@ -1022,6 +1022,7 @@ test-lsp: $(TARGET) $(CFPKG_TARGET)
 test-cfpkg: $(CFPKG_TARGET) $(CFPKG_SELFTEST)
 	python3 tests/cfpkg/test_cfpkg.py
 	python3 tests/cfpkg/native.py
+	python3 tests/cfpkg/fmt.py
 
 # Self-hosting gate: compile every translation unit of the compiler with the
 # compiler itself (tests/selfhost/test_selfhost.py).  The flags mirror the ones

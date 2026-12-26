@@ -103,7 +103,7 @@ command = "${CC:-cc} -std=c99 -Itools/cfpkg {inputs} -o {output}"
 
 [task.test]
 depends = ["build", "selftest"]
-command = "CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/test_cfpkg.py && CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/native.py"
+command = "CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/test_cfpkg.py && CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/native.py && CFPKG_TEST_BIN_DIR={out}/bin python3 tests/cfpkg/fmt.py"
 
 [task.docs]
 depends = ["cfdoc", "cfpkg"]
