@@ -590,3 +590,8 @@ Use `--which ../node_modules/which` with `which@2.0.2` and its dependency
 `isexe@2.0.0` installed. On macOS, the runner compares the original CLI's
 exit status, stdout and stderr with Node for ten cases, including PATH
 lookup, option handling, missing commands and mixed success and failure.
+
+Use `--r2rea ../r2rea` with checkout `7c02eb52b` and its dev dependencies
+installed. Six cases compare the argument parser, environment helpers and
+result constructors with a fresh TypeScript build running under Node.
+This exercises three source modules independently of the full CLI.

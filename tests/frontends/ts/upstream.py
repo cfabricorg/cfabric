@@ -200,6 +200,35 @@ def which(work, package):
     print(f"which passed {len(cases)} CLI cases")
 
 
+def r2rea(work, repo):
+    root = work / "r2rea"
+    for name in ("cliBuiltinArguments.ts", "domain/result.ts", "process/snapshotEnvironment.ts"):
+        dest = root / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repo / "src" / name, dest)
+    (root / "package.json").write_text('{"type":"module"}')
+    src = root / "runner.ts"
+    src.write_text("""
+        import {parseCliGlobalArguments, cliCompletionShell} from "./cliBuiltinArguments.js";
+        import {snapshotEnvironment, omitEnvironmentSettings} from "./process/snapshotEnvironment.js";
+        import {ok, err} from "./domain/result.js";
+        const parsed = parseCliGlobalArguments(process.argv.slice(2));
+        console.log(JSON.stringify(parsed.command), JSON.stringify(parsed.commandIndices),
+                    parsed.timings, parsed.flags.has("--help"), cliCompletionShell({COMPLETE:"zsh"}));
+        const values = {Path:"first", PATH:"second", x:"3"};
+        console.log(JSON.stringify(snapshotEnvironment(values, "darwin")));
+        console.log(JSON.stringify(omitEnvironmentSettings(values, new Set(["x"]))));
+        console.log(JSON.stringify(ok(42)), JSON.stringify(err("failure")));
+    """)
+    run(repo / "node_modules/.bin/tsc", "--target", "es2023", "--module", "nodenext",
+        "--types", "node", "--typeRoots", repo / "node_modules/@types", "--strict",
+        "--skipLibCheck", "--outDir", "compiled", src, cwd=root)
+    cases = [(), ("--help", "version", "--timings"), ("--format", "json", "info"),
+             ("--version",), ("--", "--help"), ("info", "--columns=name", "file with spaces")]
+    compare(root, src, ["node"], cases, reference_source=root / "compiled/runner.js")
+    print(f"r2rea passed {len(cases)} argument and environment cases")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--utfmt", type=Path, help="utfmt checkout with ts/main.ts")
@@ -207,6 +236,7 @@ def main():
     parser.add_argument("--env-replace", type=Path, help="@pnpm/config.env-replace 1.1.0 package")
     parser.add_argument("--macho", type=Path, help="macho-ts checkout with Node type declarations")
     parser.add_argument("--which", type=Path, help="which 2.0.2 with isexe installed")
+    parser.add_argument("--r2rea", type=Path, help="r2rea checkout with TypeScript and Node types")
     args = parser.parse_args()
     if not any(vars(args).values()):
         parser.error("select at least one upstream checkout")
@@ -222,6 +252,8 @@ def main():
             macho(work, args.macho.resolve())
         if args.which:
             which(work, args.which.resolve())
+        if args.r2rea:
+            r2rea(work, args.r2rea.resolve())
 
 
 if __name__ == "__main__":
