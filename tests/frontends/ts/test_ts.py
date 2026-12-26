@@ -1424,6 +1424,12 @@ def test_classes():
         const wrap = async <T extends object>(x: T): Promise<Result<T, never>> => ok(x);
         console.log(ok(42).value, (await wrap({n:7})).value.n);
     """, stdout="42 7\n")
+    run("--lang=ts", "-e", """
+        const read = (x: number): { nested: { n: number }; label?: string } => ({nested:{n:x}});
+        const pick = (x: boolean): "yes" | "no" => x ? "yes" : "no";
+        const num = (x: number): 1 | 2 => x ? 1 : 2;
+        console.log(read(7).nested.n, pick(true), num(0));
+    """, stdout="7 yes 2\n")
     generic = """
         type T = number;
         function identity<T>(x: T): T { return x; }

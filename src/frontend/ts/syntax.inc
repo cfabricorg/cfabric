@@ -200,12 +200,23 @@ static bool arrow_head(TsLexer lex) {
             /* A colon here may also belong to a surrounding ternary. */
             if (lex.token.kind == ':') {
                 advance(&lex);
-                while (lex.token.kind == TS_NAME || lex.token.kind == TS_VOID || lex.token.kind == '.' ||
-                       lex.token.kind == TS_UNDEFINED || lex.token.kind == TS_NULL ||
-                       lex.token.kind == '<' || lex.token.kind == '>' || lex.token.kind == ',' ||
-                       lex.token.kind == TS_SHR || lex.token.kind == TS_USHR ||
-                       lex.token.kind == '[' || lex.token.kind == ']' || lex.token.kind == '|')
+                unsigned braces = 0, angles = 0, brackets = 0;
+                while (lex.token.kind) {
+                    int k = lex.token.kind;
+                    if (k == '{') braces++;
+                    else if (braces) braces -= k == '}';
+                    else if (k == '[') brackets++;
+                    else if (k == ']' && brackets) brackets--;
+                    else if (k == '<') angles++;
+                    else if (k == '>' || k == TS_SHR || k == TS_USHR) {
+                        if (angles < lex.token.text.len) return false;
+                        angles -= lex.token.text.len;
+                    } else if (k == ',' && !angles && !brackets) break;
+                    else if (k != TS_NAME && k != TS_VOID && k != '.' && k != TS_UNDEFINED &&
+                             k != TS_NULL && k != TS_STRING && k != TS_NUM && k != TS_TRUE &&
+                             k != TS_FALSE && k != TS_TYPEOF && k != '|' && k != '&' && k != ',') break;
                     advance(&lex);
+                }
             }
             return lex.token.kind == TS_ARROW;
         }
