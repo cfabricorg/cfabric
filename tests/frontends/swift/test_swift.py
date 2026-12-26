@@ -1009,6 +1009,19 @@ print(a.time == nil, b.n, b.time ?? 0)
 
 
 def check_enum_layout():
+    source = """enum Attention { case approval(Request) }
+struct Process { let action: Attention }
+enum Action {
+    case read
+    func run(_ process: Process) -> Int {
+        switch process.action { case .approval(let request): return request.id }
+    }
+}
+struct Request { let id: Int }
+print(Action.read.run(Process(action: Attention.approval(Request(id: 42)))))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
     with tempfile.TemporaryDirectory() as tmp:
         model = Path(tmp) / "Models.swift"
         tooling = Path(tmp) / "Tooling.swift"

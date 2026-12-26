@@ -586,20 +586,16 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                                           en->nmethods - 1, is_mutating, mline);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            p->inout_allowed = is_mutating ? 0 : 2;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            p->inout_allowed = 0;
+            if (g_cf.core_count >= MAX_CORES) sw_die(mline, "too many enum methods");
             SwFunc *m = &en->methods[en->nmethods++];
-            sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
-                              nparams, ret_type, flat);
-            m->inout_mask = p->sig_inout_mask;
+            sw_store_callable(m, mname, g_cf.core_count++, NULL, NULL, 0, 0, 0);
             m->is_mutating = is_mutating;
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
+            /* Keep the signature until all associated types have layouts. */
+            m->body_pos = p->lex.pos;
+            m->body_line = p->lex.line;
+            m->body_tok = p->lex.t;
+            sw_expect_sym(p, "(");
+            sw_parse_generic_skip(p);
             continue;
         }
         if (extension)
@@ -2005,8 +2001,33 @@ void sw_resolve_protocols(SwiftParser *p) {
     }
     sw_resolve_extensions(p);
     sw_resolve_functions(p);
-    /* Actor method signatures can name models declared in later files. */
     SwLexer saved = p->lex;
+    int outer = p->type_scope;
+    for (int ei = 0; ei < p->enum_count; ei++) {
+        SwEnum *en = &p->enums[ei];
+        p->type_scope = en->type_id;
+        for (int mi = 0; mi < en->nmethods; mi++) {
+            SwFunc *m = &en->methods[mi];
+            if (m->is_generic || m->is_getter || !m->body_line) continue;
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            unsigned nparams = 0;
+            p->inout_allowed = m->is_mutating ? 0 : 2;
+            m->flat_arity = sw_parse_signature(p, m->pnames, m->ptypes, &nparams,
+                                               &m->ret_type, m->body_line);
+            p->inout_allowed = 0;
+            m->nparams = (int)nparams;
+            m->inout_mask = p->sig_inout_mask;
+            m->has_result = p->sig_has_result;
+            m->body_pos = p->lex.pos;
+            m->body_line = p->lex.line;
+            m->body_tok = p->lex.t;
+            sw_expect_sym(p, "{");
+        }
+    }
+    p->type_scope = outer;
+    /* Actor method signatures can name models declared in later files. */
     for (int ai = 0; ai < p->actor_count; ai++) {
         SwActor *ac = &p->actors[ai];
         for (int mi = 0; mi < ac->nmethods; mi++) {
@@ -3623,19 +3644,11 @@ void sw_enum_functions(SwiftParser *p) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            p->inout_allowed = is_mutating ? 0 : 2;
-            (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            p->inout_allowed = 0;
-            m->has_result = p->sig_has_result;
-            sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
-            if (is_mutating != m->is_mutating)
-                sw_die(mline, "method '%s' mutating flag changed between passes", mname);
-            sw_emit_value_callable(p, en->name, en->type_id, m, params, ptypes,
-                                   nparams, mline, -1);
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            sw_emit_value_callable(p, en->name, en->type_id, m, m->pnames, m->ptypes,
+                                   m->nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
         } else {
             sw_die(p->lex.t.line, "expected case or func in enum '%s'", en->name);
