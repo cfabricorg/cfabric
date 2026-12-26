@@ -3521,6 +3521,13 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        /* The defining core crate already owns these primitive impls. */
+        if (mg_text_eq(id.text, id.text_len, "rustc_allow_incoherent_impl") &&
+            s_impl_self_name && s_mg.crates[mg_module_crate(s_parse_module_id)].coherence_core &&
+            rs_parse_type_name(s_impl_self_name, s_impl_self_len) != RS_TY_INFER) {
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         int skip_attr = (out_enabled && !*out_enabled) ||
             mg_text_eq(id.text, id.text_len, "prelude_import") ||
             /* Names for compiler diagnostic messages have no effect on codegen. */

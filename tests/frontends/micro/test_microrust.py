@@ -2375,6 +2375,9 @@ def test_const_impl():
         fn main() -> i32 { ; { assert!(true); }; ; 0 }
     """)
     run_rs("""
+        #[rustc_allow_incoherent_impl] fn main() {}
+    """, expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
@@ -2409,6 +2412,7 @@ def test_const_impl():
         #![rustc_coherence_is_core]
         impl i32 {
             const STEP: i32 = 1;
+            #[rustc_allow_incoherent_impl]
             fn increment(self) -> Self { self + Self::STEP }
         }
         fn main() -> i32 { let n: i32 = 41; n.increment() - 42 }
