@@ -2104,6 +2104,55 @@ SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op,
 
 
 
+static SwVal sw_ternary(SwiftParser *p, SwVal condition, int line) {
+    uint16_t test = sw_bool_wire(p, condition, "ternary condition", line);
+    uint32_t otherwise = cf_new_label(line), end = cf_new_label(line);
+    unsigned slots[SW_MAX_WIRES];
+    unsigned present = sw_new_slot(p->core);
+    sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, otherwise);
+    SwVal yes = sw_expr(p, 1);
+    sw_expect_sym(p, ":");
+    int missing = yes.type == SW_TYPE_NIL;
+    if (!missing && yes.type < 0) sw_die(line, "expected a value in ternary expression");
+    uint32_t none = missing ? cf_new_label(line) : end;
+    sw_write_slot(present, sw_const(!missing));
+    for (int i = 0; i < yes.n && !missing; i++) {
+        slots[i] = sw_new_slot(p->core);
+        sw_write_slot(slots[i], yes.w[i]);
+    }
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, otherwise);
+    SwVal no = sw_expr(p, 1);
+    int type = missing ? no.type : yes.type;
+    if (type < 0) sw_die(line, "cannot infer ternary result type");
+    int optional = missing || no.type == SW_TYPE_NIL;
+    int promote = optional && !sw_is_optional(p, type);
+    int n = sw_type_nvals(p, type);
+    if (n + promote > SW_MAX_WIRES) sw_die(line, "ternary result exceeds wire limit");
+    if (missing) {
+        for (int i = 0; i < n; i++) slots[i] = sw_new_slot(p->core);
+    }
+    if (promote) sw_write_slot(present, sw_const(missing));
+    if (!promote || missing) {
+        no = sw_convert(p, no, type, line);
+        for (int i = 0; i < n; i++) sw_write_slot(slots[i], no.w[i]);
+    }
+    if (missing) {
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
+    }
+    if (optional)
+        for (int i = 0; i < n; i++) sw_write_slot(slots[i], sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+    SwVal result = {.type = type, .n = n + promote};
+    if (promote) {
+        result.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+        result.w[0] = sw_read_slot(present);
+    }
+    for (int i = 0; i < n; i++) result.w[i + promote] = sw_read_slot(slots[i]);
+    return result;
+}
+
 SwVal sw_expr(SwiftParser *p, int minprec) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
@@ -2121,6 +2170,8 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
         SwVal right = sw_expr(p, !strcmp(op.text, "??") ? prec : prec + 1);
         left = sw_binary(p, left, op.text, right, op.line);
     }
+    if (minprec == 1 && sw_accept_sym(p, "?"))
+        left = sw_ternary(p, left, nest_line);
     sw_nest_leave(p);
     return left;
 }

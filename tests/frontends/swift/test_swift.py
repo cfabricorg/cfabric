@@ -70,6 +70,16 @@ print(parse("9223372036854775808"))
 print(parse("-9223372036854775809"))""")
     assert r.returncode == 0 and r.stdout == '42\n-7\n99\n99\n99\n99\n9223372036854775807\n-9223372036854775808\n99\n99\n', (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """func choose(_ n: Int) -> Int? {
+    let v = n > 0 ? n - 1 : 5 + n
+    return n == 0 ? nil : v
+}
+print(choose(2) ?? 99)
+print(choose(-2) ?? 99)
+print(choose(0) ?? 99)
+print((false ? 1 : nil) ?? 99)""")
+    assert r.returncode == 0 and r.stdout == '1\n3\n99\n99\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)
