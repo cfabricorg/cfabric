@@ -1721,6 +1721,17 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    run_rs("""
+        use self::Code::*;
+        enum Code { Good, Bad }
+        fn check(c: Code) -> i32 { match c { Good => 0, Bad => 1 } }
+        fn main() -> i32 { check(Good) + check(Bad) - 1 }
+    """)
+    run_rs("""
+        enum Code { Good, Bad }
+        use Code::Good as Success;
+        fn main() -> i32 { match Success { Code::Good => 0, Code::Bad => 1 } }
+    """)
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in {
             "main.rs": "mod defs; mod prelude; use prelude::value; fn main() -> i32 { value!() - 42 }",

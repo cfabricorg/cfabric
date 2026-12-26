@@ -1197,6 +1197,19 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
         cf_micro_diag_error_at(span.line, span.col, "%s",
                                err[0] ? err : "invalid path");
     if (rc > 0) {
+        if (full.kind == RS_MG_ITEM_VARIANT) {
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, span);
+            e->struct_id = -1;
+            e->u.path.type_name = full.mangled;
+            e->u.path.type_len = full.mlen;
+            e->u.path.member = full.variant;
+            e->u.path.member_len = full.variant_len;
+            if (match(p, RS_TOK_LPAREN)) {
+                e->u.path.is_call = true;
+                parse_call_args_list(p, &e->u.path.args);
+            }
+            return e;
+        }
         if (full.kind == RS_MG_ITEM_FN) {
             if (cur(p)->kind == RS_TOK_LPAREN) {
                 advance(p);

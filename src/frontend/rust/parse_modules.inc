@@ -13,6 +13,7 @@ enum {
     RS_MG_ITEM_STRUCT,
     RS_MG_ITEM_CTOR_STRUCT,
     RS_MG_ITEM_ENUM,
+    RS_MG_ITEM_VARIANT,
     RS_MG_ITEM_CONST,
     RS_MG_ITEM_FOREIGN_STATIC,
     RS_MG_ITEM_TRAIT,
@@ -31,6 +32,8 @@ typedef struct {
     size_t len;
     const char *mangled;
     size_t mlen;
+    const char *variant;
+    size_t variant_len;
     int kind;
     unsigned vis;
     int home_module;
@@ -96,6 +99,8 @@ typedef struct {
     int kind;
     const char *mangled;
     size_t mlen;
+    const char *variant;
+    size_t variant_len;
     int target_module;
     int home_module;
 } RsMgResolved;
@@ -907,6 +912,44 @@ static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
     return mg_import_macro_from(mod, use, target, false);
 }
 
+/* An enum provides an import scope for its variants. Retain the original
+ * enum and variant names even if a use site renames a constructor. */
+static void mg_scan_variants(RsModule *mod, int parent, RsLexer lex) {
+    RsMgItem *type = &s_mg.items[s_mg.item_count - 1];
+    RsMgModule *owner = s_mg.modules[parent];
+    int scope = mg_new_module(mod, parent, owner->crate, "", 0, owner->dir,
+                              owner->path, "", type->line, type->col);
+    type->target_module = scope;
+    const char *name = type->mangled;
+    size_t len = type->mlen;
+    while (mcur(&lex)->kind != RS_TOK_EOF && mcur(&lex)->kind != RS_TOK_LBRACE)
+        madv(&lex);
+    if (!mmatch(&lex, RS_TOK_LBRACE)) return;
+    while (mcur(&lex)->kind != RS_TOK_RBRACE && mcur(&lex)->kind != RS_TOK_EOF) {
+        int enabled = mskip_attributes(&lex, NULL, NULL, NULL, NULL);
+        RsTok v = *mcur(&lex);
+        if (v.kind != RS_TOK_ID) break;
+        if (enabled) {
+            mg_add_decl(mod, scope, v.text, v.text_len, RS_MG_ITEM_VARIANT,
+                        RS_MG_VIS_PUB, v.span.line, v.span.col, -1);
+            RsMgItem *item = &s_mg.items[s_mg.item_count - 1];
+            item->variant = item->name;
+            item->variant_len = item->len;
+            item->mangled = name;
+            item->mlen = len;
+        }
+        int depth = 0;
+        while (mcur(&lex)->kind != RS_TOK_EOF) {
+            RsTokKind kind = mcur(&lex)->kind;
+            if (!depth && kind == RS_TOK_RBRACE) return;
+            madv(&lex);
+            if (!depth && kind == RS_TOK_COMMA) break;
+            if (kind == RS_TOK_LPAREN || kind == RS_TOK_LBRACKET || kind == RS_TOK_LBRACE) depth++;
+            if (kind == RS_TOK_RPAREN || kind == RS_TOK_RBRACKET || kind == RS_TOK_RBRACE) depth--;
+        }
+    }
+}
+
 static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = s_mg.modules[module_id];
     if (!module->pending && module->parent >= 0)
@@ -1016,6 +1059,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "enum name");
             mg_add_decl(mod, module_id, name.text, name.text_len,
                         RS_MG_ITEM_ENUM, vis, name.span.line, name.span.col, -1);
+            mg_scan_variants(mod, module_id, lex);
             mskip_item(&lex);
             continue;
         }
@@ -1240,6 +1284,8 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
             out->kind = item->kind == RS_MG_ITEM_CTOR_STRUCT ? RS_MG_ITEM_STRUCT : item->kind;
             out->mangled = item->mangled;
             out->mlen = item->mlen;
+            out->variant = item->variant;
+            out->variant_len = item->variant_len;
             out->target_module = item->target_module;
             out->home_module = item->home_module;
         }
@@ -1300,7 +1346,7 @@ static int mg_lookup_path_kind(int from_module, const char *const *segs,
                 if (out) *out = first;
                 return 1;
             }
-            if (first.kind != RS_MG_ITEM_MODULE) return 0;
+            if (first.kind != RS_MG_ITEM_MODULE && first.kind != RS_MG_ITEM_ENUM) return 0;
             module = first.target_module;
             idx = 1;
         } else {
@@ -1344,7 +1390,7 @@ static int mg_lookup_path_kind(int from_module, const char *const *segs,
             if (out) *out = item;
             return 1;
         }
-        if (item.kind != RS_MG_ITEM_MODULE) return 0;
+        if (item.kind != RS_MG_ITEM_MODULE && item.kind != RS_MG_ITEM_ENUM) return 0;
         module = item.target_module;
     }
     return 0;
@@ -1379,7 +1425,9 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
     item->mangled = target->mangled;
     item->mlen = target->mlen;
     item->kind = target->kind;
-    item->target_module = target->kind == RS_MG_ITEM_MODULE
+    item->variant = target->variant;
+    item->variant_len = target->variant_len;
+    item->target_module = target->kind == RS_MG_ITEM_MODULE || target->kind == RS_MG_ITEM_ENUM
                               ? target->target_module
                               : -1;
     item->home_module = use->module;
@@ -1432,7 +1480,7 @@ static void mg_resolve_imports(RsModule *mod) {
             }
             if (rc == 0) continue;
             if (use->is_glob) {
-                if (target.kind != RS_MG_ITEM_MODULE) {
+                if (target.kind != RS_MG_ITEM_MODULE && target.kind != RS_MG_ITEM_ENUM) {
                     use->seg_count = 0; /* mark as hard error later */
                     snprintf(error, sizeof(error),
                              "cannot glob-import from a non-module item");
