@@ -174,6 +174,18 @@ static RsTypeKind infer_arg_type(const RsMonoCtx *ctx, const RsExpr *e, int *out
 
 
 
+/* Give lifted captures distinct names even when they shadow parameters. */
+static RsParam mono_capture_param(RsModule *mod, RsParam param, size_t index) {
+    size_t cap = param.name_len + 40;
+    char *name = (char *)rs_alloc(&mod->arena, cap);
+    int len = snprintf(name, cap, "__cf_cap_%zu_%.*s",
+                       index, (int)param.name_len, param.name);
+    param.name = name;
+    param.name_len = len > 0 ? (size_t)len : 0;
+    param.is_closure_capture = true;
+    return param;
+}
+
 static int mono_fn_ptr_type(RsModule *mod, const RsFn *cf) {
 
 
@@ -254,7 +266,7 @@ static int mono_fn_ptr_type(RsModule *mod, const RsFn *cf) {
 
 
 
-                cf->params[i].type, cf->params[i].struct_id, NULL, 0
+                cf->params[i].type, cf->params[i].struct_id, NULL, 0, RS_TY_INFER, -1
 
 
 
@@ -2330,7 +2342,7 @@ static void mono_push_pat_sym(RsMonoCtx *ctx, const char *name, size_t len,
 
 
 
-    ctx->syms[ctx->sym_count++] = (RsMonoSym){ name, len, ty, sid, NULL, 0 };
+    ctx->syms[ctx->sym_count++] = (RsMonoSym){ name, len, ty, sid, NULL, 0, RS_TY_INFER, -1 };
 
 
 
@@ -2846,7 +2858,7 @@ static RsTypeKind infer_closure_return(const RsMonoCtx *ctx, const RsExpr *arg,
 
 
 
-            cf->params[i].name, cf->params[i].name_len, pt, psid, NULL, 0
+            cf->params[i].name, cf->params[i].name_len, pt, psid, NULL, 0, RS_TY_INFER, -1
 
 
 
@@ -10290,11 +10302,11 @@ void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
                         if (rs_type_is_unresolved(have9) ||
                             rs_type_param_sid_index(impl9->trait_arg_sids[ak9]) >= 0) continue;
                         if (have9 != want9 ||
-                            (have9 == RS_TY_STRUCT || have9 == RS_TY_ENUM ||
-                             have9 == RS_TY_PTR || have9 == RS_TY_SLICE ||
-                             have9 == RS_TY_TUPLE || have9 == RS_TY_ARRAY ||
-                             have9 == RS_TY_DYN) &&
-                            impl9->trait_arg_sids[ak9] != wsid9) { args_ok9 = false; break; }
+                            ((have9 == RS_TY_STRUCT || have9 == RS_TY_ENUM ||
+                              have9 == RS_TY_PTR || have9 == RS_TY_SLICE ||
+                              have9 == RS_TY_TUPLE || have9 == RS_TY_ARRAY ||
+                              have9 == RS_TY_DYN) &&
+                             impl9->trait_arg_sids[ak9] != wsid9)) { args_ok9 = false; break; }
                     }
                 }
                 if (!args_ok9) continue;
@@ -10491,11 +10503,11 @@ void rs_solve_bound_params(RsModule *mod, const RsTypeParam *tps,
                             rs_type_param_sid_index(impl9->trait_arg_sids[ak9]) >= 0)
                             continue;
                         if (have9 != want9 ||
-                            (have9 == RS_TY_STRUCT || have9 == RS_TY_ENUM ||
-                             have9 == RS_TY_PTR || have9 == RS_TY_SLICE ||
-                             have9 == RS_TY_TUPLE || have9 == RS_TY_ARRAY ||
-                             have9 == RS_TY_DYN) &&
-                            impl9->trait_arg_sids[ak9] != wsid9) { args_ok9 = false; break; }
+                            ((have9 == RS_TY_STRUCT || have9 == RS_TY_ENUM ||
+                              have9 == RS_TY_PTR || have9 == RS_TY_SLICE ||
+                              have9 == RS_TY_TUPLE || have9 == RS_TY_ARRAY ||
+                              have9 == RS_TY_DYN) &&
+                             impl9->trait_arg_sids[ak9] != wsid9)) { args_ok9 = false; break; }
                     }
                 }
                 if (!args_ok9) continue;
@@ -12211,7 +12223,7 @@ static void infer_closure_block(const RsModule *mod, const RsBlock *blk,
 
 
 
-static void infer_closure_params_from_host(const RsModule *mod, RsFn *cf,
+static void infer_closure_params_from_host(RsModule *mod, RsFn *cf,
 
 
 
@@ -15289,75 +15301,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        RsParam pp = caps[ci];
-
-
-
-                        bool dup_param = false;
-
-
-
-                        for (size_t j = 0; j < inst.param_count; j++) {
-
-
-
-                            if (inst.params[j].name_len == pp.name_len &&
-
-
-
-                                !memcmp(inst.params[j].name, pp.name, pp.name_len)) {
-
-
-
-                                dup_param = true;
-
-
-
-                                break;
-
-
-
-                            }
-
-
-
-                        }
-
-
-
-                        if (1) {
-
-
-
-                            size_t cap_len = pp.name_len + 40;
-
-
-
-                            char *un = (char *)rs_alloc(&ctx->mod->arena, cap_len + 1);
-
-
-
-                            int unlen = snprintf(un, cap_len + 1, "__cf_cap_%zu_%.*s",
-
-
-
-                                                 ci, (int)pp.name_len, pp.name);
-
-
-
-                            pp.name = un;
-
-
-
-                            pp.name_len = unlen > 0 ? (size_t)unlen : 0;
-
-
-
-                        }
-
-
-
-                        pp.is_closure_capture = true;
+                        RsParam pp = mono_capture_param(ctx->mod, caps[ci], ci);
 
 
 
@@ -18084,75 +18028,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
 
 
 
-                        RsParam pp = caps[ci];
-
-
-
-                        bool dup = false;
-
-
-
-                        for (size_t j = 0; j < inst.param_count; j++) {
-
-
-
-                            if (inst.params[j].name_len == pp.name_len &&
-
-
-
-                                !memcmp(inst.params[j].name, pp.name, pp.name_len)) {
-
-
-
-                                dup = true;
-
-
-
-                                break;
-
-
-
-                            }
-
-
-
-                        }
-
-
-
-                        if (1) {
-
-
-
-                            size_t cap_len = pp.name_len + 40;
-
-
-
-                            char *un = (char *)rs_alloc(&ctx->mod->arena, cap_len + 1);
-
-
-
-                            int unlen = snprintf(un, cap_len + 1, "__cf_cap_%zu_%.*s",
-
-
-
-                                                 ci, (int)pp.name_len, pp.name);
-
-
-
-                            pp.name = un;
-
-
-
-                            pp.name_len = unlen > 0 ? (size_t)unlen : 0;
-
-
-
-                        }
-
-
-
-                        pp.is_closure_capture = true;
+                        RsParam pp = mono_capture_param(ctx->mod, caps[ci], ci);
 
 
 
@@ -18951,7 +18827,7 @@ void rs_mono_functions_from(RsModule *mod, size_t start) {
 
                     ctx.syms[ctx.sym_count++] = (RsMonoSym){
 
-                        p->name, p->name_len, sty9, ssid9, NULL, 0
+                        p->name, p->name_len, sty9, ssid9, NULL, 0, RS_TY_INFER, -1
 
                     };
                 }
@@ -19161,7 +19037,7 @@ void rs_mono_module(RsModule *mod) {
                         sty9 = RS_TY_PTR;
                     }
 
-                    ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, sty9, ssid9, NULL, 0 };
+                    ctx.syms[ctx.sym_count++] = (RsMonoSym){ p->name, p->name_len, sty9, ssid9, NULL, 0, RS_TY_INFER, -1 };
                 }
 
 

@@ -1060,7 +1060,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
          * trait template with the fat pair as `self`. The trait-path
          * requirement keeps inherent assoc calls (`Outer::new(&x)`)
          * on the normal invoke path even when an argument is &dyn. */
-        const RsExpr *a0e = e->u.path.args.items[0];
+        RsExpr *a0e = e->u.path.args.items[0];
         Type a0t = expr_type(a0e);
         bool dyn_arg = a0t.kind == RS_TY_DYN ||
             (a0t.kind == RS_TY_PTR && a0t.id >= 0 &&
@@ -1453,7 +1453,7 @@ static Value path_expr(Lower *l, const RsExpr *e) {
         }
         if (cfid9 >= 0)
             store(scalar(RS_TY_U64), mem, 8, num((uint64_t)cfid9 + 1));
-            temp_unregister(l, val.w);
+        temp_unregister(l, val.w);
         Wire dest = frame(l, t);
         store(scalar(RS_TY_PTR), dest, 0, mem);
         return value(t, dest);
@@ -3102,8 +3102,8 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
             const RsPtrDef *pd = &l->mod->ptrs[a.type.id];
             if (pd->elem_type != RS_TY_STRUCT || pd->elem_struct_id < 0 ||
                 (size_t)pd->elem_struct_id >= l->mod->struct_count ||
-                !lower_vec_info(l, type(RS_TY_STRUCT, pd->elem_struct_id), &et) &&
-                                !vec_placeholder_elem(l, e, list, type(RS_TY_STRUCT, pd->elem_struct_id), &et))
+                (!lower_vec_info(l, type(RS_TY_STRUCT, pd->elem_struct_id), &et) &&
+                 !vec_placeholder_elem(l, e, list, type(RS_TY_STRUCT, pd->elem_struct_id), &et)))
                 return unit();
         } else if (!vec_placeholder_elem(l, e, list, a.type, &et)) {
             return unit();
@@ -6130,9 +6130,8 @@ static Value method(Lower *l, const RsExpr *e) {
 
         }
 
-        if (is_args9 && (ml9 == 3 && memcmp(mn9, "len", 3) == 0 ||
-
-                         ml9 == 5 && memcmp(mn9, "count", 5) == 0)) {
+        if (is_args9 && ((ml9 == 3 && memcmp(mn9, "len", 3) == 0) ||
+                         (ml9 == 5 && memcmp(mn9, "count", 5) == 0))) {
 
             Wire cell9 = load(scalar(RS_TY_PTR), a.w, 0);
 
@@ -6409,9 +6408,8 @@ static Value method(Lower *l, const RsExpr *e) {
 
         }
 
-        if (is_out9 && (ml9 == 5 && memcmp(mn9, "write", 5) == 0 ||
-
-                        ml9 == 9 && memcmp(mn9, "write_all", 9) == 0) &&
+        if (is_out9 && ((ml9 == 5 && memcmp(mn9, "write", 5) == 0) ||
+                        (ml9 == 9 && memcmp(mn9, "write_all", 9) == 0)) &&
 
             list->count >= 1) {
 
@@ -9541,8 +9539,9 @@ if (!list->count &&
              * than NULL. */
             Wire dest = frame(l, rt);
             store(scalar(RS_TY_PTR), dest, 0, literal("", 1));
-        if (rt.id >= 0 && (size_t)rt.id < l->mod->struct_count && l->mod->structs[rt.id].field_count >= 2)
-            store(scalar(RS_TY_USIZE), dest, 8, num(0));
+            if (rt.id >= 0 && (size_t)rt.id < l->mod->struct_count &&
+                l->mod->structs[rt.id].field_count >= 2)
+                store(scalar(RS_TY_USIZE), dest, 8, num(0));
             return value(rt, dest);
         }
     }

@@ -789,13 +789,13 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
             RsExpr *wexpr = e->u.call.args.items[0];
             Wire raw_addr = WIRE_NONE;
             if (wexpr->kind == RS_EXPR_VAR && !wexpr->constant) {
-                int bi = wexpr->binding;
-                bool ok = bi >= 0 && bi < l->count &&
+                unsigned bi = wexpr->binding;
+                bool ok = bi < l->count &&
                           l->local_name_lens[bi] == wexpr->u.var.len &&
                           memcmp(l->local_names[bi], wexpr->u.var.name,
                                  wexpr->u.var.len) == 0;
                 if (!ok) {
-                    for (int li2 = (int)l->count; li2 > 0; li2--) {
+                    for (unsigned li2 = l->count; li2 > 0; li2--) {
                         if (l->local_name_lens[li2 - 1] == wexpr->u.var.len &&
                             memcmp(l->local_names[li2 - 1], wexpr->u.var.name,
                                    wexpr->u.var.len) == 0) {
@@ -804,7 +804,7 @@ static Value fixed_point(Lower *l, const RsExpr *e) {
                         }
                     }
                 }
-                if (bi >= 0 && bi < l->count && l->locals[bi].memory &&
+                if (bi < l->count && l->locals[bi].memory &&
                     rs_type_is_unresolved(l->locals[bi].value.type.kind))
                     raw_addr = l->locals[bi].value.w;
             }

@@ -142,7 +142,7 @@ static bool ts_package_path(char *candidate, int n, CfStr entry, CfStr spec, cha
     if (!package_segments(entry) || memchr(entry.ptr, '\\', entry.len))
         ts_die(line, "invalid package entry for '%.*s'", CF_STR_FMT(spec));
     int added = snprintf(candidate + n, PATH_MAX - n, "/%.*s", CF_STR_FMT(entry));
-    if (added < 0 || (size_t)added >= PATH_MAX - n)
+    if (added < 0 || added >= PATH_MAX - n)
         ts_die(line, "package path is too long");
     return ts_source_path(candidate, out, line, true);
 }

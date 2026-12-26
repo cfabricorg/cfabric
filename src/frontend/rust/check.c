@@ -4,6 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Only provisional Rust checks may defer diagnostics. All other frontends
+ * depend on the shared diagnostic functions never returning. */
+static bool s_suppress_errors;
+
+static void rs_check_error_at(int line, int column, const char *fmt, ...) {
+    if (s_suppress_errors) return;
+    va_list ap;
+    va_start(ap, fmt);
+    cf_micro_diag_v_error_at(line, column, fmt, ap);
+    va_end(ap);
+}
+
 static int s_ctor_module_id = -1;
 static const char *s_ctor_source_path = NULL;
 static const char *s_ctor_source = NULL;
@@ -1694,7 +1706,7 @@ static bool check_simd_intrinsic(RsCheckCtx *ctx, RsExpr *e) {
     for (size_t i = 0; i < e->u.call.args.count; i++)
         check_expr(ctx, e->u.call.args.items[i]);
     if (e->u.call.args.count != argc)
-        cf_micro_diag_error_at(e->span.line, e->span.col,
+        rs_check_error_at(e->span.line, e->span.col,
                                "intrinsic '%.*s' expects %zu argument(s), got %zu",
                                (int)nl, n, argc, e->u.call.args.count);
     if (rk == RS_TY_STRUCT) {
@@ -2025,7 +2037,7 @@ static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
                                         RsFieldInit *fields, size_t count,
                                         RsSpan span, bool bind_mut) {
     if (sid < 0 || (size_t)sid >= ctx->mod->struct_count) {
-        cf_micro_diag_error_at(span.line, span.col, "invalid struct pattern");
+        rs_check_error_at(span.line, span.col, "invalid struct pattern");
         return;
     }
     const RsStructDef *psd = &ctx->mod->structs[sid];
@@ -2033,7 +2045,7 @@ static void check_struct_pattern_fields(RsCheckCtx *ctx, int sid,
         RsFieldInit *pf = &fields[fi];
         int fid = find_pattern_field(ctx->mod, sid, pf->name, pf->name_len);
         if (fid < 0)
-            cf_micro_diag_error_at(pf->span.line, pf->span.col,
+            rs_check_error_at(pf->span.line, pf->span.col,
                                    "struct '%.*s' has no field '%.*s'",
                                    (int)psd->name_len, psd->name,
                                    (int)pf->name_len, pf->name);
@@ -2258,7 +2270,7 @@ static void check_pattern_value_mut(RsCheckCtx *ctx, RsTypeKind ty, int sid,
         const RsEnumDef *ed = &ctx->mod->enums[sid];
         int vid = rs_find_enum_variant(ed, pat->u.path.member, pat->u.path.member_len);
         if (vid < 0) {
-            cf_micro_diag_error_at(pat->span.line, pat->span.col,
+            rs_check_error_at(pat->span.line, pat->span.col,
                                    "enum '%.*s' has no variant '%.*s'",
                                    (int)ed->name_len, ed->name,
                                    (int)pat->u.path.member_len, pat->u.path.member);
@@ -2367,7 +2379,7 @@ static void check_index(RsCheckCtx *ctx, RsExpr *e) {
                     e->type == RS_TY_STRUCT || e->type == RS_TY_ENUM ||
                     e->type == RS_TY_PTR;
     if (!index_ok)
-        cf_micro_diag_error_at(e->span.line, e->span.col, "expected integer index");
+        rs_check_error_at(e->span.line, e->span.col, "expected integer index");
 }
 
 static const RsFn *find_op_fn(RsCheckCtx *ctx, int struct_id,
@@ -5265,7 +5277,7 @@ static void resolve_trait_call(RsCheckCtx *ctx, RsExpr *e) {
         }
     }
     if (!method || !e->u.call.args.count)
-        cf_micro_diag_error_at(e->span.line, e->span.col, "expected generic trait method with receiver");
+        rs_check_error_at(e->span.line, e->span.col, "expected generic trait method with receiver");
     if (!method->has_receiver) {
         RsTypeKind arg0 = e->u.call.trait_arg;
         if (e->u.call.trait_param && ctx->fn)
@@ -5306,14 +5318,14 @@ static void resolve_trait_call(RsCheckCtx *ctx, RsExpr *e) {
             e->u.call.trait_name = NULL;
             return;
         }
-        cf_micro_diag_error_at(e->span.line, e->span.col,
+        rs_check_error_at(e->span.line, e->span.col,
                                "expected generic trait method with receiver");
     }
     RsTypeKind arg = e->u.call.trait_arg;
     if (e->u.call.trait_param && ctx->fn)
         arg = ctx->fn->substitutions[e->u.call.trait_param - 1];
     if (arg < RS_TY_BOOL || arg > RS_TY_F128)
-        cf_micro_diag_error_at(e->span.line, e->span.col, "expected scalar trait argument");
+        rs_check_error_at(e->span.line, e->span.col, "expected scalar trait argument");
     const RsExpr *recv = e->u.call.args.items[0];
     while (recv && recv->kind == RS_EXPR_BORROW)
         recv = recv->u.borrow.expr;
@@ -5430,15 +5442,14 @@ static void resolve_trait_call(RsCheckCtx *ctx, RsExpr *e) {
         }
     }
     if (td)
-        cf_micro_diag_error_at(e->span.line, e->span.col,
+        rs_check_error_at(e->span.line, e->span.col,
                                "no implementation of %.*s<%s> for %.*s",
                                (int)td->name_len, td->name, rs_type_name(arg), (int)len, name);
 }
 
-static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
-
-
-    if (!e) return;
+/* Keep the two large parts of expression checking in separate functions
+ * so each fits the per-function node limit when self-hosting. */
+static void check_value_expr(RsCheckCtx *ctx, RsExpr *e) {
     switch (e->kind) {
     case RS_EXPR_INT:
         if (e->type == RS_TY_INFER)
@@ -5863,7 +5874,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     break;
                 }
             }
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "undefined variable '%.*s'",
                                    (int)e->u.var.len, e->u.var.name);
             if (!s) break;
@@ -6220,7 +6231,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsDynDef *dd = &ctx->mod->dyns[e->u.cast.target_struct_id];
             if (rs_find_trait(ctx->mod, dd->trait_name, dd->trait_len) < 0 &&
                 !is_builtin_trait_name_mangled(dd->trait_name, dd->trait_len)) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "unknown trait '%.*s' in dyn Trait",
                                        (int)dd->trait_len, dd->trait_name);
             }
@@ -6901,7 +6912,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (fn->inferred_ret && !fn->checked && !defer_closure)
                 check_fn_once(ctx->mod, (RsFn *)fn);
             if (e->u.call.args.count != fn->param_count) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "function '%.*s' expects %zu argument(s), got %zu",
                                        (int)fn->name_len, fn->name,
                                        fn->param_count, e->u.call.args.count);
@@ -7343,7 +7354,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 const RsPtrDef *fpd9 = NULL;
                 const RsDynDef *dd9 = NULL;
                 RsTypeKind sret9 = RS_TY_INFER;
-                int sret_sid9 = -1;
                 size_t sargc9 = 0;
                 RsTypeKind sargs9[8];
                 int sarg_sids9[8];
@@ -7352,7 +7362,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     ctx->mod->ptrs[sym->struct_id].is_fn) {
                     fpd9 = &ctx->mod->ptrs[sym->struct_id];
                     sret9 = fpd9->fn_ret_type;
-                    sret_sid9 = fpd9->fn_ret_sid;
                     sargc9 = fpd9->fn_arg_count;
                     for (size_t ai9 = 0; ai9 < sargc9 && ai9 < 8; ai9++) {
                         sargs9[ai9] = fpd9->fn_arg_types[ai9];
@@ -7363,7 +7372,6 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                            ctx->mod->dyns[sym->struct_id].is_fn) {
                     dd9 = &ctx->mod->dyns[sym->struct_id];
                     sret9 = dd9->fn_ret_type;
-                    sret_sid9 = dd9->fn_ret_sid;
                     sargc9 = dd9->fn_arg_count;
                     for (size_t ai9 = 0; ai9 < sargc9 && ai9 < 8; ai9++) {
                         sargs9[ai9] = dd9->fn_arg_types[ai9];
@@ -8038,7 +8046,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                        (nl == 15 && memcmp(n, "cfrt_fiber_done", 15) == 0)) {
                 e->type = RS_TY_I32;
             } else {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "unknown cfrt runtime function '%.*s'",
                                        (int)nl, n);
             }
@@ -8191,18 +8199,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
             if (ctx->fn)
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "undefined function '%.*s' in '%.*s'",
                                        (int)e->u.call.name_len, e->u.call.name,
                                        (int)ctx->fn->name_len, ctx->fn->name);
             else
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "undefined function '%.*s' in constant '%.*s'",
                                        (int)e->u.call.name_len, e->u.call.name,
                                        (int)ctx->const_name_len, ctx->const_name ? ctx->const_name : "");
         } else {
             if (e->u.call.args.count != 2)
-                cf_micro_diag_error_at(e->span.line, e->span.col, "fixed-point helper expects 2 arguments");
+                rs_check_error_at(e->span.line, e->span.col, "fixed-point helper expects 2 arguments");
             e->type = e->u.call.name_len == 13 ? RS_TY_I32 : RS_TY_I16;
         }
         break;
@@ -8273,7 +8281,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         int sid = e->u.struct_lit.struct_id;
         if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
             ctx->mod->structs[sid].is_union && e->u.struct_lit.field_count != 1)
-            cf_micro_diag_error_at(e->span.line, e->span.col, "union requires exactly one field");
+            rs_check_error_at(e->span.line, e->span.col, "union requires exactly one field");
         if (sid >= 0 && (size_t)sid < ctx->mod->struct_count) {
             const RsStructDef *tpl = &ctx->mod->structs[sid];
             int tpl_sid = sid;
@@ -8414,7 +8422,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (fid < 0) {
                 const RsStructDef *sd2 = (sid >= 0 && (size_t)sid < ctx->mod->struct_count)
                                               ? &ctx->mod->structs[sid] : NULL;
-                cf_micro_diag_error_at(fi->span.line, fi->span.col,
+                rs_check_error_at(fi->span.line, fi->span.col,
                                        "struct '%.*s' has no field '%.*s' (sid=%d fields=%zu first=%.*s)",
                                        (int)e->u.struct_lit.name_len, e->u.struct_lit.name,
                                        (int)fi->name_len, fi->name, sid,
@@ -8512,7 +8520,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         }
         if (sid >= 0 && (size_t)sid < ctx->mod->struct_count &&
             ctx->mod->structs[sid].is_union && !ctx->unsafe_context)
-            cf_micro_diag_error_at(e->span.line, e->span.col, "union read requires unsafe block");
+            rs_check_error_at(e->span.line, e->span.col, "union read requires unsafe block");
         int fid = -1;
         for (int _fdepth = 0; _fdepth < 8; _fdepth++) {
             int _sid_before = sid;
@@ -8632,7 +8640,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (fid < 0) {
             const RsStructDef *sd = (sid >= 0 && (size_t)sid < ctx->mod->struct_count)
                                         ? &ctx->mod->structs[sid] : NULL;
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "struct '%.*s' has no field '%.*s'",
                                    sd ? (int)sd->name_len : 0, sd ? sd->name : "",
                                    (int)e->u.field.name_len, e->u.field.name);
@@ -8672,7 +8680,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (!rs_type_is_unresolved(aety)) {
                 for (size_t i = 0; i < e->u.array_lit.elems.count; i++) {
-                    const RsExpr *el = e->u.array_lit.elems.items[i];
+                    RsExpr *el = e->u.array_lit.elems.items[i];
                     if (el->type != aety || el->struct_id != aesid) {
                         contextualize_expr(ctx->mod, el, aety, aesid);
                         check_expr(ctx, el);
@@ -8764,7 +8772,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                  * &one() : &i32) must win over an earlier literal
                  * element (&1), or fetches read at the wrong width. */
                 for (size_t i = 0; i < e->u.vec_lit.elems.count; i++) {
-                    const RsExpr *el = e->u.vec_lit.elems.items[i];
+                    RsExpr *el = e->u.vec_lit.elems.items[i];
                     check_expr(ctx, el);
                     if (rs_type_is_unresolved(el->type)) continue;
                     bool lit_default =
@@ -8781,7 +8789,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 }
             }
             for (size_t i = 0; i < e->u.vec_lit.elems.count; i++) {
-                const RsExpr *el = e->u.vec_lit.elems.items[i];
+                RsExpr *el = e->u.vec_lit.elems.items[i];
                 if (!rs_type_is_unresolved(ety))
                     contextualize_expr(ctx->mod, el, ety, esid);
                 check_expr(ctx, el);
@@ -9140,7 +9148,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 e->struct_id = -1;
                 break;
             }
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "indexing non-array/slice value");
         }
         if (!e->u.index.is_range &&
@@ -9404,7 +9412,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
                                            e->u.path.member, e->u.path.member_len);
             if (vid < 0) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "enum '%.*s' has no variant '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
@@ -9413,7 +9421,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (!ev->is_struct_variant || ev->payload_type != RS_TY_STRUCT ||
                 ev->payload_struct_id < 0 ||
                 (size_t)ev->payload_struct_id >= ctx->mod->struct_count) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "enum variant '%.*s::%.*s' is not a struct variant",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
@@ -9430,7 +9438,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     }
                 }
                 if (fid < 0) {
-                    cf_micro_diag_error_at(fi->span.line, fi->span.col,
+                    rs_check_error_at(fi->span.line, fi->span.col,
                                            "variant '%.*s::%.*s' has no field '%.*s'",
                                            (int)e->u.path.type_len, e->u.path.type_name,
                                            (int)e->u.path.member_len, e->u.path.member,
@@ -9657,7 +9665,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     *e = *d;
                     break;
                 }
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "trait '%.*s' has no method '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
@@ -9665,7 +9673,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (e->u.path.is_call) {
                 if (e->u.path.args.count != sig->param_count) {
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "function '%.*s::%.*s' expects %zu argument(s), got %zu",
                                            (int)e->u.path.type_len, e->u.path.type_name,
                                            (int)e->u.path.member_len, e->u.path.member,
@@ -10043,14 +10051,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 RsTypeKind ev_payload_ty = ev->payload_type;
                 int ev_payload_sid = ev->payload_struct_id;
                 if (!ev_payload) {
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "enum variant '%.*s::%.*s' takes no payload",
                                            (int)e->u.path.type_len, e->u.path.type_name,
                                            (int)e->u.path.member_len, e->u.path.member);
                 }
                 size_t expected = ev->field_count > 1 ? ev->field_count : 1;
                 if (e->u.path.args.count != expected) {
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "enum variant '%.*s::%.*s' expects %zu payload argument(s), got %zu",
                                            (int)e->u.path.type_len, e->u.path.type_name,
                                            (int)e->u.path.member_len, e->u.path.member,
@@ -10660,7 +10668,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     ctpl = rs_find_struct(ctx->mod, e->u.path.type_name, e->u.path.type_len);
                 int csid = ctpl >= 0 ? rs_intern_generic_struct1(ctx->mod, ctpl, aty, asid, e->span) : -1;
                 if (csid < 0)
-                    cf_micro_diag_error_at(e->span.line, e->span.col, "Cell prelude type is unavailable");
+                    rs_check_error_at(e->span.line, e->span.col, "Cell prelude type is unavailable");
                 e->type = RS_TY_STRUCT;
                 e->struct_id = csid;
                 break;
@@ -10856,7 +10864,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                : rs_find_struct(ctx->mod, e->u.path.type_name,
                                                 e->u.path.type_len);
                 if (bsid < 0)
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "Box prelude type is unavailable");
                 e->type = RS_TY_STRUCT;
                 e->struct_id = bsid;
@@ -10869,7 +10877,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 check_expr(ctx, arg);
                 if (arg->type != RS_TY_STRUCT || arg->struct_id < 0 ||
                     (size_t)arg->struct_id >= ctx->mod->struct_count)
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "Box::into_raw expects a Box");
                 const RsStructField *hf = &ctx->mod->structs[arg->struct_id].fields[0];
                 RsTypeKind elem_ty = hf->elem_type;
@@ -11040,14 +11048,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 check_expr(ctx, arg);
                 if (arg->type != RS_TY_PTR || arg->struct_id < 0 ||
                     (size_t)arg->struct_id >= ctx->mod->ptr_count)
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "Box::from_raw expects a raw pointer");
                 const RsPtrDef *pd = &ctx->mod->ptrs[arg->struct_id];
                 int box_tpl = rs_find_struct(ctx->mod, "Box", 3);
                 int bsid = rs_intern_generic_struct1(ctx->mod, box_tpl, pd->elem_type,
                                                      pd->elem_struct_id, e->span);
                 if (bsid < 0)
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "Box prelude type is unavailable");
                 RsFieldInit *fi = (RsFieldInit *)rs_alloc(&ctx->mod->arena,
                                                            sizeof(RsFieldInit));
@@ -11549,14 +11557,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->span = sp;
                     break;
                 }
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "undefined associated function '%.*s::%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
                 break;
             }
             if (e->u.path.args.count != fn->param_count) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "function '%.*s::%.*s' expects %zu argument(s), got %zu",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member,
@@ -11896,7 +11904,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->struct_id = -1;
                     break;
                 }
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "unknown enum '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name);
             }
@@ -11915,7 +11923,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->struct_id = -1;
                     break;
                 }
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "enum '%.*s' has no variant '%.*s'",
                                        (int)e->u.path.type_len, e->u.path.type_name,
                                        (int)e->u.path.member_len, e->u.path.member);
@@ -11993,7 +12001,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         if (peid >= 0) {
                             RsTypeKind subject = e->u.match_expr.subject->type;
                             if (subject >= RS_TY_BOOL && subject <= RS_TY_F128)
-                                cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                                rs_check_error_at(pat->lo->span.line, pat->lo->span.col,
                                                        "expected enum subject for variant pattern");
                             check_pattern_value_mut(ctx, RS_TY_ENUM, peid, pat->lo, subject_mut);
                             pat_done = true;
@@ -12085,7 +12093,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                             ctx->mod, ev->payload_struct_id,
                                             pf->name, pf->name_len);
                                         if (fid < 0)
-                                            cf_micro_diag_error_at(pf->span.line, pf->span.col,
+                                            rs_check_error_at(pf->span.line, pf->span.col,
                                                                    "variant '%.*s' has no field '%.*s'",
                                                                    (int)pat->lo->u.path.member_len,
                                                                    pat->lo->u.path.member,
@@ -12107,7 +12115,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                             !rs_name_eq(el->u.var.name, el->u.var.len, "_")) {
                                             const RsSym *old = find_sym(ctx, el->u.var.name, el->u.var.len);
                                             if (old && old >= ctx->syms + first)
-                                                cf_micro_diag_error_at(el->span.line, el->span.col,
+                                                rs_check_error_at(el->span.line, el->span.col,
                                                                        "duplicate enum field binding");
                                         }
                                         if (ai >= psd->field_count) continue;
@@ -12116,7 +12124,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                     }
                                     if (rest ? args->count - 1 > psd->field_count
                                              : args->count != psd->field_count)
-                                        cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                                        rs_check_error_at(pat->lo->span.line, pat->lo->span.col,
                                                                "wrong number of enum fields");
                                 }
                             } else if (ev->has_payload && pat->lo->u.path.is_call &&
@@ -12159,14 +12167,14 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             /* Already handled as an approximate enum pattern. */
                         } else {
                         if (eid < 0) {
-                            cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                            rs_check_error_at(pat->lo->span.line, pat->lo->span.col,
                                                    "unknown enum '%.*s'",
                                                    (int)pat->lo->u.path.type_len, pat->lo->u.path.type_name);
                         }
                         int vid = rs_find_enum_variant(&ctx->mod->enums[eid],
                                                        pat->lo->u.path.member, pat->lo->u.path.member_len);
                         if (vid < 0) {
-                            cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                            rs_check_error_at(pat->lo->span.line, pat->lo->span.col,
                                                    "enum '%.*s' has no variant '%.*s'",
                                                    (int)pat->lo->u.path.type_len, pat->lo->u.path.type_name,
                                                    (int)pat->lo->u.path.member_len, pat->lo->u.path.member);
@@ -12241,7 +12249,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             RsFieldInit *pf = &pat->lo->u.struct_lit.fields[fi];
                             int fid = find_pattern_field(ctx->mod, psid, pf->name, pf->name_len);
                             if (fid < 0)
-                                cf_micro_diag_error_at(pf->span.line, pf->span.col,
+                                rs_check_error_at(pf->span.line, pf->span.col,
                                                        "struct '%.*s' has no field '%.*s'",
                                                        (int)psd->name_len, psd->name,
                                                        (int)pf->name_len, pf->name);
@@ -12356,7 +12364,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (!has_wild && !saw_foreign_path) {
                 for (size_t vi = 0; vi < ed->variant_count && vi < 64; vi++) {
                     if (!covered[vi]) {
-                        cf_micro_diag_error_at(e->span.line, e->span.col,
+                        rs_check_error_at(e->span.line, e->span.col,
                                                "non-exhaustive match on enum '%.*s': missing variant '%.*s'",
                                                (int)ed->name_len, ed->name,
                                                (int)ed->variants[vi].name_len,
@@ -12380,7 +12388,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 if (has_wild) break;
             }
             if (!has_wild && (!has_true || !has_false)) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "non-exhaustive match on bool: missing '%s'",
                                        !has_true ? "true" : "false");
             }
@@ -12438,9 +12446,18 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         e->array_inner_len = res_ainner;
         break;
     }
+    default:
+        break;
+    }
+}
+
+static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
+    if (!e) return;
+    switch (e->kind) {
+    default:
+        check_value_expr(ctx, e);
+        break;
     case RS_EXPR_METHOD_CALL: {
-
-
         {
             int saved_wmd9 = ctx->want_mut_deref;
             if (method_name_is_mutating(e->u.method_call.name,
@@ -12657,9 +12674,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         e->struct_id = inst9;
 
                     }
-                } else if (is_args9 && (ml9 == 3 && memcmp(mn9, "len", 3) == 0 ||
-
-                                          ml9 == 5 && memcmp(mn9, "count", 5) == 0)) {
+                } else if (is_args9 && ((ml9 == 3 && memcmp(mn9, "len", 3) == 0) ||
+                                          (ml9 == 5 && memcmp(mn9, "count", 5) == 0))) {
 
                     e->u.method_call.recv_is_ref = true;
 
@@ -12710,9 +12726,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     e->type = RS_TY_ENUM;
 
 
-                } else if (is_out9 && (ml9 == 5 && memcmp(mn9, "write", 5) == 0 ||
-
-                                        ml9 == 9 && memcmp(mn9, "write_all", 9) == 0)) {
+                } else if (is_out9 && ((ml9 == 5 && memcmp(mn9, "write", 5) == 0) ||
+                                        (ml9 == 9 && memcmp(mn9, "write_all", 9) == 0))) {
 
                     e->struct_id = find_or_intern_result_enum(ctx->mod, RS_TY_USIZE,
 
@@ -14776,7 +14791,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
             if (tid < 0) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "unknown trait '%.*s' in dyn Trait",
                                        (int)dd->trait_len, dd->trait_name);
             }
@@ -14846,7 +14861,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 if (handled) break;
             }
             if (!sig) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "trait '%.*s' has no method '%.*s'",
                                        (int)td->name_len, td->name, (int)ml, mn);
                 e->type = rs_type_unknown(ctx->mod, e->span,
@@ -14857,7 +14872,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 break;
             }
             if (e->u.method_call.args.count + 1 != sig->param_count) {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "method '%.*s' expects %zu argument(s), got %zu",
                                        (int)ml, mn,
                                        sig->param_count > 0 ? sig->param_count - 1 : 0,
@@ -14974,7 +14989,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         if (recv->type == RS_TY_SLICE && !ctx->mod->slices[recv->struct_id].is_mut &&
             ((e->u.method_call.name_len == 4 && !memcmp(e->u.method_call.name, "swap", 4)) ||
              (e->u.method_call.name_len == 10 && !memcmp(e->u.method_call.name, "as_mut_ptr", 10))))
-            cf_micro_diag_error_at(e->span.line, e->span.col, "expected mutable slice");
+            rs_check_error_at(e->span.line, e->span.col, "expected mutable slice");
     retry_slice_method:
         if (recv->type == RS_TY_SLICE &&
             e->u.method_call.args.count == 1 &&
@@ -17549,7 +17564,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
             if (sfn && sfn->param_count > 0) {
                 if (e->u.method_call.args.count + 1 != sfn->param_count) {
-                    cf_micro_diag_error_at(e->span.line, e->span.col,
+                    rs_check_error_at(e->span.line, e->span.col,
                                            "method 'str::%.*s' expects %zu argument(s), got %zu",
                                            (int)e->u.method_call.name_len,
                                            e->u.method_call.name,
@@ -18217,7 +18232,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
              * prefer the candidate whose return type matches the
              * expected result type recorded by contextualize. */
             bool cur_ok = fn->ret_type == e->type &&
-                (fn->ret_type != RS_TY_STRUCT && fn->ret_type != RS_TY_ENUM ||
+                ((fn->ret_type != RS_TY_STRUCT && fn->ret_type != RS_TY_ENUM) ||
                  fn->ret_struct_id == e->struct_id);
             if (!cur_ok) {
                 for (size_t fi9 = 0; fi9 < ctx->mod->fn_count; fi9++) {
@@ -18237,8 +18252,8 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                     if (!name_ok9)
                         continue;
                     if (cf9->ret_type == e->type &&
-                        (cf9->ret_type != RS_TY_STRUCT &&
-                         cf9->ret_type != RS_TY_ENUM ||
+                        ((cf9->ret_type != RS_TY_STRUCT &&
+                          cf9->ret_type != RS_TY_ENUM) ||
                          cf9->ret_struct_id == e->struct_id)) {
                         fn = cf9;
                         break;
@@ -18970,7 +18985,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             break;
         }
         if (e->u.method_call.args.count + 1 != fn->param_count) {
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "method '%.*s::%.*s' expects %zu argument(s), got %zu",
                                    (int)tlen, tname,
                                    (int)e->u.method_call.name_len, e->u.method_call.name,
@@ -19129,7 +19144,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         size_t ainners[RS_MAX_TUPLE];
         size_t n = e->u.tuple_lit.elems.count;
         if (n > RS_MAX_TUPLE) {
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "too many tuple elements (max %d)",
                                    RS_MAX_TUPLE);
         }
@@ -19179,7 +19194,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             const RsStructDef *sd = &ctx->mod->structs[sid];
             size_t idx = e->u.tuple_index.index;
             if (idx >= sd->field_count || sd->fields[idx].name[0] != '_') {
-                cf_micro_diag_error_at(e->span.line, e->span.col,
+                rs_check_error_at(e->span.line, e->span.col,
                                        "tuple index %zu out of range (len %zu)",
                                        idx, sd->field_count);
             }
@@ -19204,7 +19219,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         int tid = tidx_sid;
         const RsTupleDef *td = &ctx->mod->tuples[tid];
         if (e->u.tuple_index.index >= td->count) {
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "tuple index %zu out of range (len %zu)",
                                    e->u.tuple_index.index, td->count);
         }
@@ -19373,7 +19388,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             }
         }
         if (ok_vid < 0) {
-            cf_micro_diag_error_at(e->span.line, e->span.col,
+            rs_check_error_at(e->span.line, e->span.col,
                                    "enum '%.*s' has no payload variant for '?'",
                                    (int)ed->name_len, ed->name);
         }
@@ -19394,15 +19409,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             if (!param->is_ref || param->type != RS_TY_ARRAY) continue;
             const RsExpr *arg = args->items[i - first];
             if (arg->kind != RS_EXPR_BORROW || (param->is_mut && !arg->u.borrow.is_mut))
-                cf_micro_diag_error_at(arg->span.line, arg->span.col, "expected matching fixed array borrow");
+                rs_check_error_at(arg->span.line, arg->span.col, "expected matching fixed array borrow");
             const RsExpr *base = arg->u.borrow.expr;
             if (base->type != RS_TY_ARRAY || base->array_len != param->array_len ||
                 base->elem_type != param->elem_type || base->elem_struct_id != param->elem_struct_id)
-                cf_micro_diag_error_at(arg->span.line, arg->span.col, "fixed array reference type mismatch");
+                rs_check_error_at(arg->span.line, arg->span.col, "fixed array reference type mismatch");
         }
     }
     if (e->callee && e->callee->is_unsafe && !ctx->unsafe_context)
-        cf_micro_diag_error_at(e->span.line, e->span.col,
+        rs_check_error_at(e->span.line, e->span.col,
                                "call to unsafe function requires an unsafe block");
     if (e->type == RS_TY_SLICE && e->struct_id >= 0 &&
         (size_t)e->struct_id < ctx->mod->slice_count) {
@@ -19839,7 +19854,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                          ctx->mod->ptrs[sym->struct_id].is_mut);
                     if (!sym->is_mut && !indirect_mut &&
                         !check_expr_is_mut_place(ctx, tgt)) {
-                        cf_micro_diag_error_at(s->span.line, s->span.col,
+                        rs_check_error_at(s->span.line, s->span.col,
                                                "cannot assign to immutable variable '%.*s'",
                                                (int)root->u.var.len, root->u.var.name);
                     }
@@ -19874,7 +19889,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
             if (ptr->type == RS_TY_PTR &&
                 (ptr->struct_id < 0 || (size_t)ptr->struct_id >= ctx->mod->ptr_count ||
                  !ctx->mod->ptrs[ptr->struct_id].is_mut)) {
-                cf_micro_diag_error_at(s->span.line, s->span.col, "expected mutable pointer");
+                rs_check_error_at(s->span.line, s->span.col, "expected mutable pointer");
             }
             RsTypeKind vty = ptr->type;
             int vsid = ptr->struct_id;
@@ -19936,7 +19951,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 s->binding = (unsigned)gcid;
                 break;
             }
-            cf_micro_diag_error_at(s->span.line, s->span.col,
+            rs_check_error_at(s->span.line, s->span.col,
                                    "undefined variable '%.*s'",
                                    (int)s->u.assign_s.name_len, s->u.assign_s.name);
         }
@@ -19984,7 +19999,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                                      ctx->mod->slices[sym->struct_id].is_mut);
             if (!is_mut_slice_idx && !indirect_mut &&
                 (!sym->is_mut || (s->u.assign_s.index && sym->type == RS_TY_SLICE))) {
-                cf_micro_diag_error_at(s->span.line, s->span.col,
+                rs_check_error_at(s->span.line, s->span.col,
                                        "cannot assign to immutable variable '%.*s'",
                                        (int)s->u.assign_s.name_len, s->u.assign_s.name);
             }
@@ -19993,7 +20008,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         if (sym->struct_id >= 0 && (size_t)sym->struct_id < ctx->mod->struct_count &&
             ctx->mod->structs[sym->struct_id].is_union && !ctx->unsafe_context &&
             (s->u.assign_s.op != RS_ASSIGN_EQ || s->u.assign_s.index))
-            cf_micro_diag_error_at(s->span.line, s->span.col, "union read requires unsafe block");
+            rs_check_error_at(s->span.line, s->span.col, "union read requires unsafe block");
         bool assign_tuple_field = false;
         if (s->u.assign_s.field && sym->type == RS_TY_TUPLE &&
             sym->struct_id >= 0 && (size_t)sym->struct_id < ctx->mod->tuple_count) {
@@ -20034,7 +20049,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                     (size_t)ft_sid < ctx->mod->struct_count) {
                     assign_struct_id = ft_sid;
                 } else if (sym->type != RS_TY_STRUCT) {
-                    cf_micro_diag_error_at(s->span.line, s->span.col,
+                    rs_check_error_at(s->span.line, s->span.col,
                                            "field assignment on non-struct variable '%.*s'",
                                            (int)s->u.assign_s.name_len, s->u.assign_s.name);
                 }
@@ -20145,7 +20160,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 }
                 if (fid < 0) {
                     const RsStructDef *sd = &ctx->mod->structs[assign_struct_id];
-                    cf_micro_diag_error_at(s->span.line, s->span.col,
+                    rs_check_error_at(s->span.line, s->span.col,
                                            "struct '%.*s' has no field '%.*s'",
                                            (int)sd->name_len, sd->name,
                                            (int)s->u.assign_s.field_len, s->u.assign_s.field);
@@ -20229,7 +20244,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                 if (fty != RS_TY_ARRAY && fty != RS_TY_SLICE &&
                     !rs_type_is_unresolved(fty) && fty != RS_TY_PTR &&
                     fty != RS_TY_STRUCT) {
-                    cf_micro_diag_error_at(s->span.line, s->span.col,
+                    rs_check_error_at(s->span.line, s->span.col,
                                            "index assignment on non-array/slice field '%.*s'",
                                            (int)s->u.assign_s.field_len, s->u.assign_s.field);
                 }
@@ -20268,7 +20283,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
                     }
                 }
                 if (!deref_slice) {
-                    cf_micro_diag_error_at(s->span.line, s->span.col,
+                    rs_check_error_at(s->span.line, s->span.col,
                                            "index assignment on non-array/slice variable '%.*s'",
                                            (int)s->u.assign_s.name_len, s->u.assign_s.name);
                 }
@@ -20364,7 +20379,7 @@ static void check_stmt(RsCheckCtx *ctx, RsStmt *s) {
         break;
     case RS_STMT_RETURN:
         if (ctx->fn && ctx->fn->diverges)
-            cf_micro_diag_error_at(s->span.line, s->span.col, "return in diverging function");
+            rs_check_error_at(s->span.line, s->span.col, "return in diverging function");
         if (s->u.ret_expr) {
             if (ctx->fn)
                 contextualize_expr(ctx->mod, s->u.ret_expr,
@@ -20876,7 +20891,7 @@ static bool block_diverges(const RsBlock *block) {
     if (e->kind == RS_EXPR_MATCH) {
         if (!e->u.match_expr.arm_count) return false;
         for (size_t ai = 0; ai < e->u.match_expr.arm_count; ai++) {
-            const RsExpr *body = e->u.match_expr.arms[ai].body;
+            RsExpr *body = e->u.match_expr.arms[ai].body;
             bool arm_div = false;
             if (body) {
                 RsBlock wrap = {0};
@@ -20944,12 +20959,12 @@ static void check_fn_once(RsModule *mod, RsFn *fn) {
         contextualize_expr(mod, fn->body.tail, fn->ret_type,
                            fn->ret_struct_id);
     bool tmpl_suppress = fn->type_param_count > 0;
-    bool prev_suppress = cf_micro_diag_get_suppress();
-    if (tmpl_suppress) cf_micro_diag_set_suppress(true);
+    bool prev_suppress = s_suppress_errors;
+    if (tmpl_suppress) s_suppress_errors = true;
     check_block(&ctx, &fn->body);
-    if (tmpl_suppress) cf_micro_diag_set_suppress(prev_suppress);
+    if (tmpl_suppress) s_suppress_errors = prev_suppress;
     if (!tmpl_suppress && fn->diverges && !fn->extern_name && !block_diverges(&fn->body))
-        cf_micro_diag_error_at(fn->span.line, fn->span.col,
+        rs_check_error_at(fn->span.line, fn->span.col,
                                "cannot prove diverging function never returns");
     if (fn->inferred_ret) {
         bool keep_abstract_iter = fn->ret_type == RS_TY_STRUCT &&
@@ -21092,7 +21107,7 @@ static void check_trait_impls(RsModule *mod) {
             }
             if (is_builtin_any_trait_name(sn, sl)) continue;
             if (is_builtin_any_trait_name(suf, suflen)) continue;
-            cf_micro_diag_error_at(td2->span.line, td2->span.col,
+            rs_check_error_at(td2->span.line, td2->span.col,
                                    "unknown supertrait '%.*s'", (int)sl, sn);
         }
     }
@@ -21105,14 +21120,14 @@ static void check_trait_impls(RsModule *mod) {
             continue;
         int tid = rs_find_trait(mod, ti->trait_name, ti->trait_len);
         if (tid < 0) {
-            cf_micro_diag_error_at(ti->span.line, ti->span.col,
+            rs_check_error_at(ti->span.line, ti->span.col,
                                    "unknown trait '%.*s'",
                                    (int)ti->trait_len, ti->trait_name);
         }
         const RsTraitDef *td = &mod->traits[tid];
         if (ti->negative) continue;
         if (td->is_unsafe != ti->is_unsafe)
-            cf_micro_diag_error_at(ti->span.line, ti->span.col,
+            rs_check_error_at(ti->span.line, ti->span.col,
                                    td->is_unsafe ? "trait requires unsafe impl"
                                                  : "unexpected unsafe impl for safe trait");
         if (rs_parse_type_name(ti->type_name, ti->type_len) != RS_TY_INFER &&
@@ -21138,7 +21153,7 @@ static void check_trait_impls(RsModule *mod) {
                     !memcmp(other->trait_name, ti->trait_name, ti->trait_len) &&
                     other->type_len == ti->type_len &&
                     !memcmp(other->type_name, ti->type_name, ti->type_len))
-                    cf_micro_diag_error_at(ti->span.line, ti->span.col,
+                    rs_check_error_at(ti->span.line, ti->span.col,
                                            "duplicate generic trait implementation");
             }
         }
@@ -21190,7 +21205,7 @@ static void check_trait_impls(RsModule *mod) {
             if (is_generic_method) continue;
             if (!fn) {
                 if (sig->has_default_body) continue;
-                cf_micro_diag_error_at(ti->span.line, ti->span.col,
+                rs_check_error_at(ti->span.line, ti->span.col,
                                        "impl '%.*s' for '%.*s' is missing method '%.*s'",
                                        (int)ti->trait_len, ti->trait_name,
                                        (int)ti->type_len, ti->type_name,
@@ -21211,14 +21226,14 @@ static void check_trait_impls(RsModule *mod) {
                         matched_overload = true;
                 }
                 if (!matched_overload)
-                    cf_micro_diag_error_at(fn->span.line, fn->span.col, "trait return type mismatch");
+                    rs_check_error_at(fn->span.line, fn->span.col, "trait return type mismatch");
             }
             if (fn->is_unsafe != sig->is_unsafe)
-                cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                rs_check_error_at(fn->span.line, fn->span.col,
                                        "method '%.*s' safety differs from trait declaration",
                                        (int)sig->name_len, sig->name);
             if (fn->param_count != sig->param_count) {
-                cf_micro_diag_error_at(fn->span.line, fn->span.col,
+                rs_check_error_at(fn->span.line, fn->span.col,
                                        "method '%.*s::%.*s' has %zu parameter(s), trait '%.*s' expects %zu",
                                        (int)ti->type_len, ti->type_name,
                                        (int)sig->name_len, sig->name,
@@ -21293,7 +21308,8 @@ static void check_consumer_fns(RsModule *mod, int crate) {
     RsFn *fns_before = mod->fns;
     size_t structs_before = mod->struct_count;
     size_t enums_before = mod->enum_count;
-    cf_micro_diag_set_suppress(true);
+    bool prev_suppress = s_suppress_errors;
+    s_suppress_errors = true;
     for (int pass = 0; pass < 2; pass++) {
         for (size_t step = 0; step < fn_save; step++) {
             size_t idx = step;
@@ -21311,12 +21327,13 @@ static void check_consumer_fns(RsModule *mod, int crate) {
             check_fn_once(mod, fn);
         }
     }
-    cf_micro_diag_set_suppress(false);
+    s_suppress_errors = prev_suppress;
     mod->fn_count = fn_save;
     mod->trait_impl_count = ti_save;
 }
 
 void rs_check_module_begin(RsModule *mod) {
+    s_suppress_errors = false;
     reserve_fn_slots(mod, 16384);
     check_trait_impls(mod);
 }
@@ -21332,8 +21349,7 @@ void rs_check_crate(RsModule *mod, int crate) {
 }
 
 void rs_check_module(RsModule *mod) {
-    reserve_fn_slots(mod, 16384);
-    check_trait_impls(mod);
+    rs_check_module_begin(mod);
     check_consts_for_crate(mod, -1);
     check_fns_for_crate(mod, -1, 0);
     check_fns_for_crate(mod, -1, 1);

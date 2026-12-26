@@ -8908,7 +8908,7 @@ static RsExpr *parse_primary(RsParser *p) {
                      * for whichever alternative is taken. */
             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                 fn.params[i].name, fn.params[i].name_len,
-                fn.params[i].type, fn.params[i].struct_id, RS_TY_INFER, -1, false
+                fn.params[i].type, fn.params[i].struct_id, RS_TY_INFER, -1, false, false
             };
         }
         if (cur(p)->kind == RS_TOK_LBRACE) {
@@ -9373,7 +9373,7 @@ static RsExpr *parse_primary(RsParser *p) {
                             dup9 = true;
                     if (dup9) continue;
                     s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                        bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false
+                        bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false, false
                     };
                 }
             }
@@ -11758,7 +11758,7 @@ static void parse_push_pattern_locals_rec(RsParser *p, const RsExpr *pat,
             s_parse_local_count < 128)
             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                 pat->u.var.name, pat->u.var.len, ty, sid,
-                RS_TY_INFER, -1, pat->binding_mut
+                RS_TY_INFER, -1, pat->binding_mut, false
             };
         return;
     }
@@ -11828,7 +11828,7 @@ static void parse_push_pattern_locals_rec(RsParser *p, const RsExpr *pat,
     collect_pattern_bindings(pat, names, lens, muts, &count);
     for (size_t i = 0; i < count && s_parse_local_count < 128; i++)
         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-            names[i], lens[i], RS_TY_INFER, -1, RS_TY_INFER, -1, muts[i]
+            names[i], lens[i], RS_TY_INFER, -1, RS_TY_INFER, -1, muts[i], false
         };
 }
 static void parse_push_pattern_locals(RsParser *p, const RsExpr *pat,
@@ -12374,7 +12374,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             if (s_parse_local_count < 128) {
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                     ss->u.let_s.name, ss->u.let_s.name_len,
-                    ss->u.let_s.type, ss->u.let_s.struct_id, RS_TY_INFER, -1, false
+                    ss->u.let_s.type, ss->u.let_s.struct_id, RS_TY_INFER, -1, false, false
                 };
             }
             continue;
@@ -12445,7 +12445,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                         if (s_parse_local_count < 128) {
                             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                                 tls->u.let_s.name, tls->u.let_s.name_len,
-                                RS_TY_INFER, -1, RS_TY_INFER, -1, false
+                                RS_TY_INFER, -1, RS_TY_INFER, -1, false, false
                             };
                         }
                     } else {
@@ -12567,7 +12567,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                         rs_block_push(&p->mod->arena, blk, bs);
                         if (s_parse_local_count < 128) {
                             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                                bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false
+                                bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false, false
                             };
                         }
                     }
@@ -12633,7 +12633,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     rs_block_push(&p->mod->arena, blk, bs);
                     if (s_parse_local_count < 128) {
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                            bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false
+                            bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, false, false
                         };
                     }
                 }
@@ -12718,7 +12718,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                         rs_block_push(&p->mod->arena, blk, bs);
                         if (s_parse_local_count < 128) {
                             s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                                names[bi], lens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, muts[bi]
+                                names[bi], lens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1, muts[bi], false
                             };
                         }
                     }
@@ -12770,7 +12770,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     if (s_parse_local_count < 128) {
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                             s->u.let_s.name, s->u.let_s.name_len,
-                            s->u.let_s.type, s->u.let_s.struct_id, RS_TY_INFER, -1, false
+                            s->u.let_s.type, s->u.let_s.struct_id, RS_TY_INFER, -1, false, false
                         };
                     }
                     continue;
@@ -12791,7 +12791,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                     s->u.let_s.name, s->u.let_s.name_len,
                     s->u.let_s.type, s->u.let_s.struct_id,
-                    let_ety, let_esid, s->u.let_s.is_mut
+                    let_ety, let_esid, s->u.let_s.is_mut, false
                 };
             }
             rs_block_push(&p->mod->arena, blk, s);
@@ -13012,7 +13012,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 if (s_parse_local_count < 128)
                     s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                         var.text, var.text_len, RS_TY_INFER, -1, RS_TY_INFER, -1,
-                        false
+                        false, false
                     };
                 parse_block(p, &s->u.for_s.body);
                 s_parse_local_count = saved_for_locals;
@@ -13070,7 +13070,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     if (s_parse_local_count < 128)
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                             var.text, var.text_len, RS_TY_INFER, -1, RS_TY_INFER, -1,
-                            iter_item_mut
+                            iter_item_mut, false
                         };
                 } else if (for_pat) {
                     const char *pb_names[32];
@@ -13081,7 +13081,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                     for (size_t pi = 0; pi < pb_count && s_parse_local_count < 128; pi++)
                         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
                             pb_names[pi], pb_lens[pi], RS_TY_INFER, -1, RS_TY_INFER, -1,
-                            pb_muts[pi]
+                            pb_muts[pi], false
                         };
                 }
                 RsBlock parsed_body;
@@ -13147,7 +13147,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             size_t saved_for_locals = s_parse_local_count;
             if (s_parse_local_count < 128)
                 s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                    var.text, var.text_len, RS_TY_INFER, -1, RS_TY_INFER, -1, false
+                    var.text, var.text_len, RS_TY_INFER, -1, RS_TY_INFER, -1, false, false
                 };
             parse_block(p, &s->u.for_s.body);
             s_parse_local_count = saved_for_locals;
@@ -20612,7 +20612,7 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
             fn.params[i].name, fn.params[i].name_len,
             fn.params[i].type, fn.params[i].struct_id, RS_TY_INFER, -1,
-            fn.params[i].is_mut
+            fn.params[i].is_mut, false
         };
     }
     parse_block(p, &fn.body);
@@ -21517,6 +21517,14 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
     }
 }
+static RsTypeParam prelude_type_param(const char *name, bool has_default) {
+    return (RsTypeParam){
+        .name = name, .len = strlen(name), .has_default = has_default,
+        .default_sid = -1, .fn_ret_sid = -1, .iter_item_sid = -1,
+        .bound_output_sid = -1, .bound_self_sid = -1
+    };
+}
+
 static void register_prelude_struct(RsModule *mod, const char *name,
                                     size_t tp_count) {
     size_t len = strlen(name);
@@ -21527,11 +21535,11 @@ static void register_prelude_struct(RsModule *mod, const char *name,
     sd.name_len = len;
     sd.type_param_count = tp_count;
     if (tp_count >= 1)
-        sd.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        sd.type_params[0] = prelude_type_param("T", false);
     if (tp_count >= 2)
-        sd.type_params[1] = (RsTypeParam){ "V", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        sd.type_params[1] = prelude_type_param("V", false);
     if (tp_count >= 3)
-        sd.type_params[2] = (RsTypeParam){ "S", 1, NULL, 0, false, true, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        sd.type_params[2] = prelude_type_param("S", true);
     sd.field_count = (len == 6 && memcmp(name, "String", 6) == 0) ? 2 : 1;
     sd.fields = (RsStructField *)rs_alloc(&mod->arena, sizeof(RsStructField) * sd.field_count);
     memset(sd.fields, 0, sizeof(RsStructField) * sd.field_count);
@@ -21633,7 +21641,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&pd, 0, sizeof(pd));
         pd.name = "PhantomData";
         pd.name_len = 11;
-        pd.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        pd.type_params[0] = prelude_type_param("T", false);
         pd.type_param_count = 1;
         pd.field_count = 0;
         pd.derive_default = true;
@@ -21693,7 +21701,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&opt, 0, sizeof(opt));
         opt.name = "Option";
         opt.name_len = 6;
-        opt.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        opt.type_params[0] = prelude_type_param("T", false);
         opt.type_param_count = 1;
         opt.has_any_payload = true;
         opt.variant_count = 2;
@@ -21710,7 +21718,7 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&pol, 0, sizeof(pol));
         pol.name = "Poll";
         pol.name_len = 4;
-        pol.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        pol.type_params[0] = prelude_type_param("T", false);
         pol.type_param_count = 1;
         pol.has_any_payload = true;
         pol.variant_count = 2;
@@ -21727,8 +21735,8 @@ static void register_prelude_enums(RsModule *mod, const char *src) {
         memset(&res, 0, sizeof(res));
         res.name = "Result";
         res.name_len = 6;
-        res.type_params[0] = (RsTypeParam){ "T", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
-        res.type_params[1] = (RsTypeParam){ "E", 1, NULL, 0, false, false, RS_TY_INFER, -1, false, {0}, {0}, 0, RS_TY_INFER, -1, false, RS_TY_INFER, -1, {0}, {0}, 0, false, RS_TY_INFER, -1 };
+        res.type_params[0] = prelude_type_param("T", false);
+        res.type_params[1] = prelude_type_param("E", false);
         res.type_param_count = 2;
         res.has_any_payload = true;
         res.variant_count = 2;
