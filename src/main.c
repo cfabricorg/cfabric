@@ -36,6 +36,7 @@
 #endif
 
 static CfLanguage g_language = CF_LANG_AUTO;
+static bool g_native_objc;
 static bool g_verilog_tb = false;
 static const char *debug_path;
 static bool g_linker_force_system = false;
@@ -344,6 +345,7 @@ static void print_usage(void) {
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=objc            Compile Objective-C (.m or .objc) with Clang on macOS\n"
+        "  --objc-compiler=clang|cfabric  Select the macOS compiler (default clang)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
 #if CF_FRONTEND_RUBY
         "  --lang=ruby            Compile Ruby (.rb) directly to CFabric IR\n"
@@ -3111,6 +3113,20 @@ static int compile_objc(const char *source, const char *object) {
 #else
     if (g_cf.target_os != HOST_OS || g_cf.target_arch != HOST_ARCH)
         cf_die(0, "Objective-C requires the native macOS target");
+#if CF_FRONTEND_C
+    if (g_native_objc) {
+        g_cf.cli_flags |= CLI_HOSTED_OBJ;
+        if (cf_fabric_init() != 0) cf_die(0, "cannot initialize Objective-C frontend");
+        const char *text = cf_load_source(source);
+        if (!text) cf_die(0, "%s", g_cf.last_err);
+        g_cf.objc_mode = true;
+        cf_compile_pipeline(text);
+        g_cf.objc_mode = false;
+        return object ? write_hosted_object(object) : 0;
+    }
+#else
+    if (g_native_objc) cf_die(0, "native Objective-C requires the C frontend");
+#endif
     char defs[64][192];
     char **args = calloc(12 + 2 * (g_cf.inc_dir_count + g_cf.cli_def_count), sizeof(*args));
     if (!args) cf_die(0, "cannot allocate Objective-C compiler arguments");
@@ -4041,6 +4057,12 @@ static int run_cli(int argc, char **argv) {
             return 0;
         }
         if (frontend_option == CF_FRONTEND_HANDLED) continue;
+        if (!strncmp(a, "--objc-compiler=", 16)) {
+            if (!strcmp(a + 16, "cfabric")) g_native_objc = true;
+            else if (!strcmp(a + 16, "clang")) g_native_objc = false;
+            else cf_die(0, "expected --objc-compiler=clang or cfabric");
+            continue;
+        }
         if (strncmp(a, "--lang=", 7) == 0) {
             g_language = cf_frontend_parse(a + 7);
             if (g_language == CF_LANG_AUTO && strcmp(a + 7, "auto") != 0)

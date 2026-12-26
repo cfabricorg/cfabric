@@ -1,0 +1,88 @@
+#ifndef CF_OBJC_ABI_H
+#define CF_OBJC_ABI_H
+
+#include "cfabric_ir.h"
+
+/* Apple LP64 runtime. A selector has a fixed signature in this small
+ * Foundation subset. Never infer the ABI from the caller's expressions. */
+typedef struct {
+    const char *selector;
+    const char *class_name; /* NULL for an instance method */
+    char result;
+    const char *arguments;
+} CfObjcMethod;
+
+static inline const CfObjcMethod *cf_objc_method(const char *selector, const char *cls) {
+    static const CfObjcMethod methods[] = {
+        {"stringWithUTF8String:", "NSString", '@', "*"},
+        {"numberWithLong:", "NSNumber", '@', "q"},
+        {"numberWithDouble:", "NSNumber", '@', "d"},
+        {"length", NULL, 'Q', ""},
+        {"UTF8String", NULL, '*', ""},
+        {"stringByAppendingString:", NULL, '@', "@"},
+        {"substringFromIndex:", NULL, '@', "Q"},
+        {"longValue", NULL, 'q', ""},
+        {"doubleValue", NULL, 'd', ""},
+        {"description", NULL, '@', ""},
+        {"retain", NULL, '@', ""},
+        {"release", NULL, 'v', ""},
+        {"autorelease", NULL, '@', ""}
+    };
+    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+        const CfObjcMethod *m = &methods[i];
+        if (strcmp(selector, m->selector)) continue;
+        if (cls ? m->class_name && !strcmp(cls, m->class_name) : !m->class_name) return m;
+    }
+    return NULL;
+}
+
+static inline CType cf_objc_type(char code) {
+    switch (code) {
+    case '@': return (CType){.base = TY_VOID, .ptr_depth = 1};
+    case '*': return (CType){.base = TY_I8, .ptr_depth = 1};
+    case 'q': return (CType){.base = TY_I64};
+    case 'Q': return (CType){.base = TY_U64};
+    case 'd': return (CType){.base = TY_F64};
+    case 'v': return (CType){.base = TY_VOID};
+    default: cf_die(0, "unsupported Objective-C ABI type '%c'", code);
+    }
+    return (CType){0};
+}
+
+/* The same objc_msgSend symbol needs distinct IR prototypes, especially
+ * when one call uses FP registers and another uses integer registers. */
+static inline int cf_objc_extern(const char *symbol, char result, const char *args) {
+    CType ret = cf_objc_type(result);
+    size_t n = strlen(args);
+    for (unsigned i = 0; i < g_cf.extern_count; i++) {
+        const ExternFn *e = &g_cf.externs[i];
+        if (strcmp(e->name, symbol) || e->is_var || e->is_variadic || e->no_prototype ||
+            e->num_params != n || e->ret_type.base != ret.base ||
+            e->ret_type.ptr_depth != ret.ptr_depth) continue;
+        size_t j = 0;
+        for (; j < n; j++) {
+            CType a = g_cf.param_types[e->param_offset + j], b = cf_objc_type(args[j]);
+            if (a.base != b.base || a.ptr_depth != b.ptr_depth) break;
+        }
+        if (j == n) return (int)i;
+    }
+    if (g_cf.extern_count >= MAX_EXTERNS || n > MAX_CALL_ARGS ||
+        strlen(symbol) >= sizeof(g_cf.externs[0].name)) cf_die(0, "Objective-C extern limit exceeded");
+    int id = (int)g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    memset(e, 0, sizeof(*e));
+    cf_str_terminate(e->name, cf_str_cstr(symbol));
+    e->ret_type = ret;
+    e->num_params = (uint8_t)n;
+    e->param_offset = cf_reserve_param_types((uint8_t)n);
+    for (size_t i = 0; i < n; i++) g_cf.param_types[e->param_offset + i] = cf_objc_type(args[i]);
+    return id;
+}
+
+static inline int cf_objc_dispatch(const CfObjcMethod *method) {
+    char args[MAX_CALL_ARGS + 1] = "@@"; /* self, _cmd */
+    if (strlen(method->arguments) > MAX_CALL_ARGS - 2) cf_die(0, "too many Objective-C arguments");
+    strcpy(args + 2, method->arguments);
+    return cf_objc_extern("objc_msgSend", method->result, args);
+}
+#endif

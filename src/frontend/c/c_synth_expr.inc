@@ -1376,6 +1376,8 @@ static ExprVal synth_paren_lvalue(LVal *out_lv) {
     return ev;
 }
 
+#include "frontend/objc/expr.inc"
+
 static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
     CF_CHECK_STACK();
     if (out_lv) out_lv->kind = LV_NONE;
@@ -1386,7 +1388,9 @@ static ExprVal synth_postfix(LVal *out_lv, bool for_assignment) {
     lv.kind = LV_NONE;
     lv.idx_wire = WIRE_NONE;
 
-    if (t->kind == TOK_INT) {
+    if (g_cf.objc_mode && (t->kind == TOK_LBRACK || t->kind == TOK_OBJC_AT)) {
+        ev = objc_expression();
+    } else if (t->kind == TOK_INT) {
         cf_token_pos++;
         ev.wire = emit_const_int(t->val);
         ev.type = int_literal_type(t);

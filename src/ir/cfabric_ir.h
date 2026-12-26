@@ -444,6 +444,7 @@ enum TokKind {
     TOK_KW_ATOMIC,
     TOK_KW_COMPLEX,
     TOK_IMAG,         /* imaginary floating constant: val/len encoded as TOK_FLOAT */
+    TOK_OBJC_AT,
     TOK_VIRTUAL_EXTERN /* Like extern, with a pointer to a precomputed prototype in val. */
 };
 
@@ -1143,6 +1144,7 @@ typedef struct {
     /* Safe-compile host policy (src/policy.c): when on, compilation must
      * not execute generated code, spawn host tools, dlopen libraries,
      * consult the environment, or read outside safe_roots. */
+    bool      objc_mode;
     bool      safe_mode;
     char      **safe_roots;
     uint32_t  safe_root_count;

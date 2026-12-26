@@ -34,3 +34,20 @@ OBJC
 echo 'disp(42);' > "$dir/script.m"
 [ "$("$cf" "$dir/script.m")" = 42 ]
 [ "$("$cf" --lang=matlab "$dir/script.m")" = 42 ]
+cat > "$dir/native.m" <<'OBJC'
+#import <Foundation/Foundation.h>
+#include <stdio.h>
+int main(void) {
+    NSString *s = [NSString stringWithUTF8String:"Hello"];
+    SEL sel = @selector(length);
+    printf("%lu %s %ld %.2f\n", [s length], [[s stringByAppendingString:@"!"] UTF8String],
+           [[NSNumber numberWithLong:42] longValue], [[NSNumber numberWithDouble:3.25] doubleValue]);
+    return sel != @selector(length);
+}
+OBJC
+[ "$("$cf" --objc-compiler=cfabric "$dir/native.m")" = '5 Hello! 42 3.25' ]
+"$cf" --objc-compiler=cfabric -c "$dir/native.m" -o "$dir/native.o"
+nm -u "$dir/native.o" | grep -q '_objc_msgSend'
+echo 'int main(void) { return [@"x" mystery]; }' > "$dir/bad.m"
+if "$cf" --objc-compiler=cfabric -c "$dir/bad.m" -o "$dir/bad.o" 2>"$dir/error"; then exit 1; fi
+grep -q 'unsupported Objective-C selector' "$dir/error"

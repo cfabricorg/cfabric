@@ -1888,7 +1888,8 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 const char *id = q;
                 while (q < end && is_ident_char(*q)) q++;
                 undef_macro(cf_str_clip(cf_str_between(id, q), sizeof(s_macros[0].name)));
-            } else if (active && cf_str_eq(directive, CF_STR_LIT("include"))) {
+            } else if (active && (cf_str_eq(directive, CF_STR_LIT("include")) ||
+                                  (g_cf.objc_mode && cf_str_eq(directive, CF_STR_LIT("import"))))) {
                 bool quoted = q < end && *q == '"';
                 if (!quoted && (q == end || *q != '<'))
                     cf_die(line, "#include expects \"file\" or <file> "
@@ -1898,11 +1899,12 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 while (q < end && *q != delimiter) q++;
                 if (q == start || q == end) cf_die(line - 1, "invalid #include header name");
                 CfStr name = cf_str_between(start, q);
-                bool required = quoted;
+                bool required = quoted || g_cf.objc_mode;
 #ifdef CF_EMBED
                 required = true;
 #endif
-                if (!include_file(name, dir, quoted, depth, line - 1) &&
+                if (!(g_cf.objc_mode && cf_str_eq(name, CF_STR_LIT("Foundation/Foundation.h"))) &&
+                    !include_file(name, dir, quoted, depth, line - 1) &&
                     !cf_pp_inject_virtual_header(name) && required)
                     cf_die(line - 1, quoted ? "cannot open included file \"%.*s\""
                                             : "cannot open included file <%.*s>", CF_STR_FMT(name));
@@ -2589,6 +2591,13 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     g_cf.str_used  = 0;
     memset(s_literal_dedup, 0, sizeof(s_literal_dedup));
 
+    if (g_cf.objc_mode) {
+        DEFINE_MACRO("__OBJC__", "1");
+        DEFINE_MACRO("nil", "((void *)0)");
+        cf_pp_emit_str("typedef void *id; typedef void *Class; typedef void *SEL; "
+                       "typedef void NSString; typedef void NSNumber; "
+                       "typedef long NSInteger; typedef unsigned long NSUInteger; ");
+    }
     DEFINE_MACRO("__STDC__", "1");
     {
         int std = g_cf.c_std ? g_cf.c_std : 17;
@@ -3195,6 +3204,10 @@ static LexerCursor tokenize_text(const char *base, const char *p, const char *en
         case ')': emit_tok(TOK_RPAREN,  1, line, 0); break;
         case '{': emit_tok(TOK_LBRACE,  1, line, 0); break;
         case '}': emit_tok(TOK_RBRACE,  1, line, 0); break;
+        case '@':
+            if (!g_cf.objc_mode) cf_die((int)line, "unexpected character '@'");
+            emit_tok(TOK_OBJC_AT, 1, line, 0);
+            break;
         case '[': emit_tok(TOK_LBRACK,  1, line, 0); break;
         case ']': emit_tok(TOK_RBRACK,  1, line, 0); break;
         case ';': emit_tok(TOK_SEMI,    1, line, 0); break;
