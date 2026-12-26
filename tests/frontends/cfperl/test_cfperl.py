@@ -449,6 +449,15 @@ def check(tmp):
         print "f" if "42" =~ /^\d+$/ && "42\n\n" !~ /^\d+$/;
         print "g" if 12 / 3 == 4;
     """, "abcdefg")
+    run("regex_escaped_literals", r"""
+        print "a" if "a/b" =~ /a\/b/ && "abc" !~ /a\.c/;
+        print "b" if "src/.git" =~ /\/\./ && ".git" =~ /^\./;
+        print "c" if "foo.c\n" =~ /\.c$/ && ".c\n\n" !~ /\.c$/;
+        print "d" if "1\$" =~ /\$$/ && "\$2" =~ /^\$/;
+        my $pat = '\.c$';
+        print "e" if "foo.c\n" =~ /$pat/ && "fooac" !~ /$pat/;
+        print "f" if "x\n" =~ /x\n$/ && "x" !~ /x\n$/;
+    """, "abcdef")
     run("regex_accept", r"""
         my $pat = "([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])";
         print "a" if "ab" =~ /([ab]|a[ab][ab][ab][ab][ab][ab][ab][ab])/;

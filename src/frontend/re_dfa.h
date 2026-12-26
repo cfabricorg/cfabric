@@ -17,15 +17,37 @@ typedef struct {
     bool anchored, end;
 } CfReLiteral;
 
-static inline bool cf_re_literal(CfReLiteral *out, const char *p, size_t len) {
+/* Optional scratch space (len+1 bytes) allows decoding escaped literals.
+ * Leave explicit newlines to the DFA, which knows whether to consume LF
+ * or accept immediately before it. */
+static inline bool cf_re_literal_bytes(CfReLiteral *out, const char *p, size_t len, char *scratch) {
     bool anchored = len && p[0] == '^';
     if (anchored) { p++; len--; }
-    bool end = len && p[len-1] == '$';
-    if (end) len--;
-    for (size_t i = 0; i < len; i++)
-        if (strchr("\\.^$*+?()[]{}|", p[i])) return false;
-    *out = (CfReLiteral){p, len, anchored, end};
+    size_t n = 0;
+    bool end = false, decoded = false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = p[i];
+        if (c == '$' && i + 1 == len) { end = true; break; }
+        if (c == '\\') {
+            if (!scratch || ++i == len) return false;
+            c = p[i];
+            if (c == 't') c = '\t';
+            else if (c == 'r') c = '\r';
+            else if (!c || c == '\n' || (c >= '0' && c <= '9') ||
+                     (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return false;
+            if (!decoded) memcpy(scratch, p, n);
+            decoded = true;
+        } else if (strchr("\n.^$*+?()[]{}|", c)) return false;
+        if (decoded) scratch[n] = c;
+        n++;
+    }
+    if (decoded) scratch[n] = 0;
+    *out = (CfReLiteral){decoded ? scratch : p, n, anchored, end};
     return true;
+}
+
+static inline bool cf_re_literal(CfReLiteral *out, const char *p, size_t len) {
+    return cf_re_literal_bytes(out, p, len, NULL);
 }
 
 typedef struct {

@@ -364,9 +364,12 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold) {
     if (cache->pattern && !strcmp(text(cache->pattern), p)) return;
     cache->pattern = string(p);
     p = text(cache->pattern);
-    cache->literal = !fold && !strchr(p, '\n') && cf_re_literal(&cache->lit, p, strlen(p));
+    size_t len = strlen(p);
+    /* A literal does not need the transition table. */
+    char *scratch = len < sizeof(cache->d.next) ? (char *)cache->d.next : take(len+1);
+    cache->literal = !fold && cf_re_literal_bytes(&cache->lit, p, len, scratch);
     if (!cache->literal) {
-        const char *err = cf_re_compile(&cache->d, p, strlen(p), fold);
+        const char *err = cf_re_compile(&cache->d, p, len, fold);
         if (err) {
             fprintf(stderr, "invalid regex: %s\n", err);
             exit(2);

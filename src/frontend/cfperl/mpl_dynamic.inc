@@ -6,7 +6,7 @@
 typedef struct MplRegex {
     struct MplRegex *next;
     CfStr pattern;
-    bool fold;
+    bool fold, span;
     unsigned id;
 } MplRegex;
 
@@ -64,47 +64,61 @@ static char *mpl_quoted(CfStr s) {
     return buf;
 }
 
-/* Generate one native boolean matcher per distinct pattern and flag set.
- * Accept immediately unless $ requires end of input or a final newline. */
-static unsigned mpl_regex(MplDynamic *d, MplExpr *e) {
+static void mpl_literal_match(MplCode *code, CfReLiteral lit, bool span) {
+    const char *value = mpl_quoted(cf_str(lit.text, lit.len));
+    if (!lit.anchored && !lit.end) {
+        if (span) mpl_add(code, mpl_fmt("return memmem(p,end-p,%s,%zu)!=0;}\n", value, lit.len));
+        else mpl_add(code, mpl_fmt("return strstr(p,%s)!=0;}\n", value));
+    } else if (!span && lit.anchored) {
+        mpl_add(code, mpl_fmt("if(strncmp(p,%s,%zu))return 0;", value, lit.len));
+        if (lit.end)
+            mpl_add(code, mpl_fmt("p+=%zu;return !*p || (*p==10 && !p[1]);}\n", lit.len));
+        else mpl_add(code, "return 1;}\n");
+    } else {
+        mpl_add(code, span ? "size_t n=end-p;" : "size_t n=strlen(p);");
+        if (lit.end) mpl_add(code, "if(n && p[n-1]==10)n--;");
+        mpl_add(code, mpl_fmt("return n%s%zu && !memcmp(%s,%s,%zu);}\n",
+                             lit.anchored && lit.end ? "==" : ">=", lit.len,
+                             lit.anchored ? "p" : mpl_fmt("p+(n-%zu)", lit.len), value, lit.len));
+    }
+}
+
+/* Generate one matcher per pattern, flag set and subject representation. */
+static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     bool fold = e->num & MPL_RE_FOLD;
     for (MplRegex *m = d->regexes; m; m = m->next)
-        if (m->fold == fold && cf_str_eq(m->pattern, e->text)) return m->id;
+        if (m->fold == fold && m->span == span && cf_str_eq(m->pattern, e->text)) return m->id;
     MplRegex *m = mpl_alloc(sizeof(*m));
-    *m = (MplRegex){d->regexes, e->text, fold, d->serial++};
+    *m = (MplRegex){d->regexes, e->text, fold, span, d->serial++};
     d->regexes = m;
     MplCode *code = &d->globals;
+    mpl_add(code, mpl_fmt("static int %s%u(const char *p%s){",
+                          span ? "span" : "match", m->id, span ? ",const char *end" : ""));
     CfReLiteral lit;
-    if (!fold && cf_re_literal(&lit, e->text.ptr, e->text.len)) {
-        const char *value = mpl_quoted(cf_str(lit.text, lit.len));
-        mpl_add(code, mpl_fmt("static int match%u(const char *p){", m->id));
-        if (lit.anchored) {
-            mpl_add(code, mpl_fmt("if(strncmp(p,%s,%zu))return 0;", value, lit.len));
-            if (lit.end)
-                mpl_add(code, mpl_fmt("p+=%zu;return !*p || (*p==10 && !p[1]);}\n", lit.len));
-            else mpl_add(code, "return 1;}\n");
-        } else {
-            /* The literal contains no newline, so a final LF cannot be part of it. */
-            mpl_add(code, mpl_fmt("size_t n=strlen(p);if(n && p[n-1]==10)n--;"
-                                  "return n>=%zu && !strncmp(p+(n-%zu),%s,%zu);}\n",
-                                  lit.len, lit.len, value, lit.len));
-        }
+    if (!fold && cf_re_literal_bytes(&lit, e->text.ptr, e->text.len, mpl_alloc(e->text.len+1))) {
+        mpl_literal_match(code, lit, span);
         return m->id;
     }
     CfReDfa re;
     const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
     if (error) mpl_die(e->line, "invalid regex: %s", error);
-    mpl_add(code, mpl_fmt("static int match%u(const char *p){unsigned s=%u;"
+    mpl_add(code, mpl_fmt("unsigned s=%u;"
                           "const unsigned char *map=(const unsigned char *)%s;"
                           "const unsigned char *step=(const unsigned char *)%s;"
-                          "while(s){unsigned c=(unsigned char)*p;",
-                          m->id, re.initial,
+                          "while(s){unsigned c=%s;",
+                          re.initial,
                           mpl_quoted(cf_str((const char *)re.classes, 256)),
-                          mpl_quoted(cf_str((const char *)re.next, re.width * re.count))));
-    if (re.end) mpl_add(code, "if(s>=128 && (!c || (c==10 && !p[1])))return 1;");
+                          mpl_quoted(cf_str((const char *)re.next, re.width * re.count)),
+                          span ? "p==end?0:(unsigned char)*p" : "(unsigned char)*p"));
+    if (re.end) mpl_add(code, mpl_fmt("if(s>=128 && (!c || (c==10 && %s)))return 1;",
+                                      span ? "p+1==end" : "!p[1]"));
     else mpl_add(code, "if(s>=128)return 1;");
     mpl_add(code, mpl_fmt("if(!c)return 0;s=step[(s&127)*%u+map[c]];p++;}return 0;}\n", re.width));
     return m->id;
+}
+
+static inline unsigned mpl_regex_span(MplDynamic *d, MplExpr *match) {
+    return mpl_regex(d, match, true);
 }
 
 static char *mpl_name(MplDynamic *d, CfStr s, char sigil) {
@@ -372,7 +386,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
             return *negate ? mpl_fmt("integer(!truth(%s))", hit) : hit;
         }
         if (e->num & MPL_RE_DFA)
-            return mpl_fmt("integer(%smatch%u(text(%s)))", negate, mpl_regex(d, e), subject);
+            return mpl_fmt("integer(%smatch%u(text(%s)))", negate, mpl_regex(d, e, false), subject);
         return mpl_fmt("integer(%s(strstr(text(%s),%s)!=0))", negate, subject, mpl_quoted(op));
     }
     case MPL_E_METHOD: return mpl_method(d, e);
