@@ -7,6 +7,7 @@
  *   3. Backwards Liveness Dead-Wire Pruning (DCE)
  * ============================================================================ */
 #include "cfabric_ir.h"
+#include "core_queue.h"
 #include "policy.h"
 
 #include <math.h>
@@ -2542,10 +2543,8 @@ void cf_opt_netlist(void) {
         !(g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL | CLI_GPU_RUN | CLI_GPU_DUMP)) &&
         g_cf.target_arch != ARCH_WASM) {
         uint32_t ncores = g_cf.core_count;
-        uint8_t *live = calloc(ncores ? ncores : 1, sizeof(*live));
-        uint32_t *work = malloc((ncores ? ncores : 1) * sizeof(*work));
-        if (!live || !work) cf_die(0, "out of memory pruning static functions");
-        uint32_t tail = 0;
+        CfCoreQueue queue;
+        cf_core_queue_init(&queue);
         for (uint32_t c = 0; c < ncores; c++) {
             const IPCore *core = &g_cf.cores[c];
             bool root = !core->is_defined || !cf_core_has_body(core) ||
@@ -2555,62 +2554,30 @@ void cf_opt_netlist(void) {
                         strncmp(core->name, "__cf_par_", 9) == 0 ||
                         cf_function_gc_is_explicit_root(core->name) ||
                         ((g_cf.cli_flags & CLI_HOSTED_OBJ) && core->label_addresses);
-            if (root) {
-                live[c] = 1;
-                work[tail++] = c;
-            }
-        }
-        /* Address-taken cores are reachable through pointers and initializers. */
-        for (uint32_t c = 0; c < ncores; c++) {
-            const IPCore *core = &g_cf.cores[c];
-            if (!core->is_defined) continue;
-            for (uint32_t i = core->start_node; i < core->end_node; i++) {
-                const Node *n = &g_cf.nodes[i];
-                if ((n->flags & FLAG_DEAD) || n->op != OP_CORE_ADDR || n->aux != 0)
-                    continue;
-                uint32_t target = (uint32_t)n->imm;
-                if (target < ncores && !live[target]) {
-                    live[target] = 1;
-                    work[tail++] = target;
-                }
-            }
+            if (root) cf_queue_core(&queue, c);
+            /* Even a discarded body can take an address. Live bodies
+             * will be scanned for addresses and calls together below. */
+            if (!cf_core_queued(&queue, c))
+                cf_queue_references(&queue, core, true);
         }
         uint32_t icnt = 0;
         const GlobalInit *inits = cf_global_initializers(&icnt);
         for (uint32_t i = 0; i < icnt; i++) {
-            if (inits[i].sym_kind != INIT_CORE || inits[i].sym_id >= ncores) continue;
-            uint32_t target = inits[i].sym_id;
-            if (!live[target]) {
-                live[target] = 1;
-                work[tail++] = target;
-            }
+            if (inits[i].sym_kind == INIT_CORE) cf_queue_core(&queue, inits[i].sym_id);
         }
-        for (uint32_t head = 0; head < tail; head++) {
-            const IPCore *core = &g_cf.cores[work[head]];
-            if (!cf_core_has_body(core)) continue;
-            for (uint32_t i = core->start_node; i < core->end_node; i++) {
-                const Node *n = &g_cf.nodes[i];
-                if ((n->flags & FLAG_DEAD) ||
-                    (n->op != OP_CORE_CALL && n->op != OP_CORE_TAIL))
-                    continue;
-                uint32_t target = (uint32_t)n->imm;
-                if (target < ncores && !live[target]) {
-                    live[target] = 1;
-                    work[tail++] = target;
-                }
-            }
+        for (uint32_t head = 0; head < queue.count; head++) {
+            const IPCore *core = &g_cf.cores[queue.ids[head]];
+            if (cf_core_has_body(core)) cf_queue_references(&queue, core, false);
         }
         for (uint32_t c = 0; c < ncores; c++) {
             IPCore *core = &g_cf.cores[c];
-            if (live[c] || !cf_core_has_body(core) || !core->is_static ||
+            if (cf_core_queued(&queue, c) || !cf_core_has_body(core) || !core->is_static ||
                 core->state == CF_CORE_PRUNED) continue;
             core->start_node = core->end_node = 0;
             core->is_defined = 0;
             core->state = CF_CORE_PRUNED;
         }
         invalidate_callsite_counts();
-        free(live);
-        free(work);
     }
 
     /* Round 3: General LICM, global base hoisting & cold loop-exit outlining */
