@@ -5351,7 +5351,11 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
         if (p[0] == '#' && p[1] == '[') {
             RsLexer attrs;
             rs_lex_init(&attrs, p);
-            enabled = mskip_attributes(&attrs, NULL, NULL);
+            bool builtin = false;
+            enabled = mskip_attributes(&attrs, NULL, NULL, &builtin);
+            /* Upstream declares compiler-provided macros with placeholder
+             * bodies. They must not replace the frontend implementations. */
+            if (builtin) enabled = 0;
             p += mcur(&attrs)->span.pos;
         }
         const char *decl = macro_decl_name(p);

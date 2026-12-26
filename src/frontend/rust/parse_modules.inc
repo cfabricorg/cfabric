@@ -330,7 +330,7 @@ static void mskip_braces(RsLexer *lex);
 static void mskip_to_semi(RsLexer *lex);
 static void mskip_item(RsLexer *lex);
 
-static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use) {
+static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *builtin) {
     int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
@@ -358,6 +358,8 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use) {
                 toks[count++] = *mcur(lex);
             madv(lex);
         }
+        if (builtin && count && mg_text_eq(toks[0].text, toks[0].text_len, "rustc_builtin_macro"))
+            *builtin = true;
         if (macro_use && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "macro_use"))
             *macro_use = true;
         if (path && count && mg_text_eq(toks[0].text, toks[0].text_len, "path")) {
@@ -772,7 +774,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
         bool macro_use = false;
-        int attr_enabled = mskip_attributes(&lex, &path, &macro_use);
+        int attr_enabled = mskip_attributes(&lex, &path, &macro_use, NULL);
         unsigned vis = mparse_visibility(&lex, module_id);
         mextern_prefix(&lex);
         (void)munsafe_fn(&lex);
@@ -901,7 +903,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 madv(&lex);
                 mexpect_tok(&lex, RS_TOK_LBRACE, "extern block");
                 while (!mmatch(&lex, RS_TOK_RBRACE)) {
-                    int enabled = mskip_attributes(&lex, NULL, NULL);
+                    int enabled = mskip_attributes(&lex, NULL, NULL, NULL);
                     unsigned access = mparse_visibility(&lex, module_id);
                     (void)mforeign_safe(&lex);
                     mexpect_tok(&lex, RS_TOK_FN, "foreign function");

@@ -1022,6 +1022,11 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        #[rustc_builtin_macro]
+        macro_rules! assert { ($cond:expr) => {{ /* compiler built-in */ }}; }
+        fn main() -> i32 { assert!(false); 0 }
+    """, expect_fail=True)
+    run_rs("""
         pub macro calc {
             {add $x:expr} => {{ $x + 2 }},
             [sub $x:expr] => {{ $x - 2 }},
