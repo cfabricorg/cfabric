@@ -1025,6 +1025,17 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! inner {
+            (#[doc $($rest:tt)*] $name:ident) => { fn $name() -> i32 { 42 } }
+        }
+        macro_rules! outer { ($($t:tt)+) => { inner! { $($t)+ } } }
+        outer! {
+            /// An "answer".
+            answer
+        }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
         cfg_select!(any() => { fn value() -> i32 { 0 } }
                     _ => { fn value() -> i32 { 40 } });
         macro_rules! one { () => { 1 } }

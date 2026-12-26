@@ -5180,6 +5180,17 @@ typedef struct MacroRow {
     MacroBinding bindings[16];
 } MacroRow;
 
+static char *macro_write_doc(char *out, const char *start, const char *end) {
+    memcpy(out, "doc = \"", 7);
+    out += 7;
+    for (const char *q = start; q < end; q++) {
+        if (*q == '"' || *q == '\\') *out++ = '\\';
+        *out++ = *q;
+    }
+    *out++ = '"';
+    return out;
+}
+
 /* Rust exposes outer line documentation as #[doc = "..."] to matchers. */
 static bool macro_doc_line(RsArena *arena, const char **pattern, const char *stop,
                            const char **cursor, MacroRow *row) {
@@ -5210,13 +5221,7 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     const char *end = start + strcspn(start, "\r\n");
     char *value = rs_alloc(arena, 2 * (size_t)(end - start) + 10);
     char *out = value;
-    memcpy(out, "doc = \"", 7);
-    out += 7;
-    for (const char *q = start; q < end; q++) {
-        if (*q == '"' || *q == '\\') *out++ = '\\';
-        *out++ = *q;
-    }
-    *out++ = '"';
+    out = macro_write_doc(out, start, end);
     if (literal) value += 6; /* omit the doc = prefix */
     row->bindings[row->count++] = (MacroBinding){name, value, n, (size_t)(out - value)};
     *cursor = end;
@@ -5358,6 +5363,18 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
         bool visibility = mg_text_eq(kind, kind_len, "vis");
+        if (token_tree && repeating && !strncmp(arg, "///", 3) && arg[3] != '/') {
+            const char *line = arg + 3;
+            arg = line + strcspn(line, "\r\n");
+            if (arg > end) return false;
+            char *doc = rs_alloc(arena, 2 * (size_t)(arg - line) + 12);
+            doc[0] = '#';
+            doc[1] = '[';
+            char *finish = macro_write_doc(doc + 2, line, arg);
+            *finish++ = ']';
+            row->bindings[row->count++] = (MacroBinding){name, doc, len, (size_t)(finish - doc)};
+            continue;
+        }
         if (mg_text_eq(kind, kind_len, "meta") && ((pat == stop && repeating) || *pat == ',')) {
             if (!isalpha((unsigned char)*arg) && *arg != '_') return false;
             arg = macro_ident_end(arg);
