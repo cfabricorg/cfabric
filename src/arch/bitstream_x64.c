@@ -1796,8 +1796,12 @@ static void emit_one_core_x64(IPCore *core) {
     if (core->uses_va_start && !s_win64) {
         for (int k = 0; k < 6; k++)
             x_str_rbp(X64_ARG_GPR[k], s_va_off - 8 * k);
-        for (int k = 0; k < 8; k++)
-            x_str_xmm16_rbp(k, s_va_off - (48 + 16 * k));
+        /* With -mno-sse (kernel builds) the OSFXSR bit is not set yet
+         * when early printk runs: GCC omits the XMM saves entirely
+         * under -mno-sse, and so must we. */
+        if (!g_cf.no_sse)
+            for (int k = 0; k < 8; k++)
+                x_str_xmm16_rbp(k, s_va_off - (48 + 16 * k));
     }
 
     /* Windows x64: home the register arguments in the caller's shadow space,
