@@ -158,6 +158,11 @@ static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
 }
 
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
+    if (token->kind == SW_ENUM_DEFAULT) {
+        SwVal value = {.type = type, .n = sw_type_nvals(p, type), .w = {sw_const(token->value)}};
+        for (int i = 1; i < value.n; i++) value.w[i] = sw_const(0);
+        return value;
+    }
     if (token->kind == SW_STATIC_INIT)
         return sw_static_init_value(p, &p->static_lets[token->value], line);
     if (sw_is_class(p, type)) {

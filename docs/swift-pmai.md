@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentGoal.swift:21` initializes the stored `Status` property with `.active`. |
+| MaiCore | 147 | `AgentGoal.swift:61` exceeds the 1,024-byte limit on literal chunks in an interpolated multiline string. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 

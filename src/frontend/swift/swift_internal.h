@@ -15,7 +15,7 @@
 #include <string.h>
 
 
-typedef enum { SW_EOF, SW_ID, SW_INT, SW_DOUBLE, SW_STATIC_STRINGS, SW_STATIC_INIT, SW_STR, SW_SYM, SW_REGEX } SwKind;
+typedef enum { SW_EOF, SW_ID, SW_INT, SW_DOUBLE, SW_STATIC_STRINGS, SW_STATIC_INIT, SW_ENUM_DEFAULT, SW_STR, SW_SYM, SW_REGEX } SwKind;
 
 
 typedef struct {

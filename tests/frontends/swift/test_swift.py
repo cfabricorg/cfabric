@@ -726,6 +726,36 @@ print(w.take(k) ?? -1)
         assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
 
 
+def check_enum_defaults():
+    source = """struct Goal {
+    enum Status: String { case paused, active }
+    var status: Status = .active
+}
+struct Review { var state: State = .pending }
+enum State: String { case done, pending }
+struct TaskInfo {
+    let state: State
+    init(state: State = .done) { self.state = state }
+}
+print(Goal().status.rawValue)
+print(Goal(status: .paused).status.rawValue)
+print(Review().state.rawValue)
+print(TaskInfo().state.rawValue)
+enum ResultState { case idle, active, failed(Int) }
+struct Job { var state: ResultState = .active }
+switch Job().state { case .active: print(42); default: print(0) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "active\npaused\npending\ndone\n42\n", (r.stdout, r.stderr)
+    for bad, message in (
+        ("struct A { var x: Int = .active }", "requires an enum type"),
+        ("enum E { case a }; struct A { var x: E = .missing }", "has no case"),
+        ("enum E { case a(Int) }; struct A { var x: E = .a }", "requires a payload"),
+    ):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode > 0 and message in r.stderr, r.stderr
+
+
 def check_type_capacity():
     # 25 distinct enums, structs and two optional layers per enum.
     models = "".join(f"enum State{i} {{ case active }}\n"
@@ -2218,6 +2248,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_enum_defaults()
     check_type_capacity()
     check_static_getters()
     check_task_locals()

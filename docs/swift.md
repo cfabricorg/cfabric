@@ -188,7 +188,9 @@ flattened value limit and up to 32 instance methods including getters. An explic
 a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
 and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument
-class construction. Omitted constructor arguments create fresh instances.
+class construction. Typed fields and initializer parameters can also default
+to a payload-free enum case such as `status: Status = .active`. Omitted
+constructor arguments create fresh instances.
 Struct initializers can overload by argument labels, including `_` and
 separate external and local names. Calls must select a unique signature
 after accounting for omitted defaults. Type-only overloads and arbitrary

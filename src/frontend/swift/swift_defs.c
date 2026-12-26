@@ -690,6 +690,16 @@ static int sw_default_constructible(SwiftParser *p, int type) {
            p->types[type].kind == SW_T_JSON_ENCODER;
 }
 
+static void sw_resolve_enum_default(SwiftParser *p, int type, SwToken *token) {
+    if (p->types[type].kind != SW_T_ENUM)
+        sw_die(token->line, "enum case default requires an enum type");
+    SwEnum *en = &p->enums[p->types[type].ref];
+    int ci = sw_enum_case_index(p, en, token->text, token->line);
+    if (en->cases[ci].nfields)
+        sw_die(token->line, "enum default '%s' requires a payload", token->text);
+    token->value = en->cases[ci].value;
+}
+
 void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     if (sd->laying_out) sw_die(sd->decl_line, "recursive value layout for '%s'", sd->name);
     int outer = p->type_scope;
@@ -703,6 +713,7 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
             sd->fields[i].type = type;
         }
         SwToken *def = &sd->defaults[i];
+        if (def->kind == SW_ENUM_DEFAULT) sw_resolve_enum_default(p, type, def);
         if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
             strcmp(def->text, "false") && !sw_default_constructible(p, type))
             sw_die(def->line, "constructor default requires a class, Date, UUID or JSONEncoder");
@@ -749,6 +760,14 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     } else if (token.kind == SW_ID && !strcmp(token.text, "nil")) {
         if (!annotated || !(type < 0 ? sd->deferred[i].optionals : sw_is_optional(p, type)))
             sw_die(token.line, "nil default requires an optional field type");
+        inferred = type;
+    } else if (token.kind == SW_SYM && !strcmp(token.text, ".")) {
+        sw_next(&p->lex);
+        if (!annotated || p->lex.t.kind != SW_ID)
+            sw_die(token.line, "expected an enum case with an explicit type");
+        token = p->lex.t;
+        token.kind = SW_ENUM_DEFAULT;
+        if (parameter) sw_resolve_enum_default(p, type, &token);
         inferred = type;
     } else if (token.kind == SW_SYM && !strcmp(token.text, "[")) {
         if (!annotated || !(type < 0 ? sd->deferred[i].array :
