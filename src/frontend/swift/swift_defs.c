@@ -946,7 +946,8 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
-                              unsigned *out_nparams, int *out_ret, int line, unsigned *defaults, char labels[16][48]) {
+                              unsigned *out_nparams, int *out_ret, int line, unsigned *defaults,
+                              char labels[16][48], int allow_effects) {
     unsigned nil_defaults = 0;
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
         sw_die(p->lex.t.line,
@@ -1014,11 +1015,11 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     }
     sw_expect_sym(p, ")");
     int effects = 0;
-    if (defaults && !labels && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
+    if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
         effects |= SW_ASYNC;
         sw_next(&p->lex);
     }
-    if (defaults && !labels && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+    if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
         effects |= SW_THROWS;
         sw_next(&p->lex);
     }
@@ -1046,7 +1047,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
 
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
-    return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL);
+    return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, 0);
 }
 
 
@@ -1246,7 +1247,7 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
         } else {
             unsigned nparams = 0;
             m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         sig.line, &m->nil_defaults, sd->method_labels[i]);
+                                         sig.line, &m->nil_defaults, sd->method_labels[i], 0);
             m->nparams = (int)nparams;
             m->has_result = p->sig_has_result;
             for (int j = 0; j < i; j++) {
@@ -1282,7 +1283,7 @@ static void sw_resolve_functions(SwiftParser *p) {
         unsigned nparams = 0;
         p->inout_allowed = 1;
         f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
-                                     sig.line, &f->nil_defaults, p->function_labels[i]);
+                                     sig.line, &f->nil_defaults, p->function_labels[i], 1);
         for (unsigned j = 0; j < i; j++) {
             SwFunc *other = &p->funcs[j];
             if (strcmp(other->name, f->name) || other->nparams != (int)nparams) continue;
@@ -1405,7 +1406,7 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         p->lex.t = m->body_tok;
         unsigned nparams = 0;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                     m->body_line, &m->nil_defaults, NULL);
+                                     m->body_line, &m->nil_defaults, NULL, 1);
         m->nparams = (int)nparams;
         m->has_result = p->sig_has_result;
         if (m->flat_arity + 1 > MAX_CALL_ARGS)
