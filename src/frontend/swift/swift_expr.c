@@ -2507,6 +2507,13 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "union")) {
+            sw_expect_sym(p, "(");
+            SwVal other = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            v = sw_set_union(p, v, other, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "contains")) {
             sw_expect_sym(p, "(");
             SwVal key = sw_expr(p, 1);

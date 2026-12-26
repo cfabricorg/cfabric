@@ -670,6 +670,15 @@ print(Set(noItems).isEmpty)
 """)
     expected = "2\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\n7\ntrue\nfalse\ntrue\n"
     assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", """enum Tools {
+    static let first = "a"
+    static let names: Set<String> = [first, "b"]
+    static let old = ["b": first, "c": first]
+    static let all = names.union(old.keys).union(["d", "a"])
+}
+print(Tools.all.count, Tools.names.count, Tools.all.contains("c"))
+""")
+    assert r.returncode == 0 and r.stdout == "4 2 true\n", (r.stdout, r.stderr)
     for source in ('let a: Set<Int> = [1]', 'let a = ["x"]; let b: Set<String> = a',
                    'let a = Set(["x"]); print(a[0])', 'let a = Set()'):
         r = compiler("--lang=swift", "-e", source)

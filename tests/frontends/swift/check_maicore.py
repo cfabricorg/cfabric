@@ -55,6 +55,46 @@ def compare_output(main, tmp, label):
     return outputs
 
 
+def compare_command_host(sources, tmp):
+    commands = (sources / "AgentPmaiCommands.swift").read_text()
+    start = commands.index("public actor PmaiCommandHost")
+    actor = commands[start:commands.index("\n}", start) + 2]
+    # The current throwing ABI carries a success flag, without a typed error payload.
+    actor = actor.replace("PmaiCommandError.noRunner", "CancellationError()")
+    main = tmp / "main.swift"
+    main.write_text(actor + """
+func echo(_ line: String) async throws -> String { return line + "!" }
+let host = PmaiCommandHost.shared
+await host.install(runner: echo)
+print(try! await host.run("help"))
+await host.install(runner: nil)
+let absent = try? await host.run("ignored")
+print(absent ?? "missing")
+""")
+    reference, result = compare_output(main, tmp, "command-host")
+    if result != reference or result != ["help!", "missing"]:
+        raise SystemExit(f"Command host mismatch: {reference!r} vs {result!r}")
+    print("PmaiCommandHost with cancellation substituted for noRunner matched swiftc", flush=True)
+
+
+def compare_tool_names(sources, tmp):
+    tools = (sources / "AgentProcessTools.swift").read_text()
+    main = tmp / "main.swift"
+    main.write_text(tools[:tools.index("  /// Maps a retired tool name")] + """
+}
+let reserved = AgentProcessTools.reservedToolNames
+print(reserved.count)
+print(reserved.contains("agent_start"))
+print(reserved.contains(AgentProcessTools.startToolName))
+print(reserved.contains(AgentProcessTools.legacyLaunchToolName))
+print(reserved.contains("unrelated"))
+""")
+    reference, result = compare_output(main, tmp, "tool-names")
+    if result != reference:
+        raise SystemExit(f"Reserved tool names mismatch: {reference!r} vs {result!r}")
+    print("AgentProcessTools reserved names matched swiftc", flush=True)
+
+
 def compare_enums(sources, tmp):
     source = (sources / "AgentModels.swift").read_text()
     start = source.index("public enum AgentRole:")
@@ -474,6 +514,8 @@ def main():
         compare_provider_models(core, tmp)
         compare_json_payloads(core, tmp)
         compare_run_limits(core, tmp)
+        compare_command_host(core, tmp)
+        compare_tool_names(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 

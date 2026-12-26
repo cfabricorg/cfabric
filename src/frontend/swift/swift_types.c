@@ -132,7 +132,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         if (en->pending_layout) sw_layout_enum(p, en);
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
-    if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
+    if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS) return 2;
     if (t->kind == SW_T_URL) return 3; /* path, byte count, directory flag */
     if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;

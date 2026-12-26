@@ -1550,29 +1550,46 @@ SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
 
 /* Compact unique keys into one fresh block. Value arrays already own
  * immutable snapshots of their elements. */
+static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int line);
+
+SwVal sw_set_union(SwiftParser *p, SwVal set, SwVal other, int line) {
+    return sw_extend_set(p, set.type, &set, other, line);
+}
+
 SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
+    return sw_extend_set(p, type, NULL, array, line);
+}
+
+static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal array, int line) {
     if (array.type == SW_TYPE_EMPTY_ARRAY) {
+        if (prefix) return *prefix;
         if (type < 0) sw_die(line, "cannot infer Set element type");
         return (SwVal){.type = type, .n = 2, .w = {sw_const(0), sw_const(0)}};
     }
-    if (array.type < 0 || p->types[array.type].kind != SW_T_VALUE_ARRAY)
+    if (array.type < 0) sw_die(line, "Set requires an array of supported elements");
+    SwType input = p->types[array.type];
+    if (input.kind != SW_T_VALUE_ARRAY && input.kind != SW_T_KEYS && input.kind != SW_T_SET)
         sw_die(line, "Set requires an array of supported elements");
-    int elem = p->types[array.type].inner;
+    int elem = input.kind == SW_T_KEYS ? input.ref : input.inner;
     if (type < 0) type = sw_set_type(p, elem, line);
     if (p->types[type].inner != elem) sw_die(line, "Set element type mismatch");
     int stride = sw_type_nvals(p, elem);
-    uint16_t words = dict_offset(array.w[1], stride);
-    words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), array.w[1], 0);
+    int source_stride = stride + (input.kind == SW_T_KEYS ? sw_type_nvals(p, input.inner) : 0);
+    uint16_t initial = prefix ? prefix->w[1] : sw_const(0);
+    uint16_t capacity = sw_node(OP_ADD, FLAG_PURE, 0, initial, array.w[1], WIRE_NONE, 0);
+    uint16_t words = dict_offset(capacity, stride);
+    words = sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), capacity, 0);
     uint16_t base = sw_field_arena_alloc_words(p, words, line);
     unsigned index = sw_new_slot(p->core), count = sw_new_slot(p->core);
     sw_write_slot(index, sw_const(0));
-    sw_write_slot(count, sw_const(0));
+    if (prefix) sw_array_copy_dynamic(p, base, prefix->w[0], dict_offset(initial, stride), line);
+    sw_write_slot(count, initial);
     uint32_t loop = cf_new_label(line), next = cf_new_label(line), done = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(index);
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, array.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
-    uint16_t src = sw_array_elem_addr(p, array.w[0], dict_offset(i, stride), line);
+    uint16_t src = sw_array_elem_addr(p, array.w[0], dict_offset(i, source_stride), line);
     SwVal key = {.type = elem, .n = stride};
     for (int j = 0; j < stride; j++)
         key.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
@@ -1593,9 +1610,9 @@ SwVal sw_make_set(SwiftParser *p, int type, SwVal array, int line) {
 }
 
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
-    if (!strcmp(name, "values")) {
+    if (!strcmp(name, "values") || !strcmp(name, "keys")) {
         SwType t = p->types[dict.type];
-        int type = sw_type_intern(p, SW_T_VALUES, t.ref, t.inner);
+        int type = sw_type_intern(p, !strcmp(name, "keys") ? SW_T_KEYS : SW_T_VALUES, t.ref, t.inner);
         return (SwVal){.type = type, .n = 2, .w = {dict.w[0], dict.w[1]}};
     }
     if (!strcmp(name, "count")) return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {dict.w[1]}};

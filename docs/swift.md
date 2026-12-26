@@ -60,7 +60,7 @@ computed properties such as `static var next: Int { current + 1 }`. Each
 read evaluates the getter. Stored mutable static properties and setters
 are unsupported. The same types support
 `static let` constants with integer, Double, Boolean and plain string literals,
-string arrays and direct constructors such as `static let shared = Store()`.
+string arrays, string-to-string dictionaries and direct constructors such as `static let shared = Store()`.
 Typed array literals can contain constructors and sibling constants, including
 arrays of structs declared in later files. Trailing commas are accepted.
 An explicit result type also allows function calls and immediately invoked
@@ -68,6 +68,9 @@ zero-argument closures such as `static let answer: Int = { return 42 }()`.
 These initializers and constructors run on first access and share one cached value
 across callers in the inline runtime. This preserves reference identity for
 class instances. Constructor arguments may reference sibling constants.
+Static sets support chained `union` calls with sets, arrays or dictionary
+keys. For example, `current.union(renamed.keys).union(legacy)` preserves
+the original sets and removes duplicate keys.
 Use qualified calls such as `Index.get(1)`. Static methods can reference
 sibling members directly or through `Self`. Static constants are excluded
 from instance layout and encoding.
