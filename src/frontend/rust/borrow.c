@@ -197,6 +197,7 @@ static void borrow_expr(RsBorrowCtx *ctx, RsExpr *e, bool consume) {
                             push_slot(&arm_ctx, false, RS_TY_INFER, RS_STATE_INIT);
                     }
                 }
+                if (pat->rest_name) push_slot(&arm_ctx, false, RS_TY_SLICE, RS_STATE_INIT);
                 if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT) {
                     const RsExprList *items = &pat->lo->u.tuple_lit.elems;
                     for (size_t k = 0; k < items->count; k++) {

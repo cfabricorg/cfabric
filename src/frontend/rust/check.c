@@ -703,6 +703,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                 check_expr(ctx, el);
                             }
                         }
+                        if (pat->rest_name) {
+                            pat->rest_type = rs_intern_slice(ctx->mod, ety, esid, false);
+                            push_sym(ctx, pat->rest_name, pat->rest_len, false,
+                                     RS_TY_SLICE, pat->rest_type, pat->lo->span);
+                        }
                     } else if (pat->lo && pat->lo->kind == RS_EXPR_TUPLE_LIT &&
                                e->u.match_expr.subject->type == RS_TY_TUPLE &&
                                e->u.match_expr.subject->struct_id >= 0 &&

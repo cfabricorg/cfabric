@@ -283,9 +283,8 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
                   : scalar(subject.type.elem);
         if (subject.type.kind == RS_TY_ARRAY && subject.type.elem_id >= 0)
             et.id = subject.type.elem_id;
-        Wire test = subject.type.kind == RS_TY_SLICE
-                    ? cmp(CC_EQ, subject.hi, num(elems->count))
-                    : num(elems->count == subject.type.len);
+        Wire length = subject.type.kind == RS_TY_SLICE ? subject.hi : num(subject.type.len);
+        Wire test = cmp(p->has_rest ? CC_HS : CC_EQ, length, num(elems->count));
         unsigned esz = layout(l, et).size;
         for (size_t i = 0; i < elems->count; i++) {
             const RsExpr *el = elems->items[i];
@@ -296,6 +295,12 @@ static Wire pattern(Lower *l, Value subject, const RsMatchPat *p) {
                 Wire eq = binary(l, RS_BIN_EQ, v, expression(l, el)).w;
                 test = op2(OP_AND, test, eq);
             }
+        }
+        if (p->rest_name) {
+            Value tail = {type(RS_TY_SLICE, p->rest_type),
+                          indexed(l, subject.w, et, num(elems->count)),
+                          op2(OP_SUB, length, num(elems->count))};
+            bind(l, direct(tail), false, true);
         }
         return test;
     }
@@ -334,12 +339,28 @@ static Value match_expr(Lower *l, const RsExpr *e, Type t) {
         unsigned saved = l->count, next = label();
         Wire test = WIRE_NONE;
         bool wildcard = false;
+        bool slice = subject.type.kind == RS_TY_SLICE || subject.type.kind == RS_TY_ARRAY;
+        unsigned matched = slice && arm->pat_count > 1 ? label() : 0;
         for (size_t j = 0; j < arm->pat_count; j++) {
-            Wire cond = pattern(l, subject, &arm->pats[j]);
-            test = j ? op2(OP_OR, test, cond) : cond;
-            wildcard |= arm->pats[j].is_wildcard;
+            const RsMatchPat *pat = &arm->pats[j];
+            bool more = slice && j + 1 < arm->pat_count;
+            unsigned miss = more ? label() : next;
+            if (slice && pat->lo && pat->lo->kind == RS_EXPR_ARRAY_LIT) {
+                Wire length = subject.type.kind == RS_TY_SLICE ? subject.hi : num(subject.type.len);
+                Wire enough = cmp(CC_HS, length, num(pat->lo->u.array_lit.elems.count));
+                branch(OP_BRZ, enough, miss);
+            }
+            Wire cond = pattern(l, subject, pat);
+            if (more) {
+                branch(OP_BRNZ, cond, matched);
+                mark(miss);
+            } else {
+                test = slice || !j ? cond : op2(OP_OR, test, cond);
+            }
+            wildcard |= pat->is_wildcard;
         }
         if (!wildcard) branch(OP_BRZ, test, next);
+        if (slice && arm->pat_count > 1) mark(matched);
         for (size_t j = 0; j < arm->pat_count; j++) {
             const RsMatchPat *p = &arm->pats[j];
             if (!p->bind_name) continue;

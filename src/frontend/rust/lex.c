@@ -379,6 +379,7 @@ void rs_lex_next(RsLexer *lex) {
         else tok.kind = RS_TOK_COLON;
         break;
     case ';': tok.kind = RS_TOK_SEMI; break;
+    case '@': tok.kind = RS_TOK_AT; break;
     case '#': tok.kind = RS_TOK_HASH; break;
     case '~': tok.kind = RS_TOK_TILDE; break;
     case '?': tok.kind = RS_TOK_QUESTION; break;
@@ -509,6 +510,7 @@ const char *rs_tok_name(RsTokKind kind) {
     case RS_TOK_FATARROW: return "'=>'";
     case RS_TOK_DOTDOT: return "'..'";
     case RS_TOK_DOTDOTEQ: return "'..='";
+    case RS_TOK_AT: return "'@'";
     case RS_TOK_HASH: return "'#'";
     case RS_TOK_BANG: return "'!'";
     case RS_TOK_QUESTION: return "'?'";

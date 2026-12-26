@@ -1655,6 +1655,28 @@ static RsExpr *parse_primary(RsParser *p) {
                     cur(p)->text_len == 1 && cur(p)->text[0] == '_') {
                     advance(p);
                     pat.is_wildcard = true;
+                } else if (match(p, RS_TOK_LBRACKET)) {
+                    pat.lo = rs_new_expr(&p->mod->arena, RS_EXPR_ARRAY_LIT, aspan);
+                    pat.lo->type = RS_TY_ARRAY;
+                    RsExprList *elems = &pat.lo->u.array_lit.elems;
+                    while (cur(p)->kind != RS_TOK_RBRACKET) {
+                        if (match(p, RS_TOK_DOTDOT)) {
+                            pat.has_rest = true;
+                        } else {
+                            RsExpr *el = parse_expr(p);
+                            if (el->kind == RS_EXPR_VAR && match(p, RS_TOK_AT)) {
+                                expect(p, RS_TOK_DOTDOT);
+                                pat.has_rest = true;
+                                pat.rest_name = el->u.var.name;
+                                pat.rest_len = el->u.var.len;
+                            } else {
+                                rs_expr_list_push(&p->mod->arena, elems, el);
+                            }
+                        }
+                        if (!match(p, RS_TOK_COMMA) || pat.has_rest) break;
+                    }
+                    pat.lo->array_len = elems->count;
+                    expect(p, RS_TOK_RBRACKET);
                 } else {
                     pat.lo = parse_primary(p);
                     if (pat.lo->kind == RS_EXPR_PATH && pat.lo->u.path.is_call &&

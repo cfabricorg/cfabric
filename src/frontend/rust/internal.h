@@ -62,6 +62,7 @@ typedef enum {
     RS_TOK_FATARROW,
     RS_TOK_DOTDOT,
     RS_TOK_DOTDOTEQ,
+    RS_TOK_AT,
     RS_TOK_HASH,
     RS_TOK_BANG,
     RS_TOK_QUESTION,
@@ -247,6 +248,10 @@ typedef struct {
     RsExpr *hi;
     const char *bind_name;
     size_t bind_len;
+    bool has_rest;
+    const char *rest_name;
+    size_t rest_len;
+    int rest_type;
 } RsMatchPat;
 
 typedef struct {

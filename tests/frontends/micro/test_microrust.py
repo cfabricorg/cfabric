@@ -1003,6 +1003,23 @@ def test_unicode_char_escapes():
         assert "Unicode" in err, err
 
 
+def test_slice_rest():
+    run_rs("""
+        fn after_plus(bytes: &[u8]) -> usize {
+            match bytes { [b'+', rest @ ..] => rest.len(), [_, ..] => 8, _ => 9 }
+        }
+        fn main() -> i32 {
+            assert_eq!(after_plus(b"+12"), 2);
+            let x = match b"x" { [1, 2] | [120] => 42, _ => 0 };
+            assert_eq!(x, 42);
+            assert_eq!(after_plus(b"+"), 0);
+            assert_eq!(after_plus(b"1"), 8);
+            assert_eq!(after_plus(b""), 9);
+            0
+        }
+    """)
+
+
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
@@ -2455,6 +2472,7 @@ def main():
     test_tier8_to_11_ergonomics()
     test_tier12_13_drop_labels_macros()
     test_unicode_char_escapes()
+    test_slice_rest()
     test_decl_macros()
     test_tier14_features()
     test_tier15_features()
