@@ -330,13 +330,46 @@ static uint8_t parse_visibility(void) {
     return VIS_UNSET;
 }
 
+/* Register variable asm label: asm("rsp") after a declarator name.
+ * Returns the x86 physical register number, or -1 when absent. */
+int cf_parse_register_asm_label(void) {
+    if (!tok_is_ident_eq(cur_tok(), CF_STR_LIT("asm")) &&
+        !tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm__")) &&
+        !tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm")))
+        return -1;
+    cf_token_pos++;
+    expect_tok(TOK_LPAREN, "'(' after asm");
+    if (peek_kind() != TOK_STR)
+        cf_die((int)cur_line(), "register asm label expects a string");
+    CfStr name = cf_c_metadata_text(cur_tok());
+    cf_token_pos++;
+    expect_tok(TOK_RPAREN, "')' after register asm label");
+    while (name.len && name.ptr[0] == '%') { name.ptr++; name.len--; }
+    if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_X86)
+        cf_die((int)cur_line(), "register asm variables are not supported on this target yet");
+    static const struct { const char *n; int r; } regs[] = {
+        {"rax",0},{"rcx",1},{"rdx",2},{"rbx",3},{"rsp",4},{"rbp",5},{"rsi",6},{"rdi",7},
+        {"eax",0},{"ecx",1},{"edx",2},{"ebx",3},{"esp",4},{"ebp",5},{"esi",6},{"edi",7},
+        {"r8",8},{"r9",9},{"r10",10},{"r11",11},{"r12",12},{"r13",13},{"r14",14},{"r15",15},
+        {"r8d",8},{"r9d",9},{"r10d",10},{"r11d",11},{"r12d",12},{"r13d",13},{"r14d",14},{"r15d",15},
+        {"ax",0},{"cx",1},{"dx",2},{"bx",3},{"sp",4},{"bp",5},{"si",6},{"di",7},
+        {"al",0},{"cl",1},{"dl",2},{"bl",3},{"sil",6},{"dil",7},
+        {"r8w",8},{"r9w",9},{"r10w",10},{"r11w",11},{"r12w",12},{"r13w",13},{"r14w",14},{"r15w",15},
+        {"r8b",8},{"r9b",9},{"r10b",10},{"r11b",11},{"r12b",12},{"r13b",13},{"r14b",14},{"r15b",15},
+    };
+    for (size_t i = 0; i < sizeof(regs) / sizeof(regs[0]); i++)
+        if (cf_str_eq(name, cf_str_cstr(regs[i].n))) return regs[i].r;
+    cf_die((int)cur_line(), "unknown register '%.*s' in register asm label", CF_STR_FMT(name));
+    return -1;
+}
+
 static void parse_alignment_spec(DeclAttributes *attrs, bool standard) {
     expect_tok(TOK_LPAREN, "'(' before alignment");
     int64_t value = standard && cf_is_type_start(cf_token_pos) ? (int64_t)cf_required_alignment(cf_parse_type_name())
                                                     : cf_parse_const_expr();
     expect_tok(TOK_RPAREN, "')' after alignment");
     if (standard && value == 0) return;
-    int limit = cf_target_windows() && g_cf.target_arch == ARCH_X64 ? 128 : 16;
+    int limit = 1 << 20;
     if (value < 1 || value > limit || (value & (value - 1)))
         cf_die((int)cur_line(), "alignment must be a power of two from 1 to %d", limit);
     if (value > attrs->alignment) attrs->alignment = (uint8_t)value;
@@ -449,7 +482,9 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
             } else if (cf_str_eq(name, CF_STR_LIT("noinline"))) {
                 if (attrs) attrs->no_inline = true;
             } else if (cf_str_eq(name, CF_STR_LIT("always_inline"))) {
-                if (attrs) attrs->inline_hint = true;
+                if (attrs) { attrs->inline_hint = true; attrs->always_inline = true; }
+            } else if (cf_str_eq(name, CF_STR_LIT("pure"))) {
+                if (attrs) attrs->pure = true;
             } else if (cf_str_eq(name, CF_STR_LIT("dllimport"))) {
                 if (attrs) attrs->dll_import = true;
             } else if (cf_str_eq(name, CF_STR_LIT("nonnull")) && attrs) {
@@ -457,6 +492,35 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
             } else if (cf_str_eq(name, CF_STR_LIT("returns_nonnull")) && attrs &&
                        peek_kind() != TOK_LPAREN) {
                 attrs->nullability.returns_nonnull = true;
+            } else if (cf_str_eq(name, CF_STR_LIT("alias")) && attrs) {
+                expect_tok(TOK_LPAREN, "'(' after alias");
+                if (peek_kind() != TOK_STR)
+                    cf_die((int)attribute->line, "alias attribute expects a string literal");
+                CfStr text = cf_c_metadata_text(cur_tok());
+                cf_token_pos++;
+                expect_tok(TOK_RPAREN, "')' after alias target");
+                if (!text.len)
+                    cf_die((int)attribute->line, "empty alias target");
+                attrs->alias_target = (uint32_t)(text.ptr - g_cf.str_pool) + 1;
+            } else if (cf_str_eq(name, CF_STR_LIT("section")) && attrs) {
+                expect_tok(TOK_LPAREN, "'(' after section");
+                if (peek_kind() != TOK_STR)
+                    cf_die((int)attribute->line, "section attribute expects a string literal");
+                CfStr text = cf_c_metadata_text(cur_tok());
+                cf_token_pos++;
+                expect_tok(TOK_RPAREN, "')' after section name");
+                if (!text.len)
+                    cf_die((int)attribute->line, "empty section name");
+                for (size_t i = 0; i < text.len; i++) {
+                    unsigned char c = (unsigned char)text.ptr[i];
+                    if (c < 0x20 || c == '"' || c == '\\')
+                        cf_die((int)attribute->line, "invalid character in section name");
+                }
+                uint32_t off = (uint32_t)(text.ptr - g_cf.str_pool) + 1;
+                if (attrs->section &&
+                    strcmp(g_cf.str_pool + off - 1, g_cf.str_pool + attrs->section - 1) != 0)
+                    cf_die((int)attribute->line, "conflicting section attributes");
+                attrs->section = off;
             } else {
                 if (!(cf_str_eq(name, CF_STR_LIT("unused")) ||
                       cf_str_eq(name, CF_STR_LIT("deprecated")) ||
@@ -469,6 +533,8 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
                       cf_str_eq(name, CF_STR_LIT("malloc")) ||
                       cf_str_eq(name, CF_STR_LIT("alloc_size")) ||
                       cf_str_eq(name, CF_STR_LIT("pure")) ||
+                      cf_str_eq(name, CF_STR_LIT("alias")) ||
+                       cf_str_eq(name, CF_STR_LIT("section")) ||
                       /* Accepted because they do not change code generation
                        * here: control flow never falls out of a `noreturn`
                        * function, `used` only controls pruning, and
@@ -507,12 +573,21 @@ bool cf_is_type_start(uint32_t pos) {
     case TOK_IDENT: {
         CfStr name = tok_name(&g_cf.tokens[pos]);
         CType type;
-        return is_attribute(&g_cf.tokens[pos]) || cf_str_eq(name, CF_STR_LIT("_Thread_local")) ||
+        return is_attribute(&g_cf.tokens[pos]) ||
+               ((cf_str_eq(name, CF_STR_LIT("typeof")) || cf_str_eq(name, CF_STR_LIT("__typeof__")) ||
+                 cf_str_eq(name, CF_STR_LIT("__typeof"))) &&
+                g_cf.tokens[pos + 1].kind == TOK_LPAREN) ||
+               cf_str_eq(name, CF_STR_LIT("_Thread_local")) ||
                cf_str_eq(name, CF_STR_LIT("__thread")) ||
                (g_cf.c_std >= 23 && (cf_str_eq(name, CF_STR_LIT("thread_local")) ||
                                      cf_str_eq(name, CF_STR_LIT("constexpr")) ||
                                      cf_str_eq(name, CF_STR_LIT("_BitInt")))) ||
                cf_str_eq(name, CF_STR_LIT("_Noreturn")) ||
+               (cf_str_eq(name, CF_STR_LIT("__extension__")) &&
+                (g_cf.tokens[pos + 1].kind == TOK_KW_TYPEDEF ||
+                 cf_is_type_start(pos + 1))) ||
+               cf_str_eq(name, CF_STR_LIT("__auto_type")) ||
+               cf_str_eq(name, CF_STR_LIT("__int128")) ||
                cf_str_eq(name, CF_STR_LIT("auto")) ||
                (lookup_typedef(name, &type) && cf_synth_find_local(name) < 0);
     }
@@ -521,7 +596,34 @@ bool cf_is_type_start(uint32_t pos) {
     }
 }
 
-void cf_parse_pointer_stars(CType *type) {
+/* Merge declarator-prefix attributes into the object's attributes: set
+ * fields override, alignment keeps the maximum, flags accumulate. */
+static void merge_declarator_attrs(DeclAttributes *dst, const DeclAttributes *src) {
+    if (src->section) dst->section = src->section;
+    if (src->alias_target) dst->alias_target = src->alias_target;
+    if (src->alignment > dst->alignment) dst->alignment = src->alignment;
+    if (src->declspec_alignment) dst->declspec_alignment = src->declspec_alignment;
+    if (src->visibility) dst->visibility = src->visibility;
+    dst->packed |= src->packed;
+    dst->no_inline |= src->no_inline;
+    dst->inline_hint |= src->inline_hint;
+    dst->always_inline |= src->always_inline;
+    dst->pure |= src->pure;
+    dst->weak |= src->weak;
+    dst->thread_local |= src->thread_local;
+    dst->dll_import |= src->dll_import;
+    dst->nonnull_all |= src->nonnull_all;
+    if (src->asm_reg) dst->asm_reg = src->asm_reg;
+}
+
+void cf_parse_pointer_stars(CType *type, DeclAttributes *attrs) {
+    /* Attribute groups between the pointer stars (or after the last star,
+     * before the declarator name) belong to the declared object, exactly
+     * like attribute groups after the name: collect them into *attrs when
+     * the caller provides one instead of discarding them.  This is the
+     * `static void *__used __section(".discard.addressable") name` form.
+     * Groups after a non-final star apply to the intermediate pointer
+     * type, not the object, so they are discarded (as GCC does). */
     while (peek_kind() == TOK_STAR) {
         cf_token_pos++;
         *type = addr_of_type(*type);
@@ -531,7 +633,13 @@ void cf_parse_pointer_stars(CType *type) {
             if (peek_kind() == TOK_KW_CONST) cf_qualify_const(type);
             cf_token_pos++;
         }
-        parse_attributes(NULL);
+        if (attrs) {
+            DeclAttributes tmp = {0};
+            parse_attributes(&tmp);
+            if (peek_kind() != TOK_STAR) merge_declarator_attrs(attrs, &tmp);
+        } else {
+            parse_attributes(NULL);
+        }
     }
 }
 
@@ -627,9 +735,19 @@ CfStr cf_parse_declarator_name(CType *type, bool parameter) {
 FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names) {
     CF_CHECK_STACK();
     if (is_function_type(ret_ty)) {
-        if (peek_kind() != TOK_SEMI)
+        /* The declarator name is already consumed.  A function-typedef base
+         * type (`typedef int F(int); F f, g;`) ends the declarator at ';',
+         * ',', ')' (abstract/grouped), or at an attribute/asm label that the
+         * caller consumes before checking those terminators. */
+        bool done = peek_kind() == TOK_SEMI || peek_kind() == TOK_COMMA || peek_kind() == TOK_RPAREN ||
+                    (peek_kind() == TOK_IDENT && is_attribute(cur_tok())) ||
+                    tok_is_ident_eq(cur_tok(), CF_STR_LIT("asm")) ||
+                    tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm__")) ||
+                    tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm"));
+        if (!done) {
             cf_die((int)cur_line(), "%s", peek_kind() == TOK_ASSIGN ? "a function cannot be initialized"
                                                                     : "function type alias is only allowed in a function declaration");
+        }
         return g_cf.fn_sigs[ret_ty.fn_sig - 1];
     }
     reject_unsupported_long_double(ret_ty, "return value");
@@ -672,7 +790,7 @@ FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names) {
             if (sig.num_params == MAX_CALL_ARGS)
                 cf_die((int)cur_line(), "too many parameters (max %d)", MAX_CALL_ARGS);
             CType pt = parse_type_spec(NULL, NULL);
-            if (peek_kind() == TOK_STAR) cf_parse_pointer_stars(&pt);
+            if (peek_kind() == TOK_STAR) cf_parse_pointer_stars(&pt, NULL);
             CfStr name = {0};
             CType fnptr;
             if (peek_kind() == TOK_LPAREN && cf_try_parse_fn_ptr_decl(pt, &name, &fnptr, NULL)) {
@@ -733,7 +851,7 @@ FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names) {
                 cf_die((int)cur_line(), "expected parameter name in old-style declaration");
             for (;;) {
                 CType pty = dbase;
-                cf_parse_pointer_stars(&pty);
+                cf_parse_pointer_stars(&pty, NULL);
                 CfStr pname = {0};
                 if (is_fn_ptr_declarator()) {
                     CType fpt;
@@ -827,7 +945,7 @@ static CType parse_declarator_suffix(CType type, CfStr *names) {
  * `((*f))`, `((f))` but not `(int)` or `(T)` for a typedef name T. */
 static bool group_follows(void) {
     if (peek_kind() != TOK_LPAREN) return false;
-    uint32_t next = cf_token_pos + 1;
+    uint32_t next = cf_skip_attribute_groups(cf_token_pos + 1);
     if (g_cf.tokens[next].kind == TOK_STAR || g_cf.tokens[next].kind == TOK_LPAREN) return true;
     return g_cf.tokens[next].kind == TOK_IDENT && !is_attribute(&g_cf.tokens[next]) && !cf_is_type_start(next);
 }
@@ -836,7 +954,7 @@ static bool group_follows(void) {
  * suffixes.  The name may be absent, as in a type name. */
 static CType parse_inner_declarator(CType type, CfStr *out_name, CfStr *names) {
     parse_attributes(NULL);
-    cf_parse_pointer_stars(&type);
+    cf_parse_pointer_stars(&type, NULL);
     parse_attributes(NULL);
     if (group_follows()) return parse_group_declarator(type, out_name, names);
     if (peek_kind() == TOK_IDENT && !is_attribute(cur_tok())) {
@@ -939,7 +1057,7 @@ static void parse_struct_body(int sid, bool is_union, DeclAttributes attrs) {
         CType fbase = cf_parse_type_spec_attrs(NULL, NULL, &declaration);
         for (;;) {
             CType ft = fbase;
-            cf_parse_pointer_stars(&ft);
+            cf_parse_pointer_stars(&ft, &declaration);
             CfStr fname = {0};
             bool flexible = false;
             if (is_fn_ptr_declarator()) {
@@ -1195,6 +1313,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
         }
         if (k == TOK_KW_STATIC) { if (out_is_static) *out_is_static = true; cf_token_pos++; continue; }
         if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("auto"))) { cf_token_pos++; continue; }
+        if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__extension__"))) { cf_token_pos++; continue; }
         if (g_cf.c_std >= 23 && tok_is_ident_eq(cur_tok(), CF_STR_LIT("constexpr"))) {
             cf_token_pos++;
             continue;
@@ -1242,6 +1361,42 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
                 named_type = true;
             }
             atomic = true;
+            continue;
+        }
+        if (k == TOK_IDENT && tok_is_ident_eq(cur_tok(), CF_STR_LIT("__auto_type"))) {
+            /* Deduce from the initializer: scan ahead for the declarator's
+             * top-level '=' and speculatively type its expression. */
+            uint32_t save = cf_token_pos;
+            int depth = 0;
+            uint32_t p = save + 1;
+            bool found = false;
+            for (; p < g_cf.tok_count; p++) {
+                uint16_t tk = g_cf.tokens[p].kind;
+                if (tk == TOK_LPAREN || tk == TOK_LBRACE || tk == TOK_LBRACK) depth++;
+                else if (tk == TOK_RPAREN || tk == TOK_RBRACE || tk == TOK_RBRACK) depth--;
+                else if (depth == 0 && tk == TOK_ASSIGN) { found = true; break; }
+                else if (depth == 0 && tk == TOK_SEMI) break;
+            }
+            if (!found)
+                cf_die((int)cur_line(), "__auto_type requires an initializer");
+            cf_token_pos = p + 1;
+            res = cf_synth_auto_type_operand();
+            cf_token_pos = save + 1;
+            named_type = true;
+            continue;
+        }
+        if (k == TOK_IDENT && tok_is_ident_eq(cur_tok(), CF_STR_LIT("__int128"))) {
+            cf_token_pos++;
+            res = make_type(is_unsigned ? TY_U128 : TY_I128);
+            named_type = true;
+            continue;
+        }
+        if ((tok_is_ident_eq(cur_tok(), CF_STR_LIT("typeof")) ||
+             tok_is_ident_eq(cur_tok(), CF_STR_LIT("__typeof__")) ||
+             tok_is_ident_eq(cur_tok(), CF_STR_LIT("__typeof"))) && !got_base && !named_type) {
+            cf_token_pos++;
+            res = cf_synth_typeof_operand();
+            named_type = true;
             continue;
         }
         if (named_type) break;
@@ -1306,6 +1461,24 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
             if (peek_kind() == TOK_LBRACE) {
                 int64_t emin = 0, emax = 0;
                 res = parse_enum_body(&emin, &emax);
+                {
+                    /* Trailing __packed on an enum definition shrinks its
+                     * type to the smallest integer holding every enumerator. */
+                    DeclAttributes after = {0};
+                    if (is_attribute(cur_tok())) {
+                        parse_attributes(&after);
+                        if (after.packed) {
+                            if (attrs) attrs->packed = true;
+                            if (emin >= 0)
+                                res = make_type(emax <= 0xFF ? TY_U8 : emax <= 0xFFFF ? TY_U16
+                                              : emax <= 0xFFFFFFFFLL ? TY_U32 : TY_U64);
+                            else if (emin >= -128 && emax <= 127) res = make_type(TY_I8);
+                            else if (emin >= -32768 && emax <= 32767) res = make_type(TY_I16);
+                            else if (emin >= INT32_MIN && emax <= INT32_MAX) res = make_type(TY_I32);
+                            else res = make_type(TY_I64);
+                        }
+                    }
+                }
                 if (tag.len) {
                     int prior = cf_synth_find_symbol(SYM_ENUM_TAG, tag);
                     bool visible = prior >= 0 &&
@@ -1403,7 +1576,7 @@ CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAtt
 
 CType cf_parse_type_name(void) {
     CType t = parse_type_spec(NULL, NULL);
-    cf_parse_pointer_stars(&t);
+    cf_parse_pointer_stars(&t, NULL);
     if (is_fn_ptr_declarator() ||
         (peek_kind() == TOK_LPAREN &&
          is_attribute(&g_cf.tokens[cf_token_pos + 1])))
@@ -1419,7 +1592,7 @@ void cf_parse_typedef_decl(void) {
     for (;;) {
         CType base = type;
         DeclAttributes attrs = common;
-        cf_parse_pointer_stars(&base);
+        cf_parse_pointer_stars(&base, NULL);
         CfStr alias;
         if (is_fn_ptr_declarator()) {
             CType fpt;
@@ -1439,9 +1612,8 @@ void cf_parse_typedef_decl(void) {
         if (attrs.packed)
             cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
         if (attrs.alignment) {
-            base.alignment = 0;
-            if (base.ptr_depth || base.is_array || attrs.alignment > cf_type_align(base))
-                cf_die((int)cur_line(), "aligned typedef requires a scalar and alignment no greater than its natural alignment");
+            /* GCC allows a typedef to raise alignment above the scalar's
+             * natural alignment (e.g. __aligned(16) on a u64 typedef). */
             base.alignment = attrs.alignment;
         }
         add_typedef(alias, base);

@@ -141,9 +141,12 @@ static bool pass_loop_unroll(IPCore *core) {
                     break;
                 }
                 if (kop == OP_LABEL) {
-                    /* Allow 0-use dead labels (left over from if-convert / for-continue) */
-                    if (s_opt_lbl_uses[kn->imm] != 0) { ok = false; break; }
-                    continue;
+                    /* Any interior label (Duff-style mid-loop entry, even if
+                     * its dispatch branch folded away) makes cloning the
+                     * body unsafe: the clone would duplicate the entry
+                     * point and rotate the iteration order incorrectly. */
+                    ok = false;
+                    break;
                 }
                 if (is_opt_branch(kop) ||
                     kop == OP_CORE_CALL || kop == OP_CORE_TAIL ||

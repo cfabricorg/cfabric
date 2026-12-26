@@ -1412,10 +1412,19 @@ static void emit_core_code(IPCore *core) {
             break;
         }
         case OP_RET_ADDR: {
-            if (n->aux != 0)
-                cf_die(0, "IA-32: __builtin_return_address() only supports level 0");
             uint32_t rd = dst_int_reg(n, X_EAX);
-            mov_rm((uint8_t)rd, X_EBP, -1, 0, 4); /* return address sits at [ebp+4] */
+            mov_rr((uint8_t)rd, X_EBP);
+            for (int32_t level = 0; level < n->imm; level++)
+                mov_rm((uint8_t)rd, (int)rd, -1, 0, 0);
+            mov_rm((uint8_t)rd, (int)rd, -1, 0, 4); /* return address sits at [ebp+4] */
+            store_int_dst(n, rd);
+            break;
+        }
+        case OP_FRAME_ADDR: {
+            uint32_t rd = dst_int_reg(n, X_EAX);
+            mov_rr((uint8_t)rd, X_EBP);
+            for (int32_t level = 0; level < n->imm; level++)
+                mov_rm((uint8_t)rd, (int)rd, -1, 0, 0);
             store_int_dst(n, rd);
             break;
         }

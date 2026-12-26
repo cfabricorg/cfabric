@@ -267,14 +267,14 @@ static int rv64_snapshot(Rv64Agg *agg) {
         if (!core->is_defined || !cf_core_has_body(core)) continue;
         Rv64Sym s;
         memset(&s, 0, sizeof(s));
-        if (core->is_static) {
+        if (core->is_static || core->extern_inline) {
             char local[48];
             snprintf(local, sizeof(local), "cf.local.fn.%u", i);
             s.name = rv64strdup(local);
         } else s.name = rv64strdup(core->name);
         s.is_code = 1;
-        s.is_static = core->is_static ? 1 : 0;
-        s.is_export = (!core->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
+        s.is_static = (core->is_static || core->extern_inline) ? 1 : 0;
+        s.is_export = (!(core->is_static || core->extern_inline) && !strstr(s.name, "__cf_")) ? 1 : 0;
         s.offset = code_base + core->jit_offset;
         agg->sym = rv64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = s;

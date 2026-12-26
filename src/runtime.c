@@ -156,7 +156,7 @@ uint8_t *cf_jit_tls_addr(uint8_t *unit, uint32_t offset, uint32_t size) {
 }
 
 void cf_grow_core_slots(IPCore *core) {
-    if (core->slot_capacity == MAX_LOCALS) cf_die(0, "Flip-Flop slot overflow");
+    if (core->slot_capacity == MAX_LOCALS) cf_die(0, "Flip-Flop slot overflow in '%s'", core->name);
     uint16_t capacity = core->slot_capacity ? core->slot_capacity * 2 : 16;
     if (capacity > MAX_LOCALS) capacity = MAX_LOCALS;
     FlopSlot *slots = realloc(core->slots, capacity * sizeof(*slots));

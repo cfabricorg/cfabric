@@ -84,6 +84,7 @@ static PpBuffer s_inc_text[MAX_INC_DEPTH];
 static PpBuffer s_inc_paths[MAX_INC_DEPTH + 1];
 static PpBuffer s_logical_lines[MAX_INC_DEPTH + 1];
 static PpBuffer s_substitutions[MAX_MACRO_EXP_DEPTH];
+static PpBuffer s_va_joins[MAX_MACRO_EXP_DEPTH];
 static PpBuffer s_if_exp;
 static PpBuffer s_pthread_initializer;
 
@@ -123,6 +124,7 @@ static void pp_apply_static_policy(void) {
         pp_detach_heap(&s_logical_lines[i]);
     }
     for (int i = 0; i < MAX_MACRO_EXP_DEPTH; i++) pp_detach_heap(&s_substitutions[i]);
+    for (int i = 0; i < MAX_MACRO_EXP_DEPTH; i++) pp_detach_heap(&s_va_joins[i]);
 }
 
 static bool pp_try_reserve(PpBuffer *buf, size_t extra) {
@@ -192,6 +194,7 @@ typedef struct {
     size_t   params_off;
     int32_t  next;      /* hash chain index plus one */
     int8_t   num_params; /* -1 = object-like */
+    int8_t   variadic_index; /* first pack parameter index, or -1 */
     bool     variadic;
 } MacroDef;
 
@@ -278,6 +281,7 @@ static CF_SCRATCH(LineMapEntry, s_line_map, LINE_MAP_MAX);
 #endif
 static uint32_t s_line_map_n;
 static uint32_t s_pp_line;   /* newlines written into pp_buf so far */
+static uint32_t s_pp_counter;   /* __COUNTER__ expansions so far this TU */
 static int s_source_line;
 
 typedef struct {
@@ -397,6 +401,7 @@ void cf_pp_define_macro(CfStr name, CfStr body, const CfStr *params, int nparams
     }
     m->num_params = (int8_t)nparams;
     m->variadic = variadic;
+    m->variadic_index = variadic ? (int8_t)nparams : -1;
     m->params_off = s_macro_params.len;
     if (nparams > 0) pp_reserve(&s_macro_params, (size_t)nparams * sizeof(MacroParam));
     for (int i = 0; i < nparams; i++) {
@@ -632,7 +637,8 @@ static void append_macro_chunk(PpBuffer *out, CfStr text, bool separate) {
 }
 
 static int macro_param_index(const MacroDef *m, CfStr name) {
-    if (m->variadic && cf_str_eq(name, CF_STR_LIT("__VA_ARGS__"))) return m->num_params;
+    if (m->variadic && cf_str_eq(name, CF_STR_LIT("__VA_ARGS__")))
+        return m->variadic_index >= 0 ? m->variadic_index : m->num_params;
     for (int i = 0; i < m->num_params; i++) {
         const MacroParam *p = (const MacroParam *)(s_macro_params.data + m->params_off) + i;
         if (cf_str_eq(cf_str(p->text, p->len), name)) return i;
@@ -672,17 +678,33 @@ static const char *macro_args(const char *p, const char *end, const MacroDef *m,
 }
 
 static void stringify_arg(PpBuffer *out, CfStr arg) {
+    /* Standard whitespace rule: each whitespace run between tokens becomes
+     * one space, leading/trailing runs are deleted.  A run we inserted
+     * ourselves purely to stop re-lexing from forming a `//` or `/*`
+     * comment (append_macro_chunk) must not survive: the original tokens
+     * were adjacent. */
     pp_append(out, CF_STR_LIT("\""));
-    const char *segment = arg.ptr;
+    const char *p = arg.ptr;
     const char *end = arg.ptr + arg.len;
-    for (const char *p = segment; p < end; p++) {
-        if (*p == '"' || *p == '\\') {
-            pp_append(out, cf_str_between(segment, p));
-            pp_append(out, CF_STR_LIT("\\"));
-            segment = p;
+    bool pending_space = false;
+    char prev = 0;
+    while (p < end) {
+        char ch = *p;
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f') {
+            pending_space = true;
+            p++;
+            continue;
         }
+        if (pending_space && prev) {
+            bool comment_pair = prev == '/' && (ch == '/' || ch == '*');
+            if (!comment_pair) pp_append(out, CF_STR_LIT(" "));
+        }
+        pending_space = false;
+        if (ch == '"' || ch == '\\') pp_append(out, CF_STR_LIT("\\"));
+        pp_append(out, cf_str_between(p, p + 1));
+        prev = ch;
+        p++;
     }
-    pp_append(out, cf_str_between(segment, end));
     pp_append(out, CF_STR_LIT("\""));
 }
 
@@ -745,6 +767,14 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
     const char *segment = p;
     PpBuffer *out = &s_substitutions[depth];
     out->len = 0;
+    /* Per-parameter __COUNTER__ snapshot: an argument mentioning
+     * __COUNTER__ must expand identically at every substitution site
+     * in this body (e.g. __rcu_dereference_check declares and uses a
+     * __UNIQUE_ID(rcu) variable), so re-expansions replay the counter
+     * from the first expansion's start and restore its end state. */
+    uint32_t arg_ctr_start[MAX_MACRO_PARAMS + 2] = {0};
+    uint32_t arg_ctr_delta[MAX_MACRO_PARAMS + 2] = {0};
+    bool arg_ctr_seen[MAX_MACRO_PARAMS + 2] = {0};
     bool separate = false;
     bool empty_operand = false;
     enum { NO_PASTE, PASTE_TOKEN, PASTE_EMPTY } pending = NO_PASTE;
@@ -767,13 +797,21 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
                 while (out->len && is_pp_space(out->data[out->len - 1])) out->len--;
             p += 2;
             while (p < end && is_pp_space(*p)) p++;
-            /* GNU , ## __VA_ARGS__ elides the comma only for an omitted pack. */
-            CfStr pack = CF_STR_LIT("__VA_ARGS__");
-            if (!empty_operand && m->variadic && out->len && out->data[out->len - 1] == ',' &&
-                (size_t)(end - p) >= pack.len && !memcmp(p, pack.ptr, pack.len) &&
-                (p + pack.len == end || !is_ident_char(p[pack.len]))) {
-                if (nargs == m->num_params) out->len--;
-                else pp_append(out, CF_STR_LIT(" "));
+            /* GNU , ## __VA_ARGS__ elides the comma only for an omitted pack.
+             * Named packs (`## input`) behave the same. */
+            {
+                const char *pk_end = p;
+                while (pk_end < end && is_ident_char(*pk_end)) pk_end++;
+                CfStr pkname = cf_str_between(p, pk_end);
+                bool is_va = m->variadic && pkname.len &&
+                    ((m->variadic_index < 0 && cf_str_eq(pkname, CF_STR_LIT("__VA_ARGS__"))) ||
+                     (m->variadic_index >= 0 && macro_param_index(m, pkname) == m->variadic_index));
+                bool pack_empty = m->variadic_index >= 0 ? (nargs <= m->variadic_index)
+                                                         : (nargs == m->num_params);
+                if (!empty_operand && is_va && out->len && out->data[out->len - 1] == ',') {
+                    if (pack_empty) out->len--;
+                    else pp_append(out, CF_STR_LIT(" "));
+                }
             }
             segment = p;
             separate = empty_operand;
@@ -814,7 +852,9 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
                     const char *opt_end = q;
                     if (q < end && *q == ')') q++;
                     append_macro_chunk(out, cf_str_between(segment, start), separate);
-                    bool has_va = nargs > m->num_params && args[m->num_params].len > 0;
+                    bool has_va = m->variadic_index >= 0 && m->variadic_index < m->num_params
+                        ? (nargs > m->variadic_index && args[m->variadic_index].len > 0)
+                        : (nargs > m->num_params && args[m->num_params].len > 0);
                     if (has_va) {
                         expand_to_buf(cf_str_between(opt_start, opt_end), depth + 1, out,
                                       NULL, active, EXPAND_SEPARATE | condition);
@@ -826,15 +866,63 @@ static CfStr substitute_macro(const MacroDef *m, CfStr body, const CfStr *args, 
                 }
             }
             int idx = macro_param_index(m, cf_str_between(id, p));
-            if (idx >= 0 && (idx < nargs || (m->variadic && idx == m->num_params))) {
+            if (idx >= 0 && (idx < nargs || (m->variadic && (idx == m->num_params ||
+                        (m->variadic_index >= 0 && idx == m->variadic_index))))) {
                 CfStr arg = idx < nargs ? args[idx] : CF_STR_LIT("");
+                if (m->variadic && m->variadic_index >= 0 && idx == m->variadic_index &&
+                    nargs > idx + 1) {
+                    /* Named variadic parameter: the pack is every remaining
+                     * argument, rejoined with commas. */
+                    PpBuffer *jb = &s_va_joins[depth];
+                    jb->len = 0;
+                    for (int j = idx; j < nargs; j++) {
+                        if (j > idx) pp_append(jb, CF_STR_LIT(","));
+                        pp_append(jb, args[j]);
+                    }
+                    arg = cf_str(jb->data, jb->len);
+                }
                 append_macro_chunk(out, cf_str_between(segment, start), separate);
                 bool paste = next_to_paste(body.ptr, end, start, p);
                 if (stringify) stringify_arg(out, arg);
                 else if (paste) {
-                    append_macro_chunk(out, arg, pending == PASTE_EMPTY);
+                    /* Paste operands that are themselves macro invocations
+                     * (the two-level __PASTE(__PASTE(...), __COUNTER__)
+                     * idiom) must expand first: after substitution the
+                     * rescan would paint the inner macro as active and
+                     * leave it unexpanded. */
+                    /* An operand adjacent to ## substitutes its argument
+                     * unexpanded: expanding a lone identifier naming an
+                     * object-like macro (READ -> 0) would paste the
+                     * expansion (`REQ_OP_ 0`) instead of the name
+                     * (`REQ_OP_READ`).  Invocation-shaped arguments still
+                     * expand first for the two-level __PASTE idiom above. */
+                    const char *a0 = arg.ptr, *a1 = arg.ptr + arg.len;
+                    while (a0 < a1 && is_pp_space(*a0)) a0++;
+                    while (a1 > a0 && is_pp_space(a1[-1])) a1--;
+                    const char *a2 = a0;
+                    while (a2 < a1 && is_ident_char(*a2)) a2++;
+                    int mi = (a2 > a0 && a2 == a1 && is_ident_start(*a0))
+                                 ? find_macro(cf_str_between(a0, a2)) : -1;
+                    if (mi >= 0 && s_macros[mi].num_params < 0)
+                        pp_append(out, cf_str_between(a0, a2));
+                    else
+                        expand_to_buf(arg, depth + 1, out, NULL, active, condition);
                     placemarker = !arg.len && pending != PASTE_TOKEN;
-                } else expand_to_buf(arg, depth + 1, out, NULL, active, EXPAND_SEPARATE | condition);
+                } else {
+                    if (idx >= 0 && idx <= MAX_MACRO_PARAMS && arg_ctr_seen[idx]) {
+                        s_pp_counter = arg_ctr_start[idx];
+                        expand_to_buf(arg, depth + 1, out, NULL, active, EXPAND_SEPARATE | condition);
+                        s_pp_counter = arg_ctr_start[idx] + arg_ctr_delta[idx];
+                    } else {
+                        uint32_t ctr0 = s_pp_counter;
+                        expand_to_buf(arg, depth + 1, out, NULL, active, EXPAND_SEPARATE | condition);
+                        if (idx >= 0 && idx <= MAX_MACRO_PARAMS) {
+                            arg_ctr_start[idx] = ctr0;
+                            arg_ctr_delta[idx] = s_pp_counter - ctr0;
+                            arg_ctr_seen[idx] = true;
+                        }
+                    }
+                }
                 segment = p;
                 /* The substituted argument is a complete preprocessing token;
                  * tokens that follow it in the body must not merge with it
@@ -905,11 +993,20 @@ static bool expand_to_buf(CfStr input, int exp_depth, PpBuffer *out, MacroTail *
             }
             int idx = find_macro(name);
             if (idx >= 0 && !macro_is_active(idx, active)) {
+                if (cf_str_eq(name, CF_STR_LIT("__COUNTER__"))) {
+                    char number[16];
+                    snprintf(number, sizeof(number), "%u", s_pp_counter++);
+                    append_macro_chunk(out, cf_str_between(segment, start), separate);
+                    append_macro_chunk(out, cf_str_cstr(number), separate);
+                    segment = p;
+                    separate = true;
+                    continue;
+                }
                 if (cf_str_eq(name, CF_STR_LIT("__LINE__"))) {
                     char number[16];
                     snprintf(number, sizeof(number), "%d", s_source_line);
                     append_macro_chunk(out, cf_str_between(segment, start), separate);
-                    append_macro_chunk(out, cf_str_cstr(number), true);
+                    append_macro_chunk(out, cf_str_cstr(number), separate);
                     segment = p;
                     separate = true;
                     continue;
@@ -1051,6 +1148,49 @@ static PpInt pe_integer(PpExpr *expr) {
     return (PpInt){value, uns || value > INT64_MAX};
 }
 
+/* __has_attribute(x): 1 for attributes the declaration parser honors. */
+static bool pp_has_attribute(CfStr name) {
+    if (name.len > 4 && name.ptr[0] == '_' && name.ptr[1] == '_' &&
+        name.ptr[name.len - 1] == '_' && name.ptr[name.len - 2] == '_')
+        name = cf_str(name.ptr + 2, name.len - 4);
+    static const char *const known[] = {
+        "aligned", "packed", "visibility", "weak", "noinline", "always_inline",
+        "dllimport", "nonnull", "returns_nonnull", "unused", "deprecated",
+        "format", "noreturn", "used", "warn_unused_result", "malloc",
+        "alloc_size", "pure", "regparm", "section", "dllexport", "nothrow",
+        "const", "hot", "cold", "__const__", "may_alias", "warn_if_not_aligned",
+    };
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+        if (cf_str_eq(name, cf_str_cstr(known[i]))) return true;
+    return false;
+}
+
+/* __has_builtin(x): 1 for builtins the expression synthesizer implements. */
+static bool pp_has_builtin(CfStr name) {
+    if (name.len > 9 && !memcmp(name.ptr, "__atomic_", 9)) return true;
+    if (name.len > 8 && !memcmp(name.ptr, "__sync_", 8)) return true;
+    static const char *const known[] = {
+        "__builtin_expect", "__builtin_offsetof", "__builtin_constant_p",
+        "__builtin_choose_expr", "__builtin_types_compatible_p",
+        "__builtin_unreachable", "__builtin_trap", "__builtin_frame_address",
+        "__builtin_return_address", "__builtin_extract_return_addr",
+        "__builtin_frob_return_addr", "__builtin_alloca",
+        "__builtin_add_overflow", "__builtin_sub_overflow", "__builtin_mul_overflow",
+        "__builtin_add_overflow_p", "__builtin_sub_overflow_p", "__builtin_mul_overflow_p",
+        "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64",
+        "__builtin_popcount", "__builtin_popcountl", "__builtin_popcountll",
+        "__builtin_clz", "__builtin_clzl", "__builtin_clzll",
+        "__builtin_ctz", "__builtin_ctzl", "__builtin_ctzll",
+        "__builtin_memcpy", "__builtin_memmove", "__builtin_memset", "__builtin_memcmp",
+        "__builtin_isinf", "__builtin_isnan", "__builtin_isfinite", "__builtin_signbit",
+        "__builtin_complex", "__builtin_creal", "__builtin_cimag", "__builtin_conj",
+        "__builtin_va_start", "__builtin_va_arg", "__builtin_va_end", "__builtin_va_copy",
+    };
+    for (size_t i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+        if (cf_str_eq(name, cf_str_cstr(known[i]))) return true;
+    return false;
+}
+
 static PpInt pe_primary(PpExpr *expr, unsigned depth, bool evaluate) {
     const char *p = expr->pos, *end = expr->end;
     if (p < end) {
@@ -1088,6 +1228,27 @@ static PpInt pe_primary(PpExpr *expr, unsigned depth, bool evaluate) {
                 CfStr operand;
                 expr->pos = pp_defined_operand(p, end, &operand);
                 return (PpInt){evaluate && find_macro(operand) >= 0, false};
+            }
+            if (cf_str_eq(name, CF_STR_LIT("__has_attribute")) ||
+                cf_str_eq(name, CF_STR_LIT("__has_builtin")) ||
+                cf_str_eq(name, CF_STR_LIT("__has_feature")) ||
+                cf_str_eq(name, CF_STR_LIT("__has_extension"))) {
+                bool is_attr = cf_str_eq(name, CF_STR_LIT("__has_attribute"));
+                bool is_builtin = cf_str_eq(name, CF_STR_LIT("__has_builtin"));
+                const char *q = pp_expr_skip_space(p, end);
+                if (q >= end || *q != '(')
+                    cf_die(s_source_line, "expected '(' after __has_* in preprocessor expression");
+                q = pp_expr_skip_space(q + 1, end);
+                const char *arg = q;
+                while (q < end && is_ident_char(*q)) q++;
+                CfStr argname = cf_str_between(arg, q);
+                q = pp_expr_skip_space(q, end);
+                if (q >= end || *q != ')')
+                    cf_die(s_source_line, "expected ')' after __has_* argument");
+                expr->pos = q + 1;
+                bool known = is_attr ? pp_has_attribute(argname)
+                             : is_builtin ? pp_has_builtin(argname) : false;
+                return (PpInt){evaluate && known, false};
             }
             /* After macro expansion, remaining identifiers are zero except C23 true. */
             return (PpInt){g_cf.c_std >= 23 && cf_str_eq(name, CF_STR_LIT("true")), false};
@@ -1604,8 +1765,76 @@ static const char *line_special(const char *p, const char *end) {
     return p + strcspn(p, "\n\"'\\/()");
 }
 
+/* Apply one conditional directive (#if/#ifdef/.../#endif) to the shared
+ * conditional state. `q` is just past the directive keyword, `lend` the
+ * end of the line. Returns false for non-conditional directives. Mirrors
+ * the main preprocess loop's handling. */
+static bool pp_apply_conditional(CfStr dname, const char *q, const char *lend,
+                                 int *cond_stack, int *cond_sp, bool *active, int line) {
+    if (cf_str_eq(dname, CF_STR_LIT("ifdef")) || cf_str_eq(dname, CF_STR_LIT("ifndef"))) {
+        bool is_ndef = cf_str_eq(dname, CF_STR_LIT("ifndef"));
+        const char *id = q;
+        while (q < lend && is_ident_char(*q)) q++;
+        bool defined = find_macro(cf_str_between(id, q)) >= 0;
+        bool ok = *active && (is_ndef ? !defined : defined);
+        if (*cond_sp >= 256)
+            cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
+        cond_stack[(*cond_sp)++] = (*active ? 2 : 0) | (ok ? 1 : 0);
+        *active = ok;
+        return true;
+    }
+    if (cf_str_eq(dname, CF_STR_LIT("if"))) {
+        bool ok = *active && eval_pp_if_cond(cf_str_between(q, lend));
+        if (*cond_sp >= 256)
+            cf_die(line, "nested #if exceeds %d (conditional stack full)", 256);
+        cond_stack[(*cond_sp)++] = (*active ? 2 : 0) | (ok ? 1 : 0);
+        *active = ok;
+        return true;
+    }
+    if (cf_str_eq(dname, CF_STR_LIT("elif")) || cf_str_eq(dname, CF_STR_LIT("elifdef")) ||
+        cf_str_eq(dname, CF_STR_LIT("elifndef"))) {
+        if (*cond_sp > 0) {
+            int prev = cond_stack[*cond_sp - 1];
+            bool parent_active = (prev & 2) != 0;
+            bool was_taken = (prev & 1) != 0;
+            bool ok;
+            if (cf_str_eq(dname, CF_STR_LIT("elif"))) {
+                ok = parent_active && !was_taken && eval_pp_if_cond(cf_str_between(q, lend));
+            } else {
+                bool is_ndef = cf_str_eq(dname, CF_STR_LIT("elifndef"));
+                const char *id = q;
+                while (q < lend && is_ident_char(*q)) q++;
+                bool defined = find_macro(cf_str_between(id, q)) >= 0;
+                ok = parent_active && !was_taken && (is_ndef ? !defined : defined);
+            }
+            *active = ok;
+            if (ok) cond_stack[*cond_sp - 1] |= 1;
+        }
+        return true;
+    }
+    if (cf_str_eq(dname, CF_STR_LIT("else"))) {
+        if (*cond_sp > 0) {
+            int prev = cond_stack[*cond_sp - 1];
+            bool parent_active = (prev & 2) != 0;
+            bool was_taken = (prev & 1) != 0;
+            *active = parent_active && !was_taken;
+            cond_stack[*cond_sp - 1] = (prev & 2) | 1;
+        }
+        return true;
+    }
+    if (cf_str_eq(dname, CF_STR_LIT("endif"))) {
+        if (*cond_sp > 0) {
+            int prev = cond_stack[--(*cond_sp)];
+            *active = (prev & 2) != 0;
+        }
+        return true;
+    }
+    return false;
+}
+
 /* Borrow unchanged lines. Copy only when comments or splices split the text. */
-static CfStr collect_line(const char **src, const char *end, int *line, bool *in_comment, PpBuffer *buf) {
+static CfStr collect_line(const char **src, const char *end, int *line, bool *in_comment, PpBuffer *buf,
+                          int *cond_stack, int *cond_sp, bool *active) {
     const char *p = *src;
     const char *segment = p;
     const char *comment = NULL;
@@ -1625,6 +1854,59 @@ static CfStr collect_line(const char **src, const char *end, int *line, bool *in
             if (*in_comment) {
                 segment = ++p;
                 (*line)++;
+                continue;
+            }
+            if (depth > 0 && *active && starts_pp_directive(p + 1)) {
+                /* Directive inside a macro invocation's argument list
+                 * (e.g. #ifdef inside struct_group(...)): process the
+                 * conditional inline, joining the surviving lines. */
+                pp_append(buf, cf_str_between(segment, p));
+                pp_append(buf, CF_STR_LIT(" "));
+                p++;
+                (*line)++;
+                for (;;) {
+                    const char *lend = p;
+                    while (*lend && *lend != '\n') lend++;
+                    const char *q = p;
+                    while (q < lend && (is_pp_space(*q) || *q == '\r')) q++;
+                    q++;   /* the '#' */
+                    while (q < lend && is_pp_space(*q)) q++;
+                    const char *kw = q;
+                    while (q < lend && is_ident_char(*q)) q++;
+                    CfStr dname = cf_str_between(kw, q);
+                    while (q < lend && is_pp_space(*q)) q++;
+                    bool was_active = *active;
+                    bool conditional = pp_apply_conditional(dname, q, lend,
+                                                            cond_stack, cond_sp, active, *line);
+                    if (!conditional && was_active)
+                        cf_die(*line, "preprocessing directive inside macro invocation");
+                    p = lend;
+                    if (*p == '\n') p++;
+                    (*line)++;
+                    if (*active && !starts_pp_directive(p)) break;
+                    while (!*active && *p) {
+                        const char *ls = p;
+                        const char *le = ls;
+                        while (*le && *le != '\n') le++;
+                        if (starts_pp_directive(ls)) {
+                            const char *cq = ls;
+                            while (cq < le && (is_pp_space(*cq) || *cq == '\r')) cq++;
+                            cq++;
+                            while (cq < le && is_pp_space(*cq)) cq++;
+                            const char *ckw = cq;
+                            while (cq < le && is_ident_char(*cq)) cq++;
+                            CfStr cname = cf_str_between(ckw, cq);
+                            while (cq < le && is_pp_space(*cq)) cq++;
+                            pp_apply_conditional(cname, cq, le, cond_stack, cond_sp, active, *line);
+                        }
+                        p = le;
+                        if (*p == '\n') p++;
+                        (*line)++;
+                    }
+                    if (!starts_pp_directive(p)) break;
+                }
+                segment = p;
+                if (depth > 64) break;
                 continue;
             }
             if (starts_pp_directive(p + 1) ||
@@ -1777,7 +2059,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
         const char *physical = p;
         unsigned physical_line = (unsigned)line;
 #endif
-        CfStr text = collect_line(&p, src_end, &line, &in_block_comment, scratch);
+        CfStr text = collect_line(&p, src_end, &line, &in_block_comment, scratch, cond_stack, &cond_sp, &active);
         const char *q = text.ptr;
         const char *end = q + text.len;
         while (q < end && (is_pp_space(*q) || *q == '\r')) q++;
@@ -1854,6 +2136,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 CfStr name = cf_str_clip(cf_str_between(id, q), sizeof(s_macros[0].name));
                 CfStr *params = acquire_macro_args();
                 int nparams = -1;
+                int va_index = -1;
                 bool variadic = false;
                 if (q < end && *q == '(') {
                     nparams = 0;
@@ -1867,6 +2150,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                             if (q == end || *q != ')')
                                 cf_die(line, "expected ')' after variadic macro parameter");
                             variadic = true;
+                            va_index = nparams;
                             break;
                         }
                         const char *ps = q;
@@ -1875,6 +2159,20 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                             cf_die(line, "invalid or too many macro parameters (max %d)", MAX_MACRO_PARAMS);
                         params[nparams++] = cf_str_clip(cf_str_between(ps, q),
                                                         sizeof(((MacroParam *)0)->text));
+                        {
+                            const char *r = q;
+                            while (r < end && is_pp_space(*r)) r++;
+                            if (end - r >= 3 && !memcmp(r, "...", 3)) {
+                                /* Named variadic parameter: X... */
+                                va_index = nparams - 1;
+                                variadic = true;
+                                q = r + 3;
+                                while (q < end && is_pp_space(*q)) q++;
+                                if (q == end || *q != ')')
+                                    cf_die(line, "expected ')' after variadic macro parameter");
+                                break;
+                            }
+                        }
                         while (q < end && *q != ',' && *q != ')') q++;
                     }
                     if (q < end && *q == ')') q++;
@@ -1883,6 +2181,10 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                 const char *tail = end;
                 while (tail > q && (is_pp_space(tail[-1]) || tail[-1] == '\r')) tail--;
                 cf_pp_define_macro(name, cf_str_between(q, tail), params, nparams, variadic, stable && !scratch->len);
+                if (va_index >= 0) {
+                    int mi = find_macro(name);
+                    if (mi >= 0) s_macros[mi].variadic_index = (int8_t)va_index;
+                }
                 release_macro_args();
             } else if (active && cf_str_eq(directive, CF_STR_LIT("undef"))) {
                 const char *id = q;
@@ -1891,9 +2193,35 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
             } else if (active && (cf_str_eq(directive, CF_STR_LIT("include")) ||
                                   (g_cf.objc_mode && cf_str_eq(directive, CF_STR_LIT("import"))))) {
                 bool quoted = q < end && *q == '"';
-                if (!quoted && (q == end || *q != '<'))
-                    cf_die(line, "#include expects \"file\" or <file> "
-                                 "(computed includes are not supported)");
+                if (!quoted && (q == end || *q != '<')) {
+                    /* Computed include: macro-expand the rest of the line
+                     * (e.g. #include TRACE_INCLUDE(TRACE_INCLUDE_FILE)). */
+                    s_if_exp.len = 0;
+                    expand_to_buf(cf_str_between(q, end), 0, &s_if_exp, NULL, NULL, EXPAND_CONDITION);
+                    const char *lp = s_if_exp.data;
+                    const char *le = lp + s_if_exp.len;
+                    while (lp < le && is_pp_space(*lp)) lp++;
+                    quoted = lp < le && *lp == '"';
+                    if (lp == le || (*lp != '<' && *lp != '"'))
+                        cf_die(line, "#include expects \"file\" or <file> "
+                                     "(computed includes are not supported)");
+                    char delim2 = quoted ? '"' : '>';
+                    const char *st2 = ++lp;
+                    while (lp < le && *lp != delim2) lp++;
+                    if (lp == st2 || lp == le) cf_die(line - 1, "invalid #include header name");
+                    CfStr name2 = cf_str_between(st2, lp);
+                    bool required2 = quoted;
+#ifdef CF_EMBED
+                    required2 = true;
+#endif
+                    if (!include_file(name2, dir, quoted, depth, line - 1) &&
+                        !cf_pp_inject_virtual_header(name2) && required2)
+                        cf_die(line - 1, quoted ? "cannot open included file \"%.*s\""
+                                             : "cannot open included file <%.*s>", CF_STR_FMT(name2));
+                    if (CF_DEBUG) cf_debug_mark(s_pp_line, file_id, 0);
+                    q = end;
+                    goto include_done;
+                }
                 char delimiter = quoted ? '"' : '>';
                 const char *start = ++q;
                 while (q < end && *q != delimiter) q++;
@@ -1909,6 +2237,7 @@ static void preprocess_text(const char *src, int depth, CfStr dir, bool stable) 
                     cf_die(line - 1, quoted ? "cannot open included file \"%.*s\""
                                             : "cannot open included file <%.*s>", CF_STR_FMT(name));
                 if (CF_DEBUG) cf_debug_mark(s_pp_line, file_id, 0);
+                include_done:;
             } else if (active && cf_str_eq(directive, CF_STR_LIT("error"))) {
                 /* C99 6.10.1 requires #error to issue a diagnostic.  It used to
                  * fall through to the blank-line emit below, so a translation
@@ -2189,13 +2518,20 @@ static uint16_t lookup_keyword(const char *s, size_t len) {
     case 9:
         if (memcmp(s, "__alignof", 9) == 0) return TOK_KW_ALIGNOF;
         if (memcmp(s, "__complex", 9) == 0) return TOK_KW_COMPLEX;
+        if (memcmp(s, "__const__", 9) == 0) return TOK_KW_CONST;
         break;
     case 10:
         if (memcmp(s, "__inline__", 10) == 0) return TOK_KW_INLINE;
+        if (memcmp(s, "__signed__", 10) == 0) return TOK_KW_SIGNED;
+        if (memcmp(s, "__restrict", 10) == 0) return TOK_KW_RESTRICT;
         break;
     case 11:
         if (memcmp(s, "__alignof__", 11) == 0) return TOK_KW_ALIGNOF;
         if (memcmp(s, "__complex__", 11) == 0) return TOK_KW_COMPLEX;
+        break;
+    case 12:
+        if (memcmp(s, "__volatile__", 12) == 0) return TOK_KW_VOLATILE;
+        if (memcmp(s, "__restrict__", 12) == 0) return TOK_KW_RESTRICT;
         break;
     }
     return TOK_IDENT;
@@ -2585,6 +2921,7 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     s_pp_output.len = 0;
     s_vdecl_span_count = 0;
     s_pp_line     = 0;
+    s_pp_counter  = 0;
     s_line_map_n  = 0;
     cf_pp_reset_virtual_headers();
     g_cf.tok_count = 0;
@@ -2666,11 +3003,14 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
     DEFINE_MACRO("__GNUC__", "4");
     DEFINE_MACRO("__GNUC_MINOR__", "2");
     DEFINE_MACRO("__GNUC_PATCHLEVEL__", "1");
+    DEFINE_MACRO("__SIZEOF_INT128__", "16");
+    if (g_cf.target_arch == ARCH_X64) DEFINE_MACRO("__GCC_ASM_FLAG_OUTPUTS__", "1");
     {
         static const CfStr pragma_arg = CF_STR_INIT("x");
         cf_pp_define_macro(CF_STR_LIT("_Pragma"), CF_STR_LIT(""), &pragma_arg, 1, false, true);
     }
     DEFINE_MACRO("__LINE__", "__LINE__");
+    DEFINE_MACRO("__COUNTER__", "__COUNTER__");
     if (cf_char_is_unsigned()) DEFINE_MACRO("__CHAR_UNSIGNED__", "1");
 
     /* Built-in target identification macros */

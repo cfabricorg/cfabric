@@ -22,6 +22,9 @@ Covered here:
   C9  32-deep break/continue stack with no bounds check
   C10 #error / unknown directives silently ignored, #if stack overflow
   LN  diagnostic line numbers after #include
+  P1  Duff-device switches, nested case-in-if, param-vs-typedef scoping
+  P2  pure-call reuse: same-statement CSE only, never across stores/arms;
+      pure asm-goto calls CSE'd by condition tracking (object level)
 """
 import os
 import re
@@ -1691,6 +1694,90 @@ suffix %s %c\n", TEXT, symbol);
         "int main(void){ const char *s = \"world!\"; "
         "printf(\"%d %d %d\\n\", (int)strlen(\"hello\"), (int)strlen(s), (int)strlen(\"\")); "
         "return 0; }")
+
+    # Duff's device: case labels inside the loop body must survive flop
+    # constant propagation (meet over predecessors is fragile there).
+    out["duff_switch_loop"] = r"""
+        #include <stdio.h>
+        static int case_entry(int selector) {
+            int sum = 0, i = 1;
+            switch (selector) {
+            case 0:
+                for (i = 0; i < 4; i++) {
+                    sum++;
+                case 1:
+                    sum += 2;
+                }
+            }
+            return sum;
+        }
+        int main(void) { printf("%d %d\n", case_entry(0), case_entry(1)); return 0; }
+    """
+
+    # Nested switch with a case inside an if arm (kernel signal-frame shape).
+    out["nested_switch_case_in_if"] = r"""
+        #include <stdio.h>
+        int nested(unsigned n) { switch (n) {
+        case 1: switch (n) { case 1: return 5; default: return 6; }
+        case 2: if (n > 4) { case 3: return 7; } else { default: return 9; }
+        case -1: return 11; } }
+        int main(void) { printf("%d %d %d %d %d\n", nested(1), nested(2), nested(3), nested(100), nested(~0u)); return 0; }
+    """
+
+    # A parameter name hides a typedef only inside the parameter's scope.
+    out["param_hides_typedef"] = r"""
+        #include <stdio.h>
+        typedef char buffer[32];
+        static int f(int *buffer) {
+            buffer++;
+            return (buffer && *buffer) ? *buffer : 0;
+        }
+        int main(void) {
+            int values[] = {41, 42};
+            printf("%d %zu\n", f(values), sizeof(buffer));
+            return 0;
+        }
+    """
+
+    # Pure-call reuse must never capture a value from the wrong ternary arm.
+    out["pure_ternary_arms"] = r"""
+        #include <stdio.h>
+        static int state = 3;
+        static __attribute__((always_inline,pure)) int get_state(void) { return state; }
+        __attribute__((noinline)) int pick(int c) {
+            return c ? get_state() : get_state();
+        }
+        int main(void) {
+            printf("%d %d\n", pick(1), pick(0));
+            state = 0;
+            printf("%d %d\n", pick(1), pick(0));
+            state = 9;
+            printf("%d %d\n", pick(0), pick(1));
+            return 0;
+        }
+    """
+
+    # A store between statements invalidates any pure-call reuse.
+    out["pure_state_change"] = r"""
+        #include <stdio.h>
+        static int state = 1;
+        static __attribute__((always_inline,pure)) int get_state(void) { return state; }
+        int main(void) {
+            int c = 0;
+            int x = c ? get_state() : get_state();
+            printf("x=%d\n", x);
+            state = 0;
+            x = c ? get_state() : get_state();
+            printf("x=%d\n", x);
+            c = 1;
+            x = c ? get_state() : get_state();
+            printf("x=%d\n", x);
+            state = 7;
+            x = c ? get_state() : get_state();
+            printf("x=%d\n", x);
+            return 0;
+        }
+    """
     return out
 
 
@@ -2015,6 +2102,208 @@ def main():
                 print("  [FAIL] %s: expected %r, got %r (rc=%d)"
                       % (name, expected, ops, got.returncode))
                 fails += 1
+
+        # --- pure asm-goto call elimination (object level) ---
+        # GCC CSEs __pure calls: `if (!pure()) pure() ? trap() : ...` must
+        # leave no reference to trap, while the live form must keep it.
+        if shutil.which("nm"):
+            pure_hdr = r"""
+                static unsigned char cap_byte;
+                static __attribute__((always_inline, pure)) int use_it(void) {
+                    __asm__ goto ("testb $1, %[b]\n\tjnz %l[yes]\n\tjmp %l[no]"
+                                  : : [b] "m" (cap_byte) : : yes, no);
+                yes: return 1;
+                no: return 0;
+                }
+                extern void convert_from_faked(void);
+                static __attribute__((always_inline)) int save_like(void) {
+                    if (use_it()) { convert_from_faked(); return 1; }
+                    return 0;
+                }
+            """
+            pure_cases = (
+                ("pure_elim", pure_hdr + r"""
+                    int main(void) {
+                        int ia32 = 0;
+                        int r = 0;
+                        if ((ia32 || !use_it()) && !save_like()) r = 1;
+                        return r;
+                    }
+                """, False),
+                ("pure_live", pure_hdr + r"""
+                    int main(void) {
+                        int r = 0;
+                        if (use_it() && !save_like()) r = 1;
+                        return r;
+                    }
+                """, True),
+            )
+            for name, src, want_ref in pure_cases:
+                path = os.path.join(td, name + ".c")
+                obj = os.path.join(td, name + ".o")
+                open(path, "w").write(src)
+                got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+                checked += 1
+                if got.returncode != 0:
+                    print("  [FAIL] %s: rc=%d err=%r"
+                          % (name, got.returncode,
+                             (got.stderr or got.stdout).strip()[:160]))
+                    fails += 1
+                    continue
+                nmout = run(["nm", obj], cwd=td).stdout
+                has_ref = re.search(r"\bU\s+convert_from_faked\b", nmout) is not None
+                if has_ref != want_ref:
+                    print("  [FAIL] %s: convert_from_faked reference=%s want=%s"
+                          % (name, has_ref, want_ref))
+                    fails += 1
+
+        # --- zero-size globals must keep unique arena offsets ---
+        # Several zero-size globals at one offset make the object writer's
+        # offset search misattribute a reference to a custom-section
+        # neighbour, emitting .text relocations against the discarded
+        # .discard.addressable section (a hard link error in vmlinux).
+        if shutil.which("objdump"):
+            src = r"""
+                typedef unsigned long uintptr_t;
+                struct Empty { };
+                static struct Empty e1;
+                static struct Empty e2;
+                __attribute__((noinline)) void sink(void *p) { }
+                static void * __attribute__((used, section(".discard.addressable")))
+                    __addressable_sink = (void *)(uintptr_t)&sink;
+                int g(void) { sink(&e1); sink(&e2); return 0; }
+            """
+            path = os.path.join(td, "zglob.c")
+            obj = os.path.join(td, "zglob.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] zglob: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                dis = run(["objdump", "-dr", obj], cwd=td).stdout
+                bad = len(re.findall(r"R_X86_64_PC32\s+\.discard\.addressable", dis))
+                if bad:
+                    print("  [FAIL] zglob: %d .text references to "
+                          ".discard.addressable" % bad)
+                    fails += 1
+
+        # --- prel32 fs-asm fixups and numeric-label addends ---
+        if shutil.which("readelf"):
+            prel_src = r"""
+                __attribute__((used)) int foo(void) { return 1; }
+                __asm__(".section \".initcall4.init\",\"a\"\n"
+                        "\t.globl entry1\n"
+                        "entry1:\n"
+                        "\t.long foo - .\n"
+                        "\t.quad foo - .\n");
+            """
+            path = os.path.join(td, "prel.c")
+            obj = os.path.join(td, "prel.o")
+            open(path, "w").write(prel_src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] prel32: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                sec = rel[rel.find(".rela.initcall4.init"):]
+                sec = sec[:sec.find("\n\n")] if "\n\n" in sec else sec
+                if "R_X86_64_PC32" not in sec or "R_X86_64_PC64" not in sec \
+                        or re.search(r"R_X86_64_(?:32|64)\b", sec):
+                    print("  [FAIL] prel32: wrong reloc types in %r" % sec[:200])
+                    fails += 1
+
+            numlbl_src = r"""
+                static __attribute__((always_inline)) int alt_test(int x) {
+                    __asm__ volatile ("661:\n\tadd $1, %0\n\t662:\n"
+                        ".pushsection .altinstructions,\"a\"\n"
+                        "\t.quad 661b\n"
+                        "\t.quad 663f\n"
+                        "\t.word 0\n"
+                        "\t.byte 2\n"
+                        "\t.popsection\n"
+                        ".pushsection .altinstr_aux,\"ax\"\n"
+                        "663: sub $1, %0\n"
+                        "\t.popsection\n"
+                        : "+r"(x));
+                    return x;
+                }
+                int g(int x) { return alt_test(x); }
+            """
+            path = os.path.join(td, "numlbl.c")
+            obj = os.path.join(td, "numlbl.o")
+            open(path, "w").write(numlbl_src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] numlbl: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                sec = rel[rel.find(".rela.altinstructions"):]
+                sec = sec[:sec.find("\n\n")] if "\n\n" in sec else sec
+                wild = [a for a in re.findall(r"\+\s*([0-9a-f]+)\s*$", sec, re.M)
+                        if int(a, 16) >= 0x10000]
+                if wild or "R_X86_64_64" not in sec:
+                    print("  [FAIL] numlbl: bad addends %r in %r" % (wild, sec[:200]))
+                    fails += 1
+
+            # Address-taken extern function: placeholder cores must
+            # resolve to a plain undefined symbol, not a .text-relative
+            # reference with a UINT32_MAX-derived addend.
+            src = r"""
+                extern int ext_fn(int);
+                int (*fp)(int) = ext_fn;
+                int addr_of(void) { return ext_fn == fp; }
+            """
+            path = os.path.join(td, "extaddr.c")
+            obj = os.path.join(td, "extaddr.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] extaddr: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                rel = run(["readelf", "-rW", obj], cwd=td).stdout
+                if "ext_fn" not in rel or re.search(r"\.text \+ ffffff[0-9a-f]{2}\b", rel):
+                    print("  [FAIL] extaddr: bad relocs in %r" % rel[:200])
+                    fails += 1
+
+            # Address-taken static inline: the TU-local body must survive
+            # the synth-inlined prune (CORE_ADDR is a reference too).
+            src = r"""
+                static inline int inl_fn(int x) { return x + 1; }
+                int (*fp)(int) = inl_fn;
+                int call_it(int x) { return inl_fn(x) + fp(x); }
+            """
+            path = os.path.join(td, "inladdr.c")
+            obj = os.path.join(td, "inladdr.o")
+            open(path, "w").write(src)
+            got = run([CF, "--arch=x64", "-c", path, "-o", obj], cwd=td)
+            checked += 1
+            if got.returncode != 0:
+                print("  [FAIL] inladdr: rc=%d err=%r"
+                      % (got.returncode,
+                         (got.stderr or got.stdout).strip()[:160]))
+                fails += 1
+            else:
+                nmout = run(["nm", obj], cwd=td).stdout
+                if not re.search(r"\bt\s+inl_fn\b", nmout) \
+                        or re.search(r"\bU\s+inl_fn\b", nmout):
+                    print("  [FAIL] inladdr: local body missing in %r" % nmout[:200])
+                    fails += 1
 
         # --- differential ---
         for name, src in sorted(differential_cases().items()):

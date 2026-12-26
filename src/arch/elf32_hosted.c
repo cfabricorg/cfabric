@@ -472,10 +472,10 @@ static int h32_snapshot(H32Agg *agg) {
         const IPCore *core = &g_cf.cores[i];
         if (!core->is_defined || !cf_core_has_body(core)) continue;
         H32Sym s; memset(&s, 0, sizeof(s));
-        if (core->is_static) { char local[48]; snprintf(local, sizeof(local), "cf.local.fn.%u", i); s.name = h32strdup(local); }
+        if (core->is_static || core->extern_inline) { char local[48]; snprintf(local, sizeof(local), "cf.local.fn.%u", i); s.name = h32strdup(local); }
         else s.name = h32strdup(core->name);
-        s.is_code = 1; s.is_static = core->is_static ? 1 : 0;
-        s.is_export = (!core->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
+        s.is_code = 1; s.is_static = (core->is_static || core->extern_inline) ? 1 : 0;
+        s.is_export = (!(core->is_static || core->extern_inline) && !strstr(s.name, "__cf_")) ? 1 : 0;
         s.offset = code_base + core->jit_offset;
         agg->sym = h32grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = s;

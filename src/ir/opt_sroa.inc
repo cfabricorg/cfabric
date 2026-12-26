@@ -1007,7 +1007,10 @@ static void pass_cfg_peephole(IPCore *core) {
      * by OP_JMP L2, rewrite branches/jumps targeting L1 to target L2 directly. */
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
-        if (!(n->flags & FLAG_DEAD) && n->op == OP_LABEL) s_cfg_lbl_jmp[n->imm] = UINT32_MAX;
+        if (!(n->flags & FLAG_DEAD) && n->op == OP_LABEL) {
+            s_cfg_lbl_jmp[n->imm] = UINT32_MAX;
+            if ((uint32_t)n->imm < MAX_LABELS) s_opt_lbl_pos[n->imm] = i;
+        }
     }
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
@@ -1033,46 +1036,72 @@ static void pass_cfg_peephole(IPCore *core) {
             n->imm = (int32_t)tgt;
         }
     }
-    /* Drop unreferenced labels so dead trampoline blocks are pruned below */
-    memset(s_cfg_lbl_ref, 0, g_cf.label_count * sizeof(*s_cfg_lbl_ref));
-    bool has_indirect_br = false;
+    /* Mark nodes inside back-edge spans (loop bodies): labels there must
+     * not be dropped even when their dispatch branch folded away, or
+     * loop unrolling/rotation loses the mid-loop entry structure (Duff
+     * devices) and mis-clones the body. */
+    uint8_t *in_loop_span = calloc(end - start, 1);
+    if (!in_loop_span) cf_die(0, "out of memory in cfg peephole");
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
-        if (n->op == OP_SWITCH_TBL || n->op == OP_JMP_IND) {
-            has_indirect_br = true;
-        } else if ((n->op == OP_JMP || n->op == OP_BRZ || n->op == OP_BRNZ ||
-                    n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP ||
-                    n->op == OP_LABEL_ADDR) && (uint32_t)n->imm < MAX_LABELS) {
-            s_cfg_lbl_ref[n->imm] = 1;
+        if ((n->op == OP_JMP || n->op == OP_BRZ || n->op == OP_BRNZ ||
+             n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP) &&
+            (uint32_t)n->imm < MAX_LABELS) {
+            uint32_t pos = s_opt_lbl_pos[n->imm];
+            if (pos >= start && pos <= i)
+                memset(in_loop_span + (pos - start), 1, i - pos + 1);
         }
     }
-    if (!has_indirect_br) {
+    /* Drop unreferenced labels so dead trampoline blocks are pruned
+     * below, and prune unreachable non-label nodes immediately following
+     * an unconditional terminator (OP_JMP, OP_RET, OP_CORE_TAIL) up to
+     * the next OP_LABEL.  Iterate: pruning unreachable jumps can orphan
+     * the labels they targeted (every leaf of a folded switch tree jumps
+     * to the default label), whose blocks then prune on the next round. */
+    for (int iter = 0; iter < 4; iter++) {
+        bool changed = false;
+        memset(s_cfg_lbl_ref, 0, g_cf.label_count * sizeof(*s_cfg_lbl_ref));
+        bool has_indirect_br = false;
+        for (uint32_t i = start; i < end; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+            if (n->op == OP_SWITCH_TBL || n->op == OP_JMP_IND) {
+                has_indirect_br = true;
+            } else if ((n->op == OP_JMP || n->op == OP_BRZ || n->op == OP_BRNZ ||
+                        n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP ||
+                        n->op == OP_LABEL_ADDR) && (uint32_t)n->imm < MAX_LABELS) {
+                s_cfg_lbl_ref[n->imm] = 1;
+            }
+        }
+        if (!has_indirect_br) {
+            for (uint32_t i = start; i < end; i++) {
+                Node *n = &g_cf.nodes[i];
+                if (!(n->flags & FLAG_DEAD) && n->op == OP_LABEL &&
+                    (uint32_t)n->imm < MAX_LABELS && !s_cfg_lbl_ref[n->imm] &&
+                    !in_loop_span[i - start]) {
+                    n->op = OP_NOP; n->flags |= FLAG_DEAD;
+                    changed = true;
+                }
+            }
+        }
         for (uint32_t i = start; i < end; i++) {
             Node *n = &g_cf.nodes[i];
-            if (!(n->flags & FLAG_DEAD) && n->op == OP_LABEL &&
-                (uint32_t)n->imm < MAX_LABELS && !s_cfg_lbl_ref[n->imm]) {
-                n->op = OP_NOP; n->flags |= FLAG_DEAD;
+            if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
+            if (n->op == OP_JMP || n->op == OP_RET || n->op == OP_CORE_TAIL) {
+                uint32_t k = i + 1;
+                while (k < end) {
+                    Node *kn = &g_cf.nodes[k];
+                    if ((kn->flags & FLAG_DEAD) || kn->op == OP_NOP) { k++; continue; }
+                    if (kn->op == OP_LABEL) break;
+                    kn->op = OP_NOP; kn->in0 = kn->in1 = kn->in2 = WIRE_NONE;
+                    kn->flags |= FLAG_DEAD;
+                    changed = true;
+                    k++;
+                }
             }
         }
-    }
-
-    /* Prune unreachable non-label nodes immediately following an unconditional
-     * terminator (OP_JMP, OP_RET, OP_CORE_TAIL) up to the next OP_LABEL. */
-    for (uint32_t i = start; i < end; i++) {
-        Node *n = &g_cf.nodes[i];
-        if ((n->flags & FLAG_DEAD) || n->op == OP_NOP) continue;
-        if (n->op == OP_JMP || n->op == OP_RET || n->op == OP_CORE_TAIL) {
-            uint32_t k = i + 1;
-            while (k < end) {
-                Node *kn = &g_cf.nodes[k];
-                if ((kn->flags & FLAG_DEAD) || kn->op == OP_NOP) { k++; continue; }
-                if (kn->op == OP_LABEL) break;
-                kn->op = OP_NOP; kn->in0 = kn->in1 = kn->in2 = WIRE_NONE;
-                kn->flags |= FLAG_DEAD;
-                k++;
-            }
-        }
+        if (!changed) break;
     }
 
     for (uint32_t i = start; i < end; i++) {
@@ -1126,6 +1155,7 @@ static void pass_cfg_peephole(IPCore *core) {
             }
         }
     }
+    free(in_loop_span);
 }
 
 /* ============================================================================

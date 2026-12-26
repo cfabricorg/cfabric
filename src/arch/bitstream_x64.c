@@ -51,13 +51,17 @@ enum X64FixKind {
     XFIX_TLS_INDEX = CF_X64_FIX_TLS_INDEX,
     XFIX_GOT_EXTERN_REL32,
     XFIX_PC_DATA_LOCAL,
-    XFIX_PC_CODE_LOCAL
+    XFIX_PC_CODE_LOCAL,
+    XFIX_LBL_PC64,
+    XFIX_LBL_ABS64,
+    XFIX_LBL_ABS32
 };
 
 typedef struct {
     uint32_t patch_off;
     uint32_t kind;
     uint32_t target_id;
+    int32_t  addend;
     uint8_t  extern_is_var;
     char     extern_name[CF_IDENT_SIZE];
 } X64Fixup;
@@ -250,8 +254,37 @@ static void record_xfix(uint32_t kind, uint32_t target_id) {
     fix->patch_off = s_off;
     fix->kind = kind;
     fix->target_id = target_id;
+    fix->addend = 0;
     fix->extern_name[0] = '\0';
     fix->extern_is_var = 0;
+}
+
+/* Register emit-time fixups for asm-goto label relocations in a text
+ * chunk just emitted at chunk_start. Side-section chunks are materialized
+ * only by the ELF writer and need no JIT patching. */
+static void asmsec_record_irlabel_fixups(const CfAsmSecChunk *chunk, uint32_t chunk_start) {
+    if (chunk->name_off) return;
+    for (uint32_t ri = 0; ri < chunk->nreloc; ri++) {
+        const CfAsmSecReloc *r = &g_cf.asmsec_relocs[chunk->reloc_start + ri];
+        if (r->sym_kind == CF_ASMSEC_SYM_PARAM)
+            cf_die(0, "asm data directive references a runtime value that is not a symbol (inlining required)");
+        uint32_t kind;
+        switch (r->type) {
+        case CF_ASMSEC_PC32_IRLABEL: case CF_ASMSEC_PC32_IRBRANCH: kind = XFIX_LBL_REL32; break;
+        case CF_ASMSEC_PC64_IRLABEL: kind = XFIX_LBL_PC64; break;
+        case CF_ASMSEC_ABS64_IRLABEL: kind = XFIX_LBL_ABS64; break;
+        case CF_ASMSEC_ABS32_IRLABEL: kind = XFIX_LBL_ABS32; break;
+        default: continue;
+        }
+        reserve_xfix((size_t)s_fix_cnt + 1);
+        X64Fixup *fix = &s_fixups[s_fix_cnt++];
+        fix->patch_off = chunk_start + r->off;
+        fix->kind = kind;
+        fix->target_id = r->sym_id;
+        fix->addend = (int32_t)r->addend;
+        fix->extern_name[0] = '\0';
+        fix->extern_is_var = 0;
+    }
 }
 
 static void add_xfix(uint32_t kind, uint32_t target_id) {
@@ -1566,7 +1599,10 @@ static void emit_x64_atomic(const Node *n) {
     store_xint(n, rd);
 }
 
+static int32_t s_emit_core_id = -1;
+
 static void emit_one_core_x64(IPCore *core) {
+    s_emit_core_id = (int32_t)(core - g_cf.cores);
     s_dynamic_stack = core->dynamic_stack;
     core->jit_offset = s_off;
     if (CF_DEBUG) cf_debug_core(core);
@@ -3557,6 +3593,99 @@ static void emit_one_core_x64(IPCore *core) {
             store_xint(n, rd);
             break;
         }
+        case OP_FRAME_ADDR: {
+            /* Frames are [rbp - off] here and rbp chains through saved rbp
+             * at [rbp]: level 0 is rbp itself, each further level derefs. */
+            int rd = dst_xint(n, X_RAX);
+            x_mov_rr(rd, X_RBP);
+            for (int32_t level = 0; level < n->imm; level++) {
+                rex(true, rd, 0, rd); eb(0x8B); modrm_mem(rd, rd, -1, 0, 0);
+            }
+            store_xint(n, rd);
+            break;
+        }
+        case OP_RET_ADDR: {
+            /* Return address sits 8 bytes above the saved rbp slot; walk
+             * the chain n->imm times first (aux is unused on x86-64). */
+            int rd = dst_xint(n, X_RAX);
+            x_mov_rr(rd, X_RBP);
+            for (int32_t level = 0; level < n->imm; level++) {
+                rex(true, rd, 0, rd); eb(0x8B); modrm_mem(rd, rd, -1, 0, 0);
+            }
+            rex(true, rd, 0, rd); eb(0x8B); modrm_mem(rd, rd, -1, 0, 8);
+            store_xint(n, rd);
+            break;
+        }
+        case OP_X86_ASM_STAGE: {
+            /* Stage a wire into a fixed physical register for inline asm.
+             * Load spilled/constants directly into the destination: a
+             * scratch register here could clobber an operand staged into
+             * it by an earlier OP_X86_ASM_STAGE in the same block. */
+            int dst = n->imm;
+            int src = load_xint(n->in0, dst);
+            if (src != dst) x_mov_rr(dst, src);
+            break;
+        }
+        case OP_X86_ASM_STORE:
+            /* Store a fixed physical register (aux) into a frame temp. */
+            x_str_rbp(n->aux, s_local_mem_off - n->imm);
+            break;
+        case OP_ASM_BYTES: {
+            const uint8_t *bytes = (const uint8_t *)g_cf.str_pool + (uint32_t)n->imm;
+            for (uint8_t k = 0; k < n->aux; k++) eb(bytes[k]);
+            break;
+        }
+        case OP_ASM_SECTION_DATA: {
+            const CfAsmSecChunk *chunk = &g_cf.asmsec_chunks[n->imm];
+            bool dup = false;
+            for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++)
+                if (g_cf.asmsec_emitted[ei].chunk == (uint32_t)n->imm &&
+                    (chunk->name_off != 0 ||
+                     g_cf.asmsec_emitted[ei].core == s_emit_core_id)) {
+                    /* Same chunk re-emitted in a later pass over this core:
+                     * keep a single record, at the newest offset. */
+                    g_cf.asmsec_emitted[ei].jit_off = s_off;
+                    dup = true;
+                    break;
+                }
+            if (dup) {
+                if (chunk->name_off == 0) {
+                    uint32_t chunk_start = s_off;
+                    const uint8_t *bytes = (const uint8_t *)g_cf.str_pool + chunk->bytes_off;
+                    for (uint32_t k = 0; k < chunk->len; k++) eb(bytes[k]);
+                    asmsec_record_irlabel_fixups(chunk, chunk_start);
+                }
+                break;
+            }
+            if (g_cf.asmsec_emitted_count >= g_cf.asmsec_emitted_cap) {
+                uint32_t ncap = g_cf.asmsec_emitted_cap ? g_cf.asmsec_emitted_cap * 2 : 64;
+                CfAsmSecEmitted *grown = realloc(g_cf.asmsec_emitted, ncap * sizeof(*grown));
+                if (!grown) cf_die(0, "out of memory collecting asm section data");
+                g_cf.asmsec_emitted = grown;
+                g_cf.asmsec_emitted_cap = ncap;
+            }
+            CfAsmSecEmitted *em = &g_cf.asmsec_emitted[g_cf.asmsec_emitted_count++];
+            em->chunk = (uint32_t)n->imm;
+            em->core = chunk->name_off == 0 ? s_emit_core_id : -1;
+            em->jit_off = s_off;
+            if (chunk->name_off == 0) {
+                const uint8_t *bytes = (const uint8_t *)g_cf.str_pool + chunk->bytes_off;
+                for (uint32_t k = 0; k < chunk->len; k++) eb(bytes[k]);
+                asmsec_record_irlabel_fixups(chunk, em->jit_off);
+            }
+            break;
+        }
+        case OP_REG_READ: {
+            int rd = dst_xint(n, X_RAX);
+            if (rd != n->imm) x_mov_rr(rd, n->imm);
+            store_xint(n, rd);
+            break;
+        }
+        case OP_REG_WRITE: {
+            int src = load_xint(n->in0, X_RAX);
+            if (src != n->imm) x_mov_rr(n->imm, src);
+            break;
+        }
         case OP_ASM_FIXED:
             for (unsigned byte = 0; byte < n->aux; byte++)
                 eb((uint8_t)((uint32_t)n->imm >> (byte * 8)));
@@ -3639,6 +3768,10 @@ void cf_x64_emit_start(void) {
     s_off         = link ? g_cf.jit_base_off : 0;
     s_end         = cf_jit_capacity();
     if (!link) s_fix_cnt = 0;
+    /* A fresh emit run re-collects asm section chunks; drop records from
+     * any previous run over the same cores (hosted-object output sometimes
+     * emits twice) or side sections would be duplicated. */
+    if (!link) g_cf.asmsec_emitted_count = 0;
     s_fp_pool_cnt = 0;
     s_win64       = cf_target_windows();
     s_image       = !s_win64 &&
@@ -3662,12 +3795,22 @@ void cf_x64_emit_batch(void) {
                              (CLI_HOSTED_OBJ | CLI_GC_FUNCTIONS));
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         if (!g_cf.cores[c].is_defined) continue;
+        /* -mno-sse (kernel builds): XMM state is not saved in kernel
+         * threads, so emitting FP/vector code into XMM would be a silent
+         * miscompile. Refuse loudly instead. */
+        if (g_cf.no_sse && g_cf.cores[c].slots)
+            for (uint32_t s = 0; s < g_cf.cores[c].num_locals; s++)
+                if (g_cf.cores[c].slots[s].is_fp || g_cf.cores[c].slots[s].is_vec)
+                    cf_die(0, "floating-point/vector code in '%s' needs SSE, "
+                           "which -mno-sse forbids", g_cf.cores[c].name);
         /* Batched IR only holds the functions loaded for this batch; the
          * others have an empty range until their own batch runs. */
         if (g_cf.object_ir_batched &&
             g_cf.cores[c].start_node == g_cf.cores[c].end_node) continue;
-        /* Align each function entry to 16 bytes; 4 is enough for --density. */
+        /* Align each function entry to 16 bytes (or the core's requested
+         * __attribute__((aligned(N))) entry alignment); 4 for --density. */
         unsigned fentry = (g_cf.cli_flags & CLI_DENSITY) ? 4u : 16u;
+        if (g_cf.cores[c].alignment > fentry) fentry = g_cf.cores[c].alignment;
         x64_align(fentry);
         uint32_t first_fixup = s_fix_cnt;
         emit_one_core_x64(&g_cf.cores[c]);
@@ -3735,6 +3878,19 @@ void cf_x64_emit_finish(void) {
             memcpy(g_cf.jit_buf + poff, &addr, 8);
             continue;
         }
+        if (s_fixups[i].kind == XFIX_LBL_PC64) {
+            int64_t val = (int64_t)s_lbl_off[s_fixups[i].target_id] +
+                          s_fixups[i].addend - (int64_t)poff;
+            memcpy(g_cf.jit_buf + poff, &val, 8);
+            continue;
+        }
+        if (s_fixups[i].kind == XFIX_LBL_ABS64 || s_fixups[i].kind == XFIX_LBL_ABS32) {
+            uint64_t addr = (uint64_t)(uintptr_t)g_cf.jit_buf +
+                            s_lbl_off[s_fixups[i].target_id] + (uint64_t)(int64_t)s_fixups[i].addend;
+            if (s_fixups[i].kind == XFIX_LBL_ABS64) memcpy(g_cf.jit_buf + poff, &addr, 8);
+            else { uint32_t a32 = (uint32_t)addr; memcpy(g_cf.jit_buf + poff, &a32, 4); }
+            continue;
+        }
         uint32_t target = 0;
         switch (s_fixups[i].kind) {
         case XFIX_LBL_REL32:  target = s_lbl_off[s_fixups[i].target_id]; break;
@@ -3743,9 +3899,17 @@ void cf_x64_emit_finish(void) {
         case XFIX_FP_POOL32:  target = fp_pool_base + s_fixups[i].target_id * 8u; break;
         default: continue;
         }
-        int32_t rel = (int32_t)target - (int32_t)(poff + 4u);
+        int32_t rel = (int32_t)target - (int32_t)(poff + 4u) + s_fixups[i].addend;
         memcpy(g_cf.jit_buf + poff, &rel, 4);
     }
+
+    /* Publish label offsets for the ELF writer's asm-goto relocations. */
+    if (!g_cf.asmsec_lbl_off) {
+        g_cf.asmsec_lbl_off = calloc(MAX_LABELS, sizeof(uint32_t));
+        if (!g_cf.asmsec_lbl_off) cf_die(0, "cannot allocate asm label offsets");
+        g_cf.asmsec_lbl_cap = MAX_LABELS;
+    }
+    memcpy(g_cf.asmsec_lbl_off, s_lbl_off, MAX_LABELS * sizeof(uint32_t));
 
     g_cf.jit_len = s_off;
 }

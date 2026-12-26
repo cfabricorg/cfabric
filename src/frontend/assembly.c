@@ -360,29 +360,97 @@ void cf_assemble(const char *source, const char *path) {
  * so this only has to pick the encoding.
  * ============================================================================ */
 static void x86_emit(X86AsmInsn *out, uint8_t b) {
-    if (out->len >= X86_ASM_MAX_BYTES) cf_die(0, "IA-32 inline assembly instruction is too long");
+    if (out->len >= X86_ASM_MAX_BYTES) cf_die(0, "inline assembly instruction is too long");
     out->bytes[out->len++] = b;
 }
 static void x86_emit32(X86AsmInsn *out, uint32_t v) {
     for (int i = 0; i < 4; i++) x86_emit(out, (uint8_t)(v >> (8 * i)));
 }
+static void x86_emit16(X86AsmInsn *out, uint16_t v) {
+    x86_emit(out, (uint8_t)v);
+    x86_emit(out, (uint8_t)(v >> 8));
+}
 static void x86_emit_modrm(X86AsmInsn *out, uint8_t reg, uint8_t rm) {
     x86_emit(out, (uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
 }
-/* [reg] with no displacement (mod=00, rm=reg, except ebp/esp need a byte). */
+/* Emit a memory ModRM(+SIB+disp) for [base + index*scale + disp]. With no
+ * index/disp this is the classic [reg] form (disp8=0 forced for ebp/r13). */
 static void x86_emit_mem(X86AsmInsn *out, uint8_t reg, const X86AsmArg *m) {
-    if (m->kind != X86A_MEM) cf_die(0, "IA-32 inline assembly expected a memory operand");
-    if (m->reg == 4) { /* esp base needs a SIB byte */
+    if (m->abs_disp) {
         x86_emit(out, (uint8_t)(((reg & 7u) << 3) | 4u));
-        x86_emit(out, 0x24); /* base=esp, no index */
+        x86_emit(out, 0x25);
+        x86_emit32(out, (uint32_t)m->imm);
         return;
     }
-    if (m->reg == 5) { /* ebp base cannot use mod=00 */
-        x86_emit(out, (uint8_t)(0x40u | ((reg & 7u) << 3) | 5u));
-        x86_emit(out, 0);
+    if (m->rip_rel) {
+        x86_emit(out, (uint8_t)(((reg & 7u) << 3) | 5u));
+        x86_emit32(out, (uint32_t)m->imm);
         return;
     }
-    x86_emit(out, (uint8_t)(((reg & 7u) << 3) | (m->reg & 7u)));
+    uint8_t mod;
+    int32_t disp = m->has_disp ? m->imm : 0;
+    if (m->has_disp && (disp < -128 || disp > 127)) mod = 2;
+    else if (m->has_disp || (m->reg & 7u) == 5) mod = 1;
+    else mod = 0;
+    bool need_sib = m->has_index || (m->reg & 7u) == 4;
+    x86_emit(out, (uint8_t)((mod << 6) | ((reg & 7u) << 3) | (need_sib ? 4u : (m->reg & 7u))));
+    if (need_sib) {
+        /* scale encoding is log2(scale): 1->0, 2->1, 4->2, 8->3 */
+        uint8_t scalebits = m->scale == 8 ? 3 : m->scale == 4 ? 2 : m->scale == 2 ? 1 : 0;
+        uint8_t index = m->has_index ? (uint8_t)(m->idx & 7u) : 4u;
+        x86_emit(out, (uint8_t)((scalebits << 6) | (index << 3) | (m->reg & 7u)));
+    }
+    if (mod == 1) x86_emit(out, (uint8_t)disp);
+    else if (mod == 2) x86_emit32(out, (uint32_t)disp);
+}
+/* Segment (per-operand) + operand-size + REX prefixes, in encoding order. */
+static void x86_prefix(X86AsmInsn *out, bool mode64, uint8_t size, uint8_t seg,
+                       const X86AsmArg *regop, const X86AsmArg *rmop) {
+    if (seg) x86_emit(out, seg);
+    if (size == 2) x86_emit(out, 0x66);
+    if (mode64) {
+        unsigned rex = 0x40;
+        if (size == 3) rex |= 8;
+        /* Byte registers spl/bpl/sil/dil (4..7) need some REX byte present
+         * or they encode as the legacy high-byte registers. */
+        bool need_rex = rex != 0x40;
+        if (size == 1) {
+            if (regop && regop->kind == X86A_REG && regop->reg >= 4 && regop->reg <= 7) need_rex = true;
+            if (rmop && rmop->kind == X86A_REG && rmop->reg >= 4 && rmop->reg <= 7) need_rex = true;
+            if (rmop && rmop->kind == X86A_MEM && rmop->reg >= 4 && rmop->reg <= 7) need_rex = true;
+        }
+        if (regop && regop->kind == X86A_REG && regop->reg >= 8 && regop->reg < 16) rex |= 4;
+        if (rmop) {
+            if (rmop->kind == X86A_REG && rmop->reg >= 8 && rmop->reg < 16) rex |= 1;
+            if (rmop->kind == X86A_MEM) {
+                if (rmop->reg >= 8 && rmop->reg < 16) rex |= 1;
+                if (rmop->has_index && rmop->idx >= 8 && rmop->idx < 16) rex |= 2;
+            }
+        }
+        if (need_rex || rex != 0x40) x86_emit(out, (uint8_t)rex);
+    }
+}
+static bool x86_is_seg_reg(const X86AsmArg *a) {
+    return a && a->kind == X86A_REG && a->reg >= 16 && a->reg < 22;
+}
+
+/* Condition-code suffix to opcode index 0..15 (o,no,b,ae,e,ne,be,a,s,ns,
+ * p,np,l,ge,le,g), accepting the usual aliases (z=e, nz=ne, c=b, ...). */
+static int x86_cc_index(CfStr cc) {
+    static const char *const names[] = {
+        "o", "no", "b", "ae", "e", "ne", "be", "a",
+        "s", "ns", "p", "np", "l", "ge", "le", "g",
+    };
+    static const struct { const char *alias; int code; } aliases[] = {
+        {"c", 2}, {"nae", 2}, {"nb", 3}, {"nc", 3}, {"z", 4}, {"nz", 5},
+        {"na", 6}, {"nbe", 7}, {"pe", 10}, {"po", 11}, {"nge", 12},
+        {"nl", 13}, {"ng", 14}, {"nle", 15},
+    };
+    for (unsigned i = 0; i < 16; i++)
+        if (cf_str_eq(cc, cf_str_cstr(names[i]))) return (int)i;
+    for (unsigned i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++)
+        if (cf_str_eq(cc, cf_str_cstr(aliases[i].alias))) return aliases[i].code;
+    return -1;
 }
 
 static bool x86_asm_is(CfStr m, const char *name) {
@@ -390,54 +458,310 @@ static bool x86_asm_is(CfStr m, const char *name) {
     return m.len == n && !memcmp(m.ptr, name, n);
 }
 
-
-bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out) {
+static bool x86_asm_encode_impl(CfStr mnemonic, const X86AsmArg *args, unsigned nargs,
+                                X86AsmInsn *out, bool mode64) {
     out->len = 0;
     CfStr m = mnemonic;
-    /* Optional size suffix. */
-    uint8_t size = 0;
-    if (m.len > 1) {
-        char last = m.ptr[m.len - 1];
-        if (last == 'b') { size = 1; m.len--; }
-        else if (last == 'w') { size = 2; m.len--; }
-        else if (last == 'l') { size = 0; m.len--; }
-        else if (m.len > 2 && last == 'l' && m.ptr[m.len - 2] == 's') { size = 0; m.len -= 2; } /* movsl */
-        else if (m.len > 2 && last == 'd' && m.ptr[m.len - 2] == 's') { size = 0; m.len -= 2; } /* movsd */
-    }
+    bool movabs = x86_asm_is(m, "movabs");
+    if (movabs) m = CF_STR_LIT("mov");
     const X86AsmArg *a0 = nargs > 0 ? &args[0] : NULL;
     const X86AsmArg *a1 = nargs > 1 ? &args[1] : NULL;
+    const X86AsmArg *a2 = nargs > 2 ? &args[2] : NULL;
 
-    /* --- No-operand instructions --- */
-    if (x86_asm_is(m, "nop"))  { x86_emit(out, 0x90); return true; }
-    if (x86_asm_is(m, "cld"))  { x86_emit(out, 0xFC); return true; }
-    if (x86_asm_is(m, "std"))  { x86_emit(out, 0xFD); return true; }
-    if (x86_asm_is(m, "cli"))  { x86_emit(out, 0xFA); return true; }
-    if (x86_asm_is(m, "sti"))  { x86_emit(out, 0xFB); return true; }
-    if (x86_asm_is(m, "hlt"))  { x86_emit(out, 0xF4); return true; }
-    if (x86_asm_is(m, "pause")){ x86_emit(out, 0xF3); x86_emit(out, 0x90); return true; }
-    if (x86_asm_is(m, "cpuid")){ x86_emit(out, 0x0F); x86_emit(out, 0xA2); return true; }
-    if (x86_asm_is(m, "rdtsc")){ x86_emit(out, 0x0F); x86_emit(out, 0x31); return true; }
-    if (x86_asm_is(m, "rdmsr")){ x86_emit(out, 0x0F); x86_emit(out, 0x32); return true; }
-    if (x86_asm_is(m, "wrmsr")){ x86_emit(out, 0x0F); x86_emit(out, 0x30); return true; }
-    if (x86_asm_is(m, "wbinvd")){ x86_emit(out, 0x0F); x86_emit(out, 0x09); return true; }
-    if (x86_asm_is(m, "pushf")){ x86_emit(out, 0x9C); return true; }
-    if (x86_asm_is(m, "popf")) { x86_emit(out, 0x9D); return true; }
-    if (x86_asm_is(m, "leave")){ x86_emit(out, 0xC9); return true; }
-    if (x86_asm_is(m, "iret")) { x86_emit(out, 0xCF); return true; }
+    /* --- String operations (implicit operands, optional size suffix) --- */
+    {
+        static const struct { const char *name; uint8_t b, w; } strs[] = {
+            {"movs", 0xA4, 0xA5}, {"stos", 0xAA, 0xAB}, {"lods", 0xAC, 0xAD},
+            {"scas", 0xAF, 0xAE}, {"cmps", 0xA6, 0xA7}, {"ins", 0x6C, 0x6D},
+            {"outs", 0x6E, 0x6F},
+        };
+        for (unsigned i = 0; i < sizeof(strs) / sizeof(strs[0]); i++) {
+            size_t n = strlen(strs[i].name);
+            if (m.len == n && !memcmp(m.ptr, strs[i].name, n)) {
+                x86_emit(out, strs[i].w); return true;
+            }
+            if (m.len == n + 1 && !memcmp(m.ptr, strs[i].name, n)) {
+                char sfx = m.ptr[n];
+                uint8_t sz = sfx == 'b' ? 1 : sfx == 'w' ? 2 : sfx == 'q' ? 3 : 0;
+                if (sz == 2) x86_emit(out, 0x66);
+                if (mode64 && sz == 3) x86_emit(out, 0x48);
+                x86_emit(out, sz == 1 ? strs[i].b : strs[i].w);
+                return true;
+            }
+        }
+    }
 
-    /* --- String operations (rep prefix is part of the mnemonic's operand text) --- */
-    if (x86_asm_is(m, "rep")) {
-        /* handled by the caller as a prefix; not reachable here */
+    /* setcc/setb and cmovb: the trailing 'b' is the condition, not a size. */
+    if (m.len >= 4 && !memcmp(m.ptr, "set", 3)) {
+        int ci = x86_cc_index(cf_str(m.ptr + 3, m.len - 3));
+        if (ci >= 0) {
+            unsigned i = (unsigned)ci;
+            if (!a0) return false;
+            if (a0->kind == X86A_REG) {
+                x86_prefix(out, mode64, 1, 0, NULL, a0);
+                x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x90 + i));
+                x86_emit_modrm(out, 0, a0->reg);
+                return true;
+            }
+            if (a0->kind == X86A_MEM) {
+                x86_prefix(out, mode64, 1, a0->seg, NULL, a0);
+                x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x90 + i));
+                x86_emit_mem(out, 0, a0);
+                return true;
+            }
+            return false;
+        }
+    }
+    if (x86_asm_is(m, "cmovb")) {
+        if (!a0 || !a1) return false;
+        if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, 0, 0, a1, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0x42);
+            x86_emit_modrm(out, a1->reg, a0->reg);
+            return true;
+        }
+        if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, 0, a0->seg, a1, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0x42);
+            x86_emit_mem(out, a1->reg, a0);
+            return true;
+        }
         return false;
     }
-    if (x86_asm_is(m, "movs"))  { if (size == 2) x86_emit(out, 0x66); x86_emit(out, size == 1 ? 0xA4 : 0xA5); return true; }
-    if (x86_asm_is(m, "stos"))  { if (size == 2) x86_emit(out, 0x66); x86_emit(out, size == 1 ? 0xAA : 0xAB); return true; }
-    if (x86_asm_is(m, "lods"))  { if (size == 2) x86_emit(out, 0x66); x86_emit(out, size == 1 ? 0xAC : 0xAD); return true; }
-    if (x86_asm_is(m, "ins"))   { if (size == 2) x86_emit(out, 0x66); x86_emit(out, size == 1 ? 0x6C : 0x6D); return true; }
-    if (x86_asm_is(m, "outs"))  { if (size == 2) x86_emit(out, 0x66); x86_emit(out, size == 1 ? 0x6E : 0x6F); return true; }
+
+    /* cmpxchg8b/16b carry a size digit that must not be suffix-stripped. */
+    if (x86_asm_is(m, "cmpxchg8b") || x86_asm_is(m, "cmpxchg16b")) {
+        if (!a0 || a0->kind != X86A_MEM) return false;
+        x86_prefix(out, mode64, x86_asm_is(m, "cmpxchg16b") && mode64 ? 3 : 0, a0->seg, NULL, a0);
+        x86_emit(out, 0x0F); x86_emit(out, 0xC7);
+        x86_emit_mem(out, 1, a0);
+        return true;
+    }
+
+    /* --- jmp/jcc/call before suffix stripping: "call" ends in 'l' and
+     * "jb" in 'b', which the strip below would mangle. --- */
+    if (!movabs && m.len >= 2 && m.ptr[0] == 'j' && !x86_asm_is(m, "jmp")) {
+        int ci = x86_cc_index(cf_str(m.ptr + 1, m.len - 1));
+        if (ci >= 0 && a0 && (a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
+            x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x80 + ci));
+            x86_emit32(out, 0);
+            return true;
+        }
+    }
+    if (x86_asm_is(m, "ljmp")) {
+        /* Far jump through memory: FF /5 (ljmpl *mem in reboot.c). */
+        if (!a0 || a0->kind != X86A_MEM) return false;
+        x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+        x86_emit(out, 0xFF);
+        x86_emit_mem(out, 5, a0);
+        return true;
+    }
+    if (x86_asm_is(m, "jmp") || x86_asm_is(m, "call")) {
+        if (!a0) return false;
+        bool call = x86_asm_is(m, "call");
+        if ((a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
+            x86_emit(out, call ? 0xE8 : 0xE9);
+            x86_emit32(out, 0);
+            return true;
+        }
+        if (a0->kind == X86A_REG) {
+            x86_prefix(out, mode64, 3, 0, NULL, a0);
+            x86_emit(out, 0xFF);
+            x86_emit_modrm(out, call ? 2 : 4, a0->reg);
+            return true;
+        }
+        if (a0->kind == X86A_MEM) {
+            x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+            x86_emit(out, 0xFF);
+            x86_emit_mem(out, call ? 2 : 4, a0);
+            return true;
+        }
+        return false;
+    }
+
+    /* fnstsw %ax is the register form (DF E0); the memory form is DF /7
+     * in the x87 table below. */
+    if ((x86_asm_is(m, "fnstsw") || x86_asm_is(m, "fstsw")) && nargs == 1 && a0 && a0->kind == X86A_REG && a0->reg == 0) { x86_emit(out, 0xDF); x86_emit(out, 0xE0); return true; }
+
+    /* x87 register operands (%st / %st(i), regs 32+i): single-operand forms
+     * operate on ST(i) with ST as the other side; two-operand pop forms are
+     * AT&T order (source %st, destination %st(i)). */
+    if (a0 && a0->kind == X86A_REG && a0->reg >= 32 && a0->reg < 40) {
+        uint8_t i = (uint8_t)(a0->reg - 32);
+        if (nargs == 1) {
+            static const struct { const char *name; uint8_t op, base; } xr1[] = {
+                {"fld", 0xD9, 0xC0}, {"fxch", 0xD9, 0xC8},
+                {"fst", 0xDD, 0xD0}, {"fstp", 0xDD, 0xD8}, {"ffree", 0xDD, 0xC0},
+                {"fadd", 0xD8, 0xC0}, {"fmul", 0xD8, 0xC8}, {"fcom", 0xD8, 0xD0}, {"fcomp", 0xD8, 0xD8},
+                {"fsub", 0xD8, 0xE0}, {"fsubr", 0xD8, 0xE8}, {"fdiv", 0xD8, 0xF0}, {"fdivr", 0xD8, 0xF8},
+                {"fucom", 0xDD, 0xE0}, {"fucomp", 0xDD, 0xE8},
+                {"fucomip", 0xDF, 0xE8}, {"fcomip", 0xDF, 0xF0},
+            };
+            for (unsigned t = 0; t < sizeof(xr1) / sizeof(xr1[0]); t++)
+                if (x86_asm_is(m, xr1[t].name)) {
+                    x86_emit(out, xr1[t].op);
+                    x86_emit(out, (uint8_t)(xr1[t].base + i));
+                    return true;
+                }
+            return false;
+        }
+        if (nargs == 2 && a1 && a1->kind == X86A_REG && a1->reg >= 32 && a1->reg < 40) {
+            uint8_t dst = (uint8_t)(a1->reg - 32);
+            if (i == 0) {
+                if (x86_asm_is(m, "faddp"))  { x86_emit(out, 0xDE); x86_emit(out, (uint8_t)(0xC0 + dst)); return true; }
+                if (x86_asm_is(m, "fmulp"))  { x86_emit(out, 0xDE); x86_emit(out, (uint8_t)(0xC8 + dst)); return true; }
+                if (x86_asm_is(m, "fsubp"))  { x86_emit(out, 0xDE); x86_emit(out, (uint8_t)(0xE0 + dst)); return true; }
+                if (x86_asm_is(m, "fsubrp")) { x86_emit(out, 0xDE); x86_emit(out, (uint8_t)(0xE8 + dst)); return true; }
+                if (x86_asm_is(m, "fdivp"))  { x86_emit(out, 0xDE); x86_emit(out, (uint8_t)(0xF0 + dst)); return true; }
+                if (x86_asm_is(m, "fdivrp")) { x86_emit(out, 0xDE); x86_emit(out, (uint8_t)(0xF8 + dst)); return true; }
+            }
+            return false;
+        }
+        if (nargs == 2 && a1 && a1->kind == X86A_REG && a1->reg == 32) {
+            if (x86_asm_is(m, "fucomip")) { x86_emit(out, 0xDF); x86_emit(out, (uint8_t)(0xE8 + i)); return true; }
+            if (x86_asm_is(m, "fcomip"))  { x86_emit(out, 0xDF); x86_emit(out, (uint8_t)(0xF0 + i)); return true; }
+            return false;
+        }
+        return false;
+    }
+    if (x86_asm_is(m, "fcompp") && nargs == 0) { x86_emit(out, 0xDE); x86_emit(out, 0xD9); return true; }
+
+    /* x87 fld/fst/fstp: suffixes are part of the mnemonic (fldl = DD /0
+     * m64, fldt = DB /5 m80, bare fld = D9 /0 m32); handle pre-strip. */
+    {
+        static const struct { const char *name; uint8_t op, sub; } xf[] = {
+            {"fld", 0xD9, 0}, {"flds", 0xD9, 0}, {"fldl", 0xDD, 0}, {"fldt", 0xDB, 5},
+            {"fst", 0xD9, 2}, {"fsts", 0xD9, 2}, {"fstp", 0xD9, 3}, {"fstps", 0xD9, 3},
+            {"fstpl", 0xDD, 3}, {"fstpt", 0xDB, 7},
+            {"fnsave", 0xDD, 6}, {"frstor", 0xDD, 4},
+            {"fadds", 0xD8, 0}, {"fmuls", 0xD8, 1}, {"fcoms", 0xD8, 2}, {"fcomps", 0xD8, 3},
+            {"fsubs", 0xD8, 4}, {"fsubrs", 0xD8, 5}, {"fdivs", 0xD8, 6}, {"fdivrs", 0xD8, 7},
+            {"faddl", 0xDC, 0}, {"fmull", 0xDC, 1}, {"fcoml", 0xDC, 2}, {"fcompl", 0xDC, 3},
+            {"fsubl", 0xDC, 4}, {"fsubrl", 0xDC, 5}, {"fdivl", 0xDC, 6}, {"fdivrl", 0xDC, 7},
+            {"fild", 0xDF, 0}, {"filds", 0xDF, 0}, {"fildl", 0xDB, 0}, {"fildq", 0xDF, 5}, {"fildll", 0xDF, 5},
+            {"fist", 0xDF, 2}, {"fists", 0xDF, 2}, {"fistl", 0xDB, 2}, {"fistq", 0xDF, 3}, {"fistll", 0xDF, 3},
+            {"fistp", 0xDF, 3}, {"fistps", 0xDF, 3}, {"fistpl", 0xDB, 3}, {"fistpq", 0xDF, 7}, {"fistpll", 0xDF, 7},
+            {"fnstsw", 0xDF, 7}, {"fstsw", 0xDF, 7},
+            {"fnstcw", 0xD9, 7}, {"fstcw", 0xD9, 7},
+            {"fnstenv", 0xD9, 6}, {"fstenv", 0xD9, 6},
+        };
+        for (unsigned i = 0; i < sizeof(xf) / sizeof(xf[0]); i++) {
+            if (!x86_asm_is(m, xf[i].name)) continue;
+            if (!a0 || a0->kind != X86A_MEM) return false;
+            x86_prefix(out, mode64, 0, a0->seg, NULL, a0);
+            x86_emit(out, xf[i].op);
+            x86_emit_mem(out, xf[i].sub, a0);
+            return true;
+        }
+    }
+
+    /* prefetchw ends in 'w'; handle before stripping (0F 0D /1). */
+    if (x86_asm_is(m, "prefetchw")) {
+        if (!a0) return false;
+        x86_emit(out, 0x0F); x86_emit(out, 0x0D);
+        if (a0->kind == X86A_MEM) x86_emit_mem(out, 1, a0);
+        else if (a0->kind == X86A_REG) x86_emit_modrm(out, 1, a0->reg);
+        else return false;
+        return true;
+    }
+
+    /* verw ends in 'w' but is not size-suffixed; handle before stripping. */
+    if (x86_asm_is(m, "verw")) {
+        if (!a0) return false;
+        x86_emit(out, 0x0F); x86_emit(out, 0x00);
+        if (a0->kind == X86A_REG) x86_emit_modrm(out, 5, a0->reg);
+        else if (a0->kind == X86A_MEM) x86_emit_mem(out, 5, a0);
+        else return false;
+        return true;
+    }
+
+    /* lsl/lar end in 'l' but carry no size suffix; handle before stripping.
+     * LSL/LAR r16, r/m16: 0F 03 /r and 0F 02 /r (dest is the reg operand). */
+    if (x86_asm_is(m, "lsl") || x86_asm_is(m, "lar")) {
+        if (!a0 || !a1 || a1->kind != X86A_REG ||
+            (a0->kind != X86A_MEM && a0->kind != X86A_REG)) return false;
+        x86_prefix(out, mode64, a1->size, a0->kind == X86A_MEM ? a0->seg : 0, a1, a0);
+        x86_emit(out, 0x0F);
+        x86_emit(out, x86_asm_is(m, "lar") ? 0x02 : 0x03);
+        if (a0->kind == X86A_MEM) x86_emit_mem(out, a1->reg, a0);
+        else x86_emit_modrm(out, a1->reg, a0->reg);
+        return true;
+    }
+
+    /* Optional size suffix. */
+    uint8_t size = 0;
+    bool had_suffix = false;
+    if (m.len > 1 && !x86_asm_is(m, "sbb") && !x86_asm_is(m, "sub") && !x86_asm_is(m, "cmovl") &&
+        !x86_asm_is(m, "syscall") && !x86_asm_is(m, "vmcall") && !x86_asm_is(m, "vmmcall") &&
+        !x86_asm_is(m, "imul") && !x86_asm_is(m, "shl") && !x86_asm_is(m, "sal") &&
+        !x86_asm_is(m, "rol") && !x86_asm_is(m, "rcl") && !x86_asm_is(m, "cbw") &&
+        !x86_asm_is(m, "clwb")) {
+        char last = m.ptr[m.len - 1];
+        if (last == 'b') { size = 1; m.len--; had_suffix = true; }
+        else if (last == 'w') { size = 2; m.len--; had_suffix = true; }
+        else if (last == 'l') { size = 0; m.len--; had_suffix = true; }
+        else if (last == 'q' && mode64) { size = 3; m.len--; had_suffix = true; }
+    }
+    /* No suffix: GAS infers operand size from register operand widths. */
+    if (!had_suffix && size == 0 &&
+        ((a0 && a0->kind == X86A_REG && a0->size == 3) ||
+         (a1 && a1->kind == X86A_REG && a1->size == 3)))
+        size = 3;
+
+    /* --- No-operand instructions --- */
+    if (x86_asm_is(m, "nop"))    { x86_emit(out, 0x90); return true; }
+    if (x86_asm_is(m, "cld"))    { x86_emit(out, 0xFC); return true; }
+    if (x86_asm_is(m, "std"))    { x86_emit(out, 0xFD); return true; }
+    if (x86_asm_is(m, "cli"))    { x86_emit(out, 0xFA); return true; }
+    if (x86_asm_is(m, "sti"))    { x86_emit(out, 0xFB); return true; }
+    if (x86_asm_is(m, "hlt"))    { x86_emit(out, 0xF4); return true; }
+    if (x86_asm_is(m, "pause"))  { x86_emit(out, 0xF3); x86_emit(out, 0x90); return true; }
+    if (x86_asm_is(m, "cpuid"))  { x86_emit(out, 0x0F); x86_emit(out, 0xA2); return true; }
+    if (x86_asm_is(m, "rdtsc"))  { x86_emit(out, 0x0F); x86_emit(out, 0x31); return true; }
+    if (x86_asm_is(m, "rdtscp")) { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xF9); return true; }
+    if (x86_asm_is(m, "ud2"))    { x86_emit(out, 0x0F); x86_emit(out, 0x0B); return true; }
+    if (x86_asm_is(m, "rdpmc"))  { x86_emit(out, 0x0F); x86_emit(out, 0x33); return true; }
+    if (x86_asm_is(m, "vmcall"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC1); return true; }
+    if (x86_asm_is(m, "vmlaunch")) { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC2); return true; }
+    if (x86_asm_is(m, "vmresume")) { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC3); return true; }
+    if (x86_asm_is(m, "vmmcall"))  { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xD9); return true; }
+    if (x86_asm_is(m, "fwait"))    { x86_emit(out, 0x9B); return true; }
+    if (x86_asm_is(m, "xgetbv"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xD0); return true; }
+    if (x86_asm_is(m, "xsetbv"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xD1); return true; }
+    if (x86_asm_is(m, "emms"))     { x86_emit(out, 0x0F); x86_emit(out, 0x77); return true; }
+    if (x86_asm_is(m, "femms"))    { x86_emit(out, 0x0F); x86_emit(out, 0x0E); return true; }
+    if (x86_asm_is(m, "cbw"))    { x86_emit(out, 0x66); x86_emit(out, 0x98); return true; }
+    if (x86_asm_is(m, "cwde"))   { x86_emit(out, 0x98); return true; }
+    if (x86_asm_is(m, "cdqe"))   { if (mode64) x86_emit(out, 0x48); x86_emit(out, 0x98); return true; }
+    if (x86_asm_is(m, "fninit") || x86_asm_is(m, "finit")) { x86_emit(out, 0xDB); x86_emit(out, 0xE3); return true; }
+    if (x86_asm_is(m, "fnclex") || x86_asm_is(m, "fclex")) { x86_emit(out, 0xDB); x86_emit(out, 0xE2); return true; }
+    if (x86_asm_is(m, "int3"))   { x86_emit(out, 0xCC); return true; }
+    if (x86_asm_is(m, "rdmsr"))  { x86_emit(out, 0x0F); x86_emit(out, 0x32); return true; }
+    if (x86_asm_is(m, "wrmsr"))  { x86_emit(out, 0x0F); x86_emit(out, 0x30); return true; }
+    if (x86_asm_is(m, "wbinvd")) { x86_emit(out, 0x0F); x86_emit(out, 0x09); return true; }
+    if (x86_asm_is(m, "pushf"))  { x86_emit(out, 0x9C); return true; }
+    if (x86_asm_is(m, "popf"))   { x86_emit(out, 0x9D); return true; }
+    if (x86_asm_is(m, "leave"))  { x86_emit(out, 0xC9); return true; }
+    if (x86_asm_is(m, "ret") && nargs == 0) { x86_emit(out, 0xC3); return true; }
+    if (x86_asm_is(m, "iret"))   { x86_emit(out, 0xCF); return true; }
+    if (x86_asm_is(m, "syscall")){ x86_emit(out, 0x0F); x86_emit(out, 0x05); return true; }
+    if (x86_asm_is(m, "sysret")) { x86_emit(out, 0x0F); x86_emit(out, 0x07); return true; }
+    if (x86_asm_is(m, "sysenter")){ x86_emit(out, 0x0F); x86_emit(out, 0x34); return true; }
+    if (x86_asm_is(m, "sysexit")){ x86_emit(out, 0x0F); x86_emit(out, 0x35); return true; }
+    if (x86_asm_is(m, "swapgs")) { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xF8); return true; }
+    if (x86_asm_is(m, "monitor")){ x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC8); return true; }
+    if (x86_asm_is(m, "mwait"))  { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xC9); return true; }
+    if (x86_asm_is(m, "clac"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xCA); return true; }
+    if (x86_asm_is(m, "stac"))   { x86_emit(out, 0x0F); x86_emit(out, 0x01); x86_emit(out, 0xCB); return true; }
+    if (x86_asm_is(m, "lfence")) { x86_emit(out, 0x0F); x86_emit(out, 0xAE); x86_emit(out, 0xE8); return true; }
+    if (x86_asm_is(m, "mfence")) { x86_emit(out, 0x0F); x86_emit(out, 0xAE); x86_emit(out, 0xF0); return true; }
+    if (x86_asm_is(m, "sfence")) { x86_emit(out, 0x0F); x86_emit(out, 0xAE); x86_emit(out, 0xF8); return true; }
+    if (x86_asm_is(m, "endbr64")){ x86_emit(out, 0xF3); x86_emit(out, 0x0F); x86_emit(out, 0x1E); x86_emit(out, 0xFA); return true; }
+    if (x86_asm_is(m, "endbr32")){ x86_emit(out, 0xF3); x86_emit(out, 0x0F); x86_emit(out, 0x1E); x86_emit(out, 0xFB); return true; }
 
     /* --- Port I/O --- */
     if (x86_asm_is(m, "in") || x86_asm_is(m, "out")) {
+        if (size == 3) return false;
         bool in = x86_asm_is(m, "in");
         const X86AsmArg *port = in ? a0 : a1;
         if (!port) return false;
@@ -462,76 +786,166 @@ bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X8
     /* --- push / pop --- */
     if (x86_asm_is(m, "push") || x86_asm_is(m, "pop")) {
         bool push = x86_asm_is(m, "push");
-        if (!a0 || a0->kind != X86A_REG) return false;
-        if (a0->cr) return false;
-        if (size == 2) x86_emit(out, 0x66);
-        x86_emit(out, (uint8_t)((push ? 0x50 : 0x58) + (a0->reg & 7)));
-        return true;
+        if (!a0) return false;
+        if (a0->kind == X86A_IMM) {
+            if (!push) return false;
+            if (a0->imm >= -128 && a0->imm <= 127) {
+                x86_emit(out, 0x6A); x86_emit(out, (uint8_t)a0->imm);
+            } else {
+                x86_emit(out, 0x68); x86_emit32(out, (uint32_t)a0->imm);
+            }
+            return true;
+        }
+        if (a0->cr || a0->dr || x86_is_seg_reg(a0)) return false;
+        if (a0->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+            x86_emit(out, (uint8_t)((push ? 0x50 : 0x58) + (a0->reg & 7)));
+            return true;
+        }
+        if (a0->kind == X86A_MEM) {
+            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+            if (push) { x86_emit(out, 0xFF); x86_emit_mem(out, 6, a0); }
+            else { x86_emit(out, 0x8F); x86_emit_mem(out, 0, a0); }
+            return true;
+        }
+        return false;
     }
 
     /* --- imul r, r --- */
     if (x86_asm_is(m, "imul")) {
         if (!a0 || !a1 || a0->kind != X86A_REG || a1->kind != X86A_REG) return false;
+        x86_prefix(out, mode64, size, 0, a1, a0);
         x86_emit(out, 0x0F); x86_emit(out, 0xAF);
-        x86_emit_modrm(out, a0->reg, a1->reg);
+        x86_emit_modrm(out, a1->reg, a0->reg);
         return true;
     }
 
     /* --- mov --- */
     if (x86_asm_is(m, "mov")) {
         if (!a0 || !a1) return false;
-        /* mov %crN, %r  /  mov %r, %crN */
-        if (a1->kind == X86A_REG && (a1->cr || a0->cr)) {
-            const X86AsmArg *cr = a0->cr ? a0 : a1;
-            const X86AsmArg *gp = a0->cr ? a1 : a0;
+        if (x86_is_seg_reg(a0) || x86_is_seg_reg(a1)) {
+            const X86AsmArg *seg = a0->kind == X86A_REG && x86_is_seg_reg(a0) ? a0 : a1;
+            const X86AsmArg *gp = seg == a0 ? a1 : a0;
+            if (!seg || gp->kind != X86A_REG || gp->cr || gp->dr) return false;
+            x86_prefix(out, mode64, size, 0, NULL, gp);
+            /* 8C /r: MOV r/m, Sreg (read seg); 8E /r: MOV Sreg, r/m (write). */
+            x86_emit(out, (uint8_t)(seg == a0 ? 0x8Cu : 0x8Eu));
+            x86_emit_modrm(out, (uint8_t)(seg->reg - 16), gp->reg);
+            return true;
+        }
+        if (a1->kind == X86A_REG && (a1->cr || a1->dr || a0->cr || a0->dr)) {
+            const X86AsmArg *sp = (a0->cr || a0->dr) ? a0 : a1;
+            const X86AsmArg *gp = sp == a0 ? a1 : a0;
             if (gp->kind != X86A_REG) return false;
+            x86_prefix(out, mode64, size, 0, NULL, gp);
             x86_emit(out, 0x0F);
-            /* 0F 20 /r = MOV r32, CRn (read), 0F 22 /r = MOV CRn, r32
-             * (write): the direction follows which side holds the CR
-             * operand.  These were swapped, so `mov %%cr0, %0` wrote a
-             * garbage value into CR0 and `mov %0, %%cr3` read CR3 --
-             * paging_init then left CR0.PG clear and the first `invlpg`
-             * raised #UD. */
-            x86_emit(out, (uint8_t)(a0->cr ? 0x20u : 0x22u)); /* from cr / to cr */
-            x86_emit_modrm(out, cr->crno, gp->reg);
+            x86_emit(out, (uint8_t)(sp->dr ? (sp == a0 ? 0x21u : 0x23u) : (sp == a0 ? 0x20u : 0x22u)));
+            x86_emit_modrm(out, sp->dr ? sp->drno : sp->crno, gp->reg);
+            return true;
+        }
+        if (movabs && a0->kind == X86A_IMM && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, 3, 0, NULL, a1);
+            x86_emit(out, (uint8_t)(0xB8 + (a1->reg & 7)));
+            for (int i = 0; i < 8; i++) x86_emit(out, (uint8_t)(a0->imm64 >> (8 * i)));
             return true;
         }
         if (a0->kind == X86A_IMM && a1->kind == X86A_REG) {
-            if (a1->reg == 0 && size == 0) { x86_emit(out, 0xB8); x86_emit32(out, (uint32_t)a0->imm); return true; }
-            if (size == 2) x86_emit(out, 0x66);
+            if (mode64 && size == 3) {
+                x86_prefix(out, mode64, 3, 0, NULL, a1);
+                x86_emit(out, 0xC7); x86_emit_modrm(out, 0, a1->reg);
+                x86_emit32(out, (uint32_t)a0->imm);
+                return true;
+            }
+            if (a1->reg == 0 && size == 0 && !mode64) { x86_emit(out, 0xB8); x86_emit32(out, (uint32_t)a0->imm); return true; }
+            x86_prefix(out, mode64, size, 0, NULL, a1);
             x86_emit(out, (uint8_t)((size == 1 ? 0xB0 : 0xB8) + (a1->reg & 7)));
             if (size == 1) x86_emit(out, (uint8_t)a0->imm);
-            else if (size == 2) { x86_emit(out, (uint8_t)a0->imm); x86_emit(out, (uint8_t)(a0->imm >> 8)); }
+            else if (size == 2) x86_emit16(out, (uint16_t)a0->imm);
             else x86_emit32(out, (uint32_t)a0->imm);
             return true;
         }
         if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
-            if (size == 2) x86_emit(out, 0x66);
+            x86_prefix(out, mode64, size, 0, a0, a1);
             x86_emit(out, (uint8_t)(size == 1 ? 0x88 : 0x89));
             x86_emit_modrm(out, a0->reg, a1->reg);
             return true;
         }
         if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
-            if (size == 2) x86_emit(out, 0x66);
+            x86_prefix(out, mode64, size, a0->seg, a1, a0);
             x86_emit(out, (uint8_t)(size == 1 ? 0x8A : 0x8B));
             x86_emit_mem(out, a1->reg, a0);
             return true;
         }
         if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
-            if (size == 2) x86_emit(out, 0x66);
+            x86_prefix(out, mode64, size, a1->seg, a0, a1);
             x86_emit(out, (uint8_t)(size == 1 ? 0x88 : 0x89));
             x86_emit_mem(out, a0->reg, a1);
             return true;
         }
         if (a0->kind == X86A_IMM && a1->kind == X86A_MEM) {
-            if (size == 2) x86_emit(out, 0x66);
+            x86_prefix(out, mode64, size, a1->seg, NULL, a1);
             x86_emit(out, (uint8_t)(size == 1 ? 0xC6 : 0xC7));
             x86_emit_mem(out, 0, a1);
             if (size == 1) x86_emit(out, (uint8_t)a0->imm);
+            else if (size == 2) x86_emit16(out, (uint16_t)a0->imm);
             else x86_emit32(out, (uint32_t)a0->imm);
             return true;
         }
         return false;
+    }
+
+    /* --- lea --- */
+    if (x86_asm_is(m, "lea")) {
+        if (!a0 || !a1 || a0->kind != X86A_MEM || a1->kind != X86A_REG) return false;
+        x86_prefix(out, mode64, size, a0->seg, a1, a0);
+        x86_emit(out, 0x8D);
+        x86_emit_mem(out, a1->reg, a0);
+        return true;
+    }
+
+    /* --- movzx / movsx --- */
+    if (m.len >= 5 && (!memcmp(m.ptr, "movz", 4) || !memcmp(m.ptr, "movs", 4))) {
+        char skind = m.ptr[4];
+        if ((skind == 'b' || skind == 'w') && a0 && a1 && a1->kind == X86A_REG &&
+            (a0->kind == X86A_REG || a0->kind == X86A_MEM)) {
+            uint8_t opcode = !memcmp(m.ptr, "movz", 4) ? (skind == 'b' ? 0xB6 : 0xB7)
+                                                     : (skind == 'b' ? 0xBE : 0xBF);
+            x86_prefix(out, mode64, size, a0->kind == X86A_MEM ? a0->seg : 0, a1, a0->kind == X86A_REG ? a0 : a0);
+            x86_emit(out, 0x0F); x86_emit(out, opcode);
+            if (a0->kind == X86A_MEM) x86_emit_mem(out, a1->reg, a0);
+            else x86_emit_modrm(out, a1->reg, a0->reg);
+            return true;
+        }
+        return false;
+    }
+
+    /* --- bsf/bsr/tzcnt/lzcnt/popcnt: 0F Ax /r, F3 prefix for tzcnt/lzcnt/popcnt --- */
+    {
+        static const struct { const char *name; uint8_t op; bool f3; } bitops[] = {
+            {"bsf", 0xBC, false}, {"bsr", 0xBD, false},
+            {"tzcnt", 0xBC, true}, {"lzcnt", 0xBD, true},
+            {"popcnt", 0xB8, true},
+        };
+        for (unsigned i = 0; i < sizeof(bitops) / sizeof(bitops[0]); i++) {
+            if (!x86_asm_is(m, bitops[i].name)) continue;
+            if (!a0 || !a1 || a1->kind != X86A_REG) return false;
+            if (bitops[i].f3) x86_emit(out, 0xF3);
+            x86_prefix(out, mode64, size, a0->kind == X86A_MEM ? a0->seg : 0, a1, a0);
+            x86_emit(out, 0x0F); x86_emit(out, bitops[i].op);
+            if (a0->kind == X86A_MEM) x86_emit_mem(out, a1->reg, a0);
+            else if (a0->kind == X86A_REG) x86_emit_modrm(out, a1->reg, a0->reg);
+            else return false;
+            return true;
+        }
+    }
+
+    /* --- movnti (MOVNTI mem, reg: 0F C3 /r) --- */
+    if (x86_asm_is(m, "movnti")) {
+        if (!a0 || !a1 || a0->kind != X86A_REG || a1->kind != X86A_MEM) return false;
+        x86_prefix(out, mode64, size, a1->seg, a0, a1);
+        x86_emit(out, 0x0F); x86_emit(out, 0xC3);
+        x86_emit_mem(out, a0->reg, a1);
+        return true;
     }
 
     /* --- ALU: add/or/adc/sbb/and/sub/xor/cmp --- */
@@ -545,14 +959,13 @@ bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X8
             if (!a0 || !a1) return false;
             uint8_t sub = alu[i].base;
             if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
-                if (size == 2) x86_emit(out, 0x66);
+                x86_prefix(out, mode64, size, 0, a0, a1);
                 x86_emit(out, (uint8_t)((size == 1 ? 0x00 : 0x01) | (sub << 3)));
                 x86_emit_modrm(out, a0->reg, a1->reg);
                 return true;
             }
-            if (a0->kind == X86A_IMM && a1->kind == X86A_REG &&
-                (sub == 4 || sub == 6)) { /* and/xor with immediate use 81/83 */
-                if (size == 2) x86_emit(out, 0x66);
+            if (a0->kind == X86A_IMM && a1->kind == X86A_REG) {
+                x86_prefix(out, mode64, size, 0, NULL, a1);
                 if (a0->imm >= -128 && a0->imm <= 127) {
                     x86_emit(out, 0x83); x86_emit_modrm(out, sub, a1->reg); x86_emit(out, (uint8_t)a0->imm);
                 } else {
@@ -560,17 +973,364 @@ bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X8
                 }
                 return true;
             }
-            if (a0->kind == X86A_IMM && a1->kind == X86A_REG) {
-                if (size == 2) x86_emit(out, 0x66);
+            if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
+                x86_prefix(out, mode64, size, a0->seg, a1, a0);
+                x86_emit(out, (uint8_t)((size == 1 ? 0x02 : 0x03) | (sub << 3)));
+                x86_emit_mem(out, a1->reg, a0);
+                return true;
+            }
+            if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
+                x86_prefix(out, mode64, size, a0->seg, a0, a1);
+                x86_emit(out, (uint8_t)((size == 1 ? 0x00 : 0x01) | (sub << 3)));
+                x86_emit_mem(out, a0->reg, a1);
+                return true;
+            }
+            if (a0->kind == X86A_IMM && a1->kind == X86A_MEM) {
+                x86_prefix(out, mode64, size, a1->seg, NULL, a1);
                 if (a0->imm >= -128 && a0->imm <= 127) {
-                    x86_emit(out, 0x83); x86_emit_modrm(out, sub, a1->reg); x86_emit(out, (uint8_t)a0->imm);
+                    x86_emit(out, 0x83); x86_emit_mem(out, sub, a1); x86_emit(out, (uint8_t)a0->imm);
                 } else {
-                    x86_emit(out, 0x81); x86_emit_modrm(out, sub, a1->reg); x86_emit32(out, (uint32_t)a0->imm);
+                    x86_emit(out, 0x81); x86_emit_mem(out, sub, a1); x86_emit32(out, (uint32_t)a0->imm);
                 }
                 return true;
             }
             return false;
         }
+    }
+
+    /* --- test --- */
+    if (x86_asm_is(m, "test")) {
+        if (!a0 || !a1) return false;
+        if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, 0, a0, a1);
+            x86_emit(out, size == 1 ? 0x84 : 0x85);
+            x86_emit_modrm(out, a0->reg, a1->reg);
+            return true;
+        }
+        if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, a0->seg, a1, a0);
+            x86_emit(out, size == 1 ? 0x84 : 0x85);
+            x86_emit_mem(out, a1->reg, a0);
+            return true;
+        }
+        if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
+            x86_prefix(out, mode64, size, a1->seg, a0, a1);
+            x86_emit(out, size == 1 ? 0x84 : 0x85);
+            x86_emit_mem(out, a0->reg, a1);
+            return true;
+        }
+        if (a0->kind == X86A_IMM && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, 0, NULL, a1);
+            x86_emit(out, size == 1 ? 0xF6 : 0xF7); x86_emit_modrm(out, 0, a1->reg);
+            if (size == 1) x86_emit(out, (uint8_t)a0->imm); else x86_emit32(out, (uint32_t)a0->imm);
+            return true;
+        }
+        if (a0->kind == X86A_IMM && a1->kind == X86A_MEM) {
+            x86_prefix(out, mode64, size, a1->seg, NULL, a1);
+            x86_emit(out, size == 1 ? 0xF6 : 0xF7); x86_emit_mem(out, 0, a1);
+            if (size == 1) x86_emit(out, (uint8_t)a0->imm); else x86_emit32(out, (uint32_t)a0->imm);
+            return true;
+        }
+        return false;
+    }
+
+    /* --- xchg --- */
+    if (x86_asm_is(m, "xchg")) {
+        if (!a0 || !a1) return false;
+        if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, 0, a0, a1);
+            x86_emit(out, size == 1 ? 0x86 : 0x87);
+            x86_emit_modrm(out, a0->reg, a1->reg);
+            return true;
+        }
+        if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
+            x86_prefix(out, mode64, size, a1->seg, a0, a1);
+            x86_emit(out, size == 1 ? 0x86 : 0x87);
+            x86_emit_mem(out, a0->reg, a1);
+            return true;
+        }
+        if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, a0->seg, a1, a0);
+            x86_emit(out, size == 1 ? 0x86 : 0x87);
+            x86_emit_mem(out, a1->reg, a0);
+            return true;
+        }
+        return false;
+    }
+
+    /* --- unary group: neg/not/mul/imul/div/idiv (F6/F7), inc/dec (FE/FF) --- */
+    {
+        static const struct { const char *name; uint8_t sub; } grp[] = {
+            {"neg", 3}, {"not", 2}, {"mul", 4}, {"div", 6}, {"idiv", 7},
+        };
+        for (unsigned i = 0; i < sizeof(grp) / sizeof(grp[0]); i++) {
+            if (!x86_asm_is(m, grp[i].name)) continue;
+            if (!a0) return false;
+            if (a0->kind == X86A_REG) {
+                x86_prefix(out, mode64, size, 0, NULL, a0);
+                x86_emit(out, size == 1 ? 0xF6 : 0xF7);
+                x86_emit_modrm(out, grp[i].sub, a0->reg);
+                return true;
+            }
+            if (a0->kind == X86A_MEM) {
+                x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+                x86_emit(out, size == 1 ? 0xF6 : 0xF7);
+                x86_emit_mem(out, grp[i].sub, a0);
+                return true;
+            }
+            return false;
+        }
+        if (x86_asm_is(m, "inc") || x86_asm_is(m, "dec")) {
+            if (!a0) return false;
+            uint8_t sub = x86_asm_is(m, "inc") ? 0 : 1;
+            if (a0->kind == X86A_REG) {
+                x86_prefix(out, mode64, size, 0, NULL, a0);
+                x86_emit(out, size == 1 ? 0xFE : 0xFF);
+                x86_emit_modrm(out, sub, a0->reg);
+                return true;
+            }
+            if (a0->kind == X86A_MEM) {
+                x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+                x86_emit(out, size == 1 ? 0xFE : 0xFF);
+                x86_emit_mem(out, sub, a0);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /* --- shld/shrd: AT&T imm/cl, src, dst: 0F A4/A5 imm8, 0F AC/AD cl --- */
+    if (x86_asm_is(m, "shld") || x86_asm_is(m, "shrd")) {
+        if (!a0 || !a1 || !a2) return false;
+        bool shrd = x86_asm_is(m, "shrd");
+        uint8_t op = shrd ? 0xAC : 0xA4;
+        const X86AsmArg *dst = a2;
+        if (a0->kind == X86A_IMM) {
+            x86_prefix(out, mode64, size, dst->kind == X86A_MEM ? dst->seg : 0, a1, dst);
+            x86_emit(out, 0x0F); x86_emit(out, op);
+            if (dst->kind == X86A_MEM) x86_emit_mem(out, a1->reg, dst);
+            else if (dst->kind == X86A_REG) x86_emit_modrm(out, a1->reg, dst->reg);
+            else return false;
+            x86_emit(out, (uint8_t)a0->imm);
+            return true;
+        }
+        if (a0->kind == X86A_REG && a0->reg == 1 && a0->size == 1) {   /* %cl form */
+            x86_prefix(out, mode64, size, dst->kind == X86A_MEM ? dst->seg : 0, a1, dst);
+            x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(op + 8));
+            if (dst->kind == X86A_MEM) x86_emit_mem(out, a1->reg, dst);
+            else if (dst->kind == X86A_REG) x86_emit_modrm(out, a1->reg, dst->reg);
+            else return false;
+            return true;
+        }
+        return false;
+    }
+
+    /* --- shifts: rol/ror/rcl/rcr/shl/shr/sar --- */
+    {
+        static const struct { const char *name; uint8_t sub; } sh[] = {
+            {"rol", 0}, {"ror", 1}, {"rcl", 2}, {"rcr", 3},
+            {"shl", 4}, {"shr", 5}, {"sal", 4}, {"sar", 7},
+        };
+        for (unsigned i = 0; i < sizeof(sh) / sizeof(sh[0]); i++) {
+            if (!x86_asm_is(m, sh[i].name)) continue;
+            if (!a0 || !a1) return false;
+            const X86AsmArg *dst = a1;
+            if (a0->kind == X86A_IMM) {
+                if (dst->kind == X86A_REG) {
+                    x86_prefix(out, mode64, size, 0, NULL, dst);
+                    x86_emit(out, size == 1 ? 0xC0 : 0xC1);
+                    x86_emit_modrm(out, sh[i].sub, dst->reg);
+                    x86_emit(out, (uint8_t)a0->imm);
+                    return true;
+                }
+                if (dst->kind == X86A_MEM) {
+                    x86_prefix(out, mode64, size, dst->seg, NULL, dst);
+                    x86_emit(out, size == 1 ? 0xC0 : 0xC1);
+                    x86_emit_mem(out, sh[i].sub, dst);
+                    x86_emit(out, (uint8_t)a0->imm);
+                    return true;
+                }
+                return false;
+            }
+            if (a0->kind == X86A_REG && a0->reg == 1 && a0->size == 1) {   /* %cl form */
+                if (dst->kind == X86A_REG) {
+                    x86_prefix(out, mode64, size, 0, NULL, dst);
+                    x86_emit(out, size == 1 ? 0xD0 : 0xD1);
+                    x86_emit_modrm(out, sh[i].sub, dst->reg);
+                    return true;
+                }
+                if (dst->kind == X86A_MEM) {
+                    x86_prefix(out, mode64, size, dst->seg, NULL, dst);
+                    x86_emit(out, size == 1 ? 0xD0 : 0xD1);
+                    x86_emit_mem(out, sh[i].sub, dst);
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /* --- bit ops: bt/bts/btr/btc --- */
+    {
+        static const struct { const char *name; uint8_t reg_op, imm_sub; } bt[] = {
+            {"bt", 0xA3, 4}, {"bts", 0xAB, 5}, {"btr", 0xB3, 6}, {"btc", 0xBB, 7},
+        };
+        for (unsigned i = 0; i < sizeof(bt) / sizeof(bt[0]); i++) {
+            if (!x86_asm_is(m, bt[i].name)) continue;
+            if (!a0 || !a1) return false;
+            if (a0->kind == X86A_IMM) {
+                if (a1->kind == X86A_REG) {
+                    x86_prefix(out, mode64, size, 0, NULL, a1);
+                    x86_emit(out, 0x0F); x86_emit(out, 0xBA);
+                    x86_emit_modrm(out, bt[i].imm_sub, a1->reg);
+                    x86_emit(out, (uint8_t)a0->imm);
+                    return true;
+                }
+                if (a1->kind == X86A_MEM) {
+                    x86_prefix(out, mode64, size, a1->seg, NULL, a1);
+                    x86_emit(out, 0x0F); x86_emit(out, 0xBA);
+                    x86_emit_mem(out, bt[i].imm_sub, a1);
+                    x86_emit(out, (uint8_t)a0->imm);
+                    return true;
+                }
+                return false;
+            }
+            if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+                x86_prefix(out, mode64, size, 0, a0, a1);
+                x86_emit(out, 0x0F); x86_emit(out, bt[i].reg_op);
+                x86_emit_modrm(out, a0->reg, a1->reg);
+                return true;
+            }
+            if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
+                x86_prefix(out, mode64, size, a1->seg, a0, a1);
+                x86_emit(out, 0x0F); x86_emit(out, bt[i].reg_op);
+                x86_emit_mem(out, a0->reg, a1);
+                return true;
+            }
+            return false;
+        }
+    }
+
+    /* --- xadd / cmpxchg --- */
+    if (x86_asm_is(m, "xadd") || x86_asm_is(m, "cmpxchg")) {
+        bool xadd = x86_asm_is(m, "xadd");
+        if (!a0 || !a1) return false;
+        uint8_t opcode = xadd ? (size == 1 ? 0xC0 : 0xC1) : (size == 1 ? 0xB0 : 0xB1);
+        if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, 0, a0, a1);
+            x86_emit(out, 0x0F); x86_emit(out, opcode);
+            x86_emit_modrm(out, a0->reg, a1->reg);
+            return true;
+        }
+        if (a0->kind == X86A_REG && a1->kind == X86A_MEM) {
+            x86_prefix(out, mode64, size, a1->seg, a0, a1);
+            x86_emit(out, 0x0F); x86_emit(out, opcode);
+            x86_emit_mem(out, a0->reg, a1);
+            return true;
+        }
+        if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, a0->seg, a1, a0);
+            x86_emit(out, 0x0F); x86_emit(out, opcode);
+            x86_emit_mem(out, a1->reg, a0);
+            return true;
+        }
+        return false;
+    }
+    if (x86_asm_is(m, "cmpxchg8b") || x86_asm_is(m, "cmpxchg16b")) {
+        if (!a0 || a0->kind != X86A_MEM) return false;
+        x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+        x86_emit(out, 0x0F); x86_emit(out, 0xC7);
+        x86_emit_mem(out, 1, a0);
+        return true;
+    }
+
+    /* --- cmovcc --- */
+    if (m.len >= 5 && !memcmp(m.ptr, "cmov", 4)) {
+        int ci = x86_cc_index(cf_str(m.ptr + 4, m.len - 4));
+        if (ci >= 0) {
+            unsigned i = (unsigned)ci;
+                if (!a0 || !a1) return false;
+                if (a0->kind == X86A_REG && a1->kind == X86A_REG) {
+                    x86_prefix(out, mode64, size, 0, a1, a0);
+                    x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x40 + i));
+                    x86_emit_modrm(out, a1->reg, a0->reg);
+                    return true;
+                }
+                if (a0->kind == X86A_MEM && a1->kind == X86A_REG) {
+                    x86_prefix(out, mode64, size, a0->seg, a1, a0);
+                    x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x40 + i));
+                    x86_emit_mem(out, a1->reg, a0);
+                    return true;
+                }
+                return false;
+            }
+        return false;
+    }
+
+    /* --- setcc --- */
+    if (m.len >= 4 && !memcmp(m.ptr, "set", 3)) {
+        int ci = x86_cc_index(cf_str(m.ptr + 3, m.len - 3));
+        if (ci >= 0) {
+            unsigned i = (unsigned)ci;
+                if (!a0) return false;
+                if (a0->kind == X86A_REG) {
+                    x86_prefix(out, mode64, 1, 0, NULL, a0);
+                    x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x90 + i));
+                    x86_emit_modrm(out, 0, a0->reg);
+                    return true;
+                }
+                if (a0->kind == X86A_MEM) {
+                    x86_prefix(out, mode64, 1, a0->seg, NULL, a0);
+                    x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x90 + i));
+                    x86_emit_mem(out, 0, a0);
+                    return true;
+                }
+                return false;
+            }
+        return false;
+    }
+
+    /* --- bswap --- */
+    if (x86_asm_is(m, "bswap")) {
+        if (!a0 || a0->kind != X86A_REG) return false;
+        x86_prefix(out, mode64, size, 0, NULL, a0);
+        x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0xC8 + (a0->reg & 7)));
+        return true;
+    }
+
+    /* --- fxsave / fxrstor / xsave / xrstor / clflush (0F AE /n, mem) --- */
+    {
+        static const struct { const char *name; uint8_t sub, p66; } fx[] = {
+            {"fxsave", 0, 0}, {"fxrstor", 1, 0}, {"xsave", 4, 0}, {"xrstor", 5, 0},
+            {"clflush", 7, 0}, {"clwb", 6, 1}, {"clflushopt", 7, 1},
+            {"ldmxcsr", 2, 0}, {"stmxcsr", 3, 0},
+        };
+        for (unsigned i = 0; i < sizeof(fx) / sizeof(fx[0]); i++) {
+            if (!x86_asm_is(m, fx[i].name)) continue;
+            if (!a0 || a0->kind != X86A_MEM) return false;
+            if (fx[i].p66) x86_emit(out, 0x66);
+            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0xAE);
+            x86_emit_mem(out, fx[i].sub, a0);
+            return true;
+        }
+    }
+
+    /* --- nop r/m (hint nop) --- */
+    if (x86_asm_is(m, "nop") && a0) {
+        if (a0->kind == X86A_REG) {
+            x86_prefix(out, mode64, size, 0, NULL, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0x1F);
+            x86_emit_modrm(out, 0, a0->reg);
+            return true;
+        }
+        if (a0->kind == X86A_MEM) {
+            x86_prefix(out, mode64, size, a0->seg, NULL, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0x1F);
+            x86_emit_mem(out, 0, a0);
+            return true;
+        }
+        return false;
     }
 
     /* --- invlpg (m) --- */
@@ -598,21 +1358,132 @@ bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X8
         }
     }
 
-    /* --- ltr / str (r/m16) --- */
-    if (x86_asm_is(m, "ltr") || x86_asm_is(m, "str")) {
+    /* --- jmp / jcc / call --- */
+    if (!movabs && m.len >= 2 && m.ptr[0] == 'j' && !x86_asm_is(m, "jmp")) {
+        int ci = x86_cc_index(cf_str(m.ptr + 1, m.len - 1));
+        if (ci >= 0 && a0 && (a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
+            x86_emit(out, 0x0F); x86_emit(out, (uint8_t)(0x80 + ci));
+            x86_emit32(out, 0);
+            return true;
+        }
+    }
+    if (x86_asm_is(m, "ljmp")) {
+        /* Far jump through memory: FF /5 (ljmpl *mem in reboot.c). */
+        if (!a0 || a0->kind != X86A_MEM) return false;
+        x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+        x86_emit(out, 0xFF);
+        x86_emit_mem(out, 5, a0);
+        return true;
+    }
+    if (x86_asm_is(m, "jmp") || x86_asm_is(m, "call")) {
+        if (!a0) return false;
+        bool call = x86_asm_is(m, "call");
+        if ((a0->kind == X86A_LABEL || a0->kind == X86A_IRLABEL)) {
+            x86_emit(out, call ? 0xE8 : 0xE9);
+            x86_emit32(out, 0);
+            return true;
+        }
+        if (a0->kind == X86A_REG) {
+            x86_prefix(out, mode64, 3, 0, NULL, a0);
+            x86_emit(out, 0xFF);
+            x86_emit_modrm(out, call ? 2 : 4, a0->reg);
+            return true;
+        }
+        if (a0->kind == X86A_MEM) {
+            x86_prefix(out, mode64, 3, a0->seg, NULL, a0);
+            x86_emit(out, 0xFF);
+            x86_emit_mem(out, call ? 2 : 4, a0);
+            return true;
+        }
+        return false;
+    }
+
+    /* --- rdrand/rdseed reg: 0F C7 /6, /7 --- */
+    if (x86_asm_is(m, "rdrand") || x86_asm_is(m, "rdseed")) {
         if (!a0 || a0->kind != X86A_REG) return false;
-        x86_emit(out, 0x0F); x86_emit(out, 0x00);
-        x86_emit_modrm(out, x86_asm_is(m, "ltr") ? 3 : 1, a0->reg);
+        x86_prefix(out, mode64, size, 0, NULL, a0);
+        x86_emit(out, 0x0F); x86_emit(out, 0xC7);
+        x86_emit_modrm(out, x86_asm_is(m, "rdseed") ? 7 : 6, a0->reg);
         return true;
     }
 
-    /* --- lldt / sldt (r/m16) --- */
-    if (x86_asm_is(m, "lldt") || x86_asm_is(m, "sldt")) {
-        if (!a0 || a0->kind != X86A_REG) return false;
-        x86_emit(out, 0x0F); x86_emit(out, 0x00);
-        x86_emit_modrm(out, x86_asm_is(m, "lldt") ? 2 : 0, a0->reg);
+    /* --- invpcid mem, reg: 0F 38 F3 /r (AT&T order) --- */
+    if (x86_asm_is(m, "invpcid")) {
+        if (!a0 || !a1 || a0->kind != X86A_MEM || a1->kind != X86A_REG) return false;
+        x86_prefix(out, mode64, size, a0->seg, a1, a0);
+        x86_emit(out, 0x0F); x86_emit(out, 0x38); x86_emit(out, 0xF3);
+        x86_emit_mem(out, a1->reg, a0);
         return true;
+    }
+    /* --- rdfsbase/wrfsbase/rdgsbase/wrgsbase: F3 0F AE /0..3 --- */
+    {
+        static const struct { const char *name; uint8_t sub; } fsg[] = {
+            {"rdfsbase", 0}, {"wrfsbase", 1}, {"rdgsbase", 2}, {"wrgsbase", 3},
+        };
+        for (unsigned i = 0; i < sizeof(fsg) / sizeof(fsg[0]); i++) {
+            if (!x86_asm_is(m, fsg[i].name)) continue;
+            if (!a0 || a0->kind != X86A_REG) return false;
+            x86_emit(out, 0xF3);
+            x86_prefix(out, mode64, size, 0, NULL, a0);
+            x86_emit(out, 0x0F); x86_emit(out, 0xAE);
+            x86_emit_modrm(out, fsg[i].sub, a0->reg);
+            return true;
+        }
+    }
+    /* --- umonitor/umwait/tpause: 0F AE /0 mem, F2 /2, F3 /3 --- */
+    if (x86_asm_is(m, "umonitor") || x86_asm_is(m, "umwait") || x86_asm_is(m, "tpause")) {
+        if (!a0) return false;
+        if (x86_asm_is(m, "umwait")) x86_emit(out, 0xF2);
+        else if (x86_asm_is(m, "tpause")) x86_emit(out, 0xF3);
+        x86_emit(out, 0x0F); x86_emit(out, 0xAE);
+        uint8_t sub = x86_asm_is(m, "umwait") ? 2 : x86_asm_is(m, "tpause") ? 3 : 0;
+        if (a0->kind == X86A_MEM) x86_emit_mem(out, sub, a0);
+        else if (a0->kind == X86A_REG) x86_emit_modrm(out, sub, a0->reg);
+        else return false;
+        return true;
+    }
+
+    /* --- prefetch: 0F 18 /n (prefetchnta/t0/t1/t2/wt1), 0F 0D /1 (prefetchw) --- */
+    {
+        static const struct { const char *name; uint8_t op, sub; } pf[] = {
+            {"prefetchw", 0x0D, 1}, {"prefetchnta", 0x18, 0},
+            {"prefetcht0", 0x18, 1}, {"prefetcht1", 0x18, 2},
+            {"prefetcht2", 0x18, 3}, {"prefetchwt1", 0x18, 7},
+        };
+        for (unsigned i = 0; i < sizeof(pf) / sizeof(pf[0]); i++) {
+            if (!x86_asm_is(m, pf[i].name)) continue;
+            if (!a0) return false;
+            x86_emit(out, 0x0F); x86_emit(out, pf[i].op);
+            if (a0->kind == X86A_MEM) x86_emit_mem(out, pf[i].sub, a0);
+            else if (a0->kind == X86A_REG) x86_emit_modrm(out, pf[i].sub, a0->reg);
+            else return false;
+            return true;
+        }
+    }
+
+    /* --- ltr / str / lldt / sldt --- */
+    {
+        static const struct { const char *name; uint8_t sub; } ld[] = {
+            {"sldt", 0}, {"str", 1}, {"lldt", 2}, {"ltr", 3}, {"verr", 4},
+        };
+        for (unsigned i = 0; i < sizeof(ld) / sizeof(ld[0]); i++) {
+            if (!x86_asm_is(m, ld[i].name)) continue;
+            if (!a0) return false;
+            x86_emit(out, 0x0F); x86_emit(out, 0x00);
+            if (a0->kind == X86A_REG) x86_emit_modrm(out, ld[i].sub, a0->reg);
+            else if (a0->kind == X86A_MEM) x86_emit_mem(out, ld[i].sub, a0);
+            else return false;
+            return true;
+        }
     }
 
     return false;
+}
+
+bool cf_x86_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out) {
+    return x86_asm_encode_impl(mnemonic, args, nargs, out, false);
+}
+
+bool cf_x64_asm_encode(CfStr mnemonic, const X86AsmArg *args, unsigned nargs, X86AsmInsn *out) {
+    return x86_asm_encode_impl(mnemonic, args, nargs, out, true);
 }

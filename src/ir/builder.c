@@ -415,6 +415,13 @@ void cf_reset_ir(void) {
     g_cf.function_gc_prepared = false;
     g_cf.partial_object_ir = false;
     cf_unit_transition(CF_UNIT_RESET);
+    g_cf.asmsec_chunk_count = 0;
+    g_cf.asmsec_reloc_count = 0;
+    g_cf.asmsec_emitted_count = 0;
+    g_cf.fs_alias_count = 0;
+    g_cf.asm_label_sym_count = 0;
+    g_cf.param_const_count = 0;
+    g_cf.inl_result_const_count = 0;
     s_param_type_count = 0;
     s_local_object_count = 0;
     s_body_param_count = 0;

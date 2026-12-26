@@ -473,7 +473,7 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
     if (cid == caller_id) return false;
     const IPCore *cal = &g_cf.cores[cid];
     if (cf_core_has_quad_abi(cal)) return false;
-    if (!cal->is_defined || cal->label_addresses || cal->dynamic_stack || cal->has_volatile_memory ||
+    if (!cal->is_defined || cal->duff_label || cal->label_addresses || cal->dynamic_stack || cal->has_volatile_memory ||
         cf_preemptible_function(cal)) return false;
     if (strcmp(cal->name, "__cf_init_globals") == 0 || strcmp(cal->name, "main") == 0) return false;
     if (g_cf_pgo_gen_path[0] && cal->no_profile && !g_cf.cores[caller_id].no_profile) return false;
@@ -527,8 +527,12 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
         if (site_heat >= 10u && cal_loops <= 1 && live <= 380 && cs <= 4) return true;
         return false;
     }
-    /* Single-callsite non-address-taken non-preemptible helpers (<= 260 live nodes) */
-    if (cs == 1 && !s_core_addr_taken[cid] && !cf_preemptible_function(cal) && live <= INLINE_MAX_SINGLE_LEAF)
+    /* Single-callsite non-address-taken non-preemptible helpers: inlining
+     * these is size-neutral (the body is emitted once either way) and
+     * enables constant propagation of parameters that are constant at the
+     * sole call site (e.g. `bool dax = dax_mapping(mapping)` computed by
+     * the caller), so allow larger bodies here. */
+    if (cs == 1 && !s_core_addr_taken[cid] && !cf_preemptible_function(cal) && live <= 1024)
         return true;
     /* Small non-leaf helper (1-level non-recursive, loop-free, <= 4 call sites) */
     if (cal_loops > 0) return false;

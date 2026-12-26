@@ -220,7 +220,7 @@ static uint32_t mx_build_export_trie(uint8_t **out, uint64_t code_va,
     mx_trie_add(&root, "__mh_execute_header", 0, 0);
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *core = &g_cf.cores[c];
-        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (!core->is_defined || core->is_static || core->extern_inline || core->jit_offset >= g_cf.jit_len) continue;
         char name[CF_IDENT_SIZE + 2];
         snprintf(name, sizeof(name), "_%s", core->name);
         mx_trie_add(&root, name, 0, (code_va + core->jit_offset) - XM_BASE);
@@ -434,7 +434,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     /* Export external functions/globals; typed as __text (1) or __data (4). */
     for (uint32_t c = 0; c < g_cf.core_count; c++) {
         const IPCore *core = &g_cf.cores[c];
-        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (!core->is_defined || core->is_static || core->extern_inline || core->jit_offset >= g_cf.jit_len) continue;
         char name[CF_IDENT_SIZE + 2];
         snprintf(name, sizeof(name), "_%s", core->name);
         uint32_t sx = strtab_len;

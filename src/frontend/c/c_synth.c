@@ -34,6 +34,7 @@ typedef struct {
     uint32_t stack_off;    /* Stack offset in local_mem (if on_stack) */
     uint16_t slot;         /* Flip-Flop slot (if !on_stack && global_idx < 0) */
     int16_t  global_idx;   /* >= 0 if static local lowered to GlobalVar, else -1 */
+    int16_t  asm_reg;      /* register asm("...") physical register, or -1 */
     uint8_t  on_stack;     /* 1 if &local taken, local array, or struct */
     uint8_t  is_vla;       /* 1 for `T a[n]`: the slot holds a run-time pointer */
 } LocalVar;
@@ -43,6 +44,7 @@ typedef struct {
     uint32_t lbl_id;
     uint32_t def_node;  /* definition node index + 1 */
     bool     address_taken;
+    uint32_t scope;     /* 0 = function scope; else __label__ block scope id */
 } UserLabel;
 
 enum ObjectBodyKind { OBJECT_BODY_WORKER, OBJECT_BODY_STATIC, OBJECT_BODY_BARRIER, OBJECT_BODY_UNSAFE };
@@ -63,7 +65,7 @@ typedef struct {
     CType    type;
 } ExprVal;
 
-enum LValKind { LV_NONE = 0, LV_FLOP, LV_MEM, LV_BITFIELD };
+enum LValKind { LV_NONE = 0, LV_FLOP, LV_MEM, LV_BITFIELD, LV_REGASM };
 
 typedef struct {
     int      kind;
@@ -152,6 +154,8 @@ static uint32_t s_break_lbl[32];
 static uint32_t s_cont_lbl[32];
 static uint8_t  s_loop_is_switch[32];
 static int      s_loop_sp;
+static int      s_if_arm_depth;
+static int      s_if_body_depth; /* pure-cache: arm bodies only, not conditions */
 
 typedef struct {
     uint32_t token, statement, label;
@@ -159,6 +163,8 @@ typedef struct {
 
 typedef struct {
     uint32_t next, end;
+    int loop_sp_at;    /* s_loop_sp when the switch was entered */
+    int if_depth_at;   /* s_if_arm_depth when the switch was entered */
 } SwitchBody;
 
 static CF_SCRATCH(SwitchLabel, s_switch_labels, MAX_LABELS);
@@ -182,10 +188,13 @@ typedef struct {
 static CF_SCRATCH(SwitchCase, s_switch_cases, CF_SWITCH_MAX_TREE_CASES);
 static CF_SCRATCH(SwitchCase, s_switch_sorted, CF_SWITCH_MAX_TREE_CASES);
 
-/* Per-function user goto labels */
+/* Per-function user goto labels.  s_user_lbl_base is the first index visible
+ * to get_or_alloc_user_label: synth-inlining raises it past the caller's
+ * labels so a callee label with the same name gets its own entry. */
 static UserLabel *s_user_lbls;
 static uint32_t  s_user_lbl_capacity;
 static uint32_t  s_user_lbl_count;
+static uint32_t  s_user_lbl_base;
 static uint32_t  s_user_lbl_highwater;
 static uint32_t  s_static_local_seq;
 
@@ -451,6 +460,8 @@ static LocalVar *push_local(CfStr name) {
     uint32_t id = s_local_count++;
     s_local_names[id] = name;
     s_local_scope[id] = s_scope_current;
+    s_locals[id].asm_reg = -1;
+    s_locals[id].global_idx = -1;
     return &s_locals[id];
 }
 
@@ -507,8 +518,142 @@ static void reset_escaped_names(void) {
 /* ============================================================================
  * Netlist Node Emission Helpers
  * ============================================================================ */
+/* CSE cache for pure, zero-argument, always_inline expansions (GCC
+ * semantics for __attribute__((pure))): the first expansion's result
+ * flop slot is reused by later expansions in the same caller core when
+ * the reuse is provably the same value:
+ *  - no potentially-aliasing store, call, or asm chunk was emitted
+ *    since (stack-local stores exempt: they cannot alias the globals a
+ *    zero-argument pure function reads, and are ubiquitous in inline
+ *    prologues),
+ *  - the control nesting (loop/if-arm depth) matches, so a structured
+ *    branch cannot have skipped the first evaluation, and
+ *  - no label emitted since was targeted by a jump emitted before the
+ *    first evaluation (a goto path that bypasses it).
+ * This is what lets `if (!pure_fn()) ... pure_fn() ? call : ...`
+ * collapse the way GCC's pure-call CSE does. */
+typedef struct {
+    uint32_t core_id;
+    int32_t  callee_id;
+    uint16_t slot;
+    uint32_t populate_node;
+    uint32_t store_epoch;
+    uint32_t stmt_seq;
+    uint32_t stmt_start;
+    int      loop_sp;
+    int      if_depth;
+    bool     valid;
+} CfPureCallCache;
+static CfPureCallCache s_pure_call_cache[48];
+static uint32_t s_pure_store_epoch = 1;
+/* Statement sequence at the top synth level: a cached evaluation is
+ * only reused within the same top-level statement (expansions at
+ * s_inline_depth > 0 do not advance it), so condition subexpressions
+ * share fate while separate statements never reuse. */
+static uint32_t s_pure_stmt_seq = 1;
+static uint32_t s_pure_stmt_start = 0;
+/* Node index at which each label was first targeted by an emitted jump
+ * (0 = never; node indices start above 0 for any real jump target). */
+static uint32_t s_pure_targeted_at[MAX_LABELS];
+
+static bool cf_pure_addr_is_stack(uint16_t w, int depth) {
+    if (w == WIRE_NONE || depth > 4) return false;
+    for (uint32_t steps = 0; w != WIRE_NONE && w < g_cf.node_count &&
+                                g_cf.nodes[w].op == OP_COPY; ) {
+        if (++steps > g_cf.node_count) return false;
+        w = g_cf.nodes[w].in0;
+    }
+    if (w >= g_cf.node_count) return false;
+    const Node *n = &g_cf.nodes[w];
+    if (n->op == OP_STACK_ADDR) return true;
+    if (n->op == OP_ADD) return cf_pure_addr_is_stack(n->in0, depth + 1);
+    return false;
+}
+
+static void cf_pure_call_note_op(uint8_t op, uint16_t in0, int32_t imm) {
+    switch (op) {
+    case OP_JMP: case OP_BRZ: case OP_BRNZ:
+    case OP_BR_CMP: case OP_BR_CMP_IMM: case OP_BR_FCMP:
+        if (imm >= 0 && imm < MAX_LABELS && !s_pure_targeted_at[imm]) {
+            s_pure_targeted_at[imm] = g_cf.node_count + 1;
+        }
+        return;
+    case OP_MEM_ST: case OP_VSTORE:
+        if (!cf_pure_addr_is_stack(in0, 0)) s_pure_store_epoch++;
+        return;
+    case OP_EXTERN_CALL: case OP_CORE_CALL: case OP_CORE_TAIL:
+    case OP_CALL_IND: case OP_COMPILER_BARRIER:
+    case OP_POKE8: case OP_POKE32: case OP_POKE64:
+    case OP_ASM_BYTES: case OP_ASM_SECTION_DATA: case OP_ASM_FIXED:
+    case OP_X86_ASM_STAGE: case OP_X86_ASM_STORE:
+        s_pure_store_epoch++;
+        return;
+    case OP_FFLOP_WR:
+        for (uint32_t i = 0; i < sizeof(s_pure_call_cache) / sizeof(s_pure_call_cache[0]); i++) {
+            CfPureCallCache *e = &s_pure_call_cache[i];
+            if (e->valid && s_cur_core_id >= 0 &&
+                e->core_id == (uint32_t)s_cur_core_id && e->slot == (uint16_t)imm)
+                e->valid = false;
+        }
+        return;
+    default:
+        if (cf_op_is_atomic(op)) s_pure_store_epoch++;
+        return;
+    }
+}
+
+static bool cf_pure_call_cache_lookup(int32_t callee_id, uint16_t *slot) {
+    if (s_cur_core_id < 0) return false;
+    for (uint32_t i = 0; i < sizeof(s_pure_call_cache) / sizeof(s_pure_call_cache[0]); i++) {
+        CfPureCallCache *e = &s_pure_call_cache[i];
+        if (!e->valid || e->callee_id != callee_id ||
+            e->core_id != (uint32_t)s_cur_core_id) continue;
+        if (e->store_epoch != s_pure_store_epoch) continue;
+        if (e->stmt_seq != s_pure_stmt_seq) continue;
+        if (e->loop_sp != s_loop_sp || e->if_depth != s_if_body_depth) continue;
+        bool bypass = false;
+        for (uint32_t ni = e->populate_node; ni < g_cf.node_count && !bypass; ni++) {
+            const Node *n = &g_cf.nodes[ni];
+            if (n->op == OP_LABEL && n->imm >= 0 && n->imm < MAX_LABELS &&
+                s_pure_targeted_at[n->imm] != 0 &&
+                s_pure_targeted_at[n->imm] >= e->stmt_start &&
+                s_pure_targeted_at[n->imm] < e->populate_node)
+                bypass = true;
+        }
+        if (bypass) continue;
+        *slot = e->slot;
+        return true;
+    }
+    return false;
+}
+
+static void cf_pure_call_cache_store(int32_t callee_id, uint16_t slot) {
+    if (s_cur_core_id < 0) return;
+    /* Prefer replacing the existing entry for this (core, callee) so
+     * no stale second entry shadows the fresh one at lookup. */
+    CfPureCallCache *victim = NULL;
+    for (uint32_t i = 0; i < sizeof(s_pure_call_cache) / sizeof(s_pure_call_cache[0]) && !victim; i++) {
+        CfPureCallCache *e = &s_pure_call_cache[i];
+        if (e->valid && e->core_id == (uint32_t)s_cur_core_id && e->callee_id == callee_id)
+            victim = e;
+    }
+    for (uint32_t i = 0; i < sizeof(s_pure_call_cache) / sizeof(s_pure_call_cache[0]) && !victim; i++) {
+        CfPureCallCache *e = &s_pure_call_cache[i];
+        if (!e->valid) victim = e;
+    }
+    if (!victim) {
+        static uint32_t rr = 0;
+        victim = &s_pure_call_cache[rr++ % (sizeof(s_pure_call_cache) / sizeof(s_pure_call_cache[0]))];
+    }
+    *victim = (CfPureCallCache){(uint32_t)s_cur_core_id, callee_id, slot,
+                                g_cf.node_count, s_pure_store_epoch,
+                                s_pure_stmt_seq, s_pure_stmt_start,
+                                s_loop_sp, s_if_body_depth, true};
+}
+
 static uint16_t emit_node(uint8_t op, uint8_t flags, uint8_t aux,
                           uint16_t in0, uint16_t in1, uint16_t in2, int32_t imm) {
+    cf_pure_call_note_op(op, in0, imm);
     if (g_cf.node_count >= MAX_NODES) {
         cf_die((int)cur_line(), "netlist node overflow (max %d) in %s", MAX_NODES, s_cur_core ? s_cur_core->name : "unknown");
     }
@@ -653,6 +798,14 @@ static uint32_t alloc_label(void) {
     return cf_new_label((int)cur_line());
 }
 
+/* Synth-level always_inline state: while nonzero, `return` statements in
+ * the inlined callee body become writes to the result flop plus a jump to
+ * s_inline_end_lbl in the caller. */
+static int s_inline_depth;
+static uint32_t s_inline_end_lbl;
+static uint16_t s_inline_result_slot;
+static CType s_inline_ret_type;
+
 static void emit_label(uint32_t lbl) {
     emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl);
 }
@@ -721,6 +874,27 @@ static uint16_t convert_quad(uint16_t wire, CType from, CType to);
 static uint16_t convert_wide(uint16_t wire, CType from, CType to);
 
 static uint16_t coerce_wire(uint16_t w, CType from, CType to) {
+    if (ty_is_128int(from) || ty_is_128int(to)) {
+        if (ty_is_128int(from) && ty_is_128int(to)) return w;
+        if (ty_is_128int(to)) {
+            if (from.ptr_depth || from.is_array || ty_is_float(from) || ty_is_struct(from))
+                cf_die((int)cur_line(), "conversion to __int128 from this type is not supported yet");
+            uint32_t off = reserve_local_storage(to, 0);
+            uint16_t addr = emit_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+            uint16_t lo = coerce_wire(w, from, make_type(TY_U64));
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, lo, 0);
+            uint16_t hi = ty_is_unsigned(from)
+                ? emit_const_int(0)
+                : emit_node(OP_ASR_IMM, FLAG_PURE, 63, lo, WIRE_NONE, WIRE_NONE, 0);
+            emit_node(OP_MEM_ST, 0, MEM_AUX(MEM_I64, 0), addr, WIRE_NONE, hi, 8);
+            return addr;
+        }
+        if (ty_is_float(to) || ty_is_struct(to))
+            cf_die((int)cur_line(), "conversion from __int128 to this type is not supported yet");
+        if (to.ptr_depth || to.is_array) return w;
+        uint16_t lo = emit_node(OP_MEM_LD, FLAG_PURE, MEM_AUX(MEM_I64, 0), w, WIRE_NONE, WIRE_NONE, 0);
+        return coerce_wire(lo, make_type(TY_U64), to);
+    }
     if (cf_type_is_complex(from) || cf_type_is_complex(to)) return complex_coerce(w, from, to);
     if (ty_is_wide_int(from) || ty_is_wide_int(to)) return convert_wide(w, from, to);
     if (ty_is_quad(from) || ty_is_quad(to)) return convert_quad(w, from, to);
@@ -874,11 +1048,13 @@ static void emit_trap_guard(uint16_t ovf, const char *what) {
 }
 
 static unsigned integer_width(CType type) {
+    if (ty_is_128int(type)) return 128;
     if (type.ptr_depth || type.is_array || type.base < TY_BOOL || type.base > TY_U64) return 0;
     return type.base == TY_BOOL ? 1 : cf_type_size(type) * 8;
 }
 
 static int64_t signed_maximum(unsigned width) {
+    if (width >= 64) return INT64_MAX;
     return INT64_MAX >> (64 - width);
 }
 
@@ -1053,11 +1229,11 @@ static uint32_t parse_offsetof_args(void) {
 }
 
 static uint32_t parse_alignof(void) {
-    cf_token_pos++;
-    expect_tok(TOK_LPAREN, "'(' after alignof");
-    uint32_t align = cf_required_alignment(cf_parse_type_name());
-    expect_tok(TOK_RPAREN, "')' after alignof type name");
-    return align;
+    /* __alignof__ takes a type name or an unevaluated expression
+     * (__alignof__(ai->groups[0].cpu_map[0])); cf_synth_typeof_operand
+     * already disambiguates the two exactly like typeof. */
+    cf_token_pos++;   /* past alignof keyword, at '(' */
+    return cf_required_alignment(cf_synth_typeof_operand());
 }
 
 typedef struct {
@@ -1394,6 +1570,112 @@ static ConstInt parse_const_generic(bool evaluate) {
     return result;
 }
 
+/* __builtin_constant_p argument probe. cf_token_pos is just past the '(';
+ * consumes through the matching ')' without evaluating anything. The
+ * argument is a compile-time constant when it mentions no object, calls
+ * no function and reads/writes no memory (sizeof operands are constant by
+ * definition). Conservative: a non-constant verdict is always safe. */
+static int builtin_constant_p_arg(void) {
+    uint32_t start = cf_token_pos;
+    uint32_t depth = 1, close = start;
+    for (;;) {
+        uint16_t k = g_cf.tokens[close].kind;
+        if (k == TOK_EOF) cf_die((int)cur_line(), "unterminated __builtin_constant_p argument");
+        if (k == TOK_LPAREN) depth++;
+        else if (k == TOK_RPAREN && --depth == 0) break;
+        close++;
+    }
+    bool is_const = true;
+    for (uint32_t i = start; i < close && is_const; i++) {
+        const Token *t = &g_cf.tokens[i];
+        if (t->kind == TOK_KW_SIZEOF || t->kind == TOK_KW_ALIGNOF) {
+            /* sizeof(type-or-expr) is always a constant: skip its operand. */
+            if (i + 1 < close && g_cf.tokens[i + 1].kind == TOK_LPAREN) {
+                uint32_t d = 1;
+                i += 2;
+                while (i < close && d) {
+                    if (g_cf.tokens[i].kind == TOK_LPAREN) d++;
+                    else if (g_cf.tokens[i].kind == TOK_RPAREN) d--;
+                    i++;
+                }
+                i--;   /* the loop's i++ moves past the ')' */
+            } else if (i + 1 < close) {
+                i++;   /* skip the single-token operand */
+            }
+            continue;
+        }
+        switch (t->kind) {
+        case TOK_IDENT: {
+            CfStr name = tok_name(t);
+            if (cf_str_eq(name, CF_STR_LIT("__builtin_constant_p")) ||
+                cf_str_eq(name, CF_STR_LIT("__builtin_choose_expr"))) continue;
+            if (cf_synth_find_symbol(SYM_ENUM, name) >= 0) continue;
+            if (cf_synth_find_symbol(SYM_TYPEDEF, name) >= 0) continue;
+            is_const = false;
+            break;
+        }
+        case TOK_DOT: case TOK_ARROW: case TOK_INC: case TOK_DEC:
+        case TOK_ASSIGN: case TOK_PLUSEQ: case TOK_MINUSEQ: case TOK_STAREQ:
+        case TOK_SLASHEQ: case TOK_PERCENTEQ: case TOK_AMPEQ: case TOK_PIPEEQ:
+        case TOK_CARETEQ: case TOK_LSHIFTEQ: case TOK_RSHIFTEQ:
+            is_const = false;
+            break;
+        default:
+            break;
+        }
+    }
+    cf_token_pos = close + 1;
+    return is_const;
+}
+
+/* Skip a balanced parenthesized argument list; cf_token_pos is just
+ * past the '(', ends just past the matching ')'. */
+static void skip_builtin_call_args(void) {
+    uint32_t depth = 1;
+    while (peek_kind() != TOK_EOF) {
+        uint16_t k = g_cf.tokens[cf_token_pos++].kind;
+        if (k == TOK_LPAREN) depth++;
+        else if (k == TOK_RPAREN && --depth == 0) return;
+    }
+    cf_die((int)cur_line(), "unterminated builtin argument list");
+}
+
+/* Skip one assignment-expression worth of tokens: stops at a depth-0 ','
+ * or ')'. Used to step over the unchosen __builtin_choose_expr branch. */
+static void skip_const_branch_tokens(void) {
+    int depth = 0;
+    while (peek_kind() != TOK_EOF) {
+        uint16_t tk = peek_kind();
+        if (depth == 0 && (tk == TOK_COMMA || tk == TOK_RPAREN)) break;
+        if (tk == TOK_LPAREN || tk == TOK_LBRACK || tk == TOK_LBRACE) depth++;
+        else if (tk == TOK_RPAREN || tk == TOK_RBRACK || tk == TOK_RBRACE) {
+            if (depth > 0) depth--;
+        }
+        cf_token_pos++;
+    }
+}
+
+static bool cf_const_types_compatible(CType a, CType b) {
+    if (a.base != b.base || a.ptr_depth != b.ptr_depth || a.is_array != b.is_array ||
+        a.ptr_to_arr != b.ptr_to_arr || a.array_len != b.array_len ||
+        a.inner_shape != b.inner_shape)
+        return false;
+    /* Top-level qualifiers do not affect compatibility. */
+    if ((a.const_quals & ~1u) != (b.const_quals & ~1u)) return false;
+    if (a.ptr_depth > 0 && a.volatile_quals != b.volatile_quals) return false;
+    if (a.fn_sig != b.fn_sig) {
+        if (!a.fn_sig || !b.fn_sig) return false;
+        const FnSig *sa = &g_cf.fn_sigs[a.fn_sig - 1], *sb = &g_cf.fn_sigs[b.fn_sig - 1];
+        if (!cf_const_types_compatible(sa->ret_type, sb->ret_type)) return false;
+        if (sa->num_params != sb->num_params || sa->is_variadic != sb->is_variadic) return false;
+        for (uint8_t i = 0; i < sa->num_params; i++)
+            if (!cf_const_types_compatible(g_cf.param_types[sa->param_offset + i],
+                                           g_cf.param_types[sb->param_offset + i]))
+                return false;
+    }
+    return true;
+}
+
 static ConstInt parse_const_primary(bool evaluate);
 static ConstInt parse_const_primary_base(bool evaluate) {
     CF_CHECK_STACK();
@@ -1435,11 +1717,122 @@ static ConstInt parse_const_primary_base(bool evaluate) {
             expect_tok(TOK_LPAREN, "'(' after offsetof");
             return int_constant(parse_offsetof_args(), word_int_type(true));
         }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_constant_p"))) {
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after __builtin_constant_p");
+            return int_constant(builtin_constant_p_arg(), int_type);
+        }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_object_size"))) {
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after __builtin_object_size");
+            skip_builtin_call_args();
+            return int_constant(-1, word_int_type(true));
+        }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_bswap16")) ||
+            cf_str_eq(name, CF_STR_LIT("__builtin_bswap32")) ||
+            cf_str_eq(name, CF_STR_LIT("__builtin_bswap64"))) {
+            int width = cf_str_eq(name, CF_STR_LIT("__builtin_bswap16")) ? 2
+                      : cf_str_eq(name, CF_STR_LIT("__builtin_bswap32")) ? 4 : 8;
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after byte-swap builtin");
+            ConstInt v = parse_const_cond(evaluate);
+            expect_tok(TOK_RPAREN, "')' after byte-swap builtin");
+            uint64_t x = v.bits, r = 0;
+            for (int i = 0; i < width; i++)
+                r |= ((x >> (8 * i)) & 0xffu) << (8 * (width - 1 - i));
+            return int_constant(r, width == 2 ? make_type(TY_U16)
+                                  : width == 4 ? make_type(TY_U32) : make_type(TY_U64));
+        }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_clz")) || cf_str_eq(name, CF_STR_LIT("__builtin_ctz")) ||
+            cf_str_eq(name, CF_STR_LIT("__builtin_clzll")) || cf_str_eq(name, CF_STR_LIT("__builtin_ctzll")) ||
+            cf_str_eq(name, CF_STR_LIT("__builtin_ffs")) || cf_str_eq(name, CF_STR_LIT("__builtin_ffsl")) ||
+            cf_str_eq(name, CF_STR_LIT("__builtin_ffsll"))) {
+            bool leading = cf_str_eq(name, CF_STR_LIT("__builtin_clz")) ||
+                           cf_str_eq(name, CF_STR_LIT("__builtin_clzll"));
+            bool is_ffs = cf_str_eq(name, CF_STR_LIT("__builtin_ffs")) ||
+                          cf_str_eq(name, CF_STR_LIT("__builtin_ffsl")) ||
+                          cf_str_eq(name, CF_STR_LIT("__builtin_ffsll"));
+            int width = cf_str_eq(name, CF_STR_LIT("__builtin_clzll")) ||
+                        cf_str_eq(name, CF_STR_LIT("__builtin_ctzll")) ||
+                        cf_str_eq(name, CF_STR_LIT("__builtin_ffsll")) ? 64 : 32;
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after count builtin");
+            ConstInt v = parse_const_cond(evaluate);
+            expect_tok(TOK_RPAREN, "')' after count builtin");
+            uint64_t x = width == 32 ? (uint32_t)v.bits : v.bits;
+            int64_t r;
+            if (is_ffs) {
+                r = x ? (leading ? 0 : 0) : 0;
+                if (x) {
+                    int c = 0;
+                    if (leading) { while (!(x & (1ull << (width - 1 - c)))) c++; r = width - c; }
+                    else { while (!(x & (1ull << c))) c++; r = c + 1; }
+                }
+            } else if (!x) {
+                r = width;
+            } else if (leading) {
+                int c = 0;
+                while (!(x & (1ull << (width - 1 - c)))) c++;
+                r = c;
+            } else {
+                int c = 0;
+                while (!(x & (1ull << c))) c++;
+                r = c;
+            }
+            return int_constant((uint64_t)r, int_type);
+        }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_expect"))) {
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after __builtin_expect");
+            ConstInt v = parse_const_cond(evaluate);
+            expect_tok(TOK_COMMA, "',' in __builtin_expect");
+            (void)parse_const_cond(evaluate);
+            expect_tok(TOK_RPAREN, "')' after __builtin_expect");
+            return v;
+        }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_choose_expr"))) {
+            uint32_t line = cur_line();
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after __builtin_choose_expr");
+            ConstInt cond = parse_const_cond(evaluate);
+            expect_tok(TOK_COMMA, "',' in __builtin_choose_expr");
+            uint32_t yes_pos = cf_token_pos;
+            skip_const_branch_tokens();
+            expect_tok(TOK_COMMA, "',' in __builtin_choose_expr");
+            uint32_t no_pos = cf_token_pos;
+            skip_const_branch_tokens();
+            expect_tok(TOK_RPAREN, "')' after __builtin_choose_expr");
+            uint32_t end_pos = cf_token_pos;
+            cf_token_pos = const_truth(cond) ? yes_pos : no_pos;
+            ConstInt result = parse_const_cond(evaluate);
+            cf_token_pos = end_pos;
+            (void)line;
+            return result;
+        }
+        if (cf_str_eq(name, CF_STR_LIT("__builtin_types_compatible_p"))) {
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after __builtin_types_compatible_p");
+            CType ta = cf_parse_type_name();
+            expect_tok(TOK_COMMA, "',' in __builtin_types_compatible_p");
+            CType tb = cf_parse_type_name();
+            expect_tok(TOK_RPAREN, "')' after __builtin_types_compatible_p");
+            return int_constant(cf_const_types_compatible(ta, tb), int_type);
+        }
         if (cf_str_eq(name, CF_STR_LIT("_Generic"))) return parse_const_generic(evaluate);
+        if (cf_str_eq(name, CF_STR_LIT("__extension__"))) {
+            cf_token_pos++;
+            return parse_const_primary(evaluate);
+        }
         int e = cf_synth_find_symbol(SYM_ENUM, name);
         if (e >= 0) {
             cf_token_pos++;
             return (ConstInt){.bits = (uint64_t)s_enum_values[e], .type = int_type};
+        }
+        if (!evaluate) {
+            /* Untaken branch (ternary/choose): identifiers need not be
+             * constants (e.g. __invalid_size_argument_for_IOC). */
+            cf_token_pos++;
+            return int_constant(0, int_type);
         }
         if (s_array_bound_probe) {
             /* Not a constant: the caller decides whether this declarator may
@@ -1591,6 +1984,28 @@ static ConstInt parse_const_primary(bool evaluate) {
     ConstInt value = parse_const_primary_base(evaluate);
     for (;;) {
         uint16_t k = peek_kind();
+        if (!evaluate) {
+            /* Dead branch: consume call/subscript/inc-dec postfixes and
+             * member accesses without evaluating them (`f(x)`, `a[i]`,
+             * `p->f` in an untaken ternary arm). */
+            if (k == TOK_LPAREN || k == TOK_LBRACK) {
+                uint16_t open = k, close = k == TOK_LPAREN ? TOK_RPAREN : TOK_RBRACK;
+                int depth = 0;
+                do {
+                    if (peek_kind() == TOK_EOF) cf_die((int)cur_line(), "unterminated postfix in constant expression");
+                    if (peek_kind() == open) depth++;
+                    else if (peek_kind() == close) depth--;
+                    cf_token_pos++;
+                } while (depth > 0);
+                continue;
+            }
+            if (k == TOK_INC || k == TOK_DEC) { cf_token_pos++; continue; }
+            if (k == TOK_DOT || k == TOK_ARROW) {
+                cf_token_pos++;
+                if (peek_kind() == TOK_IDENT) cf_token_pos++;
+                continue;
+            }
+        }
         if (k != TOK_DOT && k != TOK_ARROW) break;
         bool arrow = k == TOK_ARROW;
         cf_token_pos++;
@@ -1617,6 +2032,14 @@ static ConstInt parse_const_cond(bool evaluate) {
     cf_token_pos++;
     bool take_yes = const_truth(condition);
     int line = (int)cur_line();
+    if (peek_kind() == TOK_COLON) {
+        /* GNU omitted middle operand: `cond ?: alt` means cond ? cond : alt. */
+        cf_token_pos++;
+        ConstInt no = parse_const_cond(evaluate && !take_yes);
+        CType type = usual_arith_type(condition.type, no.type);
+        if (const_is_fp(type)) return convert_const(take_yes ? condition : no, type, evaluate, line);
+        return int_constant(take_yes ? condition.bits : no.bits, type);
+    }
     ConstInt yes = parse_const_cond(evaluate && take_yes);
     expect_tok(TOK_COLON, "':' in constant conditional expression");
     ConstInt no = parse_const_cond(evaluate && !take_yes);
@@ -1651,7 +2074,7 @@ static bool parens_are_cast(uint32_t close) {
     uint32_t open = close;
     int depth = 0, steps = 0;
     for (;;) {
-        if (open == 0 || steps++ > 64) return false;
+        if (open == 0 || steps++ > 8192) return false;
         uint16_t k = g_cf.tokens[open].kind;
         if (k == TOK_RPAREN) depth++;
         else if (k == TOK_LPAREN) {
@@ -1663,10 +2086,28 @@ static bool parens_are_cast(uint32_t close) {
     if (open + 1 >= close) return false;
     /* Everything between the parens must look like a type: specifiers via
      * cf_is_type_start (keywords or typedefs), pointers, array suffixes, and
-     * struct/union/enum tags. */
+     * struct/union/enum tags.  Balanced nested groups are allowed after a
+     * typeof-like keyword (`(typeof(x) *)&p`, `(typeof(&x))p`) or a
+     * declarator star (`(void (*)(void))&f`): their contents are skipped. */
+    int nest = 0;
     for (uint32_t i = open + 1; i < close; i++) {
         uint16_t k = g_cf.tokens[i].kind;
-        if (k == TOK_LPAREN) return false;
+        if (k == TOK_LPAREN) {
+            if (nest > 0) { nest++; continue; }
+            const Token *pv = &g_cf.tokens[i - 1];
+            bool after_typeof = pv->kind == TOK_KW_ALIGNOF ||
+                tok_is_ident_eq(pv, CF_STR_LIT("typeof")) ||
+                tok_is_ident_eq(pv, CF_STR_LIT("__typeof__")) ||
+                tok_is_ident_eq(pv, CF_STR_LIT("__typeof")) ||
+                tok_is_ident_eq(pv, CF_STR_LIT("__typeof_unqual__")) ||
+                tok_is_ident_eq(pv, CF_STR_LIT("_Generic")) ||
+                tok_is_ident_eq(pv, CF_STR_LIT("__alignof__")) ||
+                tok_is_ident_eq(pv, CF_STR_LIT("_Alignof"));
+            if (pv->kind == TOK_STAR || after_typeof) { nest = 1; continue; }
+            return false;
+        }
+        if (k == TOK_RPAREN) { nest--; continue; }
+        if (nest > 0) continue;
         if (cf_is_type_start(i)) continue;
         if (k == TOK_STAR || k == TOK_LBRACK || k == TOK_RBRACK ||
             k == TOK_INT) continue;
@@ -1676,7 +2117,7 @@ static bool parens_are_cast(uint32_t close) {
              g_cf.tokens[i - 1].kind == TOK_KW_ENUM)) continue;
         return false;
     }
-    return true;
+    return nest == 0;
 }
 
 static void prescan_escaped_locals(const FuncBodyInfo *body) {
@@ -1791,19 +2232,19 @@ static bool has_static_conditional(void) {
     return false;
 }
 
-static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, bool unary) {
+static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, bool unary, bool evaluate) {
     CF_CHECK_STACK();
     uint32_t start = cf_token_pos;
     if (!unary && !addressed && has_static_conditional()) {
-        bool take_yes = const_truth(parse_const_prec(1, true));
+        bool take_yes = const_truth(parse_const_prec(1, evaluate));
         expect_tok(TOK_QUEST, "'?' in constant conditional expression");
         GlobalInit yes = *init, no = *init;
         CType yes_type = {0}, no_type = {0};
-        if (!parse_static_address(&yes, &yes_type, false, false))
-            yes.val = (int64_t)parse_const_cond(take_yes).bits;
+        if (!parse_static_address(&yes, &yes_type, false, false, evaluate && take_yes))
+            yes.val = (int64_t)parse_const_cond(evaluate && take_yes).bits;
         expect_tok(TOK_COLON, "':' in constant conditional expression");
-        if (!parse_static_address(&no, &no_type, false, false))
-            no.val = (int64_t)parse_const_cond(!take_yes).bits;
+        if (!parse_static_address(&no, &no_type, false, false, evaluate && !take_yes))
+            no.val = (int64_t)parse_const_cond(evaluate && !take_yes).bits;
         *init = take_yes ? yes : no;
         *type = take_yes ? yes_type : no_type;
         return true;
@@ -1812,15 +2253,32 @@ static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, 
         if (cf_is_type_start(cf_token_pos)) {
             CType cast = cf_parse_type_name();
             expect_tok(TOK_RPAREN, "')' after constant pointer cast");
-            if (!cast.ptr_depth || !parse_static_address(init, type, false, true)) goto no_address;
+            /* Integer casts in the chain are transparent: (void *)(unsigned
+             * long)&f is the address of f through an integer hop. */
+            if (!parse_static_address(init, type, false, true, evaluate)) goto no_address;
+            if (!cast.ptr_depth && !integer_width(cast) && !cast.is_array) goto no_address;
             *type = cast;
         } else {
-            if (!parse_static_address(init, type, addressed, false)) goto no_address;
-            expect_tok(TOK_RPAREN, "')' after constant address");
+            if (!parse_static_address(init, type, addressed, false, evaluate)) goto no_address;
+            /* A symbol-less numeric result (parenthesized conditional) is
+             * handed back to the caller's constant-parser rewind when a
+             * binary operator follows, instead of demanding ')' here. */
+            if (init->sym_kind || peek_kind() == TOK_RPAREN)
+                expect_tok(TOK_RPAREN, "')' after constant address");
+            else
+                return true;
+            /* Postfix member/subscript on the grouped lvalue:
+             * `&((obj.field).member)`, `(obj).member`. */
+            if (init->sym_kind && (peek_kind() == TOK_DOT || peek_kind() == TOK_LBRACK)) {
+                CType ot = addressed ? cf_deref_type(*type) : *type;
+                uint32_t add = parse_subobject_offset(&ot, false);
+                init->val += add;
+                *type = addressed ? addr_of_type(ot) : ot;
+            }
         }
     } else if (peek_kind() == TOK_AMP && !addressed) {
         cf_token_pos++;
-        if (!parse_static_address(init, type, true, true)) goto no_address;
+        if (!parse_static_address(init, type, true, true, evaluate)) goto no_address;
     } else {
         CType object = {0};
         if (peek_kind() == TOK_LAND) {
@@ -1846,6 +2304,9 @@ static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, 
             int local = cf_synth_find_local(name);
             int id = local >= 0 ? s_locals[local].global_idx : cf_synth_find_symbol(SYM_GLOBAL, name);
             if (local >= 0 && id < 0) goto no_address;
+            /* `name(...)` is a call, not an address constant (dead ternary
+             * arms in const contexts contain calls to real functions). */
+            if (g_cf.tokens[cf_token_pos + 1].kind == TOK_LPAREN) goto no_address;
             if (id >= 0) {
                 cf_token_pos++;
                 if (g_cf.globals[id].thread_local)
@@ -1874,13 +2335,22 @@ static bool parse_static_address(GlobalInit *init, CType *type, bool addressed, 
         if (addressed && object.base) *type = addr_of_type(object);
         else if (object.is_array && !object.ptr_to_arr) *type = cf_ptr_to(object);
     }
-    while (!unary && (peek_kind() == TOK_PLUS || peek_kind() == TOK_MINUS)) {
+    /* Pointer +/- only applies when a symbol/string was parsed.  A numeric
+     * conditional with no symbol (`(c ? 0 : 0) - 1`) is left for the caller's
+     * constant-parser rewind instead of dying here. */
+    while (!unary && init->sym_kind && (peek_kind() == TOK_PLUS || peek_kind() == TOK_MINUS)) {
         uint16_t op = peek_kind();
-        if (addressed || !type->ptr_depth)
+        if (addressed)
             cf_die((int)cur_line(), "constant pointer arithmetic requires an object pointer");
+        /* Pointer arithmetic scales by the pointee; an integer cast of an
+         * address (`(unsigned long)&init_stack + N`) is byte arithmetic. */
+        uint32_t scale;
+        if (type->ptr_depth) scale = (uint32_t)cf_type_size(cf_deref_type(*type));
+        else if (integer_width(*type) || type->fn_sig) scale = 1;
+        else cf_die((int)cur_line(), "constant pointer arithmetic requires an object pointer");
         cf_token_pos++;
         uint64_t delta = parse_const_prec(binop_prec(op) + 1, true).bits;
-        delta *= cf_type_size(cf_deref_type(*type));
+        delta *= scale;
         init->val = (int64_t)((uint64_t)init->val + (op == TOK_MINUS ? -delta : delta));
     }
     return true;
@@ -1895,7 +2365,27 @@ static void parse_glob_scalar_init(uint32_t off, CType ty) {
                     : ((ty.fn_sig || ty.ptr_depth) && cf_target_ilp32()) ? MEM_U32 : MEM_I64;
     GlobalInit init = {.data_off = off, .mem_kind = addr_mk};
     CType address_type = {0};
-    if ((ty.fn_sig || ty.ptr_depth) && parse_static_address(&init, &address_type, false, false)) {
+    uint32_t init_start = cf_token_pos;
+    if ((ty.fn_sig || ty.ptr_depth || integer_width(ty) > 0) &&
+        parse_static_address(&init, &address_type, false, false, true)) {
+        /* A symbol-less result is a plain numeric constant (possibly a
+         * parenthesized conditional, possibly the operand of a further
+         * binary operator like `(c ? a : b) >> n`): hand the whole
+         * expression to the constant parser so it is recorded with the
+         * destination type's mem kind, not the pointer width in addr_mk.
+         * When the widths already agree and no binary operator follows,
+         * the parsed value (which may come from a string branch the
+         * constant parser cannot replay) is recorded directly. */
+        if (!init.sym_kind) {
+            uint8_t dst_mk = type_to_mem_kind(ty);
+            if (binop_prec(peek_kind()) > 0 || cf_mem_width(dst_mk) != cf_mem_width(addr_mk)) {
+                cf_token_pos = init_start;
+                int64_t val = parse_const_val_for_type(ty);
+                record_glob_init(off, dst_mk, val);
+                return;
+            }
+            init.mem_kind = dst_mk;
+        }
         cf_record_global_initializer(init);
         return;
     }
@@ -2077,25 +2567,40 @@ static void retain_body(uint16_t index, uint16_t *queue, uint32_t *count) {
 }
 
 static CF_SCRATCH(uint16_t, s_object_by_core, MAX_CORES);
+/* Direct-reference counts per core from find_object_bodies' retained-body
+ * token scan (conservative: mentions, not just calls).  Used to synth-
+ * inline sole-callsite static definitions. */
+static uint16_t s_callsite_count[MAX_CORES];
+
+uint16_t cf_synth_callsite_count(int32_t cid) {
+    return (cid >= 0 && (uint32_t)cid < MAX_CORES) ? s_callsite_count[cid] : 0;
+}
 static CF_SCRATCH(uint16_t, s_object_queue, MAX_CORES);
 
 static CF_NOINLINE void find_object_bodies(void) {
     uint64_t static_names[256] = {0};
     uint32_t count = 0;
     memset(s_object_by_core, 0xff, MAX_CORES * sizeof(*s_object_by_core));
+    memset(s_callsite_count, 0, sizeof(s_callsite_count));
     for (uint32_t i = 0; i < s_func_body_count; i++) {
         FuncBodyInfo *body = &s_func_bodies[i];
         s_object_by_core[body->core_id] = (uint16_t)i;
-        if (!g_cf.cores[body->core_id].is_static || body->core_id == g_cf.main_core_id) {
+        if ((!g_cf.cores[body->core_id].is_static && !g_cf.cores[body->core_id].extern_inline) ||
+            body->core_id == g_cf.main_core_id) {
             retain_body((uint16_t)i, s_object_queue, &count);
             continue;
         }
         /* Retain definitions with static locals as their initialization also
-         * emits data and may refer to other internal symbols. */
-        for (uint32_t j = body->body_tok; j < body->body_end; j++) {
-            if (g_cf.tokens[j].kind == TOK_KW_STATIC) {
-                retain_body((uint16_t)i, s_object_queue, &count);
-                break;
+         * emits data and may refer to other internal symbols.  Inline
+         * definitions are exempt: GCC discards unreferenced static inline
+         * bodies entirely (retaining init_completion here pulled an
+         * undefined __init_swait_queue_head reference into the vDSO link). */
+        if (!g_cf.cores[body->core_id].inline_hint) {
+            for (uint32_t j = body->body_tok; j < body->body_end; j++) {
+                if (g_cf.tokens[j].kind == TOK_KW_STATIC) {
+                    retain_body((uint16_t)i, s_object_queue, &count);
+                    break;
+                }
             }
         }
         if (!body->reachable) {
@@ -2106,6 +2611,24 @@ static CF_NOINLINE void find_object_bodies(void) {
     for (uint32_t i = 0; i < g_cf.global_init_count; i++) {
         const GlobalInit *init = &g_cf.global_inits[i];
         if (init->sym_kind == INIT_CORE) retain_body(s_object_by_core[init->sym_id], s_object_queue, &count);
+        else if (init->sym_kind == INIT_EXTERN) {
+            /* Bind-to-core conversion runs after body synthesis: retain a
+             * static definition this initializer will bind to, or the
+             * compact prune below discards its body. */
+            if (init->sym_id >= g_cf.extern_count) {
+                fprintf(stderr, "[badinit kind=%u id=%u off=%u extn=%u]\n", init->sym_kind, init->sym_id, init->data_off, g_cf.extern_count);
+                continue;
+            }
+            int cid = cf_synth_find_symbol(SYM_CORE, symbol_name(SYM_EXTERN, init->sym_id));
+            if (cid >= 0) retain_body(s_object_by_core[cid], s_object_queue, &count);
+        }
+    }
+    /* Alias attributes (the syscall-wrapper __alias stubs) reference their
+     * targets by name only: retain those definitions too. */
+    for (uint32_t i = 0; i < g_cf.fs_alias_count; i++) {
+        CfStr target = cf_str_cstr(g_cf.str_pool + g_cf.fs_aliases[i].target_off);
+        int cid = cf_synth_find_symbol(SYM_CORE, target);
+        if (cid >= 0) retain_body(s_object_by_core[cid], s_object_queue, &count);
     }
     /* A matching identifier is enough to retain an internal definition. This
      * includes taking its address as well as a direct call. */
@@ -2118,7 +2641,10 @@ static CF_NOINLINE void find_object_bodies(void) {
             /* Most names cannot refer to an unvisited static definition. */
             if (!(static_names[(uint8_t)name.ptr[0]] & (UINT64_C(1) << (name.len % 64)))) continue;
             int cid = cf_synth_find_symbol(SYM_CORE, name);
-            if (cid >= 0) retain_body(s_object_by_core[cid], s_object_queue, &count);
+            if (cid >= 0) {
+                if (s_callsite_count[cid] < UINT16_MAX) s_callsite_count[cid]++;
+                retain_body(s_object_by_core[cid], s_object_queue, &count);
+            }
         }
     }
 }
@@ -2207,7 +2733,7 @@ static void reset_synthesis(void) {
     g_cf.partial_object_ir = cf_batches_object_ir();
     s_static_literal_count = 0;
     s_cur_core = NULL;
-    s_local_count = s_user_lbl_count = s_user_lbl_highwater = 0;
+    s_local_count = s_user_lbl_count = s_user_lbl_base = s_user_lbl_highwater = 0;
     s_scope_next = s_scope_current = 0;
     s_scope_count = 0;
     s_parameter_scope = 0;
@@ -2256,7 +2782,26 @@ static bool fn_signature_matches(CType old_ret, uint8_t old_np, uint32_t old_off
     return true;
 }
 
+/* Record a C `alias` attribute declaration for the object writer, which
+   * emits it like a file-scope asm `.set` alias (same CfFsAlias table):
+   * the alias name becomes a defined symbol at the target's address. */
+static void record_decl_alias(CfStr name, DeclAttributes attrs) {
+    if (!attrs.alias_target) return;
+    if (g_cf.fs_alias_count == g_cf.fs_alias_cap) {
+        uint32_t cap = g_cf.fs_alias_cap ? g_cf.fs_alias_cap * 2 : 16;
+        CfFsAlias *na = realloc(g_cf.fs_aliases, cap * sizeof(*na));
+        if (!na) cf_die((int)cur_line(), "out of memory in alias declaration");
+        g_cf.fs_aliases = na;
+        g_cf.fs_alias_cap = cap;
+    }
+    CfFsAlias *al = &g_cf.fs_aliases[g_cf.fs_alias_count++];
+    al->name_off = asm_intern_sym(name);
+    al->target_off = asm_intern_sym(cf_str_cstr(g_cf.str_pool + attrs.alias_target - 1));
+    al->weak = attrs.weak;
+}
+
 static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes attrs, uint32_t label) {
+    record_decl_alias(name, attrs);
     int eid = cf_synth_find_symbol(SYM_EXTERN, name);
     if (eid < 0) {
         if (g_cf.extern_count >= MAX_EXTERNS) cf_die((int)cur_line(), "too many externs");
@@ -2273,6 +2818,11 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
     uint8_t visibility = cf_merge_visibility(ef->visibility, attrs.visibility);
     bool no_inline = ef->no_inline || attrs.no_inline;
     bool weak = ef->weak || attrs.weak;
+    uint32_t alignment = ef->alignment > attrs.alignment ? ef->alignment : attrs.alignment;
+    uint32_t section = ef->section ? ef->section : attrs.section;
+    if (ef->section && attrs.section &&
+        strcmp(g_cf.str_pool + ef->section - 1, g_cf.str_pool + attrs.section - 1) != 0)
+        cf_die((int)cur_line(), "conflicting section attributes for '%.*s'", CF_STR_FMT(name));
     FnNullability nullability = function_nullability(sig, &attrs);
     merge_function_nullability(&nullability, &ef->nullability);
     if (ef->asm_label) {
@@ -2282,6 +2832,8 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
     }
     memset(ef, 0, sizeof(*ef));
     ef->asm_label = label;
+    ef->section = section;
+    ef->alignment = alignment;
     cf_str_terminate(ef->name, name);
     ef->ret_type = sig.ret_type;
     ef->param_offset = sig.param_offset;
@@ -2296,7 +2848,10 @@ static void register_function_prototype(CfStr name, FnSig sig, DeclAttributes at
     if (cid >= 0) {
         g_cf.cores[cid].no_inline |= no_inline;
         g_cf.cores[cid].inline_hint |= attrs.inline_hint;
+        g_cf.cores[cid].always_inline |= attrs.always_inline;
+        g_cf.cores[cid].is_pure |= attrs.pure;
         g_cf.cores[cid].weak |= weak;
+        if (alignment > g_cf.cores[cid].alignment) g_cf.cores[cid].alignment = alignment;
         merge_function_nullability(&g_cf.cores[cid].nullability, &nullability);
     }
 }
@@ -2377,12 +2932,16 @@ static void demote_readonly_struct_param(uint32_t start, uint32_t end,
     }
 }
 
+static void fs_asm_emit_body(int core_id);   /* defined with the file-scope asm machinery below */
+
 static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, bool batch_object) {
     for (uint32_t f = first; f < end; f++) {
         FuncBodyInfo *fb = &s_func_bodies[f];
         uint32_t saved_consts = g_cf.const_count;
         uint32_t saved_labels = g_cf.label_count;
         uint32_t saved_strings = g_cf.str_used;
+        uint32_t saved_globals = g_cf.global_count;
+        uint32_t saved_inits = g_cf.global_init_count;
         if (CF_DEBUG) cf_debug_at(fb->body_tok, g_cf.tokens[fb->body_tok].line);
         s_cur_core_id = fb->core_id;
         s_cur_core    = &g_cf.cores[fb->core_id];
@@ -2391,6 +2950,23 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_cur_core->num_int_flops   = 0;
         s_cur_core->num_fp_flops    = 0;
         s_cur_core->local_mem_bytes = 0;
+
+        if (fb->body_tok == UINT32_MAX) {
+            /* File-scope asm text core: emit the encoded bytes verbatim. */
+            fs_asm_emit_body(fb->core_id);
+            s_cur_core->end_node = g_cf.node_count;
+            if (compact_object && !fb->reachable) {
+                g_cf.node_count = s_cur_core->start_node;
+                g_cf.const_count = saved_consts;
+                g_cf.label_count = saved_labels;
+                g_cf.str_used = saved_strings;
+                s_cur_core->is_defined = 0;
+                s_cur_core->state = CF_CORE_PRUNED;
+            } else if (batch_object) {
+                save_object_ir(fb);
+            }
+            continue;
+        }
 
         if (g_cf.cli_flags & CLI_VERILOG) {
             uint32_t fn_line = g_cf.tokens[fb->body_tok].line;
@@ -2417,7 +2993,9 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_current_scope  = 0;
         s_loop_sp        = 0;
         objc_pool_depth = 0;
-        s_user_lbl_count = s_user_lbl_highwater = 0;
+        s_if_arm_depth   = 0;
+        s_if_body_depth  = 0;
+        s_user_lbl_count = s_user_lbl_base = s_user_lbl_highwater = 0;
         for (uint32_t i = 0; i < MAX_LOCALS; i++) {
             s_var_wire[i]  = WIRE_NONE;
             s_var_dirty[i] = 0;
@@ -2542,11 +3120,26 @@ static void synth_body_range(uint32_t first, uint32_t end, bool compact_object, 
         s_cur_core->local_mem_bytes = (s_cur_core->local_mem_bytes + 15u) & ~15u;
         s_cur_core->end_node = g_cf.node_count;
         if (compact_object && !fb->reachable) {
-            /* Keep validation of unused definitions without retaining their IR. */
+            /* Keep validation of unused definitions without retaining their IR.
+             * Block-scope statics registered while validating this body must
+             * not leak into the output either (their pointer initializers
+             * would become stray .data relocations in pruned TUs). */
             g_cf.node_count = s_cur_core->start_node;
             g_cf.const_count = saved_consts;
             g_cf.label_count = saved_labels;
             g_cf.str_used = saved_strings;
+            g_cf.global_init_count = saved_inits;
+            for (uint32_t gi = saved_globals; gi < g_cf.global_count; gi++) {
+                /* replacement = target+1, so 1 would alias global 0 (and
+                 * self-loop when gi==0).  Target the slot itself instead:
+                 * every writer skips replaced globals, and the bounded
+                 * cf_global_definition walk stops on the self-link.  Also
+                 * hide the slot from symbol lookup so no later lookup can
+                 * resolve to this dead definition. */
+                g_cf.globals[gi].replacement = (uint16_t)(gi + 1);
+                SymIndex *ix = &s_symbols[SYM_GLOBAL];
+                if (gi < ix->capacity) ix->entries[gi].name.len = 0;
+            }
             s_cur_core->is_defined = 0;
             s_cur_core->state = CF_CORE_PRUNED;
         } else if (batch_object) {
@@ -2841,6 +3434,26 @@ static void declare_global_object(CType ty, CfStr name, DeclAttributes attrs,
      * arena space for it: register it as an extern and load the real object
      * through dlsym at each use site. */
     if (is_ext && peek_kind() != TOK_ASSIGN) {
+        /* `extern typeof(f) f;` redeclares a function, not an object. */
+        if (ty.fn_sig && !ty.ptr_depth && !ty.is_array) {
+            register_function_prototype(name, g_cf.fn_sigs[ty.fn_sig - 1], attrs, 0);
+            return;
+        }
+        register_extern_var(name, ty, attrs);
+        return;
+    }
+    /* A file-scope `register T x asm("reg");` declaration binds x to a
+     * register and declares no storage (current_stack_pointer in asm.h):
+     * treat it as an extern declaration, never a tentative definition. */
+    if (attrs.asm_reg && peek_kind() != TOK_ASSIGN) {
+        register_extern_var(name, ty, attrs);
+        return;
+    }
+    /* An alias declaration defines no storage: the name denotes the target
+     * object (emitted by the writer from the alias table); references
+     * resolve through an extern registration of the same name. */
+    if (attrs.alias_target) {
+        record_decl_alias(name, attrs);
         register_extern_var(name, ty, attrs);
         return;
     }
@@ -2875,6 +3488,25 @@ static void declare_global_object(CType ty, CfStr name, DeclAttributes attrs,
                                        attrs.visibility);
     if (prior >= 0)
         gv->visibility = cf_merge_visibility(g_cf.globals[prior].visibility, gv->visibility);
+    gv->section = attrs.section;
+    if (!gv->section && decl >= 0 && g_cf.externs[decl].is_var)
+        gv->section = g_cf.externs[decl].section;
+    if (prior >= 0 && g_cf.globals[prior].section) {
+        if (!gv->section)
+            gv->section = g_cf.globals[prior].section;
+        else if (strcmp(g_cf.str_pool + gv->section - 1,
+                        g_cf.str_pool + g_cf.globals[prior].section - 1) != 0)
+            cf_die((int)cur_line(), "conflicting section attributes for '%.*s'", CF_STR_FMT(name));
+    }
+    gv->asm_reg = attrs.asm_reg;
+    if (!gv->asm_reg && decl >= 0 && g_cf.externs[decl].is_var)
+        gv->asm_reg = g_cf.externs[decl].asm_reg;
+    if (prior >= 0 && g_cf.globals[prior].asm_reg) {
+        if (!gv->asm_reg)
+            gv->asm_reg = g_cf.globals[prior].asm_reg;
+        else if (gv->asm_reg != g_cf.globals[prior].asm_reg)
+            cf_die((int)cur_line(), "conflicting register asm labels for '%.*s'", CF_STR_FMT(name));
+    }
     cf_str_terminate(gv->name, name);
     sym_index_add(SYM_GLOBAL, gi, name);
     gv->is_static = is_stat ? 1 : 0;
@@ -2914,9 +3546,13 @@ static void declare_global_object(CType ty, CfStr name, DeclAttributes attrs,
         cf_die((int)cur_line(), "redefinition of '%s' with a different type", gv->name);
     if (decl >= 0 && !cf_type_compatible(g_cf.externs[decl].ret_type, ty))
         cf_die((int)cur_line(), "conflicting types for '%s'", gv->name);
-    if (gv->byte_size > DATA_ARENA_SIZE - g_cf.data_used)
+    if ((gv->byte_size ? gv->byte_size : 1) > DATA_ARENA_SIZE - g_cf.data_used)
         cf_die((int)cur_line(), "global data arena overflow");
-    g_cf.data_used += gv->byte_size;
+    /* Every global gets a unique arena offset, even zero-size ones:
+     * object writers resolve references by offset, and sharing an
+     * offset with a custom-section neighbour misattributes the
+     * reference to that neighbour's section. */
+    g_cf.data_used += gv->byte_size ? gv->byte_size : 1;
 
     if (prior >= 0) {
         GlobalVar *prev = &g_cf.globals[prior];
@@ -2933,6 +3569,1270 @@ static void declare_global_object(CType ty, CfStr name, DeclAttributes attrs,
     }
 }
 
+/* ---- File-scope asm -------------------------------------------------------
+ * Bare asm() at file scope in the kernel defines whole objects: a .text
+ * stub (`__static_call_return: ret`) or a .rodata template blob
+ * (fineibt_preamble_start/end).  Statements are encoded with the inline-asm
+ * operand parser/encoder into one byte group per contiguous section run.
+ * Local label fixups are patched in place; external references in data
+ * groups become ordinary global-initializer relocations.  Text groups are
+ * materialized as synthetic cores in Pass B (sentinel FuncBodyInfo).  A
+ * group whose section is a __ksymtab section keeps the historical skip:
+ * the C-level EXPORT_SYMBOL entries already carry that information. */
+
+typedef struct {
+    CfStr name;
+    uint32_t off;
+} FsAsmLabel;
+
+typedef struct {
+    CfStr sym;           /* named symbol (empty for numeric refs) */
+    uint32_t field_off;
+    int32_t add;
+    uint32_t width;    /* field width in bytes: 4 or 8 */
+    bool pc_rel;
+    int32_t num;         /* numeric label number, or -1 for named */
+    int32_t dir;         /* numeric: -1 = backward (b), +1 = forward (f) */
+    uint32_t seq;        /* numeric occurrences recorded before this ref */
+} FsAsmFixup;
+
+typedef struct {
+    int32_t num;         /* numeric label number, or -1 for a named symbol */
+    uint32_t off;
+} FsNumLabel;
+
+typedef struct {
+    CfStr section;
+    uint8_t *bytes;
+    uint32_t len, cap;
+    FsAsmLabel labels[64];
+    uint32_t nlabels;
+    FsNumLabel numlabels[64];
+    uint32_t nnumlabels;
+    FsAsmFixup fixups[64];
+    uint32_t nfixups;
+    bool any_code;       /* an instruction or data directive was encoded */
+    bool ksymtab;        /* __ksymtab or .discard.* section: never materialized */
+    char **sym_allocs;   /* stable name copies, freed at flush */
+    uint32_t nsym_allocs, sym_alloc_cap;
+} FsAsmGroup;
+
+/* Copy a name slice into stable storage owned by the group.  Pool slices
+ * dangle when the string pool reallocates, so every name that outlives a
+ * single statement must go through here. */
+static CfStr fs_stable_sym(FsAsmGroup *g, CfStr s) {
+    char *copy = malloc(s.len + 1);
+    if (!copy) cf_die((int)cur_line(), "out of memory in file-scope asm");
+    memcpy(copy, s.ptr, s.len);
+    copy[s.len] = 0;
+    if (g->nsym_allocs == g->sym_alloc_cap) {
+        uint32_t cap = g->sym_alloc_cap ? g->sym_alloc_cap * 2 : 16;
+        g->sym_allocs = realloc(g->sym_allocs, cap * sizeof(*g->sym_allocs));
+        if (!g->sym_allocs) cf_die((int)cur_line(), "out of memory in file-scope asm");
+        g->sym_alloc_cap = cap;
+    }
+    g->sym_allocs[g->nsym_allocs++] = copy;
+    return cf_str(copy, s.len);
+}
+
+typedef struct {
+    CfStr name;
+    uint8_t *bytes;
+    uint32_t len;
+    bool is_global;
+    bool is_weak;
+    int32_t core_id;   /* registered in Pass A; nodes emitted in Pass B */
+    int32_t chunk_idx; /* >=0: relocatable asmsec chunk instead of fixed bytes */
+} FsTextFunc;
+
+static FsTextFunc *s_fs_texts;
+static uint32_t s_fs_text_count, s_fs_text_cap;
+static uint32_t s_fs_anon_seq;
+
+/* Unique internal name for anonymous file-scope asm data objects. */
+static CfStr fs_anon_name(void) {
+    char buf[32];
+    snprintf(buf, sizeof(buf), ".fs_asm_anon%u", s_fs_anon_seq++);
+    return cf_str(g_cf.str_pool + asm_intern_sym(cf_str_cstr(buf)), strlen(buf));
+}
+
+static void fs_asm_put(FsAsmGroup *g, const uint8_t *bytes, uint32_t n) {
+    if (g->len + n > g->cap) {
+        uint32_t cap = g->cap ? g->cap * 2 : 64;
+        while (cap < g->len + n) cap *= 2;
+        g->bytes = realloc(g->bytes, cap);
+        if (!g->bytes) cf_die((int)cur_line(), "out of memory in file-scope asm");
+        g->cap = cap;
+    }
+    memcpy(g->bytes + g->len, bytes, n);
+    g->len += n;
+}
+
+static void fs_asm_pad(FsAsmGroup *g, uint32_t n, uint8_t fill) {
+    uint8_t zeros[32] = {0};
+    memset(zeros, fill, sizeof(zeros));
+    while (n) {
+        uint32_t take = n > sizeof(zeros) ? sizeof(zeros) : n;
+        fs_asm_put(g, zeros, take);
+        n -= take;
+    }
+}
+
+static const FsAsmLabel *fs_asm_find_label(const FsAsmGroup *g, CfStr name) {
+    for (uint32_t i = 0; i < g->nlabels; i++)
+        if (cf_str_eq(g->labels[i].name, name)) return &g->labels[i];
+    return NULL;
+}
+
+/* Resolve a numeric-label fixup to a group offset, or -1. */
+static int64_t fs_asm_resolve_num(const FsAsmGroup *g, const FsAsmFixup *fx) {
+    if (fx->dir < 0) {
+        for (uint32_t i = fx->seq; i > 0; i--) {
+            const FsNumLabel *nl = &g->numlabels[i - 1];
+            if (nl->num == fx->num) return (int64_t)nl->off;
+        }
+    } else {
+        for (uint32_t i = fx->seq; i < g->nnumlabels; i++) {
+            const FsNumLabel *nl = &g->numlabels[i];
+            if (nl->num == fx->num) return (int64_t)nl->off;
+        }
+    }
+    return -1;
+}
+
+static bool fs_asm_fixup_internal_pc(const FsAsmGroup *g, const FsAsmFixup *fx) {
+    if (!fx->pc_rel) return false;
+    if (fx->num >= 0) return fs_asm_resolve_num(g, fx) >= 0;
+    return fs_asm_find_label(g, fx->sym) != NULL;
+}
+
+static bool fs_asm_name_listed(const CfStr *list, uint32_t n, CfStr name) {
+    for (uint32_t i = 0; i < n; i++)
+        if (cf_str_eq(list[i], name)) return true;
+    return false;
+}
+
+/* Small constant evaluator for file-scope asm directive operands
+ * (numbers, character constants, unary -, binary arithmetic/shifts,
+ * parentheses).  Advances *text past the expression. */
+typedef struct {
+    const char *p, *end;
+} FsConstCur;
+
+static void fs_const_space(FsConstCur *c) {
+    while (c->p < c->end && (*c->p == ' ' || *c->p == '\t')) c->p++;
+}
+
+static int64_t fs_const_expr(FsConstCur *c);
+
+static int64_t fs_const_atom(FsConstCur *c) {
+    fs_const_space(c);
+    if (c->p >= c->end) cf_die((int)cur_line(), "expected constant in file-scope asm directive");
+    if (*c->p == '(') {
+        c->p++;
+        int64_t v = fs_const_expr(c);
+        fs_const_space(c);
+        if (c->p >= c->end || *c->p != ')')
+            cf_die((int)cur_line(), "expected ')' in file-scope asm constant");
+        c->p++;
+        return v;
+    }
+    if (*c->p == '\'') {
+        c->p++;
+        if (c->p >= c->end) cf_die((int)cur_line(), "unterminated character constant in file-scope asm");
+        int64_t v;
+        if (*c->p == '\\' && c->p + 1 < c->end) {
+            c->p++;
+            switch (*c->p) {
+                case 'n': v = '\n'; break;
+                case 't': v = '\t'; break;
+                case 'r': v = '\r'; break;
+                case '0': v = 0; break;
+                default: v = (unsigned char)*c->p; break;
+            }
+            c->p++;
+        } else {
+            v = (unsigned char)*c->p++;
+        }
+        if (c->p >= c->end || *c->p != '\'')
+            cf_die((int)cur_line(), "unterminated character constant in file-scope asm");
+        c->p++;
+        return v;
+    }
+    if (*c->p == '-') { c->p++; return -fs_const_atom(c); }
+    if (*c->p == '+') { c->p++; return fs_const_atom(c); }
+    if (*c->p == '~') { c->p++; return ~fs_const_atom(c); }
+    if (!isdigit((unsigned char)*c->p))
+        cf_die((int)cur_line(), "non-constant operand '%.*s' in file-scope asm directive",
+               (int)(c->end - c->p > 40 ? 40 : c->end - c->p), c->p);
+    uint64_t v = 0;
+    if (c->p + 1 < c->end && c->p[0] == '0' && (c->p[1] == 'x' || c->p[1] == 'X')) {
+        c->p += 2;
+        while (c->p < c->end && isxdigit((unsigned char)*c->p)) {
+            char ch = *c->p++;
+            v = v * 16 + (uint64_t)(ch >= 'a' ? ch - 'a' + 10 : ch >= 'A' ? ch - 'A' + 10 : ch - '0');
+        }
+    } else if (*c->p == '0' && c->p + 1 < c->end && isdigit((unsigned char)c->p[1])) {
+        while (c->p < c->end && *c->p >= '0' && *c->p <= '7') v = v * 8 + (uint64_t)(*c->p++ - '0');
+    } else {
+        while (c->p < c->end && isdigit((unsigned char)*c->p)) v = v * 10 + (uint64_t)(*c->p++ - '0');
+    }
+    while (c->p < c->end && (*c->p == 'u' || *c->p == 'U' || *c->p == 'l' || *c->p == 'L')) c->p++;
+    return (int64_t)v;
+}
+
+static int64_t fs_const_mul(FsConstCur *c) {
+    int64_t v = fs_const_atom(c);
+    for (;;) {
+        fs_const_space(c);
+        if (c->p < c->end && *c->p == '*') { c->p++; v *= fs_const_atom(c); }
+        else if (c->p < c->end && *c->p == '/') { c->p++; int64_t d = fs_const_atom(c); if (!d) cf_die((int)cur_line(), "division by zero in file-scope asm constant"); v /= d; }
+        else if (c->p < c->end && *c->p == '%') { c->p++; int64_t d = fs_const_atom(c); if (!d) cf_die((int)cur_line(), "division by zero in file-scope asm constant"); v %= d; }
+        else return v;
+    }
+}
+
+static int64_t fs_const_add(FsConstCur *c) {
+    int64_t v = fs_const_mul(c);
+    for (;;) {
+        fs_const_space(c);
+        if (c->p < c->end && *c->p == '+') { c->p++; v += fs_const_mul(c); }
+        else if (c->p < c->end && *c->p == '-') { c->p++; v -= fs_const_mul(c); }
+        else return v;
+    }
+}
+
+static int64_t fs_const_shift(FsConstCur *c) {
+    int64_t v = fs_const_add(c);
+    for (;;) {
+        fs_const_space(c);
+        if (c->p + 1 < c->end && c->p[0] == '<' && c->p[1] == '<') { c->p += 2; v <<= fs_const_add(c); }
+        else if (c->p + 1 < c->end && c->p[0] == '>' && c->p[1] == '>') { c->p += 2; v >>= fs_const_add(c); }
+        else return v;
+    }
+}
+
+static int64_t fs_const_expr(FsConstCur *c) {
+    int64_t v = fs_const_shift(c);
+    for (;;) {
+        fs_const_space(c);
+        if (c->p < c->end && *c->p == '|') { c->p++; v |= fs_const_shift(c); }
+        else if (c->p < c->end && *c->p == '^') { c->p++; v ^= fs_const_shift(c); }
+        else if (c->p < c->end && *c->p == '&') { c->p++; v &= fs_const_shift(c); }
+        else return v;
+    }
+}
+
+static int64_t fs_asm_const(CfStr *text) {
+    FsConstCur c = {text->ptr, text->ptr + text->len};
+    int64_t v = fs_const_expr(&c);
+    fs_const_space(&c);
+    text->ptr = c.p;
+    text->len = (size_t)(c.end - c.p);
+    return v;
+}
+
+/* True when `off` lies inside a fixup field that will be recorded as a
+ * relocation (everything except internal PC-relative fields, which are
+ * patched into the bytes before recording). */
+static bool fs_asm_reloc_field_at(const FsAsmGroup *g, uint32_t off) {
+    for (uint32_t i = 0; i < g->nfixups; i++) {
+        const FsAsmFixup *fx = &g->fixups[i];
+        if (fs_asm_fixup_internal_pc(g, fx)) continue;
+        if (off >= fx->field_off && off < fx->field_off + fx->width) return true;
+    }
+    return false;
+}
+
+static bool fs_str_contains(CfStr hay, const char *needle) {
+    size_t nl = strlen(needle);
+    if (nl > hay.len) return false;
+    for (size_t i = 0; i + nl <= hay.len; i++)
+        if (!memcmp(hay.ptr + i, needle, nl)) return true;
+    return false;
+}
+
+static void fs_asm_store32(uint8_t *bytes, uint32_t off, uint32_t v) {
+    bytes[off] = (uint8_t)v;
+    bytes[off + 1] = (uint8_t)(v >> 8);
+    bytes[off + 2] = (uint8_t)(v >> 16);
+    bytes[off + 3] = (uint8_t)(v >> 24);
+}
+
+/* Materialize one encoded group.  Returns true when bytes were made live. */
+static bool fs_asm_flush_group(FsAsmGroup *g, const CfStr *globals, uint32_t ng,
+                               const CfStr *weaks, uint32_t nw) {
+    bool materialized = false;
+    if (!g->ksymtab && g->any_code && g->len) {
+        materialized = true;
+        bool is_text = fs_str_contains(g->section, ".text");   /* .text, .entry.text, .init.text, ... */
+        if (!g->nlabels && is_text)
+            cf_die((int)cur_line(), "file-scope asm section '%.*s' has code but no label",
+                   CF_STR_FMT(g->section));
+        int32_t chunk_idx = -1;
+        if (is_text) {
+            /* Internal PC-relative fixups are patched in place; external and
+             * absolute fixups become relocations on an asmsec chunk owned by
+             * the synthetic core (emitted via OP_ASM_SECTION_DATA). */
+            uint32_t ext_fix[64];
+            uint32_t n_ext = 0;
+            for (uint32_t i = 0; i < g->nfixups; i++) {
+                FsAsmFixup *fx = &g->fixups[i];
+                const FsAsmLabel *lab = fx->num > 0 ? NULL : (fx->num == -1 ? fs_asm_find_label(g, fx->sym) : NULL);
+                if (fx->dir == -2) {
+                    if (!lab || !fx->pc_rel)
+                        cf_die((int)cur_line(), "negated external reference '%.*s' in file-scope asm text (unsupported)",
+                               CF_STR_FMT(fx->sym));
+                    int32_t v = (int32_t)fx->field_off + fx->add - (int32_t)lab->off;
+                    for (uint32_t b = 0; b < fx->width; b++)
+                        g->bytes[fx->field_off + b] = (uint8_t)((uint32_t)v >> (b * 8));
+                    continue;
+                }
+                if (fx->pc_rel && fx->width == 4) {
+                    int64_t target;
+                    if (fx->num >= 0) {
+                        target = fs_asm_resolve_num(g, fx);
+                        if (target < 0)
+                            cf_die((int)cur_line(), "undefined numeric label %db in file-scope asm", fx->num);
+                    } else if (lab) {
+                        target = (int64_t)lab->off;
+                    } else {
+                        ext_fix[n_ext++] = i;
+                        continue;
+                    }
+                    int32_t v = (int32_t)target - (int32_t)(fx->field_off + 4) + fx->add;
+                    fs_asm_store32(g->bytes, fx->field_off, (uint32_t)v);
+                    continue;
+                }
+                ext_fix[n_ext++] = i;   /* external or absolute: chunk reloc */
+            }
+            if (n_ext) {
+                if (g_cf.asmsec_chunk_count >= g_cf.asmsec_chunk_cap) {
+                    uint32_t nc = g_cf.asmsec_chunk_cap ? g_cf.asmsec_chunk_cap * 2 : 64;
+                    g_cf.asmsec_chunks = realloc(g_cf.asmsec_chunks, nc * sizeof(CfAsmSecChunk));
+                    if (!g_cf.asmsec_chunks) cf_die((int)cur_line(), "out of memory");
+                    g_cf.asmsec_chunk_cap = nc;
+                }
+                uint32_t ci = g_cf.asmsec_chunk_count++;
+                CfAsmSecChunk *ch = &g_cf.asmsec_chunks[ci];
+                memset(ch, 0, sizeof(*ch));
+                ch->name_off = 0;   /* text chunk owned by the synthetic core */
+                ch->bytes_off = cf_store_literal(g->bytes, g->len);
+                ch->len = g->len;
+                ch->reloc_start = g_cf.asmsec_reloc_count;
+                for (uint32_t e = 0; e < n_ext; e++) {
+                    FsAsmFixup *fx = &g->fixups[ext_fix[e]];
+                    if (g_cf.asmsec_reloc_count >= g_cf.asmsec_reloc_cap) {
+                        uint32_t nc = g_cf.asmsec_reloc_cap ? g_cf.asmsec_reloc_cap * 2 : 64;
+                        g_cf.asmsec_relocs = realloc(g_cf.asmsec_relocs, nc * sizeof(CfAsmSecReloc));
+                        if (!g_cf.asmsec_relocs) cf_die((int)cur_line(), "out of memory");
+                        g_cf.asmsec_reloc_cap = nc;
+                    }
+                    CfAsmSecReloc *gr = &g_cf.asmsec_relocs[g_cf.asmsec_reloc_count++];
+                    memset(gr, 0, sizeof(*gr));
+                    gr->chunk = ci;
+                    gr->off = fx->field_off;
+                    gr->target_chunk = 0xFFFFFFFFu;
+                    const FsAsmLabel *lab = fx->num == -1 ? fs_asm_find_label(g, fx->sym) : NULL;
+                    if (fx->num == -2) {
+                        gr->type = fx->width == 8 ? CF_ASMSEC_ABS64_LABEL : CF_ASMSEC_ABS32_LABEL;
+                        gr->sym_kind = CF_ASMSEC_SYM_NONE;
+                        gr->target_chunk = ci;
+                        gr->target_off = fx->field_off;
+                        gr->addend = fx->add;
+                    } else if (lab && !fx->pc_rel) {
+                        gr->type = fx->width == 8 ? CF_ASMSEC_ABS64_LABEL : CF_ASMSEC_ABS32_LABEL;
+                        gr->sym_kind = CF_ASMSEC_SYM_NONE;
+                        gr->target_chunk = ci;
+                        gr->target_off = lab->off;
+                        gr->addend = fx->add;
+                    } else if (fx->num >= 0 && !fx->pc_rel) {
+                        int64_t occ = fs_asm_resolve_num(g, fx);
+                        if (occ < 0)
+                            cf_die((int)cur_line(), "undefined numeric label %db in file-scope asm", fx->num);
+                        gr->type = fx->width == 8 ? CF_ASMSEC_ABS64_LABEL : CF_ASMSEC_ABS32_LABEL;
+                        gr->sym_kind = CF_ASMSEC_SYM_NONE;
+                        gr->target_chunk = ci;
+                        gr->target_off = (uint32_t)occ;
+                        gr->addend = fx->add;
+                    } else if (fx->num >= 0) {
+                        cf_die((int)cur_line(), "unsupported numeric reference in file-scope asm text");
+                    } else {
+                        gr->type = fx->pc_rel ? (fx->width == 8 ? CF_ASMSEC_PC64_SYM : CF_ASMSEC_PC32_SYM)
+                                              : (fx->width == 8 ? CF_ASMSEC_ABS64_SYM : CF_ASMSEC_ABS32_SYM);
+                        gr->sym_kind = 0xFF;
+                        gr->sym_id = asm_intern_sym(fx->sym);
+                        gr->addend = fx->pc_rel ? fx->add - (int32_t)fx->width : fx->add;
+                    }
+                    ch->nreloc++;
+                }
+                chunk_idx = (int32_t)ci;
+            }
+            if (s_fs_text_count == s_fs_text_cap) {
+                uint32_t cap = s_fs_text_cap ? s_fs_text_cap * 2 : 8;
+                FsTextFunc *nt = realloc(s_fs_texts, cap * sizeof(*nt));
+                if (!nt) cf_die((int)cur_line(), "out of memory in file-scope asm");
+                s_fs_texts = nt;
+                s_fs_text_cap = cap;
+            }
+            FsTextFunc *ft = &s_fs_texts[s_fs_text_count++];
+            ft->name = g->labels[0].name;
+            ft->chunk_idx = chunk_idx;
+            ft->bytes = chunk_idx >= 0 ? NULL : g->bytes;   /* chunk holds its own copy */
+            ft->len = g->len;
+            ft->is_global = fs_asm_name_listed(globals, ng, ft->name) ||
+                            cf_synth_find_symbol(SYM_EXTERN, ft->name) >= 0;
+            ft->is_weak = fs_asm_name_listed(weaks, nw, ft->name);
+            if (chunk_idx < 0) g->bytes = NULL;
+            /* Register the core now (Pass A) so Pass B callers bind to it;
+             * OP_ASM_FIXED nodes are emitted for it in synth_body_range. */
+            int cid = cf_synth_find_symbol(SYM_CORE, ft->name);
+            IPCore *c;
+            if (cid >= 0) {
+                c = &g_cf.cores[cid];
+                if (c->is_defined)
+                    cf_die((int)cur_line(), "multiple definitions of '%.*s' (file-scope asm)",
+                           CF_STR_FMT(ft->name));
+            } else {
+                if (g_cf.core_count >= MAX_CORES)
+                    cf_die((int)cur_line(), "too many functions (file-scope asm)");
+                cid = (int)g_cf.core_count++;
+                c = &g_cf.cores[cid];
+                cf_reset_core(c);
+                cf_str_terminate(c->name, ft->name);
+                /* Index by the core's name buffer: ft->name slices a group
+                 * stable copy freed at flush (see the SYM_GLOBAL site). */
+                sym_index_add(SYM_CORE, cid, cf_str_cstr(c->name));
+                c->is_static = ft->is_global ? 0 : 1;
+                if (ft->is_weak) c->weak = 1;
+                int eid = cf_synth_find_symbol(SYM_EXTERN, ft->name);
+                if (eid >= 0 && !g_cf.externs[eid].is_var) {
+                    c->ret_type = g_cf.externs[eid].ret_type;
+                    /* Keep num_params at 0: the sentinel body allocates no
+                     * flop slots, and the emitter stages parameters through
+                     * them.  no_prototype lets callers pass the C-declared
+                     * arity without a check against the core. */
+                    c->no_prototype = 1;
+                }
+            }
+            ft->name = cf_str_cstr(c->name);   /* stable buffer, not the freed group copy */
+            c->is_defined = 1;
+            c->state = CF_CORE_SYNTHESIZED;
+            c->no_inline = 1;   /* fixed-byte bodies must not be IR-inlined into callers */
+            ft->core_id = cid;
+            /* Sentinel body entry: synth_body_range emits the fixed bytes
+             * for body_tok == UINT32_MAX, which keeps the core inside the
+             * object-IR batching machinery like any C function. */
+            {
+                FuncBodyInfo *fb = &s_func_bodies[s_func_body_count++];
+                memset(fb, 0, sizeof(*fb));
+                fb->core_id = (int)cid;
+                fb->body_tok = UINT32_MAX;
+                fb->body_end = 0;
+            }
+        } else {
+            /* Data group: one global per label, laid out consecutively so
+             * each label's address is the group base plus its offset.
+             * Internal PC-relative fixups are patched into the bytes first;
+             * absolute/external fixup fields are recorded as relocations
+             * below and their placeholder bytes are skipped during the
+             * per-byte recording so init records do not overlap. */
+            for (uint32_t i = 0; i < g->nfixups; i++) {
+                FsAsmFixup *fx = &g->fixups[i];
+                if (!fx->pc_rel) continue;
+                int64_t target;
+                if (fx->num >= 0) {
+                    target = fs_asm_resolve_num(g, fx);
+                    if (target < 0) continue;   /* reported as external below */
+                } else {
+                    const FsAsmLabel *lab = fs_asm_find_label(g, fx->sym);
+                    if (!lab) continue;
+                    target = (int64_t)lab->off;
+                }
+                int64_t v = fx->dir == -2 ? (int64_t)fx->field_off + fx->add - target
+                                          : target - (int64_t)(fx->field_off + fx->width) + fx->add;
+                for (uint32_t b = 0; b < fx->width; b++)
+                    g->bytes[fx->field_off + b] = (uint8_t)((uint64_t)v >> (b * 8));
+            }
+            bool rodata = fs_str_contains(g->section, "rodata");
+            uint32_t sec_off = asm_intern_sym(g->section) + 1;
+            uint32_t base = g_cf.data_used;
+            uint32_t gv_index[64];
+            uint32_t anon_gi = UINT32_MAX;
+            uint32_t cursor_off = 0;
+            if (!g->nlabels) {
+                /* Label-less data group (e.g. a .pci_fixup_header entry):
+                 * one anonymous object carries the whole group; the linker
+                 * script's __start_/__stop_ symbols address it by section. */
+                if (g_cf.global_count >= MAX_GLOBALS) cf_die((int)cur_line(), "too many globals");
+                uint32_t gi = g_cf.global_count++;
+                anon_gi = gi;
+                GlobalVar *gv = &g_cf.globals[gi];
+                memset(gv, 0, sizeof(*gv));
+                cf_str_terminate(gv->name, fs_anon_name());
+                gv->is_static = 1;   /* anonymous: TU-local, never link-visible */
+                gv->type = make_type(TY_U8);
+                gv->type.is_array = 1;
+                gv->type.array_len = g->len;
+                if (rodata) gv->type.const_quals |= 1;
+                gv->section = sec_off;
+                gv->alignment = 1;
+                gv->data_off = g_cf.data_used;
+                gv->byte_size = g->len;
+                gv->has_init = true;
+                for (uint32_t k = 0; k < g->len; k++)
+                    if (!fs_asm_reloc_field_at(g, k))
+                        record_glob_init(gv->data_off + k, MEM_U8, g->bytes[k]);
+                g_cf.data_used += g->len ? g->len : 1;
+            }
+            for (uint32_t li = 0; li < g->nlabels; li++) {
+                uint32_t off_i = g->labels[li].off;
+                uint32_t size_i;
+                if (li == 0 && off_i > 0) {
+                    /* Anonymous prefix bytes before the first label. */
+                    if (g_cf.global_count >= MAX_GLOBALS) cf_die((int)cur_line(), "too many globals");
+                    uint32_t gi = g_cf.global_count++;
+                    anon_gi = gi;
+                    GlobalVar *gv = &g_cf.globals[gi];
+                    memset(gv, 0, sizeof(*gv));
+                    cf_str_terminate(gv->name, fs_anon_name());
+                    gv->is_static = 1;   /* anonymous prefix: TU-local */
+                    gv->type = make_type(TY_U8);
+                    gv->type.is_array = 1;
+                    gv->type.array_len = off_i;
+                    if (rodata) gv->type.const_quals |= 1;
+                    gv->section = sec_off;
+                    gv->alignment = 1;
+                    gv->data_off = g_cf.data_used;
+                    gv->byte_size = off_i;
+                    gv->has_init = off_i > 0;
+                    for (uint32_t k = 0; k < off_i; k++)
+                        if (!fs_asm_reloc_field_at(g, k))
+                            record_glob_init(gv->data_off + k, MEM_U8, g->bytes[k]);
+                    g_cf.data_used += off_i;
+                    cursor_off = off_i;
+                }
+                size_i = (li + 1 < g->nlabels ? g->labels[li + 1].off : g->len) - off_i;
+                if (cf_synth_find_symbol(SYM_GLOBAL, g->labels[li].name) >= 0)
+                    cf_die((int)cur_line(), "multiple definitions of '%.*s' (file-scope asm)",
+                           CF_STR_FMT(g->labels[li].name));
+                if (g_cf.global_count >= MAX_GLOBALS) cf_die((int)cur_line(), "too many globals");
+                uint32_t gi = g_cf.global_count++;
+                gv_index[li] = gi;
+                GlobalVar *gv = &g_cf.globals[gi];
+                memset(gv, 0, sizeof(*gv));
+                cf_str_terminate(gv->name, g->labels[li].name);
+                /* Index by the gv->name buffer, not the label slice: the
+                 * group's stable copies are freed at flush, and a dangling
+                 * entry name later morphs into whatever reuses the chunk
+                 * (aliasing a different export's label onto this slot). */
+                sym_index_add(SYM_GLOBAL, gi, cf_str_cstr(gv->name));
+                gv->type = make_type(TY_U8);
+                gv->type.is_array = 1;
+                gv->type.array_len = size_i;
+                if (rodata) gv->type.const_quals |= 1;
+                gv->section = sec_off;
+                gv->alignment = 1;
+                gv->weak = fs_asm_name_listed(weaks, nw, g->labels[li].name) ? 1 : 0;
+                gv->data_off = g_cf.data_used;
+                gv->byte_size = size_i;
+                gv->has_init = size_i > 0;
+                for (uint32_t k = 0; k < size_i; k++)
+                    if (!fs_asm_reloc_field_at(g, off_i + k))
+                        record_glob_init(gv->data_off + k, MEM_U8, g->bytes[off_i + k]);
+                g_cf.data_used += size_i ? size_i : 1;
+                (void)cursor_off;
+            }
+            for (uint32_t i = 0; i < g->nfixups; i++) {
+                FsAsmFixup *fx = &g->fixups[i];
+                uint8_t mk = fx->width == 8 ? MEM_I64 : fx->width == 4 ? MEM_I32 : fx->width == 2 ? MEM_I16 : MEM_U8;
+                const FsAsmLabel *lab = fx->num >= 0 ? NULL : fs_asm_find_label(g, fx->sym);
+                if (lab && fx->pc_rel) continue;   /* patched into bytes above */
+                if (fx->num >= 0 && fx->pc_rel && fs_asm_resolve_num(g, fx) >= 0)
+                    continue;   /* patched into bytes above */
+                GlobalInit init = {.data_off = base + fx->field_off, .mem_kind = mk,
+                                   .pc_rel = fx->pc_rel ? 1 : 0,
+                                   .val = fx->pc_rel ? fx->add - (int32_t)fx->width : fx->add};
+                if (fx->num == -2) {
+                    /* Lone `.`: the field's own address, anchored at the
+                     * global whose segment contains the field. */
+                    uint32_t seg_gi = anon_gi;
+                    int64_t seg_off = 0;
+                    for (uint32_t li = 0; li < g->nlabels; li++) {
+                        if (g->labels[li].off <= fx->field_off) {
+                            seg_gi = gv_index[li];
+                            seg_off = (int64_t)g->labels[li].off;
+                        }
+                    }
+                    if (seg_gi == UINT32_MAX)
+                        cf_die((int)cur_line(), "lone '.' before first label in file-scope asm data");
+                    init.sym_kind = INIT_GLOBAL;
+                    init.sym_id = (uint16_t)seg_gi;
+                    init.val = fx->add + (int32_t)((int64_t)fx->field_off - seg_off);
+                } else if (fx->dir == -2) {
+                    cf_die((int)cur_line(), "negated external reference '%.*s' in file-scope asm (unsupported)",
+                           CF_STR_FMT(fx->sym));
+                } else if (fx->num >= 0) {
+                    int64_t occ = fs_asm_resolve_num(g, fx);
+                    if (occ < 0 || fx->pc_rel)
+                        cf_die((int)cur_line(), "undefined numeric label %db in file-scope asm", fx->num);
+                    /* Absolute ref into this group: anchor at the global
+                     * whose segment contains the occurrence. */
+                    uint32_t seg_gi = anon_gi;
+                    int64_t seg_off = 0;
+                    for (uint32_t li = 0; li < g->nlabels; li++) {
+                        if ((int64_t)g->labels[li].off <= occ) {
+                            seg_gi = gv_index[li];
+                            seg_off = (int64_t)g->labels[li].off;
+                        }
+                    }
+                    if (seg_gi == UINT32_MAX)
+                        cf_die((int)cur_line(), "numeric label before first label in file-scope asm data");
+                    init.sym_kind = INIT_GLOBAL;
+                    init.sym_id = (uint16_t)seg_gi;
+                    init.val = fx->add + (int32_t)(occ - seg_off);
+                } else if (lab) {
+                    uint32_t li = (uint32_t)(lab - g->labels);
+                    init.sym_kind = INIT_GLOBAL;
+                    init.sym_id = (uint16_t)gv_index[li];
+                } else if (cf_synth_find_symbol(SYM_GLOBAL, fx->sym) >= 0) {
+                    init.sym_kind = INIT_GLOBAL;
+                    init.sym_id = (uint16_t)cf_synth_find_symbol(SYM_GLOBAL, fx->sym);
+                } else if (cf_synth_find_symbol(SYM_CORE, fx->sym) >= 0) {
+                    init.sym_kind = INIT_CORE;
+                    init.sym_id = (uint16_t)cf_synth_find_symbol(SYM_CORE, fx->sym);
+                } else if (cf_synth_find_symbol(SYM_EXTERN, fx->sym) >= 0) {
+                    init.sym_kind = INIT_EXTERN;
+                    init.sym_id = (uint32_t)cf_synth_find_symbol(SYM_EXTERN, fx->sym);
+                } else {
+                    cf_die((int)cur_line(), "file-scope asm references unknown symbol '%.*s'",
+                           CF_STR_FMT(fx->sym));
+                }
+                cf_record_global_initializer(init);
+            }
+        }
+    }
+    free(g->bytes);
+    g->bytes = NULL;
+    for (uint32_t i = 0; i < g->nsym_allocs; i++) free(g->sym_allocs[i]);
+    free(g->sym_allocs);
+    g->sym_allocs = NULL;
+    g->nsym_allocs = g->sym_alloc_cap = 0;
+    return materialized;
+}
+
+/* Parse one file-scope data-directive item of symbolic form:
+ * `sym`, `sym +/- const`, `sym - . [+- const]`, `. - sym [+- const]`, `.`.
+ * Records the fixup and pads the field.  Returns false when the item is a
+ * plain constant expression for the caller to evaluate. */
+static bool fs_asm_data_item_parse(FsAsmGroup *g, CfStr item, uint32_t width);
+
+/* Strip parentheses that only group an additive operand (`(a - .) + 4`,
+ * `(. + 4)`): removing them preserves meaning at additive precedence and
+ * lets the term parser below see through them. */
+static bool fs_asm_data_item(FsAsmGroup *g, CfStr item, uint32_t width) {
+    char *buf = malloc(item.len + 1);
+    if (!buf) cf_die((int)cur_line(), "out of memory in file-scope asm");
+    memcpy(buf, item.ptr, item.len);
+    buf[item.len] = 0;
+    for (int pass = 0; pass < 4; pass++) {
+        bool changed = false;
+        size_t len = strlen(buf);
+        for (size_t i = 0; i < len; i++) {
+            if (buf[i] != '(') continue;
+            int depth = 0;
+            size_t j = i;
+            for (; j < len; j++) {
+                if (buf[j] == '(') depth++;
+                else if (buf[j] == ')' && --depth == 0) break;
+            }
+            if (j >= len) break;
+            size_t k = j + 1;
+            while (k < len && (buf[k] == ' ' || buf[k] == '\t')) k++;
+            if (k < len && buf[k] != '+' && buf[k] != '-') continue;
+            /* Preceding operator: only strip in additive context.  After a
+             * '-' the group's top-level signs must flip (`-(a + b)`). */
+            size_t pi = i;
+            while (pi > 0 && (buf[pi - 1] == ' ' || buf[pi - 1] == '\t')) pi--;
+            char prev = pi ? buf[pi - 1] : 0;
+            if (prev && prev != '+' && prev != '-' && prev != '(') continue;
+            if (prev == '-') {
+                int d2 = 1;
+                for (size_t m = i + 1; m < j; m++) {
+                    if (buf[m] == '(') d2++;
+                    else if (buf[m] == ')') d2--;
+                    else if (d2 == 1 && buf[m] == '+') buf[m] = '-';
+                    else if (d2 == 1 && buf[m] == '-') buf[m] = '+';
+                }
+            }
+            memmove(buf + i, buf + i + 1, len - i - 1);
+            len--;
+            memmove(buf + j - 1, buf + j, len - (j - 1));
+            len--;
+            buf[len] = 0;
+            changed = true;
+            break;
+        }
+        if (!changed) break;
+    }
+    bool ok = fs_asm_data_item_parse(g, cf_str(buf, strlen(buf)), width);
+    free(buf);
+    return ok;
+}
+
+static bool fs_asm_data_item_parse(FsAsmGroup *g, CfStr item, uint32_t width) {
+    CfStr e = asm_trim(asm_strip_wrapping_parens(item));
+    typedef struct { int sign; int kind; CfStr text; } FsTerm;   /* 1=ident, 2=dot, 0=other */
+    FsTerm terms[4];
+    int nt = 0;
+    size_t i = 0;
+    int sign = 1;
+    if (i < e.len && (e.ptr[i] == '-' || e.ptr[i] == '+')) {
+        sign = e.ptr[i] == '-' ? -1 : 1;
+        i++;
+    }
+    bool ok = true;
+    while (i < e.len) {
+        while (i < e.len && asm_space(e.ptr[i])) i++;
+        if (i >= e.len) break;
+        if (nt >= 4) { ok = false; break; }
+        if (e.ptr[i] == '.' &&
+            (i + 1 >= e.len || e.ptr[i + 1] == '+' || e.ptr[i + 1] == '-' || asm_space(e.ptr[i + 1]))) {
+            terms[nt++] = (FsTerm){sign, 2, cf_str(e.ptr + i, 1)};
+            i++;
+        } else if (isalpha((unsigned char)e.ptr[i]) || e.ptr[i] == '_' || e.ptr[i] == '$' || e.ptr[i] == '.') {
+            size_t n = i;
+            while (n < e.len && (isalnum((unsigned char)e.ptr[n]) || e.ptr[n] == '_' ||
+                                 e.ptr[n] == '$' || e.ptr[n] == '.'))
+                n++;
+            terms[nt++] = (FsTerm){sign, 1, cf_str(e.ptr + i, n - i)};
+            i = n;
+        } else {
+            size_t n = i;
+            unsigned depth = 0;
+            while (n < e.len) {
+                char ch = e.ptr[n];
+                if (depth == 0 && (ch == '+' || ch == '-')) break;
+                if (ch == '(') depth++;
+                else if (ch == ')') depth--;
+                n++;
+            }
+            terms[nt++] = (FsTerm){sign, 0, cf_str(e.ptr + i, n - i)};
+            i = n;
+        }
+        while (i < e.len && asm_space(e.ptr[i])) i++;
+        if (i >= e.len) break;
+        if (e.ptr[i] == '+' || e.ptr[i] == '-') {
+            sign = e.ptr[i] == '-' ? -1 : 1;
+            i++;
+            continue;
+        }
+        ok = false;
+        break;
+    }
+    if (!ok || !nt) return false;
+    /* Symbol slices may point into the caller's scratch copy: stabilize. */
+    for (int t = 0; t < nt; t++)
+        if (terms[t].kind == 1)
+            terms[t].text = fs_stable_sym(g, terms[t].text);
+    /* Symbolic head length per pattern; the remaining tail must be numeric. */
+    int head = 0;
+    if (terms[0].kind == 1 && terms[0].sign > 0) {
+        if (nt >= 2 && terms[1].kind == 2 && terms[1].sign < 0) head = 2;        /* sym - . */
+        else head = 1;                                                            /* sym ... */
+    } else if (terms[0].kind == 2 && terms[0].sign > 0) {
+        if (nt >= 2 && terms[1].kind == 1 && terms[1].sign < 0) head = 2;        /* . - sym */
+        else head = 1;                                                            /* lone . */
+    } else {
+        return false;
+    }
+    int64_t tail_const = 0;
+    for (int t = head; t < nt; t++) {
+        if (terms[t].kind != 0) return false;
+        CfStr tx = terms[t].text;
+        tail_const += terms[t].sign * fs_asm_const(&tx);
+    }
+    if (g->nfixups >= sizeof(g->fixups) / sizeof(g->fixups[0]))
+        cf_die((int)cur_line(), "too many relocations in file-scope asm");
+    if (nt == 1 && terms[0].kind == 1 && terms[0].sign > 0) {
+        g->fixups[g->nfixups++] = (FsAsmFixup){terms[0].text, g->len, 0, width, false, -1, 0, 0};
+    } else if (nt == 2 && terms[0].kind == 1 && terms[0].sign > 0 && terms[1].kind == 0) {
+        g->fixups[g->nfixups++] = (FsAsmFixup){terms[0].text, g->len, (int32_t)tail_const, width, false, -1, 0, 0};
+    } else if (nt >= 2 && terms[0].kind == 1 && terms[0].sign > 0 &&
+               terms[1].kind == 2 && terms[1].sign < 0) {
+        /* sym - . : PC-relative to the field start. */
+        g->fixups[g->nfixups++] = (FsAsmFixup){terms[0].text, g->len, (int32_t)(width + tail_const),
+                                                width, true, -1, 0, 0};
+    } else if (nt >= 2 && terms[0].kind == 2 && terms[0].sign > 0 &&
+               terms[1].kind == 1 && terms[1].sign < 0) {
+        /* . - sym : negated PC-relative (dir=-2), internal groups only. */
+        g->fixups[g->nfixups++] = (FsAsmFixup){terms[1].text, g->len, (int32_t)tail_const,
+                                                width, true, -1, -2, 0};
+    } else if (terms[0].kind == 2 && terms[0].sign > 0) {
+        /* lone `.` (num=-2 sentinel): the field's own address. */
+        g->fixups[g->nfixups++] = (FsAsmFixup){{0}, g->len, (int32_t)tail_const, width, false, -2, 0, 0};
+    } else {
+        return false;
+    }
+    fs_asm_pad(g, width, 0);
+    return true;
+}
+
+/* First whitespace-delimited token, also stopping at a comma (section
+ * directives carry flags after a comma: `.section .rodata,"a"`). */
+static CfStr fs_asm_word(CfStr *text) {
+    asm_skip_space(text);
+    size_t n = 0;
+    while (n < text->len && !asm_space(text->ptr[n]) && text->ptr[n] != ',') n++;
+    CfStr w = cf_str(text->ptr, n);
+    text->ptr += n;
+    text->len -= n;
+    return w;
+}
+
+static bool fs_asm_is_ident_start(char c) {
+    return isalpha((unsigned char)c) || c == '_' || c == '$' || c == '.';
+}
+
+/* Find (or create) the group for a section name.  Groups stay open across
+ * .pushsection/.popsection excursions so e.g. ANNOTATE_NOENDBR's numeric
+ * label and .discard.noendbr data do not split the surrounding .text. */
+static FsAsmGroup *fs_asm_group_for(FsAsmGroup *groups, uint32_t *ngroups, CfStr section) {
+    /* GAS accepts quoted section names: .section "__ksymtab_strings","a" */
+    if (section.len >= 2 && section.ptr[0] == '"' && section.ptr[section.len - 1] == '"')
+        section = cf_str(section.ptr + 1, section.len - 2);
+    for (uint32_t i = 0; i < *ngroups; i++)
+        if (cf_str_eq(groups[i].section, section)) return &groups[i];
+    if (*ngroups >= 16) cf_die((int)cur_line(), "too many sections in file-scope asm");
+    FsAsmGroup *g = &groups[(*ngroups)++];
+    memset(g, 0, sizeof(*g));
+    g->section = fs_stable_sym(g, section);
+    if (fs_str_contains(section, "ksymtab") ||
+        (section.len >= 8 && !memcmp(section.ptr, ".discard", 8)))
+        g->ksymtab = true;   /* __ksymtab entries are carried by C; .discard.* is objtool-only */
+    return g;
+}
+
+/* Encode one file-scope asm() block.  Returns true when any group was
+ * materialized (false keeps the historical ignore-with-warning path). */
+static bool fs_asm_block(CfStr asm_text) {
+    if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_X86) {
+        /* The operand parser/encoder used here is the x86 one; other
+         * targets keep the old behavior for directive-only blocks and die
+         * loudly on instructions (handled by the caller pre-check below
+         * via any_code detection there). */
+    }
+    CfStr stack[16];
+    uint32_t sp = 0;
+    FsAsmGroup groups[16];
+    uint32_t ngroups = 0;
+    FsAsmGroup *g = fs_asm_group_for(groups, &ngroups, CF_STR_LIT(".text"));
+    CfStr globals[32], weaks[32];
+    uint32_t nglobals = 0, nweaks = 0;
+    FsAsmGroup blk_owner;   /* owns .globl/.weak name copies for the whole block */
+    memset(&blk_owner, 0, sizeof(blk_owner));
+    bool materialized = false;
+    uint8_t pending_prefix = 0;
+    CfStr rest = asm_text;
+    while (rest.len) {
+        CfStr st = asm_trim(asm_statement(&rest));
+        if (st.len && st.ptr[0] == '#') continue;
+        /* Strip a /* ... *\/ comment tail within the statement. */
+        for (size_t i = 0; i + 1 < st.len; i++) {
+            if (st.ptr[i] == '/' && st.ptr[i + 1] == '*') {
+                const char *e = strstr(st.ptr + i + 2, "*/");
+                /* Rejoin text after the comment (rare here): keep head. */
+                (void)e;
+                st.len = i;
+                break;
+            }
+            if (st.ptr[i] == '/' && st.ptr[i + 1] == '/') { st.len = i; break; }
+        }
+        st = asm_trim(st);
+        if (!st.len) continue;
+        /* Label definitions at the statement head (possibly several, or
+         * one followed by an instruction in the same statement). */
+        for (;;) {
+            if (st.len && isdigit((unsigned char)st.ptr[0])) {
+                size_t n = 0;
+                while (n < st.len && isdigit((unsigned char)st.ptr[n])) n++;
+                size_t m = n;
+                while (m < st.len && asm_space(st.ptr[m])) m++;
+                if (m >= st.len || st.ptr[m] != ':' || (m + 1 < st.len && st.ptr[m + 1] == ':')) break;
+                if (g->nnumlabels >= sizeof(g->numlabels) / sizeof(g->numlabels[0]))
+                    cf_die((int)cur_line(), "too many numeric labels in file-scope asm");
+                int32_t num = 0;
+                for (size_t i = 0; i < n; i++) num = num * 10 + (st.ptr[i] - '0');
+                g->numlabels[g->nnumlabels++] = (FsNumLabel){num, g->len};
+                st = asm_trim(cf_str(st.ptr + m + 1, st.len - m - 1));
+                if (!st.len) break;
+                continue;
+            }
+            if (!st.len || !fs_asm_is_ident_start(st.ptr[0])) break;
+            size_t n = 0;
+            while (n < st.len && (isalnum((unsigned char)st.ptr[n]) || st.ptr[n] == '_' ||
+                                  st.ptr[n] == '$' || st.ptr[n] == '.'))
+                n++;
+            size_t m = n;
+            while (m < st.len && asm_space(st.ptr[m])) m++;
+            if (m >= st.len || st.ptr[m] != ':' || (m + 1 < st.len && st.ptr[m + 1] == ':')) break;
+            if (g->nlabels >= sizeof(g->labels) / sizeof(g->labels[0]))
+                cf_die((int)cur_line(), "too many labels in file-scope asm");
+            g->labels[g->nlabels++] = (FsAsmLabel){fs_stable_sym(g, cf_str(st.ptr, n)), g->len};
+            st = asm_trim(cf_str(st.ptr + m + 1, st.len - m - 1));
+            if (!st.len) break;
+        }
+        if (!st.len) continue;
+        CfStr mnem = asm_mnemonic(&st);
+        if (!mnem.len) continue;
+        if (mnem.ptr[0] == '.') {
+            if (cf_str_eq(mnem, CF_STR_LIT(".pushsection"))) {
+                if (sp < sizeof(stack) / sizeof(stack[0])) stack[sp++] = g->section;
+                CfStr nm = fs_asm_word(&st);
+                if (nm.len) g = fs_asm_group_for(groups, &ngroups, nm);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".popsection")) || cf_str_eq(mnem, CF_STR_LIT(".previous"))) {
+                CfStr nm = sp ? stack[--sp] : CF_STR_LIT(".text");
+                g = fs_asm_group_for(groups, &ngroups, nm);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".section"))) {
+                CfStr nm = fs_asm_word(&st);
+                if (nm.len) g = fs_asm_group_for(groups, &ngroups, nm);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".text")) || cf_str_eq(mnem, CF_STR_LIT(".rodata")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".data")) || cf_str_eq(mnem, CF_STR_LIT(".bss"))) {
+                g = fs_asm_group_for(groups, &ngroups, mnem);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".globl")) || cf_str_eq(mnem, CF_STR_LIT(".global"))) {
+                CfStr nm = fs_asm_word(&st);
+                if (nm.len && nglobals < sizeof(globals) / sizeof(globals[0]))
+                    globals[nglobals++] = fs_stable_sym(&blk_owner, nm);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".weak")) || cf_str_eq(mnem, CF_STR_LIT(".weakext"))) {
+                CfStr nm = fs_asm_word(&st);
+                if (nm.len && nweaks < sizeof(weaks) / sizeof(weaks[0]))
+                    weaks[nweaks++] = fs_stable_sym(&blk_owner, nm);
+                for (uint32_t i = 0; i < g_cf.fs_alias_count; i++)
+                    if (cf_str_eq(cf_str(g_cf.str_pool + g_cf.fs_aliases[i].name_off,
+                                         strlen(g_cf.str_pool + g_cf.fs_aliases[i].name_off)), nm))
+                        g_cf.fs_aliases[i].weak = true;
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".set"))) {
+                /* `.set alias, target` (cond_syscall weak aliases): recorded
+                 * for the object writer to emit as a defined alias symbol. */
+                if (g_cf.target_arch != ARCH_X64)
+                    cf_die((int)cur_line(), "file-scope asm .set aliases require x86-64 object output");
+                CfStr nm = fs_asm_word(&st);
+                asm_skip_space(&st);
+                if (!nm.len || !st.len || st.ptr[0] != ',')
+                    cf_die((int)cur_line(), "malformed .set directive in file-scope asm");
+                st.ptr++;
+                st.len--;
+                CfStr target = fs_asm_word(&st);
+                if (!target.len)
+                    cf_die((int)cur_line(), "malformed .set directive in file-scope asm");
+                if (g_cf.fs_alias_count == g_cf.fs_alias_cap) {
+                    uint32_t cap = g_cf.fs_alias_cap ? g_cf.fs_alias_cap * 2 : 16;
+                    CfFsAlias *na = realloc(g_cf.fs_aliases, cap * sizeof(*na));
+                    if (!na) cf_die((int)cur_line(), "out of memory in file-scope asm alias");
+                    g_cf.fs_aliases = na;
+                    g_cf.fs_alias_cap = cap;
+                }
+                CfFsAlias *al = &g_cf.fs_aliases[g_cf.fs_alias_count++];
+                al->name_off = asm_intern_sym(nm);
+                al->target_off = asm_intern_sym(target);
+                al->weak = fs_asm_name_listed(weaks, nweaks, nm);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".type")) || cf_str_eq(mnem, CF_STR_LIT(".size")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".ident")) || cf_str_eq(mnem, CF_STR_LIT(".file")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".intel_syntax")) || cf_str_eq(mnem, CF_STR_LIT(".att_syntax"))) {
+                /* metadata only */
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".align")) || cf_str_eq(mnem, CF_STR_LIT(".balign"))) {
+                int64_t v = fs_asm_const(&st);
+                if (v <= 0 || v > 4096) cf_die((int)cur_line(), "invalid alignment in file-scope asm");
+                uint32_t rem = g->len % (uint32_t)v;
+                if (rem) fs_asm_pad(g, (uint32_t)v - rem, cf_str_eq(g->section, CF_STR_LIT(".text")) ? 0x90 : 0);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".p2align"))) {
+                int64_t v = fs_asm_const(&st);
+                if (v < 0 || v > 12) cf_die((int)cur_line(), "invalid alignment in file-scope asm");
+                uint32_t align = 1u << (unsigned)v;
+                uint32_t rem = g->len % align;
+                if (rem) fs_asm_pad(g, align - rem, cf_str_eq(g->section, CF_STR_LIT(".text")) ? 0x90 : 0);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".byte")) || cf_str_eq(mnem, CF_STR_LIT(".short")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".word")) || cf_str_eq(mnem, CF_STR_LIT(".2byte")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".value")) || cf_str_eq(mnem, CF_STR_LIT(".hword")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".long")) || cf_str_eq(mnem, CF_STR_LIT(".4byte")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".int")) || cf_str_eq(mnem, CF_STR_LIT(".quad")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".8byte"))) {
+                uint32_t width = (cf_str_eq(mnem, CF_STR_LIT(".byte"))) ? 1
+                               : (cf_str_eq(mnem, CF_STR_LIT(".quad")) || cf_str_eq(mnem, CF_STR_LIT(".8byte"))) ? 8
+                               : (cf_str_eq(mnem, CF_STR_LIT(".long")) || cf_str_eq(mnem, CF_STR_LIT(".4byte")) ||
+                                  cf_str_eq(mnem, CF_STR_LIT(".int"))) ? 4
+                               : 2;
+                g->any_code = true;
+                CfStr items = st;
+                while (items.len) {
+                    unsigned depth = 0;
+                    size_t take = 0;
+                    while (take < items.len) {
+                        char ch = items.ptr[take];
+                        if (ch == '(') depth++;
+                        else if (ch == ')') depth--;
+                        else if (ch == ',' && depth == 0) break;
+                        take++;
+                    }
+                    CfStr item = asm_trim(cf_str(items.ptr, take));
+                    items.ptr += take;
+                    items.len -= take;
+                    if (items.len) { items.ptr++; items.len--; }
+                    if (!item.len) continue;
+                    if (isdigit((unsigned char)item.ptr[0])) {
+                        size_t n = 0;
+                        while (n < item.len && isdigit((unsigned char)item.ptr[n])) n++;
+                        if (n < item.len && (item.ptr[n] == 'b' || item.ptr[n] == 'f')) {
+                            int32_t num = 0;
+                            for (size_t i = 0; i < n; i++) num = num * 10 + (item.ptr[i] - '0');
+                            CfStr tail = asm_trim(cf_str(item.ptr + n + 1, item.len - n - 1));
+                            int64_t add = 0;
+                            bool pc_rel = false;
+                            bool dot_tail = false;
+                            if (tail.len && tail.ptr[0] == '-') {
+                                CfStr t2 = asm_trim(cf_str(tail.ptr + 1, tail.len - 1));
+                                if (t2.len && t2.ptr[0] == '.') { dot_tail = true; tail = t2; }
+                            }
+                            if (dot_tail) {
+                                /* `NNb|f - .`: PC-relative to the field start. */
+                                pc_rel = true;
+                                add = width;
+                                tail = asm_trim(cf_str(tail.ptr + 1, tail.len - 1));
+                                if (tail.len) {
+                                    if (tail.ptr[0] != '+' && tail.ptr[0] != '-')
+                                        cf_die((int)cur_line(), "unsupported expression in file-scope asm data directive");
+                                    add += fs_asm_const(&tail);
+                                }
+                            } else if (tail.len) {
+                                if (tail.ptr[0] != '+' && tail.ptr[0] != '-')
+                                    cf_die((int)cur_line(), "unsupported expression in file-scope asm data directive");
+                                add = fs_asm_const(&tail);
+                            }
+                            if (g->nfixups >= sizeof(g->fixups) / sizeof(g->fixups[0]))
+                                cf_die((int)cur_line(), "too many relocations in file-scope asm");
+                            g->fixups[g->nfixups++] = (FsAsmFixup){{0}, g->len, (int32_t)add, width, pc_rel,
+                                                                    num, item.ptr[n] == 'f' ? 1 : -1, g->nnumlabels};
+                            fs_asm_pad(g, width, 0);
+                            continue;
+                        }
+                    }
+                    if (fs_asm_data_item(g, item, width)) {
+                        /* symbolic item recorded by the helper */
+                    } else {
+                        int64_t v = fs_asm_const(&item);
+                        uint8_t buf[8];
+                        for (uint32_t b = 0; b < width; b++) buf[b] = (uint8_t)((uint64_t)v >> (b * 8));
+                        fs_asm_put(g, buf, width);
+                    }
+                }
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".asciz")) || cf_str_eq(mnem, CF_STR_LIT(".string")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".ascii"))) {
+                bool nul = !cf_str_eq(mnem, CF_STR_LIT(".ascii"));
+                asm_skip_space(&st);
+                if (!st.len || st.ptr[0] != '"')
+                    cf_die((int)cur_line(), "expected string in file-scope asm directive");
+                st.ptr++;
+                st.len--;
+                g->any_code = true;
+                while (st.len && st.ptr[0] != '"') {
+                    unsigned char ch = (unsigned char)st.ptr[0];
+                    st.ptr++;
+                    st.len--;
+                    if (ch == '\\' && st.len) {
+                        char e = st.ptr[0];
+                        st.ptr++;
+                        st.len--;
+                        switch (e) {
+                            case 'n': ch = '\n'; break;
+                            case 't': ch = '\t'; break;
+                            case 'r': ch = '\r'; break;
+                            case '0': ch = 0; break;
+                            case 'x': {
+                                unsigned v = 0;
+                                while (st.len && isxdigit((unsigned char)st.ptr[0])) {
+                                    char h = st.ptr[0];
+                                    v = v * 16 + (unsigned)(h >= 'a' ? h - 'a' + 10 : h >= 'A' ? h - 'A' + 10 : h - '0');
+                                    st.ptr++;
+                                    st.len--;
+                                }
+                                ch = (unsigned char)v;
+                                break;
+                            }
+                            default: ch = (unsigned char)e; break;
+                        }
+                    }
+                    fs_asm_put(g, &ch, 1);
+                }
+                if (nul) fs_asm_pad(g, 1, 0);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".skip")) || cf_str_eq(mnem, CF_STR_LIT(".space")) ||
+                       cf_str_eq(mnem, CF_STR_LIT(".zero"))) {
+                int64_t v = fs_asm_const(&st);
+                if (v < 0 || v > (1 << 20)) cf_die((int)cur_line(), "invalid .skip count in file-scope asm");
+                uint8_t fill = 0;
+                if (st.len && st.ptr[0] == ',') {
+                    st.ptr++;
+                    st.len--;
+                    fill = (uint8_t)fs_asm_const(&st);
+                }
+                g->any_code = true;
+                fs_asm_pad(g, (uint32_t)v, fill);
+            } else if (cf_str_eq(mnem, CF_STR_LIT(".fill"))) {
+                int64_t count = fs_asm_const(&st);
+                int64_t size = 1, fill = 0;
+                if (st.len && st.ptr[0] == ',') { st.ptr++; st.len--; size = fs_asm_const(&st); }
+                if (st.len && st.ptr[0] == ',') { st.ptr++; st.len--; fill = fs_asm_const(&st); }
+                if (count < 0 || size <= 0 || size > 8 || count * size > (1 << 20))
+                    cf_die((int)cur_line(), "invalid .fill in file-scope asm");
+                g->any_code = true;
+                for (int64_t i = 0; i < count; i++)
+                    for (int64_t b = 0; b < size; b++) {
+                        uint8_t byte = (uint8_t)((uint64_t)fill >> (b * 8));
+                        fs_asm_put(g, &byte, 1);
+                    }
+            } else {
+                cf_die((int)cur_line(), "unsupported file-scope asm directive '%.*s'", CF_STR_FMT(mnem));
+            }
+            continue;
+        }
+        /* Standalone prefix word (`rep`, `lock`, segment prefixes). */
+        {
+            static const struct { const char *n; uint8_t b; } pfx[] = {
+                {"rep", 0xF3}, {"repe", 0xF3}, {"repne", 0xF2}, {"lock", 0xF0},
+                {"es", 0x26}, {"cs", 0x2E}, {"ss", 0x36}, {"ds", 0x3E}, {"fs", 0x64}, {"gs", 0x65},
+            };
+            bool is_pfx = false;
+            if (!st.len) {
+                for (unsigned i = 0; i < sizeof(pfx) / sizeof(pfx[0]); i++)
+                    if (cf_str_eq(mnem, cf_str_cstr(pfx[i].n))) { pending_prefix = pfx[i].b; is_pfx = true; break; }
+            }
+            if (is_pfx) continue;
+        }
+        /* Instruction. */
+        if (g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_X86)
+            cf_die((int)cur_line(), "file-scope asm instructions are not supported yet");
+        g->any_code = true;
+        uint8_t insn_size = x86_asm_size(mnem);
+        X86AsmArg args[4];
+        char *operand_rw[4] = {0};
+        unsigned nargs = 0;
+        CfStr ot = st;
+        while (ot.len) {
+            if (nargs == 4) cf_die((int)cur_line(), "too many operands in file-scope asm instruction");
+            unsigned depth = 0;
+            size_t take = 0;
+            while (take < ot.len) {
+                char ch = ot.ptr[take];
+                if (ch == '(') depth++;
+                else if (ch == ')') depth--;
+                else if (ch == ',' && depth == 0) break;
+                take++;
+            }
+            CfStr one = asm_trim(cf_str(ot.ptr, take));
+            CfStr orig = one;
+            /* File-scope asm text is raw assembler input: registers are
+             * written %reg (single percent), while the inline-asm operand
+             * parser expects the template escape %%reg.  Rewrite single-%
+             * register words to the doubled form. */
+            {
+                char *rw = malloc(one.len * 2 + 2);
+                if (!rw) cf_die((int)cur_line(), "out of memory in file-scope asm");
+                size_t w = 0;
+                for (size_t i = 0; i < one.len;) {
+                    if (one.ptr[i] == '%' && (i + 1 >= one.len || one.ptr[i + 1] != '%') &&
+                        i + 1 < one.len && isalpha((unsigned char)one.ptr[i + 1])) {
+                        size_t n = 0;
+                        while (i + 1 + n < one.len &&
+                               (isalnum((unsigned char)one.ptr[i + 1 + n]) || one.ptr[i + 1 + n] == '.'))
+                            n++;
+                        X86AsmArg probe;
+                        memset(&probe, 0, sizeof(probe));
+                        if (x86_asm_literal_reg(cf_str(one.ptr + i + 1, n), &probe)) {
+                            rw[w++] = '%';
+                            rw[w++] = '%';
+                            memcpy(rw + w, one.ptr + i + 1, n);
+                            w += n;
+                            i += 1 + n;
+                            continue;
+                        }
+                    }
+                    rw[w++] = one.ptr[i++];
+                }
+                one = cf_str(rw, w);
+                operand_rw[nargs] = rw;   /* arg slices point into rw */
+                if (!x86_asm_operand(&one, NULL, 0, insn_size, true, &args[nargs]))
+                    cf_die((int)cur_line(), "unsupported file-scope asm operand '%.*s'", CF_STR_FMT(orig));
+            }
+            nargs++;
+            ot.ptr += take;
+            ot.len -= take;
+            if (ot.len) { ot.ptr++; ot.len--; }
+        }
+        X86AsmInsn insn;
+        if (!cf_x64_asm_encode(mnem, args, nargs, &insn))
+            cf_die((int)cur_line(), "unsupported file-scope asm instruction '%.*s' (x86-64)",
+                   CF_STR_FMT(mnem));
+        if (pending_prefix) {
+            fs_asm_put(g, &pending_prefix, 1);
+            pending_prefix = 0;
+        }
+        uint32_t ioff = g->len;
+        fs_asm_put(g, insn.bytes, insn.len);
+        for (unsigned ai = 0; ai < nargs; ai++) {
+            X86AsmArg *a = &args[ai];
+            if (a->kind == X86A_LABEL && a->sym.len) {
+                if (g->nfixups >= sizeof(g->fixups) / sizeof(g->fixups[0]))
+                    cf_die((int)cur_line(), "too many relocations in file-scope asm");
+                CfStr scopy = fs_stable_sym(g, a->sym);
+                g->fixups[g->nfixups++] = (FsAsmFixup){scopy, ioff + insn.len - 4, a->imm, 4, true, -1, 0, 0};
+            } else if (a->kind == X86A_LABEL) {
+                if (g->nfixups >= sizeof(g->fixups) / sizeof(g->fixups[0]))
+                    cf_die((int)cur_line(), "too many relocations in file-scope asm");
+                g->fixups[g->nfixups++] = (FsAsmFixup){{0}, ioff + insn.len - 4, 0, 4, true,
+                                                       (int32_t)a->imm64, a->imm, g->nnumlabels};
+            } else if (a->kind == X86A_MEM && a->rip_rel && a->sym.len) {
+                if (g->nfixups >= sizeof(g->fixups) / sizeof(g->fixups[0]))
+                    cf_die((int)cur_line(), "too many relocations in file-scope asm");
+                CfStr scopy = fs_stable_sym(g, a->sym);
+                g->fixups[g->nfixups++] = (FsAsmFixup){scopy, ioff + insn.len - 4, a->imm, 4, true, -1, 0, 0};
+            } else if (a->kind == X86A_IMM && a->sym.len) {
+                uint32_t width = cf_str_eq(mnem, CF_STR_LIT("movabs")) ? 8 : 4;
+                if (g->nfixups >= sizeof(g->fixups) / sizeof(g->fixups[0]))
+                    cf_die((int)cur_line(), "too many relocations in file-scope asm");
+                CfStr scopy = fs_stable_sym(g, a->sym);
+                g->fixups[g->nfixups++] = (FsAsmFixup){scopy, ioff + insn.len - width, a->imm, width, false, -1, 0, 0};
+            }
+        }
+        for (unsigned i = 0; i < nargs; i++) free(operand_rw[i]);
+    }
+    if (pending_prefix)
+        cf_die((int)cur_line(), "dangling prefix in file-scope asm");
+    for (uint32_t i = 0; i < ngroups; i++)
+        materialized |= fs_asm_flush_group(&groups[i], globals, nglobals, weaks, nweaks);
+    for (uint32_t i = 0; i < blk_owner.nsym_allocs; i++) free(blk_owner.sym_allocs[i]);
+    free(blk_owner.sym_allocs);
+    return materialized;
+}
+
+/* Emit a file-scope asm text core's encoded bytes as OP_ASM_FIXED nodes. */
+static void fs_asm_emit_body(int core_id) {
+    for (uint32_t t = 0; t < s_fs_text_count; t++) {
+        FsTextFunc *ft = &s_fs_texts[t];
+        if (ft->core_id != core_id) continue;
+        if (ft->chunk_idx >= 0) {
+            emit_node(OP_ASM_SECTION_DATA, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ft->chunk_idx);
+            break;
+        }
+        for (uint32_t off = 0; off < ft->len;) {
+            uint32_t take = ft->len - off > 4 ? 4 : ft->len - off;
+            uint32_t imm = 0;
+            for (uint32_t b = 0; b < take; b++) imm |= (uint32_t)ft->bytes[off + b] << (b * 8);
+            emit_node(OP_ASM_FIXED, 0, (uint8_t)take, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)imm);
+            off += take;
+        }
+        break;
+    }
+}
+
 static void synth_program_pass(bool check_overflow, bool generated_source) {
     s_par_site_count = 0;
     s_par_reports_used = 0;
@@ -2944,6 +4844,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     cf_reset_ir();
     g_cf.object_ir_batched = cf_batches_object_ir();
     reset_synthesis();
+    for (uint32_t i = 0; i < s_fs_text_count; i++) free(s_fs_texts[i].bytes);
+    s_fs_text_count = 0;
+    s_fs_anon_seq = 0;
     s_cur_core_id = -1;
     (void)cf_const_expr_in_array_bound(false);
 
@@ -2951,6 +4854,26 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
     while (peek_kind() != TOK_EOF) {
         if (peek_kind() == TOK_SEMI) { cf_token_pos++; continue; }
         if (cf_is_static_assert()) { cf_parse_static_assert(); continue; }
+        if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("asm")) ||
+            tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm__")) ||
+            tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm"))) {
+            /* File-scope asm: encoded by fs_asm_block (text stubs become
+             * synthetic cores, data blobs become section globals).  Pure
+             * __ksymtab directive blocks keep the historical skip: the
+             * C-level EXPORT_SYMBOL entries carry the same information. */
+            static bool warned_filescope_asm = false;
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after asm");
+            CfStr asm_text = asm_string();
+            expect_tok(TOK_RPAREN, "')' after asm string");
+            if (peek_kind() == TOK_SEMI) cf_token_pos++;
+            if (!fs_asm_block(asm_text) && !warned_filescope_asm) {
+                warned_filescope_asm = true;
+                fprintf(stderr, "cfabric: warning: ignoring file-scope asm directives "
+                                "(EXPORT_SYMBOL section blocks)\n");
+            }
+            continue;
+        }
 
         if (peek_kind() == TOK_VIRTUAL_EXTERN) {
             const VirtualPrototype *proto = (const VirtualPrototype *)(uintptr_t)cur_tok()->val;
@@ -2963,6 +4886,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
             }
         }
 
+        while (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__extension__")) &&
+               g_cf.tokens[cf_token_pos + 1].kind == TOK_KW_TYPEDEF)
+            cf_token_pos++;
         if (peek_kind() == TOK_KW_TYPEDEF) {
             cf_parse_typedef_decl();
             continue;
@@ -2980,7 +4906,8 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
         /* A declaration can mix function prototypes and object declarators. */
         for (;;) {
             CType ty = base;
-            cf_parse_pointer_stars(&ty);
+            DeclAttributes attrs = common;
+            cf_parse_pointer_stars(&ty, &attrs);
 #ifndef CF_EMBED
             uint32_t first_name_token = cf_token_pos;
 #endif
@@ -2998,14 +4925,17 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 name = cf_parse_declarator_name(&ty, false);
                 if (!name.len) cf_die((int)cur_line(), "expected declaration identifier");
         }
-        DeclAttributes attrs = common;
         parse_attributes(&attrs);
 
         if (!is_fn_ptr_var && (peek_kind() == TOK_LPAREN || is_function_type(ty))) {
             if (attrs.thread_local)
                 cf_die((int)cur_line(), "_Thread_local requires an object declaration");
-            if (attrs.alignment || attrs.packed)
+            if (attrs.packed)
                 cf_die((int)cur_line(), "object alignment attributes require an object declaration");
+            /* An alignment attribute on a function (`__function_aligned void
+             * abort(void)`) requests entry alignment: recorded on the core
+             * (attrs.alignment) and honored by the emitter.  `packed` on a
+             * function remains an error. */
             FnSig sig = nested_function ? g_cf.fn_sigs[ty.fn_sig - 1] : cf_parse_fn_parameters(ty, pnames);
             ty = sig.ret_type;
             uint8_t nparams = sig.num_params;
@@ -3043,6 +4973,10 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                     }
                     g_cf.cores[cid].no_inline |= attrs.no_inline;
                     g_cf.cores[cid].inline_hint |= attrs.inline_hint;
+                    g_cf.cores[cid].always_inline |= attrs.always_inline;
+                    g_cf.cores[cid].is_pure |= attrs.pure;
+                    if (attrs.alignment > g_cf.cores[cid].alignment)
+                        g_cf.cores[cid].alignment = attrs.alignment;
                     FnNullability nullability = function_nullability(sig, &attrs);
                     merge_function_nullability(&g_cf.cores[cid].nullability, &nullability);
                 }
@@ -3098,6 +5032,12 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 }
                 IPCore *c = &g_cf.cores[cid];
                 bool inline_hint = attrs.inline_hint || (cid >= 0 && c->inline_hint);
+                bool always_inline = attrs.always_inline || (cid >= 0 && c->always_inline);
+                bool is_pure = attrs.pure || (cid >= 0 && c->is_pure);
+                uint32_t fn_alignment = attrs.alignment;
+                if (cid >= 0 && c->alignment > fn_alignment) fn_alignment = c->alignment;
+                if (eid >= 0 && g_cf.externs[eid].alignment > fn_alignment)
+                    fn_alignment = g_cf.externs[eid].alignment;
                 cf_reset_core(c);
                 cf_str_terminate(c->name, name);
                 c->ret_type    = ty;
@@ -3114,7 +5054,13 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
                 c->visibility = visibility;
                 c->no_inline = no_inline;
                 c->inline_hint = inline_hint;
+                c->always_inline = always_inline;
+                c->is_pure = is_pure;
                 c->weak = attrs.weak || (eid >= 0 && g_cf.externs[eid].weak);
+                c->extern_inline = is_ext && attrs.inline_hint;
+                c->section = attrs.section ? attrs.section
+                             : eid >= 0 ? g_cf.externs[eid].section : 0;
+                c->alignment = fn_alignment;
                 c->nullability = nullability;
 #ifndef CF_EMBED
                 if (CF_DEBUG && CF_DEBUG->analysis) {
@@ -3155,6 +5101,10 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
 
         cf_parse_array_dimensions(&ty, false);
         parse_attributes(&attrs);
+        {
+            int r = cf_parse_register_asm_label();
+            if (r >= 0) attrs.asm_reg = r + 1;
+        }
         if (attrs.packed)
             cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
         declare_global_object(ty, name, attrs, is_ext, is_stat);
@@ -3173,9 +5123,9 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
         uint32_t align = cf_type_align(var->type);
         var->data_off = (g_cf.data_used + align - 1) & ~(align - 1);
         var->byte_size = parse_glob_init_into(var->data_off, &var->type, false);
-        if (var->byte_size > DATA_ARENA_SIZE - var->data_off)
+        if ((var->byte_size ? var->byte_size : 1) > DATA_ARENA_SIZE - var->data_off)
             cf_die((int)cur_line(), "global data arena overflow");
-        g_cf.data_used = var->data_off + var->byte_size;
+        g_cf.data_used = var->data_off + (var->byte_size ? var->byte_size : 1);
     }
 
     /* Synthesize the runtime the program actually calls. Must run before Pass B
@@ -3211,6 +5161,79 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
 #endif
     if (!parallel_source)
         synth_body_range(0, s_func_body_count, compact_object, batch_object);
+
+    /* Invalidate constant-parameter records for cores whose address is
+     * taken anywhere (indirect calls could pass anything) or that are
+     * exported through an asm/C alias. */
+    if (g_cf.param_const_count) {
+        uint8_t *addr_taken = calloc(g_cf.core_count ? g_cf.core_count : 1, 1);
+        if (!addr_taken) cf_die(0, "out of memory in param const tracking");
+        for (uint32_t ni = 0; ni < g_cf.node_count; ni++)
+            if (g_cf.nodes[ni].op == OP_CORE_ADDR && (uint32_t)g_cf.nodes[ni].imm < g_cf.core_count)
+                addr_taken[g_cf.nodes[ni].imm] = 1;
+        if (batch_object)
+            for (uint32_t ni = 0; ni < s_object_ir_used; ni++)
+                if (s_object_ir[ni].op == OP_CORE_ADDR && (uint32_t)s_object_ir[ni].imm < g_cf.core_count)
+                    addr_taken[s_object_ir[ni].imm] = 1;
+        for (uint32_t i = 0; i < g_cf.global_init_count; i++)
+            if (g_cf.global_inits[i].sym_kind == INIT_CORE &&
+                g_cf.global_inits[i].sym_id < g_cf.core_count)
+                addr_taken[g_cf.global_inits[i].sym_id] = 1;
+        for (uint32_t i = 0; i < g_cf.param_const_count; i++) {
+            CfParamConst *e = &g_cf.param_consts[i];
+            if (e->state != 1) continue;
+            if (addr_taken[e->core_id]) { e->state = 2; continue; }
+            for (uint32_t ai = 0; ai < g_cf.fs_alias_count; ai++)
+                if (!strcmp(g_cf.str_pool + g_cf.fs_aliases[ai].target_off,
+                            g_cf.cores[e->core_id].name)) {
+                    e->state = 2;
+                    break;
+                }
+        }
+        free(addr_taken);
+    }
+
+    /* Cores synthesized only via always_inline expansion at call sites
+     * have no remaining call references: prune their standalone bodies
+     * (their asm-goto %c relocations are unresolvable out of context). */
+    for (uint32_t cid = 0; cid < g_cf.core_count; cid++) {
+        if (!g_cf.cores[cid].synth_inlined || !g_cf.cores[cid].is_defined) continue;
+        bool referenced = false;
+        for (uint32_t ni = 0; ni < g_cf.node_count && !referenced; ni++) {
+            const Node *n = &g_cf.nodes[ni];
+            if (((n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) ||
+                 n->op == OP_CORE_ADDR) && n->imm == (int32_t)cid)
+                referenced = true;
+        }
+        if (!referenced && batch_object) {
+            /* Batched bodies live in the saved IR, not g_cf.nodes. */
+            for (uint32_t ni = 0; ni < s_object_ir_used && !referenced; ni++) {
+                const Node *n = &s_object_ir[ni];
+                if (((n->op == OP_CORE_CALL || n->op == OP_CORE_TAIL) ||
+                     n->op == OP_CORE_ADDR) && n->imm == (int32_t)cid)
+                    referenced = true;
+            }
+        }
+        if (!referenced) {
+            /* A core referenced only from a data initializer (function
+             * pointer in a table) still needs its standalone symbol; the
+             * INIT_EXTERN->INIT_CORE binding below has not run yet, so
+             * match extern initializers by name too. */
+            for (uint32_t i = 0; i < g_cf.global_init_count && !referenced; i++) {
+                const GlobalInit *init = &g_cf.global_inits[i];
+                if (init->sym_kind == INIT_CORE && init->sym_id == cid)
+                    referenced = true;
+                else if (init->sym_kind == INIT_EXTERN &&
+                         cf_str_eq(symbol_name(SYM_EXTERN, init->sym_id),
+                                   cf_str_cstr(g_cf.cores[cid].name)))
+                    referenced = true;
+            }
+        }
+        if (!referenced) {
+            g_cf.cores[cid].is_defined = 0;
+            g_cf.cores[cid].state = CF_CORE_PRUNED;
+        }
+    }
 
     /* ---- Synthesize any outlined parallel loop bodies ---- */
     if (s_par_site_count > 0) synth_parallel_sites();

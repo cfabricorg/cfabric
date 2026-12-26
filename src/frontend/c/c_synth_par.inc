@@ -1031,7 +1031,8 @@ static void synth_parallel_sites(void) {
         s_scope_next     = 0;
         s_scope_current  = 0;
         s_loop_sp        = 0;
-        s_user_lbl_count = s_user_lbl_highwater = 0;
+        s_if_body_depth  = 0;
+        s_user_lbl_count = s_user_lbl_base = s_user_lbl_highwater = 0;
         for (uint32_t i = 0; i < MAX_LOCALS; i++) {
             s_var_wire[i]  = WIRE_NONE;
             s_var_dirty[i] = 0;
@@ -1180,6 +1181,7 @@ static bool try_synth_simd_for_impl(uint32_t in_s, uint32_t in_e, uint32_t body_
                                CfStr iv_name, LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
     s_simd_reason = "unmatched_shape";
+    if (g_cf.no_sse) { s_simd_reason = "no_sse"; return false; }   /* -mno-sse: scalarize like GCC */
     if (g_cf.cli_flags & CLI_VERILOG) { s_simd_reason = "verilog"; return false; }
     /* The SIMD templates emit their own arithmetic, which would bypass the
      * per-operation overflow checks; keep those loops scalar when enabled. */
@@ -2076,7 +2078,7 @@ static bool try_synth_simd_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
 static bool try_synth_simd_minmax_for(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                       CfStr iv_name, LocalVar *iv_loc,
                                       bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (g_cf.no_simd) return false;
+    if (g_cf.no_simd || g_cf.no_sse) return false;
     if (g_cf.cli_flags & CLI_VERILOG) return false;
     if (g_cf.target_arch == ARCH_RV64 || g_cf.target_arch == ARCH_XTENSA ||
         g_cf.target_arch == ARCH_ARM32 || g_cf.target_arch == ARCH_RV32 ||

@@ -10,17 +10,22 @@ typedef enum {
 } SymKind;
 
 typedef struct {
-    uint8_t alignment;
+    uint32_t alignment;
     uint8_t declspec_alignment;  /* MSVC: also aligns a struct defined after it */
     uint8_t visibility;
     bool packed;
     bool no_inline;
     bool inline_hint;
+    bool always_inline;
+    bool pure;
     bool weak;
     bool thread_local;
     bool dll_import;
     bool nonnull_all;
     FnNullability nullability;
+    uint32_t section;   /* __attribute__((section("..."))): string-pool offset + 1, or 0 */
+    uint32_t alias_target; /* __attribute__((alias("..."))): target name offset + 1, or 0 */
+    int32_t  asm_reg;   /* register asm("...") label: physical register + 1, or 0 */
 } DeclAttributes;
 
 /* Interfaces shared by the declaration parser and expression/body lowering. */
@@ -54,6 +59,8 @@ static inline bool is_anonymous_member(const StructField *field) {
 void cf_decl_reset(void);
 bool cf_decl_warned_about_attributes(void);
 void cf_synth_add_symbol(SymKind kind, uint32_t id, CfStr name);
+bool synth_const_wire_value(uint16_t w, int64_t *out, int depth);
+uint16_t cf_synth_callsite_count(int32_t cid);
 void cf_synth_add_enum(CfStr name, int64_t value);
 uint32_t cf_synth_enum_mark(void);
 bool cf_synth_enum_defined_since(uint32_t mark, CfStr name);
@@ -102,8 +109,11 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs);
 bool cf_is_type_start(uint32_t pos);
 CType cf_parse_type_spec_attrs(bool *out_is_extern, bool *out_is_static, DeclAttributes *attrs);
 CType cf_parse_type_name(void);
+CType cf_synth_typeof_operand(void);   /* GNU typeof operand (token just past the keyword) */
+int cf_parse_register_asm_label(void); /* asm("reg") after a declarator: phys reg or -1 */
+CType cf_synth_auto_type_operand(void); /* __auto_type: type of the initializer expression at the cursor */
 CfStr cf_parse_declarator_name(CType *type, bool parameter);
-void cf_parse_pointer_stars(CType *type);
+void cf_parse_pointer_stars(CType *type, DeclAttributes *attrs);
 bool cf_parse_array_dimensions(CType *type, bool parameter);
 bool cf_decl_has_volatile_types(void);
 bool cf_volatile_qualified(CType type);
@@ -268,10 +278,29 @@ static inline bool is_function_type(CType type) {
     return type.fn_sig && !type.ptr_depth;
 }
 
-/* A parenthesized declarator: `(*...)` or `((...))`. */
+/* Index just past any attribute groups (`__attribute__((...))`) at `pos`. */
+static inline uint32_t cf_skip_attribute_groups(uint32_t pos) {
+    while (is_attribute(&g_cf.tokens[pos])) {
+        pos++;
+        if (g_cf.tokens[pos].kind == TOK_LPAREN) {
+            int depth = 0;
+            do {
+                if (g_cf.tokens[pos].kind == TOK_EOF) break;
+                if (g_cf.tokens[pos].kind == TOK_LPAREN) depth++;
+                else if (g_cf.tokens[pos].kind == TOK_RPAREN) depth--;
+                pos++;
+            } while (depth > 0);
+        }
+    }
+    return pos;
+}
+
+/* A parenthesized declarator: `(*...)` or `((...))`, optionally with a
+ * leading attribute group: `(__attribute__((ms_abi)) *f)(...)`. */
 static inline bool is_fn_ptr_declarator(void) {
-    return peek_kind() == TOK_LPAREN &&
-           (g_cf.tokens[cf_token_pos + 1].kind == TOK_STAR || g_cf.tokens[cf_token_pos + 1].kind == TOK_LPAREN);
+    if (peek_kind() != TOK_LPAREN) return false;
+    uint32_t next = cf_skip_attribute_groups(cf_token_pos + 1);
+    return g_cf.tokens[next].kind == TOK_STAR || g_cf.tokens[next].kind == TOK_LPAREN;
 }
 
 static inline CType parse_type_spec(bool *out_is_extern, bool *out_is_static) {

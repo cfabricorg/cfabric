@@ -399,7 +399,7 @@ int cf_s390x_write_elf_object(const char *path) {
             const IPCore *core = &g_cf.cores[c];
             if (!cf_core_has_body(core)) continue;
             bool wrapped = wrapper_len && (int32_t)c == g_cf.main_core_id;
-            bool local = core->is_static || core->is_asm || wrapped;
+            bool local = core->is_static || core->extern_inline || core->is_asm || wrapped;
             if (local != (pass == 0)) continue;
             core_sym[c] = table.count;
             syms[table.count++] = (S390xSym){

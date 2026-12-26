@@ -1,6 +1,7 @@
 
 static void synth_branch_false_or(uint32_t false_lbl);
 static void synth_branch_true_or(uint32_t true_lbl);
+/* synth_const_wire_value is declared in c_synth_internal.h */
 
 static void synth_branch_atom(bool jump_if_true, uint32_t target_lbl) {
     CF_CHECK_STACK();
@@ -27,6 +28,17 @@ static void synth_branch_atom(bool jump_if_true, uint32_t target_lbl) {
     }
     ExprVal v = synth_prec_tail(synth_unary(NULL), 3);
     uint16_t bw = to_bool_wire(v);
+    /* Constant term (e.g. a predicate stub returning 0): fold the branch
+     * away at synth time so the guarded arm stays unreachable. */
+    {
+        int64_t cval = 0;
+        if (synth_const_wire_value(bw, &cval, 0)) {
+            bool taken = jump_if_true ? (cval != 0) : (cval == 0);
+            if (taken) emit_cond_branch(OP_JMP, bw, target_lbl);
+            else flush_and_invalidate_flops();
+            return;
+        }
+    }
     emit_cond_branch(jump_if_true ? OP_BRNZ : OP_BRZ, bw, target_lbl);
 }
 
@@ -75,8 +87,14 @@ static void synth_branch_true_or(uint32_t true_lbl) {
 }
 
 static UserLabel *get_or_alloc_user_label(CfStr name) {
-    for (uint32_t i = 0; i < s_user_lbl_count; i++) {
-        if (cf_str_eq(s_user_lbls[i].name, name)) return &s_user_lbls[i];
+    for (uint32_t i = s_user_lbl_base; i < s_user_lbl_count; i++) {
+        /* Function-scope labels (scope 0) are always visible; a __label__
+         * entry is visible only inside its declaring block (and nested
+         * blocks), so sibling statement expressions can each declare
+         * their own `__out` (the wait.h ___wait_event pattern). */
+        if (cf_str_eq(s_user_lbls[i].name, name) &&
+            (!s_user_lbls[i].scope || symbol_scope_visible(s_user_lbls[i].scope)))
+            return &s_user_lbls[i];
     }
     uint32_t label = alloc_label();
     if (s_user_lbl_count == s_user_lbl_capacity) {
@@ -88,6 +106,28 @@ static UserLabel *get_or_alloc_user_label(CfStr name) {
     }
     UserLabel *ul = &s_user_lbls[s_user_lbl_count++];
     *ul = (UserLabel){.name = name, .lbl_id = label};
+    s_user_lbl_highwater = g_cf.label_count;
+    return ul;
+}
+
+/* `__label__ name;` declaration: a label scoped to the enclosing block. */
+static UserLabel *get_or_alloc_local_label(CfStr name) {
+    uint32_t scope = cf_synth_scope_current();
+    for (uint32_t i = s_user_lbl_base; i < s_user_lbl_count; i++) {
+        if (s_user_lbls[i].scope == scope && cf_str_eq(s_user_lbls[i].name, name)) {
+            cf_die((int)cur_line(), "duplicate __label__ declaration '%.*s'", CF_STR_FMT(name));
+        }
+    }
+    uint32_t label = alloc_label();
+    if (s_user_lbl_count == s_user_lbl_capacity) {
+        uint32_t capacity = s_user_lbl_capacity ? s_user_lbl_capacity * 2 : 32;
+        UserLabel *labels = realloc(s_user_lbls, (size_t)capacity * sizeof(*labels));
+        if (!labels) cf_die((int)cur_line(), "cannot grow goto label table");
+        s_user_lbls = labels;
+        s_user_lbl_capacity = capacity;
+    }
+    UserLabel *ul = &s_user_lbls[s_user_lbl_count++];
+    *ul = (UserLabel){.name = name, .lbl_id = label, .scope = scope};
     s_user_lbl_highwater = g_cf.label_count;
     return ul;
 }
@@ -287,6 +327,7 @@ static CF_NOINLINE bool synth_self_tail_call(void) {
         ptypes[i] = pty;
         coerced[i] = convert_value(args[i].wire, args[i].type, pty);
     }
+    record_param_consts(s_cur_core_id, coerced, nargs, s_cur_core->num_params);
     /* Does any argument miss the register file?  A self-tail-call
      * lowers to a bare `b` to the callee's body, but OP_ARG has
      * already subtracted an outgoing stack area from sp for the
@@ -347,11 +388,430 @@ static void objc_drain_pools(int target_depth) {
         objc_call(cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &objc_pools[i - 1].token);
 }
 
+static bool parens_are_cast(uint32_t close);
+
+/* Synthesize an always_inline callee body directly into the caller so
+ * that asm-goto %c operands tied to its parameters resolve against the
+ * caller's argument wires (the kernel's alternative_call/jump-table
+ * pattern). Returns false to fall back to an ordinary call. */
+/* A pure, zero-argument callee may reuse its first expansion's result
+ * slot (see cf_pure_call_cache_lookup).  Volatile reads and block-scope
+ * statics make the result non-reproducible from memory state alone in
+ * the ways the cache model assumes, so both disqualify. */
+static bool pure_expansion_cacheable(IPCore *cal, FuncBodyInfo *fb, unsigned nargs) {
+    if (!cal->is_pure || cal->num_params != 0 || nargs != 0) return false;
+    if (ty_is_float(cal->ret_type)) return false;
+    for (uint32_t p = fb->body_tok; p < fb->body_end; p++) {
+        uint16_t k = g_cf.tokens[p].kind;
+        if (k == TOK_KW_VOLATILE || k == TOK_KW_STATIC) return false;
+    }
+    return true;
+}
+
+static bool synth_inline_always(int cid, uint16_t *args, unsigned nargs, ExprVal *out) {
+    IPCore *cal = &g_cf.cores[cid];
+    if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
+        fprintf(stderr, "[synth-inline-try] %s static=%d hint=%d always=%d defined=%d\n",
+                cal->name, (int)cal->is_static, (int)cal->inline_hint,
+                (int)cal->always_inline, (int)cal->is_defined);
+    if (!cal->is_defined || cal->is_variadic || nargs < cal->num_params) return false;
+    if (ty_is_struct(cal->ret_type) || ty_is_quad(cal->ret_type) ||
+        ty_is_wide_int(cal->ret_type)) return false;
+    FuncBodyInfo *fb = NULL;
+    for (uint32_t i = 0; i < s_func_body_count; i++)
+        if (s_func_bodies[i].core_id == (uint32_t)cid) { fb = &s_func_bodies[i]; break; }
+    if (!fb) return false;
+    if (cal->duff_label) return false;
+    /* Pure callees whose body performs an asm-goto test stay as calls:
+     * the optimizer's condition tracking equates identical pure calls,
+     * which is what makes `if (!pure()) pure() ? call : ...` collapse
+     * (synth expansion would mint two unrelated result slots). */
+    if (cal->is_pure && fb->ir_count > 0) {
+        bool has_asm = false;
+        for (uint32_t ni = (uint32_t)fb->ir_offset;
+             ni < fb->ir_offset + fb->ir_count && ni < g_cf.node_count; ni++) {
+            uint8_t aop = g_cf.nodes[ni].op;
+            if (aop == OP_ASM_SECTION_DATA || aop == OP_X86_ASM_STAGE ||
+                aop == OP_ASM_BYTES || aop == OP_X86_ASM_STORE) { has_asm = true; break; }
+        }
+        if (has_asm) {
+            cal->no_inline = true;
+            return false;
+        }
+    }
+    bool pure_cacheable = pure_expansion_cacheable(cal, fb, nargs);
+    if (pure_cacheable) {
+        uint16_t cached_slot = 0;
+        if (cf_pure_call_cache_lookup(cid, &cached_slot)) {
+            cal->synth_inlined = true;
+            *out = (ExprVal){read_flop(cached_slot), cal->ret_type};
+            return true;
+        }
+    }
+    /* Node budget: decline expansions that would overflow the 64K-node
+     * batch window (estimated from the callee's standalone IR size). */
+    {
+        uint32_t est0 = fb->ir_count ? fb->ir_count : (fb->body_end - fb->body_tok) * 4;
+        if (g_cf.node_count + est0 > 64000) return false;
+    }
+    /* Only asm templates referencing parameters via %c need caller-wire
+     * resolution; every other always_inline callee goes through the
+     * ordinary call path (and IR-level inlining under batch limits).
+     * Inlining everything here bloats huge kernel functions past the
+     * 64K-node batch window (intel_pmu_init).
+     *
+     * Exception: tiny static inline wrappers (memblock_alloc_raw, the
+     * smp_init stub) that GCC inlines at every call site.  IR inlining
+     * cannot cross object batches, so an out-of-line copy is emitted in
+     * .text — breaking section contracts when the wrapper calls an
+     * __init function (modpost section mismatch).  Synth-expansion is
+     * batch-independent; the synth_inlined prune at Pass-B end drops
+     * the standalone body when no ordinary call remains.  Bounded by
+     * body token span and the caller's node budget, and excluded when
+     * the body declares block-scope statics (each expansion would mint
+     * a distinct object) or uses alloca. */
+    {
+        bool needs_inline = false;
+        for (uint32_t p = fb->body_tok; p < fb->body_end && !needs_inline; p++) {
+            const Token *t = &g_cf.tokens[p];
+            if (!is_string_token(t)) continue;
+            CfStr tx = cf_c_metadata_text(t);
+            for (size_t i = 0; i + 1 < tx.len; i++)
+                if (tx.ptr[i] == '%' && tx.ptr[i + 1] == 'c') { needs_inline = true; break; }
+        }
+        if (!needs_inline) {
+            uint32_t span = fb->body_end - fb->body_tok;
+            if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
+                fprintf(stderr, "[synth-inline-tiny-check] %s span=%u ir=%u static=%d hint=%d nodes=%u\n",
+                        cal->name, span, fb->ir_count, (int)cal->is_static, (int)cal->inline_hint,
+                        g_cf.node_count);
+            /* Size by the callee's synthesized IR node count when known
+             * (token span is inflated by macro expansion); fall back to a
+             * generous token bound for bodies not yet synthesized.
+             * always_inline callees are exempt from the size bound (GCC
+             * inlines them unconditionally), subject to the node budget. */
+            bool tiny = fb->ir_count ? fb->ir_count <= 800 : span <= 384;
+            bool sole_call = cal->is_static && cf_synth_callsite_count(cid) == 1;
+            /* Sole-callsite statics are size-neutral to inline (emitted once
+             * either way) and enable cross-boundary constant propagation;
+             * bound only by the caller's remaining node budget. */
+            uint32_t est = fb->ir_count ? fb->ir_count : span * 4;
+            bool sole_ok = sole_call && (g_cf.node_count + est < 60000);
+            if (!cal->is_static || (!cal->inline_hint && !sole_call) ||
+                (!tiny && !cal->always_inline && !sole_ok) || g_cf.node_count > 60000)
+                return false;
+            for (uint32_t p = fb->body_tok; p < fb->body_end; p++) {
+                if (g_cf.tokens[p].kind == TOK_KW_STATIC) return false;
+                if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_alloca")))
+                    return false;
+            }
+            if (cf_safe_getenv("CF_SYNTH_INLINE_DEBUG"))
+                fprintf(stderr, "[synth-inline-tiny] %s into %s span=%u locals=%u\n",
+                        cal->name, s_cur_core ? s_cur_core->name : "?", span, s_local_count);
+        }
+    }
+    for (uint8_t p = 0; p < cal->num_params; p++) {
+        CType pty = g_cf.param_types[cal->param_offset + p];
+        /* Single-word structs (pmd_t/pud_t wrappers around a u64) pass as
+         * scalar wires and inline fine; larger aggregates stay excluded. */
+        if ((ty_is_struct(pty) && cf_type_size(pty) > 8) ||
+            ty_is_quad(pty) || ty_is_wide_int(pty)) return false;
+    }
+    if (s_inline_depth >= 24) return false;
+
+    uint32_t saved_tok = cf_token_pos;
+    uint32_t saved_locals = s_local_count;
+    uint32_t saved_esc = s_escaped_count;
+    bool param_escaped[MAX_CALL_ARGS] = {0};
+    /* Record callee escapes (append-only; caller registry restored after)
+     * so callee locals/params whose address is taken land on the stack. */
+    for (uint32_t p = fb->body_tok + 1; p < fb->body_end; p++) {
+        uint16_t k = g_cf.tokens[p].kind;
+        if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("__builtin_alloca")) &&
+            g_cf.tokens[p + 1].kind == TOK_LPAREN)
+            s_cur_core->dynamic_stack = true;
+        else if (k == TOK_AMP) {
+            uint16_t prev = g_cf.tokens[p - 1].kind;
+            bool is_unary = (prev != TOK_IDENT && prev != TOK_INT && prev != TOK_CHAR &&
+                             prev != TOK_FLOAT && prev != TOK_RBRACK);
+            if (prev == TOK_RPAREN) is_unary = parens_are_cast(p - 1);
+            if (is_unary) {
+                uint32_t q = p + 1, open = 0;
+                while (g_cf.tokens[q].kind == TOK_LPAREN) { open++; q++; }
+                if (g_cf.tokens[q].kind == TOK_IDENT) {
+                    bool wrapped = true;
+                    for (uint32_t w = 0; w < open; w++)
+                        if (g_cf.tokens[q + 1 + w].kind != TOK_RPAREN) { wrapped = false; break; }
+                    if (wrapped) {
+                        CfStr en = tok_name(&g_cf.tokens[q]);
+                        record_escaped_name(en);
+                        for (uint8_t pi = 0; pi < cal->num_params; pi++)
+                            if (cf_str_eq(g_cf.body_params[cal->body_param_offset + pi].name, en))
+                                param_escaped[pi] = true;
+                    }
+                }
+            }
+        }
+    }
+    uint32_t saved_scope = s_scope_current;
+    uint32_t saved_vars = save_var_cache();
+    uint32_t saved_lbl_count = s_user_lbl_count;
+    uint32_t saved_lbl_base = s_user_lbl_base;
+    int saved_depth = s_inline_depth;
+    uint32_t saved_end = s_inline_end_lbl;
+    uint16_t saved_result = s_inline_result_slot;
+    CType saved_ret = s_inline_ret_type;
+
+    /* Hide caller bindings while the callee body synthesizes: its
+     * namespace is its own (a caller local named `cpuid` must not shadow
+     * the callee's cpuid() call).  Caller binding rows are saved aside
+     * and restored afterwards; the name index is rebuilt by sync. */
+    LocalVar *saved_bindings = NULL;
+    CfStr *saved_names = NULL;
+    uint32_t *saved_scopes = NULL;
+    if (saved_locals) {
+        saved_bindings = malloc(saved_locals * sizeof(*saved_bindings));
+        saved_names = malloc(saved_locals * sizeof(*saved_names));
+        saved_scopes = malloc(saved_locals * sizeof(*saved_scopes));
+        if (!saved_bindings || !saved_names || !saved_scopes)
+            cf_die(0, "out of memory in synth inline");
+        memcpy(saved_bindings, s_locals, saved_locals * sizeof(*saved_bindings));
+        memcpy(saved_names, s_local_names, saved_locals * sizeof(*saved_names));
+        memcpy(saved_scopes, s_local_scope, saved_locals * sizeof(*saved_scopes));
+    }
+    s_local_count = 0;
+    sync_local_index(0);
+
+    uint32_t exp_start = g_cf.node_count;
+    uint32_t end_lbl = alloc_label();
+    bool rfp = ty_is_float(cal->ret_type);
+    uint16_t result_slot = cf_add_core_slot(s_cur_core, (FlopSlot){
+        .is_fp = rfp, .is_f32 = cal->ret_type.base == TY_F32});
+    cf_flop_count(s_cur_core, rfp);
+    write_flop(result_slot, rfp
+        ? (cal->ret_type.base == TY_F32 ? emit_const_f32(0) : emit_const_f64(0))
+        : emit_const_int(0));
+
+    s_inline_depth = saved_depth + 1;
+    s_inline_end_lbl = end_lbl;
+    s_inline_result_slot = result_slot;
+    s_inline_ret_type = cal->ret_type;
+    s_scope_current = ++s_scope_next;
+    {
+        /* The result flop needs a local entry or flush_dirty_flops (which
+         * scans locals) would never emit its OP_FFLOP_WR. */
+        LocalVar *rlv = push_local(CF_STR_LIT("\001cf_inline_result"));
+        rlv->type = cal->ret_type;
+        rlv->global_idx = -1;
+        rlv->on_stack = 0;
+        rlv->slot = result_slot;
+    }
+    for (uint8_t p = 0; p < cal->num_params; p++) {
+        CType pty = g_cf.param_types[cal->param_offset + p];
+        CfStr pname = g_cf.body_params[cal->body_param_offset + p].name;
+        LocalVar *lv = push_local(pname);
+        lv->type = pty;
+        lv->global_idx = -1;
+        if (param_escaped[p] || atomic_object(pty) || cf_volatile_qualified(pty) ||
+            ty_is_struct(pty)) {
+            /* Struct params are stack-backed (as in standalone synth) so
+             * member access sees an LV_MEM object, not a flop scalar. */
+            uint32_t off = reserve_local_storage(pty, 0);
+            lv->on_stack = 1;
+            lv->stack_off = off;
+            uint16_t sa = emit_node(OP_STACK_ADDR, FLAG_PURE, 0,
+                                    WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)off);
+            LVal slv = { LV_MEM, 0, sa, WIRE_NONE, 0, 0, pty };
+            emit_mem_store(slv, args[p]);
+        } else {
+            bool is_fp = ty_is_float(pty);
+            uint16_t slot = cf_add_core_slot(s_cur_core, (FlopSlot){
+                .is_fp = is_fp, .is_f32 = pty.base == TY_F32});
+            cf_flop_count(s_cur_core, is_fp);
+            lv->on_stack = 0;
+            lv->slot = slot;
+            write_flop(slot, args[p]);
+        }
+    }
+    /* Callee goto labels are scoped to the callee, not the caller. */
+    s_user_lbl_base = s_user_lbl_count;
+    cf_token_pos = fb->body_tok;
+    synth_block_in_scope(NULL, true);
+    for (uint32_t ul = saved_lbl_count; ul < s_user_lbl_count; ul++) {
+        UserLabel *label = &s_user_lbls[ul];
+        if (!label->def_node)
+            cf_die(0, "undefined goto label '%.*s' in function '%s'",
+                   CF_STR_FMT(label->name), cal->name);
+        g_cf.nodes[label->def_node - 1].aux = label->address_taken;
+    }
+    emit_label(end_lbl);
+    uint16_t rw = read_flop(result_slot);
+    if (pure_cacheable)
+        cf_pure_call_cache_store(cid, result_slot);
+    /* Record result-flop constancy over the expansion segment (every
+     * write to the result slot must agree) for param-const tracking. */
+    {
+        bool all_const = true, have = false;
+        int64_t cv = 0;
+        for (uint32_t ni = exp_start; ni < g_cf.node_count; ni++) {
+            Node *n = &g_cf.nodes[ni];
+            if (n->op != OP_FFLOP_WR || n->imm != (int32_t)result_slot) continue;
+            int64_t v = 0;
+            bool ok = synth_const_wire_value(n->in0, &v, 0);
+            if (!ok && n->in0 != WIRE_NONE && g_cf.nodes[n->in0].op == OP_FFLOP_RD) {
+                int32_t rslot = g_cf.nodes[n->in0].imm;
+                for (uint32_t ei2 = 0; ei2 < g_cf.inl_result_const_count; ei2++)
+                    if (g_cf.inl_result_consts[ei2].core_id == s_cur_core_id &&
+                        g_cf.inl_result_consts[ei2].slot == (uint16_t)rslot) {
+                        ok = true;
+                        v = g_cf.inl_result_consts[ei2].val;
+                        break;
+                    }
+            }
+            if (!ok) { all_const = false; break; }
+            if (!have) { have = true; cv = v; }
+            else if (v != cv) { all_const = false; break; }
+        }
+        if (all_const && have && !ty_is_float(cal->ret_type)) {
+            if (g_cf.inl_result_const_count == g_cf.inl_result_const_cap) {
+                uint32_t nc = g_cf.inl_result_const_cap ? g_cf.inl_result_const_cap * 2 : 64;
+                CfInlResultConst *na = realloc(g_cf.inl_result_consts, nc * sizeof(*na));
+                if (!na) cf_die(0, "out of memory in inline result tracking");
+                g_cf.inl_result_consts = na;
+                g_cf.inl_result_const_cap = nc;
+            }
+            CfInlResultConst *e = &g_cf.inl_result_consts[g_cf.inl_result_const_count++];
+            e->core_id = s_cur_core_id;
+            e->slot = result_slot;
+            e->val = cv;
+        }
+    }
+
+    s_inline_depth = saved_depth;
+    s_inline_end_lbl = saved_end;
+    s_inline_result_slot = saved_result;
+    s_inline_ret_type = saved_ret;
+    s_user_lbl_count = saved_lbl_count;
+    s_user_lbl_base = saved_lbl_base;
+    for (uint32_t ei = saved_esc; ei < s_escaped_count; ei++)
+        s_escaped_index[s_escaped_buckets[ei]] = 0;
+    s_escaped_count = saved_esc;
+    /* The index still describes callee bindings: drop it entirely before
+     * restoring caller rows, then rebuild it for the restored count
+     * (a plain sync(saved) would leave low caller bindings unindexed). */
+    sync_local_index(0);
+    if (saved_locals) {
+        memcpy(s_locals, saved_bindings, saved_locals * sizeof(*saved_bindings));
+        memcpy(s_local_names, saved_names, saved_locals * sizeof(*saved_names));
+        memcpy(s_local_scope, saved_scopes, saved_locals * sizeof(*saved_scopes));
+    }
+    free(saved_bindings);
+    free(saved_names);
+    free(saved_scopes);
+    s_local_count = saved_locals;
+    sync_local_index(saved_locals);
+    s_scope_current = saved_scope;
+    restore_var_cache(saved_vars);
+    cf_token_pos = saved_tok;
+    cal->synth_inlined = true;
+    *out = (ExprVal){rw, cal->ret_type};
+    return true;
+}
+
+/* Constant value of a synthesized wire, evaluating simple unary/binary
+ * folds through COPY chains (used to skip dead arms of constant `if`s,
+ * where the condition is typically `!IS_ENABLED(...)` — an LNOT of a
+ * constant rather than a bare OP_CONST). */
+bool synth_const_wire_value(uint16_t w, int64_t *out, int depth) {
+    if (w == WIRE_NONE || depth > 8) return false;
+    const Node *n = &g_cf.nodes[w];
+    if (n->flags & FLAG_FLOAT) return false;
+    int64_t a = 0, b = 0;
+    switch (n->op) {
+    case OP_CONST:
+        *out = g_cf.consts[n->imm];
+        return true;
+    case OP_COPY:
+        return synth_const_wire_value(n->in0, out, depth + 1);
+    case OP_LNOT:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        *out = (a == 0);
+        return true;
+    case OP_BITNOT:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        *out = ~a;
+        return true;
+    case OP_NEG:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        *out = (int64_t)(0 - (uint64_t)a);
+        return true;
+    case OP_UXTB: case OP_UXTH: case OP_UXTW: case OP_SXTB: case OP_SXTH: case OP_SXTW:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        *out = n->op == OP_UXTB ? (a & 0xFF) : n->op == OP_UXTH ? (a & 0xFFFF) :
+               n->op == OP_UXTW ? (a & 0xFFFFFFFFLL) : n->op == OP_SXTB ? (int64_t)(int8_t)a :
+               n->op == OP_SXTH ? (int64_t)(int16_t)a : (int64_t)(int32_t)a;
+        return true;
+    case OP_AND: case OP_OR: case OP_XOR: case OP_ADD: case OP_SUB: case OP_MUL:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        if (!synth_const_wire_value(n->in1, &b, depth + 1)) return false;
+        *out = n->op == OP_AND ? (a & b) : n->op == OP_OR ? (a | b) :
+               n->op == OP_XOR ? (a ^ b) : n->op == OP_ADD ? a + b :
+               n->op == OP_SUB ? a - b : a * b;
+        return true;
+    case OP_CMP:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        if (!synth_const_wire_value(n->in1, &b, depth + 1)) return false;
+        switch (n->aux) {
+        case CC_EQ: *out = (a == b); return true;
+        case CC_NE: *out = (a != b); return true;
+        case CC_LT: *out = (a <  b); return true;
+        case CC_LE: *out = (a <= b); return true;
+        case CC_GT: *out = (a >  b); return true;
+        case CC_GE: *out = (a >= b); return true;
+        case CC_LO: *out = ((uint64_t)a <  (uint64_t)b); return true;
+        case CC_LS: *out = ((uint64_t)a <= (uint64_t)b); return true;
+        case CC_HI: *out = ((uint64_t)a >  (uint64_t)b); return true;
+        case CC_HS: *out = ((uint64_t)a >= (uint64_t)b); return true;
+        default: return false;
+        }
+    case OP_CMP_IMM:
+        if (!synth_const_wire_value(n->in0, &a, depth + 1)) return false;
+        b = n->imm;
+        switch (n->aux) {
+        case CC_EQ: *out = (a == b); return true;
+        case CC_NE: *out = (a != b); return true;
+        case CC_LT: *out = (a <  b); return true;
+        case CC_LE: *out = (a <= b); return true;
+        case CC_GT: *out = (a >  b); return true;
+        case CC_GE: *out = (a >= b); return true;
+        case CC_LO: *out = ((uint64_t)a <  (uint64_t)b); return true;
+        case CC_LS: *out = ((uint64_t)a <= (uint64_t)b); return true;
+        case CC_HI: *out = ((uint64_t)a >  (uint64_t)b); return true;
+        case CC_HS: *out = ((uint64_t)a >= (uint64_t)b); return true;
+        default: return false;
+        }
+    default:
+        return false;
+    }
+}
+
 static void synth_stmt_value(ExprVal *value) {
+    if (s_inline_depth == 0) {
+        s_pure_stmt_seq++;
+        s_pure_stmt_start = g_cf.node_count;
+    }
     if (CF_DEBUG) cf_debug_at(cf_token_pos, cur_line());
     CF_CHECK_STACK();
     uint16_t k = peek_kind();
     if (k == TOK_KW_CASE || k == TOK_KW_DEFAULT) {
+        /* A true Duff entry jumps into a loop/if body nested inside the
+         * switch.  A plain switch inside a loop or if arm (case depth ==
+         * switch-entry depth, plus the switch's own frame) is ordinary
+         * structured code and must not be tagged. */
+        if (s_switch_body && s_cur_core && s_inline_depth == 0 &&
+            (s_loop_sp > s_switch_body->loop_sp_at + 1 ||
+             s_if_arm_depth > s_switch_body->if_depth_at))
+            s_cur_core->duff_label = true;
         do {
             if (!s_switch_body || s_switch_body->next == s_switch_body->end ||
                 s_switch_labels[s_switch_body->next].token != cf_token_pos)
@@ -363,7 +823,8 @@ static void synth_stmt_value(ExprVal *value) {
             k = peek_kind();
         } while (k == TOK_KW_CASE || k == TOK_KW_DEFAULT);
         if (k == TOK_RBRACE) return;
-        if (cf_is_type_start(cf_token_pos)) { synth_local_decl(); return; }
+        if (cf_is_type_start(cf_token_pos) ||
+            tok_is_ident_eq(cur_tok(), CF_STR_LIT("__label__"))) { synth_local_decl(); return; }
     }
 
     /* The break/continue stacks are fixed at 32 entries and none of the eight
@@ -393,8 +854,12 @@ static void synth_stmt_value(ExprVal *value) {
         tok_is_ident_eq(cur_tok(), CF_STR_LIT("__asm")) ||
         (tok_is_ident_eq(cur_tok(), CF_STR_LIT("asm")) &&
          (next->kind == TOK_LPAREN || next->kind == TOK_KW_VOLATILE ||
+          next->kind == TOK_KW_GOTO || next->kind == TOK_KW_INLINE ||
           tok_is_ident_eq(next, CF_STR_LIT("__volatile__")) ||
-          tok_is_ident_eq(next, CF_STR_LIT("__volatile"))))) {
+          tok_is_ident_eq(next, CF_STR_LIT("__volatile")) ||
+          tok_is_ident_eq(next, CF_STR_LIT("__inline__")) ||
+          tok_is_ident_eq(next, CF_STR_LIT("__inline")) ||
+          tok_is_ident_eq(next, CF_STR_LIT("inline"))))) {
         synth_inline_asm();
         return;
     }
@@ -410,7 +875,9 @@ static void synth_stmt_value(ExprVal *value) {
         ul->def_node = g_cf.node_count + 1;
         emit_label(ul->lbl_id);
         if (peek_kind() != TOK_RBRACE && peek_kind() != TOK_EOF) {
-            synth_stmt();
+            /* Propagate the block value: `__out: __ret;` at the end of a
+             * statement expression must deliver __ret as its result. */
+            synth_stmt_value(value);
         }
         return;
     }
@@ -442,6 +909,19 @@ static void synth_stmt_value(ExprVal *value) {
     /* return [expr]; (with automatic O(1) self-tail-call optimization!) */
     if (k == TOK_KW_RETURN) {
         cf_token_pos++;
+        if (s_inline_depth) {
+            if (peek_kind() != TOK_SEMI) {
+                ExprVal rv = synth_expr();
+                expect_tok(TOK_SEMI, "';' after return");
+                uint16_t rw = convert_value(rv.wire, rv.type, s_inline_ret_type);
+                write_flop(s_inline_result_slot, rw);
+            } else {
+                cf_token_pos++;
+            }
+            flush_and_invalidate_flops();
+            emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)s_inline_end_lbl);
+            return;
+        }
         if (peek_kind() == TOK_SEMI) {
             cf_token_pos++;
             flush_and_invalidate_flops();
@@ -479,6 +959,7 @@ static void synth_stmt_value(ExprVal *value) {
 
     /* if (cond) stmt [else stmt] */
     if (k == TOK_KW_IF) {
+        s_if_arm_depth++;
         cf_token_pos++;
         expect_tok(TOK_LPAREN, "'(' after if");
         uint32_t lbl_else, lbl_end;
@@ -491,23 +972,79 @@ static void synth_stmt_value(ExprVal *value) {
             ExprVal cond = synth_expr();
             expect_tok(TOK_RPAREN, "')' after if condition");
             uint16_t cw = to_bool_wire(cond);
+            /* Constant condition (sizeof, __builtin_types_compatible_p,
+             * IS_ENABLED): synthesize only the taken arm and token-skip
+             * the dead one, matching frontend constant folding.  Without
+             * this, dead arms emit writes to result flops (and calls to
+             * trap symbols) that later passes cannot prove unreachable
+             * across the resulting merge (e.g. check_la57_support). */
+            {
+                int64_t cval = 0;
+                if (synth_const_wire_value(cw, &cval, 0)) {
+                    bool taken = cval != 0;
+                    /* Never skip a dead arm that defines a label: live
+                     * code may goto into it (`if (0) { undo: ... }`). */
+                    uint32_t dead_lo = 0, dead_hi = 0;
+                    if (taken) {
+                        uint32_t e = skip_for_body_stmt(cf_token_pos);
+                        if (e && g_cf.tokens[e].kind == TOK_KW_ELSE) {
+                            dead_lo = e + 1;
+                            dead_hi = skip_for_body_stmt(dead_lo);
+                        }
+                    } else {
+                        dead_lo = cf_token_pos;
+                        dead_hi = skip_for_body_stmt(dead_lo);
+                    }
+                    bool dead_has_label = false;
+                    for (uint32_t p = dead_lo; dead_hi && p + 1 < dead_hi; p++)
+                        if (g_cf.tokens[p].kind == TOK_IDENT &&
+                            g_cf.tokens[p + 1].kind == TOK_COLON) {
+                            dead_has_label = true;
+                            break;
+                        }
+                    if (!dead_has_label) {
+                        if (taken) {
+                            s_if_body_depth++; synth_stmt(); s_if_body_depth--;
+                            flush_and_invalidate_flops();
+                            if (peek_kind() == TOK_KW_ELSE) {
+                                cf_token_pos++;
+                                uint32_t e = skip_for_body_stmt(cf_token_pos);
+                                if (!e) cf_die((int)cur_line(), "expected statement after else");
+                                cf_token_pos = e;
+                            }
+                        } else {
+                            uint32_t e = skip_for_body_stmt(cf_token_pos);
+                            if (!e) cf_die((int)cur_line(), "expected statement after if");
+                            cf_token_pos = e;
+                            if (peek_kind() == TOK_KW_ELSE) {
+                                cf_token_pos++;
+                                s_if_body_depth++; synth_stmt(); s_if_body_depth--;
+                                flush_and_invalidate_flops();
+                            }
+                        }
+                        s_if_arm_depth--;
+                        return;
+                    }
+                }
+            }
             lbl_else = alloc_label();
             lbl_end = alloc_label();
             emit_cond_branch(OP_BRZ, cw, lbl_else);
         }
 
-        synth_stmt();
+        s_if_body_depth++; synth_stmt(); s_if_body_depth--;
         flush_and_invalidate_flops();
 
         if (peek_kind() == TOK_KW_ELSE) {
             cf_token_pos++;
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)lbl_end);
             emit_label(lbl_else);
-            synth_stmt();
+            s_if_body_depth++; synth_stmt(); s_if_body_depth--;
             emit_block_label(lbl_end);
         } else {
             emit_label(lbl_else);
         }
+        s_if_arm_depth--;
         return;
     }
 
@@ -1577,6 +2114,11 @@ generic_for: ;
                 uint32_t next = close ? skip_for_body_stmt(close + 1) : 0;
                 if (!next) cf_die((int)g_cf.tokens[p].line, "unterminated nested switch");
                 p = next;
+            } else if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("_Generic"))) {
+                /* A _Generic association list carries its own `default:`;
+                 * it is not a switch label. */
+                uint32_t close = paren_group_close(p + 1);
+                p = close ? close + 1 : p + 1;
             } else if (tk == TOK_KW_CASE || tk == TOK_KW_DEFAULT) {
                 uint32_t label = alloc_label();
                 cf_token_pos = p + 1;
@@ -1692,6 +2234,9 @@ generic_for: ;
                     uint32_t next = close ? skip_for_body_stmt(close + 1) : 0;
                     if (!next) break;
                     p = next;
+                } else if (tok_is_ident_eq(&g_cf.tokens[p], CF_STR_LIT("_Generic"))) {
+                    uint32_t close = paren_group_close(p + 1);
+                    p = close ? close + 1 : p + 1;
                 } else if (tk == TOK_KW_CASE || tk == TOK_KW_DEFAULT) {
                     uint32_t label = alloc_label();
                     cf_token_pos = p + 1;
@@ -1743,7 +2288,7 @@ generic_for: ;
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)default_label);
         }
 
-        SwitchBody labels = {first, s_switch_label_count};
+        SwitchBody labels = {first, s_switch_label_count, s_loop_sp, s_if_arm_depth};
         SwitchBody *outer = s_switch_body;
         s_switch_body = &labels;
         s_break_lbl[s_loop_sp] = end_label;

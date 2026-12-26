@@ -112,6 +112,12 @@ bool cf_object_write_globals(void *ctx, const CfObjectGlobals *writer) {
             do {
                 const GlobalInit *init = ordered[next++];
                 uint32_t width = cf_mem_width(init->mem_kind);
+                /* A pointer initializer may span the word window (packed
+                 * structs, e.g. desc_ptr.address): extend the window to
+                 * cover it.  Value initializers are pre-split to fit. */
+                if (init->sym_kind != INIT_VALUE && init->sym_kind != INIT_MASKED_BYTE &&
+                    init->data_off + width > stop)
+                    stop = init->data_off + width;
                 if (init->data_off < off || width > stop - init->data_off) {
                     fprintf(stderr, "cfabric: invalid initializer layout for '%s'\n", var->name);
                     free(objects);

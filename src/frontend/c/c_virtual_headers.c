@@ -1947,6 +1947,19 @@ static void inject_complex_header(void) {
 }
 
 bool cf_pp_inject_virtual_header(CfStr hdr) {
+    if (g_cf.no_stdinc) {
+        /* -nostdinc (kernel builds): only the compiler-provided freestanding
+         * headers GCC ships internally remain available. Hosted headers
+         * (stdio/string/math/...) must come from the project's -I paths. */
+        static const char *const freestanding[] = {
+            "stddef.h", "stdbool.h", "stdarg.h", "stdint.h", "limits.h",
+            "float.h", "stdalign.h", "stdnoreturn.h",
+        };
+        bool allowed = false;
+        for (size_t i = 0; i < sizeof(freestanding) / sizeof(freestanding[0]); i++)
+            if (cf_str_eq(hdr, cf_str_cstr(freestanding[i]))) allowed = true;
+        if (!allowed) return false;
+    }
     if (cf_str_eq(hdr, CF_STR_LIT("memory.h")))
         return cf_pp_inject_virtual_header(CF_STR_LIT("string.h"));
     if (cf_str_eq(hdr, CF_STR_LIT("complex.h"))) {

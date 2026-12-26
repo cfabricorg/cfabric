@@ -334,7 +334,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     if (!exp_name || !exp_is_code || !exp_is_tls || !exp_core || !exp_global) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
-        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (!core->is_defined || core->is_static || core->extern_inline || core->jit_offset >= g_cf.jit_len) continue;
         if (!strncmp(core->name, "__cf_", 5)) continue;
         if (core->visibility == VIS_HIDDEN || core->visibility == VIS_INTERNAL) continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", core->name);
@@ -1008,7 +1008,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     if (!exp_name || !exp_is_code || !exp_is_tls || !exp_core || !exp_global) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
-        if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+        if (!core->is_defined || core->is_static || core->extern_inline || core->jit_offset >= g_cf.jit_len) continue;
         if (!strncmp(core->name, "__cf_", 5)) continue;
         if (core->visibility == VIS_HIDDEN || core->visibility == VIS_INTERNAL) continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", core->name);

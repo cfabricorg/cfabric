@@ -373,8 +373,8 @@ int cf_coff_x64_write(const char *path) {
         }
         char local[32];
         snprintf(local, sizeof(local), "__cf_s_%u", id);
-        core_symbols[id] = coff_binding(&obj, core->is_static ? local : core->name, offset,
-                                      (uint16_t)(section + 1), 0x20, core->is_static, core->weak);
+        core_symbols[id] = coff_binding(&obj, (core->is_static || core->extern_inline) ? local : core->name, offset,
+                                      (uint16_t)(section + 1), 0x20, (uint8_t)(core->is_static || core->extern_inline), core->weak);
     }
     free(defined);
     for (uint32_t i = 0; i < g_cf.global_count; i++) {

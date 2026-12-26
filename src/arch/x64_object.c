@@ -36,6 +36,7 @@ typedef struct {
     uint8_t  width;
     uint8_t  init_kind;
     uint8_t  is_var, literal;
+    uint8_t  pc_rel;
     uint32_t target;
     int64_t  addend;
     char    *name;
@@ -135,8 +136,8 @@ static void x64d_pointer(void *ctx, const GlobalInit *init) {
     x64_need(d, d->cursor + width);
     d->ptrs = x64grow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
     d->ptrs[d->nptr++] = (X64Ptr){d->cursor, 0, (uint8_t)width,
-                                  (uint8_t)init->sym_kind, 0, 0, init->sym_id,
-                                  init->val, NULL};
+                                  (uint8_t)init->sym_kind, 0, 0, init->pc_rel,
+                                  init->sym_id, init->val, NULL};
     d->cursor += width;
 }
 static void x64d_static_bss(void *ctx, uint32_t size) { (void)ctx; (void)size; }
@@ -1800,18 +1801,93 @@ enum {
     X_COUNT
 };
 
+/* A named ELF section from __attribute__((section("..."))). The default
+ * .text/.data stay on the single-blob fast path; anything sectioned gets
+ * its own alloc section (copied core ranges for text, its own data build)
+ * plus a .rela<name> section. */
+typedef struct {
+    const char *name;        /* into the frontend string pool */
+    char *rela_name;         /* malloc'd ".rela" + name */
+    unsigned idx, rela_idx;  /* ELF section indices */
+    bool exec, writable, is_bss;
+    X64DataBuild build;      /* data sections */
+    uint8_t *text;           /* text sections: copied core bytes */
+    uint32_t text_size, text_cap, align, cursor, nreloc, reloc_cursor;
+    uint32_t nreloc_base;    /* object-ref reloc count before asmsec additions */
+} X64CustomSec;
+
 typedef struct {
     Elf64_Sym *symbols;
-    uint32_t nsym, first_global, *cores, *globals, *externs;
+    uint32_t nsym, sym_cap, first_global, *cores, *globals, *externs;
     uint8_t *strings;
     uint32_t length, capacity;
     X64DataBuild data, tls, tbss, *current;
     uint32_t data_align, tls_align, tbss_align;
+    X64CustomSec *custom;
+    uint32_t ncustom, custom_cap;
+    uint32_t *core_secidx, *core_secoff, *core_custom;   /* per core */
+    uint32_t *glob_secidx, *glob_secoff, *glob_custom;   /* per global */
+    uint32_t *core_order, core_order_count;              /* cores sorted by jit_offset */
+    uint32_t *glob_order, glob_order_count;              /* globals sorted by data_off */
+    uint32_t text_relocs_default;
 } X64ElfObject;
+
+static X64CustomSec *x64elf_custom(X64ElfObject *obj, const char *name, bool exec) {
+    for (uint32_t i = 0; i < obj->ncustom; i++)
+        if (obj->custom[i].exec == exec && !strcmp(obj->custom[i].name, name))
+            return &obj->custom[i];
+    obj->custom = x64grow(obj->custom, &obj->custom_cap, obj->ncustom + 1, sizeof(*obj->custom));
+    X64CustomSec *cs = &obj->custom[obj->ncustom++];
+    memset(cs, 0, sizeof(*cs));
+    cs->name = name;
+    cs->exec = exec;
+    cs->is_bss = !exec;
+    cs->idx = X_COUNT + obj->ncustom - 1;
+    size_t len = strlen("rela") + strlen(name) + 2;
+    cs->rela_name = malloc(len);
+    if (!cs->rela_name) cf_die(0, "out of memory");
+    snprintf(cs->rela_name, len, ".rela%s", name);
+    return cs;
+}
+
+/* The defined core whose emitted range [jit_offset, next core) holds a
+ * jit_buf offset, or UINT32_MAX. core_order is sorted by jit_offset. */
+static uint32_t x64elf_core_at_offset(const X64ElfObject *obj, uint32_t off) {
+    uint32_t lo = 0, hi = obj->core_order_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (g_cf.cores[obj->core_order[mid]].jit_offset <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? obj->core_order[lo - 1] : UINT32_MAX;
+}
+
+/* The global whose storage [data_off, data_off+byte_size) holds a data_off
+ * target (or the last global at or before it, for end-of-object pointers). */
+static uint32_t x64elf_global_at_offset(const X64ElfObject *obj, uint32_t off) {
+    uint32_t lo = 0, hi = obj->glob_order_count;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (g_cf.globals[obj->glob_order[mid]].data_off <= off) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return UINT32_MAX;
+    uint32_t id = obj->glob_order[lo - 1];
+    const GlobalVar *v = &g_cf.globals[id];
+    if (off < v->data_off + v->byte_size || lo == obj->glob_order_count) return id;
+    return id;
+}
 
 static uint32_t x64elf_symbol(X64ElfObject *obj, const char *name, unsigned section,
                               unsigned binding, unsigned type, unsigned visibility,
                               uint32_t value, uint32_t size) {
+    if (obj->nsym >= obj->sym_cap) {
+        uint32_t cap = obj->sym_cap ? obj->sym_cap * 2 : 256;
+        Elf64_Sym *syms = realloc(obj->symbols, cap * sizeof(*syms));
+        if (!syms) cf_die(0, "cannot grow x86-64 symbol table");
+        obj->symbols = syms;
+        obj->sym_cap = cap;
+    }
     uint32_t id = obj->nsym++;
     Elf64_Sym *s = &obj->symbols[id];
     if (name)
@@ -1832,7 +1908,9 @@ static uint32_t x64elf_extern(X64ElfObject *obj, uint32_t id) {
     if (obj->externs[id]) return obj->externs[id];
     const ExternFn *ef = &g_cf.externs[id];
     const char *name = x64_extern_name(ef);
-    for (uint32_t i = obj->first_global; i < obj->nsym; i++)
+    /* Scan locals too: a TU-local definition (e.g. an inline-asm label)
+     * satisfies the extern reference within this object. */
+    for (uint32_t i = 1; i < obj->nsym; i++)
         if (!strcmp((const char *)obj->strings + obj->symbols[i].st_name, name))
             return obj->externs[id] = i;
     return obj->externs[id] = x64elf_symbol(obj, name, SHN_UNDEF,
@@ -1860,6 +1938,13 @@ static void x64elf_begin(void *ctx, const GlobalVar *var, bool initialized) {
             obj->symbols[obj->globals[id]].st_shndx = X_TBSS;
             obj->symbols[obj->globals[id]].st_value = obj->tbss.cursor;
         }
+    } else if (obj->glob_custom && obj->glob_custom[var - g_cf.globals]) {
+        uint32_t id = (uint32_t)(var - g_cf.globals);
+        X64CustomSec *cs = &obj->custom[obj->glob_custom[id] - 1];
+        obj->current = &cs->build;
+        obj->current->skip = false;
+        obj->current->cursor = obj->glob_secoff[id];
+        x64_need(obj->current, obj->current->cursor);
     } else {
         obj->current = &obj->data;
         if (align > obj->data_align) obj->data_align = align;
@@ -1883,37 +1968,113 @@ static void x64elf_data_relocs(X64ElfObject *obj, const X64DataBuild *d, Elf64_R
         uint32_t sym = 0;
         int64_t addend = p->addend;
         switch (p->init_kind) {
-        case INIT_CORE:   sym = obj->cores[p->target]; break;
+        case INIT_CORE:
+            sym = obj->cores[p->target];
+            if (!sym && !g_cf.cores[p->target].is_defined) {
+                const char *nm = g_cf.cores[p->target].name;
+                for (uint32_t i = 0; i < g_cf.extern_count && !sym; i++)
+                    if (!strcmp(x64_extern_name(&g_cf.externs[i]), nm))
+                        sym = x64elf_extern(obj, i);
+                if (!sym)
+                    sym = x64elf_symbol(obj, nm, SHN_UNDEF, STB_GLOBAL,
+                                        STT_FUNC, VIS_DEFAULT, 0, 0);
+            }
+            break;
         case INIT_GLOBAL: sym = obj->globals[cf_global_definition(p->target)]; break;
         case INIT_EXTERN: sym = x64elf_extern(obj, p->target); break;
         case INIT_STRING: sym = X_RODATA; break;
-        case INIT_LABEL:  sym = X_TEXT; addend += cf_x64_label_offset(p->target); break;
+        case INIT_LABEL: {
+            uint32_t loff = cf_x64_label_offset(p->target);
+            uint32_t core = x64elf_core_at_offset(obj, loff);
+            if (core == UINT32_MAX) cf_die(0, "computed-goto label outside any function");
+            if (obj->core_custom[core]) {
+                sym = obj->core_secidx[core];
+                addend += (int64_t)(obj->core_secoff[core] +
+                                    (loff - g_cf.cores[core].jit_offset));
+            } else {
+                sym = X_TEXT;
+                addend += loff;
+            }
+            break;
+        }
         }
         if (!sym) cf_die(0, "missing x86-64 initializer symbol");
         /* RELA carries the addend, including offsets of computed-goto labels. */
-        unsigned type = p->width == 4 ? R_X86_64_32 : R_X86_64_64;
+        unsigned type = p->pc_rel ? (p->width == 4 ? R_X86_64_PC32 : R_X86_64_PC64)
+                                  : p->width == 4 ? R_X86_64_32 : R_X86_64_64;
         rel[i] = (Elf64_Rela){p->off, ELF64_R_INFO(sym, type), addend};
     }
 }
 
-static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *text, Elf64_Rela *rel) {
+/* Count text relocations per destination section (default .text plus one
+ * per named text section) so their .rela sections can be sized. */
+static uint32_t x64elf_count_text_relocs(X64ElfObject *obj) {
+    uint32_t def = 0;
+    for (size_t i = 0; i < cf_object_ref_count(); i++) {
+        enum CfObjectTarget kind;
+        uint32_t off, target;
+        cf_object_ref_get(i, &off, &kind, &target, NULL);
+        if ((uint64_t)off + 7 > g_cf.jit_len) cf_die(0, "invalid x86-64 text relocation");
+        uint32_t core = x64elf_core_at_offset(obj, off);
+        if (core == UINT32_MAX) cf_die(0, "x86-64 text relocation outside any function");
+        if (obj->core_custom[core]) obj->custom[obj->core_custom[core] - 1].nreloc++;
+        else def++;
+    }
+    return def;
+}
+
+static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *file, CfElfSectionInfo *sec) {
+    uint32_t def_cursor = 0;
+    for (uint32_t i = 0; i < obj->ncustom; i++) obj->custom[i].reloc_cursor = 0;
     for (size_t i = 0; i < cf_object_ref_count(); i++) {
         enum CfObjectTarget kind;
         uint32_t off, target, sym = 0, type = R_X86_64_PC32;
         int64_t addend = -4;
         cf_object_ref_get(i, &off, &kind, &target, NULL);
         if ((uint64_t)off + 7 > g_cf.jit_len) cf_die(0, "invalid x86-64 text relocation");
+        uint32_t src_core = x64elf_core_at_offset(obj, off);
+        if (src_core == UINT32_MAX) cf_die(0, "x86-64 text relocation outside any function");
+        X64CustomSec *dest = obj->core_custom[src_core]
+            ? &obj->custom[obj->core_custom[src_core] - 1] : NULL;
+        uint32_t map_off = dest ? obj->core_secoff[src_core] + (off - g_cf.cores[src_core].jit_offset)
+                                : off;
         switch (kind) {
         case CF_OBJ_CORE:
-            if (cf_preemptible_function(&g_cf.cores[target])) {
+            if (!g_cf.cores[target].is_defined) {
+                /* Declared-but-not-defined placeholder core (e.g. an
+                 * extern function's address taken): resolve by name as
+                 * an extern instead of a bogus .text-relative addend. */
+                const char *nm = g_cf.cores[target].name;
+                for (uint32_t i = 0; i < g_cf.extern_count && !sym; i++)
+                    if (!strcmp(x64_extern_name(&g_cf.externs[i]), nm))
+                        sym = x64elf_extern(obj, i);
+                if (!sym)
+                    sym = x64elf_symbol(obj, nm, SHN_UNDEF, STB_GLOBAL,
+                                        STT_FUNC, VIS_DEFAULT, 0, 0);
+                type = R_X86_64_GOTPCREL;
+            } else if (cf_preemptible_function(&g_cf.cores[target])) {
                 sym = obj->cores[target];
                 type = R_X86_64_GOTPCREL;
+            } else if (obj->core_custom[target]) {
+                sym = obj->core_secidx[target];
+                addend += obj->core_secoff[target];
             } else {
                 sym = X_TEXT;
                 addend += g_cf.cores[target].jit_offset;
             }
             break;
-        case CF_OBJ_GLOBAL: sym = X_DATA; addend += target; break;
+        case CF_OBJ_GLOBAL: {
+            uint32_t gid = x64elf_global_at_offset(obj, target);
+            if (gid == UINT32_MAX) cf_die(0, "x86-64 global relocation outside any object");
+            if (obj->glob_custom[gid]) {
+                sym = obj->glob_secidx[gid];
+                addend += obj->glob_secoff[gid] + (target - g_cf.globals[gid].data_off);
+            } else {
+                sym = X_DATA;
+                addend += target;
+            }
+            break;
+        }
         case CF_OBJ_STRING: sym = X_RODATA; addend += target; break;
         case CF_OBJ_EXTERN:
             sym = x64elf_extern(obj, target);
@@ -1945,17 +2106,142 @@ static void x64elf_text_relocs(X64ElfObject *obj, uint8_t *text, Elf64_Rela *rel
             break;
         }
         if (!sym) cf_die(0, "missing x86-64 symbol at text offset %u", off);
+        uint8_t *text = file + sec[dest ? dest->idx : X_TEXT].offset;
+        Elf64_Rela *rel = (Elf64_Rela *)(file + sec[dest ? dest->rela_idx : X_RELA_TEXT].offset) +
+                          (dest ? dest->reloc_cursor++ : def_cursor++);
         /* A GOT slot holds the address. Load it with MOV instead of LEA. */
         if (type == R_X86_64_GOTPCREL || type == R_X86_64_GOTTPOFF)
-            text[off + 1] = 0x8b;
-        rel[i] = (Elf64_Rela){off + 3, ELF64_R_INFO(sym, type), addend};
+            text[map_off + 1] = 0x8b;
+        *rel = (Elf64_Rela){map_off + 3, ELF64_R_INFO(sym, type), addend};
     }
+}
+
+static int x64elf_cmp_core_id(const void *a, const void *b) {
+    uint32_t ia = *(const uint32_t *)a, ib = *(const uint32_t *)b;
+    uint32_t oa = g_cf.cores[ia].jit_offset, ob = g_cf.cores[ib].jit_offset;
+    return (oa > ob) - (oa < ob);
+}
+
+static int x64elf_cmp_glob_id(const void *a, const void *b) {
+    uint32_t ia = *(const uint32_t *)a, ib = *(const uint32_t *)b;
+    uint32_t oa = g_cf.globals[ia].data_off, ob = g_cf.globals[ib].data_off;
+    return (oa > ob) - (oa < ob);
 }
 
 int cf_x64_write_elf_object(const char *path) {
     X64ElfObject obj = {.nsym = 1, .data_align = 8, .tls_align = 1, .tbss_align = 1};
+    CfElfSectionInfo *sec = NULL;
+    obj.core_secidx = calloc(g_cf.core_count ? g_cf.core_count : 1, sizeof(uint32_t));
+    obj.core_secoff = calloc(g_cf.core_count ? g_cf.core_count : 1, sizeof(uint32_t));
+    obj.core_custom = calloc(g_cf.core_count ? g_cf.core_count : 1, sizeof(uint32_t));
+    obj.glob_secidx = calloc(g_cf.global_count ? g_cf.global_count : 1, sizeof(uint32_t));
+    obj.glob_secoff = calloc(g_cf.global_count ? g_cf.global_count : 1, sizeof(uint32_t));
+    obj.glob_custom = calloc(g_cf.global_count ? g_cf.global_count : 1, sizeof(uint32_t));
+    obj.core_order = malloc((g_cf.core_count ? g_cf.core_count : 1) * sizeof(uint32_t));
+    obj.glob_order = malloc((g_cf.global_count ? g_cf.global_count : 1) * sizeof(uint32_t));
+    if (!obj.core_secidx || !obj.core_secoff || !obj.core_custom || !obj.glob_secidx ||
+        !obj.glob_secoff || !obj.glob_custom || !obj.core_order || !obj.glob_order)
+        cf_die(0, "cannot allocate x86-64 ELF section maps");
+    /* Discovery: group sectioned cores/globals into named sections before
+     * any symbol exists, so section indices are known up front. Cores keep
+     * their jit_buf range inside a copied section buffer; the default
+     * .text keeps the whole jit_buf (sectioned copies are duplicates the
+     * linker discards with their section, never reached by fallthrough
+     * from .text because calls go through relocations). */
+    for (uint32_t i = 0; i < g_cf.core_count; i++)
+        if (g_cf.cores[i].is_defined && g_cf.cores[i].jit_offset != UINT32_MAX)
+            obj.core_order[obj.core_order_count++] = i;
+    qsort(obj.core_order, obj.core_order_count, sizeof(uint32_t), x64elf_cmp_core_id);
+    for (uint32_t k = 0; k < obj.core_order_count; k++) {
+        uint32_t i = obj.core_order[k];
+        const IPCore *core = &g_cf.cores[i];
+        if (!core->section) continue;
+        X64CustomSec *cs = x64elf_custom(&obj, g_cf.str_pool + core->section - 1, true);
+        uint32_t start = core->jit_offset;
+        uint32_t end = k + 1 < obj.core_order_count
+            ? g_cf.cores[obj.core_order[k + 1]].jit_offset : g_cf.jit_len;
+        cs->cursor = x64align(cs->cursor, 16);
+        obj.core_custom[i] = (uint32_t)(cs - obj.custom) + 1;
+        obj.core_secidx[i] = cs->idx;
+        obj.core_secoff[i] = cs->cursor;
+        cs->text = x64grow(cs->text, &cs->text_cap, cs->cursor + (end - start), 1);
+        if (cs->cursor > cs->text_size)
+            memset(cs->text + cs->text_size, 0, cs->cursor - cs->text_size);
+        memcpy(cs->text + cs->cursor, g_cf.jit_buf + start, end - start);
+        cs->cursor += end - start;
+        cs->text_size = cs->cursor;
+    }
+    for (uint32_t i = 0; i < g_cf.global_count; i++)
+        if (!g_cf.globals[i].replacement)
+            obj.glob_order[obj.glob_order_count++] = i;
+    qsort(obj.glob_order, obj.glob_order_count, sizeof(uint32_t), x64elf_cmp_glob_id);
+    for (uint32_t k = 0; k < obj.glob_order_count; k++) {
+        uint32_t i = obj.glob_order[k];
+        const GlobalVar *v = &g_cf.globals[i];
+        if (!v->section) continue;
+        if (v->thread_local)
+            cf_die(0, "section attributes on thread-local '%s' are not supported yet", v->name);
+        X64CustomSec *cs = x64elf_custom(&obj, g_cf.str_pool + v->section - 1, false);
+        uint32_t al = v->alignment ? v->alignment : cf_type_align(v->type);
+        if (!al) al = 1;
+        cs->cursor = x64align(cs->cursor, al);
+        if (al > cs->align) cs->align = al;
+        obj.glob_custom[i] = (uint32_t)(cs - obj.custom) + 1;
+        obj.glob_secidx[i] = cs->idx;
+        obj.glob_secoff[i] = cs->cursor;
+        cs->cursor += v->byte_size;
+        if (!(v->type.const_quals & 1)) cs->writable = true;
+        if (v->has_init) cs->is_bss = false;
+    }
+    /* Inline-asm side streams (.pushsection blocks): discover their
+     * sections alongside attribute sections so indices exist before
+     * symbols are assigned. Content is appended after write_globals. */
+    uint32_t *chunk_cs = NULL, *chunk_base = NULL;
+    uint32_t text_relocs_base = 0;
+    if (g_cf.asmsec_chunk_count) {
+        chunk_cs = malloc(g_cf.asmsec_chunk_count * sizeof(uint32_t));
+        chunk_base = calloc(g_cf.asmsec_chunk_count, sizeof(uint32_t));
+        if (!chunk_cs || !chunk_base) cf_die(0, "cannot allocate x86-64 asm section maps");
+        for (uint32_t i = 0; i < g_cf.asmsec_chunk_count; i++) chunk_cs[i] = 0xFFFFFFFFu;
+        for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++) {
+            const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[g_cf.asmsec_emitted[ei].chunk];
+            if (!ch->name_off) continue;
+            const char *nm = g_cf.str_pool + ch->name_off - 1;
+            X64CustomSec *cs = NULL;
+            for (uint32_t i = 0; i < obj.ncustom; i++)
+                if (!strcmp(obj.custom[i].name, nm)) { cs = &obj.custom[i]; break; }
+            if (!cs) {
+                cs = x64elf_custom(&obj, nm, (ch->flags & 4) != 0);
+                cs->is_bss = false;
+            }
+            if (ch->flags & 1) cs->writable = true;
+            if (ch->flags & 4) cs->exec = true;
+            chunk_cs[g_cf.asmsec_emitted[ei].chunk] = (uint32_t)(cs - obj.custom) + 1;
+        }
+    }
+    for (uint32_t i = 0; i < obj.ncustom; i++)
+        obj.custom[i].rela_idx = X_COUNT + obj.ncustom + i;
+    obj.text_relocs_default = x64elf_count_text_relocs(&obj);
+    text_relocs_base = obj.text_relocs_default;
+    for (uint32_t i = 0; i < obj.ncustom; i++)
+        obj.custom[i].nreloc_base = obj.custom[i].nreloc;
+    /* Count asmsec relocations into their destination sections. */
+    for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++) {
+        const CfAsmSecEmitted *em = &g_cf.asmsec_emitted[ei];
+        const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[em->chunk];
+        if (!ch->nreloc) continue;
+        if (ch->name_off) {
+            obj.custom[chunk_cs[em->chunk] - 1].nreloc += ch->nreloc;
+        } else if (em->core >= 0 && obj.core_custom[em->core]) {
+            obj.custom[obj.core_custom[em->core] - 1].nreloc += ch->nreloc;
+        } else {
+            obj.text_relocs_default += ch->nreloc;
+        }
+    }
+
     uint32_t ids = g_cf.core_count + g_cf.global_count + g_cf.extern_count;
-    obj.symbols = calloc(ids + 5 + DW_SECTIONS, sizeof(*obj.symbols));
+    obj.sym_cap = ids + X_COUNT + obj.ncustom + DW_SECTIONS + 8;
+    obj.symbols = calloc(obj.sym_cap, sizeof(*obj.symbols));
     obj.cores = calloc(ids + 1, sizeof(*obj.cores));
     if (!obj.symbols || !obj.cores) cf_die(0, "cannot allocate x86-64 ELF symbols");
     obj.globals = obj.cores + g_cf.core_count;
@@ -1966,6 +2252,14 @@ int cf_x64_write_elf_object(const char *path) {
      * their sections. Assign final symbol indices before creating any RELA. */
     for (unsigned i = X_TEXT; i <= X_BSS; i++)
         x64elf_symbol(&obj, NULL, i, STB_LOCAL, STT_SECTION, VIS_DEFAULT, 0, 0);
+    if (obj.ncustom) {
+        /* Fill the rela-section indices so each custom section's symbol
+         * lands at the index its section header will have. */
+        for (unsigned i = X_BSS + 1; i < X_COUNT; i++)
+            x64elf_symbol(&obj, NULL, i, STB_LOCAL, STT_SECTION, VIS_DEFAULT, 0, 0);
+        for (uint32_t i = 0; i < obj.ncustom; i++)
+            x64elf_symbol(&obj, NULL, obj.custom[i].idx, STB_LOCAL, STT_SECTION, VIS_DEFAULT, 0, 0);
+    }
     uint32_t debug_sym = obj.nsym;
     CfDwarf dw = {0};
     if (CF_DEBUG) {
@@ -1979,46 +2273,155 @@ int cf_x64_write_elf_object(const char *path) {
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
             /* Earlier batches can release the IR after emitting their code. */
-            if (!core->is_defined || core->jit_offset == UINT32_MAX || core->is_static != local)
+            if (!core->is_defined || core->jit_offset == UINT32_MAX ||
+                (core->is_static || core->extern_inline) != local)
                 continue;
-            obj.cores[i] = x64elf_symbol(&obj, core->name, X_TEXT,
-                core->is_static ? STB_LOCAL : core->weak ? STB_WEAK : STB_GLOBAL,
-                STT_FUNC, core->visibility, core->jit_offset, 0);
+            obj.cores[i] = x64elf_symbol(&obj, core->name,
+                obj.core_custom[i] ? obj.core_secidx[i] : X_TEXT,
+                (core->is_static || core->extern_inline) ? STB_LOCAL : core->weak ? STB_WEAK : STB_GLOBAL,
+                STT_FUNC, core->visibility,
+                obj.core_custom[i] ? obj.core_secoff[i] : core->jit_offset, 0);
         }
         for (uint32_t i = 0; i < g_cf.global_count; i++) {
             const GlobalVar *v = &g_cf.globals[i];
             if (v->replacement || v->is_static != local) continue;
-            obj.globals[i] = x64elf_symbol(&obj, v->name, v->thread_local ? X_TDATA : X_DATA,
+            obj.globals[i] = x64elf_symbol(&obj, v->name,
+                obj.glob_custom[i] ? obj.glob_secidx[i] : v->thread_local ? X_TDATA : X_DATA,
                 v->is_static ? STB_LOCAL : v->weak ? STB_WEAK : STB_GLOBAL,
-                v->thread_local ? STT_TLS : STT_OBJECT, v->visibility, v->data_off, v->byte_size);
+                v->thread_local ? STT_TLS : STT_OBJECT, v->visibility,
+                obj.glob_custom[i] ? obj.glob_secoff[i] : v->data_off, v->byte_size);
         }
+        if (local) {
+            /* Inline-asm template label definitions become TU-local symbols
+             * (values patched after chunk placement below). */
+            for (uint32_t li = 0; li < g_cf.asm_label_sym_count; li++) {
+                CfAsmLabelSym *ls = &g_cf.asm_label_syms[li];
+                const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[ls->chunk];
+                uint32_t secidx;
+                if (ch->name_off) {
+                    secidx = obj.custom[chunk_cs[ls->chunk] - 1].idx;
+                } else {
+                    int32_t cid2 = -1;
+                    for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++)
+                        if (g_cf.asmsec_emitted[ei].chunk == ls->chunk) {
+                            cid2 = g_cf.asmsec_emitted[ei].core;
+                            break;
+                        }
+                    secidx = (cid2 >= 0 && obj.core_custom[cid2]) ? obj.core_secidx[cid2] : X_TEXT;
+                }
+                ls->sym_id = x64elf_symbol(&obj, g_cf.str_pool + ls->name_off, secidx,
+                                           STB_LOCAL,
+                                           (ch->flags & SHF_EXECINSTR) ? STT_FUNC : STT_NOTYPE,
+                                           VIS_DEFAULT, 0, 0);
+            }
+        }
+    }
+    /* File-scope asm `.set alias, target` definitions: emit each alias as a
+     * defined symbol copying its target's section/value/size. */
+    for (uint32_t ai = 0; ai < g_cf.fs_alias_count; ai++) {
+        const CfFsAlias *al = &g_cf.fs_aliases[ai];
+        const char *anm = g_cf.str_pool + al->name_off;
+        const char *tnm = g_cf.str_pool + al->target_off;
+        uint32_t target = 0;
+        /* Targets may be TU-local (static) symbols, which precede
+         * first_global: scan the whole table, not just the globals. */
+        for (uint32_t i = 1; i < obj.nsym && !target; i++)
+            if (!strcmp((const char *)obj.strings + obj.symbols[i].st_name, tnm))
+                target = i;
+        if (!target)
+            for (uint32_t i = 0; i < g_cf.extern_count && !target; i++)
+                if (!strcmp(x64_extern_name(&g_cf.externs[i]), tnm))
+                    target = x64elf_extern(&obj, i);
+        if (!target)
+            cf_die(0, "file-scope asm alias '%s' target '%s' is not defined in this unit", anm, tnm);
+        bool exists = false;
+        for (uint32_t i = obj.first_global; i < obj.nsym && !exists; i++)
+            if (!strcmp((const char *)obj.strings + obj.symbols[i].st_name, anm))
+                exists = true;
+        if (exists) continue;
+        uint32_t id = x64elf_symbol(&obj, anm, obj.symbols[target].st_shndx,
+                                    al->weak ? STB_WEAK : STB_GLOBAL,
+                                    obj.symbols[target].st_info & 0xf,
+                                    VIS_DEFAULT, obj.symbols[target].st_value,
+                                    obj.symbols[target].st_size);
+        obj.symbols[id].st_other = obj.symbols[target].st_other;
     }
     const CfObjectGlobals writer = {x64elf_begin, x64elf_zeros, x64elf_bytes, x64elf_pointer, NULL, NULL};
     x64_need(&obj.data, g_cf.data_used);
     bool ok = cf_object_write_globals(&obj, &writer);
     if (!ok) goto done;
+    /* Append inline-asm side-stream chunk contents after the globals
+     * that share their sections; record each chunk's base offset. */
+    for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++) {
+        const CfAsmSecEmitted *em = &g_cf.asmsec_emitted[ei];
+        const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[em->chunk];
+        if (!ch->name_off) {
+            chunk_base[em->chunk] = em->core >= 0
+                ? obj.core_secoff[em->core] + (em->jit_off - g_cf.cores[em->core].jit_offset)
+                : em->jit_off;
+            continue;
+        }
+        X64CustomSec *cs = &obj.custom[chunk_cs[em->chunk] - 1];
+        if (cs->exec) {
+            uint32_t base = cs->text_size > cs->cursor ? cs->text_size : cs->cursor;
+            chunk_base[em->chunk] = base;
+            if (ch->len) {
+                cs->text = x64grow(cs->text, &cs->text_cap, base + ch->len, 1);
+                if (base > cs->text_size) memset(cs->text + cs->text_size, 0, base - cs->text_size);
+                memcpy(cs->text + base, g_cf.str_pool + ch->bytes_off, ch->len);
+                cs->text_size = base + ch->len;
+                if (cs->cursor < cs->text_size) cs->cursor = cs->text_size;
+            }
+        } else {
+            chunk_base[em->chunk] = cs->build.size;
+            if (ch->len) {
+                x64_need(&cs->build, cs->build.size + ch->len);
+                memcpy(cs->build.buf + chunk_base[em->chunk],
+                       g_cf.str_pool + ch->bytes_off, ch->len);
+            }
+        }
+    }
+    for (uint32_t li = 0; li < g_cf.asm_label_sym_count; li++) {
+        CfAsmLabelSym *ls = &g_cf.asm_label_syms[li];
+        if (ls->sym_id)
+            obj.symbols[ls->sym_id].st_value = chunk_base[ls->chunk] + ls->off;
+    }
     const unsigned alloc = SHF_ALLOC | SHF_WRITE;
     const unsigned rela = sizeof(Elf64_Rela);
-    CfElfSectionInfo sec[X_COUNT + DW_SECTIONS] = {
-        [X_TEXT] = {".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, 0, g_cf.jit_len, 16, 0, 0, 0},
-        [X_RODATA] = {".rodata", SHT_PROGBITS, SHF_ALLOC, 0, 0, g_cf.str_used, 1, 0, 0, 0},
-        [X_DATA] = {".data", SHT_PROGBITS, alloc, 0, 0, obj.data.size, obj.data_align, 0, 0, 0},
-        [X_BSS] = {".bss", SHT_NOBITS, alloc, 0, 0, 0, 8, 0, 0, 0},
-        [X_RELA_TEXT] = {".rela.text", SHT_RELA, SHF_INFO_LINK, 0, 0,
-                         cf_object_ref_count() * rela, 8, rela, X_SYMTAB, X_TEXT},
-        [X_RELA_DATA] = {".rela.data", SHT_RELA, SHF_INFO_LINK, 0, 0,
-                         obj.data.nptr * rela, 8, rela, X_SYMTAB, X_DATA},
-        [X_SYMTAB] = {".symtab", SHT_SYMTAB, 0, 0, 0, 0, 8, sizeof(Elf64_Sym), X_STRTAB, obj.first_global},
-        [X_STRTAB] = {".strtab", SHT_STRTAB, 0, 0, 0, 0, 1, 0, 0, 0},
-        [X_STACK] = {".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 0, 1, 0, 0, 0},
-        [X_TDATA] = {".tdata", SHT_PROGBITS, alloc | SHF_TLS, 0, 0, obj.tls.size, obj.tls_align, 0, 0, 0},
-        [X_TBSS] = {".tbss", SHT_NOBITS, alloc | SHF_TLS, 0, 0, obj.tbss.size, obj.tbss_align, 0, 0, 0},
-        [X_RELA_TDATA] = {".rela.tdata", SHT_RELA, SHF_INFO_LINK, 0, 0,
-                          obj.tls.nptr * rela, 8, rela, X_SYMTAB, X_TDATA},
-        [X_RELA_TBSS] = {".rela.tbss", SHT_RELA, SHF_INFO_LINK, 0, 0,
-                         obj.tbss.nptr * rela, 8, rela, X_SYMTAB, X_TBSS},
-    };
-    unsigned nbase = X_COUNT;
+    sec = calloc(X_COUNT + 2 * obj.ncustom + DW_SECTIONS, sizeof(*sec));
+    if (!sec) cf_die(0, "cannot allocate x86-64 ELF section table");
+    sec[X_TEXT] = (CfElfSectionInfo){".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, 0, g_cf.jit_len, 16, 0, 0, 0};
+    sec[X_RODATA] = (CfElfSectionInfo){".rodata", SHT_PROGBITS, SHF_ALLOC, 0, 0, g_cf.str_used, 1, 0, 0, 0};
+    sec[X_DATA] = (CfElfSectionInfo){".data", SHT_PROGBITS, alloc, 0, 0, obj.data.size, obj.data_align, 0, 0, 0};
+    sec[X_BSS] = (CfElfSectionInfo){".bss", SHT_NOBITS, alloc, 0, 0, 0, 8, 0, 0, 0};
+    sec[X_RELA_TEXT] = (CfElfSectionInfo){".rela.text", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                         obj.text_relocs_default * rela, 8, rela, X_SYMTAB, X_TEXT};
+    sec[X_RELA_DATA] = (CfElfSectionInfo){".rela.data", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                         obj.data.nptr * rela, 8, rela, X_SYMTAB, X_DATA};
+    sec[X_SYMTAB] = (CfElfSectionInfo){".symtab", SHT_SYMTAB, 0, 0, 0, 0, 8, sizeof(Elf64_Sym), X_STRTAB, obj.first_global};
+    sec[X_STRTAB] = (CfElfSectionInfo){".strtab", SHT_STRTAB, 0, 0, 0, 0, 1, 0, 0, 0};
+    sec[X_STACK] = (CfElfSectionInfo){".note.GNU-stack", SHT_PROGBITS, 0, 0, 0, 0, 1, 0, 0, 0};
+    sec[X_TDATA] = (CfElfSectionInfo){".tdata", SHT_PROGBITS, alloc | SHF_TLS, 0, 0, obj.tls.size, obj.tls_align, 0, 0, 0};
+    sec[X_TBSS] = (CfElfSectionInfo){".tbss", SHT_NOBITS, alloc | SHF_TLS, 0, 0, obj.tbss.size, obj.tbss_align, 0, 0, 0};
+    sec[X_RELA_TDATA] = (CfElfSectionInfo){".rela.tdata", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                          obj.tls.nptr * rela, 8, rela, X_SYMTAB, X_TDATA};
+    sec[X_RELA_TBSS] = (CfElfSectionInfo){".rela.tbss", SHT_RELA, SHF_INFO_LINK, 0, 0,
+                         obj.tbss.nptr * rela, 8, rela, X_SYMTAB, X_TBSS};
+    for (uint32_t i = 0; i < obj.ncustom; i++) {
+        X64CustomSec *cs = &obj.custom[i];
+        if (cs->exec) {
+            sec[cs->idx] = (CfElfSectionInfo){cs->name, SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR,
+                                              0, 0, cs->text_size, 16, 0, 0, 0};
+        } else {
+            sec[cs->idx] = (CfElfSectionInfo){cs->name, cs->is_bss ? SHT_NOBITS : SHT_PROGBITS,
+                                              SHF_ALLOC | (cs->writable ? SHF_WRITE : 0),
+                                              0, 0, cs->build.size, cs->align ? cs->align : 1, 0, 0, 0};
+        }
+        sec[cs->rela_idx] = (CfElfSectionInfo){cs->rela_name, SHT_RELA, SHF_INFO_LINK, 0, 0,
+                          (cs->exec ? cs->nreloc : cs->build.nptr + cs->nreloc) * rela, 8, rela,
+                          X_SYMTAB, cs->idx};
+    }
+    unsigned nbase = X_COUNT + 2 * obj.ncustom;
     char names[DW_SECTIONS][32];
     unsigned debug_rela[DW_SECTIONS];
     for (unsigned i = 0; i < DW_SECTIONS; i++) {
@@ -2041,14 +2444,191 @@ int cf_x64_write_elf_object(const char *path) {
     if (g_cf.jit_len) memcpy(file + sec[X_TEXT].offset, g_cf.jit_buf, g_cf.jit_len);
     if (g_cf.str_used) memcpy(file + sec[X_RODATA].offset, g_cf.str_pool, g_cf.str_used);
     if (obj.data.size) memcpy(file + sec[X_DATA].offset, obj.data.buf, obj.data.size);
-    x64elf_text_relocs(&obj, file + sec[X_TEXT].offset, (Elf64_Rela *)(file + sec[X_RELA_TEXT].offset));
+    for (uint32_t i = 0; i < obj.ncustom; i++) {
+        X64CustomSec *cs = &obj.custom[i];
+        if (cs->exec) {
+            if (cs->text_size) memcpy(file + sec[cs->idx].offset, cs->text, cs->text_size);
+        } else if (!cs->is_bss && cs->build.size) {
+            memcpy(file + sec[cs->idx].offset, cs->build.buf, cs->build.size);
+        }
+    }
+    x64elf_text_relocs(&obj, file, sec);
     x64elf_data_relocs(&obj, &obj.data, (Elf64_Rela *)(file + sec[X_RELA_DATA].offset));
+    for (uint32_t i = 0; i < obj.ncustom; i++) {
+        X64CustomSec *cs = &obj.custom[i];
+        if (!cs->exec && cs->build.nptr)
+            x64elf_data_relocs(&obj, &cs->build, (Elf64_Rela *)(file + sec[cs->rela_idx].offset));
+    }
     if (obj.tls.size) {
         memcpy(file + sec[X_TDATA].offset, obj.tls.buf, obj.tls.size);
         x64elf_data_relocs(&obj, &obj.tls, (Elf64_Rela *)(file + sec[X_RELA_TDATA].offset));
     }
     if (obj.tbss.nptr)
         x64elf_data_relocs(&obj, &obj.tbss, (Elf64_Rela *)(file + sec[X_RELA_TBSS].offset));
+    /* Inline-asm section-data relocations (altinstructions, bug table,
+     * extable and text-stream branch/call fixups). */
+    if (g_cf.asmsec_emitted_count) {
+        uint32_t *rela_cursor = calloc(X_COUNT + 2 * obj.ncustom + DW_SECTIONS, sizeof(uint32_t));
+        if (!rela_cursor) cf_die(0, "cannot allocate x86-64 asmsec reloc cursors");
+        rela_cursor[X_RELA_TEXT] = text_relocs_base;
+        rela_cursor[X_RELA_DATA] = obj.data.nptr;
+        rela_cursor[X_RELA_TDATA] = obj.tls.nptr;
+        rela_cursor[X_RELA_TBSS] = obj.tbss.nptr;
+        for (uint32_t i = 0; i < obj.ncustom; i++)
+            rela_cursor[obj.custom[i].rela_idx] =
+                obj.custom[i].exec ? obj.custom[i].nreloc_base : obj.custom[i].build.nptr;
+        /* Map chunk id -> emitted record for target resolution. */
+        int32_t *chunk_emitted = malloc(g_cf.asmsec_chunk_count * sizeof(int32_t));
+        if (!chunk_emitted) cf_die(0, "out of memory");
+        for (uint32_t i = 0; i < g_cf.asmsec_chunk_count; i++) chunk_emitted[i] = -1;
+        for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++)
+            chunk_emitted[g_cf.asmsec_emitted[ei].chunk] = (int32_t)ei;
+        for (uint32_t ei = 0; ei < g_cf.asmsec_emitted_count; ei++) {
+            const CfAsmSecEmitted *em = &g_cf.asmsec_emitted[ei];
+            const CfAsmSecChunk *ch = &g_cf.asmsec_chunks[em->chunk];
+            if (!ch->nreloc) continue;
+            unsigned dest_rela_idx, dest_sec_idx;
+            uint32_t dest_base;
+            if (ch->name_off) {
+                X64CustomSec *cs = &obj.custom[chunk_cs[em->chunk] - 1];
+                dest_sec_idx = cs->idx;
+                dest_rela_idx = cs->rela_idx;
+                dest_base = chunk_base[em->chunk];
+            } else if (em->core >= 0 && obj.core_custom[em->core]) {
+                X64CustomSec *cs = &obj.custom[obj.core_custom[em->core] - 1];
+                dest_sec_idx = cs->idx;
+                dest_rela_idx = cs->rela_idx;
+                dest_base = obj.core_secoff[em->core] + (em->jit_off - g_cf.cores[em->core].jit_offset);
+            } else {
+                dest_sec_idx = X_TEXT;
+                dest_rela_idx = X_RELA_TEXT;
+                dest_base = em->jit_off;
+            }
+            Elf64_Rela *rp = (Elf64_Rela *)(file + sec[dest_rela_idx].offset);
+            for (uint32_t ri = 0; ri < ch->nreloc; ri++) {
+                const CfAsmSecReloc *r = &g_cf.asmsec_relocs[ch->reloc_start + ri];
+                uint32_t sym = 0;
+                unsigned type = 0;
+                int64_t addend = r->addend;
+                if (r->type == CF_ASMSEC_PC32_LABEL || r->type == CF_ASMSEC_ABS32_LABEL ||
+                    r->type == CF_ASMSEC_ABS64_LABEL || r->type == CF_ASMSEC_PC32_BRANCH) {
+                    int32_t tei = r->target_chunk != 0xFFFFFFFFu ? chunk_emitted[r->target_chunk] : -1;
+                    if (tei < 0) cf_die(0, "asm section reloc target chunk was not emitted");
+                    const CfAsmSecEmitted *tem = &g_cf.asmsec_emitted[tei];
+                    const CfAsmSecChunk *tch = &g_cf.asmsec_chunks[r->target_chunk];
+                    if (tch->name_off) {
+                        sym = obj.custom[chunk_cs[r->target_chunk] - 1].idx;
+                    } else {
+                        sym = tem->core >= 0 && obj.core_custom[tem->core]
+                            ? obj.core_secidx[tem->core] : X_TEXT;
+                    }
+                    addend += (int64_t)chunk_base[r->target_chunk] + r->target_off;
+                    if (r->type == CF_ASMSEC_PC32_BRANCH) addend -= 4;
+                    type = r->type == CF_ASMSEC_ABS64_LABEL ? R_X86_64_64
+                         : r->type == CF_ASMSEC_ABS32_LABEL ? R_X86_64_32
+                         : R_X86_64_PC32;
+                } else if (r->type == CF_ASMSEC_ABS64_STRING) {
+                    sym = X_RODATA;
+                    addend += r->sym_id;
+                    type = R_X86_64_64;
+                } else if (r->sym_kind == CF_ASMSEC_SYM_STRING) {
+                    sym = X_RODATA;
+                    addend += r->sym_id;
+                    type = r->type == CF_ASMSEC_PC32_STRING ? R_X86_64_PC32
+                         : r->type == CF_ASMSEC_PC64_STRING ? R_X86_64_PC64
+                         : r->type == CF_ASMSEC_ABS32_STRING ? R_X86_64_32
+                         : R_X86_64_64;
+                } else if (r->type == CF_ASMSEC_PC32_IRLABEL ||
+                           r->type == CF_ASMSEC_PC32_IRBRANCH ||
+                           r->type == CF_ASMSEC_PC64_IRLABEL ||
+                           r->type == CF_ASMSEC_ABS32_IRLABEL ||
+                           r->type == CF_ASMSEC_ABS64_IRLABEL) {
+                    /* asm-goto C label: relocate against its section with
+                     * the label's in-section offset as the addend base. */
+                    if (!g_cf.asmsec_lbl_off || r->sym_id >= g_cf.asmsec_lbl_cap)
+                        cf_die(0, "asm goto label offset unavailable");
+                    uint32_t ljit = g_cf.asmsec_lbl_off[r->sym_id];
+                    int32_t owner = -1;
+                    uint32_t best = 0;
+                    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+                        uint32_t co = g_cf.cores[i].jit_offset;
+                        if (co != UINT32_MAX && co <= ljit && (owner < 0 || co >= best)) {
+                            owner = (int32_t)i;
+                            best = co;
+                        }
+                    }
+                    if (owner < 0) cf_die(0, "asm goto label outside any function");
+                    if (obj.core_custom[owner]) {
+                        sym = obj.core_secidx[owner];
+                        addend += (int64_t)obj.core_secoff[owner] + (ljit - best);
+                    } else {
+                        sym = X_TEXT;
+                        addend += ljit;
+                    }
+                    /* PC32 branch displacements are relative to the end of
+                     * the 4-byte field: the addend carries the usual -4. */
+                    if (r->type == CF_ASMSEC_PC32_IRBRANCH) addend -= 4;
+                    type = (r->type == CF_ASMSEC_PC32_IRLABEL || r->type == CF_ASMSEC_PC32_IRBRANCH) ? R_X86_64_PC32
+                         : r->type == CF_ASMSEC_PC64_IRLABEL ? R_X86_64_PC64
+                         : r->type == CF_ASMSEC_ABS64_IRLABEL ? R_X86_64_64
+                         : R_X86_64_32;
+                } else {
+                    if (r->sym_kind == CF_ASMSEC_SYM_PARAM)
+                        cf_die(0, "asm data directive references a runtime value that is not a symbol (inlining required)");
+                    /* By-name symbol (sym_kind 0xFF) or numeric kinds. */
+                    const char *nm = g_cf.str_pool + r->sym_id;
+                    if (r->sym_kind == 0xFF) {
+                        for (uint32_t i = 0; i < g_cf.core_count && !sym; i++)
+                            if (obj.cores[i] &&
+                                !strcmp((const char *)obj.strings + obj.symbols[obj.cores[i]].st_name, nm))
+                                sym = obj.cores[i];
+                        for (uint32_t i = 0; i < g_cf.global_count && !sym; i++) {
+                            uint32_t def = cf_global_definition(i);
+                            if (obj.globals[def] &&
+                                !strcmp((const char *)obj.strings + obj.symbols[obj.globals[def]].st_name, nm))
+                                sym = obj.globals[def];
+                        }
+                        if (!sym)
+                            for (uint32_t i = 0; i < g_cf.extern_count; i++)
+                                if (!strcmp(x64_extern_name(&g_cf.externs[i]), nm)) {
+                                    sym = x64elf_extern(&obj, i);
+                                    break;
+                                }
+                        if (!sym) {
+                            /* defined only in an assembly file of this build
+                             * (e.g. this_cpu_cmpxchg16b_emu in cmpxchg16b_emu.S):
+                             * emit an undefined reference for the final link. */
+                            for (uint32_t i = obj.first_global; i < obj.nsym && !sym; i++)
+                                if (!strcmp((const char *)obj.strings + obj.symbols[i].st_name, nm))
+                                    sym = i;
+                            if (!sym)
+                                sym = x64elf_symbol(&obj, nm, SHN_UNDEF, STB_GLOBAL,
+                                                    STT_NOTYPE, VIS_DEFAULT, 0, 0);
+                        }
+                    } else if (r->sym_kind == CF_ASMSEC_SYM_CORE) {
+                        sym = obj.cores[r->sym_id];
+                    } else if (r->sym_kind == CF_ASMSEC_SYM_GLOBAL) {
+                        sym = obj.globals[cf_global_definition(r->sym_id)];
+                    } else if (r->sym_kind == CF_ASMSEC_SYM_EXTERN) {
+                        sym = x64elf_extern(&obj, r->sym_id);
+                    }
+                    if (!sym) cf_die(0, "asm section reloc references unknown symbol '%s'", nm);
+                    type = r->type == CF_ASMSEC_ABS64_SYM ? R_X86_64_64
+                         : r->type == CF_ASMSEC_PC32_SYM ? R_X86_64_PC32
+                         : r->type == CF_ASMSEC_PC64_SYM ? R_X86_64_PC64
+                         : R_X86_64_32;
+                }
+                if (!sym) cf_die(0, "missing asm section reloc symbol");
+                uint32_t cur = rela_cursor[dest_rela_idx]++;
+                rp[cur] = (Elf64_Rela){dest_base + r->off, ELF64_R_INFO(sym, type), addend};
+                (void)dest_sec_idx;
+            }
+        }
+        free(chunk_emitted);
+        free(rela_cursor);
+    }
+    free(chunk_cs);
+    free(chunk_base);
     for (unsigned i = 0; CF_DEBUG && i < DW_SECTIONS; i++) {
         obj.symbols[debug_sym + i].st_shndx = nbase + i;
         DwarfSection *s = &dw.section[i];
@@ -2062,6 +2642,10 @@ int cf_x64_write_elf_object(const char *path) {
             uint32_t sym = code ? X_TEXT : debug_sym + ref.target;
             unsigned type = code ? R_X86_64_64 : R_X86_64_32;
             uint32_t addend = code ? g_cf.cores[ref.core].jit_offset + ref.addend : 0;
+            if (code && obj.core_custom[ref.core]) {
+                sym = obj.core_secidx[ref.core];
+                addend = obj.core_secoff[ref.core] + ref.addend;
+            }
             rel[j] = (Elf64_Rela){ref.offset, ELF64_R_INFO(sym, type), addend};
             if (code) cf_dwarf_patch(s, ref.offset, 0, 8);
         }
@@ -2084,9 +2668,18 @@ int cf_x64_write_elf_object(const char *path) {
     free(file);
 done:
     cf_dwarf_free(&dw);
+    free(sec);
     free(obj.symbols); free(obj.strings); free(obj.cores);
     free(obj.data.buf); free(obj.data.ptrs); free(obj.tls.buf); free(obj.tls.ptrs);
     free(obj.tbss.buf); free(obj.tbss.ptrs);
+    for (uint32_t i = 0; i < obj.ncustom; i++) {
+        free(obj.custom[i].rela_name); free(obj.custom[i].text);
+        free(obj.custom[i].build.buf); free(obj.custom[i].build.ptrs);
+    }
+    free(obj.custom);
+    free(obj.core_secidx); free(obj.core_secoff); free(obj.core_custom);
+    free(obj.glob_secidx); free(obj.glob_secoff); free(obj.glob_custom);
+    free(obj.core_order); free(obj.glob_order);
     return ok ? 0 : 1;
 }
 

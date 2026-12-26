@@ -580,7 +580,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     } else {
         for (uint32_t i = 0; i < g_cf.core_count; i++) {
             const IPCore *core = &g_cf.cores[i];
-            if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
+            if (!core->is_defined || core->is_static || core->extern_inline || core->jit_offset >= g_cf.jit_len) continue;
             if (!strncmp(core->name, "__cf_", 5)) continue;
             if (nexp >= export_cap) break;
             snprintf(exports[nexp].name, CF_IDENT_SIZE, "%s", core->name);

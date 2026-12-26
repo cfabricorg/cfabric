@@ -136,19 +136,46 @@ static bool is_ignored_option(const char *arg) {
         "-MD", "-MMD", "-MP",
         "-w", "-pipe",
         "-fno-common", "-fvisibility=hidden", "-fwrapv",
+        /* Kernel (Kbuild) flags with no codegen effect in CFabric. The
+         * optimizer is not strict-aliasing based, objects are emitted
+         * non-PIC unless -fPIC is given, and there is no unwind info. */
+        "-fno-strict-aliasing", "-fno-PIE", "-fconserve-stack",
+        "-fno-var-tracking-assignments", "-maccumulate-outgoing-args",
+        "-mskip-rax-setup", "-mno-3dnow", "-m64", "-v",
         /* Freestanding bare-metal builds: CFabric always compiles without a
          * hosted runtime, and its own codegen already omits frame pointers and
          * stack protectors where it chooses. */
         "-ffreestanding", "-fno-builtin", "-fomit-frame-pointer",
         "-fno-stack-protector", "-fno-unwind-tables",
-        "-fno-asynchronous-unwind-tables", "-fno-ident",
+        "-fno-asynchronous-unwind-tables", "-fasynchronous-unwind-tables", "-fno-ident", "-fno-omit-frame-pointer", "-foptimize-sibling-calls",
         "-fno-pic", "-fno-pie", "-fno-plt", "-fno-exceptions",
         "-fdata-sections", "-ffunction-sections",
-        "-m32", "-mno-red-zone", "-mno-sse", "-mno-sse2", "-mno-mmx",
+        "-fno-data-sections", "-fno-function-sections",
+        "-m32", "-mno-red-zone",
         "-mno-80387", "-mstackrealign", "-fshort-wchar",
     };
     /* Leave -Wl,..., -Wa,..., and -Wp,... to their respective drivers. */
     if (!strncmp(arg, "-W", 2) && (!arg[2] || arg[3] != ',')) return true;
+    if (!strncmp(arg, "-mtune=", 7) || !strncmp(arg, "-mpreferred-stack-boundary=", 27))
+        return true;   /* accepted: CFabric has one tuning for the baseline */
+    /* Kbuild flag families with no CFabric counterpart: loop alignment,
+     * macro-prefix remapping (debug info only), CET notes, and the
+     * no-opposite hardening switches (CFabric makes none of the
+     * assumptions these flags defend against). */
+    static const char *const ignored_prefixes[] = {
+        "-falign-jumps=", "-falign-loops=", "-falign-functions=",
+        "-fmin-function-alignment=", "-fmacro-prefix-map=",
+        "-fcf-protection=", "-ftrivial-auto-var-init=",
+    };
+    for (size_t i = 0; i < sizeof(ignored_prefixes) / sizeof(ignored_prefixes[0]); i++)
+        if (!strncmp(arg, ignored_prefixes[i], strlen(ignored_prefixes[i]))) return true;
+    static const char *const ignored_kernel[] = {
+        "-fno-allow-store-data-races", "-fno-stack-clash-protection",
+        "-fno-stack-check", "-fno-delete-null-pointer-checks",
+        "-fno-strict-overflow", "-mno-fp-ret-in-387",
+    };
+    for (size_t i = 0; i < sizeof(ignored_kernel) / sizeof(ignored_kernel[0]); i++)
+        if (!strcmp(arg, ignored_kernel[i])) return true;
     for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
         if (strcmp(arg, ignored[i]) == 0) return true;
     }
@@ -1892,6 +1919,16 @@ static int write_arm32_object(const char *path) {
 }
 
 static int write_hosted_object(const char *path) {
+    /* Named sections are emitted only by the x86-64 ELF writer today;
+     * refuse rather than silently flatten them on other targets. */
+    if (!(g_cf.target_arch == ARCH_X64 && !uses_macho_objects())) {
+        for (uint32_t i = 0; i < g_cf.core_count; i++)
+            if (g_cf.cores[i].section)
+                cf_die(0, "section attributes require x86-64 ELF object output (not implemented for this target yet)");
+        for (uint32_t i = 0; i < g_cf.global_count; i++)
+            if (g_cf.globals[i].section)
+                cf_die(0, "section attributes require x86-64 ELF object output (not implemented for this target yet)");
+    }
     int result = g_cf.target_arch == ARCH_ARM64 ? write_arm64_object(path)
                : g_cf.target_arch == ARCH_X64 && uses_macho_objects()
                  ? cf_x64_write_macho_object(path)
@@ -2196,7 +2233,7 @@ static char *rust_core_runtime_text(const char *source) {
         "static int cf_panic_sp;\n"
         "void cf_panic_register(void *jb) { if (cf_panic_sp < 256) cf_panic_jbs[cf_panic_sp++] = jb; }\n"
         "void cf_panic_unregister(void *jb) { while (cf_panic_sp > 0 && cf_panic_jbs[cf_panic_sp - 1] != jb) cf_panic_sp--; if (cf_panic_sp > 0) cf_panic_sp--; }\n"
-        "void cf_rust_panic(int line) { fprintf(stderr, \"panicked at 'explicit panic'\\n\"); fflush(stderr); if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp((jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n"
+        "void cf_rust_panic(int line) { fprintf(stderr, \"panicked at 'explicit panic'\\n\"); fflush(stderr); if (cf_panic_sp > 0) { void *jb = cf_panic_jbs[--cf_panic_sp]; longjmp(*(jmp_buf *)jb, 1); } printf(\"assertion failed at line %d\\n\", line); fflush(stdout); exit(1); }\n"
         "void cf_rust_barrier(void *p) { (void)p; }\n"
         "extern char **environ;\n"
         "void cf_vec_push(void *field, size_t elem_size, const void *elem);\n"
@@ -3725,13 +3762,24 @@ static int lua_batch(const char *dir, int count, char **paths) {
 
 static int run_cli(int argc, char **argv);
 
+/* Kernel Kbuild identifies the compiler from the first --version line.
+ * CFABRIC_GCC_VERSION lets a wrapper script present a GCC-style identity
+ * (e.g. "14.2.0") so scripts/cc-version.sh accepts CFabric as GCC. */
+static void print_compiler_version(void) {
+    const char *fake = cf_safe_getenv("CFABRIC_GCC_VERSION");
+    if (fake && *fake)
+        printf("gcc (CFabric %s) %s\n", CFABRIC_VERSION, fake);
+    else
+        printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
+}
+
 extern void cf_rust_set_guest_args(int argc, char **argv);
 
 int main(int argc, char **argv) {
     if (argc == 2) {
         if (!strcmp(argv[1], "lsp")) return cf_lsp_run(argv[0]);
         if (!strcmp(argv[1], "--version")) {
-            printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
+            print_compiler_version();
             return 0;
         }
         if (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
@@ -3781,6 +3829,10 @@ static int run_cli(int argc, char **argv) {
     char **native_inputs = NULL;
     int   native_count = 0;
     const char *dependency_target = NULL;
+    const char *depfile_path = NULL;    /* -Wp,-MMD,<file>: write deps after compiling */
+    const char *depfile_target = NULL;  /* -Wp,-MT,<target> */
+    const char *forced_includes[16];    /* -include/-imacros files, prepended to the source */
+    unsigned forced_include_count = 0;
     bool  dependency_scan = false;
     bool  parse_only = false;
     bool  shared = false;
@@ -3809,7 +3861,23 @@ static int run_cli(int argc, char **argv) {
             break;
         }
         if (strcmp(a, "--version") == 0) {
-            printf("cfabric %s (%s)\n", CFABRIC_VERSION, arch_label(HOST_ARCH));
+            print_compiler_version();
+            return 0;
+        }
+        if (strcmp(a, "-dumpmachine") == 0) {
+            puts(g_cf.target_arch == ARCH_ARM64 ? "aarch64-linux-gnu"
+                 : g_cf.target_arch == ARCH_RV64 ? "riscv64-linux-gnu"
+                 : "x86_64-linux-gnu");
+            return 0;
+        }
+        if (strcmp(a, "-dumpversion") == 0) {
+            puts(CFABRIC_VERSION);
+            return 0;
+        }
+        if (!strncmp(a, "-print-file-name=", 17) || !strncmp(a, "-print-prog-name=", 17)) {
+            /* Nothing is installed under this name; like GCC, echo the
+             * requested name back when it cannot be found. */
+            puts(a + 17);
             return 0;
         }
         if (strncmp(a, "--rt=", 5) == 0) {
@@ -3909,6 +3977,68 @@ static int run_cli(int argc, char **argv) {
             cf_debug_set_file_path(debug_path);
             if (!*debug_path) cf_die(0, "--debug-file requires a path");
             g_cf.cli_flags |= CLI_DEBUG;
+            continue;
+        }
+        /* Kernel-build driver contract (Kbuild): -ffreestanding/-nostdinc
+         * builds compile against the project's own headers only, and
+         * -mcmodel=kernel objects are non-PIC relocatables the kernel
+         * linker script places at its fixed virtual address. */
+        if (strcmp(a, "-nostdinc") == 0) { g_cf.no_stdinc = true; continue; }
+        if (strcmp(a, "-funsigned-char") == 0) { g_cf.char_signedness = 1; continue; }
+        if (strcmp(a, "-fsigned-char") == 0) { g_cf.char_signedness = -1; continue; }
+        if (strcmp(a, "-include") == 0 || strcmp(a, "-imacros") == 0) {
+            if (i + 1 >= argc) cf_die(0, "%s requires a file argument", a);
+            if (forced_include_count >= sizeof(forced_includes) / sizeof(forced_includes[0]))
+                cf_die(0, "too many -include files");
+            forced_includes[forced_include_count++] = argv[++i];
+            continue;
+        }
+        if (!strncmp(a, "-include", 8) && a[8]) {
+            if (forced_include_count >= sizeof(forced_includes) / sizeof(forced_includes[0]))
+                cf_die(0, "too many -include files");
+            forced_includes[forced_include_count++] = a + 8;
+            continue;
+        }
+        if (!strncmp(a, "-imacros", 8) && a[8]) {
+            if (forced_include_count >= sizeof(forced_includes) / sizeof(forced_includes[0]))
+                cf_die(0, "too many -include files");
+            forced_includes[forced_include_count++] = a + 8;
+            continue;
+        }
+        if (!strncmp(a, "-mcmodel=", 9)) {
+            const char *model = a + 9;
+            if (strcmp(model, "kernel") == 0) {
+                g_cf.kernel_model = true;
+                g_cf.cli_flags &= ~CLI_PIC;
+            } else if (strcmp(model, "small") == 0 || strcmp(model, "medium") == 0) {
+                /* CFabric's object relocations already assume the small model. */
+            } else {
+                cf_die(0, "unsupported -mcmodel=%s (only kernel/small/medium)", model);
+            }
+            continue;
+        }
+        if (strcmp(a, "-mno-sse") == 0 || strcmp(a, "-mno-sse2") == 0 ||
+            strcmp(a, "-mno-mmx") == 0 || !strncmp(a, "-mno-avx", 8)) {
+            g_cf.no_sse = true;
+            continue;
+        }
+        if (!strncmp(a, "-fstack-protector", 17)) {
+            /* No stack-protector codegen exists. Failing here lets Kbuild's
+             * cc-option probes drop the flag instead of silently building
+             * without the protection the kernel config asked for. */
+            cf_die(0, "%s is not implemented (build with CONFIG_CC_STACKPROTECTOR off)", a);
+        }
+        if (!strncmp(a, "-Wp,", 4)) {
+            /* Preprocessor dependency flags (Kbuild): -MMD/-MD name the
+             * depfile, -MT the target, -MP adds phony targets (accepted;
+             * fixdep supplies its own). Anything else is rejected below
+             * as an unsupported option rather than silently dropped. */
+            const char *w = a + 4;
+            if (!strncmp(w, "-MMD,", 5)) depfile_path = w + 5;
+            else if (!strncmp(w, "-MD,", 4)) depfile_path = w + 4;
+            else if (!strncmp(w, "-MT,", 4)) depfile_target = w + 4;
+            else if (!strcmp(w, "-MP")) { /* phony header targets: fixdep-owned */ }
+            else cf_die(0, "unsupported option '%s'", a);
             continue;
         }
         if (is_ignored_option(a)) continue;
@@ -4135,7 +4265,11 @@ static int run_cli(int argc, char **argv) {
         if (strcmp(a, "-mtls-dialect=gnu2") == 0) { g_cf.tls_desc = true; continue; }
         if (strncmp(a, "-std=", 5) == 0) {
             const char *s = a + 5;
-            if (strcmp(s, "c99") == 0 || strcmp(s, "gnu99") == 0 || strcmp(s, "iso9899:1999") == 0) {
+            if (strcmp(s, "gnu89") == 0) {
+                /* Kernel boot code asks for gnu89; CFabric's GNU extensions
+                 * are always on, so the C99 dialect is the closest match. */
+                g_cf.c_std = 99;
+            } else if (strcmp(s, "c99") == 0 || strcmp(s, "gnu99") == 0 || strcmp(s, "iso9899:1999") == 0) {
                 g_cf.c_std = 99;
             } else if (strcmp(s, "c11") == 0 || strcmp(s, "gnu11") == 0 || strcmp(s, "iso9899:2011") == 0) {
                 g_cf.c_std = 11;
@@ -5323,6 +5457,23 @@ static int run_cli(int argc, char **argv) {
             return 1;
         }
     }
+    if (forced_include_count && source && lang == CF_LANG_C) {
+        /* -include <file>: GCC processes the file first, exactly as if
+         * #include "<file>" led the source. */
+        size_t cap = strlen(source) + 1;
+        for (unsigned i = 0; i < forced_include_count; i++)
+            cap += strlen(forced_includes[i]) + 16;
+        char *joined = malloc(cap);
+        if (!joined) cf_die(0, "out of memory");
+        joined[0] = '\0';
+        for (unsigned i = 0; i < forced_include_count; i++) {
+            strcat(joined, "#include \"");
+            strcat(joined, forced_includes[i]);
+            strcat(joined, "\"\n");
+        }
+        strcat(joined, source);
+        source = joined;
+    }
 #if CF_LEGACY_MICRO
     if (lang == CF_LANG_WRENNATIVE && special_output)
         cf_die(0, "--lang=wren-native emits hosted native code only; "
@@ -5525,6 +5676,15 @@ static int run_cli(int argc, char **argv) {
 #endif
     if (g_cf.cli_flags & CLI_HOSTED) {
         int rc = write_hosted(input_arg, out_path, object, &pending);
+        if (rc == 0 && depfile_path && lang == CF_LANG_C && source && !stdin_source &&
+            !(g_cf.cli_flags & CLI_INLINE_CODE)) {
+            FILE *df = fopen(depfile_path, "w");
+            if (!df) cf_die(0, "cannot open dependency file '%s': %s", depfile_path, strerror(errno));
+            bool dok = cf_write_dependencies(df, source, input_arg,
+                                             depfile_target ? depfile_target : out_path);
+            if (fclose(df) != 0) dok = false;
+            if (!dok) cf_die(0, "cannot write dependency file '%s'", depfile_path);
+        }
         if (rc == 0 && (g_cf.cli_flags & CLI_DUMP_STATS))
             fprintf(stderr, "[CFabric %s] compile=%.1f us (parse=%.1f ir=%.1f opt=%.1f codegen=%.1f) | code=%u B | out=%s\n",
                     object ? "object" : "executable",

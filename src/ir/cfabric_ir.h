@@ -22,11 +22,11 @@
 /* --- Static Table Capacities --- */
 #define MAX_NODES         65534     /* 64K-2 netlist nodes (u16 before WIRE_NONE) */
 #define MAX_VERILOG_BLOCKS 4096
-#define MAX_CORES         8192       /* Up to 8192 compiled functions (IP Cores) */
+#define MAX_CORES         32768      /* Up to 32768 compiled functions (IP Cores); kernel TUs with header inlines exceed 8192 */
 #define STATIC_LABELS     65536
 #define MAX_LABELS        (2 * STATIC_LABELS) /* Label IDs are shared across object batches */
 #define MAX_FIXUPS        16384     /* Forward branch/call patch entries */
-#define MAX_LOCALS        4096      /* Up to 4096 scalar variables per function */
+#define MAX_LOCALS        16384     /* Up to 16384 scalar variables per function */
 #define PNR_WORDS         ((MAX_LOCALS + 63) / 64)  /* 64-bit words per Flip-Flop
                                      * liveness/def bitset.  These used to be a
                                      * hard-coded [2] (128 slots) while
@@ -37,7 +37,7 @@
 #define MAX_GLOBALS       (INT16_MAX + 1u) /* Highest index fits LocalVar.global_idx */
 #define MAX_EXTERNS       8192       /* Public declarations, including unused header declarations */
 #define MAX_USER_SYMS     256       /* Up to 256 cf_add_symbol() host bindings */
-#define MAX_STRUCTS       2048      /* Up to 2048 struct/union definitions */
+#define MAX_STRUCTS       8192      /* Up to 8192 struct/union definitions (kernel TUs need ~2k+) */
 #define MAX_TYPEDEFS      4096       /* Up to 4096 typedef aliases */
 #define CF_IDENT_SIZE     256        /* Identifier bytes, including the terminator */
 #define MAX_CALL_ARGS     127       /* C99 minimum for arguments and parameters */
@@ -698,6 +698,10 @@ enum NetOp {
                        * in2; comparisons/truth/conversions to scalars produce
                        * the node's own result wire. */
     OP_ARM64_PTRAUTH, /* in0 = value, in1 = modifier, imm = PtrauthOperation | key << 4 */
+    OP_FRAME_ADDR,    /* imm = frame level; returns the frame pointer at that level */
+    OP_REG_READ,      /* imm = physical register; result is its current value */
+    OP_REG_WRITE,     /* imm = physical register; in0 = value to write there */
+    OP_ASM_SECTION_DATA, /* imm = CfAsmSecChunk index (inline-asm .pushsection data) */
     OP_COUNT
 };
 
@@ -751,6 +755,8 @@ enum BaseType {
     TY_F32,
     TY_F64,
     TY_F128,
+    TY_I128,
+    TY_U128,
     TY_STRUCT_BASE = 16,  /* Translation-unit records start here. */
     /* The va_list record: AAPCS64's, or SysV x86-64's __va_list_tag. */
     TY_ARM_VA_LIST = TY_STRUCT_BASE + MAX_STRUCTS
@@ -764,7 +770,7 @@ typedef struct {
     uint8_t  unsupported_long_double:1; /* long double computed as double, its own format being unsupported */
     uint8_t  :2;
     uint8_t  ptr_to_arr:4;/* Pointer layers outside the array shape */
-    uint8_t  alignment;   /* scalar typedef override, or 0 for natural alignment */
+    uint32_t alignment;   /* scalar typedef override, or 0 for natural alignment */
     uint8_t  atomic_level; /* atomic qualifier at pointer depth + 1, or zero */
     uint32_t array_len;   /* Element count of the outermost array dimension */
     uint32_t inner_shape; /* Index + 1 of the remaining dimensions, or zero */
@@ -809,13 +815,18 @@ static inline bool ty_is_f32(CType t) {
 static inline bool ty_is_quad(CType t) {
     return t.ptr_depth == 0 && !t.is_array && t.base == TY_F128;
 }
+/* __int128 values travel as 16-byte memory objects (like TY_F128 slots);
+ * arithmetic on them is rejected by the synthesizer for now. */
+static inline bool ty_is_128int(CType t) {
+    return t.ptr_depth == 0 && !t.is_array && (t.base == TY_I128 || t.base == TY_U128);
+}
 static inline bool ty_is_ptr_or_arr(CType t) {
     return t.ptr_depth > 0 || t.is_array != 0;
 }
 static inline bool ty_is_unsigned(CType t) {
     if (t.ptr_depth > 0 || t.is_array) return true;
     return t.base == TY_BOOL || t.base == TY_U8 || t.base == TY_U16 ||
-           t.base == TY_U32  || t.base == TY_U64;
+           t.base == TY_U32  || t.base == TY_U64 || t.base == TY_U128;
 }
 static inline bool ty_is_struct(CType t) {
     return t.ptr_depth == 0 && !t.is_array && t.base >= TY_STRUCT_BASE;
@@ -833,7 +844,7 @@ typedef struct {
     CfStr    name;       /* borrows the current translation unit's pp_buf */
     CType    type;
     uint32_t offset;
-    uint8_t  alignment;
+    uint32_t alignment;
     bool     packed;
     uint8_t  bit_size;   /* zero for ordinary fields, bit-field width + 1 otherwise */
     uint8_t  bit_shift;  /* bit offset within the first byte */
@@ -877,6 +888,8 @@ typedef struct {
     bool     weak;
     bool     thread_local;
     bool     runtime_state;
+    uint32_t section;   /* ELF section name: string-pool offset + 1, or 0 */
+    int32_t  asm_reg;   /* register asm("...") label: physical register + 1, or 0 */
 } GlobalVar;
 
 enum GlobalInitKind {
@@ -889,7 +902,89 @@ typedef struct {
     uint8_t  sym_kind;
     uint32_t sym_id;
     int64_t  val;
+    uint8_t  pc_rel; /* value is sym + val - field_addr (prel32/64) */
 } GlobalInit;
+
+/* Inline-asm side-stream data (.pushsection blocks: altinstructions,
+ * bug table, extable). The synthesizer records chunks and relocations
+ * here; the x86-64 emitter collects them in emission order and the ELF
+ * object writer materializes them as named sections. */
+enum CfAsmSecRelocType {
+    CF_ASMSEC_PC32_LABEL = 1,  /* PC32 to a label in another chunk */
+    CF_ASMSEC_ABS32_SYM,       /* R_X86_64_32 to a symbol */
+    CF_ASMSEC_ABS64_SYM,       /* R_X86_64_64 to a symbol */
+    CF_ASMSEC_PC32_SYM,        /* R_X86_64_PC32 to a symbol */
+    CF_ASMSEC_ABS64_STRING,    /* R_X86_64_64 to a string-pool offset */
+    CF_ASMSEC_PC32_BRANCH,     /* PC32 to a label (text-stream branch) */
+    CF_ASMSEC_ABS32_LABEL,     /* R_X86_64_32 to a label in another chunk */
+    CF_ASMSEC_ABS64_LABEL,     /* R_X86_64_64 to a label in another chunk */
+    CF_ASMSEC_PC32_IRLABEL,    /* PC32 to an IR (C) label; sym_id = label id */
+    CF_ASMSEC_PC64_IRLABEL,    /* PC64 to an IR (C) label; sym_id = label id */
+    CF_ASMSEC_ABS32_IRLABEL,   /* R_X86_64_32 to an IR (C) label */
+    CF_ASMSEC_ABS64_IRLABEL,   /* R_X86_64_64 to an IR (C) label */
+    CF_ASMSEC_PC64_SYM,        /* R_X86_64_PC64 to a symbol */
+    CF_ASMSEC_PC32_IRBRANCH,   /* PC32 branch to an IR (C) label (addend -4) */
+    CF_ASMSEC_PC32_STRING,     /* PC32 to a string-pool offset */
+    CF_ASMSEC_ABS32_STRING,    /* R_X86_64_32 to a string-pool offset */
+    CF_ASMSEC_PC64_STRING,     /* PC64 to a string-pool offset */
+};
+enum CfAsmSecSymKind { CF_ASMSEC_SYM_NONE = 0, CF_ASMSEC_SYM_CORE, CF_ASMSEC_SYM_GLOBAL, CF_ASMSEC_SYM_EXTERN,
+                       CF_ASMSEC_SYM_IRLABEL, CF_ASMSEC_SYM_PARAM, CF_ASMSEC_SYM_STRING };
+typedef struct {
+    uint32_t chunk;         /* owning chunk index */
+    uint32_t off;           /* field offset within the chunk */
+    uint8_t  type;          /* enum CfAsmSecRelocType */
+    uint8_t  sym_kind;      /* enum CfAsmSecSymKind (SYM_* for ABS/PC32_SYM) */
+    uint32_t sym_id;        /* core/global/extern index, or string-pool offset */
+    uint32_t target_chunk;  /* LABEL kinds: chunk holding the target label */
+    uint32_t target_off;    /* LABEL kinds: label offset within target chunk */
+    int64_t  addend;
+} CfAsmSecReloc;
+typedef struct {
+    uint32_t name_off;      /* string-pool offset + 1 of section name, 0 = text */
+    uint32_t flags;         /* ELF SHF_* bits */
+    uint32_t bytes_off;     /* string-pool offset of the raw bytes */
+    uint32_t len;
+    uint32_t reloc_start;
+    uint32_t nreloc;
+} CfAsmSecChunk;
+typedef struct {
+    uint32_t chunk;
+    uint32_t jit_off;       /* text chunks: jit_buf offset where bytes landed */
+    int32_t  core;          /* owning core for text chunks, else -1 */
+} CfAsmSecEmitted;
+/* One `.set alias, target` from a file-scope asm block (sys_ni.c syscall
+ * aliases): the writer emits alias as a defined symbol at target's address. */
+typedef struct {
+    uint32_t name_off;      /* string-pool offset of the alias name */
+    uint32_t target_off;    /* string-pool offset of the target name */
+    bool     weak;          /* `.weak alias` seen for this name */
+} CfFsAlias;
+/* One named label defined in an inline-asm template: the writer emits it
+ * as a TU-local symbol at the label's chunk offset (e.g.
+ * int3_selftest_ip, referenced by C code via &label). */
+typedef struct {
+    uint32_t name_off;      /* string-pool offset of the label name */
+    uint32_t chunk;         /* asmsec chunk containing the label */
+    uint32_t off;           /* byte offset within the chunk */
+    uint32_t sym_id;        /* writer-assigned symbol index, 0 = unassigned */
+} CfAsmLabelSym;
+/* Constant-argument tracking for static callees: state 1 = every recorded
+ * call site passes the same constant, 2 = varies (do not propagate). */
+typedef struct {
+    int32_t core_id;
+    uint8_t param_idx;
+    uint8_t state;
+    int64_t val;
+} CfParamConst;
+/* Constancy of a synth-inline result flop in a caller core, computed over
+ * the expansion segment (if every write to the slot agrees on a constant,
+ * reads of it after the expansion are that constant). */
+typedef struct {
+    int32_t core_id;
+    uint16_t slot;
+    int64_t val;
+} CfInlResultConst;
 
 /* VA_VARARGS is the JVM target's cursor-based va_list: the base of the
  * argument area the caller packed, before adding the named parameters'
@@ -912,6 +1007,9 @@ typedef struct {
     bool     weak_undefined;
     FnNullability nullability;
     uint32_t asm_label;         /* offset plus one into the string pool */
+    uint32_t section;           /* ELF section name: string-pool offset + 1, or 0 */
+    uint32_t alignment;         /* requested function entry alignment, or 0 */
+    int32_t  asm_reg;           /* register asm("...") label: physical register + 1, or 0 */
     uint32_t jit_tls_ref;       /* JIT TLS descriptor offset plus one in the literal pool */
     void    *resolved_addr;     /* dlsym(name); for a var, the object's address */
 } ExternFn;
@@ -956,6 +1054,7 @@ typedef struct {
     bool     has_volatile_memory;
     bool     has_contract_checks;
     bool     checked_scalar_inline; /* Eligible for scalar-only inlining in a checked caller. */
+    bool     extern_inline;       /* `extern inline` definition: TU-local emission only */
     uint8_t  checked_thread_worker; /* Zero, or the checked worker's capture mode. */
     bool     checked_borrow_result;
     bool     private_abi;     /* Skip public JIT lookup for an internal calling convention. */
@@ -974,13 +1073,19 @@ typedef struct {
     uint8_t  no_prototype;     /* old-style (K&R) parameter list */
     uint8_t  uses_va_start;
     uint8_t  label_addresses;
+    bool     duff_label;    /* case label inside a loop/if arm (Duff device) */
     uint8_t  visibility;
     bool     no_inline;
     bool     inline_hint;
+    bool     always_inline;    /* GCC always_inline: must inline at every call */
+    bool     synth_inlined;    /* always_inline: synthesized at a call site */
+    bool     is_pure;          /* __attribute__((pure)): result depends only on memory state */
     bool     no_profile;
     bool     no_fp_contract;  /* Keep floating-point multiply and add separately rounded. */
     bool     weak;
     FnNullability nullability;
+    uint32_t section;       /* ELF section name: string-pool offset + 1, or 0 */
+    uint32_t alignment;     /* requested entry alignment (aligned attr), or 0 */
     uint32_t local_mem_bytes;  /* Stack bytes for &local, local arrays & structs */
     bool     dynamic_stack;
     uint32_t jit_offset;       /* Byte offset of prologue in jit_buf */
@@ -1180,6 +1285,10 @@ typedef struct {
     int       par_threads;     /* >0: auto-parallelize loops (0 = off) */
     int       par_unroll;      /* 1: force spatial unroll on native targets (testing) */
     bool      cli_no_opt;      /* -O0 requested, applied per supported frontend */
+    bool      no_stdinc;       /* -nostdinc: no hosted virtual headers (kernel builds) */
+    int       char_signedness; /* -funsigned-char=1 / -fsigned-char=-1 / 0 = target default */
+    bool      kernel_model;    /* -mcmodel=kernel: non-PIC kernel address model */
+    bool      no_sse;          /* -mno-sse/-mno-avx...: FP/vector codegen must not use XMM */
     bool      no_opt;          /* skip optimization passes for the current input */
     bool      java_assertions; /* -ea enables assert statements in Java source */
     int64_t   compile_ns;
@@ -1203,6 +1312,22 @@ typedef struct {
     bool      partial_object_ir;
     bool      object_batching;   /* CF_OBJECT_JOBS requested on x86-64 */
     uint8_t   unit_state;        /* CFUnitState */
+    CfAsmSecChunk *asmsec_chunks;
+    uint32_t  asmsec_chunk_count, asmsec_chunk_cap;
+    CfAsmSecReloc *asmsec_relocs;
+    uint32_t  asmsec_reloc_count, asmsec_reloc_cap;
+    CfAsmSecEmitted *asmsec_emitted;
+    uint32_t  asmsec_emitted_count, asmsec_emitted_cap;
+    uint32_t *asmsec_lbl_off;     /* IR-label jit offsets captured at emit (asm goto) */
+    uint32_t  asmsec_lbl_cap;
+    CfFsAlias *fs_aliases;        /* file-scope asm `.set` symbol aliases */
+    uint32_t  fs_alias_count, fs_alias_cap;
+    CfAsmLabelSym *asm_label_syms; /* inline-asm template label definitions */
+    uint32_t  asm_label_sym_count, asm_label_sym_cap;
+    CfParamConst *param_consts;   /* per-callsite param constancy records */
+    uint32_t  param_const_count, param_const_cap;
+    CfInlResultConst *inl_result_consts;
+    uint32_t  inl_result_const_count, inl_result_const_cap;
 
     /* Error Trapping for libcfabric */
     int       lib_mode;
@@ -1514,6 +1639,8 @@ static inline bool cf_wint_is_unsigned(void) {
     return g_cf.target_os != CF_OS_DARWIN;
 }
 static inline bool cf_char_is_unsigned(void) {
+    if (g_cf.char_signedness > 0) return true;
+    if (g_cf.char_signedness < 0) return false;
     /* s390x Linux and z/OS both define plain char as unsigned. */
     if (g_cf.target_arch == ARCH_S390X) return true;
     return cf_target_ilp32() || cf_target_aapcs64_unsigned();
@@ -1522,8 +1649,9 @@ static inline bool cf_char_is_unsigned(void) {
 static inline bool cf_batches_object_ir(void) {
     if (!(g_cf.cli_flags & CLI_HOSTED_OBJ) || g_cf.par_threads) return false;
     if (g_cf.target_arch == ARCH_ARM64) return true;
-    /* x86-64 batches serially on request; parallel object workers are ARM64. */
-    return g_cf.target_arch == ARCH_X64 && g_cf.object_batching;
+    /* x86-64 batches serially by default: the unbatched netlist is capped
+     * at 64K nodes, which large kernel translation units exceed. */
+    return g_cf.target_arch == ARCH_X64;
 }
 
 static inline bool cf_target_gpu(void) {
@@ -1583,7 +1711,14 @@ static inline uint32_t cf_code_owner(uint32_t offset) {
 }
 
 static inline uint32_t cf_global_definition(uint32_t id) {
-    while (g_cf.globals[id].replacement) id = g_cf.globals[id].replacement - 1;
+    /* Follow tentative-definition links, bounded by the global count: a
+     * damaged/self-referential chain must terminate, not hang codegen. */
+    uint32_t steps = g_cf.global_count;
+    while (id < g_cf.global_count && g_cf.globals[id].replacement && steps--) {
+        uint32_t next = (uint32_t)g_cf.globals[id].replacement - 1;
+        if (next == id || next >= g_cf.global_count) break;
+        id = next;
+    }
     return id;
 }
 

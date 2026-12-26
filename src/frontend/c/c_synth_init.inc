@@ -331,7 +331,7 @@ static uint32_t count_brace_elements(CType type) {
     return cursor.count;
 }
 
-static uint32_t object_alignment(CType type, uint8_t requested) {
+static uint32_t object_alignment(CType type, uint32_t requested) {
     uint32_t align = cf_type_align(type);
     return align > requested ? align : requested;
 }
@@ -495,7 +495,7 @@ static void add_local_var(CfStr name, CType ty, bool has_init, uint8_t alignment
         v->on_stack  = 1;
         v->stack_off = reserve_local_storage(ty, alignment);
     } else {
-        if (s_cur_core->num_locals == MAX_LOCALS) cf_die((int)cur_line(), "Flip-Flop slot overflow");
+        if (s_cur_core->num_locals == MAX_LOCALS) cf_die((int)cur_line(), "Flip-Flop slot overflow in('%s')", s_cur_core->name);
         bool is_fp = ty_is_float(ty);
         uint16_t slot = cf_add_core_slot(s_cur_core, (FlopSlot){
             .is_fp = is_fp, .is_f32 = ty_is_f32(ty),
@@ -588,10 +588,35 @@ static void register_extern_var(CfStr name, CType ty, DeclAttributes attrs) {
     symbol->weak |= attrs.weak;
     symbol->thread_local = attrs.thread_local;
     symbol->visibility = cf_merge_visibility(symbol->visibility, attrs.visibility);
-    if (gid >= 0) g_cf.globals[gid].weak |= attrs.weak;
+    if (attrs.section) {
+        if (symbol->section &&
+            strcmp(g_cf.str_pool + attrs.section - 1, g_cf.str_pool + symbol->section - 1) != 0)
+            cf_die((int)cur_line(), "conflicting section attributes for '%.*s'", CF_STR_FMT(name));
+        symbol->section = attrs.section;
+    }
+    if (attrs.asm_reg) symbol->asm_reg = attrs.asm_reg;
+    if (gid >= 0) {
+        g_cf.globals[gid].weak |= attrs.weak;
+        if (symbol->section && !g_cf.globals[gid].section)
+            g_cf.globals[gid].section = symbol->section;
+        if (symbol->asm_reg && !g_cf.globals[gid].asm_reg)
+            g_cf.globals[gid].asm_reg = symbol->asm_reg;
+    }
 }
 
+static UserLabel *get_or_alloc_user_label(CfStr name);
+static UserLabel *get_or_alloc_local_label(CfStr name);
+
 static void synth_local_decl(void) {
+    if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__label__"))) {
+        cf_token_pos++;
+        if (peek_kind() != TOK_IDENT)
+            cf_die((int)cur_line(), "expected label name after __label__");
+        get_or_alloc_local_label(tok_name(cur_tok()));
+        cf_token_pos++;
+        expect_tok(TOK_SEMI, "';' after label declaration");
+        return;
+    }
     bool is_stat = false;
     bool is_ext  = false;
     DeclAttributes common = {0};
@@ -603,7 +628,7 @@ static void synth_local_decl(void) {
     for (;;) {
         DeclAttributes attrs = common;
         CType ty = base;
-        cf_parse_pointer_stars(&ty);
+        cf_parse_pointer_stars(&ty, &attrs);
         CfStr name;
         if (is_fn_ptr_declarator()) {
             CType fpt;
@@ -629,7 +654,7 @@ static void synth_local_decl(void) {
                     cf_token_pos++;
                     ty = base;
                     attrs = common;
-                    cf_parse_pointer_stars(&ty);
+                    cf_parse_pointer_stars(&ty, &attrs);
                     if (peek_kind() != TOK_IDENT) cf_die((int)cur_line(), "expected extern name");
                     name = tok_name(cur_tok());
                     cf_token_pos++;
@@ -658,6 +683,8 @@ static void synth_local_decl(void) {
             if (attrs.thread_local)
                 cf_die((int)cur_line(), "_Thread_local requires an object declaration");
             g_cf.externs[eid].weak |= attrs.weak;
+            if (attrs.alignment > g_cf.externs[eid].alignment)
+                g_cf.externs[eid].alignment = attrs.alignment;
             g_cf.externs[eid].ret_type   = sig.ret_type;
             g_cf.externs[eid].param_offset = sig.param_offset;
             g_cf.externs[eid].num_params = sig.num_params;
@@ -666,10 +693,19 @@ static void synth_local_decl(void) {
             g_cf.externs[eid].visibility = cf_merge_visibility(g_cf.externs[eid].visibility, attrs.visibility);
             FnNullability nullability = function_nullability(sig, &attrs);
             merge_function_nullability(&g_cf.externs[eid].nullability, &nullability);
+            if (attrs.section) {
+                ExternFn *ef = &g_cf.externs[eid];
+                if (ef->section &&
+                    strcmp(g_cf.str_pool + attrs.section - 1, g_cf.str_pool + ef->section - 1) != 0)
+                    cf_die((int)cur_line(), "conflicting section attributes for '%.*s'", CF_STR_FMT(name));
+                ef->section = attrs.section;
+            }
             int cid = cf_synth_find_symbol(SYM_CORE, name);
             if (cid >= 0) {
                 if (attrs.no_inline) g_cf.cores[cid].no_inline = true;
                 if (sig.no_prototype) g_cf.cores[cid].no_prototype = 1;
+                if (g_cf.externs[eid].section && !g_cf.cores[cid].section)
+                    g_cf.cores[cid].section = g_cf.externs[eid].section;
             }
             if (peek_kind() == TOK_COMMA) { cf_token_pos++; continue; }
             expect_tok(TOK_SEMI, "';' after extern declaration");
@@ -702,6 +738,10 @@ static void synth_local_decl(void) {
         if (local_redefined_in_scope(name))
             cf_die((int)cur_line(), "redefinition of '%.*s'", CF_STR_FMT(name));
         parse_attributes(&attrs);
+        {
+            int r = cf_parse_register_asm_label();
+            if (r >= 0) attrs.asm_reg = r + 1;
+        }
         if (attrs.packed)
             cf_die((int)cur_line(), "packed attribute must be applied to a struct, union or field");
         if (attrs.thread_local && !is_stat && !is_ext)
@@ -719,6 +759,8 @@ static void synth_local_decl(void) {
             memset(gv, 0, sizeof(*gv));
             gv->is_static = 1;
             gv->thread_local = attrs.thread_local;
+            gv->section = attrs.section;
+            gv->asm_reg = attrs.asm_reg;
             gv->has_init = has_init;
             snprintf(gv->name, sizeof(gv->name), "__sl_%u_%.*s",
                      s_static_local_seq++, CF_STR_FMT(name));
@@ -743,6 +785,10 @@ static void synth_local_decl(void) {
             add_vla_local_var(name, ty, vla_count, attrs.alignment);
         } else {
             add_local_var(name, ty, has_init, attrs.alignment);
+            if (attrs.asm_reg) {
+                int li = cf_synth_find_local(name);
+                if (li >= 0) s_locals[li].asm_reg = (int16_t)(attrs.asm_reg - 1);
+            }
         }
         if (peek_kind() == TOK_COMMA) { cf_token_pos++; continue; }
         break;
@@ -762,9 +808,14 @@ static void synth_block_in_scope(ExprVal *value, bool same_scope) {
         if (value) *value = empty;
         if (cf_is_static_assert()) {
             cf_parse_static_assert();
+        } else if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("__extension__")) &&
+                   g_cf.tokens[cf_token_pos + 1].kind == TOK_KW_TYPEDEF) {
+            cf_token_pos++;
+            cf_parse_typedef_decl();
         } else if (peek_kind() == TOK_KW_TYPEDEF) {
             cf_parse_typedef_decl();
-        } else if (cf_is_type_start(cf_token_pos)) {
+        } else if (cf_is_type_start(cf_token_pos) ||
+                   tok_is_ident_eq(cur_tok(), CF_STR_LIT("__label__"))) {
             if (CF_DEBUG) cf_debug_at(cf_token_pos, cur_line());
             synth_local_decl();
         } else {
@@ -1286,7 +1337,7 @@ static bool blit_ident(uint32_t *p, uint32_t end, CfStr *out) {
 static bool try_synth_simd_blit(uint32_t in_s, uint32_t in_e, uint32_t body_pos,
                                LocalVar *iv_loc,
                                bool bound_is_const, int64_t bound_c, LocalVar *bound_loc) {
-    if (g_cf.no_simd || (g_cf.cli_flags & CLI_VERILOG)) return false;
+    if (g_cf.no_simd || g_cf.no_sse || (g_cf.cli_flags & CLI_VERILOG)) return false;
     if (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return false;
     if (g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_BARE_METAL)) return false;
     if (s_cur_core->num_locals + 10 >= MAX_LOCALS) return false;

@@ -236,6 +236,7 @@ static bool op_produces_value(uint8_t op) {
     case OP_CORE_TAIL:
     case OP_RET:
     case OP_POKE8: case OP_POKE32: case OP_POKE64:
+    case OP_REG_WRITE: case OP_ASM_SECTION_DATA:
     case OP_OUTB:  case OP_OUTW:
     case OP_WFI:   case OP_POWEROFF:
     case OP_ATOMIC_FENCE: case OP_COMPILER_BARRIER: case OP_BREAKPOINT: case OP_ASM_FIXED:
@@ -513,6 +514,7 @@ static void pnr_one_core(IPCore *core, int target_arch) {
     core->used_callee_fp_mask = 0;
     bool has_mem_block     = false;
     bool has_atomic_or_asm = false;
+    bool has_asm_stage     = false;
     uint32_t asm_first     = UINT32_MAX;
     uint32_t asm_last      = 0;
     bool has_any_tail      = core->has_tail_call != 0;
@@ -559,6 +561,12 @@ static void pnr_one_core(IPCore *core, int target_arch) {
             if (cf_op_is_inline_asm(n->op)) {
                 if (i < asm_first) asm_first = i;
                 asm_last = i;
+                /* Staging/byte-emitting asm clobbers physical registers;
+                 * a bare compiler barrier does not. Track the difference
+                 * so only truly clobbering asm forces spills below. */
+                if (n->op == OP_X86_ASM_STAGE || n->op == OP_X86_ASM_STORE ||
+                    n->op == OP_ASM_BYTES || n->op == OP_ASM_FIXED)
+                    has_asm_stage = true;
             }
         }
         s_call_pref[i] = call_cnt;
@@ -1417,6 +1425,9 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         for (uint16_t idx = 0; idx < core->num_locals; idx++) {
             uint16_t s = slot_order[idx];
             if (!slot_used[s] || core->slots[s].is_fp || !slot_cross_call[s]) continue;
+            /* Slots live across register-clobbering inline asm spill in 3b. */
+            if (has_asm_stage && asm_first != UINT32_MAX &&
+                slot_first[s] <= asm_last && slot_last[s] >= asm_first) continue;
             for (int k = 0; k < 5; k++) {
                 uint8_t r = X64_CALLEE_INT[k];
                 if (pnr_reg_free_for_slot(core, r, slot_first[s], slot_last[s],
@@ -1435,6 +1446,15 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         for (uint16_t idx = 0; idx < core->num_locals; idx++) {
             uint16_t s = slot_order[idx];
             if (!slot_used[s]) continue;
+            /* Inline-asm staging writes physical registers directly; a
+             * slot live across it must live in memory (the frontend flush
+             * already wrote every flop home before the asm). */
+            if (has_asm_stage && asm_first != UINT32_MAX &&
+                slot_first[s] <= asm_last && slot_last[s] >= asm_first) {
+                core->slots[s].phys = REG_SPILLED;
+                core->slots[s].spill_idx = core->num_extra_flops++;
+                continue;
+            }
             if (core->slots[s].is_fp) {
                 bool assigned = false;
                 if (!slot_cross_call[s] && pinned_xmm_cnt < max_xmm_pins) {
@@ -1578,6 +1598,34 @@ static void pnr_one_core(IPCore *core, int target_arch) {
         /* On a shared file the comb pool is the integer pool, so a raw FP
          * value would otherwise be handed a GPR its emitter does not fill. */
         if (is_fp && fp_shared_file && ppc_fp_wire) goto ppc_spill_only;
+
+        /* Wires live across register-clobbering inline asm (x86-64 staging
+         * writes physical registers directly, bypassing allocation) must
+         * not sit in a register the staging pool can touch. r12-r15 are
+         * never staged, so try them first; otherwise spill to memory. */
+        if (target_arch == ARCH_X64 && !is_fp && has_asm_stage &&
+            asm_first != UINT32_MAX && i < asm_first && end_use >= asm_first) {
+            bool got = false;
+            for (int k = 1; k < 5 && !got; k++) {
+                uint8_t cand = X64_CALLEE_INT[k];
+                if (cal_int_free_at[k] > (int32_t)i || live_until[cand] > i) continue;
+                if (!pnr_reg_free_for_slot(core, cand, i, end_use,
+                                           slot_first, slot_last, slot_used))
+                    continue;
+                cal_int_free_at[k] = (int32_t)end_use;
+                core->used_callee_mask |= (1u << cand);
+                n->reg = cand;
+                got = true;
+            }
+            if (!got && num_spills < 256u) {
+                uint16_t sp_slot = num_spills++;
+                spill_free_at[sp_slot] = (int32_t)end_use;
+                n->reg = REG_SPILLED;
+                n->next = sp_slot;
+                pnr_mark_remat(i);
+            }
+            if (got || n->reg == REG_SPILLED) continue;
+        }
 
         /* 4a. Zero-cost Flip-Flop Pinning (with swap-safety check) */
         if (!ppc_fp_wire && n->op == OP_FFLOP_RD) {
@@ -2224,6 +2272,23 @@ ppc_spill_only:;
                 peak_ic, peak_fc, loop_ic, loop_fc,
                 call_xi, call_xf,
                 (unsigned)core->num_spills, n_isp, n_fsp, n_rem, n_vec);
+    }
+    /* Inline-asm staging writes physical registers directly, bypassing
+     * allocation: any callee-saved register it touches (rbx, r12-r15 on
+     * x86-64; ebx/esi/edi on IA-32) must enter the save mask so the
+     * epilogue restores it for the caller. */
+    for (uint32_t i = start; i < end; i++) {
+        const Node *n = &g_cf.nodes[i];
+        uint32_t phys = UINT32_MAX;
+        if (n->op == OP_X86_ASM_STAGE) phys = (uint32_t)n->imm;
+        else if (n->op == OP_X86_ASM_STORE) phys = n->aux;
+        if (phys == UINT32_MAX || phys >= 32u) continue;
+        bool callee = target_arch == ARCH_X64
+            ? (phys == 3 || (phys >= 12 && phys <= 15))
+            : target_arch == ARCH_X86
+            ? (phys == 3 || phys == 6 || phys == 7)
+            : false;
+        if (callee) core->used_callee_mask |= (1u << phys);
     }
 }
 
