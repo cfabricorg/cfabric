@@ -1022,6 +1022,13 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! count {
+            () => { 0 };
+            ($t:ty $(, $($tail:tt)*)?) => { 1 + count!($($($tail)*)?) };
+        }
+        fn main() -> i32 { count!((), [u8; 3], &i32, *const i32) - 4 }
+    """)
+    run_rs("""
         macro_rules! sum {
             () => { 0 };
             ($x:expr, $($rest:tt)*) => { $x + sum!($($rest)*) };

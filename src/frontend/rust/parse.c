@@ -5079,6 +5079,13 @@ static const char *macro_ident_end(const char *p) {
  * surrounding repetition. Keep qualified paths in a single capture. */
 static const char *macro_type_end(const char *arg, const char *end) {
     const char *p = arg;
+    while (p < end && (*p == '&' || *p == '*')) {
+        p = macro_space(p + 1);
+        if (p < end && *p == '\'') p = macro_space(macro_ident_end(p + 1));
+        const char *q = macro_ident_end(p);
+        if (mg_text_eq(p, (size_t)(q - p), "mut") || mg_text_eq(p, (size_t)(q - p), "const"))
+            p = macro_space(q);
+    }
     while (p < end) {
         if (macro_close(*p)) {
             p = macro_boundary(p + 1, macro_close(*p), false);
@@ -5255,7 +5262,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             if (*arg != '\'' || arg + 1 >= end ||
                 (!isalpha((unsigned char)arg[1]) && arg[1] != '_')) return false;
             arg = macro_ident_end(arg + 1);
-        } else if (type_path && pat == stop && repeating) {
+        } else if (type_path && ((pat == stop && repeating) ||
+                                (pat < stop && *pat == '$'))) {
             arg = macro_type_end(arg, end);
         } else if (pat == stop && repeating) {
             if (macro_close(*arg)) {
