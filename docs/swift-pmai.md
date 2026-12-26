@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentRunBudget.swift:25` declares `nonisolated let changes = AgentChangeSignal()`. |
+| MaiCore | 147 | `AgentRuntime.swift:11` initializes `let indexedSources = IndexedSources()`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -40,7 +40,7 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches the 33rd sorted source file. This measures
+The declaration scan reaches the 52nd sorted source file. This measures
 the location of the first error. CFabric has yet to resolve all declarations
 or check the method bodies. The declaration pass accepts the generic
 static method `resolvedName<Names: Collection>` in `AgentPrompts.swift`,
@@ -51,10 +51,19 @@ including `Names.Element == String`. Instantiating its original body with
 
 `RunBudget` uses scalar actor defaults, computed properties, a restricted
 setter, `TokenUsage` arguments and a `ContinuousClock.now` default. Native
-tests cover these features with reduced models. The next field needs a
-shared class instance readable outside actor isolation. The existing
-mailbox handles isolated calls. Queued arguments are copied at send time,
-so a mutable capture can differ from Swift's scheduled child task.
+tests with reduced models also cover `nonisolated let` references to
+Sendable classes and optional enum replies. Each actor instance has its
+own shared reference. Queued arguments are copied at send time, so a
+mutable capture can differ from Swift's scheduled child task.
+
+The declaration pass reaches both dictionaries at the start of
+`AgentRuntime`. A reduced registry test installs, queries and removes a
+provider through a protocol declared after the actor. The next field
+constructs another actor. `IndexedSources` is declared in a later file
+and its initializer defaults `capacity` to 32,000,000. CFabric currently
+reserves mailboxes for static and top-level construction sites. Nested
+construction needs a separate mailbox per child and an initialization
+order that avoids blocking the dispatcher while it waits on itself.
 
 The declaration pass accepts the `Task<AgentResult, Error>` field in
 `AgentProcessTools.Launch`. Supported task expressions run immediately.
@@ -119,7 +128,7 @@ union of current, renamed and legacy tool names against Apple Swift.
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
-   allow 1,024 interned types, 512 structs, 256 enums, four actor types and
+   allow 1,024 interned types, 512 structs, 256 enums, 32 actor types and
    1,024 free or static functions per unit. MaiCore alone has over 250 struct
    declarations in the source before conditional compilation. The REPL
    also needs growing collections, long strings and managed lifetimes for
