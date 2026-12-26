@@ -1023,6 +1023,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($($name : ident),*) => { $(fn $name() -> i32 { 21 })* }
+        }
+        def!(a,b);
+        fn main() -> i32 { a() + b() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($($name:ident -> $ret:ty $body:block;)+) => {
                 $(fn $name() -> $ret $body)+
             }

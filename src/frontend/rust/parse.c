@@ -5248,6 +5248,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         const char *name = ++pat;
         pat = macro_ident_end(pat);
         size_t len = (size_t)(pat - name);
+        pat = macro_space(pat);
         if (!len || *pat != ':' || row->count == 16) return false;
         const char *kind = macro_space(pat + 1);
         pat = macro_ident_end(kind);
@@ -5326,7 +5327,7 @@ static const MacroGroup *macro_group(const MacroRow *row, const char *p, const c
         for (const MacroGroup *g = row->groups; g; g = g->next) {
             for (const char *q = g->pattern; q < g->end; q++) {
                 if (*q == '$' && (size_t)(g->end - q) > n + 1 &&
-                    !memcmp(q + 1, name, n) && q[n + 1] == ':') return g;
+                    !memcmp(q + 1, name, n) && *macro_space(q + n + 1) == ':') return g;
             }
         }
     }
