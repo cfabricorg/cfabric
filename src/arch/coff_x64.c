@@ -423,8 +423,9 @@ int cf_coff_x64_write(const char *path) {
             symbol = core_symbols[init->sym_id];
             break;
         case INIT_GLOBAL: {
-            const GlobalVar *target = &g_cf.globals[init->sym_id];
-            uint32_t target_section = global_sections[init->sym_id];
+            uint32_t id = cf_global_definition(init->sym_id);
+            const GlobalVar *target = &g_cf.globals[id];
+            uint32_t target_section = global_sections[id];
             if (target_section == COFF_DATA) {
                 obj.sections[COFF_DATA].size = data_size;
                 addend += target->data_off;
