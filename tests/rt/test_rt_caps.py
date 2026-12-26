@@ -941,6 +941,41 @@ def case_lisp_vm_capture_fresh(tmp):
     return "matches lisp_vm_capture.c", "native"
 
 
+def case_bigint_lifetime(tmp):
+    """Repeated sweeps must recycle slots without changing live handles."""
+    if not shutil.which("cc"):
+        return "skipped", "no cc"
+    src = os.path.join(tmp, "bigint_lifetime.c")
+    exe = os.path.join(tmp, "bigint_lifetime")
+    with open(src, "w") as f:
+        f.write(r"""
+#include "bigint_core.c"
+int main(void) {
+    long long base = cfrt_bigint_parse("1237940039285380274899124224");
+    long long epoch = cfrt_bigint_epoch();
+    long long x = base;
+    int sweeps = 0;
+    for (int i = 0; i < 100000; i++) {
+        x = cfrt_bigint_op('+', x, 1);
+        if (cfrt_bigint_due(epoch)) {
+            cfrt_bigint_mark(x);
+            cfrt_bigint_sweep(epoch);
+            sweeps++;
+        }
+    }
+    if (!sweeps || bi_capacity > 4096) return 1;
+    if (cfrt_bigint_op('-', x, base) != 100000) return 2;
+    if (cfrt_bigint_op('+', base, 100000) != x) return 3;
+    cfrt_bigint_clear();
+    return bi_used || bi_bytes || bi_capacity;
+}
+""")
+    subprocess.run(["cc", "-std=c99", "-I", os.path.join(ROOT, "src/runtime/bigint"),
+                    src, "-lm", "-o", exe], check=True)
+    subprocess.run([exe], check=True)
+    return "bounded handle table across 100,000 additions", "native"
+
+
 def case_bigint_fresh(tmp):
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
     out = os.path.join(tmp, "bigint_core_unit.inc")
@@ -1085,6 +1120,8 @@ def case_shared_cores_fresh(tmp):
     """Generated units/header for the shared map, UTF-8 and IC cores match."""
     tool = os.path.join(ROOT, "tools", "gen_core_unit.py")
     checks = [
+        ("src/runtime/obj/obj_core.c", "src/ir/obj_core_unit.inc"),
+        ("src/runtime/vec/vec_core.c", "src/ir/vec_core_unit.inc"),
         ("src/runtime/map/ordered_map.c", "src/ir/map_core_unit.inc"),
         ("src/runtime/str/utf8_core.c", "src/ir/utf8_core_unit.inc"),
         ("src/runtime/ic/ic_core.c", "src/ir/ic_core_unit.inc"),
@@ -1350,6 +1387,7 @@ CASES = [
     ("core_exe", case_core_exe),
     ("core_link", case_core_link),
     ("prelude_fresh", case_prelude_fresh),
+    ("bigint_lifetime", case_bigint_lifetime),
     ("bigint_fresh", case_bigint_fresh),
     ("ts_node_fresh", case_ts_node_fresh),
     ("json_fresh", case_json_fresh),

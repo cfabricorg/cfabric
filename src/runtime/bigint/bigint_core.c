@@ -11,6 +11,9 @@
 typedef struct {
     uint32_t length, negative;
     uint32_t hash, next;
+    uint64_t born;
+    uint32_t marked;
+    size_t bytes;
     /* A Python numeric slot can change type during a loop or a call. */
     uint32_t floating;
     double real;
@@ -23,6 +26,7 @@ static CfBigInt *bi_new(size_t words) {
     CfBigInt *b = malloc(bytes);
     if (!b) abort();
     memset(b, 0, bytes);
+    b->bytes = bytes;
     return b;
 }
 
@@ -30,7 +34,8 @@ static void bi_drop(CfBigInt *b) { free(b); }
 #include "bigint.h"
 
 static CfBigInt **bi_table;
-static size_t bi_used, bi_capacity;
+static size_t bi_used, bi_capacity, bi_next_free;
+static uint64_t bi_clock, bi_bytes, bi_threshold;
 /* Intern normalized integers so dictionaries and sets can continue to
  * compare one-word keys directly. Bucket links are one-based indices. */
 static uint32_t *bi_buckets;
@@ -55,7 +60,7 @@ static int bi_handle(long long x) {
 
 static CfBigInt *bi_unpack(long long x) {
     if (!bi_handle(x)) return bi_small(x < 0 ? 0ull - (uint64_t)x : (uint64_t)x, x < 0);
-    if ((uint32_t)x >= bi_used) abort();
+    if ((uint32_t)x >= bi_used || !bi_table[(uint32_t)x]) abort();
     return bi_table[(uint32_t)x];
 }
 
@@ -84,7 +89,8 @@ static long long bi_pack(CfBigInt *b) {
             link = other->next;
         }
     }
-    if (bi_used == bi_capacity) {
+    while (bi_next_free < bi_used && bi_table[bi_next_free]) bi_next_free++;
+    if (bi_next_free == bi_capacity) {
         if (bi_capacity >= 0x10000000u) abort();
         bi_capacity = bi_capacity ? bi_capacity * 2 : 32;
         CfBigInt **table = malloc(bi_capacity * sizeof(CfBigInt *));
@@ -98,9 +104,13 @@ static long long bi_pack(CfBigInt *b) {
         memset(bi_buckets, 0, bi_capacity * sizeof(uint32_t));
         for (uint32_t i = 0; i < bi_used; i++) bi_link(i);
     }
-    bi_table[bi_used] = b;
-    bi_link(bi_used);
-    return (long long)(0x8000000000000000ull + bi_used++);
+    uint32_t index = bi_next_free++;
+    if (index == bi_used) bi_used++;
+    b->born = ++bi_clock;
+    bi_bytes += b->bytes;
+    bi_table[index] = b;
+    bi_link(index);
+    return (long long)(0x8000000000000000ull + index);
 }
 
 static int bi_real(long long x) {
@@ -116,7 +126,12 @@ long long cfrt_bigint_box_float(double v) {
     return bi_pack(b);
 }
 
+#include "bigint_gc.h"
+
 long long cfrt_bigint_clear(void) {
+    bi_forget_containers();
+    bi_next_free = 0;
+    bi_clock = bi_bytes = bi_threshold = bi_last_sweep = 0;
     while (bi_used) bi_drop(bi_table[--bi_used]);
     free(bi_table);
     bi_table = 0;

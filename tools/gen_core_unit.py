@@ -32,7 +32,7 @@ def local_header(line):
     if not line.startswith('#include "') or not line.endswith('"'):
         return None
     name = line[len('#include "'):-1]
-    if name == "../bigint/bigint.h":
+    if name in ("../bigint/bigint.h", "../obj/obj_core.h", "../vec/vec_core.h"):
         return name
     # A bare name beside the source only: no directories, no search paths.
     if "/" in name or name.startswith("."):

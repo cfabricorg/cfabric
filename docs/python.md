@@ -45,9 +45,11 @@ TypeScript uses its existing boxes and constant folder. Python adjusts
 truncating division for floor division and divisor-signed remainders.
 For example, `-7 // 3` is `-3` and `-7 % 3` is `2`.
 
-Promoted values live until normal program shutdown. Long loops producing
-many large results can therefore consume substantial memory. The handle
-representation is internal to the program. Native exports, CPython extension
+At loop boundaries the runtime periodically reclaims temporary numbers and
+reuses their slots. It traces locals, globals, lists, dictionaries, objects
+and closures, and preserves values created before the loop for callers.
+Programs using generators or async fibers defer collection to shutdown
+because suspended frames may hold references. Native exports, CPython extension
 and hybrid scalar entry points, and Verilog retain fixed-width integers.
 Integer powers use the exponent's runtime sign. A negative exponent yields
 a float, while a nonnegative exponent keeps the result exact. Equal promoted

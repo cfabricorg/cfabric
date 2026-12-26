@@ -354,6 +354,7 @@ typedef struct {
     PyFnEntry *cur_fn;
     /* Portable exception state (global flag, tag, msg ptr) + handler stack */
     bool bigint;
+    bool collect_numbers;
     bool uses_exceptions;
     uint32_t exc_flag_off;
     uint32_t exc_tag_off;
@@ -650,6 +651,19 @@ static uint16_t call_ext_n(Lower *l, const char *name, uint8_t nargs, const uint
     }
     uint16_t res = emit_node(OP_EXTERN_CALL, 0, nargs, WIRE_NONE, WIRE_NONE, WIRE_NONE, id);
     l->core->has_calls = true;
+    if (l->collect_numbers) {
+        int kind = 0;
+        if (!strcmp(name, "cfrt_vec_create") || !strcmp(name, "cfrt_vec_slice") ||
+            !strcmp(name, "cfrt_vec_new")) kind = 'v';
+        else if (!strcmp(name, "cfrt_dict_new")) kind = 'd';
+        else if (!strcmp(name, "cfrt_cell_new")) kind = 'c';
+        else if (!strcmp(name, "cfrt_closure_new")) kind = 'f';
+        else if (!strcmp(name, "cfrt_obj_new")) kind = 'o';
+        if (kind) {
+            uint16_t track[] = {res, emit_i64(kind)};
+            return call_ext_n(l, "cfrt_bigint_track", 2, track);
+        }
+    }
     return res;
 }
 
@@ -664,6 +678,38 @@ static uint16_t call_ext_2(Lower *l, const char *name, uint16_t a0, uint16_t a1)
 static uint16_t call_ext_3(Lower *l, const char *name, uint16_t a0, uint16_t a1, uint16_t a2) {
     uint16_t args[3] = {a0, a1, a2};
     return call_ext_n(l, name, 3, args);
+}
+
+/* Take the snapshot after computing loop bounds. Earlier allocations may
+ * belong to callers or hidden iterator slots and must survive this loop. */
+static unsigned numeric_epoch(Lower *l) {
+    if (!l->collect_numbers) return 0;
+    unsigned slot = new_slot(l->core);
+    uint16_t epoch = call_ext_n(l, "cfrt_bigint_epoch", 0, NULL);
+    emit_node(OP_FFLOP_WR, 0, 0, epoch, WIRE_NONE, WIRE_NONE, slot);
+    return slot;
+}
+
+static void collect_numbers(Lower *l, unsigned epoch_slot, int extra_root) {
+    if (!l->collect_numbers) return;
+    uint32_t done = cf_new_label(0);
+    uint16_t epoch = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, epoch_slot);
+    uint16_t due = call_ext_1(l, "cfrt_bigint_due", epoch);
+    emit_node(OP_BRZ, 0, 0, due, WIRE_NONE, WIRE_NONE, done);
+    for (size_t i = 0; i < l->local_count; i++) {
+        PyLocal *loc = &l->locals[i];
+        if (!loc->is_cell && loc->kind == PYV_FLOAT) continue;
+        uint16_t value = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loc->slot);
+        call_ext_1(l, "cfrt_bigint_mark", value);
+    }
+    for (size_t i = 0; i < l->global_count; i++)
+        call_ext_1(l, "cfrt_bigint_mark", load_global_ptr(l->globals[i].global_off));
+    if (extra_root >= 0) {
+        uint16_t value = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, extra_root);
+        call_ext_1(l, "cfrt_bigint_mark", value);
+    }
+    call_ext_1(l, "cfrt_bigint_sweep", epoch);
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
 }
 
 static uint16_t call_ind(Lower *l, uint16_t fn_ptr, uint8_t nargs, const uint16_t *args) {
@@ -1774,6 +1820,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             write_local_val(l, var, start);
             emit_node(OP_FFLOP_WR, 0, 0, stop, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
             emit_node(OP_FFLOP_WR, 0, 0, step, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
+            unsigned epoch = numeric_epoch(l);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             uint16_t cur = read_local_val(l, var);
             uint16_t stp = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
@@ -1788,6 +1835,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             uint16_t c2 = read_local_val(l, var);
             uint16_t inc = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
             write_local_val(l, var, integer_op(l, PY_TOK_PLUS, c2, inc, NULL));
+            collect_numbers(l, epoch, -1);
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         } else {
@@ -1798,6 +1846,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             emit_node(OP_FFLOP_WR, 0, 0, seq.wire, WIRE_NONE, WIRE_NONE, (int32_t)seq_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)idx_slot);
             emit_node(OP_FFLOP_WR, 0, 0, call_ext_1(l, "cfrt_vec_len", seq.wire), WIRE_NONE, WIRE_NONE, (int32_t)len_slot);
+            unsigned epoch = numeric_epoch(l);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             uint16_t ci = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx_slot);
             uint16_t cl = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)len_slot);
@@ -1814,6 +1863,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             uint16_t ci2 = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ci2, emit_i64(1), WIRE_NONE, 0),
                       WIRE_NONE, WIRE_NONE, (int32_t)idx_slot);
+            collect_numbers(l, epoch, -1);
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         }
@@ -2139,6 +2189,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                 emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)is);
                 emit_node(OP_FFLOP_WR, 0, 0, call_ext_1(l, "cfrt_vec_len", vec), WIRE_NONE, WIRE_NONE, (int32_t)ls);
                 emit_node(OP_FFLOP_WR, 0, 0, emit_i64(0), WIRE_NONE, WIRE_NONE, (int32_t)accs);
+                unsigned epoch = numeric_epoch(l);
                 uint32_t head = cf_new_label(0), end = cf_new_label(0);
                 emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
                 uint16_t ci = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)is);
@@ -2151,6 +2202,7 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                           WIRE_NONE, WIRE_NONE, (int32_t)accs);
                 emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ci, emit_i64(1), WIRE_NONE, 0),
                           WIRE_NONE, WIRE_NONE, (int32_t)is);
+                collect_numbers(l, epoch, accs);
                 emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
                 emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
                 return (PyVal){emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)accs), PYV_INT};
@@ -3167,13 +3219,17 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         return;
     }
     case PY_STMT_WHILE: {
+        uint32_t cont = cf_new_label(0);
+        unsigned epoch = numeric_epoch(l);
         uint32_t head = cf_new_label(0);
         uint32_t end = cf_new_label(0);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         emit_cond_branch(l, s->expr, 0, end, true);
-        l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = head};
+        l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = cont};
         lower_stmts(l, s->else_body, s->else_count);
         l->loop_depth--;
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cont);
+        collect_numbers(l, epoch, -1);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         return;
@@ -3189,6 +3245,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         emit_node(OP_FFLOP_WR, 0, 0, stop, WIRE_NONE, WIRE_NONE, (int32_t)stop_slot);
         emit_node(OP_FFLOP_WR, 0, 0, step, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
 
+        unsigned epoch = numeric_epoch(l);
         uint32_t head = cf_new_label(0);
         uint32_t cont = cf_new_label(0);
         uint32_t end = cf_new_label(0);
@@ -3207,6 +3264,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         uint16_t inc = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)step_slot);
         uint16_t nxt = integer_op(l, PY_TOK_PLUS, cur2, inc, NULL);
         write_local_val(l, idx, nxt);
+        collect_numbers(l, epoch, -1);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         return;
@@ -3217,6 +3275,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         emit_node(OP_FFLOP_WR, 0, 0, it.wire, WIRE_NONE, WIRE_NONE, (int32_t)st_slot);
         PyLocal *var = get_or_add_local(l, s->name, PYV_INT);
 
+        unsigned epoch = numeric_epoch(l);
         uint32_t head = cf_new_label(0);
         uint32_t cont = cf_new_label(0);
         uint32_t end = cf_new_label(0);
@@ -3240,6 +3299,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
             uint16_t ci2 = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)idx_slot);
             emit_node(OP_FFLOP_WR, 0, 0, emit_node(OP_ADD, FLAG_PURE, 0, ci2, emit_i64(1), WIRE_NONE, 0),
                       WIRE_NONE, WIRE_NONE, (int32_t)idx_slot);
+            collect_numbers(l, epoch, -1);
             emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
             emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
             return;
@@ -3252,9 +3312,11 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         emit_node(OP_BRNZ, 0, 0, done, WIRE_NONE, WIRE_NONE, (int32_t)end);
         uint16_t val = load_slot_i64(st2, 8);
         write_local_val(l, var, val);
-        l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = head};
+        l->loops[l->loop_depth++] = (PyLoopCtx){.break_label = end, .cont_label = cont};
         lower_stmts(l, s->else_body, s->else_count);
         l->loop_depth--;
+        emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cont);
+        collect_numbers(l, epoch, -1);
         emit_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)head);
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         uint16_t fb_end = load_slot_i64(emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)st_slot), 0);
@@ -3315,6 +3377,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
         }
     }
     l.bigint = !native_library && (scan_groups & (1u << CF_RT_GROUP_BIGINT));
+    /* A suspended fiber can have live handles outside the current stack. */
+    l.collect_numbers = l.bigint && !(scan_groups & (1u << CF_RT_GROUP_ASYNC));
     if (native_library) {
         /* No module initializer can be silently skipped by the native linker. */
         for (size_t mi=0; mi<prog->mod_count; mi++) {
@@ -3385,6 +3449,9 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
             }
         }
     }
+
+    for (size_t i = 0; i < l.fn_count; i++)
+        if (l.fns[i].is_generator) l.collect_numbers = false;
 
     unsigned main_cid = g_cf.core_count++;
     setup_core(main_cid, native_library ? "__cf_py_library_init" : "main", 0, !native_library);

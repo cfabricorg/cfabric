@@ -12,6 +12,57 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_root_graph", """
+def make(n):
+    def get():
+        return n
+    return get
+def repeat():
+    a = 1 << 100
+    f = make(a)
+    bag = []
+    for i in range(5000):
+        a += 1
+        if i == 10:
+            f = make(a)
+            bag.append([f])
+        if i == 20:
+            bag.append(bag)
+        if i == 30:
+            bag.append([a])
+    print(f(), bag[2][0])
+    seq = [a + i for i in range(3000)]
+    print(sum(seq))
+    for item in seq:
+        a += item
+    print(a)
+repeat()
+"""),
+    ("bi_lifetime", """
+def churn(n, base):
+    a = base
+    saved = [base, [base + 7]]
+    d = {}
+    i = 0
+    while i < n:
+        i += 1
+        a = a * 3 - a * 2 + 1
+        if i == 10:
+            saved.append(a)
+            d[a] = a + 15
+        if i % 2:
+            continue
+        saved[0] = a
+    print(saved[0], saved[1][0], saved[2], d[base+10])
+    return a
+x = 2**100
+print((x+1) + churn(5000, x))
+for k in range(3):
+    y = x + k
+    for j in range(2500):
+        y += 1
+    print(y)
+"""),
     ("bi_power", """
 def power(n):
     return 2 ** n

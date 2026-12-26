@@ -366,21 +366,6 @@ uint64_t cfrt_obj_get_attr(void *obj_ptr, const char *key) {
 
 /* --- Insertion-ordered 64-bit dict (int/str keys via tag) ---------------- */
 
-typedef struct CfDictEntry {
-    uint64_t key;
-    uint64_t val;
-    uint64_t hash;
-    uint32_t is_str;
-    uint32_t used;
-} CfDictEntry;
-
-typedef struct CfDict {
-    CfDictEntry *entries;
-    uint64_t *order; /* indices into entries preserving insertion order */
-    uint64_t cap;
-    uint64_t count;
-} CfDict;
-
 static uint64_t cf_dict_hash_u64(uint64_t x) {
     x ^= x >> 30;
     x *= 0xbf58476d1ce4e5b9ULL;

@@ -3,11 +3,7 @@
  * Language-agnostic growable array for Python lists, JS arrays, Lua tables,
  * Ruby arrays, or any frontend storing 64-bit tagged values or pointers. */
 
-typedef struct CfRtVec {
-    uint64_t *items;
-    uint64_t len;
-    uint64_t cap;
-} CfRtVec;
+#include "vec_core.h"
 
 static void cf_vec_reserve(CfRtVec *v, uint64_t need) {
     if (need <= v->cap) return;

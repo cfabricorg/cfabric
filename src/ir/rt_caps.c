@@ -3597,6 +3597,36 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "BigInt box_float (CORE)",
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
     },
+    [CF_RT_CAP_BIGINT_EPOCH] = {
+        .name = "cfrt_bigint_epoch", .ret_base = TY_I64,
+        .nparams = 0,
+        .summary = "BigInt epoch (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_TRACK] = {
+        .name = "cfrt_bigint_track", .ret_base = TY_I64,
+        .param_base = { TY_U64, TY_I64 }, .nparams = 2,
+        .summary = "BigInt track (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_DUE] = {
+        .name = "cfrt_bigint_due", .ret_base = TY_I64,
+        .param_base = { TY_U64 }, .nparams = 1,
+        .summary = "BigInt due (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_MARK] = {
+        .name = "cfrt_bigint_mark", .ret_base = TY_I64,
+        .param_base = { TY_U64 }, .nparams = 1,
+        .summary = "BigInt mark (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
+    [CF_RT_CAP_BIGINT_SWEEP] = {
+        .name = "cfrt_bigint_sweep", .ret_base = TY_I64,
+        .param_base = { TY_U64 }, .nparams = 1,
+        .summary = "BigInt sweep (CORE)",
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_BIGINT,
+    },
     [CF_RT_CAP_BIGINT_CLEAR] = {
         .name = "cfrt_bigint_clear", .ret_base = TY_I64,
         .summary = "Release promoted integers (CORE)",
