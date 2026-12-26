@@ -2245,6 +2245,12 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        #![feature(decl_macro, const_trait_impl,)]
+        pub macro answer() { 42 }
+        fn main() -> i32 { answer!() - 42 }
+    """)
+    run_rs("#![feature(foo = 3)] fn main() {}", expect_fail=True)
+    run_rs("""
         #![no_core]
         #![rustc_coherence_is_core]
         impl i32 {

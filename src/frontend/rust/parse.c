@@ -3306,6 +3306,19 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (is_inner && mg_text_eq(id.text, id.text_len, "feature") &&
+            s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
+            /* CFabric has no release channels. Parse the crate's opt-ins,
+             * and diagnose unsupported constructs where they are used. */
+            expect(p, RS_TOK_LPAREN);
+            while (cur(p)->kind != RS_TOK_RPAREN) {
+                expect(p, RS_TOK_ID);
+                if (!match(p, RS_TOK_COMMA)) break;
+            }
+            expect(p, RS_TOK_RPAREN);
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         if (is_inner && mg_text_eq(id.text, id.text_len, "rustc_preserve_ub_checks") &&
             s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
             /* The graph is compiled as a unit. Folding cfg!(ub_checks)
