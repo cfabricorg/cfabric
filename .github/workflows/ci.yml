@@ -279,6 +279,9 @@ jobs:
           make CC=gcc
           make test-portable
 
+      - name: Compile the compiler with the compiler on Linux x86-64
+        run: make CC=gcc test-selfhost
+
   v-upstream:
     name: V upstream compatibility
     runs-on: ubuntu-latest
