@@ -12826,6 +12826,11 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             pfn->type_param_count > 0))
                     pfn = specialize_shared_fn(ctx, pfn, mrecv,
                                                &e->u.method_call.args, e);
+                /* Inherent operations take precedence over a same-named
+                 * trait method, including calls inside the trait impl. */
+                if (pfn && pfn->is_trait_impl &&
+                    primitive_intrinsic_method(e->u.method_call.name, mnl))
+                    pfn = NULL;
                 if (pfn && pfn->param_count == e->u.method_call.args.count + 1) {
                     e->callee = pfn;
                     e->u.method_call.recv_is_ref = pfn->params[0].is_ref;
