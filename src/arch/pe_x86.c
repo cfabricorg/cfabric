@@ -373,6 +373,8 @@ static int xg_snapshot_unit(X86Agg *agg) {
         sym.is_code = 1;
         sym.is_static = core->is_static ? 1 : 0;
         sym.is_export = (!core->is_static && strstr(sym.name, "__cf_") == NULL) ? 1 : 0;
+        if (!cf_target_windows() && (core->visibility == VIS_HIDDEN || core->visibility == VIS_INTERNAL))
+            sym.is_export = 0;
         sym.offset = code_base + core->jit_offset;
         agg->sym = xgrow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = sym;
@@ -405,7 +407,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
         sym.is_export = (!var->is_static && strstr(sym.name, "__cf_") == NULL) ? 1 : 0;
         sym.is_tls = var->thread_local ? 1 : 0;
         sym.tls_protected = sym.is_tls && var->visibility == VIS_PROTECTED;
-        if (!cf_target_windows() && sym.is_tls &&
+        if (!cf_target_windows() &&
             (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
             sym.is_export = 0;
         sym.offset = var->thread_local ? tls_base + var->data_off : data_base + var->data_off;

@@ -295,7 +295,8 @@ static int x64_snapshot_unit(X64Agg *agg) {
         } else s.name = x64strdup(core->name);
         s.is_code = 1;
         s.is_static = core->is_static ? 1 : 0;
-        s.is_export = (!core->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
+        s.is_export = !core->is_static && !strstr(s.name, "__cf_") &&
+                      core->visibility != VIS_HIDDEN && core->visibility != VIS_INTERNAL;
         s.offset = code_base + core->jit_offset;
         agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
         agg->sym[agg->nsym++] = s;
@@ -321,12 +322,11 @@ static int x64_snapshot_unit(X64Agg *agg) {
             s.name = x64strdup(local);
         } else s.name = x64strdup(var->name);
         s.is_static = var->is_static ? 1 : 0;
-        s.is_export = (!var->is_static && !strstr(s.name, "__cf_")) ? 1 : 0;
+        s.is_export = !var->is_static && !strstr(s.name, "__cf_") &&
+                      var->visibility != VIS_HIDDEN && var->visibility != VIS_INTERNAL;
         if (var->thread_local) {
             if (tu.ltbss[i] == 0 && tu.loff[i] == UINT32_MAX) continue;
             s.is_tls = 1;
-            if (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL)
-                s.is_export = 0;
             s.is_tbss = tu.ltbss[i];
             s.offset = (s.is_tbss ? tb_base : td_base) + tu.loff[i];
             s.size = var->byte_size;
@@ -731,7 +731,7 @@ static int x64_load_elf_object(X64Agg *agg, const char *path) {
             s.name = x64strdup(objs[i].name);
             s.is_code = objs[i].is_code;
             s.is_static = 0;
-            s.is_export = 1;
+            s.is_export = (se[5] & 3) != STV_HIDDEN && (se[5] & 3) != STV_INTERNAL;
             s.offset = objs[i].off;
             agg->sym = x64grow(agg->sym, &agg->sym_cap, agg->nsym + 1, sizeof(*agg->sym));
             agg->sym[agg->nsym++] = s;

@@ -33,6 +33,7 @@ int main(int argc, char **argv) {
     return 0;
 }
 '''
+    check_hidden_exports()
     cases = [
         ("aarch64-linux", 183, "/lib/ld-linux-aarch64.so.1", 1025),
         ("x86_64-linux", 62, "/lib64/ld-linux-x86-64.so.2", 6),
@@ -375,6 +376,23 @@ def check_elf32_hosted():
         phnum = struct.unpack_from("<H", b, 44)[0]
         assert phnum == 4
 
+
+
+def check_hidden_exports():
+    readelf = find_readelf()
+    if not readelf:
+        return
+    with tempfile.TemporaryDirectory() as td:
+        src, lib = os.path.join(td, "hidden.c"), os.path.join(td, "hidden.so")
+        with open(src, "w") as stream:
+            stream.write('int hidden_data __attribute__((visibility("hidden"))) = 7;'
+                         '__attribute__((visibility("hidden"))) int secret(void){return hidden_data;}'
+                         'int public_fn(void){return secret();}')
+        for target in ("i386-linux", "x86_64-linux"):
+            for flags in ([], ["--link"]):
+                subprocess.check_call([CF, "--target=" + target, *flags, "-shared", "-o", lib, src])
+                names = subprocess.check_output([readelf, "--dyn-syms", lib], text=True).split()
+                assert "public_fn" in names and "secret" not in names and "hidden_data" not in names, names
 
 
 def find_readelf():

@@ -376,6 +376,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         const IPCore *core = &g_cf.cores[i];
         if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
         if (!strncmp(core->name, "__cf_", 5)) continue;
+        if (core->visibility == VIS_HIDDEN || core->visibility == VIS_INTERNAL) continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", core->name);
         exp_is_code[nexports] = 1;
         exp_is_tls[nexports] = 0;
@@ -385,7 +386,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
         if (!cf_function_gc_init_live(var->data_off)) continue;
-        if (var->thread_local && (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
+        if (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL)
             continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
         exp_is_code[nexports] = 0;
@@ -1201,6 +1202,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         const IPCore *core = &g_cf.cores[i];
         if (!core->is_defined || core->is_static || core->jit_offset >= g_cf.jit_len) continue;
         if (!strncmp(core->name, "__cf_", 5)) continue;
+        if (core->visibility == VIS_HIDDEN || core->visibility == VIS_INTERNAL) continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", core->name);
         exp_is_code[nexports] = 1;
         exp_is_tls[nexports] = 0;
@@ -1209,7 +1211,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     for (uint32_t i = 0; i < g_cf.global_count; i++) {
         const GlobalVar *var = &g_cf.globals[i];
         if (var->replacement || var->is_static || !strncmp(var->name, "__cf_", 5)) continue;
-        if (var->thread_local && (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL))
+        if (var->visibility == VIS_HIDDEN || var->visibility == VIS_INTERNAL)
             continue;
         snprintf(exp_name[nexports], CF_IDENT_SIZE + 2, "%s", var->name);
         exp_is_code[nexports] = 0;
