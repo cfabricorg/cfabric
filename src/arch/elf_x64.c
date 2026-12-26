@@ -1061,8 +1061,8 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         ex_put16(file + 62, shstr);
     }
     FILE *out = fopen(path, "wb");
-    bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
-              fclose(out) == 0;
+    bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size;
+    if (out && fclose(out) != 0) ok = false;
     if (ok && debug_split)
         ok = cf_dwarf_elf_companion(dpath, dw, true, false, 62, 2, text_va, text_sec_end) == 0;
     free(file); free(dynstr); free(name_off); free(exp_name_off);
@@ -1673,8 +1673,8 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         ex_put16(file + 62, shstr);
     }
     FILE *out = fopen(path, "wb");
-    bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
-              fclose(out) == 0;
+    bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size;
+    if (out && fclose(out) != 0) ok = false;
     if (ok && debug_split)
         ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 3, text_va, code_size) == 0;
     if (debug) cf_dwarf_free(&dw);
