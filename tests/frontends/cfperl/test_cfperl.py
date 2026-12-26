@@ -627,6 +627,38 @@ def check(tmp):
     words = "".join("x" * i + "needle needle\n" for i in range(8))
     streams(literal_scan, words + "naaaae" * 100 + "\nneedle", "9", "")
 
+    # Retain exactly one full record per hit, even across block boundaries.
+    collect = write(tmp, "collect.pl", r"""
+        my $pat = shift @ARGV;
+        my @hits = ("first", "second");
+        while (my $s = <STDIN>) { if ($s =~ /$pat/) { push @hits, $s; } }
+        print join("|", @hits);
+    """)
+    data = words + "no\n" + "x" * 65535 + "needle\n" + "z" * 130000 + "\nend needle"
+    for pattern in ("needle", "(needle|end)", "^(x+|end )needle", "absent"):
+        hits = [line for line in data.splitlines(True) if re.search(pattern, line)]
+        streams(collect, data, "|".join(["first", "second", *hits]), "", args=[pattern])
+    streams(collect, "", "first|second", "", args=["("])
+    collect_constant = write(tmp, "collect_constant.pl", r"""
+        my @hits;
+        while (<STDIN>) { if (/ok/) { push @hits, $_; } }
+        print join("|", @hits), defined($_);
+    """)
+    streams(collect_constant, "ok ok\nno\nok", "ok ok\n|ok0", "")
+    collect_inverse = write(tmp, "collect_inverse.pl", r"""
+        my @hits;
+        while (my $s = <STDIN>) { if ($s !~ /^skip$/i) { push @hits, $s; } }
+        print join("|", @hits);
+    """)
+    streams(collect_inverse, "SKIP\n\nkept\nskip\n0", "\n|kept\n|0", "")
+    collect_other = write(tmp, "collect_other.pl", r"""
+        my @hits;
+        my $other = "other";
+        while (my $s = <STDIN>) { if ($s =~ /x/) { push @hits, $other; } }
+        print join("|", @hits);
+    """)
+    streams(collect_other, "x\nx", "other|other", "")
+
     # Reuse a single scalar-pattern site across fast paths and fallbacks.
     # The 32nd mask bit is usable, while the 33rd requires the DFA.
     alternatives = write(tmp, "alternatives.pl", r"""

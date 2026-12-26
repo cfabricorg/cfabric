@@ -19,7 +19,7 @@ typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
     bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
-    bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
+    bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub, collect_lines;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
     CfStr package, methods[MPL_MAX_FUNCS];
@@ -611,24 +611,24 @@ static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
     MplRegex *previous = d->regexes;
     unsigned id = mpl_regex(d, match, true);
     if (previous == d->regexes) return id;
-    mpl_add(&d->globals, mpl_fmt("static V scan%u(void *ctx,const char *p,const char *end,int invert){", id));
+    mpl_add(&d->globals, mpl_fmt("static V scan%u(void *ctx,const char *p,const char *end,int invert,Collector *out){", id));
     CfReLiteral lit;
     if (!(match->num & MPL_RE_FOLD) &&
         mpl_literal_bytes(&lit, match->text) &&
         !lit.anchored && !lit.end && lit.len)
-        mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu);",
+        mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu,out);",
                                       mpl_quoted(cf_str(lit.text, lit.len)), lit.len));
     mpl_add(&d->globals, mpl_fmt(mpl_count_constant, id));
     return id;
 }
 
 typedef struct {
-    MplExpr *read, *match, *counter;
+    MplExpr *read, *match, *counter, *array;
     bool topic;
 } MplCount;
 
-/* If a lexical input line or the topic is used solely as a regex subject,
- * fuse the read/test/increment loop. Reject aliases and other effects. */
+/* Fuse a regex test followed by one increment or a push of the unmodified
+ * record. Reject aliases, computed destinations and other effects. */
 static bool mpl_count_loop(MplStmt *s, MplCount *loop) {
     if (s->kind != MPL_S_WHILE) return false;
     MplExpr *read = s->e;
@@ -650,10 +650,16 @@ static bool mpl_count_loop(MplStmt *s, MplCount *loop) {
     MplStmt *body = mpl_single_statement(test);
     if (!body || body->kind != MPL_S_EXPR) return false;
     MplExpr *inc = body->e;
+    if (inc->kind == MPL_E_CALL && MPL_IS(inc->text, "push") && inc->nargs == 2 &&
+        inc->args[0]->kind == MPL_E_VAR && inc->args[0]->text.ptr[0] == '@' &&
+        inc->args[1]->kind == MPL_E_VAR && cf_str_eq(inc->args[1]->text, subject)) {
+        *loop = (MplCount){read, match, NULL, inc->args[0], topic};
+        return true;
+    }
     if (inc->kind != MPL_E_INCDEC || !MPL_IS(inc->text, "++") || inc->a->kind != MPL_E_VAR ||
         inc->a->text.ptr[0] != '$' || cf_str_eq(inc->a->text, subject) ||
         (match->b && cf_str_eq(inc->a->text, match->b->text))) return false;
-    *loop = (MplCount){read, match, inc->a, topic};
+    *loop = (MplCount){read, match, inc->a, NULL, topic};
     return true;
 }
 
@@ -661,10 +667,17 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     d->count_lines = true;
     const char *source = fd ? mpl_fmt("0,%s,%d", fd, probe) :
                               mpl_fmt("%s,-1,0", mpl_dyn_stream(loop.read->text));
-    const char *counter = mpl_value(d, loop.counter);
     MplExpr *match = loop.match;
     const char *scan;
     mpl_add(&d->body, "{");
+    const char *dest;
+    if (loop.array) {
+        d->collect_lines = true;
+        mpl_add(&d->body, mpl_fmt("Collector out={%s,save_line};", mpl_items(d, loop.array)));
+        dest = "0,&out";
+    } else {
+        dest = mpl_fmt("&%s,0", mpl_value(d, loop.counter));
+    }
     if (match->b) {
         unsigned id = d->serial++;
         d->runtime_regex = d->count_pattern = true;
@@ -675,8 +688,8 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     } else {
         scan = mpl_fmt("scan%u,0", mpl_count_span(d, match));
     }
-    mpl_add(&d->body, mpl_fmt("%scount_lines(%s,%s,%d,&%s);", probe ? "int skip=" : "",
-                               source, scan, !!(match->num & MPL_RE_NEGATE), counter));
+    mpl_add(&d->body, mpl_fmt("%scount_lines(%s,%s,%d,%s);", probe ? "int skip=" : "",
+                               source, scan, !!(match->num & MPL_RE_NEGATE), dest));
     if (fd) mpl_add(&d->body, mpl_fmt("close(%s);", fd));
     if (probe) mpl_add(&d->body, "if(skip)continue;");
     if (loop.topic) mpl_add(&d->body, "v__=0;"); /* Last read returns undef at EOF. */
@@ -714,7 +727,7 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
     MplStmt *close = stmts[i+1];
     if (close->kind != MPL_S_CLOSE || close->error || !cf_str_eq(close->handle, handle) ||
         !mpl_count_loop(stmts[i], &loop) || !cf_str_eq(loop.read->text, handle)) return 0;
-    if (init && (init->nnames != 1 || !init->decl_my || !init->e || init->e->kind != MPL_E_NUM ||
+    if (init && (!loop.counter || init->nnames != 1 || !init->decl_my || !init->e || init->e->kind != MPL_E_NUM ||
                  !cf_str_eq(init->text, loop.counter->text))) return 0;
 
     d->count_files = true;
@@ -949,6 +962,7 @@ static void mpl_dynamic_program(MplProgram *p) {
         mpl_add(&code, mpl_fd_reader);
     }
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
+    if (d.collect_lines) mpl_add(&code, mpl_collect_lines);
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
     if (p->threads) mpl_add(&code, mpl_threads);
     mpl_add(&code, d.globals.data);

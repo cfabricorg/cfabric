@@ -181,30 +181,32 @@ When a worker returns a large string on its own arena page, the parent
 can take ownership of that page at join time. By default, joining frees
 the remaining worker pages.
 
-### Counting matching lines
+### Counting and collecting matching lines
 
-With the dynamic value runtime, CFPerl can count matching records in blocks
-without copying each input line. These loops use the same reusable buffer.
+With the dynamic value runtime, CFPerl can scan records in blocks and
+copy only the lines selected by a regex. These loops reuse the input buffer.
 
 ```perl
 while (my $s = <$fh>) { if ($s =~ /$pattern/) { $n++; } }
 while (my $s = <$fh>) { if ($s =~ /needle/) { $n++; } }
 while (<STDIN>) { if (/^(error|warn):/i) { $n++; } }
+while (my $s = <$fh>) { if ($s =~ /$pattern/) { push @matches, $s; } }
 ```
 
 Constant patterns generate a bounded matcher at compile time. Scalar
-patterns are prepared on the first input record. CFPerl keeps the ordinary
-reader if the line can escape, the counter can change the pattern, or
-the loop has other effects.
+patterns are prepared on the first input record. A single push of the
+unmodified input line preserves its original line ending. CFPerl keeps the
+ordinary reader if the counter can change the pattern, the push computes
+a new value, or the loop has other effects.
 
-When a read-only `open`, the count loop and `close` form one sequence,
+When a read-only `open`, the search loop and `close` form one sequence,
 CFPerl can read blocks directly from the file descriptor. It also recognizes
 the binary-file guard in `grep.pl` and checks the first 8192 bytes of the
 same input buffer. A NUL after that probe is ordinary data and does not
 truncate a line. A handle already used for other reads keeps its stdio
 buffer and position.
 
-For unanchored literal counts, CFPerl checks the first and last bytes at
+For unanchored literal searches, CFPerl checks the first and last bytes at
 eight possible offsets at once and verifies each candidate with a full
 string comparison. Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the

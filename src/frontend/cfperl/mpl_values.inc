@@ -503,10 +503,30 @@ static int read_block(int fd, char *buf, size_t cap, size_t *used, int probe) {
 }
 );
 
+/* Only retained records need storage beyond the current input block. */
+static const char mpl_collect_lines[] = MPL_C(
+static void save_line(void *array, const char *p, size_t n) {
+    push(array, copy_bytes(p, n));
+}
+);
+
 /* One callback per block keeps the pattern-specific matcher inside the
  * record loop. An empty stream never needs a runtime pattern compiled. */
 static const char mpl_count_lines[] = MPL_C(
-static V count_literal(const char *p, const char *end, const char *text, size_t len) {
+typedef struct { void *array; void (*save)(void *,const char *,size_t); } Collector;
+/* These matchers cannot consume LF. Find the start only on a hit that
+ * needs to be copied, then resume at the next record in either mode. */
+static const char *finish_match(Collector *out, const char *base, const char *p, const char *end) {
+    const char *nl = memchr(p, 10, end-p);
+    const char *next = nl ? nl+1 : end;
+    if (out) {
+        while (p > base && p[-1] != 10) p--;
+        out->save(out->array, p, next-p);
+    }
+    return next;
+}
+static V count_literal(const char *p, const char *end, const char *text, size_t len, Collector *out) {
+    const char *base = p;
     V hits = 0;
     /* Check eight possible starts at once. A zero byte in z means both
      * endpoints agree. Verify the whole needle before counting the line.
@@ -533,10 +553,7 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
                 continue;
             }
             hits++;
-            p = hit+len;
-            const char *nl = memchr(p, 10, end-p);
-            if (!nl) return hits;
-            p = nl+1;
+            p = finish_match(out, base, hit+len, end);
             misses = 0;
         }
     }
@@ -544,15 +561,12 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
         const char *hit = memmem(p, end-p, text, len);
         if (!hit) break;
         hits++;
-        p = hit+len;
-        const char *nl = memchr(p, 10, end-p);
-        if (!nl) break;
-        p = nl+1;
+        p = finish_match(out, base, hit+len, end);
     }
     return hits;
 }
-static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int),
-                       void *ctx, int invert, V *counter) {
+static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int,Collector *),
+                       void *ctx, int invert, V *counter, Collector *out) {
     if (line_cap < 65536) {
         line_cap = 65536;
         line_buf = realloc(line_buf, line_cap);
@@ -578,7 +592,7 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
         if (!used) break;
         char *end = buf + used;
         if (more) while (end > buf && end[-1] != 10) end--;
-        if (end > buf) hits += scan(ctx, buf, end, invert);
+        if (end > buf) hits += scan(ctx, buf, end, invert, out);
         if (!more) break;
         used -= end-buf;
         if (used && end != buf) memmove(buf, end, used);
@@ -592,6 +606,7 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
             buf = next;
         }
     }
+    if (!counter) return 0;
     if (hits && (*counter & 1) && hits <= 1073741823 &&
         (*counter >> 1) <= 1073741823 - hits) *counter = integer((*counter >> 1) + hits);
     else while (hits > 0) { change(counter, 1, 0); hits--; }
@@ -607,7 +622,10 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
         const char *next = nl ? nl+1 : end; \
         int hit; \
     ) test MPL_C( \
-        if (hit != invert) hits++; \
+        if (hit != invert) { \
+            hits++; \
+            if (out) out->save(out->array, p, next-p); \
+        } \
         p = next; \
     } \
     return hits; \
@@ -623,22 +641,21 @@ typedef struct {
     int fold, ready;
 } Query;
 static V count_shift(const char *p, const char *end, const uint32_t *mask,
-                     uint32_t starts, uint32_t ends) {
+                     uint32_t starts, uint32_t ends, Collector *out) {
+    const char *base = p;
     V hits = 0;
     uint32_t state = 0;
     while (p < end) {
         state = ((state << 1) | starts) & mask[(unsigned char)*p++];
         if (state & ends) {
             hits++;
-            const char *nl = memchr(p, 10, end-p);
-            if (!nl) break;
-            p = nl+1;
+            p = finish_match(out, base, p, end);
             state = 0;
         }
     }
     return hits;
 }
-static V count_pattern(void *ctx, const char *p, const char *end, int invert) {
+static V count_pattern(void *ctx, const char *p, const char *end, int invert, Collector *out) {
     Query *q = ctx;
     Pattern *cache = &q->cache->re;
     CfReShift *shift = &q->cache->shift;
@@ -648,10 +665,10 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert) {
     }
     CfReLiteral *lit = &cache->lit;
     if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
-        return count_literal(p, end, lit->text, lit->len);
+        return count_literal(p, end, lit->text, lit->len, out);
     /* LF must reset the state. Explicit LF requires record bounds. */
     if (!invert && !cache->literal && shift->starts && !shift->mask[10])
-        return count_shift(p, end, shift->mask, shift->starts, shift->ends);
+        return count_shift(p, end, shift->mask, shift->starts, shift->ends, out);
 ) MPL_COUNT_RECORDS("hit=match_span(cache,p,next);");
 #undef MPL_COUNT_RECORDS
 
