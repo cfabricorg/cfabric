@@ -181,6 +181,7 @@ static Value vec_literal(Lower *l, const RsExpr *e, Type t) {
         Wire dest = frame(l, t);
 
         vec_init_field(l, dest, scalar(RS_TY_I64), num(0));
+        temp_register(l, dest, t);
         return value(t, dest);
     }
 
@@ -210,6 +211,7 @@ static Value vec_literal(Lower *l, const RsExpr *e, Type t) {
                               expression(l, e->u.vec_lit.repeat_count));
         Value val = typed_expr(l, e->u.vec_lit.repeat_val, et);
         vec_init_field(l, dest, et, count.w);
+        temp_register(l, dest, t);
         Binding idx = temporary(l, scalar(RS_TY_USIZE));
         set(l, idx, value(scalar(RS_TY_USIZE), num(0)));
         unsigned loop = label(), done = label();
@@ -223,9 +225,15 @@ static Value vec_literal(Lower *l, const RsExpr *e, Type t) {
     } else {
         size_t count = e->u.vec_lit.elems.count;
         vec_init_field(l, dest, et, num((int64_t)count));
+        temp_register(l, dest, t);
         for (size_t i = 0; i < count; i++) {
             Value v = typed_expr(l, e->u.vec_lit.elems.items[i], et);
             vec_push_field(l, dest, et, v);
+            /* Record elements move into the vec: their temps must
+             * not drop again at statement end (the vec drop owns
+             * the bytes now). */
+            if (record(l, et))
+                temp_unregister(l, v.w);
         }
     }
     return value(t, dest);

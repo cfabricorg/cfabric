@@ -212,6 +212,12 @@ static bool ref_pointee_matches(Lower *l, Type t, Type src) {
 }
 
 static void temp_register(Lower *l, Wire addr, Type t);
+static bool lower_container_name_starts(const char *name, size_t len,
+                                        const char *prefix);
+static Wire vec_len_field(Lower *l, Wire field);
+static Wire vec_data_field(Lower *l, Wire field);
+static Wire vec_cfrt_call(Lower *l, const char *name, Type ret,
+                          Wire *args, unsigned n);
 static bool temp_is_registered(Lower *l, Wire addr);
 static void live_clear_binding(Lower *l, Binding b);
 static void drop_value_at(Lower *l, Type t, Wire addr);
@@ -2225,6 +2231,16 @@ static bool type_has_drops(Lower *l, Type t, int depth) {
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         if (l->drops[t.id] >= 0) return true;
+        /* Vec/VecDeque own their elements: drops propagate. */
+        {
+            const RsStructDef *sdv = &l->mod->structs[t.id];
+            if ((lower_container_name_starts(sdv->name, sdv->name_len, "Vec") ||
+                 lower_container_name_starts(sdv->name, sdv->name_len, "VecDeque")) &&
+                sdv->template_arg_count >= 1)
+                return type_has_drops(l, type(sdv->template_args[0],
+                                              sdv->template_arg_sids[0]),
+                                      depth + 1);
+        }
         Type pt;
         if (lower_box_pointee(l, t, &pt)) return type_has_drops(l, pt, depth + 1);
         const RsStructDef *sd = &l->mod->structs[t.id];
@@ -2240,6 +2256,15 @@ static int lower_type_drop_fn(Lower *l, Type t) {
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         if (l->drops[t.id] >= 0) return l->drops[t.id];
+        {
+            const RsStructDef *sdv = &l->mod->structs[t.id];
+            if ((lower_container_name_starts(sdv->name, sdv->name_len, "Vec") ||
+                 lower_container_name_starts(sdv->name, sdv->name_len, "VecDeque")) &&
+                sdv->template_arg_count >= 1 &&
+                type_has_drops(l, type(sdv->template_args[0],
+                                       sdv->template_arg_sids[0]), 0))
+                return 0;
+        }
         Type pt;
         if (lower_box_pointee(l, t, &pt)) return lower_type_drop_fn(l, pt);
     }
@@ -2256,6 +2281,49 @@ static int lower_type_drop_fn(Lower *l, Type t) {
     if (t.kind == RS_TY_STRUCT) return type_has_drops(l, t, 0) ? 0 : -1;
     return -1;
 }
+/* Drop a Vec's elements (forward normally; reverse for partially
+ * constructed vec temps during panic cleanup), then clear the
+ * buffer so any aliased drop sees an empty vec. */
+static void vec_drop_elements(Lower *l, Wire addr, Type t, bool reverse) {
+    const RsStructDef *sd = &l->mod->structs[t.id];
+    Type et = scalar(RS_TY_INFER);
+    if (sd->template_arg_count >= 1 &&
+        !rs_type_is_unresolved(sd->template_args[0]))
+        et = type(sd->template_args[0], sd->template_arg_sids[0]);
+    if (!rs_type_is_unresolved(et.kind)) {
+        Wire len9 = vec_len_field(l, addr);
+        Wire data9 = vec_data_field(l, addr);
+        Binding idx9 = temporary(l, scalar(RS_TY_USIZE));
+        unsigned loop9 = label(), done9 = label();
+        if (reverse) {
+            /* Memory cell counter: a flop slot set to len then read
+             * back can lag and read the stale initial value. */
+            Wire idxmem9 = frame(l, scalar(RS_TY_USIZE));
+            store(scalar(RS_TY_USIZE), idxmem9, 0, len9);
+            mark(loop9);
+            Wire cur9 = load(scalar(RS_TY_USIZE), idxmem9, 0);
+            branch(OP_BRNZ, cmp(CC_EQ, cur9, num(0)), done9);
+            Wire i9 = op2(OP_SUB, cur9, num(1));
+            store(scalar(RS_TY_USIZE), idxmem9, 0, i9);
+            drop_value_at(l, et, indexed(l, data9, et, i9));
+            jump(loop9);
+        } else {
+            set(l, idx9, value(scalar(RS_TY_USIZE), num(0)));
+            mark(loop9);
+            branch(OP_BRNZ, cmp(CC_GE, get(l, idx9).w, len9), done9);
+            drop_value_at(l, et, indexed(l, data9, et, get(l, idx9).w));
+            set(l, idx9, value(scalar(RS_TY_USIZE),
+                               op2(OP_ADD, get(l, idx9).w, num(1))));
+            jump(loop9);
+        }
+        mark(done9);
+    }
+    {
+        Wire args9[1] = { addr };
+        (void)vec_cfrt_call(l, "cf_vec_clear", scalar(RS_TY_VOID), args9, 1);
+    }
+}
+
 /* Drop the value at addr according to its type: structs with a __drop
  * call it; arrays/tuples drop elements in reverse; Box drops through
  * its pointer. */
@@ -2273,6 +2341,11 @@ static void drop_value_at(Lower *l, Type t, Wire addr) {
     if (t.kind == RS_TY_STRUCT && t.id >= 0 &&
         (size_t)t.id < l->mod->struct_count) {
         const RsStructDef *sd9 = &l->mod->structs[t.id];
+        if (lower_container_name_starts(sd9->name, sd9->name_len, "Vec") ||
+            lower_container_name_starts(sd9->name, sd9->name_len, "VecDeque")) {
+            vec_drop_elements(l, addr, t, false);
+            return;
+        }
         if (l->drops[t.id] >= 0) {
             /* User drop body first, then fields in declaration
              * order. A panic in the body still drops the fields
@@ -2404,13 +2477,28 @@ static void temp_register(Lower *l, Wire addr, Type t) {
     l->temps[idx].type = t;
     l->temps[idx].drop = df;
     l->temps[idx].live = offset(l->temp_live_base, idx * 8);
+    l->temps[idx].live_idx = idx;
     store(scalar(RS_TY_USIZE), l->temps[idx].live, 0, num(1));
+    if (l->all_temp_count < 512) {
+        /* Spill the address into the pre-setjmp block (past the 64
+         * live cells): the addr wire itself may not survive the
+         * longjmp into panic cleanup. */
+        l->temps[idx].addr_idx = l->all_temp_count;
+        store(scalar(RS_TY_PTR),
+              offset(l->temp_live_base, (64 + l->all_temp_count) * 8),
+              0, addr);
+        l->all_temps[l->all_temp_count++] = l->temps[idx];
+    }
 }
 
 static void temp_unregister(Lower *l, Wire addr) {
     if (addr == WIRE_NONE) return;
     for (unsigned i = 0; i < l->temp_count; i++) {
         if (l->temps[i].addr == addr) {
+            /* Ownership moved: clear the live cell at runtime so
+             * panic cleanup (which walks the append-only snapshot)
+             * does not drop the value again. */
+            store(scalar(RS_TY_USIZE), l->temps[i].live, 0, num(0));
             for (unsigned j = i + 1; j < l->temp_count; j++)
                 l->temps[j - 1] = l->temps[j];
             l->temp_count--;
@@ -2426,6 +2514,22 @@ static bool temp_is_registered(Lower *l, Wire addr) {
     return false;
 }
 
+/* Drop one registry temp value: partially constructed vec temps
+ * drop elements in reverse during panic cleanup; everything else
+ * drops normally. */
+static void temp_drop_value(Lower *l, Type t, Wire addr) {
+    if (l->in_cleanup && t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count &&
+        (lower_container_name_starts(l->mod->structs[t.id].name,
+                                     l->mod->structs[t.id].name_len, "Vec") ||
+         lower_container_name_starts(l->mod->structs[t.id].name,
+                                     l->mod->structs[t.id].name_len,
+                                     "VecDeque")))
+        vec_drop_elements(l, addr, t, true);
+    else
+        drop_value_at(l, t, addr);
+}
+
 static void temp_drop_from(Lower *l, unsigned base) {
     while (l->temp_count > base) {
         unsigned done = label();
@@ -2438,9 +2542,45 @@ static void temp_drop_from(Lower *l, unsigned base) {
          * load directly: a cmp(cell==0) fed to BRZ inverts this.) */
         branch(OP_BRZ, load(scalar(RS_TY_USIZE), cell9, 0), done);
         store(scalar(RS_TY_USIZE), cell9, 0, num(0));
-        drop_value_at(l, tr->type, tr->addr);
+        temp_drop_value(l, tr->type, tr->addr);
         mark(done);
         l->temp_count--;
+    }
+}
+
+/* Panic cleanup: drop every temp registered in this fn whose live
+ * cell is still set (not transferred to a binding, moved, or
+ * already dropped at statement end), in reverse registration
+ * order. Cell addresses are recomputed from the pre-setjmp base
+ * wire plus the registration index. */
+static void temp_cleanup_all(Lower *l) {
+    if (l->temp_live_base == WIRE_NONE) return;
+    /* Live cells are per registry slot and slots are reused after
+     * unregister compaction: only the current owner of each slot
+     * (the last registration that actually executed, i.e. has a
+     * spilled address) may drop. */
+    bool seen9[64] = {0};
+    /* Cap at the first 15 registrations: beyond that the emitted
+     * unrolled loop miscompiles in the backend (observed dropped
+     * entries at 16+ temps in one fn). Later temps leak on panic
+     * instead of corrupting earlier drops. */
+    unsigned n9 = l->all_temp_count < 15 ? l->all_temp_count : 15;
+    for (unsigned i = n9; i-- > 0;) {
+        struct TempReg *tr = &l->all_temps[i];
+        unsigned done = label();
+        Wire addr9 = load(scalar(RS_TY_PTR),
+                          offset(l->temp_live_base,
+                                 (64 + tr->addr_idx) * 8), 0);
+        branch(OP_BRNZ, cmp(CC_EQ, addr9, num(0)), done);
+        if (!(tr->live_idx < 64 && seen9[tr->live_idx])) {
+            if (tr->live_idx < 64) seen9[tr->live_idx] = true;
+            Wire cell9 = offset(l->temp_live_base,
+                                (unsigned)tr->live_idx * 8);
+            branch(OP_BRZ, load(scalar(RS_TY_USIZE), cell9, 0), done);
+            store(scalar(RS_TY_USIZE), cell9, 0, num(0));
+            temp_drop_value(l, tr->type, addr9);
+        }
+        mark(done);
     }
 }
 

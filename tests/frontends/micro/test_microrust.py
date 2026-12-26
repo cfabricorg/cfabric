@@ -9899,6 +9899,37 @@ def test_general_float_lit_bound_inference():
     run_rs(src, expect_out="ok")
 
 
+def test_general_vec_element_drops():
+    # Vec elements drop at scope end (forward order), and a panic
+    # mid-construction drops the partial vec in reverse, then the
+    # enclosing vecs forward.
+    src = (
+        "use std::sync::atomic::{AtomicUsize, ATOMIC_USIZE_INIT, Ordering};\n"
+        "static LOG: AtomicUsize = ATOMIC_USIZE_INIT;\n"
+        "struct D(u8);\n"
+        "impl Drop for D {\n"
+        "    fn drop(&mut self) {\n"
+        "        let old = LOG.load(Ordering::SeqCst);\n"
+        "        LOG.compare_and_swap(old, old << 4 | self.0 as usize, Ordering::SeqCst);\n"
+        "    }\n"
+        "}\n"
+        "fn die() -> D { panic!(\"oh no\"); }\n"
+        "fn main() {\n"
+        "    {\n"
+        "        let v = vec![D(1), D(2), D(3)];\n"
+        "        assert_eq!(v.len(), 3);\n"
+        "    }\n"
+        "    assert_eq!(LOG.load(Ordering::SeqCst), 0x123);\n"
+        "    let t = std::thread::spawn(|| {\n"
+        "        let _v = vec![vec![D(4), D(5)], vec![D(6), die()]];\n"
+        "    });\n"
+        "    assert!(t.join().is_err());\n"
+        "    assert_eq!(LOG.load(Ordering::SeqCst), 0x123645);\n"
+        "}\n"
+    )
+    run_rs(src)
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10292,6 +10323,7 @@ def main():
     test_general_generic_copy_slice_elem()
     test_general_vec_lit_elem_unification()
     test_general_float_lit_bound_inference()
+    test_general_vec_element_drops()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()
