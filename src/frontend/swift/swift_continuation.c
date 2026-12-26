@@ -1,0 +1,157 @@
+#include "swift_internal.h"
+
+/* A Darwin continuation is a shared arena record. The registration runs
+ * inline, then the calling thread waits on a counting semaphore. Signaling
+ * before registration returns is valid. Copies share the one-shot check. */
+enum { STATE = 8, SEMAPHORE = 16, RESULT = 24 }; /* lock at offset zero */
+enum { RETURNED = 1, CANCELLED = 2 };
+
+static int word(SwiftParser *p, const char *name) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, name)) return 0;
+    sw_next(&p->lex);
+    return 1;
+}
+
+static void expect(SwiftParser *p, const char *name) {
+    if (!word(p, name)) sw_die(p->lex.t.line, "expected '%s'", name);
+}
+
+int sw_continuation_type(SwiftParser *p, int line) {
+    sw_expect_sym(p, "<");
+    int result = word(p, "Void") ? sw_type_intern(p, SW_T_UNIT, 0, 0) : sw_parse_type(p);
+    if (sw_type_nvals(p, result) >= SW_MAX_WIRES || sw_type_has_param(p, result))
+        sw_die(line, "unsupported continuation result type");
+    sw_expect_sym(p, ",");
+    int throwing = !word(p, "Never");
+    if (throwing) {
+        (void)word(p, "any");
+        expect(p, "Error");
+    }
+    sw_expect_sym(p, ">");
+    return sw_type_intern(p, SW_T_CONTINUATION, throwing, result);
+}
+
+static uint16_t load_word(uint16_t base, int offset) {
+    return sw_node(OP_MEM_LD, 0, sw_mem_aux_i64() | MEM_AUX_VOLATILE, base,
+                   WIRE_NONE, WIRE_NONE, offset);
+}
+
+static void store_word(uint16_t base, int offset, uint16_t value) {
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64() | MEM_AUX_VOLATILE, base, WIRE_NONE, value, offset);
+}
+
+static void require_wire(uint16_t condition, int line) {
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, condition, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
+static const CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+static const CType unit = {.base = TY_VOID};
+static const CType integer = {.base = TY_I64};
+
+SwVal sw_resume(SwiftParser *p, SwVal handle, int line) {
+    SwType type = p->types[handle.type];
+    int is_void = p->types[type.inner].kind == SW_T_UNIT;
+    sw_expect_sym(p, "(");
+    int failed = word(p, "throwing");
+    SwVal value = {0};
+    if (failed) {
+        if (!type.ref) sw_die(line, "cannot throw through a Never continuation");
+        sw_expect_sym(p, ":");
+        expect(p, "CancellationError");
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+    } else if (!is_void || word(p, "returning")) {
+        if (!is_void) expect(p, "returning");
+        sw_expect_sym(p, ":");
+        if (is_void) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+        } else {
+            value = sw_convert(p, sw_expr(p, 1), type.inner, line);
+            value = sw_copy_aggregate_field(p, value, type.inner, line);
+        }
+    }
+    sw_expect_sym(p, ")");
+    uint16_t base = handle.w[0];
+    sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
+    uint16_t pending = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0,
+                               load_word(base, STATE), WIRE_NONE, WIRE_NONE, 0);
+    require_wire(pending, line);
+    for (int j = 0; j < value.n; j++) store_word(base, RESULT + 8*j, value.w[j]);
+    store_word(base, STATE, sw_const(failed ? CANCELLED : RETURNED));
+    uint16_t sem = load_word(base, SEMAPHORE);
+    sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
+    sw_extern_call(p, "dispatch_semaphore_signal", integer, &sem, 1, &ptr, line);
+    return sw_void_value();
+}
+
+/* mode: await, try?, try!, or top-level try. */
+SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "checked continuations require native macOS");
+    if (mode == 3 && !p->in_top_level)
+        sw_die(line, "use try? or try! inside a function");
+    expect(p, mode ? "withCheckedThrowingContinuation" : "withCheckedContinuation");
+    sw_expect_sym(p, "{");
+    sw_expect_sym(p, "(");
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected continuation parameter");
+    SwToken name = p->lex.t;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    int id = sw_parse_type(p);
+    SwType type = p->types[id];
+    if (type.kind != SW_T_CONTINUATION || type.ref != (mode != 0))
+        sw_die(line, "continuation failure type does not match the registration");
+    sw_expect_sym(p, ")");
+    expect(p, "in");
+
+    int n = sw_type_nvals(p, type.inner);
+    uint16_t base = sw_alloc_words(p, RESULT / 8 + n, "CheckedContinuation", line);
+    uint16_t zero = sw_const(0);
+    uint16_t sem = sw_extern_call(p, "dispatch_semaphore_create", ptr, &zero, 1, &integer, line);
+    require_wire(sem, line);
+    store_word(base, SEMAPHORE, sem);
+    unsigned saved = p->var_count;
+    int breaks = p->break_depth;
+    uint32_t labels[SW_MAX_BREAK];
+    memcpy(labels, p->break_labels, breaks * sizeof(*labels));
+    p->break_depth = 0;
+    p->in_continuation++;
+    sw_add_local(p, name.text, id, (SwVal){.type = id, .n = 1, .w = {base}}, line);
+    while (!sw_accept_sym(p, "}")) {
+        if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated continuation closure");
+        sw_stmt(p);
+    }
+    p->in_continuation--;
+    memcpy(p->break_labels, labels, breaks * sizeof(*labels));
+    p->break_depth = breaks;
+    p->var_count = saved;
+
+    uint16_t args[] = {sem, sw_const(-1)};
+    CType params[] = {ptr, {.base = TY_U64}};
+    sw_extern_call(p, "dispatch_semaphore_wait", integer, args, 2, params, line);
+    sw_extern_call(p, "dispatch_release", unit, &sem, 1, &ptr, line);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, load_word(base, STATE),
+                          sw_const(RETURNED), WIRE_NONE, 0);
+    if (mode == 2) require_wire(ok, line);
+    if (mode == 3) {
+        uint32_t success = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, ok, WIRE_NONE, WIRE_NONE, success);
+        uint16_t code = sw_const(1);
+        CType status = {.base = TY_I32};
+        sw_extern_call(p, "exit", unit, &code, 1, &status, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, success);
+    }
+    if (mode != 1 && p->types[type.inner].kind == SW_T_UNIT) return sw_void_value();
+    int tag = mode == 1 && !sw_is_optional(p, type.inner);
+    SwVal out = {.type = type.inner, .n = n + tag};
+    if (tag) {
+        out.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
+        out.w[0] = ok;
+    }
+    for (int j = 0; j < n; j++) out.w[j+tag] = load_word(base, RESULT + 8*j);
+    return out;
+}

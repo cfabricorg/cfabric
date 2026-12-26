@@ -732,6 +732,11 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_print_value(p, SW_TYPE_STRING, sw_uuid_string(p, value, line), line);
         return;
     }
+    if (t->kind == SW_T_CONTINUATION) sw_die(line, "cannot print a continuation handle");
+    if (t->kind == SW_T_UNIT) {
+        sw_print_text(p, "()");
+        return;
+    }
     if (t->kind == SW_T_LOCK) sw_die(line, "cannot print an NSLock");
     if (t->kind == SW_T_CLASS)
         sw_die(line, "print of a class is not in the subset");

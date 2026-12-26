@@ -63,6 +63,21 @@ Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.
 
+## Checked continuations on macOS
+
+Use an explicitly typed closure parameter with `await withCheckedContinuation`
+(`CheckedContinuation<T, Never>`) or `try? await withCheckedThrowingContinuation`
+(`CheckedContinuation<T, any Error>`). The subset supports `resume()` for
+`Void`, `resume(returning:)`, and `resume(throwing: CancellationError())`.
+A second resume traps even through another copy of the handle. Cancellation
+returns nil with `try?`, traps with `try!`, and exits with status 1 for an
+uncaught top-level `try`.
+
+CFabric runs the registration closure inline and waits on a Darwin semaphore.
+This blocks the calling thread. A continuation that nobody resumes will wait
+indefinitely. The implementation uses CFabric's object arena and does not
+provide Apple's task scheduler, arbitrary thrown errors or Swift ABI interop.
+
 ## macOS frameworks and C calls
 
 The [dice example](../examples/swift/dice.swift) uses the same source with
@@ -675,6 +690,7 @@ emitted IR:
 - `swift_generics.c` — generic functions/types, constraints and conformers
 - `swift_lower.c` — IR builders, arenas, capabilities, calls and actor helpers
 - `swift_expr.c` — expression parsing
+- `swift_continuation.c` — checked continuations on Darwin
 - `swift_aggregates.c` — arrays, strings, fields and optional aggregates
 - `swift_stmt.c` — statements and pattern matching
 - `swift_defs.c` — declarations, instantiation emission and validation

@@ -742,6 +742,10 @@ int sw_parse_type(SwiftParser *p) {
                 sw_die(aline, "unexpected associated type access");
             }
         }
+        if (!resolved && !strcmp(name, "CheckedContinuation") && cf_target_darwin()) {
+            t = sw_continuation_type(p, line);
+            resolved = 1;
+        }
         if (!resolved) {
             SwGenericType *gt = sw_gen_type_find(p, name);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {

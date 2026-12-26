@@ -1132,6 +1132,7 @@ void sw_stmt(SwiftParser *p) {
         p->lex.t = save.t;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "return")) {
+        if (p->in_continuation) sw_die(tok.line, "return inside a continuation closure is unsupported");
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_EOF ||
             (p->lex.t.kind == SW_SYM &&

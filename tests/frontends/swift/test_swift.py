@@ -10,6 +10,7 @@ itself covered without requiring swiftc.
 import argparse
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -92,6 +93,58 @@ print(w.take(k) ?? -1)
 print(w.take(k) ?? -1)
 """)
         assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
+
+
+def check_continuations():
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        swift = Path(tmp) / "main.swift"
+        exe = Path(tmp) / "app"
+        swift.write_text("""import Foundation
+let answer = await withCheckedContinuation { (reply: CheckedContinuation<Int, Never>) in
+    reply.resume(returning: 42)
+}
+print(answer)
+let cancelled = try? await withCheckedThrowingContinuation { (c: CheckedContinuation<Int, any Error>) in
+    c.resume(throwing: CancellationError())
+}
+print(cancelled ?? -1)
+try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+    var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
+    let id = UUID()
+    waiters[id] = c
+    let pending = Array(waiters.values)
+    waiters.removeAll(keepingCapacity: true)
+    for waiter in pending { waiter.resume() }
+}
+print("done")
+let job = try? await withCheckedThrowingContinuation { (reply: CheckedContinuation<Int, any Error>) in
+    var replies: [Int: CheckedContinuation<Int, any Error>] = [:]
+    replies[1] = reply
+    replies.removeValue(forKey: 2)?.resume(returning: 0)
+    replies.removeValue(forKey: 1)?.resume(returning: 12)
+}
+print(job ?? -1)
+""")
+        r = compiler("-o", exe, swift)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], timeout=10) == b"42\n-1\ndone\n12\n"
+        swift.write_text("""await withCheckedContinuation { (reply: CheckedContinuation<Void, Never>) in
+    let alias = reply
+    reply.resume()
+    alias.resume()
+}
+""")
+        r = compiler("-o", exe, swift)
+        assert r.returncode == 0, r.stderr
+        r = subprocess.run([exe], timeout=10)
+        assert r.returncode in (-signal.SIGTRAP, -signal.SIGILL), r.returncode
+    r = compiler("--lang=swift", "-e", """await withCheckedContinuation {
+        (reply: CheckedContinuation<Int, Never>) in
+        reply.resume(throwing: CancellationError())
+    }""")
+    assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
 def check_maicore():
@@ -281,6 +334,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_continuations()
     check_dictionaries()
     check_maicore()
     check_conditions()

@@ -1697,6 +1697,25 @@ SwVal sw_postfix(SwiftParser *p) {
             v = out;
             continue;
         }
+        if (sw_is_optional(p, v.type) && p->types[p->types[v.type].inner].kind == SW_T_CONTINUATION &&
+            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "?")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ".")) {
+                int line = look.t.line;
+                sw_next(&look);
+                if (look.t.kind != SW_ID || strcmp(look.t.text, "resume"))
+                    sw_die(line, "expected resume after optional continuation");
+                p->lex = look;
+                sw_next(&p->lex);
+                uint32_t done = cf_new_label(line);
+                sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, done);
+                SwVal handle = {.type = p->types[v.type].inner, .n = 1, .w = {v.w[1]}};
+                v = sw_resume(p, handle, line);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+                continue;
+            }
+        }
         if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) break;
         int line = p->lex.t.line;
         sw_next(&p->lex);
@@ -1707,6 +1726,10 @@ SwVal sw_postfix(SwiftParser *p) {
         sw_next(&p->lex);
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID && !strcmp(field, "uuidString")) {
             v = sw_uuid_string(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CONTINUATION && !strcmp(field, "resume")) {
+            v = sw_resume(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
@@ -2014,10 +2037,25 @@ SwVal sw_unary(SwiftParser *p) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
     SwVal r;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
+        sw_next(&p->lex);
+        int mode = sw_accept_sym(p, "?") ? 1 : sw_accept_sym(p, "!") ? 2 : 3;
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "await"))
+            sw_die(nest_line, "expected await after try");
+        sw_next(&p->lex);
+        r = sw_with_continuation(p, mode, nest_line);
+        sw_nest_leave(p);
+        return r;
+    }
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "await")) {
         int await_line = p->lex.t.line;
         sw_next(&p->lex);
         if (p->lex.t.kind == SW_ID) {
+            if (!strcmp(p->lex.t.text, "withCheckedContinuation")) {
+                r = sw_with_continuation(p, 0, await_line);
+                sw_nest_leave(p);
+                return r;
+            }
             SwVar *pv = sw_find_var(p, p->lex.t.text);
             if (pv && pv->is_pending) {
                 sw_next(&p->lex);
