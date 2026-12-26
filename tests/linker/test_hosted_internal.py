@@ -186,6 +186,15 @@ def main():
         r = run_exe(tsexe)
         assert r.returncode == 0 and r.stdout == "core 2,4,6\n", (r.returncode, r.stdout, r.stderr)
 
+        # Both frontends call helpers from a separately compiled runtime.
+        for sample in ("python/fib.py", "rust/sum_sq.rs"):
+            src = os.path.join(ROOT, "examples", "micro", sample)
+            program = os.path.join(td, os.path.basename(sample) + "-host")
+            r = run([CF, "--exe", "-o", program, src], env=NO_TOOLS)
+            assert r.returncode == 0, (sample, r.stderr)
+            r = run_exe(program)
+            assert r.returncode == 0 and r.stdout.strip() == "385", (sample, r)
+
         # x86-64 on macOS/Linux: run through Rosetta on arm64 macOS when able.
         if sys.platform == "darwin" and harch == "arm64":
             x64exe = os.path.join(td, "wren-x64")

@@ -2002,17 +2002,15 @@ static void hosted_pending_begin(HostedPending *p, const char *input, const char
     p->lang = lang;
     /* Only the self-contained x86-64 executable writers apply image fixups.
      * Programs sent to the host linker need relocatable references instead.
-     * Internal CORE links for Wren-native/C/TS keep image mode because x64
-     * snapshots and CORE-source fusion consume fixed-up code before merging the
-     * runtime in-process. */
+     * Internal x64 CORE links capture image fixups for both the program
+     * and its runtime. Object-mode placeholders cannot be patched there. */
     if ((g_cf.cli_flags & CLI_HOSTED_EXE) && !cf_target_windows() &&
         (g_cf.target_arch != ARCH_ARM64 || uses_macho_objects() ||
          (g_cf.cli_flags & CLI_GC_FUNCTIONS) || self_contained_elf_arm64_exe())) {
         bool internal_x64 = rt_core && !g_linker_force_system &&
-                            !g_self_contained_shared &&
+                            !g_self_contained_shared && !has_package_libs() &&
+                            !native_root_count() &&
                             !(g_cf.par_threads > 0 && !g_cf.par_unroll) &&
-                            (lang == CF_LANG_C || lang == CF_LANG_TS ||
-                             lang == CF_LANG_WRENNATIVE) &&
                             (self_contained_macho_x64_exe() ||
                              self_contained_elf_x64_exe());
         bool self_x64 = (hosted_image_language(lang) && !rt_core && !g_self_contained_shared &&
@@ -5187,9 +5185,11 @@ static int run_cli(int argc, char **argv) {
     HostedPending pending;
     /* The Rust frontend lowers Vec/Box/String methods to CORE runtime
      * helpers, so hosted Rust always carries the buffer runtime even when the
-     * source never mentions a cfrt_ capability by name. */
+     * source never mentions a cfrt_ capability by name. Python and TS
+     * decide which helpers they need during lowering, after x64 has
+     * already selected its fixup mode. */
     bool rt_core_used = !object && (g_cf.cli_flags & CLI_HOSTED) &&
-                        (lang == CF_LANG_RUST ||
+                        (lang == CF_LANG_RUST || lang == CF_LANG_PYTHON ||
                          (lang == CF_LANG_C && source && cf_rt_core_used(source)) ||
                          lang == CF_LANG_TS || lang == CF_LANG_WRENNATIVE);
     hosted_pending_begin(&pending, input_arg, out_path, lang, object, rt_core_used);
