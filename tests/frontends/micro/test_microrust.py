@@ -2272,6 +2272,13 @@ def test_const_impl():
 
 def test_cfg_skip_and_extern_crate():
     run_rs("""
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        #[cfg(not(all(target_has_atomic = "ptr", target_has_atomic_load_store = "64",
+                      target_has_atomic_equal_alignment = "8", not(target_has_atomic = "128"))))]
+        compile_error!("wrong atomic widths");
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("""
         #[cfg(false)] fn answer() -> i32 { 0 }
         #[cfg(all(true, not(false)))] fn answer() -> i32 { 42 }
         fn main() -> i32 { answer() - 42 }
