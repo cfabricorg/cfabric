@@ -1355,6 +1355,12 @@ static SwVal sw_duration(SwiftParser *p, int line) {
     return out;
 }
 
+static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
+    if (item->type == SW_TYPE_STRING)
+        return sw_string_value(p, item->literal.text, (int)item->literal.value, line);
+    return (SwVal){.type = item->type, .n = 1, .w = {sw_const(item->literal.value)}};
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -1600,28 +1606,35 @@ SwVal sw_primary(SwiftParser *p) {
                 return sw_enum_value(p, genen, ci, ln);
             }
         }
-        /* Enum member: Color.red */
-        SwEnum *en = sw_enum_find(p, tok.text);
-        if (en && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
-            sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID)
-                sw_die(p->lex.t.line, "expected an enum case after '.'");
-            int ln = p->lex.t.line;
-            if (strlen(en->name) + strlen(p->lex.t.text) + 1 < 48) {
-                char qualified[48];
-                sw_static_name(qualified, en->name, &p->lex.t);
-                SwFunc *method = sw_func(p, qualified);
-                if (method) {
-                    sw_next(&p->lex);
-                    SwVal args[64];
-                    unsigned nargs = 0;
-                    sw_parse_call_args(p, args, &nargs, ln);
-                    return sw_call(p, method, args, nargs, ln);
+        /* Type-qualified constants and functions, then enum cases. */
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".") &&
+            !sw_find_var(p, tok.text)) {
+            SwEnum *en = sw_enum_find(p, tok.text);
+            SwStruct *sd = sw_struct_find(p, tok.text);
+            SwClass *cd = sw_class_find(p, tok.text);
+            int owner = en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : -1;
+            if (owner >= 0) {
+                sw_next(&p->lex);
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected a static member name");
+                SwToken member = p->lex.t;
+                sw_next(&p->lex);
+                SwStaticLet *item = sw_static_let(p, owner, member.text);
+                if (item) return sw_static_value(p, item, line);
+                if (strlen(tok.text) + strlen(member.text) + 1 < 48) {
+                    char qualified[48];
+                    sw_static_name(qualified, tok.text, &member);
+                    SwFunc *method = sw_func(p, qualified);
+                    if (method) {
+                        SwVal args[64];
+                        unsigned nargs = 0;
+                        sw_parse_call_args(p, args, &nargs, member.line);
+                        return sw_call(p, method, args, nargs, member.line);
+                    }
                 }
+                if (!en) sw_die(line, "unknown static member '%s.%s'", tok.text, member.text);
+                int ci = sw_enum_case_index(p, en, member.text, member.line);
+                return sw_enum_value(p, en, ci, member.line);
             }
-            int ci = sw_enum_case_index(p, en, p->lex.t.text, ln);
-            sw_next(&p->lex);
-            return sw_enum_value(p, en, ci, ln);
         }
         /* Actor initializer: Counter(1) */
         SwActor *ctor_actor = sw_actor_find(p, tok.text);
@@ -1705,6 +1718,10 @@ SwVal sw_primary(SwiftParser *p) {
         }
         SwVar *plain = sw_find_var(p, tok.text);
         if (!plain) {
+            if (p->static_owner) {
+                SwStaticLet *item = sw_static_let(p, p->static_owner, tok.text);
+                if (item) return sw_static_value(p, item, line);
+            }
             SwVar *self = sw_find_var(p, "self");
             if (self && sw_is_class(p, self->type)) {
                 SwClass *cd = &p->classes[p->types[self->type].ref];

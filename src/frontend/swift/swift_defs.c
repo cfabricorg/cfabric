@@ -83,6 +83,75 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
 
 
 
+SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name) {
+    for (int i = 0; i < p->nstatic_lets; i++) {
+        SwStaticLet *item = &p->static_lets[i];
+        if (item->owner == owner && !strcmp(item->name, name)) return item;
+    }
+    return NULL;
+}
+
+/* Static constants have no instance offsets or initializer parameters. */
+static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
+    sw_next(&p->lex);
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
+        if (declare) sw_declare_function(p, name);
+        else {
+            int saved = p->static_owner;
+            p->static_owner = owner;
+            sw_function(p, name);
+            p->static_owner = saved;
+        }
+        return 1;
+    }
+    sw_expect_word(p, "let");
+    SwToken member = p->lex.t;
+    if (member.kind != SW_ID || strlen(member.text) >= 48)
+        sw_die(member.line, "expected a static constant name of at most 47 characters");
+    sw_next(&p->lex);
+    int annotation = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
+    sw_expect_sym(p, "=");
+    int minus = sw_accept_sym(p, "-");
+    SwToken literal = p->lex.t;
+    int type = SW_TYPE_INT;
+    if (literal.kind == SW_INT) {
+        if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus)
+            type = annotation;
+        if (minus) literal.value = -literal.value;
+    } else if (!minus && literal.kind == SW_STR && !literal.interp) {
+        type = SW_TYPE_STRING;
+    } else if (!minus && literal.kind == SW_ID &&
+               (!strcmp(literal.text, "true") || !strcmp(literal.text, "false"))) {
+        type = SW_TYPE_BOOL;
+        literal.value = !strcmp(literal.text, "true");
+    } else {
+        sw_die(literal.line, "static let requires a literal initializer");
+    }
+    if (annotation >= 0 && annotation != type)
+        sw_die(member.line, "static let initializer type mismatch");
+    if (declare) {
+        if (sw_static_let(p, owner, member.text))
+            sw_die(member.line, "duplicate static constant '%s'", member.text);
+        if (p->types[owner].kind == SW_T_ENUM) {
+            SwEnum *en = &p->enums[p->types[owner].ref];
+            for (int i = 0; i < en->ncases; i++)
+                if (!strcmp(en->cases[i].name, member.text))
+                    sw_die(member.line, "static constant conflicts with enum case '%s'", member.text);
+        }
+        if (p->nstatic_lets == SW_MAX_STATIC_LETS)
+            sw_die(member.line, "too many static constants");
+        SwStaticLet *item = &p->static_lets[p->nstatic_lets++];
+        item->owner = owner;
+        item->type = type;
+        strcpy(item->name, member.text);
+        item->literal = literal;
+    }
+    sw_next(&p->lex);
+    (void)sw_accept_sym(p, ";");
+    return 1;
+}
+
 void sw_enum_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* enum */
@@ -111,13 +180,7 @@ void sw_enum_def(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
-            sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
-                sw_die(p->lex.t.line, "expected 'func' after 'static' in enum");
-            sw_declare_function(p, en->name);
-            continue;
-        }
+        if (sw_static_member(p, en->type_id, en->name, 1)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &en->naliases, en->alias_names,
                                en->alias_types, line);
@@ -171,6 +234,8 @@ void sw_enum_def(SwiftParser *p) {
             snprintf(cname, sizeof(cname), "%s", p->lex.t.text);
             int cline = p->lex.t.line;
             sw_next(&p->lex);
+            if (sw_static_let(p, en->type_id, cname))
+                sw_die(cline, "enum case conflicts with static constant '%s'", cname);
             if (en->ncases == SW_MAX_ENUM_CASES)
                 sw_die(cline, "too many enum cases");
             for (int i = 0; i < en->ncases; i++)
@@ -294,6 +359,7 @@ void sw_struct_def(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        if (sw_static_member(p, sd->type_id, sd->name, 1)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -929,6 +995,7 @@ void sw_class_def(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        if (sw_static_member(p, cd->type_id, cd->name, 1)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated class '%s'", cd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -1660,6 +1727,7 @@ void sw_class_functions(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        if (sw_static_member(p, cd->type_id, cd->name, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
@@ -1823,6 +1891,7 @@ void sw_struct_functions(SwiftParser *p) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
+        if (sw_static_member(p, sd->type_id, sd->name, 0)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
@@ -1904,13 +1973,7 @@ void sw_enum_functions(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
-            sw_next(&p->lex);
-            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
-                sw_die(p->lex.t.line, "expected 'func' after 'static' in enum");
-            sw_function(p, en->name);
-            continue;
-        }
+        if (sw_static_member(p, en->type_id, en->name, 0)) continue;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);

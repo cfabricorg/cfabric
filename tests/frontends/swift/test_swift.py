@@ -206,7 +206,7 @@ for byte in data { print(byte) }
     assert decoded == {"title": "hello", "text": 'a\n\t"b\\c\0!'}, decoded
     source = """import Foundation
 struct Flags: Codable { let active: Bool; let hidden: Bool }
-struct Entry: Codable { let flags: Flags; let delta: Int }
+struct Entry: Codable { static let version = 1; let flags: Flags; let delta: Int }
 let entry = Entry(flags: Flags(active: true, hidden: false), delta: -42)
 let payload: Data = try JSONEncoder().encode(entry)
 print(payload.count)
@@ -221,6 +221,28 @@ for byte in payload { print(byte) }
                            (source.replace("Entry: Codable", "Entry"), "requires a Codable struct")]:
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
+def check_static_members():
+    r = compiler("--lang=swift", "-e", """struct Chat {
+    static func title(_ text: String) -> String { text.isEmpty ? placeholderTitle : text }
+    static let placeholderTitle = "New chat"
+    static let derivedTitleLength: Int = 48
+    let index: Int
+}
+enum Defaults { static let derivedTitleLength = -3; case empty }
+class Mode { static let enabled: Bool = true }
+print(Chat.title(""))
+print(Chat.derivedTitleLength + Defaults.derivedTitleLength)
+print(Mode.enabled)
+print(Chat(index: 8).index)
+""")
+    assert r.returncode == 0 and r.stdout == "New chat\n45\ntrue\n8\n", (r.stdout, r.stderr)
+    for invalid in ["struct S { static let n: Bool = 1 }",
+                    "struct S { static let n = 1; static let n = 2 }",
+                    "enum E { case item; static let item = 1 }"]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0, invalid
 
 
 def check_structs():
@@ -569,6 +591,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_dictionaries()
     check_json_encoder()
+    check_static_members()
     check_structs()
     check_effects()
     check_properties()

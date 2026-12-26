@@ -27,6 +27,12 @@ typedef struct {
     int line;
 } SwToken;
 
+typedef struct {
+    int owner, type;
+    char name[48];
+    SwToken literal;
+} SwStaticLet;
+
 
 typedef struct {
     int start, end, next_line;
@@ -381,6 +387,8 @@ typedef struct {
     IPCore *core;
     SwVar vars[SW_MAX_VARS];
     unsigned var_count;
+    SwStaticLet static_lets[SW_MAX_STATIC_LETS];
+    int nstatic_lets, static_owner;
     SwFunc funcs[SW_MAX_FUNCS];
     unsigned func_count;
     SwGeneric generics[SW_MAX_GENERICS];
@@ -804,6 +812,7 @@ void sw_actor_def(SwiftParser *p);
 void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
 void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);
+SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
 void sw_static_name(char *out, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line);
