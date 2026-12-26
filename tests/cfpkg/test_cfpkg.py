@@ -663,6 +663,20 @@ def test_rust_source_sysroot():
         result = run(["run"], root, env)
         assert result.returncode == 1 and "Compiling" in result.stderr, result
 
+        core.write_text("#[prelude_import] use prelude::*; pub mod prelude { pub fn implicit() -> i32 { 40 } }")
+        (lib / "alloc/src/lib.rs").write_text("")
+        std = lib / "std/src/lib.rs"
+        std.write_text("#[prelude_import] use prelude::*; pub mod prelude { pub fn implicit() -> i32 { 42 } }")
+        for attrs, expected in (("", 42), ("#![no_std]", 40)):
+            write_project(root, simple_manifest(), attrs + """
+                mod nested { pub fn read() -> i32 { implicit() } }
+                fn main() -> i32 { implicit() + nested::read() - """ + str(2 * expected) + " }")
+            result = run(["run"], root, env)
+            assert result.returncode == 0, result
+        write_project(root, simple_manifest(), "#![no_implicit_prelude] fn main() -> i32 { implicit() }")
+        result = run(["check"], root, env)
+        assert result.returncode and "implicit" in result.stderr, result
+
 
 def test_rust_macro_crate_origin():
     with tempfile.TemporaryDirectory() as td:

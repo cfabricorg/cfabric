@@ -84,7 +84,7 @@ typedef struct {
     unsigned long deps_mask;
     const char *cfg[RS_CFG_MAX_SPECS];
     size_t cfg_count;
-    bool no_core, coherence_core;
+    bool no_core, no_std, no_implicit_prelude, coherence_core;
     int prelude_use; /* one-based index of the crate prelude glob */
 } RsMgCrate;
 
@@ -423,10 +423,15 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
                 toks[count++] = *mcur(lex);
             madv(lex);
         }
-        if (path && inner && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "no_core")) {
+        if (path && inner && count == 1) {
             int crate = mg_module_crate(s_parse_module_id);
-            if (crate >= 0 && s_parse_module_id == mg_crate_root_module(crate))
-                s_mg.crates[crate].no_core = true;
+            if (crate >= 0 && s_parse_module_id == mg_crate_root_module(crate)) {
+                RsMgCrate *c = &s_mg.crates[crate];
+                if (mg_text_eq(toks[0].text, toks[0].text_len, "no_core")) c->no_core = true;
+                if (mg_text_eq(toks[0].text, toks[0].text_len, "no_std")) c->no_std = true;
+                if (mg_text_eq(toks[0].text, toks[0].text_len, "no_implicit_prelude"))
+                    c->no_implicit_prelude = true;
+            }
         }
         if (prelude && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "prelude_import"))
             *prelude = true;
@@ -1379,6 +1384,18 @@ static int mg_lookup_scope_depth(int from_module, int module, const char *name,
     return 0;
 }
 
+/* Reuse the prelude exported by the selected source library. A crate's
+ * own explicit prelude takes precedence, including inside core and std. */
+static int mg_prelude_use(int crate) {
+    const RsMgCrate *c = &s_mg.crates[crate];
+    if (c->prelude_use) return c->prelude_use;
+    if (c->no_core || c->no_implicit_prelude) return 0;
+    int dep = c->no_std ? -1 : mg_find_crate("std", 3);
+    if (dep < 0 || !(c->deps_mask & (1UL << dep))) dep = mg_find_crate("core", 4);
+    if (dep < 0 || !(c->deps_mask & (1UL << dep))) return 0;
+    return s_mg.crates[dep].prelude_use;
+}
+
 /* Resolve a path from from_module. Returns 1 on success, 0 when the path is
  * not a module/item path (the caller may try an associated-type prefix), and
  * -1 on a hard error (privacy or forbidden dependency). */
@@ -1422,8 +1439,9 @@ static int mg_lookup_path_kind(int from_module, const char *const *segs,
         }
         if (!found) found = mg_lookup_scope_depth(from_module, from_module, segs[0], lens[0],
                                     &first, call && count == 1, 0, err, errsz);
-        if (!found && from_module != root_module && s_mg.crates[crate].prelude_use) {
-            RsMgUse *prelude = &s_mg.uses[s_mg.crates[crate].prelude_use - 1];
+        int prelude_index = !found ? mg_prelude_use(crate) : 0;
+        if (prelude_index) {
+            RsMgUse *prelude = &s_mg.uses[prelude_index - 1];
             if (prelude->resolved && prelude->target_module != from_module) {
                 int visible = mg_lookup_scope_depth(from_module, prelude->target_module,
                     segs[0], lens[0], &first, call && count == 1, 0, err, errsz);

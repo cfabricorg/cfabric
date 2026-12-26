@@ -3752,6 +3752,12 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             p->mod->primitive_impls = true;
             continue;
         }
+        if (is_inner && (mg_text_eq(id.text, id.text_len, "no_std") ||
+                         mg_text_eq(id.text, id.text_len, "no_implicit_prelude")) &&
+            s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         if (is_inner && mg_text_eq(id.text, id.text_len, "no_core") &&
             s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
             expect(p, RS_TOK_RBRACKET);
