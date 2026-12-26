@@ -536,12 +536,19 @@ static void mskip_braces(RsLexer *lex) {
 /* Skip a function/struct/enum/trait/impl item: stop after its body block or
  * trailing semicolon. */
 static void mskip_item(RsLexer *lex) {
-    int paren = 0, bracket = 0;
+    int paren = 0, bracket = 0, angles = 0;
     while (mcur(lex)->kind != RS_TOK_EOF) {
         RsTokKind k = mcur(lex)->kind;
-        if (paren == 0 && bracket == 0 && k == RS_TOK_LBRACE) {
+        if (k == RS_TOK_LBRACE) {
             mskip_braces(lex);
-            return;
+            if (!paren && !bracket && !angles) return;
+            continue; /* e.g. const N: usize = { 1 << 2 } */
+        }
+        if (!paren && !bracket) {
+            if (k == RS_TOK_LT) angles++;
+            else if (k == RS_TOK_SHL) angles += 2;
+            else if (k == RS_TOK_GT && angles) angles--;
+            else if (k == RS_TOK_SHR) angles = angles > 1 ? angles - 2 : 0;
         }
         if (paren == 0 && bracket == 0 && k == RS_TOK_SEMI) {
             madv(lex);

@@ -1654,6 +1654,11 @@ def test_union():
 
 def test_const_impl():
     run_rs("""
+        #[cfg(feature = "off")]
+        pub unsafe trait Cast<T, const N: usize = { 1 << 2 }> where T: Copy {}
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("""
         struct Answer { n: i32 }
         const trait Read { fn read(&self) -> i32; }
         impl const Read for Answer { fn read(&self) -> i32 { self.n } }

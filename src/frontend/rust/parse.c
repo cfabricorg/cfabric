@@ -2621,25 +2621,7 @@ static void skip_parser_braces(RsParser *p) {
 }
 
 static void skip_parser_item_tail(RsParser *p) {
-    int paren = 0, bracket = 0;
-    while (cur(p)->kind != RS_TOK_EOF) {
-        RsTokKind k = cur(p)->kind;
-        if (paren == 0 && bracket == 0 && k == RS_TOK_LBRACE) {
-            skip_parser_braces(p);
-            return;
-        }
-        if (paren == 0 && bracket == 0 && k == RS_TOK_SEMI) {
-            advance(p);
-            return;
-        }
-        if (k == RS_TOK_LPAREN) paren++;
-        else if (k == RS_TOK_RPAREN) paren--;
-        else if (k == RS_TOK_LBRACKET) bracket++;
-        else if (k == RS_TOK_RBRACKET) bracket--;
-        advance(p);
-    }
-    cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                           "unterminated item");
+    mskip_item(&p->lex);
 }
 
 static void skip_parser_until_semi(RsParser *p) {
