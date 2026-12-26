@@ -1022,6 +1022,16 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! both {
+            ($($name:ident)&&+) => { $($name)&&+ };
+        }
+        fn main() -> i32 {
+            let yes = true;
+            let no = false;
+            if both!(yes && no) { 1 } else { 0 }
+        }
+    """)
+    run_rs("""
         macro_rules! forward {
             ($name:ident) => { forward!(@impl $name) };
             (@impl $name:ident) => { 42 };

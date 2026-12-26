@@ -5182,6 +5182,12 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     return true;
 }
 
+static size_t macro_separator(const char *p, const char *end) {
+    if (p >= end || strchr("*+?", *p)) return 0;
+    if (end - p >= 2 && ((!memcmp(p, "&&", 2)) || !memcmp(p, "||", 2))) return 2;
+    return 1;
+}
+
 /* Captures form a tree. Each iteration can read its enclosing bindings,
  * but nested repetitions must stay local to their own iteration. */
 static bool macro_match(RsArena *arena, const char *pat, const char *stop,
@@ -5210,11 +5216,9 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             const char *close = macro_boundary(pat + 2, ')', false);
             if (close >= stop) return false;
             const char *op = macro_space(close + 1);
-            char sep = 0;
-            if (op < stop && *op != '*' && *op != '+' && *op != '?') {
-                sep = *op;
-                op = macro_space(op + 1);
-            }
+            const char *sep = op;
+            size_t sep_len = macro_separator(op, stop);
+            if (sep_len) op = macro_space(op + sep_len);
             if (op >= stop || !strchr("*+?", *op))
                 return false;
             MacroGroup *group = rs_alloc(arena, sizeof(*group));
@@ -5235,9 +5239,9 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 *tail = item;
                 tail = &item->next;
                 if (arg == end || *op == '?') break;
-                if (sep) {
-                    if (*arg != sep) break;
-                    arg = macro_space(arg + 1);
+                if (sep_len) {
+                    if (end - arg < (ptrdiff_t)sep_len || memcmp(arg, sep, sep_len)) break;
+                    arg = macro_space(arg + sep_len);
                     if (arg == end && !trailing_comma) return false;
                 }
             }
@@ -5416,15 +5420,13 @@ static void macro_render(char **out, size_t *len, size_t *cap,
             const char *close = macro_boundary(p + 2, ')', false);
             if (close < end) {
                 const char *op = macro_space(close + 1);
-                char sep = 0;
-                if (op < end && !strchr("*+?", *op)) {
-                    sep = *op;
-                    op = macro_space(op + 1);
-                }
+                const char *sep = op;
+                size_t sep_len = macro_separator(op, end);
+                if (sep_len) op = macro_space(op + sep_len);
                 const MacroGroup *group = macro_group(row, p + 2, close);
                 if (group && op < end && strchr("*+?", *op)) {
                     for (const MacroRow *r = group->items; r; r = r->next) {
-                        if (r != group->items && sep) mb_grow_copy(out, len, cap, &sep, 1);
+                        if (r != group->items && sep_len) mb_grow_copy(out, len, cap, sep, sep_len);
                         macro_render(out, len, cap, p + 2, close, r);
                     }
                     p = op + 1;
