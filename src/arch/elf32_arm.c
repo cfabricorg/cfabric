@@ -318,7 +318,7 @@ bool cf_elf32_arm_write(FILE *out) {
     if (!fidx || !sec_of_core || !fsec) cf_die(0, "ELF32 object: out of memory");
     uint32_t nfunc = 0;
     for (uint32_t c = 0; c < core_count; c++)
-        if (cf_core_has_body(&g_cf.cores[c])) fidx[nfunc++] = c;
+        if (cf_core_has_body(&g_cf.cores[c]) && g_cf.cores[c].jit_offset < g_cf.jit_len) fidx[nfunc++] = c;
     /* Sort by code offset so each section slice is contiguous. */
     for (uint32_t a = 1; a < nfunc; a++) {
         uint32_t v = fidx[a], b = a;
@@ -479,9 +479,7 @@ bool cf_elf32_arm_write(FILE *out) {
             break;
         case INIT_LABEL: {
             uint32_t label = cf_arm32_label_offset(d->id);
-            uint32_t owner = UINT32_MAX;
-            for (uint32_t c = 0; c < core_count; c++)
-                if (g_cf.cores[c].is_defined && g_cf.cores[c].jit_offset <= label) owner = c;
+            uint32_t owner = cf_code_owner(label);
             if (owner == UINT32_MAX) cf_die(0, "ELF32 object: label outside a function");
             sym = core_symbol(owner);
             addend += (int64_t)label - (int64_t)g_cf.cores[owner].jit_offset;

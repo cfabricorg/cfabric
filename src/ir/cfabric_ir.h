@@ -1543,6 +1543,19 @@ static inline bool cf_jit_preinit_scalars(void) {
     return g_cf.target_arch == HOST_ARCH;
 }
 
+/* Emission order can differ from core IDs after batching. */
+static inline uint32_t cf_code_owner(uint32_t offset) {
+    uint32_t owner = UINT32_MAX;
+    if (offset >= g_cf.jit_len) return owner;
+    for (uint32_t i = 0; i < g_cf.core_count; i++) {
+        const IPCore *core = &g_cf.cores[i];
+        if (core->is_defined && core->jit_offset <= offset &&
+            (owner == UINT32_MAX || core->jit_offset > g_cf.cores[owner].jit_offset))
+            owner = i;
+    }
+    return owner;
+}
+
 static inline uint32_t cf_global_definition(uint32_t id) {
     while (g_cf.globals[id].replacement) id = g_cf.globals[id].replacement - 1;
     return id;

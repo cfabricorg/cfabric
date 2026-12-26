@@ -414,9 +414,7 @@ static void asm_init_pointer(void *ctx, const GlobalInit *init) {
         break;
     case INIT_LABEL: {
         uint32_t label = obj->risc_v ? cf_rv64_label_offset(id) : cf_x64_label_offset(id);
-        uint32_t owner = UINT32_MAX;
-        for (uint32_t i = 0; i < g_cf.core_count; i++)
-            if (g_cf.cores[i].is_defined && g_cf.cores[i].jit_offset <= label) owner = i;
+        uint32_t owner = cf_code_owner(label);
         if (owner == UINT32_MAX) cf_die(0, "native object: label outside a function");
         core_name(obj, owner, name);
         addend += label - g_cf.cores[owner].jit_offset;

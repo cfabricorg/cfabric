@@ -344,7 +344,7 @@ bool cf_elf32_mips_write(FILE *out) {
     if (!fidx || !sec_of_core || !fsec) cf_die(0, "ELF32 object: out of memory");
     uint32_t nfunc = 0;
     for (uint32_t c = 0; c < core_count; c++)
-        if (cf_core_has_body(&g_cf.cores[c])) fidx[nfunc++] = c;
+        if (cf_core_has_body(&g_cf.cores[c]) && g_cf.cores[c].jit_offset < g_cf.jit_len) fidx[nfunc++] = c;
     for (uint32_t a = 1; a < nfunc; a++) {
         uint32_t v = fidx[a], b = a;
         while (b && g_cf.cores[fidx[b - 1]].jit_offset > g_cf.cores[v].jit_offset) {
@@ -439,9 +439,7 @@ bool cf_elf32_mips_write(FILE *out) {
             continue; /* resolved inside the backend */
         case CF_MIPS32_FIX_JMP: {
             /* the j field already holds the in-section addend */
-            uint32_t owner = UINT32_MAX;
-            for (uint32_t c = 0; c < core_count; c++)
-                if (g_cf.cores[c].is_defined && g_cf.cores[c].jit_offset <= off) owner = c;
+            uint32_t owner = cf_code_owner(off);
             if (owner == UINT32_MAX) cf_die(0, "ELF32 object: fixup outside a function");
             sym = core_symbol(owner); type = R_MIPS_26_;
             break;
@@ -471,9 +469,7 @@ bool cf_elf32_mips_write(FILE *out) {
             sym = core_symbol(target); pair = true;
             break;
         default: {
-            uint32_t owner = UINT32_MAX;
-            for (uint32_t c = 0; c < core_count; c++)
-                if (g_cf.cores[c].is_defined && g_cf.cores[c].jit_offset <= off) owner = c;
+            uint32_t owner = cf_code_owner(off);
             if (owner == UINT32_MAX) cf_die(0, "ELF32 object: fixup outside a function");
             sym = core_symbol(owner);
             if (kind == CF_MIPS32_FIX_LABEL_ADDR || kind == CF_MIPS32_FIX_TEXT_ADDR) pair = true;
@@ -527,9 +523,7 @@ bool cf_elf32_mips_write(FILE *out) {
             break;
         case INIT_LABEL: {
             uint32_t label = cf_mips32_label_offset(d->id);
-            uint32_t owner = UINT32_MAX;
-            for (uint32_t c = 0; c < core_count; c++)
-                if (g_cf.cores[c].is_defined && g_cf.cores[c].jit_offset <= label) owner = c;
+            uint32_t owner = cf_code_owner(label);
             if (owner == UINT32_MAX) cf_die(0, "ELF32 object: label outside a function");
             sym = core_symbol(owner);
             addend += (int64_t)label - (int64_t)g_cf.cores[owner].jit_offset;
