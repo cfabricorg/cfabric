@@ -467,7 +467,7 @@ static const char mpl_runtime_regex[] =
 #include "mpl_dfa.inc"
     MPL_C(
 typedef struct {
-    CfReDfa d;
+    CfReDfa *d;
     V pattern;
     CfReLiteral lit;
     int literal;
@@ -480,23 +480,31 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shif
     cache->pattern = (V)pat;
     const char *p = pat->ptr;
     size_t len = pat->len;
-    /* A literal does not need the transition table. */
-    char *decoded = (char *)cache->d.next;
-    if (len > sizeof(cache->d.next))
-        decoded = !fold && memchr(p, '\\', len) ? take(len) : 0;
+    /* Each dynamic site has a small TLS descriptor. Allocate its 32 KiB
+     * table in the worker arena only if this thread needs a DFA. Plain
+     * literals borrow the pattern, even when longer than the table. */
+    char *decoded = 0;
+    if (!fold && memchr(p, '\\', len)) {
+        if (len > sizeof(cache->d->next)) decoded = take(len);
+        else {
+            if (!cache->d) cache->d = take(sizeof(CfReDfa));
+            decoded = (char *)cache->d->next;
+        }
+    }
     cache->literal = !fold && cf_re_literal_bytes(&cache->lit, p, len, decoded);
     if (!cache->literal) {
-        const char *err = cf_re_compile_plan(&cache->d, p, len, fold, CF_RE_BYTES, shift);
+        if (!cache->d) cache->d = take(sizeof(CfReDfa));
+        const char *err = cf_re_compile_plan(cache->d, p, len, fold, CF_RE_BYTES, shift);
         if (err) {
             fprintf(stderr, "invalid regex: %s\n", err);
             exit(2);
         }
-        cf_re_expand(&cache->d);
+        cf_re_expand(cache->d);
     }
 }
 static int match_span(Pattern *cache, const char *p, const char *end) {
     if (!cache->literal)
-        return cf_re_test_span(&cache->d, (const unsigned char *)p, (const unsigned char *)end, true);
+        return cf_re_test_span(cache->d, (const unsigned char *)p, (const unsigned char *)end, true);
     CfReLiteral *lit = &cache->lit;
     if (lit->end && end > p && end[-1] == 10) end--;
     size_t n = end-p;
@@ -799,9 +807,10 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
     CfReLiteral *lit = &cache->lit;
     if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len, out);
-    if (!invert && !cache->literal && (!cache->d.anchored || !cache->d.first_byte) &&
+    CfReDfa *d = cache->d;
+    if (!invert && !cache->literal && (!d->anchored || !d->first_byte) &&
         (shift->key_len >= 2 || (MPL_WORD_SEARCH && shift->pairs) ||
-         (shift->key_len && (cache->d.first_byte || (cache->d.anchored && !cache->d.end)))))
+         (shift->key_len && (d->first_byte || (d->anchored && !d->end)))))
         return count_candidates(cache, shift, p, end, out);
     /* LF must reset the state. Explicit LF requires record bounds. */
     if (!invert && !cache->literal && shift->starts && !shift->mask[10])

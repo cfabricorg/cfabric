@@ -591,6 +591,16 @@ def check(tmp):
     streams(binary_pattern, prefix + "\\.\n" + prefix + "!\n" + prefix + ".", prefix + ".", "")
     for pat in ("a\0[bc]", "(a\0b|a\0c)"):
         streams(binary_pattern, pat + "\na\0b\na\0d\nabc\na\0c", "a\0b\na\0c", "")
+    # A single scalar match site can alternate between borrowed literal
+    # bytes, decoded literals and a compiled DFA in the same worker.
+    reuse = write(tmp, "reuse_pattern.pl", r"""
+        my $text = "a.b";
+        while (my $pattern = <STDIN>) {
+            chomp($pattern);
+            print ($text =~ /$pattern/);
+        }
+    """)
+    streams(reuse, "a\n[xy]\n\\.\n[ab]\n\\?\nb\n", "101101", "")
 
     # A chomped view can share backing storage without changing an alias.
     # Passing it to an OS API must terminate at its new length.

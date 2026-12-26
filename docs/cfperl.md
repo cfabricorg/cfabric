@@ -219,7 +219,10 @@ If the first eight candidates fall within 1 KiB, the scanner switches
 to ordinary matching for the rest of that block.
 Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the
-masks for its current scalar pattern. A newline resets matching. Patterns
+masks for its current scalar pattern. A worker allocates a transition
+table only when it needs to compile a regex or decode an escaped
+literal at that site. Plain literals use the original pattern bytes.
+A newline resets matching. Patterns
 that can consume a newline and inverted matches use the record-by-record
 matcher.
 
