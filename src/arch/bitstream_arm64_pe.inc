@@ -518,6 +518,8 @@ static int arm_pe_write_object(MachObject *obj, const char *path, bool dll) {
         uint32_t w = 0;
         if (dll) {
             if (g_cf.init_core_id >= 0) {
+                mx_put32(p + w++ * 4u, 0x7100043Fu); /* cmp w1, #1 */
+                mx_put32(p + w++ * 4u, 0x54000081u); /* b.ne success */
                 mx_put32(p + w++ * 4u, 0xF81F0FFEu); /* str x30, [sp, #-16]! */
                 uint64_t init_va = text_va + g_cf.cores[g_cf.init_core_id].jit_offset;
                 int64_t d = (int64_t)init_va - (int64_t)(text_va + entry_off + w * 4u);

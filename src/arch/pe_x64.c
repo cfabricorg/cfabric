@@ -632,7 +632,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
     uint32_t thunk_off = code_size;
     uint32_t thunk_size = import_count * 6u;
     uint32_t entry_off = align_up(thunk_off + thunk_size, 16u);
-    uint32_t entry_size = align_up(14u + n_inits * 5u, 16u);
+    uint32_t entry_size = align_up(23u + n_inits * 5u, 16u);
     uint32_t text_size = align_up(entry_off + entry_size, 16u);
     s_text_rva = PE_TEXT_RVA;
     s_text_va = PE_IMAGE_BASE + s_text_rva;
@@ -826,6 +826,10 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         uint8_t *p = text + entry_off;
         uint32_t w = 0;
         if (n_inits) {
+            p[w++] = 0x83; p[w++] = 0xfa; p[w++] = 1; /* cmp edx, DLL_PROCESS_ATTACH */
+            p[w++] = 0x0f; p[w++] = 0x85; /* jne success */
+            put32(p + w, 8u + n_inits * 5u);
+            w += 4;
             p[w++] = 0x48; p[w++] = 0x83; p[w++] = 0xEC; p[w++] = 0x28; /* sub rsp,0x28 */
             for (uint32_t ii = 0; ii < n_inits; ii++) {
                 p[w++] = 0xE8;
