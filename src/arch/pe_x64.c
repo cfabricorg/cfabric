@@ -165,7 +165,7 @@ static void write_padded(FILE *f, const uint8_t *data, uint32_t size) {
 
 typedef struct {
     uint8_t *buf;
-    uint32_t size, cursor, base;
+    uint32_t size, cursor, base, alignment;
     bool active;
 } PeTlsData;
 
@@ -173,6 +173,8 @@ static void pe_tls_begin(void *ctx, const GlobalVar *var, bool initialized) {
     PeTlsData *d = ctx;
     (void)initialized;
     d->active = var->thread_local;
+    if (d->active && var->alignment > d->alignment)
+        d->alignment = var->alignment;
     d->cursor = d->base + var->data_off;
 }
 static void pe_tls_zeros(void *ctx, uint32_t count) {
@@ -208,6 +210,15 @@ static const CfObjectGlobals pe_tls_writer = {
 /* Windows links run serially. Capture each unit before the frontend
  * replaces its globals, including when the final unit has no TLS. */
 static PeTlsData s_pe_tls;
+
+static uint32_t pe_tls_characteristics(void) {
+    uint32_t alignment = s_pe_tls.alignment;
+    if (alignment > 8192 || (alignment & (alignment - 1)))
+        cf_die(0, "unsupported PE TLS alignment");
+    uint32_t code = 5; /* minimum 16 bytes */
+    while ((1u << (code - 1)) < alignment) code++;
+    return code << 20;
+}
 
 void cf_pe_x64_snapshot_tls(uint32_t base) {
     if (!base) {
@@ -476,7 +487,7 @@ int cf_pe_x64_write(const char *path, bool linked) {
         put64(tls + tls_dir_off + 16, PE_IMAGE_BASE + tls_rva + tls_index_off);
         put64(tls + tls_dir_off + 24, 0);  /* AddressOfCallBacks */
         put32(tls + tls_dir_off + 32, 0);  /* SizeOfZeroFill */
-        put32(tls + tls_dir_off + 36, 0x00500000u); /* 16-byte alignment */
+        put32(tls + tls_dir_off + 36, pe_tls_characteristics());
     }
 
     /* --- PE headers ------------------------------------------------------ */
@@ -891,7 +902,7 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         put64(tls + tls_dir_off + 16, PE_IMAGE_BASE + tls_rva + tls_index_off);
         put64(tls + tls_dir_off + 24, 0);
         put32(tls + tls_dir_off + 32, 0);
-        put32(tls + tls_dir_off + 36, 0x00500000u);
+        put32(tls + tls_dir_off + 36, pe_tls_characteristics());
     }
 
     uint32_t text_raw = align_up(text_size, PE_FILE_ALIGN);

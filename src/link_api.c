@@ -168,7 +168,9 @@ static int link_compile_tu(CfLanguage language, const char *path, const char *me
     }
 
     out->code_end = g_cf.jit_len;
-    out->data_end = g_cf.data_base + ((tu_end + 15u) & ~15u);
+    /* The next unit can request any representable PE TLS alignment. */
+    uint32_t mask = cf_target_windows() && g_cf.target_arch == ARCH_X64 ? 8191u : 15u;
+    out->data_end = g_cf.data_base + ((tu_end + mask) & ~mask);
     return 0;
 }
 
