@@ -164,6 +164,9 @@ bool v_spawn_native_c(const char *source, const char *object, VCCJob *job) {
     args[argc++] = "cc";
     args[argc++] = "-std=gnu99";
     args[argc++] = "-Werror=implicit-function-declaration";
+    /* Bridge wrappers forward V callbacks (void*-typed params) to typed C
+     * function pointers; the conversion is ABI-identical. */
+    args[argc++] = "-Wno-incompatible-pointer-types";
     args[argc++] = "-fPIC";
 #ifdef __APPLE__
     if (g_cf.target_arch == ARCH_X64) {
@@ -336,6 +339,134 @@ static bool write_callback_type(FILE *out, uint16_t id) {
     return fputs(");\n", out) != EOF;
 }
 
+static bool header_declares_name(const char *path, const char *name) {
+    char *text = cf_load_source_owned(path);
+    if (!text) return false;
+    size_t nlen = strlen(name);
+    bool found = false;
+    for (const char *p = text; (p = strstr(p, name)) && !found; p += nlen) {
+        if (p > text && (isalnum((unsigned char)p[-1]) || p[-1] == '_')) continue;
+        const char *q = p + nlen;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q == '(') found = true;
+    }
+    free(text);
+    return found;
+}
+
+static bool hosted_headers_shadowed(void);
+
+static bool header_declares_name_depth(const char *path, const char *name, unsigned depth) {
+    if (depth > 8 || header_declares_name(path, name)) return depth <= 8 && header_declares_name(path, name);
+    char *text = cf_load_source_owned(path);
+    if (!text) return false;
+    char dir[PATH_MAX];
+    const char *slash = strrchr(path, '/');
+    if (slash && (size_t)(slash - path) + 2 < sizeof(dir)) {
+        size_t dlen = (size_t)(slash - path) + 1;
+        memcpy(dir, path, dlen);
+        dir[dlen] = 0;
+    } else dir[0] = 0;
+    bool found = false;
+    const char *p = text;
+    while (!found && *p) {
+        const char *eol = strchr(p, '\n');
+        const char *le = eol ? eol : p + strlen(p);
+        const char *q = p;
+        while (q < le && (*q == ' ' || *q == '\t' || *q == '\r')) q++;
+        if (le - q >= 8 && !memcmp(q, "#include", 8)) {
+            q += 8;
+            while (q < le && (*q == ' ' || *q == '\t')) q++;
+            if (q < le && (*q == '"' || *q == '<')) {
+                char close = *q == '"' ? '"' : '>';
+                const char *start = ++q;
+                while (q < le && *q != close) q++;
+                if (q < le && q > start) {
+                    char cand[PATH_MAX];
+                    if (dir[0] && snprintf(cand, sizeof(cand), "%s%.*s", dir, (int)(q - start), start) < (int)sizeof(cand) &&
+                        header_declares_name_depth(cand, name, depth + 1))
+                        found = true;
+                    for (size_t d = 0; !found && d < g_cf.inc_dir_count; d++) {
+                        if (snprintf(cand, sizeof(cand), "%s/%.*s", g_cf.inc_dirs[d], (int)(q - start), start) >= (int)sizeof(cand))
+                            continue;
+                        if (header_declares_name_depth(cand, name, depth + 1)) found = true;
+                    }
+                    if (!found && close == '>') {
+                        static const char *const prefixes[] = {
+                            "/usr/include/", "/usr/include/x86_64-linux-gnu/",
+                            "/usr/include/aarch64-linux-gnu/", "/usr/include/arm-linux-gnueabihf/",
+                        };
+                        for (size_t pi = 0; !found && pi < sizeof(prefixes) / sizeof(prefixes[0]); pi++) {
+                            if (snprintf(cand, sizeof(cand), "%s%.*s", prefixes[pi], (int)(q - start), start) >= (int)sizeof(cand))
+                                continue;
+                            if (header_declares_name_depth(cand, name, depth + 1)) found = true;
+                        }
+                    }
+                }
+            }
+        }
+        p = eol ? eol + 1 : le;
+    }
+    free(text);
+    return found;
+}
+
+static bool bridge_name_declared(const VBridge *bridge) {
+    /* After grouping, directive lists are indexed by module. */
+    uint16_t module = file_modules[bridge->file];
+    for (uint32_t link = directive_lists[module].head; link; ) {
+        const VDirective *directive = &directives.data[link - 1];
+        link = directive->next;
+        if (directive->kind == V_DEFINE) {
+            /* A macro counts as declared (and must not be redeclared). */
+            const char *text = directive->text;
+            size_t nlen = strlen(bridge->name);
+            while (*text == ' ' || *text == '\t') text++;
+            if (!strncmp(text, bridge->name, nlen) && !v_name_char((unsigned char)text[nlen]))
+                return true;
+            continue;
+        }
+        if (directive->kind != V_QUOTED_HEADER && directive->kind != V_SYSTEM_HEADER &&
+            directive->kind != V_INSERT)
+            continue;
+        if (header_declares_name_depth(directive->text, bridge->name, 0)) return true;
+        char path[PATH_MAX];
+        for (size_t d = 0; d < g_cf.inc_dir_count; d++) {
+            if (snprintf(path, sizeof(path), "%s/%s", g_cf.inc_dirs[d], directive->text) >= (int)sizeof(path))
+                continue;
+            if (header_declares_name_depth(path, bridge->name, 0)) return true;
+        }
+        if (directive->kind == V_SYSTEM_HEADER) {
+            static const char *const prefixes[] = {
+                "/usr/include/", "/usr/include/x86_64-linux-gnu/",
+                "/usr/include/aarch64-linux-gnu/", "/usr/include/arm-linux-gnueabihf/",
+            };
+            for (size_t pi = 0; pi < sizeof(prefixes) / sizeof(prefixes[0]); pi++) {
+                if (snprintf(path, sizeof(path), "%s%s", prefixes[pi], directive->text) >= (int)sizeof(path))
+                    continue;
+                if (header_declares_name_depth(path, bridge->name, 0)) return true;
+            }
+        }
+    }
+    if (!hosted_headers_shadowed()) {
+        /* Declarations pulled in by the hosted standard preamble. */
+        static const char *const hosted[] = {
+            "signal.h", "pthread.h", "unistd.h", "termios.h", "poll.h", "sys/poll.h",
+            "sys/select.h", "sys/stat.h", "sys/socket.h", "sys/types.h", "netdb.h",
+            "arpa/inet.h", "errno.h", "string.h", "stdio.h", "stdlib.h", "math.h",
+            "fcntl.h", "time.h", "limits.h", "ctype.h", "dlfcn.h", "dirent.h",
+            "sys/time.h", "sys/wait.h", "sys/mman.h", "sys/resource.h", "sys/uio.h",
+        };
+        char path[PATH_MAX];
+        for (size_t i = 0; i < sizeof(hosted) / sizeof(hosted[0]); i++) {
+            if (snprintf(path, sizeof(path), "/usr/include/%s", hosted[i]) < (int)sizeof(path) &&
+                header_declares_name_depth(path, bridge->name, 0))
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool write_bridge(FILE *out, const VBridge *bridge) {
     const ExternFn *external = &g_cf.externs[bridge->external];
     char result_name[V_BRIDGE_TYPE_NAME];
@@ -349,6 +480,18 @@ static bool write_bridge(FILE *out, const VBridge *bridge) {
     if (*bridge->initializer)
         fprintf(out, "\nstatic %s%s %s_storage = %s;\n", bridge->c_typedef ? "" : "struct ",
                 bridge->name, external->name, bridge->initializer);
+    if (!bridge->constant && !*bridge->initializer && !bridge_name_declared(bridge)) {
+        /* Declared only in V (fn C.name): no header declares it. */
+        fprintf(out, "\nextern %s %s(", result, bridge->name);
+        if (!external->num_params) fputs("void", out);
+        for (uint8_t i = 0; i < external->num_params; i++) {
+            char name[V_BRIDGE_TYPE_NAME];
+            const char *type = bridge_type(g_cf.param_types[external->param_offset + i], name);
+            if (!type) return false;
+            fprintf(out, "%s%s", i ? ", " : "", type);
+        }
+        fputs(");\n", out);
+    }
     fprintf(out, "\n__attribute__((visibility(\"hidden\")))\n%s %s(", result, external->name);
     if (!external->num_params) fputs("void", out);
     for (uint8_t i = 0; i < external->num_params; i++) {
@@ -381,14 +524,30 @@ static bool write_insert(FILE *out, const char *path) {
     return ok;
 }
 
+static bool hosted_headers_shadowed(void) {
+    for (size_t i = 0; i < g_cf.inc_dir_count; i++) {
+        char path[PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/pthread.h", g_cf.inc_dirs[i]) < (int)sizeof(path) &&
+            access(path, F_OK) == 0)
+            return true;
+    }
+    return false;
+}
+
 static void standard_headers(FILE *out) {
-    /* V's hosted C preamble exposes these standard declarations. */
-    fputs("#include <stdint.h>\n#include <stdlib.h>\n#include <signal.h>\n"
-          "typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;\n"
-          "typedef int8_t i8; typedef int16_t i16; typedef int32_t i32; typedef int64_t i64;\n"
-          "#ifndef _WIN32\n#include <pthread.h>\n#include <sys/select.h>\n"
-          "#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
-          "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);
+    /* V's hosted C preamble exposes these standard declarations. When the
+     * user's include dirs shadow hosted headers (freestanding kernel
+     * headers), the hosted block collides with the host C library types;
+     * emit only the freestanding-safe subset then. */
+    bool shadowed = hosted_headers_shadowed();
+    fputs("#include <stdint.h>\n#include <stdlib.h>\n", out);
+    if (!shadowed) fputs("#include <signal.h>\n", out);
+    fputs("typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;\n"
+          "typedef int8_t i8; typedef int16_t i16; typedef int32_t i32; typedef int64_t i64;\n", out);
+    if (!shadowed)
+        fputs("#ifndef _WIN32\n#include <pthread.h>\n#include <sys/select.h>\n"
+              "#include <termios.h>\n#include <unistd.h>\n#include <sys/stat.h>\n"
+              "#include <sys/socket.h>\n#include <netdb.h>\n#include <arpa/inet.h>\n#endif\n", out);
 }
 
 static bool write_directives(FILE *out, uint16_t id) {
