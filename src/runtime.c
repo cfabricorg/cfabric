@@ -867,7 +867,7 @@ void cf_link_set_data_end(uint32_t end) { link_state->data_end = end; }
 static int link_trace_enabled(void) {
     static int cached = -1;
     if (cached < 0) cached = cf_safe_getenv("CF_LINK_TRACE") != NULL;
-    return cached;
+    return !cf_safe_enabled() && cached;
 }
 
 void cf_link_add_sym(const char *name, int is_code, uint32_t value, uint32_t body_value) {

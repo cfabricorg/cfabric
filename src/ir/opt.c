@@ -2295,15 +2295,12 @@ void cf_opt_netlist(void) {
            P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_COUNT };
     static int64_t pass_ns[P_COUNT];
     static const char *pass_names[P_COUNT];
-    static int trace = -1;
-    if (trace < 0) trace = cf_safe_getenv("CF_OPT_TRACE") != NULL;
+    bool trace = cf_safe_getenv("CF_OPT_TRACE") != NULL;
     if (trace) memset(pass_ns, 0, sizeof(pass_ns));
 
     /* Debug aid: CF_SKIP_PASS=name[,name] runs the pipeline with the named
      * passes disabled, so a miscompile can be bisected to one pass. */
-    static const char *skip_list = NULL;
-    static bool skip_init = false;
-    if (!skip_init) { skip_list = cf_safe_getenv("CF_SKIP_PASS"); skip_init = true; }
+    const char *skip_list = cf_safe_getenv("CF_SKIP_PASS");
 
 #define OPT_PASS(slot, call) do {                                   \
         if (!cf_opt_skip_pass(skip_list, pass_names[slot])) {          \

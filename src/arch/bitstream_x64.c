@@ -185,10 +185,7 @@ static uint32_t x64_host_features(void) {
 }
 
 static uint32_t x64_allowed_features(void) {
-    static uint32_t allowed;
-    static bool have;
-    if (have) return allowed;
-    have = true;
+    uint32_t allowed;
     const char *cpu = cf_safe_getenv("CF_X64_CPU");
     bool want = true;
     if (cpu && strcmp(cpu, "baseline") == 0) {
@@ -204,7 +201,8 @@ static uint32_t x64_allowed_features(void) {
                 !!(allowed & X64F_AVX), !!(allowed & X64F_BMI2), !!(allowed & X64F_ABM));
     return allowed;
 }
-#define X64_CAN(bit) ((x64_allowed_features() & (bit)) != 0)
+static uint32_t s_allowed_features;
+#define X64_CAN(bit) ((s_allowed_features & (bit)) != 0)
 
 /* --- Low-Level Byte Emitters --- */
 static inline void x64_reserve_output(uint32_t bytes) {
@@ -1171,8 +1169,7 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
         }
     }
 
-    static int trace_env = -1;
-    if (trace_env == -1) trace_env = cf_safe_getenv("CF_CALL_TRACE") != NULL;
+    bool trace_env = cf_safe_getenv("CF_CALL_TRACE") != NULL;
     if (direct_ok && trace_env) {
         for (int oi = 0; oi < n_order; oi++) {
             ArgMove *m = &am[order[oi]];
@@ -3599,6 +3596,7 @@ void cf_x64_reset_fixups(void) {
  * and finish() after the last one, so the run's state (fixups, labels,
  * object references) must persist across batches. */
 void cf_x64_emit_start(void) {
+    s_allowed_features = x64_allowed_features();
     bool link = cf_link_active();
     s_x64_fix_start = link ? s_fix_cnt : 0;
     s_off         = link ? g_cf.jit_base_off : 0;

@@ -48,6 +48,13 @@ r = run(["--safe", canary_src], cwd=SRC)
 check("default run refused", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
 check("canary not created", not (SRC / "CANARY").exists())
 
+for flag in ("--safe", "--safe-root=" + str(SRC)):
+    r = run([canary_src, flag], cwd=SRC)
+    check("trailing " + flag + " prevents execution",
+          r.returncode != 0 and not (SRC / "CANARY").exists(), r.stderr)
+r = run(["--safe", "--safe-root", TMP / "missing", "--emit-only", canary_src])
+check("missing root refused", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+
 obj = TMP / "canary.o"
 r = run(["--safe", "-c", "-o", obj, canary_src])
 check("-c emits an object", r.returncode == 0 and obj.exists(), r.stderr)
@@ -163,6 +170,30 @@ for name, args in rejects:
     r = run(args)
     check(f"{name} refused", r.returncode != 0 and "--safe" in r.stderr, r.stderr.strip()[:150])
 
+r = run(["--safe", "--emit-only", "-e", '#include "h.h"\nint x=V;'], cwd=SRC)
+check("inline code has no implicit read root", r.returncode != 0, r.stderr)
+hard = TMP / "alias.v"
+os.link(arith_src, hard)
+(TMP / "same.mjs").symlink_to(arith_src)
+original = arith_src.read_bytes()
+for args in (["--verilog", arith_src, "-o", arith_src],
+             ["--verilog", "-o", hard, arith_src],
+             ["--arch=wasm", "--wasm-js", "-o", TMP / "same.wasm", arith_src]):
+    r = run(["--safe", *args])
+    check("output alias refused " + str(args[0]),
+          r.returncode != 0 and "--safe" in r.stderr and arith_src.read_bytes() == original, r.stderr)
+
+(OUT / "hidden.rs").write_text("pub fn f() -> i32 { 4 }\n")
+(SRC / "hidden.rs").symlink_to(OUT / "hidden.rs")
+w("root.rs", "mod hidden; fn main() { let _x = hidden::f(); }\n")
+r = run(["--safe", "--emit-only", SRC / "root.rs"])
+check("Rust module escape refused", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+for path in ("../outside/evil.h", str(OUT / "evil.h"), "hidden.rs", "h.h"):
+    source = w("embed.v", "fn main() { println($embed_file('" + path + "').to_string()) }\n")
+    r = run(["--safe", "--emit-only", source])
+    check("V embed " + path, r.returncode == 0 if path == "h.h" else
+          r.returncode != 0 and "--safe" in r.stderr, r.stderr)
+
 # --- host tools are never spawned -------------------------------------------
 shim = TMP / "shim"
 shim.mkdir()
@@ -173,6 +204,8 @@ for tool in ["cc", "clang", "v", "lean", "objcopy", "codesign", "ld"]:
 env = {"PATH": f"{shim}:{os.environ['PATH']}"}
 r = run(["--safe", "--exe", "-o", TMP / "hello", simple_c], env=env)
 check("safe --exe needs no host cc", r.returncode == 0, r.stderr)
+r = run(["--opt-bin", obj, "-o", TMP / "opt", "--safe"], env=env)
+check("safe binary optimization refused", r.returncode != 0 and "--safe" in r.stderr, r.stderr)
 check("no shim tool ran", not list(TMP.glob("TOOL-*")),
       str([p.name for p in TMP.glob("TOOL-*")]))
 
@@ -180,9 +213,50 @@ check("no shim tool ran", not list(TMP.glob("TOOL-*")),
 dump = TMP / "LINKDUMP"
 r = run(["--safe", "--link", "--emit-only", simple_c], env={"CF_LINK_DUMP": str(dump)})
 check("CF_LINK_DUMP ignored", r.returncode == 0 and not dump.exists(), r.stderr)
-pp = TMP / "pp.txt"
-r = run(["--safe", "--emit-only", simple_c], env={"CF_DUMP_PP": "1", "TMPDIR": str(TMP)})
-check("CF_DUMP_PP ignored", r.returncode == 0 and not (TMP / "pp.txt").exists(), r.stderr)
+matrix = {"CF_NO_OPT": "1", "CF_NO_UNROLL2": "1", "CF_NO_SIMD": "1",
+          "CF_OPT_TRACE": "1", "CF_WIN_MSVCRT": "1", "CF_OBJECT_JOBS": "4",
+          "MACOSX_DEPLOYMENT_TARGET": "13.3", "CF_SKIP_PASS": "inline"}
+loop = w("loop.c", "int f(int *a){int s=0; for(int i=0;i<64;i++)s+=a[i];return s;}\n")
+for target in ("aarch64-macos", "x86_64-windows"):
+    args = ["--safe", "--target=" + target, "-c", "-o", obj, loop]
+    first = run(args)
+    assert first.returncode == 0, first.stderr
+    baseline = obj.read_bytes()
+    obj.unlink()
+    second = run(args, env=matrix)
+    check(target + " ignores compiler environment",
+          second.returncode == 0 and first.stderr == second.stderr and obj.read_bytes() == baseline,
+          second.stderr)
+
+# Interpose at the process boundary. Verify injection in each child.
+if sys.platform in ("darwin", "linux"):
+    observer = TMP / "observer.so"
+    hook = w("observer.c", r"""
+#include <unistd.h>
+#include <dlfcn.h>
+__attribute__((constructor)) static void loaded(void) { write(2, "observer\n", 9); }
+#ifdef __APPLE__
+static pid_t no_fork(void) { _exit(91); }
+static void *no_load(const char *p, int mode) { _exit(92); }
+__attribute__((used,section("__DATA,__interpose")))
+static const struct { const void *replacement, *original; } hooks[] = {
+    {no_fork, fork}, {no_load, dlopen}
+};
+#else
+pid_t fork(void) { _exit(91); }
+void *dlopen(const char *p, int mode) { _exit(92); }
+#endif
+""")
+    subprocess.run(["cc", "-shared", "-fPIC", hook, "-o", observer], check=True)
+    key = "DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"
+    many = w("many.c", "".join(f"int f{i}(void){{return {i};}}\n" for i in range(1600)))
+    for args in (["-c", "-o", obj, many],
+                 ["--target=s390x-linux", "--link", simple_c, arith_src, "-o", TMP / "s390"],
+                 ["--exe", "-o", TMP / "vexe", SRC / "m.v"]):
+        r = run(["--safe", *args], env={key: str(observer), "CF_OBJECT_JOBS": "4"})
+        refused = args[0] == "--exe" and r.returncode == 1 and "--safe" in r.stderr
+        check("no fork or dlopen " + args[0], "observer" in r.stderr and
+              (r.returncode == 0 or refused), (r.returncode, r.stderr))
 
 # --- library API --------------------------------------------------------------
 def lib_candidates():
@@ -221,6 +295,40 @@ if lib_candidates() and platform.machine().lower() in ("arm64", "aarch64", "x86_
     safe = SafePolicy(1, roots, 1)
     unsafe = SafePolicy(0, None, 0)
 
+    # Exercise GLib's warm-handle path with a counting regex implementation.
+    # The fixture has no external GLib dependency. Allow installed VAPI files.
+    fake = TMP / "glib.so"
+    fixture = w("glib.c", """
+static int calls;
+int regex_calls(void) { return calls; }
+void *g_regex_new(const char *s, int flags, int match, void **err) {
+    calls++;
+    return &calls;
+}
+void g_regex_unref(void *p) {}
+void *g_regex_ref(void *p) { return p; }
+int g_once_init_enter(void *p) { return 0; }
+void g_once_init_leave(void *p, long value) {}
+""")
+    subprocess.run(["cc", "-shared", "-fPIC", fixture, "-o", fake], check=True)
+    old = os.environ.get("CFABRIC_GLIB")
+    os.environ["CFABRIC_GLIB"] = str(fake)
+    regex = b"GLib.Regex url () { return /abc/; }"
+    try:
+        assert lib.cf_compile_vala(regex) == 0, lib.cf_last_error()
+        counter = ctypes.CDLL(str(fake)).regex_calls
+        assert counter() == 1
+        with_vapi = SafePolicy(1, (ctypes.c_char_p * 1)(b"/"), 1)
+        assert lib.cf_set_safe_policy(ctypes.byref(with_vapi)) == 0
+        check("warm GLib blocked after policy change", lib.cf_compile_vala(regex) == -1
+              and b"--safe" in lib.cf_last_error() and counter() == 1, lib.cf_last_error())
+    finally:
+        assert lib.cf_set_safe_policy(ctypes.byref(unsafe)) == 0
+        if old is None:
+            del os.environ["CFABRIC_GLIB"]
+        else:
+            os.environ["CFABRIC_GLIB"] = old
+
     s_safe = lib.cf_session_create()
     s_plain = lib.cf_session_create()
     assert s_safe and s_plain
@@ -233,6 +341,17 @@ if lib_candidates() and platform.machine().lower() in ("arm64", "aarch64", "x86_
         v_plain = get_int(lib.cf_session_get_fn(s_plain, b"get"))()
         check("safe session skips the global initializer", v_safe == 0, f"got {v_safe}")
         check("plain session runs the global initializer", v_plain == 1, f"got {v_plain}")
+        lib.cf_session_run_global_initializers.argtypes = [ctypes.c_void_p]
+        initialize = lib.cf_session_run_global_initializers
+        invalid = SafePolicy(1, None, 1)
+        check("bad policy preserves safety", lib.cf_session_set_safe_policy(
+            s_safe, ctypes.byref(invalid)) == -1 and initialize(s_safe) == -1)
+        assert lib.cf_session_compile(s_plain, b"int other(void){return 9;}") == 0
+        assert lib.cf_session_set_safe_policy(s_safe, ctypes.byref(unsafe)) == 0
+        check("trusted session initializes its own image", initialize(s_safe) == 0 and
+              get_int(lib.cf_session_get_fn(s_safe, b"get"))() == 1)
+        check("failed build clears initializer", lib.cf_session_compile(s_safe, None) == -1
+              and initialize(s_safe) == -1)
     finally:
         lib.cf_session_destroy(s_safe)
         lib.cf_session_destroy(s_plain)
@@ -249,6 +368,12 @@ if lib_candidates() and platform.machine().lower() in ("arm64", "aarch64", "x86_
     rc = lib.cf_link_files(paths, 1, None, 0, None, 0, 0)
     err = lib.cf_last_error().decode() or ""
     check("safe cf_link_files refuses initializers", rc != 0 and "--safe" in err, err)
+    for n in (-1, 0, 1):
+        check("invalid path list " + str(n), lib.cf_link_files(None, n, None, 0, None, 0, 1) == -1)
+    core = w("core.c", "int main(void){return cfrt_mix32(1u, 2u);}")
+    paths[0] = str(core).encode()
+    check("safe in-memory CORE link", lib.cf_link_files(paths, 1, None, 0, None, 0, 1) == 0,
+          lib.cf_last_error())
     assert lib.cf_set_safe_policy(ctypes.byref(unsafe)) == 0
 else:
     print("  [SKIP] libcfabric safe-policy tests (library/host unavailable)")

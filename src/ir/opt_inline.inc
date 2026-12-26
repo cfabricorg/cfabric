@@ -536,8 +536,6 @@ static bool core_is_inlinable_impl(uint32_t cid, uint32_t caller_id, uint32_t si
 }
 
 static bool core_is_inlinable(uint32_t cid, uint32_t caller_id, uint32_t site_heat) {
-    /* cf_safe_getenv() scans the whole environment and this runs once per call site
-     * on every inlining round; cache the answer. */
     const int debug = cf_safe_getenv("CF_INLINE_DEBUG") != NULL;
     bool ok = core_is_inlinable_impl(cid, caller_id, site_heat);
     if (debug) {
