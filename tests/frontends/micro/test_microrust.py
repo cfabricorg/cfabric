@@ -1022,6 +1022,16 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! generate {
+            ($name:ident) => {
+                fn ${concat($name, _small)}() -> i32 { 42 }
+                fn $name() -> i32 { ${concat($name, _small)}() }
+            }
+        }
+        generate!(display_u64);
+        fn main() -> i32 { display_u64() - 42 }
+    """)
+    run_rs("""
         mod types { pub struct Entry { pub value: i32 } }
         macro_rules! def {
             { $name:ident = $t:ty; $($attr:tt)* } => {

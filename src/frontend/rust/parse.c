@@ -5324,6 +5324,53 @@ static const MacroGroup *macro_group(const MacroRow *row, const char *p, const c
     return NULL;
 }
 
+static const MacroBinding *macro_lookup(const MacroRow *row, const char *name, size_t n) {
+    const MacroBinding *binding = NULL;
+    for (const MacroRow *r = row; r; r = r->parent) {
+        for (size_t i = 0; i < r->count; i++) {
+            const MacroBinding *b = &r->bindings[i];
+            if (n == b->name_len && !memcmp(name, b->name, n)) binding = b;
+        }
+        if (binding) break;
+    }
+    return binding;
+}
+
+/* Handle identifier fragments in ${concat(prefix, $name, suffix)}. */
+static const char *macro_concat(char **out, size_t *len, size_t *cap,
+                                const char *p, const char *end, const MacroRow *row) {
+    size_t saved = *len;
+    unsigned parts = 0;
+    while (p < end) {
+        p = macro_space(p);
+        if (p >= end || *p == ')') break;
+        bool capture = *p == '$';
+        if (capture) p++;
+        const char *name = p;
+        p = macro_ident_end(p);
+        size_t n = (size_t)(p - name);
+        if (capture) {
+            const MacroBinding *b = macro_lookup(row, name, n);
+            if (!b) break;
+            name = b->value;
+            n = b->value_len;
+        }
+        if (!n || macro_ident_end(name) != name + n ||
+            (!parts && isdigit((unsigned char)*name))) break;
+        mb_grow_copy(out, len, cap, name, n);
+        parts++;
+        p = macro_space(p);
+        if (*p != ',') break;
+        p++;
+    }
+    if (parts >= 2 && p < end && *p == ')') {
+        p = macro_space(p + 1);
+        if (p < end && *p == '}') return p + 1;
+    }
+    *len = saved;
+    return NULL;
+}
+
 static void macro_render(char **out, size_t *len, size_t *cap,
                          const char *p, const char *end,
                          const MacroRow *row) {
@@ -5331,6 +5378,13 @@ static void macro_render(char **out, size_t *len, size_t *cap,
         if (*p != '$') {
             mb_grow_copy(out, len, cap, p++, 1);
             continue;
+        }
+        if (end - p >= 9 && !memcmp(p, "${concat(", 9)) {
+            const char *next = macro_concat(out, len, cap, p + 9, end, row);
+            if (next) {
+                p = next;
+                continue;
+            }
         }
         if (row->groups && p[1] == '(') {
             const char *close = macro_boundary(p + 2, ')', false);
@@ -5355,14 +5409,7 @@ static void macro_render(char **out, size_t *len, size_t *cap,
         const char *name = p + 1;
         p = macro_ident_end(name);
         size_t n = (size_t)(p - name);
-        const MacroBinding *binding = NULL;
-        for (const MacroRow *r = row; r; r = r->parent) {
-            for (size_t i = 0; i < r->count; i++) {
-                const MacroBinding *b = &r->bindings[i];
-                if (n == b->name_len && !memcmp(name, b->name, n)) binding = b;
-            }
-            if (binding) break;
-        }
+        const MacroBinding *binding = macro_lookup(row, name, n);
         /* Rule scopes are per crate, so the definition and invocation
          * currently share the same root. */
         if (mg_text_eq(name, n, "crate")) mb_grow_copy(out, len, cap, "crate", 5);
