@@ -109,6 +109,33 @@ substitutions, backreferences and counted repetition are unsupported.
 The compiler limits automata to 63 consuming atoms, 32 nested groups and
 127 live states. See `bench/benchmark_regex.c` for a matching-only comparison.
 
+### Search a source tree
+
+[rg.pl](../examples/miniperl/rg.pl) runs under Perl and as a native executable.
+From the repository root, try the following commands.
+
+```sh
+./cfabric --exe -o /tmp/minirg examples/miniperl/rg.pl
+/tmp/minirg -n -i '^(error|warn)' src
+/tmp/minirg --tracked -c 'return' src
+/tmp/minirg --files --path-regex '\.pl$' examples
+perl examples/miniperl/rg.pl -l -F 'cf_re_compile' src
+```
+
+Use separate flags. `-n` prints line numbers, `-c` counts matching lines per
+file, `-l` lists matching files, `-q` stops on a hit, and `-v` inverts the test.
+Choose `-i` for ASCII case folding or `-F` for a literal search. Use `--` before
+a pattern beginning with a dash. The optional path is a single file or a
+repository-relative directory.
+
+By default Git supplies tracked and non-ignored untracked paths. Use
+`--tracked` for tracked files only, `--hidden` to include dotfiles, or
+`--no-ignore` to walk the directory without Git. The directory walker also
+runs outside Git and skips `.git`. Directory searches skip symlinks. Content
+searches skip files classified as binary by `-B`. This is a single-threaded
+example with line-oriented Git output, so Git-quoted filenames are unsupported.
+It does not process ripgrep-specific ignore files or glob options.
+
 ### Packages and objects
 
 ```perl

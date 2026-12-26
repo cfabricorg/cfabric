@@ -246,6 +246,36 @@ def check(tmp):
         assert r.returncode != 0 and diagnostic in r.stderr, r
         count += 1
 
+    # Search a Git working tree with tracked, ignored, untracked and hidden files.
+    tree = Path(tmp) / "tree"
+    tree.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=tree, check=True)
+    (tree / "lib").mkdir()
+    write(tree, ".gitignore", "skip.txt\n")
+    write(tree, "lib/source.c", "first\nError: read\nerror: write")
+    subprocess.run(["git", "add", "lib/source.c"], cwd=tree, check=True)
+    write(tree, "new file", "error: other\n")
+    write(tree, "skip.txt", "error: ignored\n")
+    write(tree, ".hidden", "error: hidden\n")
+    (tree / "link").symlink_to("lib/source.c")
+    (tree / "blob").write_bytes(b"error: binary\0")
+    search = Path(tmp) / "rg"
+    r = compiler("--exe", "-o", search, examples / "rg.pl")
+    assert r.returncode == 0, r
+    for args, lines, status in [
+        (["-i", "-c", "^error:"], ["lib/source.c:2", "new file:1"], 0),
+        (["-n", "--tracked", "(read|write)$"], ["lib/source.c:2:Error: read", "lib/source.c:3:error: write"], 0),
+        (["--hidden", "-l", "-F", "error:"], [".hidden", "lib/source.c", "new file"], 0),
+        (["--no-ignore", "-l", "ignored"], ["skip.txt"], 0),
+        (["--files", "--path-regex", r"\.c$"], ["lib/source.c"], 0),
+        (["-q", "unmatched"], [], 1),
+        (["-q", "read", "lib"], [], 0),
+        (["-v", "-i", "error", "lib"], ["lib/source.c:first"], 0),
+    ]:
+        r = subprocess.run([search, *args], cwd=tree, text=True, capture_output=True, timeout=10)
+        assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
+        count += 1
+
     generated = Path(tmp) / "mpl_dfa.inc"
     subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,
                     ROOT / "src/frontend/re_dfa.h"], check=True)
