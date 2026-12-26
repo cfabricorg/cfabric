@@ -3461,6 +3461,14 @@ def test_const_impl():
     """)
     run_rs("enum E { V(i32,i32) } fn main() { let x = E::V(1); }", expect_fail=True)
     run_rs("""
+        fn main() -> i32 {
+            let a: [i32; 1] = [42];
+            let item = Option::<&i32>::Some(&a[0]);
+            if let Some(&v) = item { return v - 42; }
+            1
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
