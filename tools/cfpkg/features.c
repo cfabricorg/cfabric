@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "feature_query.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void feature_args(Words *names, char *arg) {
@@ -16,6 +17,8 @@ static void help(void) {
          "  -e, --enabled              Show only enabled features\n"
          "  -d, --disabled             Show only disabled features\n"
          "  -q, --quiet                Print one name per line\n"
+         "      --tree                 Show feature dependencies\n"
+         "      --reverse              Show dependents instead\n"
          "      --has NAME             Exit 0 if enabled, 1 otherwise\n"
          "  -f, --features LIST        Enable comma-separated features\n"
          "  -n, --no-default-features  Skip defaults (-nf LIST combines both)\n"
@@ -56,10 +59,44 @@ static void detail(FeatureInfo *f, int active, int by_default) {
     if (f->packages.n) printf("pkg-config: %s\n", join(f->packages));
 }
 
+static FeatureInfo *lookup_feature(FeatureQuery *q, char *name) {
+    for (size_t i = 0; i < q->count; i++)
+        if (!strcmp(q->items[i].name, name)) return &q->items[i];
+    return NULL;
+}
+
+static Words edges(FeatureQuery *q, FeatureInfo *f, int reverse) {
+    Words result = {0};
+    if (!reverse) {
+        extend(&result, f->requires);
+        extend(&result, f->enables);
+    } else {
+        for (size_t i = 0; i < q->count; i++) {
+            FeatureInfo *other = &q->items[i];
+            if (strcmp(other->name, "default") &&
+                (contains(other->requires, f->name) || contains(other->enables, f->name)))
+                push(&result, other->name);
+        }
+    }
+    return result;
+}
+
+static void tree(FeatureQuery *q, char *name, int reverse, int depth, Words *seen) {
+    int repeated = contains(*seen, name);
+    printf("%*s%s%s%s\n", depth * 2, "", depth ? "- " : "", name, repeated ? " (*)" : "");
+    FeatureInfo *f = lookup_feature(q, name);
+    if (!f || repeated) return; /* dependency specs are leaves */
+    push(seen, name);
+    Words children = edges(q, f, reverse);
+    for (size_t i = 0; i < children.n; i++)
+        tree(q, children.v[i], reverse, depth + 1, seen);
+    free(children.v);
+}
+
 int cfpkg_cmd_features(int argc, char **argv, int native) {
     FeatureQuery q = {.use_defaults = 1};
     char *name = NULL, *has = NULL;
-    int filter = 0, quiet = 0;
+    int filter = 0, quiet = 0, show_tree = 0, reverse = 0;
     for (int i = 2; i < argc; i++) {
         char *s = argv[i];
         if (!strcmp(s, "-h") || !strcmp(s, "--help")) {
@@ -69,6 +106,8 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
         if (!strcmp(s, "-a") || !strcmp(s, "--all")) filter = 'a';
         else if (!strcmp(s, "-e") || !strcmp(s, "--enabled")) filter = 'e';
         else if (!strcmp(s, "-d") || !strcmp(s, "--disabled")) filter = 'd';
+        else if (!strcmp(s, "--tree")) show_tree = 1;
+        else if (!strcmp(s, "--reverse")) show_tree = reverse = 1;
         else if (!strcmp(s, "-q") || !strcmp(s, "--quiet")) quiet = 1;
         else if (!strcmp(s, "-n") || !strcmp(s, "--no-default-features")) q.use_defaults = 0;
         else if (!strcmp(s, "--all-features")) q.all = 1;
@@ -89,7 +128,9 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
     if (has) return !contains(q.active, has);
 
     int simulate = !filter && (!q.use_defaults || q.requested.n || q.disabled.n || q.all);
-    if (!quiet && !name && !simulate)
+    Words seen = {0};
+    if (show_tree && quiet) die("choose either --tree or --quiet");
+    if (!show_tree && !quiet && !name && !simulate)
         printf("%-18s %-10s %-16s %s\n", "NAME", "STATUS", "REQUIRES", "DESCRIPTION");
     size_t total = 0, enabled = 0;
     int found = 0;
@@ -102,13 +143,15 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
         enabled += active;
         if ((filter == 'e' && !active) || (filter == 'd' && active)) continue;
         if (!name && simulate && !active) continue;
-        if (quiet) puts(f->name);
+        if (show_tree) {
+            if (!contains(seen, f->name)) tree(&q, f->name, reverse, 0, &seen);
+        } else if (quiet) puts(f->name);
         else if (name) detail(f, active, contains(q.defaults, f->name));
         else if (simulate) printf("+ %s (%s)\n", f->name, reason(&q, f->name));
         else printf("%-18s %-10s %-16s %s\n", f->name, active ? "enabled" : "disabled",
                     join(f->requires), f->description);
     }
     if (name && !found) die("unknown feature '%s'", name);
-    if (!quiet && !name) printf("%zu/%zu features enabled\n", enabled, total);
+    if (!show_tree && !quiet && !name) printf("%zu/%zu features enabled\n", enabled, total);
     return 0;
 }
