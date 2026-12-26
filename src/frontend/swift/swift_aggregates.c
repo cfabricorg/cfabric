@@ -881,16 +881,31 @@ uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line) {
                             a.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)done);
     int elem = sw_is_array(p, a.type) ? SW_TYPE_INT : p->types[a.type].inner;
-    if (sw_is_struct(p, elem) && !p->structs[p->types[elem].ref].equatable)
+    int dict = p->types[a.type].kind == SW_T_DICT;
+    if (!dict && sw_is_struct(p, elem) && !p->structs[p->types[elem].ref].equatable)
         sw_die(line, "array comparison requires Equatable elements");
-    int stride = sw_type_nvals(p, elem);
+    if (dict && !sw_derivable_field(p, elem, 0))
+        sw_die(line, "dictionary comparison requires Equatable values");
+    int key_words = dict ? sw_type_nvals(p, p->types[a.type].ref) : 0;
+    int width = sw_type_nvals(p, elem);
+    int stride = key_words + width;
     uint16_t pos = stride == 1 ? i : sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
     uint16_t a_addr = sw_array_elem_addr(p, a.w[0], pos, line);
-    SwVal av = {.type = elem, .n = stride}, bv = av;
-    for (int j = 0; j < stride; j++)
-        av.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr, WIRE_NONE, WIRE_NONE, 8*j);
+    SwVal av = {.type = elem, .n = width}, bv = av;
+    for (int j = 0; j < width; j++)
+        av.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr, WIRE_NONE, WIRE_NONE, 8*(key_words+j));
     uint16_t eq;
-    if (p->types[a.type].kind == SW_T_SET) {
+    if (dict) {
+        /* Lookup by key because insertion order is irrelevant. A missing
+         * key differs even when the expected value is itself nil. */
+        SwVal key = {.type = p->types[a.type].ref, .n = key_words};
+        for (int j = 0; j < key_words; j++)
+            key.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), a_addr, WIRE_NONE, WIRE_NONE, 8*j);
+        SwVal match = sw_dict_access(p, b, key, NULL, line);
+        sw_node(OP_BRZ, 0, 0, match.w[0], WIRE_NONE, WIRE_NONE, differ);
+        for (int j = 0; j < width; j++) bv.w[j] = match.w[j+1];
+        eq = sw_equal_value_wire(p, elem, av, bv, line);
+    } else if (p->types[a.type].kind == SW_T_SET) {
         eq = sw_dict_access(p, b, av, NULL, line).w[0];
     } else {
         uint16_t b_addr = sw_array_elem_addr(p, b.w[0], pos, line);
@@ -1333,6 +1348,8 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
             }
             return sw_call_flat(p, sd->equality_core, args, 2 * a.n, SW_TYPE_BOOL, NULL, 0, line).w[0];
         }
+        if (sd->emitting_equality) sw_die(line, "recursive struct equality is unsupported");
+        sd->emitting_equality = 1;
         uint16_t eq = sw_const(1);
         for (int i = 0; i < sd->nfields; i++) {
             int ft = sd->fields[i].type, n = sw_type_nvals(p, ft);
@@ -1344,6 +1361,7 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
             uint16_t same = sw_equal_value_wire(p, ft, x, y, line);
             eq = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, eq, same, WIRE_NONE, 0);
         }
+        sd->emitting_equality = 0;
         return eq;
     }
     if (p->types[type].kind == SW_T_URL) {
@@ -1353,7 +1371,8 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     }
     if (sw_is_string(p, type))
         return sw_string_compare(p, a, b, "==", line).w[0];
-    if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY || p->types[type].kind == SW_T_SET)
+    if (sw_is_array(p, type) || p->types[type].kind == SW_T_VALUE_ARRAY ||
+        p->types[type].kind == SW_T_SET || p->types[type].kind == SW_T_DICT)
         return sw_array_equal_wire(p, a, b, line);
     int n = sw_type_nvals(p, type);
     if (a.n != n || b.n != n)

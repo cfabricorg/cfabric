@@ -711,6 +711,27 @@ print(record.name)
     assert r.returncode != 0 and "unsupported dictionary value type" in r.stderr, r.stderr
 
 
+def check_dictionary_equality():
+    source = """struct Record: Equatable { let values: [String: String] }
+let a = ["a": "one", "b": "two"]
+let b = ["b": "two", "a": "one"]
+print(a == b, a != b, a == [:])
+print(a == ["a": "one", "c": "two"])
+print(Record(values: a) == Record(values: b))
+print(a == ["a": "one", "b": "three"])
+let none: Int? = nil
+let x = [1: none]
+print(x == [1: none], x == [2: none])
+print([1: 0.0] == [1: -0.0])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == (
+        "true false false\nfalse\ntrue\nfalse\ntrue false\ntrue\n"), (r.stdout, r.stderr)
+    bad = "struct V { let x: Int }; let a = [1: V(x: 2)]; print(a == a)"
+    r = compiler("--lang=swift", "-e", bad)
+    assert r.returncode != 0 and "Equatable values" in r.stderr, r.stderr
+
+
 def check_dictionaries():
     r = compiler("--lang=swift", "-e", 'var d = ["a": "x"]; print(d); print(d.values); d.removeAll(); print(d)')
     assert r.returncode == 0 and r.stdout == '["a": "x"]\n["x"]\n[:]\n', (r.stdout, r.stderr)
@@ -2514,6 +2535,7 @@ def run_fast_tier(s2_cases):
     check_function_references()
     check_class_signatures()
     check_dictionary_layout()
+    check_dictionary_equality()
     check_dictionaries()
     check_unicode_strings()
     check_static_overloads()

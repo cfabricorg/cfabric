@@ -248,6 +248,7 @@ typedef struct {
     SwInitializer *raw_init;
     SwFunc *description_getter;
     unsigned equality_core;
+    int emitting_equality;
     int pending_layout, laying_out;
     SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers, *string_literal_init;

@@ -122,7 +122,9 @@ fields also accept `[:]` as a default. Keys can be `Int`, `UInt64`, `Bool`,
 `String`, concrete `Hashable` structs or macOS Foundation `UUID` and file
 `URL` values. Subscript reads return
 optionals. Subscript writes insert or replace, and assigning `nil` removes
-an entry. The subset includes `count`, `isEmpty`, `removeValue(forKey:)`,
+an entry. Dictionaries with equatable values compare by key and value
+regardless of insertion order. A missing key differs from a key whose
+optional value is nil. The subset includes `count`, `isEmpty`, `removeValue(forKey:)`,
 `removeAll()` and iteration over `values`. `Array(d.values)` captures a
 snapshot for iteration and does not provide general array operations.
 

@@ -3048,6 +3048,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         return r;
     }
     int is_eq = !strcmp(op, "==") || !strcmp(op, "!=");
+    if (is_eq && left.type == SW_TYPE_EMPTY_DICT && right.type >= 0)
+        left = sw_convert(p, left, right.type, line);
+    if (is_eq && right.type == SW_TYPE_EMPTY_DICT && left.type >= 0)
+        right = sw_convert(p, right, left.type, line);
     if (is_eq && left.array_literal && right.type >= 0 && p->types[right.type].kind == SW_T_SET)
         left = sw_convert(p, left, right.type, line);
     if (is_eq && right.array_literal && left.type >= 0 && p->types[left.type].kind == SW_T_SET)
@@ -3105,7 +3109,8 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (is_eq && left.type >= 0 && left.type == right.type &&
         (p->types[left.type].kind == SW_T_URL || p->types[left.type].kind == SW_T_UUID ||
-         p->types[left.type].kind == SW_T_SET || p->types[left.type].kind == SW_T_VALUE_ARRAY ||
+         p->types[left.type].kind == SW_T_DICT || p->types[left.type].kind == SW_T_SET ||
+         p->types[left.type].kind == SW_T_VALUE_ARRAY ||
          (sw_is_enum(p, left.type) && p->enums[p->types[left.type].ref].equatable) ||
          (sw_is_struct(p, left.type) && p->structs[p->types[left.type].ref].equatable))) {
         SwVal result = {.type = SW_TYPE_BOOL, .n = 1};
