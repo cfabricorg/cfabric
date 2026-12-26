@@ -10054,7 +10054,92 @@ def test_general_closure_env_sizes():
     run_rs(src, expect_out="ok")
 
 
+def test_general_string_add():
+    # String + String/&str allocate-copy appends, incl. repeated adds on
+    # an initially empty String::new() (must print as empty, not (null)).
+    src = (
+        "fn main() {\n"
+        "    let mut s = String::new();\n"
+        "    println!(\"[{}]\", s);\n"
+        "    s = s + \"| \";\n"
+        "    s = s + \"x\";\n"
+        "    let t = \"hi\".to_string() + \"!\";\n"
+        "    println!(\"{}|{}|{}\", s, t, s.len());\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="[]\n| x|hi!|3")
+
+
+def test_general_refcell_field_borrow_push():
+    # borrow()/borrow_mut() through a &RefCell struct field must reach
+    # the same Vec (the __cf_lock_value identity must not be diverted
+    # through slice-method lowering for pointer receivers).
+    src = (
+        "use std::cell::RefCell;\n"
+        "struct D<'a> { log: &'a RefCell<Vec<u32>>, uid: u32 }\n"
+        "impl<'a> D<'a> {\n"
+        "    fn new(log: &'a RefCell<Vec<u32>>, uid: u32) -> D<'a> { D { log: log, uid: uid } }\n"
+        "    fn poke(&mut self) { self.log.borrow_mut().push(self.uid); }\n"
+        "}\n"
+        "fn main() {\n"
+        "    let log = RefCell::new(vec![]);\n"
+        "    let mut d = D::new(&log, 42);\n"
+        "    d.poke();\n"
+        "    println!(\"len={} vals={:?}\", log.borrow().len(), &log.borrow()[..]);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="len=1 vals=[42]")
+
+
+def test_general_placeholder_vec_index_debug():
+    # vec![] filled by pushes through a temporary guard: a later
+    # range index through a bound guard must see the pushed elements
+    # (placeholder element type refined by the first push).
+    src = (
+        "use std::cell::RefCell;\n"
+        "fn main() {\n"
+        "    let log = RefCell::new(vec![]);\n"
+        "    log.borrow_mut().push(42u32);\n"
+        "    log.borrow_mut().push(7u32);\n"
+        "    let b = log.borrow();\n"
+        "    let s = &b[..];\n"
+        "    println!(\"blen={} slen={} vals={:?}\", b.len(), s.len(), s);\n"
+        "    println!(\"inline={:?}\", &log.borrow()[..]);\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="blen=2 slen=2 vals=[42, 7]\ninline=[42, 7]")
+
+
+def test_general_replace_in_drop_no_double_drop():
+    # mem::replace(self, ..) inside Drop: the swapped-out value drops
+    # exactly once (statement-end discard must not re-drop match tails).
+    src = (
+        "use std::mem;\n"
+        "struct D(u8);\n"
+        "impl Drop for D { fn drop(&mut self) { println!(\"drop D({})\", self.0); } }\n"
+        "enum E { A(D, bool), B(D, bool) }\n"
+        "impl Drop for E {\n"
+        "    fn drop(&mut self) {\n"
+        "        match *self {\n"
+        "            E::A(ref d, ref flag) => println!(\"E drop A d={} flag={}\", d.0, *flag),\n"
+        "            E::B(ref d, ref mut flag) => {\n"
+        "                println!(\"E drop B d={} flag={}\", d.0, *flag);\n"
+        "                let old_flag = mem::replace(flag, false);\n"
+        "                if old_flag { mem::replace(self, E::A(D(99), true)); }\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "}\n"
+        "fn main() { let e = E::B(D(5), true); drop(e); println!(\"done\"); }\n"
+    )
+    run_rs(src, expect_out="E drop B d=5 flag=1\nE drop B d=5 flag=0\ndrop D(5)\ndrop D(99)\ndone")
+
+
 def main():
+    test_general_string_add()
+    test_general_refcell_field_borrow_push()
+    test_general_placeholder_vec_index_debug()
+    test_general_replace_in_drop_no_double_drop()
     test_examples()
     test_core_language()
     test_tier2_features()

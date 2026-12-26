@@ -1681,7 +1681,10 @@ static void debug_append_value(Lower *l, Value v, Wire buf, Binding *pos,
         debug_append_lit(l, buf, pos, "]");
         return;
     }
-    if (t.kind >= RS_TY_I8 && t.kind <= RS_TY_USIZE) {
+    if ((t.kind >= RS_TY_I8 && t.kind <= RS_TY_USIZE) ||
+        rs_type_is_unresolved(t.kind)) {
+        /* Unresolved element kinds (placeholder-elem vecs) load as
+         * i64-width words; print them as integers. */
         fmt_append_int(l, buf, pos, v);
         return;
     }
@@ -1887,8 +1890,14 @@ static Value print_expr(Lower *l, const RsExpr *e) {
             if (v.type.kind == RS_TY_STRUCT && v.type.id >= 0 &&
                 (size_t)v.type.id < l->mod->struct_count &&
                 l->mod->structs[v.type.id].name_len >= 6 &&
-                memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0)
-                argv[i + 1] = load(scalar(RS_TY_PTR), v.w, 0);
+                memcmp(l->mod->structs[v.type.id].name, "String", 6) == 0) {
+                Wire h9 = load(scalar(RS_TY_PTR), v.w, 0);
+                Wire l9 = load(scalar(RS_TY_USIZE), v.w, 8);
+                /* Empty strings may carry a NULL handle (String::new):
+                 * print as "" (also keeps %s off NULL). */
+                argv[i + 1] = mux(cmp(CC_EQ, l9, num(0)),
+                                  literal("", 1), h9);
+            }
             else
                 argv[i + 1] = v.w;
             continue;

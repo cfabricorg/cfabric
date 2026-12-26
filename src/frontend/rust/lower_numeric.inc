@@ -1978,6 +1978,59 @@ static Value binary(Lower *l, RsBinaryOp op, Value a, Value b) {
 
     Type t = a.type;
     if (wide(t)) return wide_binary(l, op, a, b);
+    /* String concatenation: allocate-copy append (never realloc,
+     * the lhs buffer may alias a literal). */
+    if (op == RS_BIN_ADD && t.kind == RS_TY_STRUCT && t.id >= 0 &&
+        (size_t)t.id < l->mod->struct_count) {
+        const RsStructDef *ssd9 = &l->mod->structs[t.id];
+        const char *snm9 = ssd9->name;
+        size_t snl9 = ssd9->name_len;
+        if (ssd9->is_instance && ssd9->template_sid >= 0 &&
+            (size_t)ssd9->template_sid < l->mod->struct_count) {
+            snm9 = l->mod->structs[ssd9->template_sid].name;
+            snl9 = l->mod->structs[ssd9->template_sid].name_len;
+        }
+        if (snl9 == 6 && memcmp(snm9, "String", 6) == 0) {
+            Wire adata9 = load(scalar(RS_TY_PTR), a.w, 0);
+            Wire alen9 = load(scalar(RS_TY_USIZE), a.w, 8);
+            Wire bdata9 = WIRE_NONE, blen9 = WIRE_NONE;
+            if (b.type.kind == RS_TY_SLICE) {
+                bdata9 = b.w;
+                blen9 = b.hi;
+            } else if (b.type.kind == RS_TY_STRUCT && b.type.id >= 0 &&
+                       (size_t)b.type.id < l->mod->struct_count) {
+                bdata9 = load(scalar(RS_TY_PTR), b.w, 0);
+                blen9 = load(scalar(RS_TY_USIZE), b.w, 8);
+            } else if (b.type.kind == RS_TY_PTR && b.type.id >= 0 &&
+                       (size_t)b.type.id < l->mod->ptr_count &&
+                       l->mod->ptrs[b.type.id].elem_type == RS_TY_SLICE) {
+                bdata9 = load(scalar(RS_TY_PTR), b.w, 0);
+                blen9 = load(scalar(RS_TY_USIZE), b.w, 8);
+            } else if (b.type.kind == RS_TY_PTR && b.type.id >= 0 &&
+                       (size_t)b.type.id < l->mod->ptr_count &&
+                       l->mod->ptrs[b.type.id].elem_type == RS_TY_STRUCT) {
+                bdata9 = load(scalar(RS_TY_PTR), b.w, 0);
+                blen9 = load(scalar(RS_TY_USIZE), b.w, 8);
+            }
+            if (bdata9 != WIRE_NONE && blen9 != WIRE_NONE) {
+                Wire total9 = op2(OP_ADD, alen9, blen9);
+                Wire alloc9 = op2(OP_ADD, total9, num(1));
+                Wire buf9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
+                                 scalar(RS_TY_PTR), &alloc9, 1);
+                Wire margs9[3] = {buf9, adata9, alen9};
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), margs9, 3);
+                Wire margs9b[3] = {op2(OP_ADD, buf9, alen9), bdata9, blen9};
+                (void)call(l, true, runtime_alloc_fn("memcpy", 3, true),
+                           scalar(RS_TY_PTR), margs9b, 3);
+                store(scalar(RS_TY_U8), op2(OP_ADD, buf9, total9), 0, num(0));
+                Wire dest9 = frame(l, t);
+                store(scalar(RS_TY_PTR), dest9, 0, buf9);
+                store(scalar(RS_TY_USIZE), dest9, 8, total9);
+                return value(t, dest9);
+            }
+        }
+    }
     /* User PartialEq/PartialOrd impls take precedence over structural
      * comparison for ==, !=, <, <=, >, >= on struct/enum operands. */
     bool core_optres9 = false;

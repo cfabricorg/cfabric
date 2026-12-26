@@ -136,6 +136,23 @@ static Value default_value(Lower *l, Type t) {
                 }
             }
         }
+        {
+            /* Default String holds a pointer to "" (non-null, as
+             * std code and the Option<String> niche require). */
+            const char *snm9 = sd->name;
+            size_t snl9 = sd->name_len;
+            if (sd->is_instance && sd->template_sid >= 0 &&
+                (size_t)sd->template_sid < l->mod->struct_count) {
+                snm9 = l->mod->structs[sd->template_sid].name;
+                snl9 = l->mod->structs[sd->template_sid].name_len;
+            }
+            if (snl9 == 6 && memcmp(snm9, "String", 6) == 0) {
+                Wire dest = frame(l, t);
+                copy_bytes(dest, WIRE_NONE, layout(l, t).size);
+                store(scalar(RS_TY_PTR), dest, 0, literal("", 1));
+                return value(t, dest);
+            }
+        }
         if (sd->derive_default) {
             Wire dest = frame(l, t);
             Layout r = layout(l, t);
@@ -5859,8 +5876,9 @@ static Value method(Lower *l, const RsExpr *e) {
                      l->mod->structs[recv0->struct_id].fields[0].type == RS_TY_DYN)
                 dyn_recv = true;
         }
-        if (!iter_recv && !dyn_recv)
+        if (!iter_recv && !dyn_recv) {
             return invoke(l, e->callee, e->u.method_call.receiver, list);
+        }
         /* Iterator state is mutated in place; the by-value callee path
          * would copy the iterator struct per call and lose progress.
          * Fall through to iter_method below. */
@@ -6933,7 +6951,12 @@ static Value method(Lower *l, const RsExpr *e) {
         str_pointee9 = lower_container_name_starts(psd9->name, psd9->name_len,
                                                    "String");
     }
-    if (!str_pointee9 && (a.type.kind == RS_TY_PTR ||
+    /* Compiler-internal __cf_ desugars (__cf_lock_value, __cf_deref,
+     * thread-local helpers) have dedicated branches below; never route
+     * them through slice_method (which would default them). */
+    bool cf_internal9 = e->u.method_call.name_len >= 5 &&
+                        memcmp(e->u.method_call.name, "__cf_", 5) == 0;
+    if (!cf_internal9 && !str_pointee9 && (a.type.kind == RS_TY_PTR ||
         (a.type.kind == RS_TY_STRUCT && a.type.id >= 0 &&
          (size_t)a.type.id < l->mod->struct_count &&
          (lower_container_name_starts(l->mod->structs[a.type.id].name,
@@ -13065,6 +13088,15 @@ static Value expression(Lower *l, const RsExpr *e) {
              * fields dropped above: the base temporary is consumed. */
             temp_unregister(l, ub9[u9].v.w);
         }
+        if (!have0 && t.kind == RS_TY_STRUCT && t.id >= 0 &&
+            (size_t)t.id < l->mod->struct_count &&
+            l->mod->structs[t.id].field_count >= 1 &&
+            lower_container_name_starts(l->mod->structs[t.id].name,
+                                        l->mod->structs[t.id].name_len, "String")) {
+            /* Field-less String literal: non-null "" handle. */
+            store(scalar(RS_TY_PTR), dest,
+                  (int)layout(l, t).offsets[0], literal("", 1));
+        }
         if (have0 && !have1 && t.kind == RS_TY_STRUCT && t.id >= 0 &&
             (size_t)t.id < l->mod->struct_count &&
             l->mod->structs[t.id].field_count >= 2 &&
@@ -13326,7 +13358,11 @@ static Value expression(Lower *l, const RsExpr *e) {
                 lower_container_name_starts(vbsd->name, vbsd->name_len, "Vec") ||
                 lower_container_name_starts(vbsd->name, vbsd->name_len, "VecDeque");
             if (vec_like && vbsd->template_arg_count >= 1 &&
-                !rs_type_is_unresolved(vbsd->template_args[0])) {
+                (!rs_type_is_unresolved(vbsd->template_args[0]) ||
+                 e->u.index.is_range)) {
+                /* Range index on a placeholder-element Vec (vec![] with
+                 * pushes): the length comes from the descriptor, which
+                 * is element-kind independent. */
                 Type et = type(vbsd->template_args[0], vbsd->template_arg_sids[0]);
                 Wire vh = load(scalar(RS_TY_PTR), base.w, 0);
                 Wire ptr = vec_data_of(l, vh);

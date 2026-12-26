@@ -159,3 +159,4 @@ issue-9259.rs
 unwind-resource.rs
 nullable-pointer-ffi-compat.rs
 nullable-pointer-opt-closures.rs
+issue-23611-enum-swap-in-drop.rs

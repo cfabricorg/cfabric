@@ -8680,6 +8680,15 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         dt = ctx->mod->ptrs[dsid].elem_type;
                         dsid = ctx->mod->ptrs[dsid].elem_struct_id;
                     }
+                    if (dt == RS_TY_STRUCT && dsid >= 0 &&
+                        (size_t)dsid < ctx->mod->struct_count && dsid != stid) {
+                        /* Deref to a struct (e.g. &Vec<T>): continue
+                         * autoderef typing against the pointee so the
+                         * vec-like handling below can see through it. */
+                        base_ty = RS_TY_STRUCT;
+                        base_sid = dsid;
+                        break;
+                    }
                     if (dt == RS_TY_SLICE && dsid >= 0 && (size_t)dsid < ctx->mod->slice_count) {
                         const RsSliceDef *sl = &ctx->mod->slices[dsid];
                         RsExpr *dcall = rs_new_expr(&ctx->mod->arena, RS_EXPR_METHOD_CALL, e->span);
@@ -8764,11 +8773,30 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                 type_name_starts_with_ident(bsd->name, bsd->name_len, "Arc") ||
                 type_name_starts_with_ident(bsd->name, bsd->name_len, "Rc") ||
                 type_name_starts_with_ident(bsd->name, bsd->name_len, "RefCell") ||
-                type_name_starts_with_ident(bsd->name, bsd->name_len, "Mutex");
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "Mutex") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "Ref") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "RefMut") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "MutexGuard") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "RwLockReadGuard") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "RwLockWriteGuard");
+            /* Borrow guards (Ref/RefMut/MutexGuard/...) have no Deref fn
+             * in the prelude; their pointee is template arg 0, including
+             * struct pointees such as Vec<T>. */
+            bool guard_wrapper =
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "RefMut") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "MutexGuard") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "RwLockReadGuard") ||
+                type_name_starts_with_ident(bsd->name, bsd->name_len, "RwLockWriteGuard") ||
+                (type_name_starts_with_ident(bsd->name, bsd->name_len, "Ref") &&
+                 !type_name_starts_with_ident(bsd->name, bsd->name_len, "RefCell"));
             if (wrapper && bsd->template_arg_count >= 1) {
                 RsTypeKind ity = bsd->template_args[0];
                 int isid = bsd->template_arg_sids[0];
-                if (ity == RS_TY_ARRAY) {
+                if (guard_wrapper && ity == RS_TY_STRUCT && isid >= 0 &&
+                    (size_t)isid < ctx->mod->struct_count) {
+                    base_ty = RS_TY_STRUCT;
+                    base_sid = isid;
+                } else if (ity == RS_TY_ARRAY) {
                     base_ty = RS_TY_ARRAY;
                     base_ety = bsd->template_arg_elem_types[0];
                     base_esid = bsd->template_arg_elem_sids[0];
@@ -8797,6 +8825,20 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
             bool vec_like =
                 type_name_starts_with_ident(vbsd->name, vbsd->name_len, "Vec") ||
                 type_name_starts_with_ident(vbsd->name, vbsd->name_len, "VecDeque");
+            if (vec_like && vbsd->template_arg_count >= 1 &&
+                e->u.index.is_range &&
+                rs_type_is_unresolved(vbsd->template_args[0])) {
+                /* A range index is a slice regardless of whether the
+                 * element type has been resolved yet (empty vec![]):
+                 * keep the SLICE type so the length half survives. */
+                bool range_mut = check_expr_is_mut_place(ctx, e->u.index.base);
+                e->type = RS_TY_SLICE;
+                e->elem_type = vbsd->template_args[0];
+                e->elem_struct_id = vbsd->template_arg_sids[0];
+                e->struct_id = rs_intern_slice(ctx->mod, e->elem_type,
+                                               e->elem_struct_id, range_mut);
+                break;
+            }
             if (vec_like && vbsd->template_arg_count >= 1 &&
                 !rs_type_is_unresolved(vbsd->template_args[0])) {
                 RsTypeKind ity = vbsd->template_args[0];
@@ -16293,6 +16335,28 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                             }
                             recv = e->u.method_call.receiver;
                         }
+                    }
+                }
+                /* Placeholder-element Vec instance (vec![] later filled
+                 * by pushes, possibly through a RefCell/guard temp that
+                 * the VAR-only refinement above cannot reach): refine
+                 * the shared instance definition in place from the
+                 * first resolved push argument so later index/Debug
+                 * views see the element type. */
+                if ((cml == 4 && memcmp(cmn, "push", 4) == 0) ||
+                    (cml == 9 && memcmp(cmn, "push_back", 9) == 0) ||
+                    (cml == 10 && memcmp(cmn, "push_front", 10) == 0)) {
+                    const RsExpr *parg = e->u.method_call.args.items[0];
+                    if (parg && !rs_type_is_unresolved(parg->type) &&
+                        parg->type != RS_TY_VOID &&
+                        csd->template_arg_count >= 1 &&
+                        rs_type_is_unresolved(csd->template_args[0])) {
+                        RsStructDef *mcsd = (RsStructDef *)csd;
+                        mcsd->template_args[0] = parg->type;
+                        mcsd->template_arg_sids[0] = parg->struct_id;
+                        mcsd->template_arg_elem_types[0] = parg->elem_type;
+                        mcsd->template_arg_elem_sids[0] = parg->elem_struct_id;
+                        mcsd->template_arg_array_lens[0] = parg->array_len;
                     }
                 }
                 e->type = RS_TY_VOID;

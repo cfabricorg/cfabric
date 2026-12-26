@@ -122,6 +122,8 @@ typedef struct {
 } Lower;
 
 static Value expression(Lower *l, const RsExpr *e);
+static Wire literal(const char *s, size_t n);
+static int runtime(const char *name, bool print);
 static void tag_store_ed(Lower *l, Wire dest, const RsEnumDef *ed, Wire v);
 static void tag_store(Lower *l, Wire dest, Type et, Wire v);
 static Wire tag(Lower *l, Value v);
@@ -2482,8 +2484,30 @@ static void statement(Lower *l, const RsStmt *s) {
             case RS_EXPR_ARRAY_REPEAT:
             case RS_EXPR_TUPLE_LIT:
             case RS_EXPR_VEC_LIT:
-            case RS_EXPR_IF:
-            case RS_EXPR_MATCH:
+                drop_value_at(l, rv9.type, rv9.w);
+                break;
+            case RS_EXPR_IF: {
+                /* Block-tail variables were already dropped by block
+                 * cleanup (or are outer bindings that must not drop):
+                 * never drop the block result a second time. */
+                const RsExpr *tt9 = s->u.expr->u.if_expr.then_blk.tail;
+                const RsExpr *et9 = s->u.expr->u.if_expr.else_blk.tail;
+                if (!((tt9 && tt9->kind == RS_EXPR_VAR) ||
+                      (et9 && et9->kind == RS_EXPR_VAR)))
+                    drop_value_at(l, rv9.type, rv9.w);
+                break;
+            }
+            case RS_EXPR_MATCH: {
+                bool tail_var9 = false;
+                for (size_t ai9 = 0; ai9 < s->u.expr->u.match_expr.arm_count; ai9++) {
+                    const RsExpr *ab9 = s->u.expr->u.match_expr.arms[ai9].body;
+                    if (ab9 && ab9->kind == RS_EXPR_VAR)
+                        tail_var9 = true;
+                }
+                if (!tail_var9)
+                    drop_value_at(l, rv9.type, rv9.w);
+                break;
+            }
             case RS_EXPR_CAST:
             case RS_EXPR_BINARY:
             case RS_EXPR_TRY:
