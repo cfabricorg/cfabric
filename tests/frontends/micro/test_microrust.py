@@ -1486,6 +1486,15 @@ def test_decl_macros():
         fn main() -> i32 { earlier::answer() - 42 }
     """)
     run_rs("""
+        pub macro declare {
+            ($name:ident $( -> $ret:ty )? :) => {
+                fn $name() $( -> $ret )? { panic!("failed") }
+            }
+        }
+        declare!(stop -> !:);
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("""
         pub macro twice($x:expr) { ($x) * 2 }
         pub(crate) macro choose {
             () => { 2 },

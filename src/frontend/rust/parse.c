@@ -5494,6 +5494,7 @@ static const char *macro_ident_end(const char *p) {
 /* A comma within generic arguments belongs to the type, not the
  * surrounding repetition. Keep qualified paths in a single capture. */
 static const char *macro_type_end(const char *arg, const char *end) {
+    if (arg < end && *arg == '!') return arg + 1;
     const char *p = arg;
     while (p < end && (*p == '&' || *p == '*')) {
         p = macro_space(p + 1);
