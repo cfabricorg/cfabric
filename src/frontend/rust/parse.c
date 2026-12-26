@@ -1804,6 +1804,17 @@ static RsExpr *parse_primary(RsParser *p) {
     }
     if (tok.kind == RS_TOK_ID) {
         advance(p);
+        if (mg_text_eq(tok.text, tok.text_len, "cfg") && match(p, RS_TOK_BANG)) {
+            expect(p, RS_TOK_LPAREN);
+            RsCfgEval eval = {.lex = &p->lex};
+            bool value = cfg_eval_expr(&eval);
+            (void)match(p, RS_TOK_COMMA);
+            expect(p, RS_TOK_RPAREN);
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
+            e->u.bool_val = value;
+            e->type = RS_TY_BOOL;
+            return e;
+        }
         if (tok.text_len == 4 && memcmp(tok.text, "core", 4) == 0 &&
             mg_find_crate("core", 4) < 0 && cur(p)->kind == RS_TOK_COLONCOLON) {
             return try_parse_core_prelude(p, tok);

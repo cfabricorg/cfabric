@@ -2305,6 +2305,13 @@ def test_const_impl():
 
 def test_cfg_skip_and_extern_crate():
     run_rs("""
+        fn main() -> i32 {
+            assert!(cfg!(all(true, not(any())),));
+            assert!(!cfg!(feature = "absent"));
+            0
+        }
+    """)
+    run_rs("""
         #[cfg(target_has_atomic_load_store)]
         macro_rules! def { () => { fn value() -> i32 { 42 } } }
         #[cfg(target_has_atomic_load_store = "8")] def!();
