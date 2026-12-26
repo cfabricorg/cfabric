@@ -213,6 +213,8 @@ typedef struct {
     unsigned char key[8];
     unsigned pairs;
     uint64_t first[2], second[2];
+    unsigned distance, branches;
+    unsigned char head[4], tail[4];
 } CfReShift;
 
 /* Find two byte pairs covering every possible start. Walk only the
@@ -224,10 +226,12 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
     /* Two branches need just their first pair. For more branches try
      * up to eight pairs per path to find shared substrings. */
     unsigned limit = branches == 2 ? 1 : 8;
+    unsigned char prefix[4][9];
+    unsigned common = limit+1, branch = 0;
     unsigned pair[32], paths[32], n = 0, path = 1;
     for (uint64_t left = seq.first; left; left &= left-1, path <<= 1) {
         uint64_t bit = left & -left;
-        unsigned prev = 0;
+        unsigned prev = 0, len = 0;
         for (unsigned i = 0; i <= limit && bit && !(bit & (bit-1)); i++) {
             unsigned c = 0;
             while (c < 256 && !(r->bytes[c] & bit)) c++;
@@ -235,6 +239,7 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
             unsigned other = c+1;
             while (other < 256 && !(r->bytes[other] & bit)) other++;
             if (other != 256) break;
+            prefix[branch][len++] = c;
             if (i) {
                 unsigned key = (prev << 8) | c, k = 0;
                 while (k < n && pair[k] != key) k++;
@@ -244,6 +249,18 @@ static inline void cf_re_prefix_pairs(CfReShift *out, const CfReParser *r, CfReS
             if (seq.last & bit) break;
             prev = c;
             bit = r->follow[__builtin_ctzll(bit)];
+        }
+        if (len < common) common = len;
+        branch++;
+    }
+    /* Filter candidate starts using the same two offsets in every
+     * mandatory prefix. Keep the two-pair plan for scalar targets. */
+    if (common >= 3 && branches >= 3) {
+        out->distance = common-1;
+        out->branches = branches;
+        for (unsigned i = 0; i < branches; i++) {
+            out->head[i] = prefix[i][0];
+            out->tail[i] = prefix[i][common-1];
         }
     }
     for (unsigned i = 0; i < n; i++) {
@@ -353,6 +370,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
         shift->starts = 0;
         shift->key_len = 0;
         shift->pairs = 0;
+        shift->distance = 0;
         if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
             cf_re_pack_shift(shift, &r, seq);
         if ((options & CF_RE_BYTES) && seq.required)

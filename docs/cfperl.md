@@ -225,7 +225,9 @@ The same bounded search powers `index`. For
 scalar regexes with a required literal, the scanner searches entire blocks
 for that literal and verifies each candidate line with the full matcher.
 For alternatives such as `(if|while)` it can check two byte pairs in
-parallel when every branch requires one of the pairs.
+parallel when every branch requires one of the pairs. The SIMD path
+also checks up to four literal prefixes such as `(TODO|FIXME|HACK|XXX)`.
+It verifies each candidate with the full regex before emitting the line.
 If the first eight candidates fall within 1 KiB, the scanner switches
 to ordinary matching for the rest of that block.
 Short fixed alternatives such as `(return|break|continue)[ ;]`

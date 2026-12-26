@@ -800,6 +800,13 @@ def check(tmp):
     for pattern in ("ms=[89][0-9]", "abcdefghijk.*ms=[89]", "ms=[89]?", r"ms=[8\n]", "ms=[189]"):
         hits = [line for line in fields.splitlines(True) if re.search(pattern, line)]
         streams(collect, fields, "|".join(["first", "second", *hits]), "", args=[pattern])
+    # Prefix pairs can straddle records or match the wrong middle bytes.
+    # Verify complete records, including the skipped prefix on output.
+    notes = "T\nDO: miss\nTxDO: TODO: kept\n" + "x" * 66000 + "FIXME: kept\n"
+    notes += "y" * 100 + "HACK: kept\n" + "z" * 32 + "XXX: kept"
+    for pattern in ("(TODO|FIXME|HACK)[: ]", "(TODO|FIXME|HACK|XXX)[: ]", "(TODO|FIXME|HACK|XXX).*kept$"):
+        hits = [line for line in notes.splitlines(True) if re.search(pattern, line)]
+        streams(collect, notes, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""
         my @hits;
         while (<STDIN>) { if (/ok/) { push @hits, $_; } }
