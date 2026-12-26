@@ -2277,6 +2277,15 @@ def test_const_impl():
     """, expect_fail=True)
     assert "safety differs" in error, error
     err = run_rs("""
+        unsafe fn identity<T>(n: T) -> T { n }
+        fn main() -> i32 { identity(42) }
+    """, expect_fail=True)
+    assert "requires an unsafe block" in err, err
+    run_rs("""
+        unsafe fn identity<T>(n: T) -> T { n }
+        fn main() -> i32 { unsafe { return identity(42) - 42; } }
+    """)
+    err = run_rs("""
         fn main() -> i32 { Convert::<i32>::convert(42) }
         trait Convert<T> { fn convert(self) -> T; }
     """, expect_fail=True)

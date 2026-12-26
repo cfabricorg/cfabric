@@ -314,6 +314,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     inst.name = mangled;
     inst.name_len = mlen;
     inst.param_count = tpl->param_count;
+    inst.is_unsafe = tpl->is_unsafe;
     inst.attrs = tpl->attrs;
     inst.span = tpl->span;
     if (tpl->param_count > 0) {
@@ -546,6 +547,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.name = mangled;
                     inst.name_len = mlen;
                     inst.param_count = tpl->param_count;
+                    inst.is_unsafe = tpl->is_unsafe;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena, (tpl->param_count + 16) * sizeof(RsParam));
@@ -806,6 +808,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.name = mangled;
                     inst.name_len = flen;
                     inst.param_count = tpl->param_count;
+                    inst.is_unsafe = tpl->is_unsafe;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
                     inst.params = (RsParam *)rs_alloc(&ctx->mod->arena,
