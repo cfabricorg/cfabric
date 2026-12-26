@@ -158,3 +158,4 @@ small-enums-with-fields.rs
 issue-9259.rs
 unwind-resource.rs
 nullable-pointer-ffi-compat.rs
+nullable-pointer-opt-closures.rs

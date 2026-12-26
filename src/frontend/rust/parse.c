@@ -16974,6 +16974,8 @@ static RsExpr *parse_primary(RsParser *p) {
 
         fn.closure_cap_count = cap_count;
 
+        fn.closure_is_move = is_move_closure;
+
         fn.from_generic_template = (s_active_fn_tp_count > 0);
 
         fn.module_id = s_parse_module_id;

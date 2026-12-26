@@ -388,6 +388,54 @@ static Layout layout(Lower *l, Type t) {
         }
         return (Layout){.size = sz, .align = sz ? sz : 1};
     }
+    if (t.kind == RS_TY_PTR && t.id >= 0 &&
+        (size_t)t.id < m->ptr_count && m->ptrs[t.id].is_fn) {
+        /* Closure fn-pointer types size by their captured env
+         * layout (signature already distinguishes capture types). */
+        const RsPtrDef *pd9 = &m->ptrs[t.id];
+        for (size_t fi9 = 0; fi9 < m->fn_count; fi9++) {
+            const RsFn *cf9 = &m->fns[fi9];
+            if (cf9->name_len < 12 ||
+                memcmp(cf9->name, "_rs_closure_", 12) != 0)
+                continue;
+            if (!cf9->closure_cap_count ||
+                cf9->closure_cap_count > cf9->param_count)
+                continue;
+            if (cf9->param_count != pd9->fn_arg_count ||
+                cf9->ret_type != pd9->fn_ret_type ||
+                cf9->ret_struct_id != pd9->fn_ret_sid)
+                continue;
+            bool sig_ok9 = true;
+            for (size_t pi9 = 0; pi9 < cf9->param_count; pi9++)
+                if (cf9->params[pi9].type != pd9->fn_arg_types[pi9] ||
+                    cf9->params[pi9].struct_id != pd9->fn_arg_sids[pi9])
+                    sig_ok9 = false;
+            if (!sig_ok9) continue;
+            uint32_t off9 = 0;
+            unsigned align9 = 1;
+            size_t arity9 = cf9->param_count - cf9->closure_cap_count;
+            for (size_t pi9 = arity9; pi9 < cf9->param_count; pi9++) {
+                const RsParam *cp9 = &cf9->params[pi9];
+                Type ft9;
+                if (!cf9->closure_is_move) {
+                    /* Non-move closures store references. */
+                    int pid9 = rs_intern_ptr(m, cp9->type,
+                                             cp9->struct_id, cp9->is_mut);
+                    ft9 = type(RS_TY_PTR, pid9);
+                } else {
+                    ft9 = type(cp9->type, cp9->struct_id);
+                    ft9.elem = cp9->elem_type;
+                    ft9.elem_id = cp9->elem_struct_id;
+                    ft9.len = cp9->array_len;
+                }
+                Layout fl9 = layout(l, ft9);
+                if (fl9.align > align9) align9 = fl9.align;
+                off9 = aligned(l, off9, fl9.align) + fl9.size;
+            }
+            return (Layout){.size = aligned(l, off9, align9),
+                            .align = align9};
+        }
+    }
     if (!record(l, t)) {
         uint32_t n = cf_type_size(abi_type(part(t, 0)));
         return (Layout){.size = pair(t) ? 2 * n : n, .align = n};

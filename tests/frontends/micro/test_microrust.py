@@ -10028,6 +10028,32 @@ def test_general_unwind_drop_send():
     run_rs(src, expect_out="ok")
 
 
+def test_general_closure_env_sizes():
+    # Closure types size by their captured environment: by-ref
+    # captures are pointer-sized, by-value captures inline, and
+    # Option<closure> applies the niche when the first env field
+    # is a pointer.
+    src = (
+        "use std::mem;\n"
+        "fn main() {\n"
+        "    let a = 10i32;\n"
+        "    let b = Some(|| println!(\"{}\", a));\n"
+        "    assert_eq!(mem::size_of_val(&b), mem::size_of::<usize>());\n"
+        "    let a2 = Box::new(12i32);\n"
+        "    let b2 = Some(move || println!(\"{}\", a2));\n"
+        "    assert_eq!(mem::size_of_val(&b2), mem::size_of::<Box<i32>>());\n"
+        "    let a3 = \"Hello\".to_string();\n"
+        "    let b3 = Some(move || println!(\"{}\", a3));\n"
+        "    assert_eq!(mem::size_of_val(&b3), mem::size_of::<String>());\n"
+        "    let a4 = 14i32;\n"
+        "    let b4 = Some(move || println!(\"{}\", a4));\n"
+        "    assert_eq!(mem::size_of_val(&b4), mem::size_of::<(i32, i32)>());\n"
+        "    println!(\"ok\");\n"
+        "}\n"
+    )
+    run_rs(src, expect_out="ok")
+
+
 def main():
     test_examples()
     test_core_language()
@@ -10426,6 +10452,7 @@ def main():
     test_general_option_niche_layout()
     test_general_as_ref_slice_payload()
     test_general_unwind_drop_send()
+    test_general_closure_env_sizes()
     test_general_struct_update_eval_order()
     test_general_ref_string_slice_eq()
     test_general_dyn_field_assoc_call()

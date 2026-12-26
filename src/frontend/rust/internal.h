@@ -695,6 +695,7 @@ typedef struct RsFn {
     RsParam *params;
     size_t param_count;
     size_t closure_cap_count; /* trailing captured params on inline closures */
+    bool closure_is_move; /* move closure: captures are by-value env fields */
     RsTypeKind ret_type;
     int ret_struct_id;
     const char *ret_type_param;
