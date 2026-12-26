@@ -67,13 +67,22 @@ int main(int argc, char **argv) {
 
 
 def check_tls_dedup():
-    """Repeated references share one GOT TLS index/descriptor pair."""
+    """Repeated references share one GOT TLS index pair per symbol."""
     source = r"""
 _Thread_local int slot = 1;
 int f(void) { return ++slot; }
 int g(void) { return slot; }
 int h(void) { return slot + slot; }
 """
+    # Force index growth and repeated lookups across functions. Imported
+    # symbols and the definition above each need a distinct pair.
+    imports = 32
+    source += "".join(
+        f"extern _Thread_local int imported{i};\n"
+        f"int read{i}(void) {{ return imported{i}; }}\n"
+        f"int bump{i}(void) {{ return ++imported{i}; }}\n"
+        for i in range(imports)
+    )
     cases = [
         ("x86_64-linux", 62, 16, 17),
         ("aarch64-linux", 183, 1028, 1029),
@@ -114,13 +123,16 @@ int h(void) { return slot + slot; }
                     break
                 dyn[tag] = val
             rela, relasz = v2o(dyn[7]), dyn[8]
-            counts = {}
+            slots = {mod_rel: {}, off_rel: {}}
             for i in range(0, relasz, 24):
-                _, info, _ = struct.unpack_from("<QQq", b, rela + i)
-                rtype = info & 0xffffffff
-                counts[rtype] = counts.get(rtype, 0) + 1
-            assert counts.get(mod_rel, 0) == 1, (target, counts)
-            assert counts.get(off_rel, 0) == 1, (target, counts)
+                addr, info, _ = struct.unpack_from("<QQq", b, rela + i)
+                rtype, symbol = info & 0xffffffff, info >> 32
+                if rtype in slots:
+                    assert symbol not in slots[rtype], (target, rtype, symbol)
+                    slots[rtype][symbol] = addr
+            addresses = slots[mod_rel].values()
+            assert len(addresses) == len(set(addresses)) == imports + 1, (target, slots)
+            assert slots[off_rel] == {sym: addr + 8 for sym, addr in slots[mod_rel].items()}
 
 
 def check_elf32_tls():
