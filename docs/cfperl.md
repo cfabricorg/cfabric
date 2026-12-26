@@ -10,22 +10,27 @@ installation. The frontend recognizes `.pl`, `.pm`, and the language names
 make
 ./cfabric examples/cfperl/hello.pl
 ./cfabric --lang=cfperl -e 'my $x = 6 * 7; print $x; print "\n";'
-./cfabric --exe -o /tmp/factorials examples/cfperl/factorials.pl
-/tmp/factorials
+./cfabric --exe -o /tmp/cfgrep examples/cfperl/grep.pl
+/tmp/cfgrep --tracked -n 'use threads' examples/cfperl
 ```
 
-`examples/cfperl/` also holds a few ASCII-art programs that stay inside the
-subset: `triangle.pl`, `diamond.pl`, `sierpinski.pl`, `checker.pl`, and
-`codes.pl` (a message decoded from an array of character codes).
+## Examples
 
-`primes.pl` is a CPU-bound benchmark (trial-division prime counting). It stays
-inside the subset, so the same file runs under both, and both print the same
-count:
+Start with [hello.pl](../examples/cfperl/hello.pl) or try
+[grep.pl](../examples/cfperl/grep.pl) on a real source tree. Run
+`perldoc -F examples/cfperl/grep.pl` for the search manual.
 
-```sh
-./cfabric examples/cfperl/primes.pl
-perl       examples/cfperl/primes.pl
-```
+| Example | What it demonstrates |
+|---|---|
+| [math.pl](../examples/cfperl/math.pl) | Recursive factorials, Euclid's algorithm and a stack for binary conversion on small targets |
+| [primes.pl](../examples/cfperl/primes.pl) | Count primes and sum the first million squares with 64-bit arithmetic |
+| [art.pl](../examples/cfperl/art.pl) | Draw a checkerboard diamond and a Sierpinski triangle using loops and string concatenation |
+| [counts.pl](../examples/cfperl/counts.pl) | Count repeated input lines with a hash and print the keys in sorted order |
+| [files.pl](../examples/cfperl/files.pl) | Filter directory entries by regex and count lines and bytes per script |
+| [objects.pl](../examples/cfperl/objects.pl) | Inherit a constructor, override a method and chain calls |
+| [shell.pl](../examples/cfperl/shell.pl) | Run a command, capture output and check the exit status |
+| [extern.pl](../examples/cfperl/extern.pl) | Pass C strings and directory handles and read fields of a borrowed C structure |
+| [pipe.pl](../examples/cfperl/pipe.pl) | Read a subprocess byte by byte through libc |
 
 ## What the subset covers
 
@@ -44,10 +49,8 @@ perl       examples/cfperl/primes.pl
 Run these examples from the repository root on a POSIX host.
 
 ```sh
-printf 'one\ntwo\n' | ./cfabric examples/cfperl/stdin.pl
-./cfabric examples/cfperl/files.pl
-./cfabric examples/cfperl/directory.pl
-./cfabric examples/cfperl/counts.pl
+printf 'pear\napple\npear\n' | ./cfabric examples/cfperl/counts.pl
+./cfabric examples/cfperl/files.pl examples/cfperl
 ./cfabric examples/cfperl/shell.pl
 ```
 
@@ -132,9 +135,8 @@ From the repository root, try the following commands.
 perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 ```
 
-Read the embedded manual with `perldoc -F examples/cfperl/grep.pl` for
-all options, Git ignore rules and exit codes. The script uses standard Perl
-`use threads;` for parallel counts. Both runtimes run the same code.
+The script uses standard Perl `use threads;` for parallel counts. Both
+runtimes run the same code.
 
 ### Threads
 
@@ -262,7 +264,7 @@ and `__DATA__` stop CFabric parsing. There is no POD renderer or `DATA`
 filehandle.
 
 [extern.pl](../examples/cfperl/extern.pl) uses this pattern. The native
-part calls libc, and the Perl fallback uses built-ins. Both commands print
+part calls libc, and the Perl fallback uses built-ins and the POSIX module. Both commands print
 the same output.
 
 ```sh
@@ -279,9 +281,9 @@ grow on demand. The small console backends use fixed storage for up to
 4,096 mutable elements per array. The DOS target writes an MZ executable.
 
 ```sh
-./cfabric --target=i386-dos -o /tmp/fact.exe examples/cfperl/factorials.pl
-./cfabric --arch=8086 -o /tmp/fact.com examples/cfperl/factorials.pl
-./cfabric --arch=z80 -o /tmp/fact-z80.com examples/cfperl/factorials.pl
+./cfabric --target=i386-dos -o /tmp/math.exe examples/cfperl/math.pl
+./cfabric --arch=8086 -o /tmp/math.com examples/cfperl/math.pl
+./cfabric --arch=z80 -o /tmp/math-z80.com examples/cfperl/math.pl
 ```
 
 Mixed values, hashes, objects, modules, explicit regex tests and shell capture

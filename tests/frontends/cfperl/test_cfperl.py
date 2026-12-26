@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from math import comb
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -126,12 +127,11 @@ def check(tmp):
     assert r.returncode == 0 and obj.stat().st_size > 0, r.stderr
     count += 1
 
+    math_output = "factorials sum to 870\ncommon period = 21\ntwo periods in binary = 101010\n"
     for name, want in [
-        ("factorials", "factorials sum to 870\n"),
-        ("squares", "333333833333500000\n"),
-        ("stack", "101010\n"),
-        ("gcd", "common period = 21\n"),
-        ("primes", "78498\n\n"),
+        ("hello", "Hello, world!\n"),
+        ("math", math_output),
+        ("primes", "Primes: 78498\nSum of squares: 333333833333500000\n"),
     ]:
         example = examples / (name + ".pl")
         r = compiler(example)
@@ -193,18 +193,30 @@ def check(tmp):
         count += 1
 
     # Verify both streams and EOF in the JIT and a separately linked program.
-    def streams(source, data, out, err, status=0):
+    def streams(source, data, out, err, status=0, args=()):
         nonlocal count
         exe = Path(tmp) / "streams"
         built = compiler("--exe", "-o", exe, source)
         assert built.returncode == 0, built.stderr
-        for cmd in ([CFABRIC, source], [exe]):
+        for cmd in ([CFABRIC, source, *args], [exe, *args]):
             r = subprocess.run(cmd, input=data, capture_output=True, text=True, cwd=ROOT, timeout=10)
             assert (r.returncode, r.stdout, r.stderr) == (status, out, err), (cmd, r)
             count += 1
 
-    streams(examples / "stdin.pl", "", "", "Lines read: 0\n")
-    streams(examples / "stdin.pl", "first\n\nlast", "1: first\n2: \n3: last", "Lines read: 3\n")
+    streams(examples / "counts.pl", "", "", "Lines read: 0\n")
+    streams(examples / "counts.pl", "first\n\nlast", " 1\nfirst 1\nlast 1\n", "Lines read: 3\n")
+    streams(examples / "counts.pl", "pear\napple\npear\nplum\napple\npear\n",
+            "apple 2\npear 3\nplum 1\n", "Lines read: 6\n")
+
+    # Compare each row to Pascal's triangle computed with integer binomials.
+    rows = []
+    for row in range(15):
+        radius = min(row, 14 - row)
+        diamond = ("#." * (radius + 1))[:-1].center(15)
+        triangle = "".join("**" if comb(row, k) % 2 else "  " for k in range(row + 1))
+        rows.append(diamond + "   " + triangle + "\n")
+    streams(examples / "art.pl", "", "".join(rows), "")
+
     modules = Path(tmp) / "Local"
     modules.mkdir()
     helper = write(modules, "Value.pm", """
@@ -445,9 +457,19 @@ def check(tmp):
     echo = write(tmp, "echo.pl", 'while (<STDIN>) { print "hit " if (/win/); print "echo " . $_; }')
     long_line = "a" * 8192
     streams(echo, "win\n" + long_line, "hit echo win\necho " + long_line, "")
-    sample = examples / "files.pl"
-    raw = sample.read_bytes()
-    streams(sample, "", f"Lines: {len(raw.splitlines())}\n", f"Bytes read: {len(raw)}\n")
+    scripts = sorted(examples.glob("*.pl"))
+    listing = "".join(f"{p.name} {len(p.read_bytes().splitlines())} {p.stat().st_size}\n"
+                      for p in scripts)
+    streams(examples / "files.pl", "", listing,
+            f"Bytes read: {sum(p.stat().st_size for p in scripts)}\n", args=(examples,))
+    samples = Path(tmp) / "scripts"
+    samples.mkdir()
+    (samples / "dir.pl").mkdir()
+    write(samples, "ignored.txt", "skip\n")
+    write(samples, "empty.pl", "")
+    write(samples, "two words.pl", "first\nlast")
+    streams(examples / "files.pl", "", "empty.pl 0 0\ntwo words.pl 2 10\n",
+            "Bytes read: 10\n", args=(samples,))
     path = Path(tmp) / "data.txt"
     copy = write(tmp, "files.pl", f'my $path = "{path}";'
                  'open my $out, ">", $path; print {$out} "one\\n"; close $out;'
@@ -461,7 +483,11 @@ def check(tmp):
     entries.mkdir()
     for name in ("0", ".hidden", "two words", "99%"):
         (entries / name).touch()
-    listing = examples / "directory.pl"
+    listing = write(tmp, "directory.pl", r"""
+        opendir my $dir, "." or die "open failed\n";
+        while (my $name = readdir($dir)) { print $name, "\n"; }
+        closedir $dir;
+    """)
     exe = Path(tmp) / "directory"
     r = compiler("--exe", "-o", exe, listing)
     assert r.returncode == 0, r.stderr
@@ -488,25 +514,24 @@ def check(tmp):
                       ("pdp11", "bin"), ("6502", "bin")):
         image = Path(tmp) / ("program." + ext)
         target = "--target=i386-dos" if arch == "i386-dos" else "--arch=" + arch
-        for name, output in (("hello", b"Hello, world!"), ("factorials", b"factorials sum to 870"),
-                             ("stack", b"101010"), ("gcd", b"common period = 21")):
+        ending = b"\r" if arch == "6502" else b"\r\n"
+        for name, text in (("hello", "Hello, world!\n"), ("math", math_output)):
+            output = text.encode().replace(b"\n", ending)
             r = compiler(target, "-o", image, examples / (name + ".pl"))
             assert r.returncode == 0, (arch, name, r.stderr)
             if arch in runners:
                 r = subprocess.run([runners[arch], image], capture_output=True, timeout=10)
-                ending = b"\r" if arch == "6502" else b"\r\n"
-                assert r.returncode == 0 and r.stdout == output + ending, (arch, name, r)
+                assert r.returncode == 0 and r.stdout == output, (arch, name, r)
             else:
                 data = image.read_bytes()
                 if arch == "i386-dos":
                     assert data.startswith(b"MZ")
                     if name == "hello":
-                        assert len(data) == 512 and data.rstrip(b"\0").endswith(output + b"\r\n$")
-                verify(arch, data, output + b"\r\n", 0)
+                        assert len(data) == 512 and data.rstrip(b"\0").endswith(output + b"$")
+                verify(arch, data, output, 0)
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
-    streams(examples / "counts.pl", "", "apple 2\npear 3\nplum 1\n", "")
     mixed = write(tmp, "mixed.pl", r"""
         my %h = (a => 1, b => "hello");
         my @a = (1, "two", 3);
@@ -603,7 +628,7 @@ def check(tmp):
     streams(grow, "", "5000 4999 5000", "")
     run("pod", "=head1 Hidden\n\nillegal code!\n\n=cut\nprint 7;\n__DATA__\n!?", "7")
     run("native_pod", "=begin cfabric\n\nprint 8;\n\n=end cfabric\n\n=cut\nprint 9;", "89")
-    streams(examples / "extern.pl", "", "directory opened\nLength: 16\n", "")
+    streams(examples / "extern.pl", "", "directory opened\nLength: 16\nDecimal point: .\n", "")
     streams(examples / "pipe.pl", "", "direct\ncaptured\nBytes: 8\n", "")
     # Link a real C shim, including small signed and unsigned return values.
     shim = write(tmp, "shim.c", """

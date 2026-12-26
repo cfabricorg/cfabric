@@ -1,24 +1,23 @@
-# primes.pl -- count primes up to $limit by trial division.
-#
-# CPU-bound, integer-only, and kept inside the cfperl subset so the very
-# same file runs under both cfabric cfperl and stock perl:
-#
-#   ./cfabric examples/cfperl/primes.pl
-#   perl       examples/cfperl/primes.pl
-#
-# Both print the same count, which makes it a direct timing comparison.
-my $limit = 1000000;
+# Count primes by trial division and sum the squares up to the same limit.
+# Each square differs from the previous one by the next odd number.
+my $limit = 1_000_000;
 my $count = 0;
 my $n = 2;
+my $square = 1;
+my $sum = 1;
+my $odd = 3;
 while ($n <= $limit) {
+    $square += $odd;
+    $odd += 2;
+    $sum += $square;
+
     my $isprime = 1;
     my $d = 2;
     while ($d * $d <= $n) {
-        if ($n % $d == 0) { $isprime = 0; $d = $n; }
+        if ($n % $d == 0) { $isprime = 0; last; }
         $d++;
     }
     if ($isprime == 1) { $count++; }
     $n++;
 }
-print $count. "\n";
-print "\n";
+print "Primes: ", $count, "\nSum of squares: ", $sum, "\n";

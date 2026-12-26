@@ -1,9 +1,12 @@
-# Count occurrences, then print the keys in a predictable order.
-my @words = ("pear", "apple", "pear", "plum", "apple", "pear");
+# Count whole lines, keeping blank lines and a final unterminated line.
 my %counts;
-for my $word (@words) {
-    $counts{$word}++;
+my $total = 0;
+while (<STDIN>) {
+    chomp;
+    $counts{$_}++;
+    $total++;
 }
-for my $key (sort keys %counts) {
-    print $key, " ", $counts{$key}, "\n";
+for my $line (sort keys %counts) {
+    print $line, " ", $counts{$line}, "\n";
 }
+print STDERR "Lines read: ", $total, "\n";
