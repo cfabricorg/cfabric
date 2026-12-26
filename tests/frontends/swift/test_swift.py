@@ -726,6 +726,15 @@ print(w.take(k) ?? -1)
         assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
 
 
+def check_type_capacity():
+    # 25 distinct enums, structs and two optional layers per enum.
+    models = "".join(f"enum State{i} {{ case active }}\n"
+                     f"struct Model{i} {{ let state: State{i}?? }}\n" for i in range(25))
+    source = models + "let value = Model24(state: nil)\nprint(value.state == nil)"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\n", (r.stdout, r.stderr)
+
+
 def check_static_getters():
     source = "struct S { static let base = 41; static var value: Int { base + 1 }; }; print(S.value)"
     r = compiler("--lang=swift", "-e", source)
@@ -2209,6 +2218,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_type_capacity()
     check_static_getters()
     check_task_locals()
     check_continuations()

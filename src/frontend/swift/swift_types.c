@@ -10,7 +10,7 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
             p->types[i].inner == inner)
             return i;
     if (p->type_count == SW_MAX_TYPES)
-        sw_die(0, "too many types");
+        sw_die(p->lex.t.line, "too many types (limit %d)", SW_MAX_TYPES);
     int id = p->type_count++;
     p->types[id] = (SwType){kind, ref, inner};
     return id;
