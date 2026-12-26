@@ -57,11 +57,18 @@ typedef struct {
     uint8_t classes[256], next[128 * 256];
 } CfReDfa;
 
+/* Counted strings include NUL in their alphabet. Their dot excludes CR
+ * as well as LF, and Swift treats VT and FF as newlines too. */
+enum {
+    CF_RE_JS = 1, CF_RE_SWIFT = 2,
+    CF_RE_START = 4, CF_RE_END = 8
+};
+
 typedef struct {
     const unsigned char *p, *end;
     const char *error;
     bool fold;
-    unsigned atoms;
+    unsigned atoms, options;
     uint64_t bytes[256], follow[63];
 } CfReParser;
 
@@ -92,7 +99,7 @@ static inline int cf_re_byte(CfReParser *r, bool set[256]) {
     if (c == 't') return '\t';
     if (c == 'r') return '\r';
     if (strchr("dDwWsS", c)) {
-        for (int i = 1; i < 256; i++) {
+        for (int i = !(r->options & (CF_RE_JS | CF_RE_SWIFT)); i < 256; i++) {
             bool digit = i >= '0' && i <= '9';
             bool hit = (c | 32) == 'd' ? digit :
                        (c | 32) == 'w' ? digit || cf_re_ascii_letter(i) || i == '_' :
@@ -116,11 +123,19 @@ static inline CfReSequence cf_re_position(CfReParser *r) {
         r->p++;
         invert = true;
         set['\n'] = true;
+        if (r->options & (CF_RE_JS | CF_RE_SWIFT)) set['\r'] = true;
+        if (r->options & CF_RE_SWIFT) set[11] = set[12] = true;
     } else if (*r->p == '[') {
         r->p++;
         if (r->p < r->end && *r->p == '^') invert = true, r->p++;
         bool first = true;
         while (r->p < r->end && (first || *r->p != ']') && !r->error) {
+            if ((r->options & (CF_RE_JS | CF_RE_SWIFT)) &&
+                (*r->p == ']' || *r->p == '[' ||
+                 (r->end - r->p >= 2 && r->p[0] == r->p[1] && strchr("&-~", *r->p)))) {
+                r->error = "unsupported character class syntax";
+                break;
+            }
             first = false;
             if (r->end - r->p >= 2 && r->p[0] == '[' && r->p[1] == ':') {
                 r->error = "unsupported POSIX character class";
@@ -139,7 +154,7 @@ static inline CfReSequence cf_re_position(CfReParser *r) {
         int c = cf_re_byte(r, set);
         if (c >= 0) set[c] = true;
     }
-    for (unsigned i = 1; i < 256; i++) {
+    for (unsigned i = !(r->options & (CF_RE_JS | CF_RE_SWIFT)); i < 256; i++) {
         bool hit = set[i] || (r->fold && cf_re_ascii_letter(i) && set[i ^ 32]);
         if (hit != invert) r->bytes[i] |= bit;
     }
@@ -185,22 +200,27 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
 }
 
 /* State zero is dead. Bit 7 marks accepting states. Each column represents
- * bytes that match precisely the same set of positions. */
-static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t len, bool fold) {
+ * bytes that match precisely the same set of positions. Pass NULL for d to
+ * check syntax before the caller knows the search mode. */
+static inline const char *cf_re_compile_ex(CfReDfa *d, const char *pattern, size_t len,
+                                           bool fold, unsigned options) {
     const unsigned char *p = (const unsigned char *)pattern;
-    CfReParser r = {.p = p, .end = p + len, .fold = fold};
+    CfReParser r = {.p = p, .end = p + len, .fold = fold, .options = options};
     if (memchr(p, 0, len)) return "embedded NUL";
-    d->anchored = len && *p == '^';
-    if (d->anchored) r.p++;
-    d->end = false;
+    bool anchored = len && *p == '^', end = false;
+    if (anchored) r.p++;
     if (r.p < r.end && r.end[-1] == '$') {
         const unsigned char *q = r.end - 1;
         while (q > r.p && q[-1] == '\\') q--;
-        if ((r.end - q) & 1) d->end = true, r.end--;
+        if ((r.end - q) & 1) end = true, r.end--;
     }
-    CfReSequence seq = cf_re_choices(&r, 0, d->anchored || d->end);
+    CfReSequence seq = cf_re_choices(&r, 0, anchored || end);
     if (r.error) return r.error;
     if (r.p != r.end) return "unexpected closing parenthesis";
+    if (!d) return NULL;
+    /* A caller's prefix/whole-match constraint applies to every alternative. */
+    d->anchored = anchored || (options & CF_RE_START);
+    d->end = end || (options & CF_RE_END);
     /* With no end anchor, acceptance is final. No successor of an
      * accepting state can be observed by a boolean search. */
     d->min_len = seq.min_len;
@@ -252,6 +272,10 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
         }
     }
     return NULL;
+}
+
+static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t len, bool fold) {
+    return cf_re_compile_ex(d, pattern, len, fold, 0);
 }
 
 /* Trade unused row space for one dependent load per byte. Expand backwards

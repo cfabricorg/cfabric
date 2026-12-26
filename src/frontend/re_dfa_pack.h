@@ -3,6 +3,17 @@
 
 #include "re_dfa.h"
 
+/* Counted ASCII readers embed the width and initial state separately and
+ * need only the low half of the byte map. */
+static inline size_t cf_re_ascii_size(const CfReDfa *d) {
+    return 128 + d->width * d->count;
+}
+
+static inline void cf_re_pack_ascii(uint8_t *map, const CfReDfa *d) {
+    memcpy(map, d->classes, 128);
+    memcpy(map + 128, d->next, d->width * d->count);
+}
+
 /* Byte representation for the CORE cfrt_re_test entry point. The initial
  * state, end flag, width minus one and optional unanchored start bytes
  * precede the alphabet and compact rows. */
