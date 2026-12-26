@@ -2244,6 +2244,9 @@ def test_cfg_select():
 
 
 def test_const_impl():
+    run_rs("#![no_core] fn main() -> i32 { 0 }")
+    error = run_rs("#![no_core] fn f(x: Option<i32>) {} fn main() {}", expect_fail=True)
+    assert "unknown type" in error, error
     run_rs("""
         #![stable(feature = "core", since = "1.6.0")]
         #[unstable(feature = "internal", issue = "none")]

@@ -81,6 +81,7 @@ typedef struct {
     unsigned long deps_mask;
     const char *cfg[RS_CFG_MAX_SPECS];
     size_t cfg_count;
+    bool no_core;
 } RsMgCrate;
 
 typedef struct {
@@ -378,7 +379,7 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
     int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
-        if (mcur(lex)->kind == RS_TOK_BANG) madv(lex);
+        bool inner = mmatch(lex, RS_TOK_BANG);
         if (mcur(lex)->kind != RS_TOK_LBRACKET)
             cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                                    "expected '[' after '#'");
@@ -407,6 +408,11 @@ static int mskip_attributes(RsLexer *lex, RsTok *path, bool *macro_use, bool *bu
             if (depth > 0 && count < sizeof(toks) / sizeof(toks[0]))
                 toks[count++] = *mcur(lex);
             madv(lex);
+        }
+        if (path && inner && count == 1 && mg_text_eq(toks[0].text, toks[0].text_len, "no_core")) {
+            int crate = mg_module_crate(s_parse_module_id);
+            if (crate >= 0 && s_parse_module_id == mg_crate_root_module(crate))
+                s_mg.crates[crate].no_core = true;
         }
         if (exported && count && mg_text_eq(toks[0].text, toks[0].text_len, "macro_export"))
             *exported = true;

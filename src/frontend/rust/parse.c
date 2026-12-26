@@ -3293,6 +3293,11 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             expect(p, RS_TOK_RBRACKET);
             continue;
         }
+        if (is_inner && mg_text_eq(id.text, id.text_len, "no_core") &&
+            s_parse_module_id == mg_crate_root_module(mg_module_crate(s_parse_module_id))) {
+            expect(p, RS_TOK_RBRACKET);
+            continue;
+        }
         int skip_attr = (out_enabled && !*out_enabled) ||
             /* Release-channel metadata on upstream library items. */
             mg_text_eq(id.text, id.text_len, "stable") ||
@@ -6250,7 +6255,10 @@ static void parse_program_common(const char *source, const char *path,
         mg_build_single(mod, source, path);
     mg_resolve_imports(mod);
     const char *root_source = s_mg.modules[s_mg.root_module]->source;
-    register_prelude_enums(mod, root_source ? root_source : "");
+    int core = mg_find_crate("core", 4);
+    if (!s_mg.crates[s_mg.root_crate].no_core &&
+        (core < 0 || !s_mg.crates[core].no_core))
+        register_prelude_enums(mod, root_source ? root_source : "");
     for (int i = 0; i < s_mg.crate_count; i++)
         parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);
     if (s_cfg_test_mode) prepare_test_mode(mod);
