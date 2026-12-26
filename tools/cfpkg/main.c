@@ -1,3 +1,4 @@
+#include "native.h"
 #include "cfpkg.h"
 #include "commands.h"
 #include "import_cargo.h"
@@ -130,6 +131,8 @@ int main(int argc, char **argv) {
         printf("%s %s\n", CFPKG_NAME, CFPKG_VERSION);
         return 0;
     }
+    int native = cfpkg_native(argc, argv, arg);
+    if (native >= 0) return native;
     if (!strcmp(arg, "new")) return cfpkg_cmd_new(argc, argv);
     if (!strcmp(arg, "init")) return cfpkg_cmd_init(argc, argv);
     if (!strcmp(arg, "build")) return cfpkg_cmd_build(argc, argv, argv[0]);

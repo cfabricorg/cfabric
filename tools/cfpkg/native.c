@@ -1,0 +1,312 @@
+#define _POSIX_C_SOURCE 200809L
+#include "native.h"
+#include "graph.h"
+#include "toml.h"
+#include "util.h"
+#include "sha256.h"
+#include <ctype.h>
+#include <glob.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef CfPkgTomlValue Table;
+#define get cfpkg_toml_table_get
+#define each(i, list) for (size_t i = 0; i < (list).n; i++)
+#define same(a,b) (!strcmp((a),(b)))
+
+static Plan plan = {.jobs = 1};
+static Table *root, *package, *build, *profile;
+static char *out, *cc, *ar, *bin, *profile_name = "dev", *target = "host";
+static int only_lib, check;
+static char *suffix =
+#ifdef __APPLE__
+    "dylib";
+#else
+    "so";
+#endif
+
+static char *string(Table *v) {
+    if (!v || v->kind != CFPKG_TOML_STRING ||
+        strlen(v->as.string.data) != v->as.string.length)
+        die("expected a string at line %d", v ? v->line : 0);
+    return v->as.string.data;
+}
+
+static char *value(Table *t, char *key, char *fallback) {
+    return get(t, key) ? string(get(t, key)) : fallback;
+}
+
+static Words list(Table *t, char *key) {
+    Table *v = get(t, key);
+    Words w = {0};
+    if (!v) return w;
+    if (v->kind != CFPKG_TOML_ARRAY) die("%s must be an array", key);
+    for (size_t i = 0; i < v->as.array.count; i++)
+        push(&w, string(v->as.array.items[i]));
+    return w;
+}
+
+static char *env(char *key, char *fallback) {
+    return getenv(key) ? getenv(key) : fallback;
+}
+
+static char *label(char *s) {
+    if (!s || !*s || *s == '.' || *s == '-' ||
+        strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+") != strlen(s))
+        die("invalid target name '%s'", s ? s : "");
+    return s;
+}
+
+static char *relative(char *s) {
+    if (!*s || *s == '/' || *s == '-' || strstr(fmt("/%s/", s), "/../"))
+        die("expected a package-relative path, got '%s'", s);
+    return s;
+}
+
+static void expand(Words *paths, char *pattern) {
+    relative(pattern);
+    char *star = strstr(pattern, "**/");
+    if (!star && !strpbrk(pattern, "*?[")) {
+        if (!contains(*paths, pattern)) push(paths, pattern);
+        return;
+    }
+    char *match = pattern;
+    if (star) {
+        char *base = fmt("%.*s", (int)(star - pattern), pattern);
+        expand(paths, fmt("%s%s", base, star + 3));
+        match = fmt("%s*", base);
+    }
+    glob_t files = {0};
+    int rc = glob(match, 0, NULL, &files);
+    if (rc && rc != GLOB_NOMATCH) die("cannot expand %s", pattern);
+    for (size_t i = 0; i < files.gl_pathc; i++) {
+        char *path = files.gl_pathv[i];
+        struct stat st;
+        if (star) {
+            if (!lstat(path, &st) && S_ISDIR(st.st_mode))
+                expand(paths, fmt("%s/%s", path, star));
+        } else if (cfpkg_is_regular_file(path) && !contains(*paths, path)) {
+            push(paths, fmt("%s", path));
+        }
+    }
+    globfree(&files);
+}
+
+static Words paths(Table *t, char *key) {
+    Words patterns = list(t, key), result = {0};
+    each(i, patterns) expand(&result, patterns.v[i]);
+    return result;
+}
+
+/* Split compiler environment variables and pkg-config output without shell
+ * expansion or command substitution. */
+static void split(Words *args, char *text) {
+    char *p = fmt("%s", text);
+    while (*p) {
+        if (isspace((unsigned char)*p)) { p++; continue; }
+        char *start = p, *dst = p;
+        int quote = 0;
+        while (*p && (quote || !isspace((unsigned char)*p))) {
+            if (quote && *p == quote) { quote = 0; p++; continue; }
+            if (!quote && (*p == 39 || *p == '"')) { quote = *p++; continue; }
+            if (*p == 92 && quote != 39 && p[1]) p++;
+            *dst++ = *p++;
+        }
+        if (quote) die("unclosed quote in flags");
+        if (*p) p++;
+        *dst = 0;
+        push(args, start);
+    }
+}
+
+static void pkg_flags(Words *flags, Words packages, char *mode) {
+    if (!packages.n) return;
+    Words cmd = {0};
+    push(&cmd, env("PKG_CONFIG", "pkg-config"));
+    push(&cmd, mode);
+    each(i, packages) {
+        if (!*packages.v[i] || *packages.v[i] == '-') die("invalid pkg-config request");
+        push(&cmd, packages.v[i]);
+    }
+    char *result = NULL;
+    size_t length;
+    if (cfpkg_run_capture(cmd.v, &result, &length)) die("pkg-config %s failed", mode);
+    split(flags, result);
+    free(result);
+}
+
+static void options(Table *t, Words *flags, Words *ld, Words *packages) {
+    extend(flags, list(t, "flags"));
+    Words inc = list(t, "includes"), defs = list(t, "defines"), libs = list(t, "libs");
+    each(i, inc) push(flags, fmt("-I%s", inc.v[i]));
+    each(i, defs) push(flags, fmt("-D%s", defs.v[i]));
+    extend(ld, list(t, "ldflags"));
+    each(i, libs) push(ld, fmt("-l%s", libs.v[i]));
+    extend(packages, list(t, "pkg-config"));
+}
+
+static char *object(char *source, Words flags) {
+    Words args = {0};
+    split(&args, cc);
+    extend(&args, flags);
+    extend(&args, list(get(get(root, "file"), source), "flags"));
+    CfPkgSha256 hash;
+    unsigned char digest[32];
+    char key[65];
+    cfpkg_sha256_init(&hash);
+    each(i, args) cfpkg_sha256_update(&hash, args.v[i], strlen(args.v[i]) + 1);
+    cfpkg_sha256_final(&hash, digest);
+    cfpkg_sha256_hex(digest, key);
+    char *path = fmt("%s/obj/%.16s/%s.o", out, key, source);
+    if (lookup(&plan, path)) return path;
+    Action *a = action(&plan, path);
+    a->args = args;
+    a->depfile = fmt("%s.d", path);
+    push(&a->inputs, source);
+    push(&a->outputs, path);
+    push(&a->args, "-MMD");
+    push(&a->args, "-MF");
+    push(&a->args, a->depfile);
+    push(&a->args, "-c");
+    push(&a->args, source);
+    push(&a->args, "-o");
+    push(&a->args, path);
+    return path;
+}
+
+static char *library(char *name, char *kind) {
+    return fmt("%s/lib/lib%s.%s", out, label(name), same(kind,"static") ? "a" : suffix);
+}
+
+static void artifact(Table *t, char *kind) {
+    int executable = same(kind, "bin"), archive = same(kind, "static");
+    if (!executable && !archive && !same(kind, "shared")) die("unknown library type '%s'", kind);
+    char *name = label(value(t, "name", value(package, "name", NULL)));
+    char *path = executable ? fmt("%s/bin/%s", out, name) : library(name, kind);
+    Action *a = action(&plan, executable ? name : fmt("%s:%s", kind, name));
+    push(&a->outputs, path);
+    push(&lookup(&plan, executable ? "build" : "lib")->deps, a->name);
+    Words sources = paths(t, "sources"), exclude = paths(t, "exclude");
+    if (!get(t,"sources")) expand(&sources, value(t, "path", executable ? "src/main.c" : "src/lib.c"));
+    Words flags = {0}, ld = {0}, packages = list(package, "pkg-config");
+    options(build, &flags, &ld, &packages);
+    options(profile, &flags, &ld, &packages);
+    options(t, &flags, &ld, &packages);
+    split(&flags, env("CPPFLAGS", ""));
+    split(&flags, env("CFLAGS", ""));
+    push(&flags, "-fPIC");
+    pkg_flags(&flags, packages, "--cflags");
+    each(i, sources) {
+        char *src = sources.v[i];
+        if (!contains(exclude, src)) push(&a->inputs, object(src, flags));
+    }
+    if (!a->inputs.n) die("no sources for '%s'", name);
+    a->archive = archive;
+    if (archive) {
+        split(&a->args, ar);
+        push(&a->args, "rcs");
+        push(&a->args, path);
+    } else {
+        split(&a->args, cc);
+        if (!executable) {
+            if (same(suffix, "dylib")) {
+                push(&a->args, "-dynamiclib");
+                push(&a->args, "-install_name");
+                push(&a->args, fmt("@rpath/lib%s.dylib", name));
+            } else push(&a->args, "-shared");
+        }
+        push(&a->args, "-o");
+        push(&a->args, path);
+        Words links = list(t, "links");
+        each(i, links) push(&a->inputs, library(links.v[i], "static"));
+    }
+    extend(&a->args, a->inputs);
+    if (!archive) {
+        extend(&a->args, ld);
+        pkg_flags(&a->args, packages, "--libs");
+        split(&a->args, env("LDFLAGS", ""));
+    }
+}
+
+static void targets(Table *t, int lib) {
+    if (!t) return;
+    if (t->kind == CFPKG_TOML_ARRAY) {
+        for (size_t i = 0; i < t->as.array.count; i++) targets(t->as.array.items[i], lib);
+    } else if (t->kind != CFPKG_TOML_TABLE) die("expected target table");
+    else if (!lib) artifact(t, "bin");
+    else {
+        Words kinds = list(t, "type");
+        if (!kinds.n) push(&kinds, "static");
+        each(i, kinds) artifact(t, kinds.v[i]);
+    }
+}
+
+int cfpkg_native(int argc, char **argv, const char *command) {
+    if (!same(command,"build") && !same(command,"check") && !same(command,"run") &&
+        !same(command,"clean")) return -1;
+    char error[256], *dir = cfpkg_find_package_root(error, sizeof(error)), *text;
+    size_t len;
+    CfPkgTomlError err;
+    if (!dir || cfpkg_read_file(fmt("%s/cfabric.toml", dir), &text, &len, error, sizeof(error)))
+        return -1;
+    int rc = cfpkg_toml_parse(text, len, &root, &err);
+    free(text);
+    package = get(root, "package");
+    const char *tool = cfpkg_toml_table_get_string(package, "toolchain", NULL);
+    if (rc || !tool || !same(tool, "cc")) {
+        cfpkg_toml_free(root);
+        free(dir);
+        return -1;
+    }
+    if (chdir(dir)) die("cannot enter %s", dir);
+    if (!same(value(package,"language","c"),"c")) die("cc requires language = c");
+    char *name = label(value(package, "name", NULL));
+    build = get(root, "build");
+    check = same(command, "check");
+    int i = 2;
+    for (; i < argc; i++) {
+        char *s = argv[i];
+        if (same(s, "--")) { i++; break; }
+        if (same(s,"--release")) profile_name = "release";
+        else if (same(s,"--profile") && i+1 < argc) profile_name = label(argv[++i]);
+        else if (same(s,"--target") && i+1 < argc) target = label(argv[++i]);
+        else if (same(s,"--bin") && i+1 < argc) bin = label(argv[++i]);
+        else if (same(s,"--lib")) only_lib = 1;
+        else if (same(s,"--dry-run")) plan.dry = 1;
+        else if (same(s,"--help") || same(s,"-h")) return -1;
+        else die("unknown or incomplete option '%s'", s);
+    }
+    if (bin && only_lib) die("choose either --bin or --lib");
+    out = fmt("target/%s/%s", target, profile_name);
+    if (same(command,"clean")) {
+        if (!plan.dry && cfpkg_remove_tree(out,error,sizeof(error))) die("%s",error);
+        return 0;
+    }
+    profile = get(get(root,"profile"), profile_name);
+    if (!profile && !same(profile_name,"dev") && !same(profile_name,"release"))
+        die("unknown profile '%s'", profile_name);
+    cc = env("CC", "cc");
+    ar = env("AR", "ar");
+    action(&plan, "build");
+    action(&plan, "lib");
+    push(&lookup(&plan, "build")->deps, "lib");
+    targets(get(root,"lib"), 1);
+    targets(get(root,"bin"), 0);
+    if (!get(root,"bin") && !get(root,"lib")) artifact(NULL, same(value(package,"kind","bin"),"lib") ? "static" : "bin");
+    int run = same(command,"run");
+    if (run && !bin) bin = name;
+    if (only_lib && !lookup(&plan,"lib")->deps.n) die("no library target");
+    if (bin && !producer(&plan,fmt("%s/bin/%s",out,bin))) die("unknown binary '%s'",bin);
+    select_action(&plan, bin ? bin : only_lib ? "lib" : "build");
+    rc = execute(&plan);
+    if (!rc && run && !plan.dry) {
+        Words args = {0};
+        push(&args, fmt("%s/bin/%s", out, bin));
+        while (i < argc) push(&args, argv[i++]);
+        rc = cfpkg_run_process(args.v);
+    }
+    return rc < 0 ? 1 : rc;
+}

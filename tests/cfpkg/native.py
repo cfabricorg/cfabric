@@ -1,0 +1,53 @@
+"""End-to-end tests for the standalone cc build graph."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+CFPKG = Path(__file__).resolve().parents[2] / "cfpkg"
+
+
+def run(*args, expected=0, **env):
+    p = subprocess.run([CFPKG, *args], env={**os.environ, **env},
+                       capture_output=True, text=True, timeout=30)
+    assert p.returncode == expected, (args, p.returncode, p.stdout, p.stderr)
+    return p
+
+
+def test_native():
+    Path("src/nested").mkdir(parents=True)
+    Path("src/nested/add.c").write_text('#include "value.h"\nint add(void) { return VALUE; }\n')
+    Path("src/nested/value.h").write_text("#define VALUE 42\n")
+    Path("src/skip.c").write_text("#error excluded\n")
+    Path("demo.c").write_text("int add(void); int main(void) { return add(); }\n")
+    manifest = Path("cfabric.toml")
+    manifest.write_text("""
+[package]
+name = "demo"
+version = "1.0.0"
+language = "c"
+toolchain = "cc"
+
+[lib]
+name = "math"
+type = ["static", "shared"]
+sources = ["src/**/*.c"]
+exclude = ["src/skip.c"]
+
+[[bin]]
+name = "demo"
+sources = ["demo.c"]
+links = ["math"]
+""")
+    run("build", "--dry-run")
+    assert not Path("target").exists()
+    run("build")
+    run("run", expected=42)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="cfpkg native ") as tmp:
+        os.chdir(tmp)
+        test_native()
+    print("ok - native build graph")

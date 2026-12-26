@@ -169,14 +169,16 @@ TARGET   := cfabric
 # against the compiler or depend on which FRONTENDS were selected.
 CFPKG_TARGET    := cfpkg
 CFPKG_CFLAGS    ?= -O2 -Wall -Wextra -Werror -std=c99 -Itools/cfpkg
-CFPKG_SRCS      := tools/cfpkg/main.c tools/cfpkg/commands.c \
+CFPKG_SRCS      := tools/cfpkg/native.c tools/cfpkg/graph.c \
+                   tools/cfpkg/main.c tools/cfpkg/commands.c \
                    tools/cfpkg/manifest.c tools/cfpkg/util.c \
                    tools/cfpkg/sha256.c tools/cfpkg/toml.c \
                    tools/cfpkg/provider.c tools/cfpkg/provider_rust.c \
                    tools/cfpkg/provider_python.c tools/cfpkg/provider_generic.c \
                    tools/cfpkg/import_cargo.c tools/cfpkg/import_pyproject.c \
                    tools/cfpkg/import_requirements.c
-CFPKG_HEADERS   := tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
+CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h \
+                   tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
                    tools/cfpkg/manifest.h tools/cfpkg/util.h \
                    tools/cfpkg/sha256.h tools/cfpkg/toml.h \
                    tools/cfpkg/provider.h tools/cfpkg/provider_rust.h \
