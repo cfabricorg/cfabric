@@ -327,6 +327,9 @@ static void print_usage(void) {
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
 #if CF_FRONTEND_LUA
         "  --lang=lua             Compile Lua (.lua) directly to CFabric IR\n"
+#ifdef CF_HOSTED_POSIX
+        "  --lua-batch DIR FILE... Build one native executable per Lua file in DIR\n"
+#endif
 #endif
 #if CF_LEGACY_MICRO
         "  --lang=microlua        Use the legacy Lua subset with a main function\n"
@@ -3123,6 +3126,70 @@ static FileLinker select_file_linker(void) {
 static int emit_or_run(const char *input_arg, const char *out_path,
                        int argc, char **argv, int prog_arg_start);
 
+#if CF_FRONTEND_LUA && defined(CF_HOSTED_POSIX)
+/* Independent native executables share compiler initialization and scratch
+ * space, but each chunk gets its own frontend, IR and link state. */
+static int lua_batch(const char *dir, int count, char **paths) {
+    struct stat st;
+    if (count < 1 || stat(dir, &st) || !S_ISDIR(st.st_mode))
+        cf_die(0, "usage: cfabric --lua-batch <existing-directory> <source.lua> ...");
+    if (cf_safe_enabled())
+        cf_die(0, "--lua-batch does not accept additional options");
+    char **outputs = calloc(count, sizeof(*outputs));
+    struct stat *inputs = calloc(count, sizeof(*inputs));
+    if (!outputs || !inputs) cf_die(0, "out of memory");
+    /* Validate names before publishing the first image. An output must
+     * never be another input, including a name such as a.lua.lua. */
+    for (int i = 0; i < count; i++) {
+        const char *name = strrchr(paths[i], '/');
+        name = name ? name + 1 : paths[i];
+        const char *suffix = strrchr(name, '.');
+        if (!suffix || suffix == name || cf_frontend_extension(name) != CF_LANG_LUA)
+            cf_die(0, "expected a Lua file, got '%s'", paths[i]);
+        if (stat(paths[i], &inputs[i]) != 0 || !S_ISREG(inputs[i].st_mode))
+            cf_die(0, "expected a regular file, got '%s'", paths[i]);
+        int len = (int)(suffix - name);
+        size_t size = strlen(dir) + len + 2;
+        if (size > PATH_MAX) cf_die(0, "output path is too long");
+        outputs[i] = malloc(size);
+        if (!outputs[i]) cf_die(0, "out of memory");
+        snprintf(outputs[i], size, "%s/%.*s", dir, len, name);
+        if (cf_frontend_extension(outputs[i]) == CF_LANG_LUA ||
+            (len == 1 && name[0] == '.') || (len == 2 && !strncmp(name, "..", 2)))
+            cf_die(0, "invalid Lua output name '%s'", outputs[i]);
+        for (int j = 0; j < i; j++)
+            if (!strcasecmp(outputs[i], outputs[j]))
+                cf_die(0, "duplicate Lua output '%s'", outputs[i]);
+    }
+    for (int i = 0; i < count; i++) {
+        if (stat(outputs[i], &st)) continue;
+        for (int j = 0; j < count; j++)
+            if (inputs[j].st_dev == st.st_dev && inputs[j].st_ino == st.st_ino)
+                cf_die(0, "output '%s' is an input file", outputs[i]);
+    }
+    free(inputs);
+    if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric");
+    int rc = 0;
+    for (int i = 0; i < count && !rc; i++) {
+        g_cf.cli_flags = CLI_HOSTED_EXE;
+        const char *source = cf_load_source(paths[i]);
+        if (!source) {
+            fprintf(stderr, "%s\n", g_cf.last_err);
+            rc = 1;
+            break;
+        }
+        HostedPending pending;
+        hosted_pending_begin(&pending, paths[i], outputs[i], CF_LANG_LUA, false, false);
+        pending.source = source;
+        cf_frontend_compile(CF_LANG_LUA, source, paths[i]);
+        rc = write_hosted(paths[i], outputs[i], false, &pending);
+    }
+    for (int i = 0; i < count; i++) free(outputs[i]);
+    free(outputs);
+    return rc;
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc == 2) {
         if (!strcmp(argv[1], "lsp")) return cf_lsp_run(argv[0]);
@@ -3143,6 +3210,13 @@ int main(int argc, char **argv) {
     const char *grow_env = cf_safe_getenv("CF_GROW_BUFFERS");
     if (grow_env && grow_env[0] && strcmp(grow_env, "0") != 0)
         g_cf.allow_buffer_growth = true;
+
+#if CF_FRONTEND_LUA && defined(CF_HOSTED_POSIX)
+    if (argc > 1 && !strcmp(argv[1], "--lua-batch")) {
+        if (argc < 4) cf_die(0, "usage: cfabric --lua-batch DIR FILE.lua ...");
+        return lua_batch(argv[2], argc - 3, argv + 3);
+    }
+#endif
 
     uint64_t gpu_args[256] = {0};
     int      gpu_nargs = 0;

@@ -117,6 +117,18 @@ with tempfile.TemporaryDirectory() as tmp:
         run(CF, "-o", exe, path)
         path.unlink()
         assert run(exe) == expected, name
+    # Batch emission must reset globals, strings, specializations and fixups.
+    batch = Path(tmp) / "batch"
+    batch.mkdir()
+    scripts = [Path(tmp) / (name + ".lua") for name in CASES]
+    for path, (source, _) in zip(scripts, CASES.values()):
+        path.write_text(source)
+    run(CF, "--lua-batch", batch, *scripts)
+    for path, (_, expected) in zip(scripts, CASES.values()):
+        assert run(batch / path.stem) == expected
+    for args in [(scripts[0], scripts[0]), (scripts[0], batch / "missing.lua")]:
+        p = subprocess.run([CF, "--lua-batch", batch, *args], capture_output=True, timeout=5)
+        assert p.returncode > 0 and p.stderr
     for bad in ["local t = {1} local function replace() t = {2} end replace()",
                 "print([=[unfinished)", r'print("\256")',
                 "for i,v in ipairs(3) do print(i) end",

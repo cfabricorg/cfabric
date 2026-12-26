@@ -21,6 +21,11 @@ call it. Use `--lang=microlua` for the older translator and its implicit
 entry point. Embedders can call `cf_compile_lua(source)` and retrieve the
 script as `int (*)(void)` with `cf_get_fn("main")`.
 
+For several independent scripts, use `./cfabric --lua-batch build examples/lua/*.lua`.
+The output directory must exist. Each script produces a native executable
+named after the file without its extension. Duplicate names are rejected.
+A compile error stops the batch and leaves earlier outputs in place.
+
 ## How compilation works
 
 The first pass identifies reachable calls and specializes each function
