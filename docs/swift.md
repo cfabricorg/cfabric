@@ -619,9 +619,13 @@ S2 additions:
   its state once on first access. Actor construction, static instance access,
   method calls and `async let` require top-level code. Actor
   fields are isolated from the caller; calling a method on `self`, actor
-  inheritance/protocol conformance, non-Int message parameters/returns,
+  inheritance/protocol conformance,
   default field values and construction beyond the instance bounds are
-  diagnosed. There is no preemption, no shared-memory access to actor fields,
+  diagnosed. Native blocking calls can pass strings and named callbacks
+  (including optional callbacks), and return strings or tagged async and
+  throwing results. Only blocking calls read extra reply words after their
+  matching token. Pending `async let` calls still require scalar Int replies.
+  There is no preemption, no shared-memory access to actor fields,
   and no async task spawning beyond these serialized/correlated mailbox calls.
 - Arrays of `String`, `Bool`, `UInt64`, `UUID`, file `URL`, concrete structs and
   enums use immutable storage in the field arena. They support indexing,

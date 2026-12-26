@@ -38,26 +38,6 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         sw_node(OP_RET, 0, 0, base, WIRE_NONE, WIRE_NONE, 0);
         return;
     }
-    if (p->in_actor_method) {
-        if (has_value && p->types[p->cur_ret_type].kind == SW_T_UNIT)
-            sw_die(line, "actor deinit cannot return a value");
-        if (p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT) {
-            /* Bare return and fallthrough succeed. sw_cancel supplies the
-             * failure tag for a throw or a failed propagating call. */
-            if (has_value && value.type != p->cur_ret_type)
-                sw_die(line, "actor init cannot return a value");
-            sw_write_slot(p->actor_ret_slot, has_value ? value.w[0] : sw_const(1));
-        } else if (has_value) {
-            SwVal v = sw_convert(p, value, p->cur_ret_type, line);
-            if (v.n != 1) sw_die(line, "actor method return must be scalar");
-            sw_write_slot(p->actor_ret_slot, v.w[0]);
-        } else {
-            sw_write_slot(p->actor_ret_slot, sw_const(0));
-        }
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-                (int32_t)p->actor_ret_label);
-        return;
-    }
     /* Effectful calls return a success tag followed by the ordinary payload.
      * A cancellation already carries its own (zero) tag. */
     if (p->cur_ret_type >= 0 && p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT &&
@@ -76,6 +56,18 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         has_value = 1;
     }
     int nret = sw_type_nvals(p, p->cur_ret_type);
+    if (p->in_actor_method) {
+        if (has_value && p->types[p->cur_ret_type].kind == SW_T_UNIT)
+            sw_die(line, "actor deinit cannot return a value");
+        if (has_value) {
+            value = sw_convert(p, value, p->cur_ret_type, line);
+            if (value.n != nret) sw_die(line, "actor return has the wrong shape");
+        }
+        for (int i = 0; i < nret; i++)
+            sw_write_slot(p->actor_ret_slots[i], has_value ? value.w[i] : sw_const(0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)p->actor_ret_label);
+        return;
+    }
     int nwb = p->ninout_count;
     if (nret > 1 || nwb > 0) {
         if (nret + nwb > SW_RETBUF_WORDS)
@@ -377,6 +369,7 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
             sw_next(&p->lex);
+            SwLexer binding = p->lex;
             SwPat pat;
             memset(&pat, 0, sizeof(pat));
             int root = sw_parse_pattern(p, &pat);
@@ -389,7 +382,8 @@ void sw_condition_clauses(SwiftParser *p, uint32_t fail_label) {
                 if (annotated >= 0 || pat.nodes[root].kind != 0)
                     sw_die(line, "shorthand optional binding requires a single name");
                 /* Read the outer binding before introducing its unwrapped shadow. */
-                val = sw_read_var(p, sw_var(p, pat.nodes[root].name, line));
+                p->lex = binding;
+                val = sw_primary(p);
             }
             SwVal optval;
             int inner = -1;
@@ -874,6 +868,8 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
     unsigned nargs = 0;
     mi = sw_actor_method_args(p, ac, mi, args, &nargs, mline);
     SwFunc *m = &ac->methods[mi];
+    if (m->ret_type != SW_TYPE_INT)
+        sw_die(mline, "async let requires a nonthrowing Int actor result");
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
     if (p->lex.t.kind == SW_SYM) {
@@ -896,7 +892,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
     sw_write_slot(p->pending_token_slot[sid], sw_const(0));
     sw_write_slot(p->pending_ready_slot[sid], sw_const(0));
     sw_write_slot(p->pending_result_slot[sid], sw_const(0));
-    uint16_t token = sw_actor_next_token(p);
+    uint16_t token = sw_const(sid + 1);
     sw_write_slot(p->pending_token_slot[sid], token);
     uint16_t handle = sw_actor_norm(sw_read_slot(rv->slots[0]), 64, false);
     sw_actor_send_method(p, ac, mi + 1, handle, flat, words, token, mline);
@@ -1212,8 +1208,8 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
             sw_die(p->lex.t.line, "expected else after guard conditions");
         sw_next(&p->lex);
         sw_expect_sym(p, "{");
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "return"))
-            sw_die(p->lex.t.line, "guard else requires a single return statement");
+        if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "return") && strcmp(p->lex.t.text, "throw")))
+            sw_die(p->lex.t.line, "guard else requires a single return or throw statement");
         /* Bindings are visible only on the success path. */
         unsigned bound = p->var_count;
         p->var_count = before;

@@ -1106,7 +1106,7 @@ unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
 uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off,
                                    int method_id, const uint16_t *flat,
                                    unsigned nargs, int line) {
-    uint16_t token = sw_actor_next_token(p);
+    uint16_t token = sw_const(SW_MAX_PENDING + 1);
     sw_actor_send_request(p, mbox_off, method_id, token, flat, nargs, line);
     return sw_actor_await_token(p, token, line);
 }
@@ -1202,14 +1202,18 @@ SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac,
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
     if (ac->ninstances == 0)
         sw_die(line, "actor '%s' has no constructed instances", ac->name);
-    uint16_t token = sw_actor_next_token(p);
+    uint16_t token = sw_const(SW_MAX_PENDING + 1);
     sw_actor_send_method(p, ac, mi + 1, handle, flat, words, token, line);
     uint16_t ret = sw_actor_await_token(p, token, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = m->ret_type;
-    out.n = 1;
+    out.n = sw_type_nvals(p, out.type);
     out.w[0] = ret;
+    for (int i = 1; i < out.n; i++)
+        out.w[i] = sw_actor_recv_int(p, sw_actor_reply_off(p), line);
+    out = sw_effect_result(p, out, p->try_mode, line);
+    if (out.type >= 0) sw_detach_return(p, out.type, &out, line);
     return out;
 }
 

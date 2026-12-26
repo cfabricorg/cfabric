@@ -2482,14 +2482,21 @@ void sw_class_def(SwiftParser *p) {
 static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, SwFunc *f, int line) {
     for (int i = 0; i < f->nparams; i++) {
         if (f->ptypes[i] == SW_TYPE_INT) continue;
-        /* Native actors share the immutable path arena with the caller. */
-        if (p->types[f->ptypes[i]].kind == SW_T_URL && !(g_cf.cli_flags & CLI_VERILOG))
-            continue;
-        sw_die(line, "actor '%s' %s parameters must be Int or native file URLs", ac->name, kind);
+        if (!(g_cf.cli_flags & CLI_VERILOG)) {
+            int type = f->ptypes[i];
+            if (p->types[type].kind == SW_T_URL || type == SW_TYPE_STRING) continue;
+            if (sw_is_optional(p, type)) type = p->types[type].inner;
+            if (p->types[type].kind == SW_T_CALLBACK) continue;
+        }
+        sw_die(line, "actor '%s' %s parameters must be Int or native URLs, strings or callbacks", ac->name, kind);
     }
-    if (f != &ac->init && f->ret_type != SW_TYPE_INT)
-        sw_die(line, "actor '%s' %s return type must be Int in the S5b subset",
-               ac->name, kind);
+    if (f == &ac->init || f->ret_type == SW_TYPE_INT) return;
+    if (!(g_cf.cli_flags & CLI_VERILOG)) {
+        int type = f->ret_type;
+        if (p->types[type].kind == SW_T_EFFECT_RESULT) type = p->types[type].inner;
+        if (type == SW_TYPE_INT || type == SW_TYPE_STRING || p->types[type].kind == SW_T_UNIT) return;
+    }
+    sw_die(line, "actor '%s' %s return type must be Int or native String or Void", ac->name, kind);
 }
 
 
@@ -2658,8 +2665,9 @@ void sw_actor_def(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, 1);
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
+            m->has_result = p->sig_has_result;
             sw_actor_check_sig(p, ac, "method", m, mline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
             m->body_pos = body.pos;

@@ -495,22 +495,9 @@ uint16_t sw_actor_recv_int(SwiftParser *p, uint32_t mbox_off, int line) {
 
 
 
-/* S5d actor protocol: a request is method, token, low/high args..., and a
- * reply is token, low/high result. Tokens are unique per request; the main
- * kernel keeps an eight-entry pending table so replies may arrive and be
- * awaited out of order. */
-uint16_t sw_actor_next_token(SwiftParser *p) {
-    unsigned slot = p->actor_token_slot;
-    uint16_t cur = sw_actor_norm(sw_read_slot(slot), 64, false);
-    uint16_t next = sw_node(OP_ADD, FLAG_PURE, 0, cur, sw_const(1),
-                            WIRE_NONE, 0);
-    next = sw_actor_norm(next, 64, true);
-    sw_write_slot(slot, next);
-    return sw_actor_low32(next);
-}
-
-
-
+/* Each pending slot owns its token until drained, including on loop
+ * reuse. Only one blocking request can be outstanding, so it gets a
+ * separate token. Zero marks an unused slot. */
 void sw_actor_send_request(SwiftParser *p, uint32_t mbox_off,
                                   int method_id, uint16_t token,
                                   const uint16_t *flat, unsigned nargs,
@@ -1239,7 +1226,7 @@ void sw_actor_dispatch_begin(SwiftParser *p) {
 
 
 
-static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
+static SwVal sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
                               SwFunc *f, int line) {
     IPCore *core = p->core;
     unsigned saved_vars = p->var_count;
@@ -1247,12 +1234,17 @@ static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst
     int saved_method = p->in_actor_method;
     int outer = p->type_scope;
     p->type_scope = ac->type_id;
-    unsigned saved_ret_slot = p->actor_ret_slot;
+    unsigned *saved_ret_slots = p->actor_ret_slots;
     uint32_t saved_ret_label = p->actor_ret_label;
     p->var_count = 0;
     p->cur_ret_type = f ? f->ret_type : sw_type_intern(p, SW_T_UNIT, 0, 0);
-    p->actor_ret_slot = sw_new_slot(core);
-    sw_write_slot(p->actor_ret_slot, sw_const(0));
+    SwVal result = {.type = p->cur_ret_type, .n = sw_type_nvals(p, p->cur_ret_type)};
+    unsigned slots[SW_MAX_WIRES];
+    p->actor_ret_slots = slots;
+    for (int i = 0; i < result.n; i++) {
+        slots[i] = sw_new_slot(core);
+        sw_write_slot(slots[i], sw_const(0));
+    }
     p->actor_ret_label = cf_new_label(line);
     p->in_actor_method = 1;
     SwVar *selfv = &p->vars[p->var_count++];
@@ -1279,12 +1271,12 @@ static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst
     sw_emit_return(p, 0, (SwVal){0}, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);
-    uint16_t result = sw_read_slot(p->actor_ret_slot);
+    for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_actor_method = saved_method;
     p->type_scope = outer;
-    p->actor_ret_slot = saved_ret_slot;
+    p->actor_ret_slots = saved_ret_slots;
     p->actor_ret_label = saved_ret_label;
     return result;
 }
@@ -1293,12 +1285,17 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
                                int method_id, SwFunc *f, uint16_t token, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)inst->method_labels[method_id]);
-    uint16_t result = f ? sw_actor_body(p, ac, inst, f, line) : sw_const(0);
+    SwVal result = f ? sw_actor_body(p, ac, inst, f, line) : (SwVal){.n = 1, .w = {sw_const(0)}};
     if (!method_id && ac->deinit_body.line) {
         int throwing = f && p->types[f->ret_type].kind == SW_T_EFFECT_RESULT;
-        sw_write_slot(inst->initialized_slot, throwing ? result : sw_const(1));
+        sw_write_slot(inst->initialized_slot, throwing ? result.w[0] : sw_const(1));
     }
-    sw_actor_send_reply(p, token, result, line);
+    /* Init sends only its status. Pending async let requests stay scalar,
+     * so only a blocking method can have words after its token and result. */
+    sw_actor_send_reply(p, token, result.w[0], line);
+    if (method_id)
+        for (int i = 1; i < result.n; i++)
+            sw_actor_send_int(p, sw_actor_reply_off(p), result.w[i], line);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_loop_label);
 }
@@ -1386,8 +1383,6 @@ void sw_actor_dispatch_end(SwiftParser *p) {
 
 void sw_actor_main_begin(SwiftParser *p) {
     if (sw_actor_total_instances(p) == 0) return;
-    p->actor_token_slot = sw_new_slot(p->core);
-    sw_write_slot(p->actor_token_slot, sw_const(0));
     p->pending_count = 0;
     for (int i = 0; i < SW_MAX_PENDING; i++) {
         p->pending_token_slot[i] = sw_new_slot(p->core);

@@ -330,6 +330,50 @@ print(await log.record("other", value: 7))
         assert r.returncode > 0 and error in r.stderr, r.stderr
 
 
+def check_actor_callbacks():
+    if sys.platform != "darwin":
+        return
+    source = """public actor PmaiCommandHost {
+  /// Runs one command line — `/set effort high`, `/mcp list` — and returns
+  /// what it printed, the way the person would have seen it.
+  public typealias Runner = @Sendable (String) async throws -> String
+
+  public static let shared = PmaiCommandHost()
+
+  private var runner: Runner?
+
+  public init() {}
+  public func count(_ n: Int) -> Int { return n }
+
+  /// The host's runner, or nil to take the tools out of service — used when a
+  /// REPL ends so nothing keeps its commands alive afterwards.
+  public func install(runner: Runner?) {
+    self.runner = runner
+  }
+
+  public func run(_ command: String) async throws -> String {
+    guard let runner else { throw CancellationError() }
+    return try await runner(command)
+  }
+}
+func echo(_ text: String) async throws -> String { return text + "!" }
+let h = PmaiCommandHost.shared
+await h.install(runner: echo)
+async let pending = h.count(42)
+print(try! await h.run("hello"))
+print(await pending)
+await h.install(runner: nil)
+let result = try? await h.run("fail")
+print(result ?? "missing")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "hello!\n42\nmissing\n", (r.stdout, r.stderr)
+    for invalid in (source.replace("try! await h.run", "await h.run"),
+                    source.replace("runner: echo", "runner: 3")):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_shared_actor():
     source = """actor Counter {
     static let shared = Counter()
@@ -2892,6 +2936,7 @@ def run_fast_tier(s2_cases):
     check_generic_field_forward_references()
     check_nested_actor_entries()
     check_generic_actor_methods()
+    check_actor_callbacks()
     check_shared_actor()
     check_actor_deinit()
     check_throwing_actor_init()
@@ -3210,8 +3255,8 @@ def run_fast_tier(s2_cases):
          "requires an array variable"),
         ("[1, 2].append(3)", "requires an array variable"),
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
-        ("actor A { init() {}; func f(_ s: String) -> Int { return s.count } }; print(1)",
-         "actor 'A' method parameters must be Int"),
+        ("actor A { func f() -> String { return \"x\" } }; let a = A(); async let r = a.f()",
+         "async let requires a nonthrowing Int actor result"),
         ("actor A { var s: String??; init() { self.s = nil } }; print(1)",
          "optional String/array fields in actors are not in the S11a subset"),
         ("actor A { var s: String?; init() { self.s = nil } }; print(1)",
