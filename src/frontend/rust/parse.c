@@ -1389,6 +1389,12 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
     int tsid = -1;
     if (!resolve_type_prefix(p, base, span, &tname, &tlen, &tkind, &tsid) ||
         (tkind != RS_TY_STRUCT && tkind != RS_TY_ENUM)) {
+        RsMgResolved item;
+        char err[192] = {0};
+        if (mg_lookup_path(s_parse_module_id, base->segs, base->lens, base->count,
+                           &item, err, sizeof(err)) > 0 && item.kind == RS_MG_ITEM_TRAIT)
+            cf_micro_diag_error_at(span.line, span.col,
+                                   "generic trait dispatch for '%s' is not supported", raw);
         cf_micro_diag_error_at(span.line, span.col,
                                "'%s' is not a generic struct or enum", raw);
     }

@@ -2276,6 +2276,11 @@ def test_const_impl():
         fn main() {}
     """, expect_fail=True)
     assert "safety differs" in error, error
+    err = run_rs("""
+        fn main() -> i32 { Convert::<i32>::convert(42) }
+        trait Convert<T> { fn convert(self) -> T; }
+    """, expect_fail=True)
+    assert "generic trait dispatch" in err, err
     run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
