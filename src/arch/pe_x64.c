@@ -580,6 +580,11 @@ static int pe_export_cmp(const void *ap, const void *bp) {
     return strcmp(((const PeExport *)ap)->name, ((const PeExport *)bp)->name);
 }
 
+static int pe_compare_rva(const void *ap, const void *bp) {
+    uint32_t a = *(const uint32_t *)ap, b = *(const uint32_t *)bp;
+    return (a > b) - (a < b);
+}
+
 /* Windows x64 DLL: one PE image exporting every non-static function/global. */
 int cf_pe_x64_write_dll(const char *path, bool linked) {
     if (!linked) cf_pe_x64_snapshot_tls(0);
@@ -748,19 +753,23 @@ int cf_pe_x64_write_dll(const char *path, bool linked) {
         cf_x64_fixup_get(i, &poff, &kind, &tid);
         if (!(kind == 3 || kind == 5 || kind == 6 || kind == 7 || kind == 8)) continue;
         if (poff + 8 > g_cf.jit_len) continue;
-        uint32_t rva = s_text_rva + poff;
-        bool dup = false;
-        for (uint32_t j = 0; j < nrel; j++) if (rel_locs[j] == rva) { dup = true; break; }
-        if (!dup) rel_locs[nrel++] = rva;
+        rel_locs[nrel++] = s_text_rva + poff;
     }
     if (has_tls) {
         rel_locs[nrel++] = tls_rva + tls_dir_off;
         rel_locs[nrel++] = tls_rva + tls_dir_off + 8u;
         rel_locs[nrel++] = tls_rva + tls_dir_off + 16u;
     }
-    for (uint32_t i = 0; i + 1 < nrel; i++)
-        for (uint32_t j = i + 1; j < nrel; j++)
-            if (rel_locs[j] < rel_locs[i]) { uint32_t t = rel_locs[i]; rel_locs[i] = rel_locs[j]; rel_locs[j] = t; }
+    /* Fixups normally arrive in address order. Sort only on inversion. */
+    for (uint32_t i = 1; i < nrel; i++) {
+        if (rel_locs[i - 1] <= rel_locs[i]) continue;
+        qsort(rel_locs, nrel, sizeof(*rel_locs), pe_compare_rva);
+        break;
+    }
+    uint32_t unique = 0;
+    for (uint32_t i = 0; i < nrel; i++)
+        if (!unique || rel_locs[i] != rel_locs[unique - 1]) rel_locs[unique++] = rel_locs[i];
+    nrel = unique;
     uint32_t reloc_rva = align_up(has_tls ? tls_rva + tls_size : s_data_rva + data_size,
                                   PE_SECTION_ALIGN);
     uint32_t reloc_pages = 0;
