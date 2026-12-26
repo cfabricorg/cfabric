@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentProcessTools.swift:335` stores a `Task<AgentResult, Error>` in `Launch`. |
+| MaiCore | 147 | `AgentPrompts.swift:395` declares the generic static method `resolvedName<Names: Collection>`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -40,11 +40,23 @@ extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan reaches the 27th sorted source file. This measures
+The declaration scan reaches the 30th sorted source file. This measures
 the location of the first error. CFabric has yet to resolve all declarations
-or check the method bodies. In particular, Swift task handles need result
-storage, error propagation, cancellation and lifetime management. The
-existing actor mailbox implementation does not provide general Swift tasks.
+or check the method bodies. The next signature constrains `Names.Element`
+to `String`. Its body uses `contains`, `filter` and Foundation's
+`caseInsensitiveCompare` to distinguish a unique match from an ambiguous one.
+
+The declaration pass accepts the `Task<AgentResult, Error>` field in
+`AgentProcessTools.Launch`. Supported task expressions run immediately.
+Copies of a handle share the result, failure flag and cancellation state.
+Cancellation marks the handle after execution. Interrupting running work
+and reclaiming task storage remain open.
+
+The probe compares both versions of the planning instructions in
+`SystemPrompt` with Apple Swift, including interpolation and replacement.
+Static constants can reference later declarations. The limit is now 512
+constants per compilation unit. CFabric also accepts the `Set<Character>`
+prefixes in `AgentPrompts.swift` for single Unicode scalars.
 
 The probe extracts `PmaiCommandHost` and substitutes `CancellationError()`
 for `PmaiCommandError.noRunner`. It checks installation of an async throwing
