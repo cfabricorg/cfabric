@@ -99,6 +99,11 @@ extern int missing(void) __attribute__((weak));
 int (*volatile ptr)(void) = missing;
 int main(void) { return saved != &optind + 1 || ptr != 0; }
 """)
+    p = run([CF, "--target=x64-macos", "--exe", "-o", exe, src])
+    assert p.returncode == 0 and "ignoring unsupported" not in p.stderr, p.stderr
+    image = exe.read_bytes()
+    assert struct.unpack_from("<I", image, 24)[0] & 0x10000
+    assert b"\x41_missing\0" in image and b"\x40_optind\0" in image
     p = run([CF, "--target=aarch64-macos", "--exe", "-o", exe, src])
     assert p.returncode == 0, p.stderr
     assert struct.unpack_from("<I", exe.read_bytes(), 24)[0] & 0x10000

@@ -21,6 +21,7 @@
 typedef struct {
     char name[CF_IDENT_SIZE];
     uint32_t thunk_off, got_off;
+    bool weak;
 } XmImport;
 
 static XmImport s_imports[XM_MAX_IMPORTS];
@@ -114,7 +115,7 @@ static uint32_t xm_dyld_bind(uint8_t *buf, uint32_t ngot, uint64_t got_base, int
         char sym[CF_IDENT_SIZE + 2];
         snprintf(sym, sizeof(sym), "_%s", xm_macho_spelling(s_imports[i].name));
         *p++ = 0x11; /* SET_DYLIB_ORDINAL_IMM | 1 */
-        *p++ = 0x40; /* SET_SYMBOL_TRAILING_FLAGS_IMM */
+        *p++ = 0x40 | (s_imports[i].weak ? 1 : 0); /* BIND_SYMBOL_FLAGS_WEAK_IMPORT */
         size_t n = strlen(sym) + 1;
         memcpy(p, sym, n);
         p += n;
@@ -319,6 +320,16 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
         if (!name) break;
         xm_add_import(name);
     }
+    bool binds_weak = false;
+    for (uint32_t i = 0; i < g_cf.extern_count; i++) {
+        const ExternFn *ef = &g_cf.externs[i];
+        if (!ef->weak || !strcmp(ef->name, "exit")) continue;
+        int id = xm_find_import(ef->name);
+        if (id >= 0) {
+            s_imports[id].weak = true;
+            binds_weak = true;
+        }
+    }
     xm_add_import("exit");
     uint32_t ngot = s_import_count;
 
@@ -488,7 +499,8 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
         undef_idx[i] = nextdef + i;
         xm_put32(nlist + nlist_len, sx);
         nlist[nlist_len + 4] = 0x01;
-        memset(nlist + nlist_len + 5, 0, 3);
+        nlist[nlist_len + 5] = 0;
+        xm_put16(nlist + nlist_len + 6, s_imports[i].weak ? 0x40 : 0); /* N_WEAK_REF */
         xm_put64(nlist + nlist_len + 8, 0);
         nlist_len += 16;
         xm_put32(indirect + indirect_len, undef_idx[i]);
@@ -685,7 +697,7 @@ static int xm_write_image(const char *path, const char *identifier, CfDwarf *dbg
     xm_put32(file + 16, 12u + (want_uuid ? 1u : 0u) +
                          ((include_debug && dbg) ? 1u : 0u));
     xm_put32(file + 20, actual_cmds);
-    xm_put32(file + 24, 0x00000085u | (ntls ? 0x00800000u : 0u)); /* + MH_HAS_TLV_DESCRIPTORS */
+    xm_put32(file + 24, 0x00000085u | (binds_weak ? 0x10000u : 0u) | (ntls ? 0x00800000u : 0u)); /* + MH_HAS_TLV_DESCRIPTORS */
     xm_put32(file + 28, 0);
 
     if (include_debug && dbg) {

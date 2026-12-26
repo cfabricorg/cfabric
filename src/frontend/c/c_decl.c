@@ -443,7 +443,8 @@ void cf_parse_gnu_attributes(DeclAttributes *attrs) {
             } else if (cf_str_eq(name, CF_STR_LIT("visibility")) && attrs) {
                 attrs->visibility = cf_merge_visibility(attrs->visibility, parse_visibility());
             } else if (cf_str_eq(name, CF_STR_LIT("weak")) &&
-                       ((g_cf.cli_flags & CLI_HOSTED_OBJ) || (cf_target_windows() && cf_link_active()))) {
+                       ((g_cf.cli_flags & CLI_HOSTED_OBJ) || (cf_target_windows() && cf_link_active()) ||
+                        (cf_target_darwin() && g_cf.target_arch == ARCH_X64 && (g_cf.cli_flags & CLI_HOSTED_EXE)))) {
                 if (attrs) attrs->weak = true;
             } else if (cf_str_eq(name, CF_STR_LIT("noinline"))) {
                 if (attrs) attrs->no_inline = true;

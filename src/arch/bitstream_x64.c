@@ -517,16 +517,17 @@ static void x_mov_extern(int dst, ExternFn *ef) {
         return;
     }
     if ((cf_target_windows() || s_image) && !(g_cf.cli_flags & CLI_BARE_METAL)) {
-        if (ef->is_var && !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active()) {
+        if ((ef->is_var || (s_image && cf_target_darwin() && ef->weak)) &&
+            !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !cf_link_active()) {
             if (s_image) {
-                /* External data lives in a GOT slot bound by the image writer;
-                 * load the pointer through RIP-relative addressing. */
+                /* Load weak functions through the GOT too. A thunk would
+                 * give an absent function a non-null address. */
                 rex(true, dst, 0, 0);
                 eb(0x8B);
                 eb((uint8_t)(0x05u | ((dst & 7) << 3)));
                 record_xfix(XFIX_GOT_EXTERN_REL32, (uint32_t)(ef - g_cf.externs));
                 X64Fixup *fx = &s_fixups[s_fix_cnt - 1];
-                fx->extern_is_var = 1;
+                fx->extern_is_var = ef->is_var;
                 snprintf(fx->extern_name, sizeof(fx->extern_name), "%s", ef->name);
                 e32(0);
                 return;
