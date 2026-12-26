@@ -488,6 +488,7 @@ typedef struct RsFn {
     size_t ret_type_param_len;
     bool is_public;
     bool is_unsafe;
+    const char *extern_name;
     RsAttr *attrs;
     RsBlock body;
     RsSpan span;

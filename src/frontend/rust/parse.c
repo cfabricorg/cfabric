@@ -2653,6 +2653,7 @@ static void skip_parser_if_stmt(RsParser *p) {
 }
 
 static void skip_disabled_top_item(RsParser *p) {
+    mextern_prefix(&p->lex);
     (void)munsafe_fn(&p->lex);
     RsTokKind kind = cur(p)->kind;
     if (kind == RS_TOK_MOD) {
@@ -3710,7 +3711,7 @@ static void parse_enum(RsParser *p) {
     push_enum(p->mod, ed);
 }
 
-static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
+static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, bool foreign,
                                  const char *prefix, size_t prefix_len);
 
 static void push_trait(RsModule *mod, RsTraitDef td) {
@@ -4124,7 +4125,7 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
             RsTok ctok = *cur(p);
             advance(p);
             if (cur(p)->kind == RS_TOK_FN || mg_text_eq(cur(p)->text, cur(p)->text_len, "unsafe")) {
-                parse_fn_with_prefix(p, attrs, is_public, tname_ptr, tname_len);
+                parse_fn_with_prefix(p, attrs, is_public, false, tname_ptr, tname_len);
                 continue;
             }
             RsTok cname = expect(p, RS_TOK_ID);
@@ -4151,7 +4152,7 @@ static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len
             });
             continue;
         }
-        parse_fn_with_prefix(p, attrs, is_public, tname_ptr, tname_len);
+        parse_fn_with_prefix(p, attrs, is_public, false, tname_ptr, tname_len);
     }
     expect(p, RS_TOK_RBRACE);
     s_impl_self_name = saved_self_name;
@@ -4294,7 +4295,7 @@ static void resolve_trait_bound(RsTok token, const char **out,
     *out_len = token.text_len;
 }
 
-static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
+static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, bool foreign,
                                  const char *prefix, size_t prefix_len) {
     bool is_unsafe = munsafe_fn(&p->lex);
     RsTok fn_tok = expect(p, RS_TOK_FN);
@@ -4680,6 +4681,16 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public,
         if (a->kind == RS_ATTR_SHOULD_PANIC) fn.is_should_panic = true;
     }
     fn.span = fn_tok.span;
+    if (foreign) {
+        expect(p, RS_TOK_SEMI);
+        if (tp_count)
+            cf_micro_diag_error_at(name.span.line, name.span.col, "generic foreign function");
+        fn.extern_name = mg_arena_copy(&p->mod->arena, name.text, name.text_len);
+        push_fn(p->mod, fn);
+        s_active_fn_tps = saved_fn_tps;
+        s_active_fn_tp_count = saved_fn_tp_count;
+        return;
+    }
     size_t saved_locals = s_parse_local_count;
     for (size_t i = 0; i < param_count && s_parse_local_count < 128; i++) {
         s_parse_locals[s_parse_local_count++] = (RsParseLocal){
@@ -4720,9 +4731,26 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             expect(p, RS_TOK_SEMI);
             continue;
         }
+        mextern_prefix(&p->lex);
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
             memcmp(cur(p)->text, "extern", 6) == 0) {
             advance(p);
+            if (match(p, RS_TOK_STR)) {
+                expect(p, RS_TOK_LBRACE);
+                while (!match(p, RS_TOK_RBRACE)) {
+                    int enabled = 1;
+                    RsAttr *foreign_attrs = parse_attrs(p, &enabled);
+                    (void)mparse_visibility(&p->lex, s_parse_module_id);
+                    bool safe = mforeign_safe(&p->lex);
+                    if (!enabled) {
+                        skip_parser_until_semi(p);
+                        continue;
+                    }
+                    parse_fn_with_prefix(p, foreign_attrs, false, true, NULL, 0);
+                    p->mod->fns[p->mod->fn_count - 1].is_unsafe = !safe;
+                }
+                continue;
+            }
             if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 5 &&
                 memcmp(cur(p)->text, "crate", 5) == 0) {
                 while (cur(p)->kind != RS_TOK_SEMI &&
@@ -4767,7 +4795,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
         if (cur(p)->kind == RS_TOK_CONST) {
             advance(p);
             if (cur(p)->kind == RS_TOK_FN || mg_text_eq(cur(p)->text, cur(p)->text_len, "unsafe")) {
-                parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
+                parse_fn_with_prefix(p, attrs, is_public, false, NULL, 0);
                 continue;
             }
             RsTok cname = expect(p, RS_TOK_ID);
@@ -4852,7 +4880,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             }
             break;
         }
-        parse_fn_with_prefix(p, attrs, is_public, NULL, 0);
+        parse_fn_with_prefix(p, attrs, is_public, false, NULL, 0);
     }
 }
 

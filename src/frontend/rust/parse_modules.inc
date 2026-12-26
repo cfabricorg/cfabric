@@ -371,6 +371,19 @@ static int mskip_attributes(RsLexer *lex, RsTok *path) {
     return enabled;
 }
 
+static void mextern_prefix(RsLexer *lex) {
+    if (!mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return;
+    RsLexer next = *lex;
+    madv(&next);
+    if (mg_text_eq(mcur(&next)->text, mcur(&next)->text_len, "extern")) *lex = next;
+}
+
+static bool mforeign_safe(RsLexer *lex) {
+    bool safe = mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "safe");
+    if (safe || mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) madv(lex);
+    return safe;
+}
+
 static bool munsafe_fn(RsLexer *lex) {
     if (mcur(lex)->kind != RS_TOK_ID ||
         !mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return false;
@@ -728,6 +741,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         RsTok path = {0};
         int attr_enabled = mskip_attributes(&lex, &path);
         unsigned vis = mparse_visibility(&lex, module_id);
+        mextern_prefix(&lex);
         (void)munsafe_fn(&lex);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
@@ -824,6 +838,25 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         }
         if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "extern")) {
             madv(&lex);
+            if (mcur(&lex)->kind == RS_TOK_STR) {
+                RsTok abi = *mcur(&lex);
+                if (!mg_text_eq(abi.text, abi.text_len, "C"))
+                    cf_micro_diag_error_at(abi.span.line, abi.span.col, "unsupported foreign ABI");
+                madv(&lex);
+                mexpect_tok(&lex, RS_TOK_LBRACE, "extern block");
+                while (!mmatch(&lex, RS_TOK_RBRACE)) {
+                    int enabled = mskip_attributes(&lex, NULL);
+                    unsigned access = mparse_visibility(&lex, module_id);
+                    (void)mforeign_safe(&lex);
+                    mexpect_tok(&lex, RS_TOK_FN, "foreign function");
+                    RsTok name = mexpect_tok(&lex, RS_TOK_ID, "foreign function name");
+                    if (enabled)
+                        mg_add_decl(mod, module_id, name.text, name.text_len,
+                                    RS_MG_ITEM_FN, access, name.span.line, name.span.col, -1);
+                    mskip_to_semi(&lex);
+                }
+                continue;
+            }
             if (mcur(&lex)->kind == RS_TOK_ID &&
                 mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "crate")) {
                 madv(&lex);

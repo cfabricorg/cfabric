@@ -58,6 +58,29 @@ static void declare_function(Lower *l, const RsFn *fn, const char *path) {
     }
 }
 
+static unsigned declare_foreign(Lower *l, const RsFn *fn) {
+    Type ret = type(fn->ret_type, fn->ret_struct_id);
+    if ((g_cf.cli_flags & CLI_VERILOG) || indirect_result(l, ret) ||
+        fn->param_count > MAX_CALL_ARGS)
+        cf_micro_diag_error_at(fn->span.line, fn->span.col, "unsupported C function signature");
+    if (g_cf.extern_count == MAX_EXTERNS ||
+        strlen(fn->extern_name) >= sizeof(g_cf.externs[0].name))
+        cf_micro_diag_error_at(fn->span.line, fn->span.col, "foreign symbol limit exceeded");
+    unsigned id = g_cf.extern_count++;
+    ExternFn *e = &g_cf.externs[id];
+    *e = (ExternFn){.num_params = fn->param_count,
+                    .param_offset = cf_reserve_param_types(fn->param_count),
+                    .ret_type = abi_type(ret)};
+    strcpy(e->name, fn->extern_name);
+    for (size_t i = 0; i < fn->param_count; i++) {
+        Type t = param_type(&fn->params[i]);
+        if (fn->params[i].is_ref || pair(t) || record(l, t))
+            cf_micro_diag_error_at(fn->span.line, fn->span.col, "expected scalar C argument");
+        g_cf.param_types[e->param_offset + i] = abi_type(t);
+    }
+    return id;
+}
+
 static int runtime_strcmp(void) {
     for (unsigned i = 0; i < g_cf.extern_count; i++)
         if (!strcmp(g_cf.externs[i].name, "strcmp")) return (int)i;
@@ -135,7 +158,8 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
             if (pair(t)) argv[n++] = v.hi;
         }
     }
-    Wire w = call(l, false, fn - l->mod->fns, dest == WIRE_NONE ? ret : scalar(RS_TY_VOID), argv, n);
+    Wire w = call(l, fn->extern_name != NULL, l->function_ids[fn - l->mod->fns],
+                  dest == WIRE_NONE ? ret : scalar(RS_TY_VOID), argv, n);
     if (dest != WIRE_NONE) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
     return value(ret, fp(ret) ? w : narrow(ret, w));

@@ -46,6 +46,7 @@ typedef struct {
     IPCore *core;
     Layout *records, *tuples, *enums;
     int *drops;
+    unsigned *function_ids;
     bool *evaluating;
     Binding locals[256];
     unsigned count;
@@ -406,7 +407,7 @@ static void assignment(Lower *l, const RsStmt *s) {
                         if (dret.kind == RS_TY_SLICE) {
                             Wire dst = frame(l, dret);
                             Wire args[2] = { dst, offset(addr, off) };
-                            call(l, false, dcid, scalar(RS_TY_VOID), args, 2);
+                            call(l, false, l->function_ids[dcid], scalar(RS_TY_VOID), args, 2);
                             Value sl = fetch(l, dret, dst, 0);
                             addr = sl.w;
                             off = 0;
@@ -592,7 +593,7 @@ static Value block(Lower *l, const RsBlock *b, Type expected) {
 
 static void lower_function(Lower *l, unsigned id) {
     const RsFn *fn = &l->mod->fns[id];
-    IPCore *c = &g_cf.cores[id];
+    IPCore *c = &g_cf.cores[l->function_ids[id]];
     l->fn = fn;
     l->core = c;
     l->span = fn->span;
@@ -636,6 +637,7 @@ static void lower_function(Lower *l, unsigned id) {
 void rs_lower_module(RsModule *mod, const char *path) {
     if (mod->fn_count > MAX_CORES) cf_die(0, "rust: too many functions");
     Lower l = {.mod = mod};
+    l.function_ids = rs_alloc(&mod->arena, mod->fn_count * sizeof(unsigned));
     l.records = rs_alloc(&mod->arena, mod->struct_count * sizeof(Layout));
     l.tuples = rs_alloc(&mod->arena, mod->tuple_count * sizeof(Layout));
     l.enums = rs_alloc(&mod->arena, mod->enum_count * sizeof(Layout));
@@ -648,12 +650,18 @@ void rs_lower_module(RsModule *mod, const char *path) {
     }
     for (size_t i = 0; i < mod->fn_count; i++) {
         const RsFn *fn = &mod->fns[i];
+        if (fn->extern_name) {
+            l.function_ids[i] = declare_foreign(&l, fn);
+            continue;
+        }
+        l.function_ids[i] = g_cf.core_count;
         declare_function(&l, fn, path);
         if (fn->name_len > 6 && !memcmp(fn->name + fn->name_len - 6, "__drop", 6) &&
             fn->param_count == 1 && fn->params[0].is_ref && fn->params[0].type == RS_TY_STRUCT)
-            l.drops[fn->params[0].struct_id] = i;
+            l.drops[fn->params[0].struct_id] = l.function_ids[i];
     }
-    for (size_t i = 0; i < mod->fn_count; i++) lower_function(&l, i);
+    for (size_t i = 0; i < mod->fn_count; i++)
+        if (!mod->fns[i].extern_name) lower_function(&l, i);
     if (mod->test_mode) {
         unsigned id = g_cf.core_count++;
         if (id >= MAX_CORES) cf_die(0, "rust: too many functions");
@@ -734,7 +742,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
             Wire eq = call(&l, true, strcmp_id, scalar(RS_TY_I32), dargs, 2);
             unsigned next_lbl = label();
             branch(OP_BRNZ, eq, next_lbl);
-            call(&l, false, (int)i, scalar(RS_TY_VOID), NULL, 0);
+            call(&l, false, l.function_ids[i], scalar(RS_TY_VOID), NULL, 0);
             return_value(&l, value(scalar(RS_TY_I32), num(0)));
             mark(next_lbl);
         }

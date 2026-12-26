@@ -1532,6 +1532,18 @@ def test_env_macro():
 
 def test_cfg_skip_and_extern_crate():
     run_rs("""
+        mod ffi {
+            unsafe extern "C" { pub(crate) safe fn abs(x: i32) -> i32; }
+        }
+        fn answer() -> i32 { ffi::abs(-42) }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    err = run_rs("""
+        unsafe extern "C" { fn abs(x: i32) -> i32; }
+        fn main() -> i32 { abs(0) }
+    """, expect_fail=True)
+    assert "requires an unsafe block" in err, err
+    run_rs("""
         const unsafe fn answer() -> i32 { 42 }
         unsafe fn wrapper() -> i32 { answer() }
         fn main() -> i32 {
