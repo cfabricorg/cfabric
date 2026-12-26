@@ -1,5 +1,6 @@
 #include "internal.h"
 #include "cfabric_ir.h"
+#include "range_update.h"
 #include "diag.h"
 #include <limits.h>
 
@@ -488,6 +489,20 @@ static void let_statement(Lower *l, const RsStmt *s) {
     bind(l, b, true, e != NULL);
 }
 
+static bool fold_integer_range(Lower *l, const RsBlock *body, uint32_t begin, Wire counter,
+                               Wire first, Wire last) {
+    if (body->count != 1 || body->tail || body->items[0]->kind != RS_STMT_ASSIGN) return false;
+    int acc = cf_ir_range_accumulator(begin, counter);
+    if (acc < 0) return false;
+    Binding b = l->locals[body->items[0]->binding];
+    if (!b.slots || b.value.w != acc || (b.value.type.kind != RS_TY_I64 && b.value.type.kind != RS_TY_U64))
+        return false;
+    Wire result = cf_ir_fold_range_update(begin, acc, counter, first, last, OP_NOP, WIRE_NONE);
+    if (result == WIRE_NONE) return false;
+    write_slot(acc, result);
+    return true;
+}
+
 static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
     Type t = scalar(RS_TY_I64);
     Value start = typed_expr(l, s->u.for_s.start, t);
@@ -503,7 +518,13 @@ static void for_loop(Lower *l, const RsStmt *s, Loop *loop) {
         Wire stop = cmp(s->u.for_s.inclusive ? CC_GT : CC_GE, get(i).w, end.w);
         branch(OP_BRNZ, stop, loop->end);
         loop->next = label();
+        uint32_t begin = g_cf.node_count;
         block(l, &s->u.for_s.body, scalar(RS_TY_VOID));
+        if (lanes == 1 && !s->u.for_s.inclusive &&
+            fold_integer_range(l, &s->u.for_s.body, begin, i.value.w, start.w, end.w)) {
+            l->count = loop->base;
+            return;
+        }
         mark(loop->next);
         Wire current = get(i).w;
         if (s->u.for_s.inclusive) branch(OP_BRNZ, cmp(CC_EQ, current, end.w), loop->end);

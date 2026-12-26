@@ -1,6 +1,7 @@
 #include "frontend/frontend.h"
 #include "policy.h"
 #include "cfabric_ir.h"
+#include "range_update.h"
 #include "cf_vec.h"
 #include "cbridge.h"
 #include "lexer.h"
@@ -15422,54 +15423,20 @@ static bool range_map_update(VParser *p, VLexer body) {
  * each addition or once after multiplying by the trip count. */
 static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t slots,
                               uint16_t counter, VValue first, VValue last) {
-    if (g_cf.no_opt || g_cf.cli_no_opt || (g_cf.cli_flags & (CLI_OVERFLOW | CLI_VERILOG)) ||
-        g_cf.node_count < begin + 3 || cf_safe_getenv("CF_NO_OPT")) return false;
-    const Node *store = &g_cf.nodes[g_cf.node_count - 1];
-    if (store->op != OP_FFLOP_WR || store->imm == counter) return false;
+    int slot = cf_ir_range_accumulator(begin, counter);
+    if (slot < 0) return false;
     int acc = p->local;
-    while (acc >= 0 && acc != store->imm) acc = p->locals[acc].previous;
+    while (acc >= 0 && acc != slot) acc = p->locals[acc].previous;
     if (acc < 0) return false;
     const VLocal *local = &p->locals[acc];
     VType type = local->type;
     if (!local->mutable || local->scalar_offset || local->element_ref || local->shared ||
         (type != VT_INT && type != VT_I32 && type != VT_U32 && type != VT_I64 && type != VT_USIZE)) return false;
 
-    uint32_t update = g_cf.node_count - 2;
-    if (store->in0 != update) return false;
-    if (integer_width(type) == 32) {
-        const Node *n = &g_cf.nodes[update];
-        if (n->op != (type == VT_U32 ? OP_UXTW : OP_SXTW) || n->in0 != update - 1) return false;
-        update--;
-    }
-    Node arithmetic = g_cf.nodes[update];
-    /* Compound assignment evaluates the RHS before reading the destination. */
-    if ((arithmetic.op != OP_ADD && arithmetic.op != OP_SUB) || arithmetic.in0 < begin ||
-        arithmetic.in0 != update - 1 || arithmetic.in1 >= arithmetic.in0) return false;
-    const Node *left = &g_cf.nodes[arithmetic.in0];
-    if (left->op != OP_FFLOP_RD || left->imm != acc) return false;
-
-    bool series = false;
-    bool map = range_map_update(p, body);
-    for (uint32_t i = begin; i < arithmetic.in0; i++) {
-        const Node *n = &g_cf.nodes[i];
-        if (n->op == OP_FFLOP_RD && n->imm == acc) return false;
-        if (n->op == OP_FFLOP_RD && n->imm == counter) {
-            /* The counter must be the entire RHS, never a key or subexpression. */
-            if (i != arithmetic.in1 || (g_cf.target_arch != ARCH_ARM64 &&
-                g_cf.target_arch != ARCH_X64 && g_cf.target_arch != ARCH_RV64)) return false;
-            series = true;
-        }
-        if (n->flags & FLAG_PURE) continue;
-        if (!map) return false;
-        if (n->op == OP_FFLOP_WR && n->imm >= slots) continue;
-        if (n->op == OP_LABEL || n->op == OP_JMP || n->op == OP_BRNZ || n->op == OP_BRZ || n->op == OP_ARG) continue;
-        if (n->op == OP_EXTERN_CALL && !strcmp(g_cf.externs[n->imm].name, "strcmp")) continue;
-        return false;
-    }
-
-    g_cf.node_count = update;
-    uint16_t delta = cf_ir_integer_range_delta(first.wire, last.wire, series ? WIRE_NONE : arithmetic.in1);
-    uint16_t result = op(p, arithmetic.op, arithmetic.in0, delta);
+    uint8_t extension = integer_width(type) == 32 ? (type == VT_U32 ? OP_UXTW : OP_SXTW) : OP_NOP;
+    uint16_t result = cf_ir_fold_range_update(begin, acc, counter, first.wire, last.wire, extension,
+                                               range_map_update(p, body) ? slots : WIRE_NONE);
+    if (result == WIRE_NONE) return false;
     write_slot(p, acc, normalize_register(p, (VValue){.type = type, .wire = result}));
     return true;
 }
