@@ -8,7 +8,7 @@ dependency inspection, source archives, and binary installation.
 Build it standalone:
 
 ```sh
-cc -std=c99 -O2 tools/cfpkg/*.c -o cfpkg
+cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 ./cfpkg --version
 ```
 
@@ -312,6 +312,7 @@ During development, keep a build running in the foreground:
 ```sh
 cfpkg build --watch
 cfpkg b -r --watch
+cfpkg build -nf c,ts --watch -j4  # CFabric repository, native cc
 cfpkg build --workspace --watch
 ```
 
@@ -327,15 +328,21 @@ A compilation error leaves the watcher running; press Ctrl-C to stop.
 
 The watcher deliberately uses the same conservative package-tree inputs as
 the build cache rather than attempting to infer language-specific imports.
-Generated `target/` and `cfpkg.lock` entries at package roots and all
+Generated `target/`, `compile_commands.json` and `cfpkg.lock` entries at package roots and all
 `.git/` entries are ignored, but source directories such as `src/target/`
 are still tracked. Directory symlinks are not traversed, but explicitly
 declared source and build-script paths are tracked. Other arbitrary inputs
 outside these trees must be declared by build scripts; the compiler does
-not expose a complete imported-file list to cfpkg. External toolchains (Cargo, Make, configure, Meson and CMake)
-are not supported in watch mode because their inputs and generated outputs
-are owned by those tools. A Cargo manifest can still be built in watch mode
-with an explicit `--cfabric` override.
+not expose a complete imported-file list to cfpkg.
+
+The same `build --watch` command works for every language provider, native
+`cc`, Cargo, Make, configure, Meson and CMake. Each rebuild rereads the manifest
+and keeps the original build options. Normal target and toolchain limits still
+apply. For native builds, keep generated files in `target/` to avoid extra
+polls. For Make, configure, Meson and CMake, cfpkg takes a fresh tree snapshot
+after the tool finishes so in-tree outputs do not cause a rebuild loop.
+Edits made during those builds to files outside the declared source and
+build-script paths may need a second save.
 
 ## Lockfile and cache
 

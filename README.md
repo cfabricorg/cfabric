@@ -72,7 +72,7 @@ Markdown, GNU Info, JSON and the terminal browser, or the
 Build CFabric itself with the standalone C99 package tool and a host compiler.
 
 ```sh
-cc -std=c99 -O2 tools/cfpkg/*.c -o cfpkg
+cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 ./cfpkg build -j
 ./cfpkg run -- --version
 ```

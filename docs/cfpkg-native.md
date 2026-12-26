@@ -10,7 +10,7 @@ On macOS or Linux, start with a C99 compiler, an archiver, a POSIX shell and
 sed. Run these commands at the repository root.
 
 ```sh
-cc -std=c99 -O2 tools/cfpkg/*.c -o cfpkg
+cc -std=c99 -O2 tools/cfpkg/*.c src/lsp/json.c -o cfpkg
 ./cfpkg build -j --compile-commands
 ./cfpkg run -- --version
 ./cfpkg tasks
@@ -24,6 +24,34 @@ Binaries go in `target/host/dev/bin` and libraries in `target/host/dev/lib`.
 The docs task writes `target/host/dev/docs/index.html`. The test task needs
 Python 3 and runs the cfpkg suites. The Makefile still provides the full
 compiler test matrix, benchmarks, demos and specialized build variants.
+
+## Choose CFabric frontends
+
+Both `make` and `cfpkg build` build the full compiler by default. The
+[features in cfabric.toml](../cfabric.toml) control which frontend source
+files and compile-time switches the native builder uses. For example, these
+commands build C and TypeScript with checked C and the legacy micro-languages
+disabled.
+
+```sh
+make FRONTENDS="c ts" CHECKED_C=0 LEGACY_MICRO=0
+./cfpkg build -j -nf c,ts
+```
+
+Use `-nf` to replace the defaults, or `--no-features` to subtract from them.
+
+```sh
+./cfpkg build -nf lua --bin cfabric
+./cfpkg build -nf c,checked-c,legacy-micro -j4
+./cfpkg build --no-features rust,python
+./cfpkg build -nf c,ts --watch -j4
+```
+
+Available frontends are `c`, `fab`, `vala`, `v`, `ts`, `lua`, `tforth`, `lisp`,
+`swift`, `rust`, `python`, `holyc` and `miniperl`. Fab, Typed Forth, Lisp,
+Swift, `checked-c` and `legacy-micro` automatically select C. Explicitly
+disabling a required feature is an error. With `-nf`, enable `checked-c`
+and `legacy-micro` individually if desired. The latter includes hosted Wren.
 
 ## Declare targets
 
@@ -76,8 +104,8 @@ ldflags = ["-fsanitize=address"]
   resulting flags as compiler and linker arguments. CFabric's own provider
   uses its built-in reader instead.
 - Native cc builds work within one project. Use local targets and source
-  groups for this graph. Workspace selection, package path dependencies
-  and watch mode belong to the CFabric provider.
+  groups for this graph. Workspace selection and package path dependencies
+  belong to the CFabric provider.
 
 ## Select native features
 
@@ -128,10 +156,18 @@ Feature tables accept `enables` for nested features and `flags`, `includes`,
 Options apply once in manifest order after `[build]`. A source group with
 `feature` contributes its sources and exclusions only while enabled.
 
+A feature table can use `requires = ["core"]` for dependencies that cannot
+be explicitly disabled, and `macro = "WITH_TERMINAL"` to define a switch as
+1 when enabled or 0 when disabled. In a source group,
+`[group.core.feature-sources]` maps feature names to arrays of source paths
+or globs. At least one listed feature must be active. Disabled entries also
+exclude matching files from broader globs in the same target.
+
 ## Build and inspect
 
 | Command | Effect |
 | --- | --- |
+| `cfpkg build --watch` | [Rebuild on edits](cfpkg.md#watch-mode), keeping the selected options. |
 | `cfpkg build -j8` | Run up to eight jobs. Bare `-j` uses the CPU count. |
 | `cfpkg build --bin demo` | Build only demo and its prerequisites. |
 | `cfpkg build --lib` | Build the library targets. |
