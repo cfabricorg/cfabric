@@ -3247,6 +3247,7 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             (id.text_len == 8 && memcmp(id.text, "cfg_attr", 8) == 0) ||
             (id.text_len == 10 && memcmp(id.text, "deprecated", 10) == 0) ||
             (id.text_len == 12 && memcmp(id.text, "macro_export", 12) == 0) ||
+            (id.text_len == 4 && memcmp(id.text, "path", 4) == 0) ||
             (id.text_len == 4 && memcmp(id.text, "repr", 4) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "derive", 6) == 0);
         if (skip_attr) {
@@ -5010,7 +5011,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena) {
         if (p[0] == '#' && p[1] == '[') {
             RsLexer attrs;
             rs_lex_init(&attrs, p);
-            enabled = mskip_attributes(&attrs);
+            enabled = mskip_attributes(&attrs, NULL);
             p += mcur(&attrs)->span.pos;
         }
         const char *decl = macro_decl_name(p);

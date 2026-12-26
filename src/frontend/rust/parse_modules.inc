@@ -329,7 +329,7 @@ static void mskip_braces(RsLexer *lex);
 static void mskip_to_semi(RsLexer *lex);
 static void mskip_item(RsLexer *lex);
 
-static int mskip_attributes(RsLexer *lex) {
+static int mskip_attributes(RsLexer *lex, RsTok *path) {
     int enabled = 1;
     while (mcur(lex)->kind == RS_TOK_HASH) {
         madv(lex);
@@ -356,6 +356,12 @@ static int mskip_attributes(RsLexer *lex) {
             if (depth > 0 && count < sizeof(toks) / sizeof(toks[0]))
                 toks[count++] = *mcur(lex);
             madv(lex);
+        }
+        if (path && count && mg_text_eq(toks[0].text, toks[0].text_len, "path")) {
+            if (count != 3 || toks[1].kind != RS_TOK_EQ || toks[2].kind != RS_TOK_STR)
+                cf_micro_diag_error_at(toks[0].span.line, toks[0].span.col,
+                                       "expected #[path = \"file.rs\"]");
+            *path = toks[2];
         }
         if (count >= 2 && toks[0].kind == RS_TOK_ID &&
             mg_text_eq(toks[0].text, toks[0].text_len, "cfg")) {
@@ -589,35 +595,39 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
 }
 
 static void mg_scan_handle_mod(RsModule *mod, RsLexer *lex, int module,
-                               unsigned vis, RsTok name) {
+                               unsigned vis, RsTok name, RsTok path) {
     RsMgModule *parent = &s_mg.modules[module];
-    char *child_dir = mg_path_join(&mod->arena, parent->dir, name.text,
-                                   name.text_len);
+    const char *base = parent->dir;
+    /* In an out-of-line module the attribute is relative to the file,
+     * whereas inline modules introduce their own directory. */
+    if (path.text && parent->parent >= 0 &&
+        parent->path != s_mg.modules[parent->parent].path)
+        base = mg_path_dirname(&mod->arena, parent->path);
+    char *child_dir = path.text
+        ? (path.text[0] == '/' ? mg_arena_copy(&mod->arena, path.text, path.text_len)
+                              : mg_path_join(&mod->arena, base, path.text, path.text_len))
+        : mg_path_join(&mod->arena, base, name.text, name.text_len);
     if (mmatch(lex, RS_TOK_SEMI)) {
-        char *candidate_a = mg_path_join(&mod->arena, parent->dir, name.text,
-                                         name.text_len);
-        size_t len = strlen(candidate_a);
-        char *candidate = (char *)rs_alloc(&mod->arena, len + 4);
-        memcpy(candidate, candidate_a, len);
-        memcpy(candidate + len, ".rs", 4);
+        char *candidate = child_dir;
+        if (!path.text) {
+            size_t len = strlen(child_dir);
+            candidate = rs_alloc(&mod->arena, len + 4);
+            memcpy(candidate, child_dir, len);
+            memcpy(candidate + len, ".rs", 4);
+        }
         int ok = 0;
         char *source = mg_read_file(&mod->arena, candidate, name.span.line,
                                     name.span.col, "module file", &ok);
-        if (!ok) {
-            /* Try <dir>/<name>/mod.rs */
-            const char suffix[] = "/mod.rs";
-            char *modrs = (char *)rs_alloc(&mod->arena, strlen(child_dir) +
-                                                      strlen(suffix) + 1);
-            strcpy(modrs, child_dir);
-            strcat(modrs, suffix);
+        if (!ok && !path.text) {
+            char *modrs = mg_path_join(&mod->arena, child_dir, "mod.rs", 6);
             source = mg_read_file(&mod->arena, modrs, name.span.line,
                                   name.span.col, "module file", &ok);
-            if (!ok)
-                cf_micro_diag_error_at(name.span.line, name.span.col,
-                                       "cannot open module file '%.*s.rs'",
-                                       (int)name.text_len, name.text);
-            candidate = modrs;
+            if (ok) candidate = modrs;
         }
+        if (!ok)
+            cf_micro_diag_error_at(name.span.line, name.span.col,
+                                   "cannot open module file '%s'", candidate);
+        if (path.text) child_dir = mg_path_dirname(&mod->arena, candidate);
         const char *expanded = expand_macro_rules(source, &mod->arena);
         int child = mg_new_module(mod, module, parent->crate, name.text,
                                   name.text_len, child_dir, candidate, expanded,
@@ -694,7 +704,8 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     RsLexer lex;
     rs_lex_init(&lex, module->source);
     while (mcur(&lex)->kind != RS_TOK_EOF) {
-        int attr_enabled = mskip_attributes(&lex);
+        RsTok path = {0};
+        int attr_enabled = mskip_attributes(&lex, &path);
         unsigned vis = mparse_visibility(&lex);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
@@ -786,7 +797,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         if (tok.kind == RS_TOK_MOD) {
             madv(&lex);
             RsTok name = mexpect_tok(&lex, RS_TOK_ID, "module name");
-            mg_scan_handle_mod(mod, &lex, module_id, vis, name);
+            mg_scan_handle_mod(mod, &lex, module_id, vis, name, path);
             continue;
         }
         if (tok.kind == RS_TOK_ID && mg_text_eq(tok.text, tok.text_len, "extern")) {
