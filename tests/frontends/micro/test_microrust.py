@@ -1022,6 +1022,16 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! text { (#[doc = $line:literal]) => { $line }; }
+        fn main() -> i32 {
+            let line = text!(
+                ///message
+            );
+            assert!(line == "message");
+            0
+        }
+    """)
+    run_rs("""
         mod types { pub struct Entry { v: i32 } }
         struct Pair<A, B> { a: A, b: B }
         macro_rules! count { ($($t:ty),+) => { 0 $( + core::mem::size_of::<$t>() )+ }; }

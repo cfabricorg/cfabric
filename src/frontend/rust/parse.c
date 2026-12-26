@@ -5114,12 +5114,20 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     p = macro_space(p + 1);
     if (*p != '[') return false;
     p = macro_space(p + 1);
+    bool literal = false;
+    if (!strncmp(p, "doc", 3)) {
+        p = macro_space(p + 3);
+        if (*p != '=') return false;
+        p = macro_space(p + 1);
+        literal = true;
+    }
     if (*p != '$') return false;
     const char *name = ++p;
     p = macro_ident_end(p);
     size_t n = (size_t)(p - name);
-    if (!n || strncmp(p, ":meta", 5)) return false;
-    p = macro_space(p + 5);
+    const char *suffix = literal ? ":literal" : ":meta";
+    if (!n || strncmp(p, suffix, strlen(suffix))) return false;
+    p = macro_space(p + strlen(suffix));
     if (p >= stop || *p != ']') return false;
     const char *start = *cursor + 3;
     const char *end = start + strcspn(start, "\r\n");
@@ -5132,6 +5140,7 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
         *out++ = *q;
     }
     *out++ = '"';
+    if (literal) value += 6; /* omit the doc = prefix */
     row->bindings[row->count++] = (MacroBinding){name, value, n, (size_t)(out - value)};
     *cursor = end;
     *pattern = p + 1;
