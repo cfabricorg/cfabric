@@ -13,7 +13,7 @@ ROOT = HERE.parents[1]
 CF = ROOT / "cfabric"
 CASES = [
     ROOT / "examples/lua/weighted.lua",
-    *(HERE / (name + ".lua") for name in ("series", "recursive", "tables", "fractal")),
+    *(HERE / (name + ".lua") for name in ("series", "recursive", "calls", "tables", "fractal")),
 ]
 ROUNDS = 15
 WARMUPS = 2

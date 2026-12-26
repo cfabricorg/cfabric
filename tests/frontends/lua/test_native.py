@@ -8,6 +8,13 @@ ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / "cfabric"
 ORACLE = shutil.which("luajit")
 CASES = {
+    "recursive_calls": ("""
+        local function walk(n,k)
+            if n <= 0 then return k*k end
+            return walk(n-1,k+1) + walk(n-1,k-1)
+        end
+        print(walk(0,3),walk(1,2),walk(8,1))
+    """, "9\t10\t2304\n"),
     "memo_ranges": ("""
         local function tree(n)
             if n < 60 then return n end
