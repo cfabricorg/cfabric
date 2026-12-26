@@ -2057,6 +2057,26 @@ def test_default_parameters():
         run("--lang=ts", "-e", source, expected=1, error=error)
 
 
+def test_missing_string_result():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "settings.ts").write_text("""
+            function read(env: Record<string, string>, name: string): string {
+                return env[name];
+            }
+            export function setting(name: string): string {
+                const value = read({key: "found"}, name);
+                return value === undefined ? "missing" : value;
+            }
+        """)
+        src = root / "main.ts"
+        src.write_text("""
+            import {setting} from "./settings";
+            console.log(setting("key"), setting("absent"));
+        """)
+        run(src, stdout="found missing\n")
+
+
 def test_source_imports():
     run("--lang=ts", "-e", """
         type Op = {kind: "number", value: number} | {kind: "text", value: string};
@@ -5288,6 +5308,7 @@ if __name__ == "__main__":
         test_loops()
         test_default_parameters()
         test_rest_parameters()
+        test_missing_string_result()
         test_source_imports()
         test_default_imports()
         test_namespace_imports()

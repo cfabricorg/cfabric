@@ -144,6 +144,17 @@ static void register_function(TsParser *p, bool exported, bool is_default, bool 
     TsToken name = anonymous ? fallback : name_token(p);
     uint32_t id = register_callable(p, name, 0, async || generator || p->file || files[p->file].wrapped, -1);
     g_cf.cores[id].py_export = exported;
+    /* Private helpers in imported modules have no external ABI. Keep a
+     * string result boxed when a structural input can yield undefined
+     * (e.g. a missing dictionary key with strictNullChecks disabled). */
+    IPCore *core = &g_cf.cores[id];
+    if (!exported && p->file && core->ret_type.base == TS_TYPE_STRING) {
+        for (unsigned i = 0; i < core->num_params; i++)
+            if (g_cf.param_types[core->param_offset+i].base == TS_TYPE_ANY) {
+                core->ret_type = abi_type(TS_TYPE_ANY);
+                break;
+            }
+    }
     if (generator) mark_generator(id, name.line);
     if (async) mark_async(p, id, name.line);
     if (!anonymous) bind_name(p, name, TS_FUNC, id, exported && !is_default);
