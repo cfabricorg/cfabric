@@ -280,6 +280,25 @@ print(job ?? -1)
 def check_json_encoder():
     if sys.platform != "darwin":
         return
+    optional = """import Foundation
+struct Row: Encodable {
+    let first: String?
+    let count: Int?
+    let active: Bool?
+}
+let item = Row(first: nil, count: 0, active: false)
+let data = try JSONEncoder().encode(item)
+for byte in data { print(byte) }
+"""
+    for source, expected in (
+        (optional, {"count": 0, "active": False}),
+        (optional.replace("count: 0, active: false", "count: nil, active: nil"), {}),
+        (optional.replace("first: nil", 'first: "hi"'), {"first": "hi", "count": 0, "active": False}),
+        (optional.replace("let item = Row(first: nil, count: 0, active: false)", "let item: String? = nil"), None),
+    ):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert json.loads(bytes(map(int, r.stdout.splitlines()))) == expected, r.stdout
     strings = r"""import Foundation
 struct Row: Codable { let title: String; let text: String }
 let item = Row(title: "hello", text: "a\n\t\"b\\c\0!")

@@ -5,6 +5,10 @@
 static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *chars, int line) {
     SwType t = p->types[type];
     switch (t.kind) {
+    case SW_T_OPTIONAL: {
+        int inner = json_capacity(p, t.inner, words + 1, chars, line);
+        return inner < 4 ? 4 : inner;
+    }
     case SW_T_STRING:
         *chars = sw_node(OP_ADD, FLAG_PURE, 0, *chars, words[1], WIRE_NONE, 0);
         return 2;
@@ -100,13 +104,53 @@ static void json_string(SwiftParser *p, SwVal *data, SwVal v, int line) {
 
 static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
     SwType t = p->types[v.type];
+    if (t.kind == SW_T_OPTIONAL) {
+        unsigned pos = sw_new_slot(p->core);
+        uint32_t none = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, none);
+        SwVal payload = {.type = t.inner, .n = v.n - 1};
+        for (int j = 0; j < payload.n; j++) payload.w[j] = v.w[j + 1];
+        uint16_t start = data->w[1];
+        json_write(p, data, payload, line);
+        sw_write_slot(pos, data->w[1]);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, none);
+        data->w[1] = start;
+        json_text(p, data, "null", line);
+        sw_write_slot(pos, data->w[1]);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        data->w[1] = sw_read_slot(pos);
+        return;
+    }
     if (t.kind == SW_T_STRUCT) {
         SwStruct *sd = &p->structs[t.ref];
         json_text(p, data, "{", line);
-        int emitted = 0;
+        uint16_t start = data->w[1];
+        int emitted = 0, definite = 0;
         for (int i = 0; i < sd->nfields; i++) {
             if (sd->coding_keys && sd->key_index[i] < 0) continue;
-            if (emitted++) json_text(p, data, ",", line);
+            int ft = sd->fields[i].type, offset = sd->field_off[i];
+            int omit_nil = sw_is_optional(p, ft);
+            unsigned pos = 0;
+            uint32_t skip = 0;
+            if (omit_nil) {
+                pos = sw_new_slot(p->core);
+                skip = cf_new_label(line);
+                sw_write_slot(pos, data->w[1]);
+                sw_node(OP_BRZ, 0, 0, v.w[offset], WIRE_NONE, WIRE_NONE, skip);
+                ft = p->types[ft].inner;
+                offset++;
+            }
+            if (definite) json_text(p, data, ",", line);
+            else if (emitted) {
+                /* Until a required field is written the object may still be empty. */
+                uint16_t empty = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                         data->w[1], start, WIRE_NONE, 0);
+                json_text(p, data, ",", line);
+                data->w[1] = sw_node(OP_MUX, FLAG_PURE, 0, start, data->w[1], empty, 0);
+            }
+            emitted++;
+            if (!omit_nil) definite = 1;
             if (sd->coding_keys) {
                 SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
                 SwEnumCase *key = &keys->cases[sd->key_index[i]];
@@ -117,10 +161,14 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
                 snprintf(key, sizeof(key), "\"%s\":", sd->fields[i].name);
                 json_text(p, data, key, line);
             }
-            int ft = sd->fields[i].type;
             SwVal field = {.type = ft, .n = sw_type_nvals(p, ft)};
-            for (int j = 0; j < field.n; j++) field.w[j] = v.w[sd->field_off[i] + j];
+            for (int j = 0; j < field.n; j++) field.w[j] = v.w[offset + j];
             json_write(p, data, field, line);
+            if (omit_nil) {
+                sw_write_slot(pos, data->w[1]);
+                sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+                data->w[1] = sw_read_slot(pos);
+            }
         }
         json_text(p, data, "}", line);
         return;

@@ -4,6 +4,10 @@
 
 static void sw_expect_word(SwiftParser *p, const char *word);
 
+static int sw_encoding_protocol(const char *name) {
+    return !strcmp(name, "Codable") || !strcmp(name, "Encodable");
+}
+
 void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
                                 const char *kind, const char *name, int line) {
     for (;;) {
@@ -17,14 +21,14 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         sw_next(&p->lex);
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
-        int derived = !strcmp(pname, "Equatable") || !strcmp(pname, "Codable");
+        int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname);
         SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
         int raw = en && en->string_raw;
         if (raw && !strcmp(pname, "CodingKey")) {
             en->coding_key = 1;
             derived = 1;
         }
-        if (raw && !strcmp(pname, "Codable")) en->codable = 1;
+        if (raw && sw_encoding_protocol(pname)) en->codable = 1;
         if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_find(p, pname);
@@ -926,7 +930,7 @@ static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
 static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_struct) {
     for (int i = 0; i < *count; i++) {
         SwProtocol *pr = &p->protocols[ids[i]];
-        if (!is_struct && (!strcmp(pr->name, "Equatable") || !strcmp(pr->name, "Codable")))
+        if (!is_struct && (!strcmp(pr->name, "Equatable") || sw_encoding_protocol(pr->name)))
             sw_die(pr->decl_line, "%s synthesis requires a struct", pr->name);
         for (int j = 0; j < pr->nparents; j++) {
             int k = 0;
@@ -951,11 +955,11 @@ static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     }
     for (int i = 0; i < sd->nproto; i++) {
         const char *name = p->protocols[sd->protos[i]].name;
-        int coding = !strcmp(name, "Codable");
+        int coding = sw_encoding_protocol(name);
         if (!coding && strcmp(name, "Equatable")) continue;
         for (int j = 0; j < sd->nfields; j++) {
             if (coding && sd->coding_keys && sd->key_index[j] < 0) {
-                if (sd->defaults[j].kind == SW_EOF && !sw_is_optional(p, sd->fields[j].type))
+                if (strcmp(name, "Encodable") && sd->defaults[j].kind == SW_EOF && !sw_is_optional(p, sd->fields[j].type))
                     sw_die(line, "missing coding key for field '%s'", sd->fields[j].name);
                 continue;
             }
@@ -976,7 +980,7 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
         for (int j = 0; j < sd->nproto; j++) {
             const char *name = p->protocols[sd->protos[j]].name;
-            if (!strcmp(name, "Codable")) sd->codable = 1;
+            if (sw_encoding_protocol(name)) sd->codable = 1;
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
     }
