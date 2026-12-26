@@ -213,6 +213,11 @@ typedef struct {
     int nfields;
     int is_tuple;
     int equatable, codable, decl_line;
+    int pending_layout, laying_out;
+    struct {
+        char name[48];
+        int line, optionals;
+    } deferred[SW_MAX_FIELDS];
     int memberwise_init;
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
@@ -584,6 +589,8 @@ unsigned sw_new_slot(IPCore *core);
 uint16_t sw_read_slot(unsigned slot);
 void sw_write_slot(unsigned slot, uint16_t value);
 int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner);
+int sw_named_type(SwiftParser *p, const char *name);
+void sw_layout_struct(SwiftParser *p, SwStruct *sd);
 int sw_type_lookup(SwiftParser *p, const char *name, int line);
 int sw_type_nvals(SwiftParser *p, int type);
 int sw_is_struct(SwiftParser *p, int type);

@@ -52,6 +52,27 @@ def check_swift_files():
         contract.write_text("protocol Record { var title: String { get } }")
         r = compiler(library, contract, main)
         assert r.returncode != 0 and "title" in r.stderr, r.stderr
+        library.write_text("""struct Chat: Equatable {
+    let agent: Agent?
+    let count: Int
+    init(agent: Agent?, count: Int) { self.agent = agent; self.count = count }
+    func size() -> Int { self.count }
+}""")
+        contract.write_text("struct Agent: Equatable { let name: String; let id: Int }")
+        main.write_text("""let a = Agent(name: "worker", id: 8)
+let chat = Chat(agent: a, count: 42)
+print(chat.agent!.name)
+print(chat.size())
+print(chat == Chat(agent: nil, count: 42))
+""")
+        for inputs in [(library, contract), (contract, library)]:
+            r = compiler(*inputs, main)
+            assert r.returncode == 0 and r.stdout == "worker\n42\nfalse\n", (r.stdout, r.stderr)
+        r = compiler(library, main)
+        assert r.returncode != 0 and f"{library}:2:" in r.stderr and "unknown type 'Agent'" in r.stderr, r.stderr
+        contract.write_text("struct Agent { let chat: Chat }")
+        r = compiler(library, contract, main)
+        assert r.returncode != 0 and "recursive value layout" in r.stderr, r.stderr
         library.write_text("")
         main.write_text("// diagnostic location\nprint(missing)")
         r = compiler(library, main)

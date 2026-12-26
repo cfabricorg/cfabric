@@ -18,7 +18,7 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 
 
 
-int sw_type_lookup(SwiftParser *p, const char *name, int line) {
+int sw_named_type(SwiftParser *p, const char *name) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
     if (p->imports_foundation && !strcmp(name, "Data"))
@@ -40,8 +40,13 @@ int sw_type_lookup(SwiftParser *p, const char *name, int line) {
         if (!strcmp(p->protocols[i].name, name)) return p->protocols[i].type_id;
     for (int i = 0; i < p->actor_count; i++)
         if (!strcmp(p->actors[i].name, name)) return p->actors[i].type_id;
-    sw_die(line, "unknown type '%s'", name);
-    return 0;
+    return -1;
+}
+
+int sw_type_lookup(SwiftParser *p, const char *name, int line) {
+    int type = sw_named_type(p, name);
+    if (type < 0) sw_die(line, "unknown type '%s'", name);
+    return type;
 }
 
 
@@ -52,7 +57,11 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_PARAM || t->kind == SW_T_ASSOC ||
         t->kind == SW_T_ASSOC_PARAM)
         return 1;
-    if (t->kind == SW_T_STRUCT) return p->structs[t->ref].total_nvals;
+    if (t->kind == SW_T_STRUCT) {
+        SwStruct *sd = &p->structs[t->ref];
+        if (sd->pending_layout) sw_layout_struct(p, sd);
+        return sd->total_nvals;
+    }
     if (t->kind == SW_T_OPTIONAL || t->kind == SW_T_EFFECT_RESULT)
         return 1 + sw_type_nvals(p, t->inner);
     if (t->kind == SW_T_PROTOCOL) return 2;

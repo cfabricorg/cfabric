@@ -305,6 +305,62 @@ static int sw_derivable_field(SwiftParser *p, int type, int coding) {
     }
 }
 
+/* A later declaration may supply a stored field's type. Keep its spelling
+ * until layout, without inserting a provisional type into the type table. */
+static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
+    SwToken token = p->lex.t;
+    if (token.kind != SW_ID || sw_named_type(p, token.text) >= 0 ||
+        sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
+        !strcmp(token.text, "CheckedContinuation"))
+        return sw_parse_type(p);
+    if (strlen(token.text) >= sizeof(sd->deferred[i].name))
+        sw_die(token.line, "type name is too long");
+    sw_next(&p->lex);
+    int depth = 0;
+    while (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "?") ||
+           !strcmp(p->lex.t.text, "!") || !strcmp(p->lex.t.text, "??"))) {
+        depth += (int)strlen(p->lex.t.text);
+        if (depth >= SW_MAX_WIRES) sw_die(token.line, "too many nested optionals");
+        sw_next(&p->lex);
+    }
+    if (sd->deferred[i].line) {
+        if (strcmp(sd->deferred[i].name, token.text) || sd->deferred[i].optionals != depth)
+            sw_die(token.line, "initializer type differs from field '%s'", sd->fields[i].name);
+    } else {
+        strcpy(sd->deferred[i].name, token.text);
+        sd->deferred[i].line = token.line;
+        sd->deferred[i].optionals = depth;
+    }
+    return -1;
+}
+
+void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
+    if (sd->laying_out) sw_die(sd->decl_line, "recursive value layout for '%s'", sd->name);
+    sd->laying_out = 1;
+    sd->total_nvals = 0;
+    for (int i = 0; i < sd->nfields; i++) {
+        int type = sd->fields[i].type;
+        if (type < 0) {
+            type = sw_type_lookup(p, sd->deferred[i].name, sd->deferred[i].line);
+            if (sw_is_protocol(p, type) && p->protocols[p->types[type].ref].nassocs)
+                sw_die(sd->deferred[i].line, "protocol with associated types cannot be stored");
+            for (int j = 0; j < sd->deferred[i].optionals; j++)
+                type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+            sd->fields[i].type = type;
+        }
+        sd->field_off[i] = sd->total_nvals;
+        sd->total_nvals += sw_type_nvals(p, type);
+        if (sd->total_nvals > SW_MAX_WIRES)
+            sw_die(sd->decl_line, "struct exceeds the flattened wire limit");
+    }
+    for (int i = 0; i < sd->nmethods; i++) {
+        SwFunc *m = &sd->methods[i];
+        if (!m->is_generic && sd->total_nvals + m->flat_arity > MAX_CALL_ARGS)
+            sw_die(sd->decl_line, "too many flattened parameters in method '%s'", m->name);
+    }
+    sd->pending_layout = sd->laying_out = 0;
+}
+
 /* Reuse the memberwise constructor only when every parameter maps directly
  * to its own field. Check the entire body before using that lowering. */
 static void sw_memberwise_init(SwiftParser *p, SwStruct *sd) {
@@ -315,7 +371,8 @@ static void sw_memberwise_init(SwiftParser *p, SwStruct *sd) {
         if (i) sw_expect_sym(p, ",");
         sw_expect_word(p, sd->fields[i].name);
         sw_expect_sym(p, ":");
-        if (sw_parse_type(p) != sd->fields[i].type)
+        int type = sd->fields[i].type < 0 ? sw_stored_type(p, sd, i) : sw_parse_type(p);
+        if (type != sd->fields[i].type)
             sw_die(line, "initializer type differs from field '%s'", sd->fields[i].name);
     }
     sw_expect_sym(p, ")");
@@ -403,9 +460,6 @@ void sw_struct_def(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
-            int self_n = sw_type_nvals(p, sd->type_id);
-            if (self_n + flat > MAX_CALL_ARGS)
-                sw_die(mline, "too many flattened parameters in method '%s'", mname);
             SwFunc *m = &sd->methods[sd->nmethods++];
             sw_store_callable(m, mname, g_cf.core_count++, params, ptypes,
                               nparams, ret_type, flat);
@@ -427,21 +481,19 @@ void sw_struct_def(SwiftParser *p) {
         snprintf(fname, sizeof(fname), "%s", p->lex.t.text);
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
-        int ftype = sw_parse_type(p);
+        int ftype = sw_stored_type(p, sd, sd->nfields);
         for (int i = 0; i < sd->nfields; i++)
             if (!strcmp(sd->fields[i].name, fname))
                 sw_die(p->lex.t.line, "duplicate field '%s'", fname);
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
-        sd->field_off[sd->nfields] = sd->total_nvals;
-        sd->total_nvals += sw_type_nvals(p, ftype);
-        if (sd->total_nvals > SW_MAX_WIRES)
-            sw_die(p->lex.t.line, "struct exceeds the flattened wire limit");
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
     }
+    /* Resolve offsets together once all referenced layouts are known. */
     sd->decl_line = line;
+    sd->pending_layout = 1;
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
 }
@@ -664,8 +716,6 @@ static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
         for (int j = 0; j < sd->nfields; j++)
             if (!sw_derivable_field(p, sd->fields[j].type, coding))
                 sw_die(line, "cannot synthesize %s for field '%s'", name, sd->fields[j].name);
-        if (coding) sd->codable = 1;
-        else sd->equatable = 1;
     }
 }
 
@@ -674,9 +724,16 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_resolve_parent(p, &p->protocols[i]);
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
+        if (sd->pending_layout) sw_layout_struct(p, sd);
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
-        sw_derive_struct(p, sd);
+        for (int j = 0; j < sd->nproto; j++) {
+            const char *name = p->protocols[sd->protos[j]].name;
+            if (!strcmp(name, "Codable")) sd->codable = 1;
+            if (!strcmp(name, "Equatable")) sd->equatable = 1;
+        }
     }
+    for (int i = 0; i < p->struct_count; i++)
+        sw_derive_struct(p, &p->structs[i]);
     for (int i = 0; i < p->class_count; i++)
         sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0);
     for (int i = 0; i < p->enum_count; i++)
