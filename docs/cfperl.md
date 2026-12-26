@@ -145,6 +145,12 @@ perl examples/cfperl/grep.pl -l -F 'cf_re_compile' src
 The script uses standard Perl `use threads;` for parallel counts. Both
 runtimes run the same code.
 
+On Linux and macOS, a `readdir` loop can use the directory entry's file
+type for an immediate `-l $path` test and the following `-d _` or `-f _`
+tests. CFPerl checks that the parent and filename match the current
+entry. It falls back to `lstat` for unknown types, other paths or
+intervening operations that could change the directory.
+
 ### Threads
 
 ```perl
@@ -162,6 +168,8 @@ the entire Perl interpreter, share mutable objects, or propagate thread
 exceptions. A fatal error exits the process. Join each handle in its creating
 thread. CFPerl waits for remaining workers on normal exit.
 
+### Counting matching lines
+
 With the dynamic value runtime, CFPerl can count matching records in blocks
 without copying each input line. These loops use the same reusable buffer.
 
@@ -175,6 +183,20 @@ Constant patterns generate a bounded matcher at compile time. Scalar
 patterns are prepared on the first input record. CFPerl keeps the ordinary
 reader if the line can escape, the counter can change the pattern, or
 the loop has other effects.
+
+When a read-only `open`, the count loop and `close` form one sequence,
+CFPerl can read blocks directly from the file descriptor. It also recognizes
+the binary-file guard in `grep.pl` and checks the first 8192 bytes of the
+same input buffer. A handle already used for other reads keeps its stdio
+buffer and position.
+
+For unanchored literal counts, CFPerl checks the first and last bytes at
+eight possible offsets at once and verifies each candidate with a full
+string comparison. Short fixed alternatives such as `(return|break|continue)[ ;]`
+can use one 32-bit Shift-And mask per byte value. Each worker caches the
+masks for its current scalar pattern. A newline resets matching. Patterns
+that can consume a newline, inverted matches and blocks containing NULs
+use the record-by-record matcher.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files

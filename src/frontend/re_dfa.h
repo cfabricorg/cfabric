@@ -199,11 +199,40 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
     return choices;
 }
 
+/* Pack independent fixed alternatives into one Shift-And word. Duplicate
+ * shared tails such as the class in (a|b)[xy]. Leave starts zero if a
+ * branch, loop, optional suffix or the word limit requires the DFA. */
+typedef struct {
+    uint32_t mask[256], starts, ends;
+} CfReShift;
+
+static inline void cf_re_pack_shift(CfReShift *out, const CfReParser *r, CfReSequence seq) {
+    if (!(seq.first & (seq.first-1))) return;
+    uint32_t starts = 0, ends = 0, bit = 1;
+    memset(out->mask, 0, sizeof(out->mask));
+    for (uint64_t left = seq.first; left; left &= left-1) {
+        starts |= bit;
+        uint64_t atom = left & -left;
+        while (atom) {
+            if (!bit) return;
+            uint64_t next = r->follow[__builtin_ctzll(atom)];
+            if (next && (next <= atom || (next & (next-1)) || (seq.last & atom))) return;
+            for (unsigned c = 1; c < 256; c++)
+                if (r->bytes[c] & atom) out->mask[c] |= bit;
+            if (!next) ends |= bit;
+            atom = next;
+            bit <<= 1;
+        }
+    }
+    out->starts = starts;
+    out->ends = ends;
+}
+
 /* State zero is dead. Bit 7 marks accepting states. Each column represents
  * bytes that match precisely the same set of positions. Pass NULL for d to
  * check syntax before the caller knows the search mode. */
-static inline const char *cf_re_compile_ex(CfReDfa *d, const char *pattern, size_t len,
-                                           bool fold, unsigned options) {
+static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, size_t len,
+                                             bool fold, unsigned options, CfReShift *shift) {
     const unsigned char *p = (const unsigned char *)pattern;
     CfReParser r = {.p = p, .end = p + len, .fold = fold, .options = options};
     if (memchr(p, 0, len)) return "embedded NUL";
@@ -225,6 +254,11 @@ static inline const char *cf_re_compile_ex(CfReDfa *d, const char *pattern, size
      * accepting state can be observed by a boolean search. */
     d->min_len = seq.min_len;
     d->first_byte = 0;
+    if (shift) {
+        shift->starts = 0;
+        if (!d->anchored && !d->end && seq.min_len && memchr(pattern, '|', len))
+            cf_re_pack_shift(shift, &r, seq);
+    }
     if (!seq.min_len && !d->end) {
         d->initial = 128;
         d->count = d->width = 1;
@@ -272,6 +306,11 @@ static inline const char *cf_re_compile_ex(CfReDfa *d, const char *pattern, size
         }
     }
     return NULL;
+}
+
+static inline const char *cf_re_compile_ex(CfReDfa *d, const char *pattern, size_t len,
+                                           bool fold, unsigned options) {
+    return cf_re_compile_plan(d, pattern, len, fold, options, NULL);
 }
 
 static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t len, bool fold) {

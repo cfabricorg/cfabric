@@ -360,7 +360,7 @@ typedef struct {
     CfReLiteral lit;
     int literal;
 } Pattern;
-static void prepare_pattern(Pattern *cache, V pattern, int fold) {
+static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
     const char *p = text(pattern);
     if (cache->pattern && !strcmp(text(cache->pattern), p)) return;
     cache->pattern = string(p);
@@ -370,7 +370,7 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold) {
     char *scratch = len < sizeof(cache->d.next) ? (char *)cache->d.next : take(len+1);
     cache->literal = !fold && cf_re_literal_bytes(&cache->lit, p, len, scratch);
     if (!cache->literal) {
-        const char *err = cf_re_compile(&cache->d, p, len, fold);
+        const char *err = cf_re_compile_plan(&cache->d, p, len, fold, 0, shift);
         if (err) {
             fprintf(stderr, "invalid regex: %s\n", err);
             exit(2);
@@ -406,8 +406,29 @@ static int match_text(Pattern *cache, const char *subject) {
     return 0;
 }
 static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
-    prepare_pattern(cache, pattern, fold);
+    prepare_pattern(cache, pattern, fold, 0);
     return integer(match_text(cache, text(subject)));
+}
+);
+
+/* Only a newly opened, private descriptor can consume its binary probe.
+ * Preserve the stream test's behavior on pipes, where pread cannot probe.
+ * For small files, EOF during the probe also completes the first block. */
+static const char mpl_fd_reader[] =
+    "#include <fcntl.h>\n#include <unistd.h>\n"
+    MPL_C(
+static int read_block(int fd, char *buf, size_t cap, size_t *used, int probe) {
+    V got;
+    do {
+        got = read(fd, buf+*used, cap-*used);
+        if (got < 0 && MPL_INTERRUPTED) continue;
+        if (got <= 0) break;
+        *used += got;
+        if (!probe || *used >= 8192) break;
+    } while (*used < cap);
+    if (probe && memchr(buf, 0, *used < 8192 ? *used : 8192) && lseek(fd, 0, SEEK_CUR) >= 0)
+        return -1;
+    return got > 0;
 }
 );
 
@@ -416,6 +437,38 @@ static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
 static const char mpl_count_lines[] = MPL_C(
 static V count_literal(const char *p, const char *end, const char *text, size_t len) {
     V hits = 0;
+    /* Check eight possible starts at once. A zero byte in z means both
+     * endpoints agree. Verify the whole needle before counting the line.
+     * memcpy allows unaligned input. Both loads stay inside the block. */
+    if (len >= 2 && len <= 64) {
+        uint64_t ones = 0x0101010101010101ULL;
+        uint64_t first = ones * (unsigned char)text[0];
+        uint64_t last = ones * (unsigned char)text[len-1];
+        unsigned misses = 0;
+        while ((size_t)(end-p) >= len+7) {
+            uint64_t x, y;
+            memcpy(&x, p, 8);
+            memcpy(&y, p+len-1, 8);
+            uint64_t z = (x ^ first) | (y ^ last);
+            if (!((z-ones) & ~z & 0x8080808080808080ULL)) {
+                p += 8;
+                misses = 0;
+                continue;
+            }
+            const char *hit = memmem(p, len+7, text, len);
+            if (!hit) {
+                p += 8;
+                if (++misses == 4) break;
+                continue;
+            }
+            hits++;
+            p = hit+len;
+            const char *nl = memchr(p, 10, end-p);
+            if (!nl) return hits;
+            p = nl+1;
+            misses = 0;
+        }
+    }
     while (p < end) {
         const char *hit = memmem(p, end-p, text, len);
         if (!hit) break;
@@ -427,8 +480,8 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
     }
     return hits;
 }
-static void count_lines(FILE *fp, V (*scan)(void *,const char *,const char *,int),
-                        void *ctx, int invert, V *counter) {
+static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int),
+                       void *ctx, int invert, V *counter) {
     if (line_cap < 65537) {
         line_cap = 65537;
         line_buf = realloc(line_buf, line_cap);
@@ -438,13 +491,24 @@ static void count_lines(FILE *fp, V (*scan)(void *,const char *,const char *,int
     char *buf = line_buf;
     V hits = 0;
     for (;;) {
-        size_t got = fread(buf+used, 1, cap-used, fp);
-        used += got;
+        int more;
+) "#ifdef MPL_INTERRUPTED\n" MPL_C(
+        if (!fp) {
+            more = read_block(fd, buf, cap, &used, probe);
+            if (more < 0) return 1;
+            probe = 0;
+        } else
+) "#endif\n" MPL_C(
+        {
+            size_t got = fread(buf+used, 1, cap-used, fp);
+            used += got;
+            more = got != 0;
+        }
         if (!used) break;
         char *end = buf + used;
-        if (got) while (end > buf && end[-1] != 10) end--;
+        if (more) while (end > buf && end[-1] != 10) end--;
         if (end > buf) hits += scan(ctx, buf, end, invert);
-        if (!got) break;
+        if (!more) break;
         used -= end-buf;
         if (used && end != buf) memmove(buf, end, used);
         if (used == cap) {
@@ -460,6 +524,7 @@ static void count_lines(FILE *fp, V (*scan)(void *,const char *,const char *,int
     if (hits && (*counter & 1) && hits <= 1073741823 &&
         (*counter >> 1) <= 1073741823 - hits) *counter = integer((*counter >> 1) + hits);
     else while (hits > 0) { change(counter, 1, 0); hits--; }
+    return 0;
 }
 );
 
@@ -483,22 +548,43 @@ static void count_lines(FILE *fp, V (*scan)(void *,const char *,const char *,int
 static const char mpl_count_constant[] = MPL_COUNT_RECORDS("hit=span%u(p,stop);");
 
 static const char mpl_count_pattern[] = MPL_C(
+typedef struct { Pattern re; CfReShift shift; } CountPattern;
 typedef struct {
-    Pattern *cache;
+    CountPattern *cache;
     V pattern;
     int fold, ready;
 } Query;
+static V count_shift(const char *p, const char *end, const uint32_t *mask,
+                     uint32_t starts, uint32_t ends) {
+    V hits = 0;
+    uint32_t state = 0;
+    while (p < end) {
+        state = ((state << 1) | starts) & mask[(unsigned char)*p++];
+        if (state & ends) {
+            hits++;
+            const char *nl = memchr(p, 10, end-p);
+            if (!nl) break;
+            p = nl+1;
+            state = 0;
+        }
+    }
+    return hits;
+}
 static V count_pattern(void *ctx, const char *p, const char *end, int invert) {
     Query *q = ctx;
-    Pattern *cache = q->cache;
+    Pattern *cache = &q->cache->re;
+    CfReShift *shift = &q->cache->shift;
     if (!q->ready) {
-        prepare_pattern(cache, q->pattern, q->fold);
+        prepare_pattern(cache, q->pattern, q->fold, shift);
         q->ready = 1;
     }
     CfReLiteral *lit = &cache->lit;
     int zeros = memchr(p, 0, end-p) != 0;
     if (!zeros && !invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len);
+    /* LF must reset the state. Explicit LF and NUL require record bounds. */
+    if (!zeros && !invert && !cache->literal && shift->starts && !shift->mask[10])
+        return count_shift(p, end, shift->mask, shift->starts, shift->ends);
 ) MPL_COUNT_RECORDS(MPL_C(
         if (cache->literal) {
             if (stop > p && stop[-1] == 10) stop--;
@@ -615,6 +701,25 @@ static V file_test(V path, int test) {
     if (test == 'l' ? lstat(p, &st) : stat(p, &st)) return integer(0);
     last_mode = st.st_mode;
     return mode_test(test);
+}
+);
+
+/* The Linux and Darwin dirent ABIs place d_type immediately before
+ * d_name. Only use it for an exact match of parent and basename, and
+ * preserve lstat's non-following result for subsequent -d _ or -f _. */
+static const char mpl_entry_link[] = MPL_C(
+static V entry_link(Directory *dir, V path) {
+    const char *root = dir->root, *p = text(path);
+    size_t n = strlen(root);
+    if (!strncmp(p, root, n) && p[n] == '/') p += n+1;
+    else if (n != 1 || root[0] != '.') return file_test(path, 'l');
+    if (strcmp(p, dir->name)) return file_test(path, 'l');
+    unsigned type = (unsigned char)dir->name[-1];
+    if (type == 4) last_mode = S_IFDIR;
+    else if (type == 8) last_mode = S_IFREG;
+    else if (type == 10) last_mode = S_IFLNK;
+    else return file_test(path, 'l');
+    return mode_test('l');
 }
 );
 

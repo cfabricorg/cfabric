@@ -7,6 +7,7 @@ recursion, print, length, and exit codes. Programs outside the subset must
 fail with a diagnostic rather than silently misbehave.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -394,6 +395,10 @@ def check(tmp):
     search = Path(tmp) / "grep"
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
+    r = compiler("--size-report", "--emit-only", examples / "grep.pl")
+    for helper in ("entry_link", "read_block", "count_literal", "count_shift"):
+        assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
+    count += 1
     for args, lines, status in [
         (["-c", "-j", "1", "error:"], ["lib/source.c:1", "new file:1"], 0),
         (["-c", "-j", "4", "error:"], ["lib/source.c:1", "new file:1"], 0),
@@ -421,6 +426,27 @@ def check(tmp):
                        text=True, capture_output=True, timeout=10)
     assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["lib/source.c:1", "new file:1"], r
     count += 1
+
+    # The binary probe covers exactly the first 8192 bytes. Later NULs
+    # terminate matching only for the current record. Do not lose the
+    # prefix when a long record crosses multiple read blocks.
+    corpus = Path(tmp) / "probe"
+    corpus.mkdir()
+    (corpus / "binary").write_bytes(b"abc" + b"x" * 8188 + b"\0\nabc\n")
+    (corpus / "text").write_bytes(b"abc" + b"x" * 8189 + b"\0abc\n\0abc\nabc\n")
+    (corpus / "long").write_bytes(b"x" * 65535 + b"abc" + b"x" * 150000 + b"\ndef")
+    (corpus / "empty").touch()
+    (corpus / "link").symlink_to("text")
+    (corpus / "self").symlink_to(".")
+    for cmd in (search, retained):
+        r = subprocess.run([cmd, "--no-ignore", "-c", "(abc|def)", "."], cwd=corpus,
+                           text=True, capture_output=True, timeout=10)
+        assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["long:2", "text:2"], r
+        count += 1
+    for path in ("empty", "binary"):
+        r = subprocess.run([search, "-c", "(", path], cwd=corpus, text=True, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout, r.stderr) == (1, "", ""), r
+        count += 1
 
     # A clean v2 subtree and --tracked must work even without a Git executable.
     subprocess.run(["git", "update-index", "--index-version=2"], cwd=tree, check=True)
@@ -521,6 +547,45 @@ def check(tmp):
     """)
     streams(literal_scan, "needle needle\n" + "x" * 65520 + "needle\nno\nneedle", "3", "")
     streams(literal_scan, "nee\ndle\n", "0", "")
+    # Cover all eight start offsets, endpoint collisions, and the final
+    # partial word. Each record counts only once even with two matches.
+    words = "".join("x" * i + "needle needle\n" for i in range(8))
+    streams(literal_scan, words + "naaaae" * 100 + "\nneedle", "9", "")
+
+    # Reuse a single scalar-pattern site across fast paths and fallbacks.
+    # The 32nd mask bit is usable, while the 33rd requires the DFA.
+    alternatives = write(tmp, "alternatives.pl", r"""
+        my $file = shift @ARGV;
+        for my $pat (@ARGV) {
+            open my $fh, "<", $file or die "open";
+            my $n = 2;
+            while (my $s = <$fh>) { if ($s =~ /$pat/i) { $n++; } }
+            close $fh;
+            print $n, " ";
+        }
+    """)
+    records = "ABc abc\nabc\nDEF\nabcDEF\na\nb\n" + "z" * 32 + "\nfoo;\n\nbar "
+    patterns = ["(abc|def)", "^abc", "(foo|bar)[ ;]", "(ab|de)f?", "abc|", r"(a\nb|def)",
+                "z" * 31 + "|x", "z" * 32 + "|x", "(a|b)+", "(abc|def)"]
+    expected = "".join(str(2 + sum(bool(re.search(pat, line, re.I))
+                                  for line in records.splitlines(True))) + " " for pat in patterns)
+    streams(alternatives, "", expected, "", args=[write(tmp, "records", records), *patterns])
+
+    # A partial read makes the file position observable and must keep stdio.
+    partial = write(tmp, "partial.pl", r"""
+        my $file = shift @ARGV;
+        open INPUT, "<", $file or die "open";
+        my $buf;
+        read(INPUT, $buf, 3);
+        my $n = 0;
+        while (my $s = <INPUT>) { if ($s =~ /abc/) { $n++; } }
+        close INPUT;
+        print $buf, " ", $n;
+    """)
+    streams(partial, "", "abc 1", "", args=[write(tmp, "partial", "abc\nabc")])
+    r = compiler("--size-report", "--emit-only", partial)
+    assert r.returncode == 0 and "read_block" not in r.stderr + r.stdout, r
+    count += 1
 
     # Constant expressions use the block reader without a runtime regex compiler.
     literal_count = write(tmp, "literal_count.pl", r"""
@@ -562,6 +627,20 @@ def check(tmp):
         print "l" if -l "{link}" && !-f _;
         print "m" if !-l "{tmp}/absent" && !-f _ && !-d _;
     ''', "dflm")
+    # A same-named entry under a different parent needs its own lstat.
+    other = Path(tmp) / "other-parent"
+    other.mkdir()
+    (other / "text").symlink_to(corpus / "text")
+    run("different_parent", f'''
+        opendir my $dh, "{corpus}" or die "opendir";
+        while (my $name = readdir($dh)) {{
+            if ($name ne "text") {{ next; }}
+            my $path = "{other}/" . $name;
+            if (-l $path) {{ print "link"; }}
+            if (-f _) {{ print "file"; }}
+        }}
+        closedir $dh;
+    ''', "link")
 
     scan = write(tmp, "scan.pl", r"""
         my $n = 10;

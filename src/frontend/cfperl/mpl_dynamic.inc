@@ -18,8 +18,10 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
-    bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern;
+    bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
+    MplExpr *entry_test;
+    const char *entry_dir;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
     unsigned serial, unit;
@@ -99,36 +101,13 @@ static void mpl_offset_match(MplCode *code, const CfReDfa *re, bool span) {
                           n, rows, re->width, span ? "p<end" : "*p"));
 }
 
-/* Independent fixed alternatives fit in one Shift-And word. Walk the
- * position graph, duplicating shared tails (e.g. the class in (a|b)[xy]).
- * Branching tails and loops stay on the DFA path. */
-static bool mpl_shift_and(MplCode *code, CfStr pattern, bool fold, bool span) {
-    const unsigned char *p = (const unsigned char *)pattern.ptr;
-    CfReParser r = {.p = p, .end = p + pattern.len, .fold = fold};
-    CfReSequence seq = cf_re_choices(&r, 0, false);
-    if (r.error || r.p != r.end || !(seq.first & (seq.first-1))) return false;
-    unsigned masks[256] = {0}, starts = 0, ends = 0, bit = 1;
-    for (uint64_t left = seq.first; left; left &= left-1) {
-        starts |= bit;
-        uint64_t atom = left & -left;
-        while (atom) {
-            if (!bit) return false;
-            uint64_t next = r.follow[__builtin_ctzll(atom)];
-            if (next && (next <= atom || (next & (next-1)) || (seq.last & atom))) return false;
-            for (unsigned c = 1; c < 256; c++)
-                if (r.bytes[c] & atom) masks[c] |= bit;
-            if (!next) ends |= bit;
-            atom = next;
-            bit <<= 1;
-        }
-    }
+static void mpl_shift_and(MplCode *code, const CfReShift *shift, bool span) {
     char *table = mpl_alloc(256*12+1), *at = table;
-    for (unsigned c = 0; c < 256; c++) at += sprintf(at, "%uu,", masks[c]);
+    for (unsigned c = 0; c < 256; c++) at += sprintf(at, "%uu,", shift->mask[c]);
     mpl_add(code, mpl_fmt("static const unsigned mask[256]={%s};unsigned s=0;"
                           "while(%s){s=((s<<1)|%uu)&mask[(unsigned char)*p];"
                           "if(s&%uu)return 1;p++;}return 0;}\n",
-                          table, span ? "p<end" : "*p", starts, ends));
-    return true;
+                          table, span ? "p<end" : "*p", shift->starts, shift->ends));
 }
 
 /* Generate one matcher per pattern, flag set and subject representation. */
@@ -148,7 +127,9 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
         return m->id;
     }
     CfReDfa re;
-    const char *error = cf_re_compile(&re, e->text.ptr, e->text.len, fold);
+    CfReShift shift;
+    bool compact = (g_cf.cli_flags & CLI_DENSITY) != 0;
+    const char *error = cf_re_compile_plan(&re, e->text.ptr, e->text.len, fold, 0, compact ? NULL : &shift);
     if (error) mpl_die(e->line, "invalid regex: %s", error);
     if (!re.end && re.initial >= 128) {
         mpl_add(code, "return 1;}\n");
@@ -162,9 +143,11 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
             mpl_add(code, mpl_fmt("p=memchr(p,%u,end-p-%u);if(!p)return 0;", re.first_byte, re.min_len-1));
         else mpl_add(code, mpl_fmt("p=strchr(p,%u);if(!p)return 0;", re.first_byte));
     }
-    bool search = !re.anchored && !re.end && !(g_cf.cli_flags & CLI_DENSITY);
-    if (search && memchr(e->text.ptr, '|', e->text.len) && mpl_shift_and(code, e->text, fold, span))
+    bool search = !re.anchored && !re.end && !compact;
+    if (search && shift.starts) {
+        mpl_shift_and(code, &shift, span);
         return m->id;
+    }
     mpl_add(code, mpl_fmt("const unsigned char *map=(const unsigned char *)%s;",
                           mpl_quoted(cf_str((const char *)re.classes, 256))));
     if (search && re.width * re.count <= 4096) {
@@ -426,7 +409,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_INDEX: return mpl_access(d, e, false);
     case MPL_E_READDIR:
         d->dirs = true;
-        return mpl_fmt("read_name(%s)", mpl_dyn_stream(op));
+        return mpl_fmt("read_name(&%s)", mpl_dyn_stream(op));
     case MPL_E_READ:
         d->lines = true;
         return mpl_fmt("read_line(%s)", mpl_dyn_stream(op));
@@ -467,6 +450,8 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_UNARY:
         if (op.len == 2 && op.ptr[0] == '-') {
             d->file_tests = true;
+            if (e == d->entry_test)
+                return mpl_fmt("entry_link(&%s,%s)", d->entry_dir, mpl_value(d, e->a));
             if (op.ptr[1] == 'B' && e->a->kind == MPL_E_VAR && e->a->text.ptr[0] != '$' &&
                 !MPL_IS(e->a->text, "_"))
                 return mpl_fmt("binary_stream(%s)", mpl_dyn_stream(e->a->text));
@@ -539,6 +524,45 @@ static MplStmt *mpl_single_statement(MplStmt *s) {
     return body->nbody == 1 ? body->body[0] : NULL;
 }
 
+/* Only pass a dirent to a test reached directly from readdir, through
+ * simple filters and path construction. A call could change the directory
+ * or consume another entry. The runtime also checks the actual path. */
+static bool mpl_entry_expr(MplExpr *e) {
+    if (!e) return true;
+    switch (e->kind) {
+    case MPL_E_VAR: case MPL_E_NUM: case MPL_E_STR: return true;
+    case MPL_E_UNARY: return MPL_IS(e->text, "!") && mpl_entry_expr(e->a);
+    case MPL_E_MATCH: case MPL_E_TERNARY: case MPL_E_OP:
+        return mpl_entry_expr(e->a) && mpl_entry_expr(e->b) && mpl_entry_expr(e->c);
+    default: return false;
+    }
+}
+
+static void mpl_entry_hint(MplDynamic *d, MplStmt *loop) {
+    MplExpr *read = loop->e;
+    if (read->kind == MPL_E_ASSIGN && MPL_IS(read->text, "=") && read->a->kind == MPL_E_VAR)
+        read = read->b;
+    if (read->kind != MPL_E_READDIR || loop->nbody != 1 ||
+        (g_cf.target_os != CF_OS_DARWIN && g_cf.target_os != CF_OS_LINUX)) return;
+    MplStmt *block = loop->body[0];
+    if (block->kind != MPL_S_BLOCK) return;
+    for (unsigned i = 0; i < block->nbody; i++) {
+        MplStmt *s = block->body[i];
+        MplExpr *e = s->e;
+        if (s->kind == MPL_S_DECL && mpl_entry_expr(e)) continue;
+        if (s->kind != MPL_S_IF) return;
+        if (e->kind == MPL_E_UNARY && MPL_IS(e->text, "-l") && e->a->kind == MPL_E_VAR &&
+            e->a->text.ptr[0] == '$') {
+            d->entry_test = e;
+            d->entry_dir = mpl_dyn_stream(read->text);
+            return;
+        }
+        MplStmt *skip = mpl_single_statement(s);
+        if (s->nels || !skip || skip->kind != MPL_S_LOOPCTRL || !MPL_IS(skip->text, "next") ||
+            !mpl_entry_expr(e)) return;
+    }
+}
+
 /* Reuse one block scanner per bounded constant matcher. */
 static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
     MplRegex *previous = d->regexes;
@@ -556,9 +580,15 @@ static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
     return id;
 }
 
+typedef struct {
+    MplExpr *read, *match, *counter;
+    bool topic;
+} MplCount;
+
 /* If a lexical input line or the topic is used solely as a regex subject,
  * fuse the read/test/increment loop. Reject aliases and other effects. */
-static bool mpl_count_loop(MplDynamic *d, MplStmt *s) {
+static bool mpl_count_loop(MplStmt *s, MplCount *loop) {
+    if (s->kind != MPL_S_WHILE) return false;
     MplExpr *read = s->e;
     bool topic = read->kind == MPL_E_READ;
     CfStr subject = CF_STR_LIT("$_");
@@ -581,22 +611,81 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s) {
     if (inc->kind != MPL_E_INCDEC || !MPL_IS(inc->text, "++") || inc->a->kind != MPL_E_VAR ||
         inc->a->text.ptr[0] != '$' || cf_str_eq(inc->a->text, subject) ||
         (match->b && cf_str_eq(inc->a->text, match->b->text))) return false;
+    *loop = (MplCount){read, match, inc->a, topic};
+    return true;
+}
+
+static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool probe) {
     d->count_lines = true;
-    const char *fp = mpl_dyn_stream(read->text);
-    const char *counter = mpl_value(d, inc->a);
-    int invert = !!(match->num & MPL_RE_NEGATE);
+    const char *source = fd ? mpl_fmt("0,%s,%d", fd, probe) :
+                              mpl_fmt("%s,-1,0", mpl_dyn_stream(loop.read->text));
+    const char *counter = mpl_value(d, loop.counter);
+    MplExpr *match = loop.match;
+    const char *scan;
+    mpl_add(&d->body, "{");
     if (match->b) {
         unsigned id = d->serial++;
         d->runtime_regex = d->count_pattern = true;
-        mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
-        mpl_add(&d->body, mpl_fmt("{Query q={&pattern%u,%s,%d,0};count_lines(%s,count_pattern,&q,%d,&%s);}\n",
-                id, mpl_value(d, match->b), !!(match->num & MPL_RE_FOLD), fp, invert, counter));
+        mpl_add(&d->globals, mpl_fmt("static MPL_TLS CountPattern pattern%u;\n", id));
+        mpl_add(&d->body, mpl_fmt("Query q={&pattern%u,%s,%d,0};", id,
+                                   mpl_value(d, match->b), !!(match->num & MPL_RE_FOLD)));
+        scan = "count_pattern,&q";
     } else {
-        unsigned scan = mpl_count_span(d, match);
-        mpl_add(&d->body, mpl_fmt("count_lines(%s,scan%u,0,%d,&%s);\n", fp, scan, invert, counter));
+        scan = mpl_fmt("scan%u,0", mpl_count_span(d, match));
     }
-    if (topic) mpl_add(&d->body, "v__=0;\n"); /* Last read returns undef at EOF. */
-    return true;
+    mpl_add(&d->body, mpl_fmt("%scount_lines(%s,%s,%d,&%s);", probe ? "int skip=" : "",
+                               source, scan, !!(match->num & MPL_RE_NEGATE), counter));
+    if (fd) mpl_add(&d->body, mpl_fmt("close(%s);", fd));
+    if (probe) mpl_add(&d->body, "if(skip)continue;");
+    if (loop.topic) mpl_add(&d->body, "v__=0;"); /* Last read returns undef at EOF. */
+    mpl_add(&d->body, "}\n");
+}
+
+/* Consume the entire lifetime of a read-only handle or leave stdio intact.
+ * The only permitted guard is 'if (-B HANDLE) { close HANDLE; next; }'.
+ * No intervening code may observe the descriptor, its position or the buffer. */
+static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, bool global) {
+    MplStmt *open = stmts[0];
+    CfStr handle = open->handle;
+    if (count < 3 || !MPL_IS(open->text, "<") || MPL_IS(handle, "STDIN") ||
+        MPL_IS(handle, "STDOUT") || MPL_IS(handle, "STDERR") ||
+        (open->error && open->error->kind != MPL_E_STR)) return 0;
+    unsigned i = 1;
+    MplStmt *guard = stmts[i];
+    bool probe = guard->kind == MPL_S_IF;
+    if (probe) {
+        MplExpr *e = guard->e;
+        if (global || guard->nels || guard->nbody != 1 || e->kind != MPL_E_UNARY ||
+            !MPL_IS(e->text, "-B") || e->a->kind != MPL_E_VAR || handle.ptr[0] == '$' ||
+            !cf_str_eq(e->a->text, handle)) return 0;
+        MplStmt *block = guard->body[0];
+        if (block->kind != MPL_S_BLOCK || block->nbody != 2 ||
+            block->body[0]->kind != MPL_S_CLOSE || block->body[0]->error ||
+            !cf_str_eq(block->body[0]->handle, handle) ||
+            block->body[1]->kind != MPL_S_LOOPCTRL || !MPL_IS(block->body[1]->text, "next")) return 0;
+        i++;
+    }
+    MplStmt *init = NULL;
+    if (stmts[i]->kind == MPL_S_DECL) init = stmts[i++];
+    if (i+1 >= count) return 0;
+    MplCount loop;
+    MplStmt *close = stmts[i+1];
+    if (close->kind != MPL_S_CLOSE || close->error || !cf_str_eq(close->handle, handle) ||
+        !mpl_count_loop(stmts[i], &loop) || !cf_str_eq(loop.read->text, handle)) return 0;
+    if (init && (init->nnames != 1 || !init->decl_my || !init->e || init->e->kind != MPL_E_NUM ||
+                 !cf_str_eq(init->text, loop.counter->text))) return 0;
+
+    d->count_files = true;
+    const char *fd = mpl_fmt("fd%u", d->serial++);
+    mpl_add(&d->body, mpl_fmt("int %s=open(text(%s),O_RDONLY);\n", fd, mpl_value(d, open->e)));
+    mpl_add(&d->body, mpl_fmt("if(%s<0){output(stderr,%s);release();exit(255);}\n",
+                               fd, mpl_value(d, open->error)));
+    if (init) {
+        mpl_declare(d, init->text, global);
+        mpl_initialize(d, init->text, init->e);
+    }
+    mpl_emit_count(d, loop, fd, probe);
+    return i+2;
 }
 
 static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool global) {
@@ -653,7 +742,12 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             break;
         case MPL_S_WHILE: case MPL_S_IF: {
             bool loop = s->kind == MPL_S_WHILE;
-            if (loop && mpl_count_loop(d, s)) break;
+            MplCount scan;
+            if (loop && mpl_count_loop(s, &scan)) {
+                mpl_emit_count(d, scan, NULL, false);
+                break;
+            }
+            if (loop) mpl_entry_hint(d, s);
             const char *cond = mpl_value(d, e);
             if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", cond);
             else if (loop && e->kind == MPL_E_ASSIGN &&
@@ -690,17 +784,22 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_OPENDIR: {
             d->dirs = true;
             const char *fp = mpl_dyn_stream(s->handle);
-            mpl_add(out, mpl_fmt("void *%s=%s(text(%s));\n", fp,
-                                 mpl_inode64() ? "opendir$INODE64" : "opendir", mpl_value(d, e)));
-            mpl_add(out, mpl_fmt("if(!%s){output(stderr,%s);release();exit(1);}\n",
+            mpl_add(out, mpl_fmt("Directory %s={0};%s.root=text(%s);%s.stream=%s(%s.root);\n",
+                                 fp, fp, mpl_value(d, e), fp, mpl_inode64() ? "opendir$INODE64" : "opendir", fp));
+            mpl_add(out, mpl_fmt("if(!%s.stream){output(stderr,%s);release();exit(1);}\n",
                                  fp, mpl_value(d, s->error)));
             break;
         }
         case MPL_S_CLOSEDIR:
             d->dirs = true;
-            mpl_add(out, mpl_fmt("closedir(%s);\n", mpl_dyn_stream(s->handle)));
+            mpl_add(out, mpl_fmt("closedir(%s.stream);\n", mpl_dyn_stream(s->handle)));
             break;
         case MPL_S_OPEN: {
+            unsigned consumed = mpl_count_file(d, stmts+i, count-i, global);
+            if (consumed) {
+                i += consumed-1;
+                break;
+            }
             const char *fp = mpl_dyn_stream(s->handle);
             const char *mode = MPL_IS(s->text, "<") ? "r" : MPL_IS(s->text, ">") ? "w" :
                                MPL_IS(s->text, ">>") ? "a" : NULL;
@@ -784,7 +883,9 @@ static void mpl_dynamic_program(MplProgram *p) {
         unsigned offset = mpl_dir_layout(0, &symbol);
         mpl_add(&code, mpl_fmt("extern void *%s(const char *); extern int closedir(void *);"
                               "extern char *%s(void *);"
-                              "static V read_name(void *dir){char *p=%s(dir);return p?string(p+%u):0;}\n",
+                              "typedef struct {void *stream;const char *root,*name;} Directory;"
+                              "static V read_name(Directory *dir){char *p=%s(dir->stream);"
+                              "if(!p)return 0;dir->name=p+%u;return string(dir->name);}\n",
                               mpl_inode64() ? "opendir$INODE64" : "opendir", symbol, symbol, offset));
     }
     if (d.binary_io) mpl_add(&code, mpl_binary_io);
@@ -792,7 +893,14 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.shell) mpl_add(&code, mpl_shell);
     if (d.command_lines) mpl_add(&code, mpl_command_lines);
     if (d.file_tests) mpl_add(&code, mpl_file_tests);
+    if (d.entry_test) mpl_add(&code, mpl_entry_link);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
+    if (d.count_files) {
+        /* Inline Linux syscalls return -1 without setting errno. */
+        mpl_add(&code, g_cf.inline_syscalls ? "#define MPL_INTERRUPTED 0\n" :
+                "#include <errno.h>\n#define MPL_INTERRUPTED (errno == EINTR)\n");
+        mpl_add(&code, mpl_fd_reader);
+    }
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
     if (p->threads) mpl_add(&code, mpl_threads);
