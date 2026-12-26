@@ -5339,7 +5339,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 (!isalpha((unsigned char)arg[1]) && arg[1] != '_')) return false;
             arg = macro_ident_end(arg + 1);
         } else if (type_path && ((pat == stop && repeating) ||
-                                (pat < stop && strchr("$;{=", *pat)))) {
+                                (pat < stop && strchr("$;{=,", *pat)))) {
             arg = macro_type_end(arg, end);
         } else if (expr && pat == stop && repeating) {
             arg = macro_boundary(arg, *end, true);
