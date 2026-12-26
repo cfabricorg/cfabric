@@ -170,6 +170,10 @@ static bool mx_sym_import(const MachObject *obj, uint32_t key) {
     return key < obj->symbol_count && obj->symbols[key].n_sect == 0;
 }
 
+static bool mx_weak_import(const MachObject *obj, uint32_t key) {
+    return key < obj->symbol_count && (obj->symbols[key].n_desc & N_WEAK_REF);
+}
+
 static uint64_t mx_sym_value(const MachObject *obj, uint32_t key, const uint64_t *sec_addr) {
     if (key == MX_EXIT_KEY || key >= obj->symbol_count) return 0;
     const struct nlist_64 *sym = &obj->symbols[key];
@@ -245,16 +249,16 @@ static uint32_t mx_get_stub(MexGot *gots, uint32_t got_index, uint32_t *stub_cou
     return idx;
 }
 
-static void mx_append_bind_name(MexBuf *bind, const char *name) {
+static void mx_append_bind_name(MexBuf *bind, const char *name, bool weak) {
     mx_u8(bind, 0x10 | 1); /* BIND_OPCODE_SET_DYLIB_ORDINAL_IMM, libSystem */
-    mx_u8(bind, 0x40); /* BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM */
+    mx_u8(bind, weak ? 0x41 : 0x40); /* BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM */
     mx_put_cstr(bind, name);
     mx_u8(bind, 0x50 | 1); /* BIND_OPCODE_SET_TYPE_IMM, pointer */
 }
 
 static void mx_add_bind(MexBuf *bind, uint32_t seg, uint32_t off, const char *name,
-                        int64_t addend) {
-    mx_append_bind_name(bind, name);
+                        int64_t addend, bool weak) {
+    mx_append_bind_name(bind, name, weak);
     /* The dyld addend is sticky, so explicitly encode zero as well. */
     mx_u8(bind, 0x60); /* SET_ADDEND_SLEB */
     for (;;) {
@@ -462,9 +466,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             } else if (r.r_type == ARM64_RELOC_GOT_LOAD_PAGE21 ||
                        r.r_type == ARM64_RELOC_GOT_LOAD_PAGEOFF12) {
                 mx_get_got(&gots, &ngot, &got_cap, got_map, key);
-            } else if (si == M_TLV && r.r_type == ARM64_RELOC_UNSIGNED) {
-                /* Ensure __tlv_bootstrap is in the undefined-symbol table;
-                 * its descriptor bind is emitted separately below. */
+            } else if (r.r_type == ARM64_RELOC_UNSIGNED) {
+                /* Pointer-only imports also need an undefined nlist entry. */
                 mx_get_got(&gots, &ngot, &got_cap, got_map, key);
             } else if (si == M_TEXT && (r.r_type == ARM64_RELOC_PAGE21 ||
                                         r.r_type == ARM64_RELOC_PAGEOFF12 ||
@@ -570,7 +573,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
             return false;
         }
         if (!strcmp(name, "__tlv_bootstrap")) continue; /* bound at descriptors */
-        mx_add_bind(&bind, 2u - seg_bias, gi * 8u, name, 0);
+        mx_add_bind(&bind, 2u - seg_bias, gi * 8u, name, 0, mx_weak_import(obj, gots[gi].key));
     }
     for (unsigned si = 0; si < M_SECTION_COUNT; si++) {
         MachSection *sec = &obj->sections[si];
@@ -595,7 +598,8 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                     cf_die(0, "Mach-O pointer outside section");
                 int64_t field;
                 memcpy(&field, sec->contents + site, sizeof(field));
-                mx_add_bind(&bind, 3u - seg_bias, (uint32_t)rel, mx_sym_name(obj, key), field);
+                mx_add_bind(&bind, 3u - seg_bias, (uint32_t)rel, mx_sym_name(obj, key), field,
+                            mx_weak_import(obj, key));
             } else if (si == M_DATA || si == M_TLS) {
                 mx_add_rebase(&rebase, 3u - seg_bias, (uint32_t)rel);
             } else if (si == M_TLV) {
@@ -710,6 +714,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         mx_bytes(&nlist, d, 2);
         mx_u64(&nlist, value);
     }
+    bool binds_weak = false;
     for (uint32_t gi = 0; gi < ngot; gi++) {
         const char *name = mx_sym_name(obj, gots[gi].key);
         uint32_t strx = (uint32_t)strtab.len;
@@ -718,7 +723,9 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
         mx_u32(&nlist, strx);
         mx_u8(&nlist, N_UNDF | N_EXT);
         mx_u8(&nlist, 0);
-        mx_u8(&nlist, 0);
+        bool weak = mx_weak_import(obj, gots[gi].key);
+        binds_weak |= weak;
+        mx_u8(&nlist, weak ? N_WEAK_REF : 0);
         mx_u8(&nlist, 1); /* library ordinal 1: libSystem */
         mx_u64(&nlist, 0);
     }
@@ -893,6 +900,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                          ((emit_debug && dbg) ? 1u : 0u));
     mx_put32(file + 20, (uint32_t)cmds.len);
     mx_put32(file + 24, (dylib ? 0x00100085u : 0x00200085u) |
+                         (binds_weak ? 0x00010000u : 0u) | /* MH_BINDS_TO_WEAK */
                          (has_tls ? 0x00800000u : 0u)); /* MH_HAS_TLV_DESCRIPTORS */
     mx_put32(file + 28, 0);
     memcpy(file + 32, cmds.p, cmds.len);
@@ -1358,6 +1366,8 @@ static bool mx_merge_append(MachObject *acc, const MachObject *tu, uint32_t *out
                 id = (int)mx_merge_add_sym(acc, name);
                 acc->symbols[id].n_type = N_UNDF | N_EXT;
                 acc->symbols[id].n_desc = sym->n_desc & N_WEAK_REF;
+            } else if (!acc->symbols[id].n_sect && !(sym->n_desc & N_WEAK_REF)) {
+                acc->symbols[id].n_desc &= ~N_WEAK_REF;
             }
             sym_map[i] = (uint32_t)id;
         }
