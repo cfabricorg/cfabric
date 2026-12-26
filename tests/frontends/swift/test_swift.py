@@ -29,7 +29,43 @@ def compiler(*args):
                           timeout=180)
 
 
+def check_c_calls():
+    for decl in ("func f(_ x: String) -> Int", "func f() -> Bool",
+                 "func f() -> Int { return 1 }", "func f() -> Int; f(1)"):
+        r = compiler("--lang=swift", "-e", "@_extern(c) " + decl)
+        assert r.returncode != 0 and "swift:" in r.stderr, (decl, r.stderr)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        swift = Path(tmp) / "main.swift"
+        bridge = Path(tmp) / "bridge.c"
+        exe = Path(tmp) / "app"
+        swift.write_text("func answer() -> Int { return add(4294967296, -7) }\n"
+                         "@_extern(c) func add(_ x: Int, _ y: Int) -> Int\n"
+                         "print(answer())\n")
+        bridge.write_text("long long add(long long x, long long y) { return x + y; }\n")
+        r = compiler("-o", exe, swift, bridge)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], timeout=10) == b"4294967289\n"
+
+        if sys.platform == "darwin":
+            sample = ROOT / "examples" / "swift"
+            dice = sample / "dice.swift"
+            r = compiler(dice)
+            assert r.returncode == 0 and int(r.stdout) in range(1, 7), r.stderr
+            if shutil.which("swiftc"):
+                subprocess.run(["swiftc", dice, "-o", exe], check=True, timeout=90)
+                assert int(subprocess.check_output([exe], timeout=10)) in range(1, 7)
+            for decl, count in (("let", 1), ("var", 9)):
+                r = compiler("--lang=swift", "-e", f"import Security\n{decl} x = 0\n"
+                             f"print(SecRandomCopyBytes(kSecRandomDefault, {count}, &x))")
+                assert r.returncode != 0 and "SecRandomCopyBytes requires" in r.stderr, r.stderr
+            r = compiler("-o", exe, dice, "-framework", "Security")
+            assert r.returncode == 0, r.stderr
+            assert int(subprocess.check_output([exe], timeout=10)) in range(1, 7)
+
+
 def run_fast_tier(s2_cases):
+    check_c_calls()
     generics_ops_source = fixture_path("generics_ops").read_text()
     strings_replace_source = fixture_path("strings_replace").read_text()
     for name, want in EXPECTED.items():

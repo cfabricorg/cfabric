@@ -995,6 +995,14 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
             flat[nf++] = a.w[j];
         }
     }
+    if (f->is_extern) {
+        CType i64 = {.base = TY_I64};
+        CType params[16];
+        for (unsigned i = 0; i < nf; i++) params[i] = i64;
+        SwVal result = {.type = SW_TYPE_INT, .n = 1};
+        result.w[0] = sw_extern_call(p, f->name, i64, flat, nf, params, line);
+        return result;
+    }
     SwVal r = sw_call_flat(p, f->core, flat, nf, f->ret_type, borrowed,
                            nborrow, line);
     sw_detach_return(p, f->ret_type, &r, line);
@@ -1010,6 +1018,7 @@ void sw_actor_discover_instances(SwiftParser *p) {
     memset(&p->lex.t, 0, sizeof(p->lex.t));
     sw_next(&p->lex);
     while (p->lex.t.kind != SW_EOF) {
+        if (sw_native_decl(p, 0)) continue;
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "enum") || !strcmp(p->lex.t.text, "struct") ||
              !strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "class") ||

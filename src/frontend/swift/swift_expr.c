@@ -1093,6 +1093,45 @@ SwVal sw_array_literal(SwiftParser *p) {
 
 
 
+/* Swift's &Int argument needs addressable storage across the C call.
+ * Copy the whole word both ways so a short fill preserves the other bytes. */
+static SwVal sw_random_bytes(SwiftParser *p, int line) {
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "kSecRandomDefault"))
+        sw_die(line, "expected kSecRandomDefault");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ",");
+    if (p->lex.t.kind != SW_INT || p->lex.t.value > 8)
+        sw_die(line, "SecRandomCopyBytes requires a literal count from 0 to 8 for &Int");
+    int count = (int)p->lex.t.value;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ",");
+    sw_expect_sym(p, "&");
+    if (p->lex.t.kind != SW_ID) sw_die(line, "expected an Int variable");
+    SwVar *v = sw_var(p, p->lex.t.text, line);
+    if (!v->is_var || v->type != SW_TYPE_INT)
+        sw_die(line, "SecRandomCopyBytes requires a mutable Int variable");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ")");
+
+    uint32_t off = p->core->local_mem_bytes;
+    p->core->local_mem_bytes += 8;
+    uint16_t addr = sw_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE,
+                            WIRE_NONE, WIRE_NONE, off);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), addr, WIRE_NONE,
+            sw_read_slot(v->slots[0]), 0);
+    CType ptr = {.base = TY_VOID, .ptr_depth = 1};
+    CType types[] = {ptr, {.base = TY_U64}, ptr};
+    uint16_t args[] = {sw_const(0), sw_const(count), addr};
+    SwVal status = {.type = SW_TYPE_INT, .n = 1};
+    status.w[0] = sw_extern_call(p, "SecRandomCopyBytes", (CType){.base = TY_I32},
+                                 args, 3, types, line);
+    sw_write_slot(v->slots[0], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(),
+                                       addr, WIRE_NONE, WIRE_NONE, 0));
+    return status;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -1211,6 +1250,8 @@ SwVal sw_primary(SwiftParser *p) {
         return sw_enum_value(p, &p->enums[found], found_ci, ln);
     }
     if (tok.kind == SW_ID) {
+        if (p->imports_security && !strcmp(tok.text, "SecRandomCopyBytes"))
+            return sw_random_bytes(p, line);
         if (!strcmp(tok.text, "true") || !strcmp(tok.text, "false")) {
             sw_next(&p->lex);
             SwVal v;

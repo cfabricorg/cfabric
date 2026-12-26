@@ -758,6 +758,15 @@ static void *cf_resolve_internal(const char *name, int loud) {
     if (sym != NULL) {
         return sym;
     }
+#ifdef __APPLE__
+    if (!g_cf.safe_mode && !strcmp(name, "SecRandomCopyBytes")) {
+        static void *security;
+        if (!security)
+            security = dlopen("/System/Library/Frameworks/Security.framework/Security",
+                              RTLD_LAZY | RTLD_LOCAL);
+        if (security) return dlsym(security, name);
+    }
+#endif
     if (!g_cf.safe_mode && cf_uses_arm_quad() && name[0] == '_' && name[1] == '_' && strstr(name, "tf")) {
         static void *libgcc;
         if (!libgcc) libgcc = dlopen("libgcc_s.so.1", RTLD_LAZY | RTLD_LOCAL);

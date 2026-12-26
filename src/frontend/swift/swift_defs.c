@@ -923,6 +923,64 @@ void sw_actor_def(SwiftParser *p) {
 
 
 
+static void sw_expect_word(SwiftParser *p, const char *word) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, word))
+        sw_die(p->lex.t.line, "expected '%s' in C declaration", word);
+    sw_next(&p->lex);
+}
+
+/* Bodyless declarations must be consumed in every top-level scan. */
+int sw_native_decl(SwiftParser *p, int declare) {
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "import")) {
+        sw_next(&p->lex);
+        if (!cf_target_darwin() || p->lex.t.kind != SW_ID ||
+            strcmp(p->lex.t.text, "Security"))
+            sw_die(p->lex.t.line, "only import Security on Darwin is supported");
+        p->imports_security = 1;
+        sw_next(&p->lex);
+        (void)sw_accept_sym(p, ";");
+        return 1;
+    }
+    if (!sw_accept_sym(p, "@")) return 0;
+    int line = p->lex.t.line;
+    sw_expect_word(p, "_extern");
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "c");
+    sw_expect_sym(p, ")");
+    sw_expect_word(p, "func");
+    SwFunc fn = {.is_extern = 1, .ret_type = SW_TYPE_INT};
+    if (p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(fn.name))
+        sw_die(line, "expected a C function name of at most 47 characters");
+    strcpy(fn.name, p->lex.t.text);
+    sw_next(&p->lex);
+    sw_expect_sym(p, "(");
+    if (!sw_accept_sym(p, ")")) {
+        do {
+            if (fn.nparams == 16 || fn.nparams == MAX_CALL_ARGS)
+                sw_die(line, "too many C parameters");
+            sw_expect_word(p, "_");
+            if (p->lex.t.kind != SW_ID) sw_die(line, "expected a parameter name");
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            sw_expect_word(p, "Int");
+            fn.ptypes[fn.nparams++] = SW_TYPE_INT;
+        } while (sw_accept_sym(p, ","));
+        sw_expect_sym(p, ")");
+    }
+    sw_expect_sym(p, "->");
+    sw_expect_word(p, "Int");
+    if (sw_accept_sym(p, "{")) sw_die(line, "C declarations cannot have a body");
+    (void)sw_accept_sym(p, ";");
+    if (declare) {
+        if (!strcmp(fn.name, "main") || sw_func(p, fn.name) || sw_generic(p, fn.name))
+            sw_die(line, "duplicate function '%s'", fn.name);
+        if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions");
+        fn.flat_arity = fn.nparams;
+        p->funcs[p->func_count++] = fn;
+    }
+    return 1;
+}
+
 void sw_declare_function(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* func */

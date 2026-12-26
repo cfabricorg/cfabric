@@ -97,6 +97,7 @@ typedef struct {
 typedef struct {
     char name[48];
     unsigned core;
+    int is_extern;
     int nparams;
     char pnames[16][48];
     int ptypes[16];
@@ -266,6 +267,7 @@ struct SwVar {
     char name[48];
     int type;
     int n;
+    int is_var;
     int is_pending;
     int pending_id;
     int is_inout;           /* borrowed inout [Int] parameter of this core */
@@ -410,6 +412,7 @@ typedef struct {
     uint32_t actor_tid_off;
     uint32_t actor_loop_label;
     uint32_t actor_done_label;
+    int imports_security;
     int in_top_level;
     int loop_depth;
     int in_actor_method;
@@ -761,6 +764,7 @@ void sw_class_def(SwiftParser *p);
 void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line);
 void sw_actor_def(SwiftParser *p);
 void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
+int sw_native_decl(SwiftParser *p, int declare);
 void sw_declare_function(SwiftParser *p);
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int line);
 int sw_emit_generic_type_pending(SwiftParser *p);

@@ -41,6 +41,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     /* Pass 1: collect type definitions and function signatures (allocating
      * core ids) without emitting code, so calls can refer forward/mutually. */
     while (p.lex.t.kind != SW_EOF) {
+        if (sw_native_decl(&p, 1)) continue;
         if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "enum")) {
             sw_enum_def(&p);
             continue;
@@ -94,6 +95,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.break_depth = 0;
     p.in_top_level = 0;
     while (p.lex.t.kind != SW_EOF) {
+        if (sw_native_decl(&p, 0)) continue;
         if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "enum")) {
             if (sw_current_def_is_generic_type(&p)) {
                 sw_skip_definition(&p);
@@ -156,6 +158,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_actor_main_begin(&p);
     }
     while (p.lex.t.kind != SW_EOF) {
+        if (sw_native_decl(&p, 0)) continue;
         if (p.lex.t.kind == SW_ID &&
             (!strcmp(p.lex.t.text, "enum") || !strcmp(p.lex.t.text, "struct") ||
              !strcmp(p.lex.t.text, "func") || !strcmp(p.lex.t.text, "class") ||

@@ -1209,7 +1209,10 @@ void sw_stmt(SwiftParser *p) {
         }
         (void)sw_accept_sym(p, ";");
         if (value.type == -2) sw_die(line, "invalid initializer");
+        unsigned first = p->var_count;
         sw_bind_pattern(p, &pat, root, value, declared, line);
+        for (unsigned i = first; i < p->var_count; i++)
+            p->vars[i].is_var = !strcmp(tok.text, "var");
         return;
     }
     if (tok.kind == SW_ID && !strcmp(tok.text, "print")) {
