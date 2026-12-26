@@ -83,6 +83,16 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
     uint64_t dyn_off = 0;
     uint32_t n_dynsym = 0, n_hash = 0, n_rela = 0, n_dynamic = 0, n_dynstr = 0;
 
+    if (!is64 && (img->entry > UINT32_MAX || img->text_addr > UINT32_MAX ||
+        img->data_addr > UINT32_MAX || img->bss_addr > UINT32_MAX ||
+        img->text_size > UINT32_MAX || img->data_file_size > UINT32_MAX ||
+        img->bss_size > UINT32_MAX || (img->bss_size &&
+        (img->bss_addr < img->data_addr ||
+         img->bss_addr - img->data_addr + img->bss_size > UINT32_MAX)))) {
+        snprintf(err, errcap, "link: ELF32 segment or entry exceeds 32 bits");
+        return false;
+    }
+
     /* String tables and symbol table first, so their sizes are known. */
     Buf strtab = {0}, shstr = {0}, symtab = {0};
     buf_str(&strtab, "");
@@ -119,6 +129,10 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
 
     for (uint32_t i = 0; i < img->nsyms; i++) {
         const CfLinkOutSym *s = &img->syms[i];
+        if (strtab.len > UINT32_MAX || (!is64 && (s->addr > UINT32_MAX || s->size > UINT32_MAX))) {
+            snprintf(err, errcap, "link: symbol '%s' exceeds ELF field width", s->name);
+            goto fail;
+        }
         uint32_t name_off = (uint32_t)strtab.len;
         if (!buf_str(&strtab, s->name)) { snprintf(err, errcap, "link: out of memory"); goto fail; }
         uint8_t info = (uint8_t)((s->bind << 4) | (s->type & 0xf));
@@ -148,6 +162,10 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
     uint64_t shstr_off = cur;   cur += shstr.len;
     uint64_t shoff = align_up(cur, is64 ? 8 : 4);
 
+    if (!is64 && shoff + (uint64_t)nsections * shentsize > UINT32_MAX) {
+        snprintf(err, errcap, "link: ELF32 file offsets exceed 32 bits");
+        goto fail;
+    }
     ElfFile output = { fopen(out_path, "wb"), be };
     ElfFile *f = &output;
     if (!f->stream) { snprintf(err, errcap, "link: cannot open '%s' for writing", out_path); goto fail; }
