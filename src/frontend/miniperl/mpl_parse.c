@@ -1311,6 +1311,14 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
     mpl_next(&lex);
     while (lex.t.kind != MPL_T_EOF) {
         unsigned first = out->ntop;
+        if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "use")) {
+            mpl_next(&lex);
+            if (!MPL_IS(lex.t.text, "threads")) mpl_die(lex.t.line, "only use threads is supported");
+            mpl_next(&lex);
+            mpl_expect_sym(&lex, ";");
+            lex.dynamic = out->threads = true;
+            continue;
+        }
         if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "require")) {
             mpl_require(&lex, out, modules, unit, depth);
             continue;

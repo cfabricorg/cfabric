@@ -137,15 +137,27 @@ searches skip files classified as binary by `-B`. Git output is line-oriented, s
 Git-quoted filenames are unsupported.
 It does not process ripgrep-specific ignore files or glob options.
 
-For plain `-c`, compiled grep.pl defaults to one worker per online CPU,
-capped at 32 and at the number of files. Set `-j N` to choose 1–32 workers
-or `-j 0` for automatic selection. The MiniPerl extension `my @counts = cfabric::count_matches($pattern,
-$jobs, @files);` shares one read-only pattern, reads each file once and
-returns counts in input order. A NUL among the first 8192 bytes yields zero.
-An unreadable file yields -1. Workers share a single allocation split into
-64 KiB buffers and retain any extra space needed for long lines until the
-batch ends. Stock Perl, other output modes, and `-i`, `-F` or `-v` use the
-serial fallback. This extension requires a hosted POSIX target with pthreads.
+The script uses standard Perl `use threads;` for plain `-c`. Both runtimes
+run the same code. `-j N` selects 1–32 workers. The default (`-j 0`) chooses
+up to 12 workers, limited by the number of paths. Other output modes and
+`-i`, `-F` or `-v` use the serial loop.
+
+### Threads
+
+```perl
+use threads;
+sub square { my ($n) = @_; return $n * $n; }
+my $t = threads->create("square", 9);
+print $t->join(), "\n";
+```
+
+On hosted pthread targets MiniPerl supports named subs in the current package,
+scalar arguments with an optional trailing array, and one scalar result.
+Pass worker inputs explicitly. Workers start with their own empty globals,
+value arena, regex caches and reusable line buffer. MiniPerl does not clone
+the entire Perl interpreter, share mutable objects, or propagate thread
+exceptions. A fatal error exits the process. Join each handle in its creating
+thread. MiniPerl waits for remaining workers on normal exit.
 
 MiniPerl also recognizes simple read, match and increment loops such as
 `while (my $s = <$fh>) { if ($s =~ /$pattern/) { $n++; } }` and reuses a
@@ -215,7 +227,7 @@ CFabric reads these files at compile time. The first require of each
 normalized path runs its initializer at that point in the program.
 Standalone executables need no module files at runtime. End each module
 with `1;`. Circular dependencies are rejected. This subset has no dynamic
-require, `@INC` search, `use` imports or CPAN loader.
+require, `@INC` search, general `use` imports or CPAN loader.
 
 ### Calling C
 

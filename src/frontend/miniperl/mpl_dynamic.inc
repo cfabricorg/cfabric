@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
-    bool file_tests, runtime_regex, command_lines, count_lines, parallel_counts;
+    bool file_tests, runtime_regex, command_lines, count_lines;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -191,7 +191,39 @@ static const char *mpl_invoke(MplDynamic *d, MplExpr *e, unsigned id) {
     return call.data;
 }
 
+/* Resolve literal sub names at compile time. Evaluate scalar arguments once
+ * in order and flatten an optional trailing array into the worker's @_. */
+static const char *mpl_thread_create(MplDynamic *d, MplExpr *e) {
+    if (!e->nargs || e->args[0]->kind != MPL_E_STR)
+        mpl_die(e->line, "threads->create expects a literal subroutine name");
+    CfStr name = e->args[0]->text;
+    unsigned id = 0;
+    for (; id < g_unit.prog->nsubs; id++) {
+        MplSub *sub = &g_unit.prog->subs[id];
+        if (cf_str_eq(name, sub->name) && cf_str_eq(d->package, sub->package)) break;
+    }
+    if (id == g_unit.prog->nsubs) mpl_die(e->line, "unknown thread subroutine '%.*s'", CF_STR_FMT(name));
+    unsigned k = d->serial++, n = e->nargs - 1;
+    const char *tail = "0";
+    if (n && mpl_is_list(e->args[n])) tail = mpl_items(d, e->args[n--]);
+    MplCode call = {0};
+    mpl_add(&d->body, mpl_fmt("V args%u[%u];\n", k, n ? n : 1));
+    mpl_add(&call, "(");
+    for (unsigned i = 0; i < n; i++) {
+        if (mpl_is_list(e->args[i+1])) mpl_die(e->line, "only the final thread argument can be an array");
+        mpl_add(&call, mpl_fmt("args%u[%u]=%s,", k, i, mpl_value(d, e->args[i+1])));
+    }
+    mpl_add(&call, mpl_fmt("start_job(sub%u,%u,args%u,%s))", id, n, k, tail));
+    return call.data;
+}
+
 static const char *mpl_method(MplDynamic *d, MplExpr *e) {
+    if (g_unit.prog->threads) {
+        if (MPL_IS(e->text, "create") && e->a->kind == MPL_E_STR && MPL_IS(e->a->text, "threads"))
+            return mpl_thread_create(d, e);
+        if (MPL_IS(e->text, "join") && !e->nargs)
+            return mpl_fmt("join_job(%s)", mpl_value(d, e->a));
+    }
     d->objects = true;
     unsigned i = 0;
     while (i < d->nmethods && !cf_str_eq(d->methods[i], e->text)) i++;
@@ -308,7 +340,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         if (e->b) {
             d->runtime_regex = true;
             unsigned id = d->serial++;
-            mpl_add(&d->globals, mpl_fmt("static Pattern pattern%u;\n", id));
+            mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
             const char *hit = mpl_fmt("search_pattern(&pattern%u,%s,%s,%d)", id,
                                       mpl_value(d, e->b), subject, !!(e->num & MPL_RE_FOLD));
             return *negate ? mpl_fmt("integer(!truth(%s))", hit) : hit;
@@ -374,7 +406,7 @@ static void mpl_declare(MplDynamic *d, CfStr var, bool global) {
     char sigil = var.ptr[0];
     const char *type = sigil == '@' ? "Array" : sigil == '%' ? "Map" : "V";
     const char *name = mpl_name(d, var, sigil);
-    if (global) mpl_add(&d->globals, mpl_fmt("static %s %s;\n", type, name));
+    if (global) mpl_add(&d->globals, mpl_fmt("static MPL_TLS %s %s;\n", type, name));
     else mpl_add(&d->body, mpl_fmt("%s %s={0};\n", type, name));
 }
 
@@ -391,13 +423,6 @@ static void mpl_initialize(MplDynamic *d, CfStr var, MplExpr *e) {
         for (unsigned i = 0; i < e->nargs; i += 2)
             mpl_add(out, mpl_fmt("(*bucket(&%s,%s,1))->value=%s;\n", name,
                                  mpl_value(d, e->args[i]), mpl_value(d, e->args[i+1])));
-    } else if (e->kind == MPL_E_CALL && MPL_IS(e->text, "cfabric::count_matches")) {
-        if (e->nargs != 3 || !mpl_is_list(e->args[2]))
-            mpl_die(e->line, "count_matches expects a pattern, worker count and array");
-        mpl_require_stdio(e->line);
-        d->runtime_regex = d->count_lines = d->parallel_counts = true;
-        mpl_add(out, mpl_fmt("%s=*count_matches(%s,%s,%s);\n", name,
-                             mpl_value(d, e->args[0]), mpl_value(d, e->args[1]), mpl_items(d, e->args[2])));
     } else if (e->kind == MPL_E_CALL && MPL_IS(e->text, "qx") && e->nargs == 1) {
         d->lines = d->shell = d->command_lines = true;
         mpl_add(out, mpl_fmt("copy_array(&%s,command_lines(%s));\n", name, mpl_value(d, e->args[0])));
@@ -437,7 +462,7 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s) {
         cf_str_eq(inc->a->text, match->b->text)) return false;
     unsigned id = d->serial++;
     d->runtime_regex = d->count_lines = true;
-    mpl_add(&d->globals, mpl_fmt("static Pattern pattern%u;\n", id));
+    mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
     mpl_add(&d->body, mpl_fmt("count_lines(%s,&pattern%u,%s,%d,%d,&%s);\n",
             mpl_dyn_stream(read->b->text), id, mpl_value(d, match->b),
             !!(match->num & MPL_RE_FOLD), !!(match->num & MPL_RE_NEGATE), mpl_value(d, inc->a)));
@@ -590,7 +615,7 @@ static void mpl_dispatchers(MplCode *code, MplDynamic *d, MplProgram *p) {
 static void mpl_dynamic_program(MplProgram *p) {
     if (p->externs) mpl_die(p->externs->line, "cannot combine extern declarations with dynamic values");
     MplDynamic d = {0};
-    mpl_add(&d.globals, "static V v__;\n");
+    mpl_add(&d.globals, "static MPL_TLS V v__;\n");
     for (unsigned i = 0; i < p->nsubs; i++) {
         MplSub *sub = &p->subs[i];
         d.package = sub->package;
@@ -613,6 +638,11 @@ static void mpl_dynamic_program(MplProgram *p) {
     d.body = (MplCode){0};
     mpl_statements(&d, p->top, p->ntop, true);
     MplCode code = {0};
+    if (p->threads) {
+        mpl_require_stdio(0);
+        d.arrays = true;
+        mpl_add(&code, "#define MPL_TLS _Thread_local\nstatic void finish_jobs(void);\n#define MPL_FINISH() finish_jobs()\n");
+    } else mpl_add(&code, "#define MPL_TLS\n#define MPL_FINISH() ((void)0)\n");
     mpl_add(&code, mpl_values);
     if (d.objects) d.hashes = true;
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);
@@ -632,7 +662,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.file_tests) mpl_add(&code, mpl_file_tests);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
-    if (d.parallel_counts) mpl_add(&code, mpl_parallel_counts);
+    if (p->threads) mpl_add(&code, mpl_threads);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);
     if (subs.len) mpl_add(&code, subs.data);

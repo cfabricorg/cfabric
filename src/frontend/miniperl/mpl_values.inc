@@ -8,9 +8,9 @@ static const char mpl_values[] =
     MPL_C(
 typedef intptr_t V;
 typedef struct Page { struct Page *prev; size_t left; } Page;
-static Page *pages;
-static char *line_buf;
-static size_t line_cap;
+static MPL_TLS Page *pages;
+static MPL_TLS char *line_buf;
+static MPL_TLS size_t line_cap;
 static void *take(size_t n) {
     n = (n + 7) & ~(size_t)7;
     if (!pages || pages->left < n) {
@@ -25,6 +25,7 @@ static void *take(size_t n) {
     return (char *)(pages + 1) + pages->left;
 }
 static void release(void) {
+    MPL_FINISH();
     free(line_buf);
     line_buf = 0;
     line_cap = 0;
@@ -283,7 +284,7 @@ static V read_line(FILE *fp) {
 static const char mpl_shell[] = MPL_C(
 extern FILE *popen(const char *, const char *);
 extern int pclose(FILE *);
-static V status;
+static MPL_TLS V status;
 static V run_command(V cmd, int capture) {
     if (!capture) {
         fflush(stdout);
@@ -377,10 +378,14 @@ static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
 /* Regex-only counting consumes the entire stream. Carry incomplete records
  * across blocks. Preserve the newline for Perl anchors and explicit LF. */
 static const char mpl_count_lines[] = MPL_C(
-static V scan_stream(FILE *fp, Pattern *cache, V pattern, int fold, int invert,
-                     char **buffer, size_t *capacity, char *scratch) {
-    size_t cap = *capacity-1, used = 0;
-    char *buf = *buffer;
+static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int invert, V *counter) {
+    if (line_cap < 65537) {
+        line_cap = 65537;
+        line_buf = realloc(line_buf, line_cap);
+        if (!line_buf) exit(1);
+    }
+    size_t cap = line_cap-1, used = 0;
+    char *buf = line_buf;
     V hits = 0;
     int first = 1;
     for (;;) {
@@ -388,9 +393,7 @@ static V scan_stream(FILE *fp, Pattern *cache, V pattern, int fold, int invert,
         used += got;
         if (!used) break;
         if (first) {
-            if (scratch) {
-                if (memchr(buf, 0, used < 8192 ? used : 8192)) return 0;
-            } else prepare_pattern(cache, pattern, fold);
+            prepare_pattern(cache, pattern, fold);
             first = 0;
         }
         buf[used] = 0;
@@ -411,105 +414,88 @@ static V scan_stream(FILE *fp, Pattern *cache, V pattern, int fold, int invert,
         if (used == cap) {
             if (cap > ((size_t)-1)/2) exit(1);
             cap *= 2;
-            char *next = buf == scratch ? malloc(cap+1) : realloc(buf, cap+1);
+            char *next = realloc(buf, cap+1);
             if (!next) exit(1);
-            if (buf == scratch) memcpy(next, buf, used);
-            *capacity = cap+1;
-            *buffer = next;
+            line_cap = cap+1;
+            line_buf = next;
             buf = next;
         }
     }
-    return hits;
-}
-static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int invert, V *counter) {
-    if (line_cap < 65537) {
-        line_cap = 65537;
-        line_buf = realloc(line_buf, line_cap);
-        if (!line_buf) exit(1);
-    }
-    V hits = scan_stream(fp, cache, pattern, fold, invert, &line_buf, &line_cap, 0);
     while (hits > 0) { change(counter, 1, 0); hits--; }
 }
 );
 
-/* Workers borrow immutable paths and a prepared pattern. Only the caller
- * touches the MiniPerl value pool. Stripes own disjoint result slots. */
-static const char mpl_parallel_counts[] =
-    "#include <pthread.h>\n#include <unistd.h>\n"
+/* Each worker owns a value arena, regex caches and a line buffer. Calls copy
+ * the argument vector before launch. Immutable strings remain valid until
+ * the parent joins its children, including during normal program shutdown. */
+static const char mpl_threads[] =
+    "#include <pthread.h>\n"
     MPL_C(
-typedef struct {
-    Pattern *pattern;
-    char **paths;
-    V *counts;
-    V start, stride, n;
-    char *scratch;
+typedef struct Job {
+    struct Job *next;
     pthread_t tid;
-    int started;
-} ScanJob;
-static void *scan_worker(void *arg) {
-    ScanJob *job = arg;
-    char *buf = job->scratch;
-    size_t cap = 65537;
-    for (V i = job->start; i < job->n; i += job->stride) {
-        FILE *fp = fopen(job->paths[i], "rb");
-        V hits = -1;
-        if (fp) {
-            hits = scan_stream(fp, job->pattern, 0, 0, 0, &buf, &cap, job->scratch);
-            if (ferror(fp)) hits = -1;
-            fclose(fp);
-        }
-        job->counts[i] = integer(hits);
-    }
-    if (buf != job->scratch) free(buf);
+    V (*fn)(V, V *);
+    V id, n, result;
+    V *args;
+    Page *owned;
+} Job;
+static MPL_TLS Job *pending;
+static MPL_TLS V sequence;
+static void finish_jobs(void);
+static void *worker_main(void *arg) {
+    Job *job = arg;
+    job->result = job->fn(job->n, job->args);
+    finish_jobs();
+    free(line_buf);
+    job->owned = pages;
     return 0;
 }
-static Array *count_matches(V pattern, V jobs, Array *files) {
-    V n = files->len;
-    V workers = (V)number(jobs);
-    if (!workers) {
-        workers = sysconf(_SC_NPROCESSORS_ONLN);
-        if (workers < 1) workers = 1;
-        if (workers > 32) workers = 32;
+static V start_job(V (*fn)(V, V *), V n, V *args, Array *tail) {
+    Job *job = take(sizeof(Job));
+    job->fn = fn;
+    job->n = n + (tail ? tail->len : 0);
+    job->args = take((job->n+1)*sizeof(V));
+    for (V i = 0; i < job->n; i++) {
+        V v = i < n ? args[i] : tail->items[i-n];
+        if ((v & 3) == 2) { fprintf(stderr,"threads require scalar arguments\n"); exit(2); }
+        job->args[i] = v;
     }
-    if (workers < 1 || workers > 32) {
-        fprintf(stderr, "expected 0 to 32 workers\n");
+    job->id = integer(++sequence);
+    job->next = pending;
+    if (pthread_create(&job->tid, 0, worker_main, job)) {
+        fprintf(stderr, "cannot create thread\n");
         exit(2);
     }
-    Pattern compiled = {0};
-    prepare_pattern(&compiled, pattern, 0);
-    Array *out = take(sizeof(Array));
-    if (!n) return out;
-    if (workers > n) workers = n;
-    out->len = n;
-    out->cap = n;
-    out->items = take(n*sizeof(V));
-    char **paths = take(n*sizeof(char *));
-    for (V i = 0; i < n; i++) paths[i] = text(files->items[i]);
-    ScanJob *pool = calloc(workers, sizeof(ScanJob) + 65537);
-    if (!pool) exit(1);
-    for (V i = 0; i < workers; i++) {
-        ScanJob *job = &pool[i];
-        job->pattern = &compiled;
-        job->paths = paths;
-        job->counts = out->items;
-        job->start = i;
-        job->stride = workers;
-        job->n = n;
-        job->scratch = (char *)(pool + workers) + i*65537;
-        if (i+1 < workers && !pthread_create(&job->tid, 0, scan_worker, job)) job->started = 1;
-        else scan_worker(job);
+    pending = job;
+    return job->id;
+}
+static V join_job(V id) {
+    Job **slot = &pending;
+    while (*slot && (*slot)->id != id) slot = &(*slot)->next;
+    if (!*slot) { fprintf(stderr,"invalid or already joined thread\n"); exit(2); }
+    Job *job = *slot;
+    if (pthread_join(job->tid, 0)) exit(2);
+    *slot = job->next;
+    V result = job->result;
+    if ((result & 3) == 2) { fprintf(stderr,"threads require scalar results\n"); exit(2); }
+    if (result && !(result & 1)) result = string((char *)result);
+    Page *page = job->owned;
+    while (page) {
+        Page *prev = page->prev;
+        free(page);
+        page = prev;
     }
-    for (V i = 0; i < workers; i++)
-        if (pool[i].started && pthread_join(pool[i].tid, 0)) exit(1);
-    free(pool);
-    return out;
+    return result;
+}
+static void finish_jobs(void) {
+    while (pending) join_job(pending->id);
 }
 );
 
 static const char mpl_file_tests[] =
     "#include <sys/stat.h>\n"
     MPL_C(
-static unsigned last_mode;
+static MPL_TLS unsigned last_mode;
 static V mode_test(int test) {
     if (test == 'l') return integer(S_ISLNK(last_mode));
     return integer(test == 'f' ? S_ISREG(last_mode) : S_ISDIR(last_mode));

@@ -1,4 +1,6 @@
 #!/usr/bin/env perl
+use threads;
+
 # Run from the repository root. All command strings are constant.
 my $usage = 'usage: grep.pl [-j N] [-n] [-c] [-l] [-q] [-v] [-i | -F] [--hidden] [--tracked | --no-ignore] [--path-regex RE] [--files | PATTERN] [PATH]';
 my $jobs = 0;
@@ -77,6 +79,24 @@ else {
     else { walk($root); }
 }
 
+# Each thread owns a chunk of paths. Joining in launch order preserves
+# the traversal order without locking stdout for each matching file.
+sub count_files {
+    my ($pattern, @paths) = @_;
+    my @out;
+    for my $file (@paths) {
+        if (-B $file) { next; }
+        open my $fh, "<", $file or die "Cannot open file\n";
+        my $hits = 0;
+        while (my $text = <$fh>) {
+            if ($text =~ /$pattern/) { $hits++; }
+        }
+        close $fh;
+        if ($hits) { push @out, $file, ":", $hits, "\n"; }
+    }
+    return join("", @out);
+}
+
 my $found = 0;
 my $simple_count = $count && !$list && !$quiet && !$invert && !$fold && !$fixed;
 my @batch;
@@ -89,53 +109,47 @@ for my $file (@files) {
     }
     if (length($filter) && $file !~ /$filter/) { next; }
     if ($files_only) { print $file, "\n"; $found = 1; next; }
-=begin cfabric
-
     if ($simple_count) { push @batch, $file; next; }
-
-=cut
 
     if (-B $file) { next; }
     open my $fh, "<", $file or die "Cannot open file\n";
     my $hits = 0;
-    if ($simple_count) {
-        while (my $text = <$fh>) {
-            if ($text =~ /$pattern/) { $hits++; }
-        }
-        if ($hits) { $found = 1; }
-    } else {
-        my $line = 0;
-        while (my $text = <$fh>) {
-            if ($numbers) { $line++; }
-            my $hit = $fixed ? index($text, $pattern) >= 0 : ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/);
-            if ($hit == $invert) { next; }
-            $found = 1;
-            if ($quiet) { exit 0; }
-            if ($list) { print $file, "\n"; last; }
-            $hits++;
-            if (!$count) {
-                print $file, ":";
-                if ($numbers) { print $line, ":"; }
-                chomp($text);
-                print $text, "\n";
-            }
+    my $line = 0;
+    while (my $text = <$fh>) {
+        if ($numbers) { $line++; }
+        my $hit = $fixed ? index($text, $pattern) >= 0 : ($fold ? $text =~ /$pattern/i : $text =~ /$pattern/);
+        if ($hit == $invert) { next; }
+        $found = 1;
+        if ($quiet) { exit 0; }
+        if ($list) { print $file, "\n"; last; }
+        $hits++;
+        if (!$count) {
+            print $file, ":";
+            if ($numbers) { print $line, ":"; }
+            chomp($text);
+            print $text, "\n";
         }
     }
     close $fh;
     if ($count && $hits) { print $file, ":", $hits, "\n"; }
 }
-=begin cfabric
 
-if ($simple_count) {
-    my @counts = cfabric::count_matches($pattern, $jobs, @batch);
+if (scalar @batch) {
+    if (!$jobs) { $jobs = 12; }
+    my $size = int((scalar @batch + $jobs - 1) / $jobs);
+    my @workers;
     my $i = 0;
-    for my $path (@batch) {
-        my $n = $counts[$i++];
-        if ($n < 0) { print STDERR "Cannot read ", $path, "\n"; exit 2; }
-        if ($n) { print $path, ":", $n, "\n"; $found = 1; }
+    while ($i < scalar @batch) {
+        my @chunk;
+        while ($i < scalar @batch && scalar @chunk < $size) {
+            push @chunk, $batch[$i++];
+        }
+        my $worker = threads->create("count_files", $pattern, @chunk);
+        push @workers, $worker;
+    }
+    for my $worker (@workers) {
+        my $output = $worker->join();
+        if (length($output)) { print $output; $found = 1; }
     }
 }
-
-=cut
-
 exit ($found ? 0 : 1);

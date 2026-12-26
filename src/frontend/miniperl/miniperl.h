@@ -125,7 +125,7 @@ typedef struct {
     unsigned nsubs;
     MplStmt **top;
     unsigned ntop;
-    bool dynamic;
+    bool dynamic, threads;
 } MplProgram;
 
 /* --- diagnostics ---------------------------------------------------------- */

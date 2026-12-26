@@ -23,18 +23,17 @@ def build(work, name, source):
 def variants(work):
     # Keep the actual CLI and file selection logic. Change one stage at a time.
     source = SCRIPT.read_text()
-    while "=begin cfabric" in source:
-        a = source.index("=begin cfabric")
-        b = source.index("=cut", a)
-        source = source[:a] + source[b+4:]
-    start = source.index("    if ($simple_count)")
+    source = source[:source.index("sub count_files")] + source[source.index("my $found = 0;"):]
+    source = source.replace("    if ($simple_count) { push @batch, $file; next; }", "")
+    start = source.index("    my $line = 0;")
     end = source.index("    close $fh;", start)
     head = source[:start]
-    tail = source[end:]
+    tail = source[end:source.index("if (scalar @batch)")] + "exit ($found ? 0 : 1);\n"
     probe = tail.replace("if ($count && $hits)", "if ($count)").replace("exit ($found ? 0 : 1);", "exit 0;")
     binary = "    if (-B $file) { next; }"
     assert binary in head
-    build(work, "serial", source)
+    build(work, "serial", head + "    while (my $text = <$fh>) { if ($text =~ /$pattern/) { $hits++; } }\n"
+          "    if ($hits) { $found = 1; }\n" + tail)
     build(work, "open", head.replace(binary, "") + probe)
     build(work, "binary", head + probe)
     build(work, "lines", head + "    while (my $text = <$fh>) { $hits++; }\n" + probe)

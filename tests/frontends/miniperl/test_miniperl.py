@@ -281,15 +281,36 @@ def check(tmp):
         assert r.returncode == status and sorted(r.stdout.splitlines()) == lines, (args, r)
         count += 1
 
-    # Grow a worker buffer, reuse it for another file, and preserve input order.
+    # Native threads run ordinary named subs, including non-search work.
+    run("thread_values", r"""
+        use threads;
+        sub combine { my ($prefix, @parts) = @_; return $prefix . join("-", @parts); }
+        sub square { my ($n) = @_; return $n * $n; }
+        my @words = ("a", "b");
+        my $a = threads->create("combine", "test:", @words);
+        my $b = threads->create("square", 9);
+        $words[0] = "changed";
+        print $b->join(), " ", $a->join();
+    """, "81 test:a-b")
+    run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
     big = write(tmp, "big.txt", "a" * 140000 + "x\nx\n")
     small = write(tmp, "small.txt", "x")
-    run("parallel_counts", f'''
-        my @paths = ("{big}", "{small}", "{small}", "{big}", "{tmp}/missing");
-        my @n = cfabric::count_matches("x$", 2, @paths);
-        print join(",", @n);
-    ''', "2,1,1,2,-1")
-    run("parallel_empty", 'my @p; my @n = cfabric::count_matches("x", 4, @p); print scalar @n;', "0")
+    run("thread_lines", f'''
+        use threads;
+        sub count_lines {{
+            my ($p, @paths) = @_;
+            my $n = 0;
+            for my $path (@paths) {{
+                open my $fh, "<", $path or die "open";
+                while (my $line = <$fh>) {{ if ($line =~ /$p/) {{ $n++; }} }}
+                close $fh;
+            }}
+            return $n;
+        }}
+        my $a = threads->create("count_lines", "x$", "{big}", "{small}");
+        my $b = threads->create("count_lines", "^a+", "{small}", "{big}");
+        print $a->join(), " ", $b->join();
+    ''', "3 1")
 
     generated = Path(tmp) / "mpl_dfa.inc"
     subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,
