@@ -569,6 +569,7 @@ typedef struct {
     RsEnumVariant *variants;
     size_t variant_count;
     bool has_any_payload;
+    bool forward_decl;
     RsSpan span;
 } RsEnumDef;
 

@@ -703,6 +703,14 @@ static RsTypeKind parse_type_full(RsParser *p, int *out_struct_id,
         return RS_TY_STRUCT;
     }
     int eid = rs_find_enum(p->mod, resolved_name, resolved_len);
+    if (eid < 0 && resolved_kind == RS_MG_ITEM_ENUM && cur(p)->kind != RS_TOK_LT) {
+        /* Reserve a stable index for a later definition in the module graph. */
+        eid = (int)p->mod->enum_count;
+        push_enum(p->mod, (RsEnumDef){
+            .name = resolved_name, .name_len = resolved_len,
+            .span = id.span, .forward_decl = true
+        });
+    }
     if (eid >= 0) {
         if (p->mod->enums[eid].type_param_count > 0) {
             RsTypeKind args[4];
@@ -3836,7 +3844,15 @@ static void parse_enum(RsParser *p) {
         ed.variants = (RsEnumVariant *)rs_alloc(&p->mod->arena, count * sizeof(RsEnumVariant));
         memcpy(ed.variants, tmp, count * sizeof(RsEnumVariant));
     }
-    push_enum(p->mod, ed);
+    int prior = rs_find_enum(p->mod, ed.name, ed.name_len);
+    if (prior >= 0 && p->mod->enums[prior].forward_decl) {
+        if (tp_count)
+            cf_micro_diag_error_at(name.span.line, name.span.col,
+                                   "forward reference requires enum type arguments");
+        p->mod->enums[prior] = ed;
+    } else {
+        push_enum(p->mod, ed);
+    }
 }
 
 static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, bool foreign,
@@ -6335,6 +6351,12 @@ static void parse_program_common(const char *source, const char *path,
         register_prelude_enums(mod, root_source ? root_source : "");
     for (int i = 0; i < s_mg.crate_count; i++)
         parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);
+    for (size_t i = 0; i < mod->enum_count; i++) {
+        const RsEnumDef *ed = &mod->enums[i];
+        if (ed->forward_decl)
+            cf_micro_diag_error_at(ed->span.line, ed->span.col,
+                                   "missing definition of enum '%.*s'", (int)ed->name_len, ed->name);
+    }
     if (s_cfg_test_mode) prepare_test_mode(mod);
 }
 

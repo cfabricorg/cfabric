@@ -2252,6 +2252,12 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        use later::Category;
+        fn classify() -> Category { Category::Normal }
+        mod later { pub enum Category { Infinite, Normal } }
+        fn main() -> i32 { match classify() { Category::Infinite => 1, Category::Normal => 0 } }
+    """)
+    run_rs("""
         #[rustc_diagnostic_item = concat!(stringify!(identity), "_fn")]
         #[lang = "contract_build_check_ensures"]
         pub const fn identity<T>(value: T) -> T { value }
