@@ -1722,6 +1722,12 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        mod api { pub enum State { Ready, Waiting } }
+        use api::State::{self as S, Ready, Waiting};
+        fn check(s: S) -> i32 { match s { Ready => 0, Waiting => 1 } }
+        fn main() -> i32 { check(Ready) }
+    """)
+    run_rs("""
         mod a { fn value() -> i32 { 0 } }
         mod b { pub fn value() -> i32 { 42 } }
         mod api { pub use crate::a::*; pub use crate::b::*; }

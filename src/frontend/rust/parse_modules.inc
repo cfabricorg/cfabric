@@ -662,6 +662,7 @@ static void mg_scan_module(RsModule *mod, int module_id);
 static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
                                 unsigned use_vis, MgPath *prefix,
                                 int use_line, int use_col) {
+    size_t base = prefix->count;
     for (;;) {
         if (mcur(lex)->kind == RS_TOK_STAR) {
             if (prefix->count == 0)
@@ -715,6 +716,9 @@ static void mg_parse_use_branch(RsModule *mod, RsLexer *lex, int module,
             cf_micro_diag_error_at(mcur(lex)->span.line, mcur(lex)->span.col,
                                    "expected identifier after '::'");
     }
+    if (base && prefix->count == base + 1 &&
+        mg_text_eq(prefix->segs[base], prefix->lens[base], "self"))
+        prefix->count = base;
     const char *alias = prefix->segs[prefix->count - 1];
     size_t alias_len = prefix->lens[prefix->count - 1];
     if (mmatch(lex, RS_TOK_AS)) {
