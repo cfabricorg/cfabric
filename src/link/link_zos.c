@@ -107,7 +107,9 @@ bool cf_link_read_side_deck(CfLinkImports *in, const char *path, char *err, size
     if (!bytes) return false;
     /* The supported names use the ASCII subset of IBM-1047. */
     for (size_t i = 0; i < size; i++) {
-        if (bytes[i] < 128) continue;
+        /* Blank and comment-only 1047 records may contain no high bytes. */
+        if (bytes[i] < 128 && bytes[i] != 0x15 &&
+            !(i == 0 && (bytes[i] == 0x40 || bytes[i] == 0x5c))) continue;
         uint8_t ascii[256] = {0};
         for (unsigned j = 0; j < 128; j++) ascii[cf_s390x_to_ebcdic(j)] = (uint8_t)j;
         ascii[0x25] = '\n'; /* LF as well as NL */

@@ -169,6 +169,10 @@ def check_decks(td, objects):
     elf = Elf64(image.read_bytes())
     syms = {s["name"]: s["value"] for s in elf.symbols()}
     run_zos(elf, {"MATH": {"total": syms["dll_total"]}})
+    blank = td / "blank.x"
+    for record in (b"@" * 80, b"\\@\x15"):
+        blank.write_bytes(record)
+        run(CFABRIC, "--zos", "--link", *objects, blank, "-o", image)
     # Static providers take precedence. No loader tables are needed.
     run(CFABRIC, "--zos", "--link", *objects, text, "-o", image)
     run_zos(Elf64(image.read_bytes()))
