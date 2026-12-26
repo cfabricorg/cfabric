@@ -1967,6 +1967,10 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        if (!strcmp(tok.text, "Task") && cf_target_darwin() && !sw_find_var(p, "Task") &&
+            !sw_func(p, "Task") && p->lex.t.kind == SW_SYM &&
+            (!strcmp(p->lex.t.text, "{") || !strcmp(p->lex.t.text, "<")))
+            return sw_make_task(p, line);
         if (!strcmp(tok.text, "zip") && !sw_func(p, "zip") && !sw_find_var(p, "zip"))
             return sw_zip_predicate(p, line);
         if (!strcmp(tok.text, "Set") && !sw_find_var(p, "Set") && !sw_func(p, "Set")) {
@@ -2507,6 +2511,10 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_TASK) {
+            v = sw_task_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SET && !strcmp(field, "union")) {
             sw_expect_sym(p, "(");
             SwVal other = sw_expr(p, 1);

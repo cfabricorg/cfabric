@@ -1291,6 +1291,55 @@ print(Paths.directory.path)
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
+def check_task_handles():
+    if sys.platform != "darwin":
+        return
+    source = """struct Launch {
+    let task: Task<String, Error>
+}
+func work(_ value: String) async throws -> String {
+    if value == "" { throw CancellationError() }
+    return value + "!"
+}
+func launch(_ value: String) -> Launch {
+    let handle = Task { try await work(value) }
+    return Launch(task: handle)
+}
+let a = launch("first")
+let b = launch("second")
+print(try! await a.task.value)
+print(try! await b.task.value)
+let copy = a.task
+copy.cancel()
+print(a.task.isCancelled)
+print(try! await copy.value)
+let failed = launch("")
+let bad = try? await failed.task.value
+print(bad ?? "failed")
+let number: Task<Int, Never> = Task { 42 }
+print(await number.value)
+func complete() async { print("done") }
+let end = Task<Void, Never> { await complete() }
+await end.value
+"""
+    expected = "first!\nsecond!\ntrue\nfirst!\nfailed\n42\ndone\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "tasks"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for invalid, error in (
+        (source.replace("try! await a.task.value", "await a.task.value"), "requires try"),
+        (source.replace("await number.value", "number.value"), "requires await"),
+        (source.replace("let handle = Task {", "let handle = Task<String, Never> {"), "failure type"),
+        ("let t = Task<Int, Never> { false }", "does not match"),
+    ):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_task_locals():
     if sys.platform != "darwin":
         return
@@ -3021,6 +3070,7 @@ def run_fast_tier(s2_cases):
     check_function_capacity()
     check_type_capacity()
     check_static_getters()
+    check_task_handles()
     check_task_locals()
     check_continuations()
     check_protocol_inheritance()

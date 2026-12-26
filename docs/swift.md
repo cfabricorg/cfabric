@@ -343,6 +343,18 @@ Scalar callbacks support optional invocation. Parameters may use `@escaping`
 and `@Sendable`.
 The frontend does not check actor isolation or support captured environments.
 
+## Task handles on macOS
+
+`Task { try await work(input) }` executes one expression inline and stores
+its result in the bounded field arena. Handles can be copied, returned,
+stored in structs and read repeatedly with `await handle.value`. Throwing
+tasks require `try`. Explicit types accept `Task<Result, Never>` and
+`Task<Result, Error>`. Failure carries a flag without an error object.
+
+Copies share `isCancelled`. Calling `cancel()` marks the completed task
+and leaves its result intact. There is no background scheduling, interruption
+of running work or reclamation of individual task records.
+
 ## Task-local values on macOS
 
 An `@TaskLocal static var` can have a nil optional default or an integer

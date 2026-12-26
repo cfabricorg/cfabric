@@ -16,11 +16,11 @@ static void expect(SwiftParser *p, const char *name) {
     if (!word(p, name)) sw_die(p->lex.t.line, "expected '%s'", name);
 }
 
-int sw_continuation_type(SwiftParser *p, int line) {
+int sw_async_handle_type(SwiftParser *p, SwTKind kind, int line) {
     sw_expect_sym(p, "<");
     int result = word(p, "Void") ? sw_type_intern(p, SW_T_UNIT, 0, 0) : sw_parse_type(p);
-    if (sw_type_nvals(p, result) >= SW_MAX_WIRES || sw_type_has_param(p, result))
-        sw_die(line, "unsupported continuation result type");
+    if (sw_type_has_param(p, result) || (kind == SW_T_CONTINUATION && sw_type_nvals(p, result) >= SW_MAX_WIRES))
+        sw_die(line, "unsupported async result type");
     sw_expect_sym(p, ",");
     int throwing = !word(p, "Never");
     if (throwing) {
@@ -28,7 +28,7 @@ int sw_continuation_type(SwiftParser *p, int line) {
         expect(p, "Error");
     }
     sw_expect_sym(p, ">");
-    return sw_type_intern(p, SW_T_CONTINUATION, throwing, result);
+    return sw_type_intern(p, kind, throwing, result);
 }
 
 static uint16_t load_word(uint16_t base, int offset) {
@@ -38,6 +38,92 @@ static uint16_t load_word(uint16_t base, int offset) {
 
 static void store_word(uint16_t base, int offset, uint16_t value) {
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64() | MEM_AUX_VOLATILE, base, WIRE_NONE, value, offset);
+}
+
+/* Both inline closures catch propagated errors at their own boundary. */
+static SwVal inline_result(SwiftParser *p, int snapshot, int line) {
+    (void)word(p, "return");
+    int failure = -1, mode = p->try_mode;
+    int *outer = p->task_failure;
+    p->task_failure = &failure;
+    p->try_mode = 0;
+    int awaiting = p->awaiting;
+    p->awaiting = 0;
+    SwVal result = sw_expr(p, 1);
+    p->awaiting = awaiting;
+    p->try_mode = mode;
+    p->task_failure = outer;
+    (void)sw_accept_sym(p, ";");
+    sw_expect_sym(p, "}");
+    if ((snapshot || failure >= 0) && result.type == SW_TYPE_VOID)
+        result = (SwVal){.type = sw_type_intern(p, SW_T_UNIT, 0, 0), .n = 1, .w = {sw_const(0)}};
+    if (snapshot) {
+        if (result.type < 0 || result.n >= SW_MAX_WIRES || result.is_borrow ||
+            result.n != sw_type_nvals(p, result.type))
+            sw_die(line, "unsupported task result");
+        result = sw_copy_aggregate_field(p, result, result.type, line);
+    }
+    if (failure >= 0) {
+        /* Join success and cancellation before restoring the binding.
+         * Propagation then targets the enclosing scope's cleanup. */
+        if (result.type < 0 || result.n >= SW_MAX_WIRES)
+            sw_die(line, "invalid throwing closure result");
+        unsigned slots[SW_MAX_WIRES];
+        uint32_t done = cf_new_label(line);
+        for (int i = 0; i <= result.n; i++) {
+            slots[i] = sw_new_slot(p->core);
+            sw_write_slot(slots[i], i ? result.w[i-1] : sw_const(1));
+        }
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, failure);
+        for (int i = 0; i <= result.n; i++) sw_write_slot(slots[i], sw_const(0));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        result.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, result.type);
+        result.n++;
+        for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
+    }
+    return result;
+}
+
+/* Eager tasks own a shared record: cancellation flag, success tag, payload.
+ * A later cancel marks the handle without replacing a completed result. */
+SwVal sw_make_task(SwiftParser *p, int line) {
+    int type = -1;
+    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<"))
+        type = sw_async_handle_type(p, SW_T_TASK, line);
+    sw_expect_sym(p, "{");
+    SwVal result = inline_result(p, 1, line);
+    int throwing = p->types[result.type].kind == SW_T_EFFECT_RESULT;
+    int inner = throwing ? p->types[result.type].inner : result.type;
+    if (type < 0) type = sw_type_intern(p, SW_T_TASK, throwing, inner);
+    if (inner != p->types[type].inner || (throwing && !p->types[type].ref))
+        sw_die(line, "task body does not match declared result or failure type");
+    int n = result.n - throwing;
+    uint16_t base = sw_field_arena_alloc_words(p, sw_const(2 + n), line);
+    store_word(base, 0, sw_const(0));
+    store_word(base, 8, throwing ? result.w[0] : sw_const(1));
+    for (int i = 0; i < n; i++) store_word(base, 16 + i * 8, result.w[i + throwing]);
+    return (SwVal){.type = type, .n = 1, .w = {base}};
+}
+
+SwVal sw_task_member(SwiftParser *p, SwVal task, const char *name, int line) {
+    uint16_t base = task.w[0];
+    if (!strcmp(name, "cancel")) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        store_word(base, 0, sw_const(1));
+        return sw_void_value();
+    }
+    if (!strcmp(name, "isCancelled"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {load_word(base, 0)}};
+    if (strcmp(name, "value")) sw_die(line, "unsupported Task member '%s'", name);
+    SwType type = p->types[task.type];
+    int n = sw_type_nvals(p, type.inner);
+    if (n >= SW_MAX_WIRES) sw_die(line, "task result exceeds wire limit");
+    int effects = SW_ASYNC | (type.ref ? SW_THROWS : 0);
+    SwVal value = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, type.inner), .n = n + 1};
+    for (int i = 0; i <= n; i++) value.w[i] = load_word(base, 8 + i * 8);
+    return sw_effect_result(p, value, p->try_mode, line);
 }
 
 /* Inline execution has one dynamic binding per key. Saved words belong
@@ -57,39 +143,10 @@ SwVal sw_task_value(SwiftParser *p, SwStaticLet *item, int bind, int line) {
     for (int i = 0; i < old.n; i++) old.w[i] = load_word(base, i * 8);
     if (!bind) return old;
     for (int i = 0; i < old.n; i++) store_word(base, i * 8, value.w[i]);
-    (void)word(p, "return");
-    int failure = -1, mode = p->try_mode;
-    int *outer = p->task_failure;
-    p->task_failure = &failure;
-    p->try_mode = 0;
-    SwVal result = sw_expr(p, 1);
-    p->try_mode = mode;
-    p->task_failure = outer;
-    (void)sw_accept_sym(p, ";");
-    sw_expect_sym(p, "}");
-    if (failure >= 0) {
-        /* Join success and cancellation before restoring the binding.
-         * Propagation then targets the enclosing scope's cleanup. */
-        if (result.type == SW_TYPE_VOID)
-            result = (SwVal){.type = sw_type_intern(p, SW_T_UNIT, 0, 0), .n = 1, .w = {sw_const(0)}};
-        if (result.type < 0 || result.n >= SW_MAX_WIRES)
-            sw_die(line, "invalid throwing task-local result");
-        unsigned slots[SW_MAX_WIRES];
-        uint32_t done = cf_new_label(line);
-        for (int i = 0; i <= result.n; i++) {
-            slots[i] = sw_new_slot(p->core);
-            sw_write_slot(slots[i], i ? result.w[i-1] : sw_const(1));
-        }
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, failure);
-        for (int i = 0; i <= result.n; i++) sw_write_slot(slots[i], sw_const(0));
-        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        result.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, result.type);
-        result.n++;
-        for (int i = 0; i < result.n; i++) result.w[i] = sw_read_slot(slots[i]);
-    }
+    SwVal result = inline_result(p, 0, line);
     for (int i = 0; i < old.n; i++) store_word(base, i * 8, old.w[i]);
-    if (failure >= 0) return sw_effect_result(p, result, mode, line);
+    if (result.type >= 0 && p->types[result.type].kind == SW_T_EFFECT_RESULT)
+        return sw_effect_result(p, result, p->try_mode, line);
     result.lv_var = NULL;
     result.lv_mem = 0;
     return result;

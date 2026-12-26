@@ -96,7 +96,8 @@ void sw_parse_typealias(SwiftParser *p, int *naliases,
     int idx = *naliases;
     if (naliases == &p->module_alias_count && p->lex.t.kind == SW_ID &&
         sw_named_type(p, p->lex.t.text) < 0 && !sw_gen_type_find(p, p->lex.t.text) &&
-        strcmp(p->lex.t.text, "Set") && strcmp(p->lex.t.text, "CheckedContinuation") &&
+        strcmp(p->lex.t.text, "Set") && strcmp(p->lex.t.text, "Task") &&
+        strcmp(p->lex.t.text, "CheckedContinuation") &&
         strcmp(p->lex.t.text, "ContinuousClock")) {
         /* The target may be a generic declared in a later source file. */
         p->module_alias_rhs[idx] = p->lex;
@@ -759,7 +760,7 @@ int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     int array = bracketed && dict_key < 0;
     if (sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
-        !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Set"))
+        !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Task") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);
     if (strlen(token.text) >= sizeof(deferred->name))
         sw_die(token.line, "type name is too long");

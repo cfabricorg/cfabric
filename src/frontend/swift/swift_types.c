@@ -961,8 +961,9 @@ int sw_parse_base_type(SwiftParser *p) {
             sw_expect_sym(p, ">");
             resolved = 1;
         }
-        if (!resolved && !strcmp(name, "CheckedContinuation") && cf_target_darwin()) {
-            t = sw_continuation_type(p, line);
+        if (!resolved && cf_target_darwin() && (!strcmp(name, "CheckedContinuation") || !strcmp(name, "Task"))) {
+            SwTKind kind = !strcmp(name, "Task") ? SW_T_TASK : SW_T_CONTINUATION;
+            t = sw_async_handle_type(p, kind, line);
             resolved = 1;
         }
         if (!resolved) {
