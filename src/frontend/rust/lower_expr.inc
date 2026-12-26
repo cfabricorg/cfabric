@@ -427,6 +427,9 @@ static Value expression(Lower *l, const RsExpr *e) {
         return value(t, narrow(t, w));
     }
     case RS_EXPR_FLOAT: {
+        if (e->u.float_lit.exact || t.kind == RS_TY_F128)
+            cf_micro_diag_error_at(e->span.line, e->span.col,
+                                   "f128 literal requires binary128 lowering");
         uint64_t bits = 0;
         if (t.kind == RS_TY_F32) {
             float x = e->u.float_lit.val;

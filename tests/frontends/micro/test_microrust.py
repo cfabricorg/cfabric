@@ -2434,7 +2434,10 @@ def test_cfg_skip_and_extern_crate():
         const WIDE: f128 = 3.141592653589793238462643383279502884197169_f128;
         fn main() -> i32 { 0 }
     """)
-    err = run_rs("fn main() -> i32 { let n = 1.0_f128; 0 }", expect_fail=True)
+    run_rs("const TINY: f128 = 3.36210314311209350626267781732175260e-4932f128; fn main() -> i32 { 0 }")
+    err = run_rs("const N: f128 = 1.0_f128; fn main() -> i32 { N as i32 }", expect_fail=True)
+    assert "binary128 lowering" in err, err
+    err = run_rs("fn main() -> i32 { let n = 1.0_f999; 0 }", expect_fail=True)
     assert "unknown numeric suffix" in err, err
     # Disabled extern crate / extern "C" / macro_rules! / union under #[cfg]
     # must be skipped cleanly; active extern crate core/alloc are accepted

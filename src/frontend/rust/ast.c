@@ -206,6 +206,7 @@ RsTypeKind rs_parse_type_name(const char *s, size_t len) {
     if (len == 3 && memcmp(s, "u64", 3) == 0) return RS_TY_U64;
     if (len == 3 && memcmp(s, "f32", 3) == 0) return RS_TY_F32;
     if (len == 3 && memcmp(s, "f64", 3) == 0) return RS_TY_F64;
+    if (len == 4 && memcmp(s, "f128", 4) == 0) return RS_TY_F128;
     if (len == 4 && memcmp(s, "i128", 4) == 0) return RS_TY_I128;
     if (len == 4 && memcmp(s, "u128", 4) == 0) return RS_TY_U128;
     if (len == 4 && memcmp(s, "bool", 4) == 0) return RS_TY_BOOL;
@@ -232,6 +233,7 @@ const char *rs_type_name(RsTypeKind kind) {
     case RS_TY_U128:  return "u128";
     case RS_TY_F32:   return "f32";
     case RS_TY_F64:   return "f64";
+    case RS_TY_F128:  return "f128";
     case RS_TY_STRUCT:return "struct";
     case RS_TY_ENUM:  return "enum";
     case RS_TY_ARRAY: return "array";
@@ -270,7 +272,8 @@ static void dump_expr(const RsExpr *e, FILE *out, int depth) {
         fprintf(out, "%llu", (unsigned long long)e->u.int_lit.val);
         break;
     case RS_EXPR_FLOAT:
-        fprintf(out, "%g", e->u.float_lit.val);
+        if (e->u.float_lit.exact) fputs(e->u.float_lit.exact, out);
+        else fprintf(out, "%g", e->u.float_lit.val);
         break;
     case RS_EXPR_BOOL:
         fputs(e->u.bool_val ? "true" : "false", out);

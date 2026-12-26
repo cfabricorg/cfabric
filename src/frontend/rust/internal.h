@@ -119,6 +119,7 @@ typedef enum {
     RS_TY_U128,
     RS_TY_F32,
     RS_TY_F64,
+    RS_TY_F128,
     RS_TY_STRUCT,
     RS_TY_ENUM,
     RS_TY_ARRAY,
@@ -280,7 +281,7 @@ struct RsExpr {
     size_t array_len;
     union {
         struct { uint64_t val; RsTypeKind suffix; } int_lit;
-        struct { double val; RsTypeKind suffix; } float_lit;
+        struct { double val; RsTypeKind suffix; const char *exact; } float_lit;
         bool bool_val;
         RsTypeKind sizeof_elem;
         struct { const char *ptr; size_t len; } str_lit;

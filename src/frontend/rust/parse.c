@@ -1614,7 +1614,10 @@ static RsExpr *parse_primary(RsParser *p) {
     if (tok.kind == RS_TOK_FLOAT) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_FLOAT, tok.span);
-        e->u.float_lit.val = tok.float_val;
+        if (tok.suffix_type == RS_TY_F128)
+            e->u.float_lit.exact = mg_arena_copy(&p->mod->arena, tok.text, tok.text_len);
+        else
+            e->u.float_lit.val = tok.float_val;
         e->u.float_lit.suffix = tok.suffix_type ? tok.suffix_type : RS_TY_F64;
         e->type = e->u.float_lit.suffix;
         return e;
