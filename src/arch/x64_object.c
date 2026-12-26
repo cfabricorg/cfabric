@@ -491,10 +491,37 @@ static void x64_free_agg(X64Agg *agg) {
 }
 
 /* --- Dynamic ELF image (ET_EXEC and ET_DYN) ------------------------------ */
-typedef struct { char name[CF_IDENT_SIZE]; uint8_t is_code, is_tls, is_tbss; uint32_t offset, size, sym; } X64Export;
+typedef struct {
+    const char *name;
+    uint8_t is_code, is_tls, is_tbss;
+    uint32_t offset, size, sym;
+} X64Export;
 
-static int x64_def_cmp(const void *a, const void *b) {
-    return strcmp(((const X64Export *)a)->name, ((const X64Export *)b)->name);
+static int x64_def_cmp(const void *ap, const void *bp) {
+    const X64Export *a = ap, *b = bp;
+    int by_name = strcmp(a->name, b->name);
+    return by_name ? by_name : (a->sym > b->sym) - (a->sym < b->sym);
+}
+
+/* Both formats need sorted exports. Keep the first visible definition
+ * of each name, which may differ from the first definition for linking. */
+static X64Export *x64_exports(const X64Agg *agg, bool macho, uint32_t *count) {
+    X64Export *out = calloc(agg->nsym ? agg->nsym : 1, sizeof(*out));
+    if (!out) cf_die(0, "cannot allocate x86-64 exports");
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        const X64Sym *s = &agg->sym[i];
+        if (!s->is_export || s->is_static) continue;
+        if (!strncmp(s->name, "cf.", 3) || !strncmp(s->name, ".L", 2)) continue;
+        uint32_t offset = macho && s->is_tls ? s->tlv_off : s->offset;
+        out[n++] = (X64Export){s->name, s->is_code, s->is_tls, s->is_tbss, offset, s->size, i};
+    }
+    qsort(out, n, sizeof(*out), x64_def_cmp);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < n; i++)
+        if (!kept || strcmp(out[kept - 1].name, out[i].name)) out[kept++] = out[i];
+    *count = kept;
+    return out;
 }
 
 /* --- Read a CFabric-generated x86-64 ELF relocatable object ------------ */
@@ -986,9 +1013,6 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     }
     x64_index_symbols(agg, false);
     X64Imports imports = {0};
-    X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
-    uint32_t nexports = 0;
-    if (!exports) cf_die(0, "out of memory");
 
     /* Resolve code references and pointer initializers. */
     for (uint32_t i = 0; i < agg->nref; i++) {
@@ -1090,7 +1114,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
             const char *nm = r->name;
             if (openbsd_exe) {
                 fprintf(stderr, "cfabric: OpenBSD executable cannot import TLS symbol '%s'\n", nm);
-                free(tls_rels); free(exports);
+                free(tls_rels);
                 return 1;
             }
             uint32_t idx = UINT32_MAX;
@@ -1139,23 +1163,8 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     for (uint32_t i = 0; i < ntls_rels; i++)
         if (tls_rels[i].kind == 1) needs_static_tls = true;
 
-    for (uint32_t i = 0; i < agg->nsym; i++) {
-        if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
-        if (!strncmp(agg->sym[i].name, "cf.", 3) || !strncmp(agg->sym[i].name, ".L", 2)) continue;
-        bool dup = false;
-        for (uint32_t j = 0; j < nexports; j++)
-            if (!strcmp(exports[j].name, agg->sym[i].name)) dup = true;
-        if (dup) continue;
-        snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", agg->sym[i].name);
-        exports[nexports].is_code = agg->sym[i].is_code;
-        exports[nexports].is_tls = agg->sym[i].is_tls;
-        exports[nexports].is_tbss = agg->sym[i].is_tbss;
-        exports[nexports].offset = agg->sym[i].offset;
-        exports[nexports].size = agg->sym[i].size;
-        exports[nexports].sym = i;
-        nexports++;
-    }
-    qsort(exports, nexports, sizeof(*exports), x64_def_cmp);
+    uint32_t nexports;
+    X64Export *exports = x64_exports(agg, false, &nexports);
     uint32_t *agg_dynsym = calloc(agg->nsym ? agg->nsym : 1, sizeof(*agg_dynsym));
     uint32_t *local_tls_syms = calloc(agg->nsym ? agg->nsym : 1, sizeof(*local_tls_syms));
     if (!agg_dynsym || !local_tls_syms) cf_die(0, "out of memory");
@@ -2586,17 +2595,11 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         s->tlv_off = ntls++ * 24u;
     }
     X64Imports imports = {0};
-    X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
-    uint32_t nexports = 0;
-    if (!exports) cf_die(0, "out of memory");
     for (uint32_t i = 0; i < agg->nref; i++) {
         X64Ref *r = &agg->refs[i];
         if (r->space != 3) continue;
         int sid = x64_lookup(agg, r->name);
-        if (!mo_check_tls_target(agg, sid, r->name, r->tls)) {
-            free(exports);
-            return 1;
-        }
+        if (!mo_check_tls_target(agg, sid, r->name, r->tls)) return 1;
         if (r->tls) {
             /* Match the symbol-index reference used for local TLS. */
             r->space = 4;
@@ -2610,28 +2613,14 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         X64Ptr *p = &agg->ptr[i];
         if (p->space != 3) continue;
         int sid = x64_lookup(agg, p->name);
-        if (!mo_check_tls_target(agg, sid, p->name, false)) {
-            free(exports);
-            return 1;
-        }
+        if (!mo_check_tls_target(agg, sid, p->name, false)) return 1;
         if (sid >= 0) { p->space = agg->sym[sid].is_code ? 0 : 1; p->target = agg->sym[sid].offset; }
         else { fprintf(stderr, "cfabric: imported data pointer '%s' is not supported in Mach-O\n", p->name); return 1; }
     }
     int exit_imp = dylib ? -1 : (int)x64_import_add(&imports, "exit");
     uint32_t nimports = imports.count;
-    for (uint32_t i = 0; i < agg->nsym; i++) {
-        if (!agg->sym[i].is_export || agg->sym[i].is_static) continue;
-        if (!strncmp(agg->sym[i].name, "cf.", 3) || !strncmp(agg->sym[i].name, ".L", 2)) continue;
-        bool dup = false;
-        for (uint32_t j = 0; j < nexports; j++) if (!strcmp(exports[j].name, agg->sym[i].name)) dup = true;
-        if (dup) continue;
-        snprintf(exports[nexports].name, sizeof(exports[nexports].name), "%s", agg->sym[i].name);
-        exports[nexports].is_code = agg->sym[i].is_code;
-        exports[nexports].is_tls = agg->sym[i].is_tls;
-        exports[nexports].offset = agg->sym[i].is_tls ? agg->sym[i].tlv_off : agg->sym[i].offset;
-        nexports++;
-    }
-    qsort(exports, nexports, sizeof(*exports), x64_def_cmp);
+    uint32_t nexports;
+    X64Export *exports = x64_exports(agg, true, &nexports);
     const char *ident = identifier ? identifier : "a.out";
     const char *idname = install_name ? install_name : ident;
     uint32_t idpad = (uint32_t)x64align((uint32_t)strlen(idname) + 1, 8);
