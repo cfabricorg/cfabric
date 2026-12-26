@@ -992,6 +992,15 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def {
+            ($( $(#[$m:meta])* $name:ident($n:expr); )+) => {
+                $( $(#[$m])* fn $name() -> i32 { $n } )+
+            }
+        }
+        def! { a(20); #[inline] #[allow(unused)] b(22); }
+        fn main() -> i32 { a() + b() - 42 }
+    """)
+    run_rs("""
         fn value() -> i32 { 42 }
         macro_rules! root_value { () => { $crate::value() }; }
         mod inner {

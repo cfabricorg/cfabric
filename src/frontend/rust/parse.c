@@ -5032,13 +5032,14 @@ static const char *macro_ident_end(const char *p) {
 }
 
 typedef struct MacroRow {
-    struct MacroRow *next;
+    struct MacroRow *parent, *children, *next;
+    bool has_group;
     size_t count;
     MacroBinding bindings[16];
 } MacroRow;
 
-/* A trailing repetition has one row of bindings for each matching group.
- * The prefix is shared by all rows. Nested repetitions are not handled. */
+/* Captures form a tree. Each iteration can read its enclosing bindings,
+ * but nested repetitions must stay local to their own iteration. */
 static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                         const char **cursor, const char *end, MacroRow *row,
                         bool repeating) {
@@ -5061,7 +5062,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             return repeating || arg == end;
         }
         if (pat > stop || arg > end) return false;
-        if (!repeating && pat[0] == '$' && pat[1] == '(') {
+        if (pat[0] == '$' && pat[1] == '(') {
             const char *close = macro_boundary(pat + 2, ')', false);
             if (close >= stop) return false;
             const char *op = macro_space(close + 1);
@@ -5070,26 +5071,31 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 sep = *op;
                 op = macro_space(op + 1);
             }
-            if (op >= stop || !strchr("*+?", *op) || op + 1 != stop)
+            if (op >= stop || !strchr("*+?", *op) || row->has_group)
                 return false;
-            MacroRow *tail = row;
+            row->has_group = true;
+            MacroRow **tail = &row->children;
             while (arg < end) {
                 const char *before = arg;
                 MacroRow *item = rs_alloc(arena, sizeof(*item));
-                *item = (MacroRow){0};
-                if (!macro_match(arena, pat + 2, close, &arg, end, item, true) ||
-                    arg == before) return false;
-                tail->next = item;
-                tail = item;
-                if (arg == end) break;
-                if (*op == '?') return false;
+                item->parent = row;
+                if (!macro_match(arena, pat + 2, close, &arg, end, item, true)) {
+                    arg = before;
+                    break;
+                }
+                if (arg == before) return false;
+                *tail = item;
+                tail = &item->next;
+                if (arg == end || *op == '?') break;
                 if (sep) {
-                    if (*arg != sep) return false;
+                    if (*arg != sep) break;
                     arg = macro_space(arg + 1);
                     if (arg == end && !trailing_comma) return false;
                 }
             }
-            return row->next || *op != '+';
+            if (!row->children && *op == '+') return false;
+            pat = op + 1;
+            continue;
         }
         if (arg == end) return false;
         if (*pat != '$') {
@@ -5133,13 +5139,13 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
 
 static void macro_render(char **out, size_t *len, size_t *cap,
                          const char *p, const char *end,
-                         const MacroRow *prefix, const MacroRow *item) {
+                         const MacroRow *row) {
     while (p < end) {
         if (*p != '$') {
             mb_grow_copy(out, len, cap, p++, 1);
             continue;
         }
-        if (!item && p[1] == '(') {
+        if (row->has_group && p[1] == '(') {
             const char *close = macro_boundary(p + 2, ')', false);
             if (close < end) {
                 const char *op = macro_space(close + 1);
@@ -5149,9 +5155,9 @@ static void macro_render(char **out, size_t *len, size_t *cap,
                     op = macro_space(op + 1);
                 }
                 if (op < end && strchr("*+?", *op)) {
-                    for (const MacroRow *r = prefix->next; r; r = r->next) {
-                        if (r != prefix->next && sep) mb_grow_copy(out, len, cap, &sep, 1);
-                        macro_render(out, len, cap, p + 2, close, prefix, r);
+                    for (const MacroRow *r = row->children; r; r = r->next) {
+                        if (r != row->children && sep) mb_grow_copy(out, len, cap, &sep, 1);
+                        macro_render(out, len, cap, p + 2, close, r);
                     }
                     p = op + 1;
                     continue;
@@ -5162,7 +5168,7 @@ static void macro_render(char **out, size_t *len, size_t *cap,
         p = macro_ident_end(name);
         size_t n = (size_t)(p - name);
         const MacroBinding *binding = NULL;
-        for (const MacroRow *r = item ? item : prefix; r; r = r == item ? prefix : NULL) {
+        for (const MacroRow *r = row; r; r = r->parent) {
             for (size_t i = 0; i < r->count; i++) {
                 const MacroBinding *b = &r->bindings[i];
                 if (n == b->name_len && !memcmp(name, b->name, n)) binding = b;
@@ -5362,7 +5368,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                         continue;
                     }
                     macro_render(&out, &olen, &ocap, r->body,
-                                 r->body + r->body_len, &bindings, NULL);
+                                 r->body + r->body_len, &bindings);
                     /* At module scope the semicolon terminates the macro call,
                      * not the generated item. Keep statement terminators. */
                     if (brace_depth == module_depth && close != '}') {
