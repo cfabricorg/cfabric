@@ -2601,6 +2601,11 @@ static void bind(Lower *l, Binding b, bool owned, bool initialized,
     if (b.value.w != WIRE_NONE) {
         for (unsigned ti9 = 0; ti9 < l->temp_count; ti9++) {
             if (l->temps[ti9].addr == b.value.w) {
+                /* Ownership moves to the binding (which gets its
+                 * own live cell below): clear the temp cell so
+                 * panic cleanup does not drop the bytes again. */
+                if (owned)
+                    store(scalar(RS_TY_USIZE), l->temps[ti9].live, 0, num(0));
                 if (b.drop < 0) {
                     b.drop = l->temps[ti9].drop;
                     b.live = l->temps[ti9].live;

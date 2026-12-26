@@ -113,8 +113,8 @@ static Wire cmp_values(Lower *l, Value a, Value b, Type t) {
         Wire w;
         if (try_ord_method(l, t, a, b, &w)) return w;
         const RsEnumDef *ed = &l->mod->enums[t.id];
-        Wire ta = record(l, t) ? load(scalar(RS_TY_I32), a.w, 0) : a.w;
-        Wire tb = record(l, t) ? load(scalar(RS_TY_I32), b.w, 0) : b.w;
+        Wire ta = tag(l, a);
+        Wire tb = tag(l, b);
         Wire tag_ord = mux(cmp(CC_LT, ta, tb), num(0),
                            mux(cmp(CC_GT, ta, tb), num(2), num(1)));
         if (!ed->has_any_payload) {
