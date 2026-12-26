@@ -10953,10 +10953,10 @@ static const char *mono_instantiate(RsModule *mod, int owner_module_id, int tpl_
 
 
 
-        /* No impl information recorded for this trait at all (impls
-         * for non-struct targets are not registered): cannot prove
-         * the bound unsatisfied. */
-        bool any_impl_info9 = false;
+        /* Struct impls are registered, so an empty impl set is conclusive
+         * for a concrete struct. Non-struct impls can be missing. */
+        bool any_impl_info9 = tp_types[i] == RS_TY_STRUCT && tp_sids[i] >= 0 &&
+                              (size_t)tp_sids[i] < mod->struct_count;
 
         for (size_t ii9 = 0; ii9 < mod->trait_impl_count; ii9++)
             if (mod->trait_impls[ii9].trait_len == tbl &&
