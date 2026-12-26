@@ -1026,6 +1026,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            (default: $n:expr;) => { fn value() -> i32 { $n } }
+        }
+        def! { default: 40 + 2; }
+        fn main() -> i32 { value() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ({ $($it:item)* }) => { $(#[cfg(all())] $it)* }
         }
         def! { { const N: i32 = 40; fn answer() -> i32 { N + 2 } } }

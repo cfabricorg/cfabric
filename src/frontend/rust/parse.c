@@ -5383,6 +5383,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         } else if (type_path && ((pat == stop && repeating) ||
                                 (pat < stop && strchr("$;{=,", *pat)))) {
             arg = macro_type_end(arg, end);
+        } else if (expr && pat < stop && *pat == ';') {
+            arg = macro_boundary(arg, ';', false);
         } else if (expr && pat == stop && repeating) {
             arg = macro_boundary(arg, *end, true);
         } else if (pat == stop && repeating) {
