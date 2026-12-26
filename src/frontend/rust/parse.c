@@ -4067,6 +4067,12 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     size_t outer_count = s_active_tp_count;
     s_active_tps = params;
     s_active_tp_count = nparams;
+    if (match(p, RS_TOK_COLON)) {
+        /* All supported impl targets (scalars, records and enums) are Sized. */
+        RsTok bound = expect(p, RS_TOK_ID);
+        if (!mg_text_eq(bound.text, bound.text_len, "Sized") || cur(p)->kind != RS_TOK_LBRACE)
+            cf_micro_diag_error_at(bound.span.line, bound.span.col, "unsupported supertrait bound");
+    }
     expect(p, RS_TOK_LBRACE);
 
     if (is_auto && cur(p)->kind != RS_TOK_RBRACE)

@@ -2378,6 +2378,12 @@ def test_const_impl():
         #[rustc_allow_incoherent_impl] fn main() {}
     """, expect_fail=True)
     run_rs("""
+        trait Value: Sized { fn value(self) -> i32; }
+        impl Value for i32 { fn value(self) -> i32 { self } }
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("trait Value: Sized + Missing {} fn main() {}", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
