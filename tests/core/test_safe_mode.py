@@ -115,9 +115,11 @@ w("plain.HC", 'I64 Answer(){ return 42; }\n"%d\\n", Answer;\n')
 r = run(["--safe", "--emit-only", SRC / "plain.HC"])
 check("plain HolyC compiles", r.returncode == 0, r.stderr)
 
-w("env.rs", 'fn main() { let _x = env!("HOME"); }\n')
-r = run(["--safe", "--emit-only", SRC / "env.rs"])
-check("Rust env! refused", r.returncode != 0 and "env!" in r.stderr, r.stderr)
+for macro in ("env!", "option_env!"):
+    w("env.rs", 'fn main() { let _x = ' + macro + '("HOME"); }\n')
+    r = run(["--safe", "--emit-only", SRC / "env.rs"])
+    check(f"Rust {macro} refused", r.returncode != 0 and macro in r.stderr
+          and "--safe" in r.stderr, r.stderr)
 w("plain.rs", 'fn main() { let _x = 1; }\n')
 r = run(["--safe", "--emit-only", SRC / "plain.rs"])
 check("plain Rust compiles", r.returncode == 0, r.stderr)

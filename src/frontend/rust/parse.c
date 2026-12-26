@@ -9916,6 +9916,9 @@ bool saved_nobb = s_no_binary_after_block;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
             tok.text_len == 3 && memcmp(tok.text, "env", 3) == 0) {
+            if (cf_safe_enabled())
+                cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                       "env! is disabled in --safe mode");
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsTok key_tok = expect(p, RS_TOK_STR);
@@ -9930,7 +9933,7 @@ bool saved_nobb = s_no_binary_after_block;
                 memcpy(key, key_tok.text, key_tok.text_len);
                 key[key_tok.text_len] = '\0';
             }
-            const char *env_val = key[0] ? getenv(key) : NULL;
+            const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
             if (!env_val) {
                 cf_micro_diag_error_at(key_tok.span.line, key_tok.span.col,
                                        "environment variable '%s' is not defined",
@@ -10012,6 +10015,9 @@ bool saved_nobb = s_no_binary_after_block;
         }
         if (cur(p)->kind == RS_TOK_BANG &&
             tok.text_len == 10 && memcmp(tok.text, "option_env", 10) == 0) {
+            if (cf_safe_enabled())
+                cf_micro_diag_error_at(tok.span.line, tok.span.col,
+                                       "option_env! is disabled in --safe mode");
             advance(p);
             expect(p, RS_TOK_LPAREN);
             RsTok key_tok = expect(p, RS_TOK_STR);
@@ -10023,7 +10029,7 @@ bool saved_nobb = s_no_binary_after_block;
                 memcpy(key, key_tok.text, key_tok.text_len);
                 key[key_tok.text_len] = '\0';
             }
-            const char *env_val = key[0] ? getenv(key) : NULL;
+            const char *env_val = key[0] ? cf_safe_getenv(key) : NULL;
             RsExpr *oe = rs_new_expr(&p->mod->arena, RS_EXPR_PATH, tok.span);
             oe->struct_id = -1;
             oe->u.path.type_name = "Option";
