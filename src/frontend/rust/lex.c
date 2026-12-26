@@ -4,6 +4,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+const char *rs_raw_string_end(const char *p, const char **content, size_t *len) {
+    if (*p != 'r') return NULL;
+    const char *q = p + 1;
+    while (*q == '#') q++;
+    if (*q != '"') return NULL;
+    size_t hashes = (size_t)(q - p - 1);
+    const char *start = ++q;
+    while (*q) {
+        if (*q++ != '"') continue;
+        size_t n = 0;
+        while (n < hashes && q[n] == '#') n++;
+        if (n != hashes) continue;
+        if (content) *content = start;
+        if (len) *len = (size_t)(q - 1 - start);
+        return q + hashes;
+    }
+    return NULL;
+}
+
 static char lex_peek(const RsLexer *lex) {
     return lex->src[lex->pos];
 }
@@ -270,6 +289,17 @@ void rs_lex_next(RsLexer *lex) {
         tok.kind = RS_TOK_BSTR;
         lex->cur = tok;
         return;
+    }
+
+    if (c == 'r') {
+        const char *end = rs_raw_string_end(tok.text, &tok.text, &tok.text_len);
+        if (end) {
+            while (lex->src + lex->pos < end) lex_advance(lex);
+            tok.span.len = lex->pos - tok.span.pos;
+            tok.kind = RS_TOK_STR;
+            lex->cur = tok;
+            return;
+        }
     }
 
     /* Raw identifiers keep the full source span but the name excludes r#. */

@@ -1440,6 +1440,20 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
 
 static void skip_parser_braces(RsParser *p);
 
+/* String lowering expects ordinary escaped text. A raw string's
+ * backslashes must survive that conversion literally. */
+static void raw_literal_text(RsParser *p, RsTok *tok) {
+    if (tok->span.len == tok->text_len + 2 || !memchr(tok->text, '\\', tok->text_len)) return;
+    char *text = rs_alloc(&p->mod->arena, 2 * tok->text_len + 1);
+    size_t len = 0;
+    for (size_t i = 0; i < tok->text_len; i++) {
+        if (tok->text[i] == '\\') text[len++] = '\\';
+        text[len++] = tok->text[i];
+    }
+    tok->text = text;
+    tok->text_len = len;
+}
+
 static RsExpr *parse_primary(RsParser *p) {
     RsTok tok = *cur(p);
     bool is_move_closure = false;
@@ -1625,6 +1639,7 @@ static RsExpr *parse_primary(RsParser *p) {
     if (tok.kind == RS_TOK_STR) {
         advance(p);
         RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_STR, tok.span);
+        raw_literal_text(p, &tok);
         e->u.str_lit.ptr = tok.text;
         e->u.str_lit.len = tok.text_len;
         return e;
@@ -2029,6 +2044,7 @@ static RsExpr *parse_primary(RsParser *p) {
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_PRINTLN, tok.span);
             e->type = RS_TY_VOID;
             RsTok fmt = expect(p, RS_TOK_STR);
+            raw_literal_text(p, &fmt);
             e->u.println.fmt = fmt.text;
             e->u.println.fmt_len = fmt.text_len;
             e->u.println.no_newline = no_nl;
@@ -5073,6 +5089,8 @@ static char macro_close(char open) {
 static const char *macro_boundary(const char *p, char close, bool argument) {
     size_t depth = 0, angles = 0;
     while (*p) {
+        const char *raw_end = rs_raw_string_end(p, NULL, NULL);
+        if (raw_end) { p = raw_end; continue; }
         if (!depth && (*p == close || (argument && !angles && *p == ','))) break;
         if (argument && !depth && p[0] == ':' && p[1] == ':' && p[2] == '<') {
             angles++;
@@ -5788,6 +5806,12 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                 else p++;
             }
             mb_grow_copy(&out, &olen, &ocap, cs, (size_t)(p - cs));
+            continue;
+        }
+        const char *raw_end = rs_raw_string_end(p, NULL, NULL);
+        if (raw_end) {
+            mb_grow_copy(&out, &olen, &ocap, p, (size_t)(raw_end - p));
+            p = raw_end;
             continue;
         }
         /* Quotes and delimiters inside character literals are data.

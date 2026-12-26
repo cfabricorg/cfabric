@@ -673,6 +673,7 @@ void rs_ast_dump(const RsModule *mod, FILE *out);
 
 /* Lexer (lex.c) */
 int rs_hex_val(char c);
+const char *rs_raw_string_end(const char *p, const char **content, size_t *len);
 void rs_lex_init(RsLexer *lex, const char *src);
 void rs_lex_next(RsLexer *lex);
 const char *rs_tok_name(RsTokKind kind);

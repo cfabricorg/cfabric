@@ -991,6 +991,8 @@ def test_tier12_13_drop_labels_macros():
 
 
 def test_unicode_char_escapes():
+    run_rs(r'''fn main() { println!(r##"a"#b\nc"##); }''', r'a"#b\nc')
+    run_rs(r'''fn main() { println!(r"a\nb"); }''', r'a\nb')
     run_rs(r"""
         fn main() -> i32 {
             assert_eq!('Σ' as u32, 0x3a3);
