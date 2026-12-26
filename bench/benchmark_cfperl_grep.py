@@ -94,7 +94,23 @@ def single_file(work):
     print(f"{path.stat().st_size / 2**20:.2f} MiB of C sources")
 
 
-def commands(work, single, pattern, output="count", builds=None):
+def large_file(work):
+    path = work / "large.txt"
+    block = bytearray()
+    for src in sorted((work / "src").rglob("*")):
+        if src.is_file():
+            data = src.read_bytes()
+            if data and b"\0" not in data:
+                block.extend(data)
+                if not data.endswith(b"\n"):
+                    block.extend(b"\n")
+    with path.open("wb") as out:
+        for _ in range(12):
+            out.write(block)
+    print(f"{path.stat().st_size / 2**20:.2f} MiB in one file")
+
+
+def commands(work, single, pattern, output="count", builds=None, large=False):
     if single:
         for name, setup, read, test in (
             ("count", "", "<$fh>", f"/{pattern}/"),
@@ -119,6 +135,14 @@ def commands(work, single, pattern, output="count", builds=None):
             "git grep": ["git", "grep", "--no-index", "-h", "-c", "-E", pattern, "--", "input.txt"],
         }
     flags = {"count": ["-c"], "lines": [], "numbered": ["-n"]}[output]
+    if large:
+        args = [*flags, pattern, "large.txt"]
+        return {
+            "rg": ["rg", "--no-config", "-H", *args],
+            "bgrep": ["bgrep", "--no-config", "-H", *args],
+            "CFPerl -j 1": ["./cfgrep", "-j", "1", *args],
+            "CFPerl": ["./cfgrep", *args],
+        }
     args = [*flags, pattern, "src"]
     refs = {
         "rg": ["rg", "--no-config", *args],
@@ -151,6 +175,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--single", action="store_true")
+    mode.add_argument("--large-file", action="store_true",
+                      help="compare default and serial grep.pl with ripgrep and bgrep on one large file")
     mode.add_argument("--native", action="store_true",
                       help="compare only ripgrep, bgrep and native grep.pl")
     mode.add_argument("--compare-flags", action="store_true",
@@ -171,12 +197,14 @@ def main():
     args = parser.parse_args()
     lines = args.output != "count"
     if lines and args.single:
-        parser.error("--lines and --numbers require a directory benchmark")
+        parser.error("--single only counts matches, use --large-file to print them")
     if args.runs < 1:
         parser.error("--runs must be positive")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (single_file if args.single else snapshot)(work)
+        if args.large_file:
+            large_file(work)
         prefix = []
         if args.memory:
             cc = shlex.split(os.environ.get("CC", "cc"))
@@ -196,7 +224,7 @@ def main():
         if args.single:
             patterns.extend([("Regex symbols", "cf_re_[a-z]+"), ("Closing parenthesis", r"\)$")])
         for label, pattern in patterns:
-            cmds = commands(work, args.single, pattern, args.output, builds)
+            cmds = commands(work, args.single, pattern, args.output, builds, args.large_file)
             names = [name for name, cmd in cmds.items() if cmd[0].startswith("./") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             resources = {name: [] for name in names}
@@ -214,7 +242,12 @@ def main():
                         child.check_returncode()
                     if args.memory:
                         elapsed, peak, user, system = map(float, (work / "metrics").read_text().split())
-                    result = sorted(data.splitlines(keepends=True)) if lines else counts(data, args.single)
+                    if not lines:
+                        result = counts(data, args.single)
+                    elif args.large_file:
+                        result = data  # Check order and exact record boundaries, including duplicates.
+                    else:
+                        result = sorted(data.splitlines(keepends=True))
                     # grep -c can print zero counts and exit 1 for a successful no-match search.
                     if status == 1 and (result if lines else any(result.values())):
                         raise subprocess.CalledProcessError(status, cmds[name], output=data)
@@ -230,8 +263,12 @@ def main():
                         if args.memory:
                             cpu = 100 * (user + system) / elapsed if elapsed else 0
                             resources[name].append((peak, user * 1000, system * 1000, cpu))
-            matches = (f"{len(expected)} lines" if lines else
-                       f"{sum(expected.values())} lines in {len(expected)} files")
+            if lines:
+                total = expected.count(b"\n") if args.large_file else len(expected)
+                matches = f"{total} lines"
+            else:
+                files = "file" if len(expected) == 1 else "files"
+                matches = f"{sum(expected.values())} lines in {len(expected)} {files}"
             print(f"{label} ({args.output}) /{pattern}/  {matches}, median of {args.runs} runs")
             medians = {name: statistics.median(times) for name, times in timings.items()}
             for name, ms in medians.items():

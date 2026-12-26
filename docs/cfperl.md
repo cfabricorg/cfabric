@@ -337,6 +337,11 @@ to compare bare matches with lexical loops using a constant or a scalar
 pattern on one concatenated C file. This mode also measures sparse starts
 and an escaped suffix. Compilation time is excluded.
 
+Use `--large-file` to compare the default worker limit with `-j 1`,
+ripgrep and bgrep on twelve copies of the tracked source text in one
+file. Add `--lines` or `--numbers` to check byte-for-byte output order
+and `--memory` to report CPU use and peak RSS.
+
 Use `--native --complex` to compare ripgrep, bgrep and compiled `grep.pl`
 on 23 source searches. The extra patterns locate definitions and regex API
 references, follow field accesses, check early exits and platform guards,
