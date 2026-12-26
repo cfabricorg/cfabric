@@ -68,13 +68,12 @@ pass count into a gate.
 
 Current baseline (first 500 files of `1.1.0/run-pass`, in sorted order):
 **500/500**; the full 1269 selected files of
-`1.1.0/run-pass` score **1266/1269** (3 failures at the last full
-measure; mostly runtime
+`1.1.0/run-pass` score **1267/1269** (2 failures at the last full
+measure, `build/ctrs-full-1267.json`; mostly runtime
 assertion failures plus a few crashes and missing-std-surface errors;
-the 3 remaining failures are `issue-23611` (enum swap in drop
-torture) and `issue-2895`/`type-sizes`, whose expectations are
-2015-era layouts that modern rustc also diverges from, accepted
-under the modern-layout target).
+the 2 remaining failures are `issue-2895`/`type-sizes`, whose
+expectations are 2015-era layouts that modern rustc also diverges
+from, accepted under the modern-layout target).
 This corpus is not a target to pass
 completely - many tests exercise std APIs or pre-1.0 syntax the frontend
 does not implement on purpose. The value is in the repeating causes; the
