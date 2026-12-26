@@ -218,7 +218,8 @@ Builds with external sources bypass the artifact cache so edits to external
 modules are visible immediately.
 
 When loading `std`, the provider also looks for `libc/src/lib.rs`,
-`unwind/src/lib.rs`, `std_detect/src/lib.rs` and `cfg-if/src/lib.rs`. The latter
+`unwind/src/lib.rs`, `std_detect/src/lib.rs`, `hashbrown/src/lib.rs` and
+`cfg-if/src/lib.rs`. The latter
 is imported as `cfg_if`. To supply the external `libc` source,
 use a separate source tree with a `libc` directory or symlink matching the
 version in the Rust library lockfile. The provider does not download crates.
