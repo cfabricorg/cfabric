@@ -220,7 +220,12 @@ list once in file discovery order. This buffers the output until all
 workers finish, so memory use grows with the size of the results.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
-stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files
+stock Perl, ripgrep, grep, git grep and bgrep if available on `PATH`.
+Speeds are relative to ripgrep (1.00×). Add `--lines` to time printing
+matching lines and check the sorted output, including duplicate lines.
+Use `--numbers` for the separate `-n` benchmark. The script processes
+numbered lines serially, even with its default worker setting.
+By default the benchmark copies tracked files
 from the current `src/` tree into a temporary repository, checks per-file
 counts, and reports the median of five warm runs including process startup
 and file discovery. Tools use their default thread counts. Add `--single`
@@ -231,7 +236,10 @@ and an escaped suffix. Compilation time is excluded.
 Run `python3 bench/benchmark_cfperl_grep.py --compare-flags --runs 61`
 to time four builds of `grep.pl` on one snapshot. The benchmark compares
 the default build, `--syscalls`, [`--no-free`](linker.md#omitting-free-in-short-lived-programs)
-and both flags together. Only supported Linux targets inline syscalls.
+and both flags together. Add `--lines` to compare the same builds when
+printing matches, or `--numbers` to print numbered lines. All modes include
+ripgrep and bgrep when available.
+Only supported Linux targets inline syscalls.
 With `--no-free`, CFPerl still joins workers but retains their arenas
 and line buffers until process exit.
 

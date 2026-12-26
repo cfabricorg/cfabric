@@ -1,4 +1,5 @@
 """Time complete searches on a snapshot of the tracked src/ tree.
+Speed is relative to ripgrep when available. Put bgrep on PATH to include it.
 Use --single to compare constant and scalar patterns on one concatenated C file.
 """
 import argparse
@@ -13,8 +14,15 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-ENV = dict(os.environ, LC_ALL="C")
+ENV = dict(os.environ, LC_ALL="C", BGREP_NO_CACHE="1")
 SCRIPT = ROOT / "examples/cfperl/grep.pl"
+
+# Shared ERE syntax for the native tools, Perl, grep and git grep.
+PATTERNS = [
+    ('Literal control', 'return'),
+    ('Prefix control', '^static '),
+    ('Keyword alternatives', '(return|break|continue)[ ;]'),
+]
 
 
 def flag_builds(work):
@@ -63,7 +71,7 @@ def single_file(work):
     print(f"{path.stat().st_size / 2**20:.2f} MiB of C sources")
 
 
-def commands(work, single, pattern):
+def commands(work, single, pattern, output="count", builds=None):
     if single:
         for name, setup, read, test in (
             ("count", "", "<$fh>", f"/{pattern}/"),
@@ -78,20 +86,30 @@ def commands(work, single, pattern):
             subprocess.run([ROOT / "cfabric", "--exe", "-o", name, script],
                            check=True, cwd=work, env=ENV)
         return {
+            "rg": ["rg", "--no-config", "-c", pattern, "input.txt"],
+            "bgrep": ["bgrep", "--no-config", "-c", pattern, "input.txt"],
             "CFPerl bare": ["./count"],
             "CFPerl constant": ["./constant"],
             "CFPerl scalar": ["./scalar", pattern],
             "Perl": ["perl", "count.pl"],
-            "rg": ["rg", "--no-config", "-c", pattern, "input.txt"],
             "grep": ["grep", "-Ec", pattern, "input.txt"],
             "git grep": ["git", "grep", "--no-index", "-h", "-c", "-E", pattern, "--", "input.txt"],
         }
+    flags = {"count": ["-c"], "lines": [], "numbered": ["-n"]}[output]
+    args = [*flags, pattern, "src"]
+    refs = {
+        "rg": ["rg", "--no-config", *args],
+        "bgrep": ["bgrep", "--no-config", *args],
+    }
+    if builds:
+        refs.update({name: [exe, *args] for name, exe in builds.items()})
+        return refs
     return {
-        "CFPerl": ["./cfgrep", "-c", pattern, "src"],
-        "Perl": ["perl", SCRIPT, "-c", pattern, "src"],
-        "rg": ["rg", "--no-config", "-c", pattern, "src"],
-        "grep": ["grep", "-rEHc", pattern, "src"],
-        "git grep": ["git", "grep", "-c", "-E", pattern, "--", "src"],
+        **refs,
+        "CFPerl": ["./cfgrep", *args],
+        "Perl": ["perl", SCRIPT, *args],
+        "grep": ["grep", "-rEH", *args],
+        "git grep": ["git", "grep", "-E", *flags, pattern, "--", "src"],
     }
 
 
@@ -110,24 +128,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--single", action="store_true")
+    mode.add_argument("--native", action="store_true",
+                      help="compare only ripgrep, bgrep and native grep.pl")
     mode.add_argument("--compare-flags", action="store_true",
                       help="compare grep.pl with --syscalls, --no-free and both flags")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--lines", dest="output", action="store_const", const="lines",
+                        help="time printing matching lines")
+    output.add_argument("--numbers", dest="output", action="store_const", const="numbered",
+                        help="time printing numbered matches")
+    parser.set_defaults(output="count")
     parser.add_argument("--runs", type=int, default=5, help="timed runs after one warmup")
     args = parser.parse_args()
+    lines = args.output != "count"
+    if lines and args.single:
+        parser.error("--lines and --numbers require a directory benchmark")
     if args.runs < 1:
         parser.error("--runs must be positive")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (single_file if args.single else snapshot)(work)
         builds = flag_builds(work) if args.compare_flags else None
-        patterns = ["return", "^static ", "(return|break|continue)[ ;]"]
+        if args.native:
+            builds = {"CFPerl": "./cfgrep"}
+        patterns = PATTERNS.copy()
         if args.single:
-            patterns.extend(["cf_re_[a-z]+", r"\)$"])
-        for pattern in patterns:
-            if builds:
-                cmds = {name: [exe, "-c", pattern, "src"] for name, exe in builds.items()}
-            else:
-                cmds = commands(work, args.single, pattern)
+            patterns.extend([("Regex symbols", "cf_re_[a-z]+"), ("Closing parenthesis", r"\)$")])
+        for label, pattern in patterns:
+            cmds = commands(work, args.single, pattern, args.output, builds)
             names = [name for name, cmd in cmds.items() if cmd[0].startswith("./") or shutil.which(cmd[0])]
             timings = {name: [] for name in names}
             expected = None
@@ -135,20 +163,29 @@ def main():
             for trial in range(args.runs + 1):
                 rng.shuffle(names)
                 for name in names:
+                    cmd = cmds[name]
                     start = time.perf_counter()
-                    data = subprocess.check_output(cmds[name], cwd=work, env=ENV)
+                    data = subprocess.check_output(cmd, cwd=work, env=ENV)
                     elapsed = time.perf_counter() - start
-                    result = counts(data, args.single)
+                    result = sorted(data.splitlines(keepends=True)) if lines else counts(data, args.single)
                     if expected is None:
                         expected = result
                     if result != expected:
+                        if lines:
+                            raise ValueError(f"{name} printed different lines for /{pattern}/")
                         diff = result.items() ^ expected.items()
                         raise ValueError((pattern, name, sorted(diff)[:10]))
                     if trial:
                         timings[name].append(elapsed * 1000)
-            print(f"/{pattern}/  {sum(expected.values())} lines in {len(expected)} files, median of {args.runs} runs")
-            for name, times in timings.items():
-                print(f"  {name:16} {statistics.median(times):8.2f} ms")
+            matches = (f"{len(expected)} lines" if lines else
+                       f"{sum(expected.values())} lines in {len(expected)} files")
+            print(f"{label} ({args.output}) /{pattern}/  {matches}, median of {args.runs} runs")
+            medians = {name: statistics.median(times) for name, times in timings.items()}
+            for name, ms in medians.items():
+                speed = f"  {medians['rg'] / ms:5.2f}x rg" if "rg" in medians else ""
+                if args.compare_flags and name in builds and name != "default":
+                    speed += f"  {ms / medians['default'] - 1:+6.1%} time vs default"
+                print(f"  {name:16} {ms:8.2f} ms{speed}")
 
 
 if __name__ == "__main__":
