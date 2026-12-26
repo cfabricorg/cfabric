@@ -3251,15 +3251,8 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         source_index = i + first;
 #endif
     }
-    /* The TypeScript runtime is one more object on this link line. */
     char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
-    if (rc == 0 && ts_input) {
-        rc = write_core_object(NULL, CF_LANG_TS, temp_dir, core_object, sizeof core_object);
-        if (rc == 0 && core_object[0]) {
-            args[link_arg_count++] = core_object;
-            args[link_arg_count++] = "-lm";  /* fmod and pow in the TS runtime */
-        }
-    } else if (rc == 0 && (g_rust_core_link || g_rust_test_mode)) {
+    if (rc == 0 && !ts_input && (g_rust_core_link || g_rust_test_mode)) {
         rc = write_core_object(NULL, CF_LANG_RUST, temp_dir, core_object, sizeof core_object);
         if (rc == 0 && core_object[0])
             args[link_arg_count++] = core_object;
@@ -3295,6 +3288,15 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         }
     }
     while (active-- > 0) rc |= wait_for_tool(-1, action);
+    /* Build the TS runtime after the workers finish. Its output-only
+     * slab must not be inherited by workers that initialize a JIT slab. */
+    if (rc == 0 && ts_input) {
+        rc = write_core_object(NULL, CF_LANG_TS, temp_dir, core_object, sizeof core_object);
+        if (rc == 0 && core_object[0]) {
+            args[link_arg_count++] = core_object;
+            args[link_arg_count++] = "-lm";  /* fmod and pow in the TS runtime */
+        }
+    }
     size_t v_arg_count = 0;
 #if CF_FRONTEND_V
     NativeLinkArgs v_args = {0};
