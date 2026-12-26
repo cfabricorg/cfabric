@@ -18,7 +18,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
         int derived = !strcmp(pname, "Equatable") || !strcmp(pname, "Codable");
-        if (derived && strcmp(kind, "struct"))
+        if (derived && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_find(p, pname);
         if (!pr) {
@@ -375,16 +375,7 @@ void sw_struct_def(SwiftParser *p) {
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
     }
-    for (int i = 0; i < sd->nproto; i++) {
-        const char *name = p->protocols[sd->protos[i]].name;
-        int coding = !strcmp(name, "Codable");
-        if (!coding && strcmp(name, "Equatable")) continue;
-        for (int j = 0; j < sd->nfields; j++)
-            if (!sw_derivable_field(p, sd->fields[j].type, coding))
-                sw_die(line, "cannot synthesize %s for field '%s'", name, sd->fields[j].name);
-        if (coding) sd->codable = 1;
-        else sd->equatable = 1;
-    }
+    sd->decl_line = line;
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
 }
@@ -535,6 +526,99 @@ void sw_store_callable(SwFunc *f, const char *name, unsigned core,
 
 
 
+/* Flatten requirements after all declarations and protocol extensions are
+ * known. Preserve the parent identities for dispatch via a base protocol. */
+static void sw_resolve_parent(SwiftParser *p, SwProtocol *pr) {
+    if (pr->resolution == 2) return;
+    if (pr->resolution == 1) sw_die(pr->decl_line, "protocol inheritance cycle at '%s'", pr->name);
+    pr->resolution = 1;
+    for (int i = 0; i < pr->nparents; i++) {
+        SwProtocol *base = &p->protocols[pr->parents[i]];
+        sw_resolve_parent(p, base);
+        pr->inherits[pr->parents[i]] = 1;
+        for (int j = 0; j < p->protocol_count; j++)
+            pr->inherits[j] |= base->inherits[j];
+        if (base->nassocs)
+            sw_die(pr->decl_line, "inheriting associated types is unsupported");
+        for (int j = 0; j < base->nprops; j++) {
+            SwProtoProp *prop = &base->props[j];
+            int k = sw_protocol_prop_index(pr, prop->name);
+            if (k >= 0) {
+                if (pr->props[k].type != prop->type)
+                    sw_die(pr->decl_line, "conflicting inherited property '%s'", prop->name);
+                pr->props[k].is_settable |= prop->is_settable;
+                continue;
+            }
+            if (pr->nprops == SW_MAX_PROTO_PROPS)
+                sw_die(pr->decl_line, "too many inherited protocol properties");
+            pr->props[pr->nprops++] = *prop;
+        }
+        for (int j = 0; j < base->nmethods; j++) {
+            SwFunc *m = &base->methods[j];
+            if (m->is_generic) sw_die(pr->decl_line, "inheriting generic methods is unsupported");
+            int k = sw_protocol_method_index(pr, m->name);
+            if (k >= 0) {
+                SwFunc *prev = &pr->methods[k];
+                if (prev->is_generic || prev->is_mutating != m->is_mutating ||
+                    prev->ret_type != m->ret_type || prev->nparams != m->nparams ||
+                    memcmp(prev->ptypes, m->ptypes, m->nparams * sizeof(int)) ||
+                    (prev->has_default && m->has_default && prev->core != m->core))
+                    sw_die(pr->decl_line, "conflicting inherited method '%s'", m->name);
+                if (m->has_default) *prev = *m;
+                continue;
+            }
+            if (pr->nmethods == SW_MAX_PROTO_METHODS)
+                sw_die(pr->decl_line, "too many inherited protocol methods");
+            pr->methods[pr->nmethods++] = *m;
+        }
+    }
+    pr->resolution = 2;
+}
+
+static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_struct) {
+    for (int i = 0; i < *count; i++) {
+        SwProtocol *pr = &p->protocols[ids[i]];
+        if (!is_struct && (!strcmp(pr->name, "Equatable") || !strcmp(pr->name, "Codable")))
+            sw_die(pr->decl_line, "%s synthesis requires a struct", pr->name);
+        for (int j = 0; j < pr->nparents; j++) {
+            int k = 0;
+            while (k < *count && ids[k] != pr->parents[j]) k++;
+            /* Each index is added at most once, bounded by protocol_count. */
+            if (k == *count) ids[(*count)++] = pr->parents[j];
+        }
+    }
+}
+
+static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
+    int line = sd->decl_line;
+    for (int i = 0; i < sd->nproto; i++) {
+        const char *name = p->protocols[sd->protos[i]].name;
+        int coding = !strcmp(name, "Codable");
+        if (!coding && strcmp(name, "Equatable")) continue;
+        for (int j = 0; j < sd->nfields; j++)
+            if (!sw_derivable_field(p, sd->fields[j].type, coding))
+                sw_die(line, "cannot synthesize %s for field '%s'", name, sd->fields[j].name);
+        if (coding) sd->codable = 1;
+        else sd->equatable = 1;
+    }
+}
+
+void sw_resolve_protocols(SwiftParser *p) {
+    for (int i = 0; i < p->protocol_count; i++)
+        sw_resolve_parent(p, &p->protocols[i]);
+    for (int i = 0; i < p->struct_count; i++) {
+        SwStruct *sd = &p->structs[i];
+        sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
+        sw_derive_struct(p, sd);
+    }
+    for (int i = 0; i < p->class_count; i++)
+        sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0);
+    for (int i = 0; i < p->enum_count; i++)
+        sw_expand_protocols(p, p->enums[i].protos, &p->enums[i].nproto, 0);
+    for (int i = 0; i < p->gen_type_count; i++)
+        sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, 0);
+}
+
 void sw_protocol_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* protocol */
@@ -555,8 +639,11 @@ void sw_protocol_def(SwiftParser *p) {
     }
     int idx = (int)(pr - p->protocols);
     pr->unresolved_line = 0;
+    pr->decl_line = line;
     sw_next(&p->lex);
     sw_reject_generic_suffix(p, "types", p->lex.t.line);
+    if (sw_accept_sym(p, ":"))
+        sw_parse_proto_list(p, pr->parents, &pr->nparents, "protocol", pname, line);
     sw_expect_sym(p, "{");
     int saved_protocol_decl = p->protocol_decl;
     p->protocol_decl = idx;

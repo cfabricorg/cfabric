@@ -434,6 +434,13 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (wt->kind == SW_T_PROTOCOL) {
         SwiftParser *pp = p;
         int proto_ref = wt->ref;
+        /* Protocol boxes carry the concrete type tag and payload address.
+         * Upcasting preserves both and changes only the visible interface. */
+        if (sw_is_protocol(p, v.type) &&
+            p->protocols[p->types[v.type].ref].inherits[proto_ref]) {
+            v.type = want;
+            return v;
+        }
         SwType *st = &pp->types[v.type];
         bool ok = false;
         const char *kind = "value";

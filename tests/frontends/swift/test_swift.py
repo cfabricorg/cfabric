@@ -58,6 +58,31 @@ def check_swift_files():
         assert r.returncode != 0 and f"{main}:2:" in r.stderr, r.stderr
 
 
+def check_protocol_inheritance():
+    r = compiler("--lang=swift", "-e", """struct Chat: Paged { let count: Int; func size() -> Int { self.count + 30 } }
+protocol Paged: Stored, Extra { }
+protocol Stored: Record, Codable, Sendable {}
+protocol Extra: Record {}
+protocol Record { var count: Int { get }; func size() -> Int }
+let value = Chat(count: 12)
+let child: Paged = value
+let base: Record = child
+print(base.size())
+print(child.size())
+print(child.count)
+""")
+    assert r.returncode == 0 and r.stdout == "42\n42\n12\n", (r.stdout, r.stderr)
+    for invalid, message in [
+        ("protocol A: B {} protocol B: A {}", "inheritance cycle"),
+        ("protocol A { var size: Int { get } } protocol B: A {} struct Bad: B {}", "size"),
+        ("protocol A { func f() -> Int } protocol B: A { func f() -> Bool }", "conflicting inherited"),
+        ("protocol A: Missing {}", "unknown protocol 'Missing'"),
+        ("protocol A: Equatable {} class Box {} struct Bad: A { let b: Box }", "cannot synthesize"),
+    ]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and message in r.stderr, r.stderr
+
+
 def check_dictionaries():
     r = compiler("--lang=swift", "-e", 'var d = ["a": "x"]; print(d); print(d.values); d.removeAll(); print(d)')
     assert r.returncode == 0 and r.stdout == '["a": "x"]\n["x"]\n[:]\n', (r.stdout, r.stderr)
@@ -541,6 +566,7 @@ print(x != y)
 def run_fast_tier(s2_cases):
     check_swift_files()
     check_continuations()
+    check_protocol_inheritance()
     check_dictionaries()
     check_json_encoder()
     check_structs()

@@ -73,6 +73,16 @@ Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.
 
+## Protocol inheritance
+
+A conformance list can name a protocol declared later in the compilation
+unit, including another input file. Protocols can inherit properties and
+non-generic methods from multiple parents. A concrete conformer can be used
+through either interface, and a child protocol value can be upcast to a
+parent. Shared ancestors contribute their requirements once. Cycles,
+conflicting requirements and missing definitions are diagnosed.
+Inheriting associated types or generic requirements is unsupported.
+
 ## Value structs and JSON on macOS
 
 An explicit memberwise initializer may follow the stored fields. Use the same

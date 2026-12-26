@@ -206,7 +206,7 @@ typedef struct {
     int type_id;
     int nfields;
     int is_tuple;
-    int equatable, codable;
+    int equatable, codable, decl_line;
     int memberwise_init;
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
@@ -325,7 +325,9 @@ typedef struct {
     int type_id;
     int nmethods;
     SwFunc methods[SW_MAX_PROTO_METHODS];
-    int unresolved_line;
+    int unresolved_line, decl_line, resolution;
+    int parents[SW_MAX_PROTOCOLS], nparents;
+    unsigned char inherits[SW_MAX_PROTOCOLS];
     int nprops;
     SwProtoProp props[SW_MAX_PROTO_PROPS];
     int nassocs;
@@ -794,6 +796,7 @@ void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[1
 void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int method_index, int is_mutating, int line);
 int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int line);
 void sw_protocol_def(SwiftParser *p);
+void sw_resolve_protocols(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);
 void sw_class_def(SwiftParser *p);
 void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line);
