@@ -24,7 +24,7 @@ def strings(values):
     return (c.c_char_p * len(values))(*values)
 
 
-def link(*sources, defs=(), includes=()):
+def link(*sources, defs=(), includes=(), emit_only=False):
     with tempfile.TemporaryDirectory() as directory:
         paths = []
         for i, source in enumerate(sources):
@@ -32,7 +32,7 @@ def link(*sources, defs=(), includes=()):
             path.write_text(source)
             paths.append(bytes(path))
         return lib.cf_link_files(strings(paths), len(paths), strings(includes),
-                                 len(includes), strings(defs), len(defs), 0)
+                                 len(includes), strings(defs), len(defs), int(emit_only))
 
 
 def test_lifetime():
@@ -47,6 +47,13 @@ def test_lifetime():
     assert fn(entry)() == 73 and old() == 19 and new() == 5
     assert link('int main(void){return 42;}') == 0
     assert old() == 19 and new() == 5 and fn(lib.cf_link_entry())() == 42
+
+    assert link('const char *msg="hello"; int main(void){return msg != 0;}', emit_only=True) == 0
+    entry = fn(lib.cf_link_entry())
+    assert lib.cf_compile(b'int next(void){return 9;}') == 0
+    assert entry() == 0
+    lib.cf_link_run_initializers()
+    assert entry() == 1
 
 
 def test_failure():

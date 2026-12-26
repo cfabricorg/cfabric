@@ -728,7 +728,7 @@ void cf_link_run_initializers(void) {
         strcpy(g_cf.last_err, "--safe: global initializers must not run in safe mode");
         return;
     }
-    if (cf_result_kind == CF_RESULT_LINK && cf_link_result->base) cf_link_run_inits();
+    if (cf_link_result->base) cf_link_run_inits();
 }
 
 uint32_t cf_link_code_size(void)          { return cf_link_result->code; }
