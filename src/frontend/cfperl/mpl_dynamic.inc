@@ -26,7 +26,7 @@ typedef struct {
     MplRegex *regexes;
     bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub, collect_lines;
-    bool format_lines, buffered, append;
+    bool format_lines, buffered, append, parallel_lines;
     MplExpr *joined;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
@@ -1049,7 +1049,7 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
     return true;
 }
 
-static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool probe) {
+static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool probe, CfStr limit) {
     d->count_lines = true;
     const char *source = fd ? mpl_fmt("0,%s,%d", fd, probe) :
                               mpl_fmt("%s,-1,0", mpl_dyn_stream(loop.read->text));
@@ -1085,8 +1085,16 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     } else {
         scan = mpl_fmt("scan%u,0", mpl_count_span(d, match));
     }
-    mpl_add(&d->body, mpl_fmt("%scount_lines(%s,%s,%d,%s);", probe ? "int skip=" : "",
-                               source, scan, !!(match->num & MPL_RE_NEGATE), dest));
+    const char *call = "count_lines";
+    if (limit.len && fd && g_unit.prog->threads && cf_ptr_size() == 8 &&
+        (g_cf.target_os == CF_OS_LINUX || g_cf.target_os == CF_OS_DARWIN) &&
+        !loop.array && !loop.prefix) {
+        d->parallel_lines = true;
+        call = "parallel_lines";
+        source = mpl_fmt("%s,%s,%d", mpl_name(d, limit, '$'), fd, probe);
+    }
+    mpl_add(&d->body, mpl_fmt("%s%s(%s,%s,%d,%s);", probe ? "int skip=" : "",
+                               call, source, scan, !!(match->num & MPL_RE_NEGATE), dest));
     if (loop.printing || loop.sink) mpl_add(&d->body, "flush_lines(&result);");
     if (fd) mpl_add(&d->body, mpl_fmt("close(%s);", fd));
     if (probe) mpl_add(&d->body, "if(skip)continue;");
@@ -1150,7 +1158,7 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
         mpl_declare(d, init->text, global);
         mpl_initialize(d, init->text, init->e);
     }
-    mpl_emit_count(d, loop, fd, probe);
+    mpl_emit_count(d, loop, fd, probe, open->parallel);
     return i+2+(loop.sink != NULL);
 }
 
@@ -1315,7 +1323,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             /* Keep interactive print loops on getline. A block read can
              * otherwise wait for more input before emitting a response. */
             if (loop && mpl_count_loop(d, s, NULL, &scan) && !scan.printing && !scan.sink) {
-                mpl_emit_count(d, scan, NULL, false);
+                mpl_emit_count(d, scan, NULL, false, (CfStr){0});
                 break;
             }
             bool native = loop && i && (!global || stmts[i-1]->unit == s->unit) &&
@@ -1533,6 +1541,10 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.format_lines) mpl_add(&code, mpl_format_lines);
     if (p->threads || d.count_pattern) mpl_add(&code, "static MPL_TLS void *inherited_pattern;\n");
     if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
+    if (d.parallel_lines) {
+        if (d.count_pattern) mpl_add(&code, "#define MPL_RANGE_QUERY 1\n");
+        mpl_add(&code, mpl_parallel_lines);
+    }
     if (p->threads) {
         mpl_add(&code, p->queues ? "#define MPL_FINISH_QUEUES() finish_queues()\n" :
                                    "#define MPL_FINISH_QUEUES() ((void)0)\n");

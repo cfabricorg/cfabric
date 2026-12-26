@@ -51,6 +51,7 @@ typedef struct {
     const char *start, *next, *end;
     int line;
     bool dynamic, stored_text, needs_numeric, objects;
+    CfStr parallel;
     CfStr package;
     MplTok t;
 } MplLex;
@@ -97,6 +98,7 @@ struct MplStmt {
     unsigned nels;
     CfStr text;
     CfStr handle;         /* optional stream for print or open/close */
+    CfStr parallel;       /* optional worker limit on a private open */
     MplExpr *error;       /* open ... or die */
     CfStr *names;         /* MPL_S_DECL: every declared variable */
     unsigned nnames;

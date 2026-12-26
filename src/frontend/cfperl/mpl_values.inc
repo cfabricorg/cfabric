@@ -896,6 +896,12 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
     }
     return hits;
 }
+static void add_hits(V *counter, V hits) {
+    if (!counter) return;
+    if (hits && (*counter & 1) && hits <= 1073741823 &&
+        (*counter >> 1) <= 1073741823 - hits) *counter = integer((*counter >> 1) + hits);
+    else while (hits > 0) { change(counter, 1, 0); hits--; }
+}
 static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int,Collector *),
                        void *ctx, int invert, V *counter, Collector *out) {
     if (line_cap < 65536) {
@@ -943,10 +949,7 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
             buf = next;
         }
     }
-    if (!counter) return 0;
-    if (hits && (*counter & 1) && hits <= 1073741823 &&
-        (*counter >> 1) <= 1073741823 - hits) *counter = integer((*counter >> 1) + hits);
-    else while (hits > 0) { change(counter, 1, 0); hits--; }
+    add_hits(counter, hits);
     return 0;
 }
 );
@@ -1118,15 +1121,16 @@ static V count_candidates(Pattern *cache, CfReShift *plan, const char *p, const 
     }
     return hits;
 }
+static void prepare_query(Query *q) {
+    CountPattern *shared = inherited_pattern;
+    if (same_pattern(shared, q->pattern, q->fold))
+        q->cache = shared;
+    else prepare_pattern(&q->cache->re, q->pattern, q->fold, &q->cache->shift);
+    q->ready = 1;
+}
 static V count_pattern(void *ctx, const char *p, const char *end, int invert, Collector *out) {
     Query *q = ctx;
-    if (!q->ready) {
-        CountPattern *shared = inherited_pattern;
-        if (same_pattern(shared, q->pattern, q->fold))
-            q->cache = shared;
-        else prepare_pattern(&q->cache->re, q->pattern, q->fold, &q->cache->shift);
-        q->ready = 1;
-    }
+    if (!q->ready) prepare_query(q);
     Pattern *cache = &q->cache->re;
     CfReShift *shift = &q->cache->shift;
     CfReLiteral *lit = &cache->lit;
@@ -1153,6 +1157,84 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert, Co
 }
 );
 #undef MPL_COUNT_RECORDS
+
+/* A scan shares only a read-only matcher and an open descriptor. Each
+ * worker visits every Nth range, with no lock on the counting path. */
+static const char mpl_parallel_lines[] =
+    "#include <pthread.h>\n#include <sys/stat.h>\n#define CF_RECORD_INTERRUPTED MPL_INTERRUPTED\n"
+#include "mpl_record_ranges.inc"
+    MPL_C(
+typedef struct {
+    int fd, invert, workers;
+    int64_t size;
+    V (*scan)(void *,const char *,const char *,int,Collector *);
+    void *ctx;
+} RangeScan;
+typedef struct {
+    RangeScan *job;
+    pthread_t tid;
+    int index;
+    V hits;
+} RangeWorker;
+static void *scan_ranges(void *arg) {
+    RangeWorker *w = arg;
+    RangeScan *job = w->job;
+    CfRecordBuffer buf = {0};
+    int64_t step = (int64_t)job->workers * CF_RECORD_BLOCK;
+    V hits = 0;
+    for (int64_t pos = (int64_t)w->index * CF_RECORD_BLOCK; pos < job->size;) {
+        const char *p, *end;
+        if (!cf_record_range(&buf, job->fd, pos, job->size, &p, &end)) {
+            fprintf(stderr, "cannot read file range\n");
+            exit(1);
+        }
+        if (p < end) hits += job->scan(job->ctx, p, end, job->invert, 0);
+        if (job->size - pos <= step) break;
+        pos += step;
+    }
+    w->hits = hits;
+    if (!MPL_NO_FREE) free(buf.data);
+    return 0;
+}
+static int parallel_lines(V limit, int fd, int probe,
+                          V (*scan)(void *,const char *,const char *,int,Collector *),
+                          void *ctx, int invert, V *counter, Collector *out) {
+    struct stat st;
+    double requested = number(limit);
+    if (!(requested >= 2) || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 2097152)
+        return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
+    if (probe) {
+        char sample[8192];
+        if (!cf_read_at(fd, sample, sizeof(sample), 0))
+            return count_lines(0, fd, probe, scan, ctx, invert, counter, out);
+        if (memchr(sample, 0, sizeof(sample))) return 1;
+    }
+    /* Leave binary and empty input before compiling a dynamic pattern. */
+) "#ifdef MPL_RANGE_QUERY\n" MPL_C(
+    if (ctx) prepare_query(ctx);
+) "#endif\n" MPL_C(
+    int n = requested > 32 ? 32 : (int)requested;
+    if (n > st.st_size / 1048576) n = st.st_size / 1048576;
+    RangeScan job = {fd, invert, n, st.st_size, scan, ctx};
+    RangeWorker *workers = calloc(n, sizeof(RangeWorker));
+    if (!workers) exit(1);
+    for (int i = 0; i < n; i++) {
+        workers[i].job = &job;
+        workers[i].index = i;
+        if (i && pthread_create(&workers[i].tid, 0, scan_ranges, &workers[i])) {
+            fprintf(stderr, "cannot create range worker\n");
+            exit(2);
+        }
+    }
+    scan_ranges(workers);
+    for (int i = 0; i < n; i++) {
+        if (i && pthread_join(workers[i].tid, 0)) exit(2);
+        add_hits(counter, workers[i].hits);
+    }
+    if (!MPL_NO_FREE) free(workers);
+    return 0;
+}
+);
 
 /* Thread::Queue owns a FIFO of copied scalars. Each entry is a page:
  * after removal it belongs to the consumer, independent of both the

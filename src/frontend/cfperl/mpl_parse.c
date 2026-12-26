@@ -145,6 +145,7 @@ static const char *mpl_skip_line(MplLex *lex, const char *p) {
 
 static void mpl_next(MplLex *lex) {
     const char *p = lex->next, *end = lex->end;
+    lex->parallel = (CfStr){0};
     while (p < end) {
         bool bol = p == lex->start || p[-1] == '\n';
         if (bol && *p == '=' && end - p > 1 && isalpha((unsigned char)p[1])) {
@@ -158,6 +159,18 @@ static void mpl_next(MplLex *lex) {
                                         MPL_IS(mpl_source_line(p, end), "__DATA__"))) {
             p = end;
         } else if (*p == '#') {
+            /* An optional hint for the next open. Stock Perl runs the
+             * same loop serially. Only accept a single scalar name. */
+            CfStr hint = CF_STR_LIT("# cfperl: parallel ");
+            if ((size_t)(end-p) > hint.len && !memcmp(p, hint.ptr, hint.len)) {
+                CfStr name = mpl_source_line(p + hint.len, end);
+                if (name.len < 2 || name.len >= CF_IDENT_SIZE || name.ptr[0] != '$')
+                    mpl_die(lex->line, "expected a parallel worker limit variable");
+                for (size_t i = 1; i < name.len; i++)
+                    if (!isalnum((unsigned char)name.ptr[i]) && name.ptr[i] != '_')
+                        mpl_die(lex->line, "invalid parallel worker limit variable");
+                lex->parallel = name;
+            }
             p = mpl_skip_line(lex, p);
         } else if (isspace((unsigned char)*p)) {
             lex->line += *p++ == '\n';
@@ -996,6 +1009,7 @@ static void mpl_parse_stmt_into(MplLex *lex, MplStmt ***list, unsigned *n) {
         MplStmtKind kind = dir ? (open ? MPL_S_OPENDIR : MPL_S_CLOSEDIR)
                                : (open ? MPL_S_OPEN : MPL_S_CLOSE);
         MplStmt *s = mpl_stmt(kind, line);
+        if (kind == MPL_S_OPEN) s->parallel = lex->parallel;
         mpl_next(lex);
         bool paren = mpl_accept_sym(lex, "(");
         if (open && mpl_is_kw(lex, "my")) mpl_next(lex);

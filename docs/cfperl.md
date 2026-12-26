@@ -288,7 +288,18 @@ hit increment. It reuses a 64 KiB output block across files and writes
 oversized records from the input buffer. It flushes a partial block at
 the end of each file. Interactive input keeps its ordinary line reads.
 
-The default is up to eight workers when printing and twelve when counting.
+With `use threads`, place `# cfperl: parallel $workers` before a private
+read-only `open` to let a recognized match-counting loop split a regular
+file on 64-bit Linux and macOS. Stock Perl ignores this comment. The
+limit includes the calling thread. Limits below two, files smaller than
+2 MiB and nonregular inputs keep the serial reader. Each worker reads
+every Nth 256 KiB range with `pread`. Range boundaries advance through
+the next newline, so even a record spanning several ranges counts once.
+The binary probe runs once before the workers share a compiled pattern.
+
+For one file, `grep.pl -c` uses up to eight workers, with at most one
+worker per MiB. For multiple files the default is up to eight workers
+when printing and twelve when counting.
 Use `-j N` to choose a different limit from 1 through 32. The main thread
 consumes chunks in file discovery order while the workers scan. A window
 of 32 files per worker, capped at 512, limits how far producers can run ahead.

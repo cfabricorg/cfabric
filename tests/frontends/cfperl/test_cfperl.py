@@ -397,7 +397,7 @@ def check(tmp):
     assert r.returncode == 0, r
     r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
     for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line", "count_lf",
-                   "job_pattern", "print_queued", "flush_lines"):
+                   "job_pattern", "print_queued", "flush_lines", "scan_ranges"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
     for args, lines, status in [
@@ -573,6 +573,29 @@ def check(tmp):
     scalar_search = Path(tmp) / "grep-scalar"
     r = compiler("--exe", "--no-simd", "-o", scalar_search, examples / "grep.pl")
     assert r.returncode == 0, r
+    # Put LF on both sides of and exactly at range boundaries. Also cover
+    # empty ranges inside one very long line and a final record without LF.
+    block = 262144
+    ranges = Path(tmp) / "ranges"
+    ranges.mkdir()
+    data = b"".join(b"x" * (block - 4 + delta) + b"hit\n" for delta in (0, 1, -1))
+    data += b"hit\nhit\0hit\n\n" + b"x" * (block * 3) + b"hit\n"
+    data += (b"other\n" * 3000 + b"hit\n") * 180 + b"hit"
+    (ranges / "parts").write_bytes(data)
+    (ranges / "binary").write_bytes(b"\0" + data)
+    (ranges / "unbroken").write_bytes(b"x" * (block * 10) + b"hit")
+    for binary in (search, scalar_search, retained):
+        for args, expected in [
+            (["-j", "1", "hit", "parts"], b"parts:187\n"),
+            (["-j", "3", "hit", "parts"], b"parts:187\n"),
+            (["^hit$", "parts"], b"parts:182\n"),
+            (["-j", "32", "hit$", "unbroken"], b"unbroken:1\n"),
+            (["-j", "4", "[", "binary"], b""),
+            (["-j", "4", "missing", "parts"], b""),
+        ]:
+            r = subprocess.run([binary, "-c", *args], cwd=ranges, capture_output=True, timeout=10)
+            assert (r.returncode, r.stdout, r.stderr) == (0 if expected else 1, expected, b""), (args, r)
+            count += 1
     # Find the rightmost LF in each byte position. A VT immediately
     # after an LF must survive even if several newlines share the word.
     lanes = [b"h", b"", b""] + [b"\v" + b"x" * i + b"h" for i in range(32)]
@@ -949,6 +972,11 @@ def check(tmp):
     subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,
                     ROOT / "src/frontend/re_dfa.h"], check=True)
     assert generated.read_bytes() == (ROOT / "src/frontend/cfperl/mpl_dfa.inc").read_bytes()
+    count += 1
+    generated = Path(tmp) / "mpl_record_ranges.inc"
+    subprocess.run([sys.executable, ROOT / "tools/gen_core_unit.py", generated,
+                    ROOT / "src/frontend/record_ranges.h"], check=True)
+    assert generated.read_bytes() == (ROOT / "src/frontend/cfperl/mpl_record_ranges.inc").read_bytes()
     count += 1
     run("scalar_regex", r"""
         my @patterns = ("foo", "^foo", "a[0-9]+$", "(x|foo)", "foo");
