@@ -26,6 +26,11 @@ typedef struct {
     TsBuiltinCall lower;
 } TsBuiltinModule;
 
+static const char *const readline_methods[] = {"createInterface"};
+static TsValue parse_readline_call(TsParser *p, uint32_t method, int line) {
+    return node_member(p, "node:readline", readline_methods[method], line);
+}
+
 static const char *const stream_methods[] = {"Readable"};
 
 static TsValue parse_stream_call(TsParser *p, uint32_t method, int line) {
@@ -33,6 +38,7 @@ static TsValue parse_stream_call(TsParser *p, uint32_t method, int line) {
 }
 
 static const TsBuiltinModule stdlib_modules[] = {
+    {"node:readline", "readline", readline_methods, 1, parse_readline_call},
     {"node:stream", "stream", stream_methods, 1, parse_stream_call},
     {"node:fs/promises", "fs/promises", fsp_methods, sizeof(fsp_methods) / sizeof(*fsp_methods), parse_fsp_call},
     {"node:events", "events", NULL, 0, NULL},

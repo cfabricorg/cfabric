@@ -85,6 +85,7 @@ void __cf_ts_process_init(long long argc, char **argv, CfTsString *platform) {
     for (long long i = 0; i < argc; i++)
         cf_ts_push_owned(args, cf_ts_box_owned_string(cf_ts_node_text(argv[i])));
     cf_ts_node_field(process, "argv", args);
+    cf_ts_node_field(process, "stdin", __cf_ts_any_object());
     cf_ts_node_field(process, "platform", __cf_ts_any_from_string(platform));
     CfTsAny *env = __cf_ts_any_object();
 #ifdef __APPLE__
@@ -109,6 +110,69 @@ void __cf_ts_process_init(long long argc, char **argv, CfTsString *platform) {
     cf_ts_builtin_method(process, "getgroups", cf_ts_process_method);
     cf_ts_init_global();
     cf_ts_node_field(cf_ts_global_object, "process", process);
+}
+
+/* Retain unread bytes across yields, including the LF of a split CRLF.
+ * Decode only whole lines so chunk boundaries cannot split a code point. */
+static CfTsAny *cf_ts_readline_next(CfTsAny *state, CfTsAny *next, CfTsAny *input) {
+    if (state->as.collection->length == 1) return __cf_ts_any_empty(false);
+    CfTsAny *chunk = cf_ts_at(state, 0);
+    unsigned char *data = (unsigned char *)(chunk + 1);
+    size_t pos = (size_t)cf_ts_at(state, 1)->as.number;
+    size_t end = (size_t)cf_ts_at(state, 2)->as.number;
+    bool cr = cf_ts_at(state, 3)->as.boolean;
+    unsigned char *line = 0;
+    size_t length = 0, capacity = 0;
+    for (;;) {
+        if (pos == end) {
+            long n = read(0, data, chunk->as.byte_length);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) { free(line); return cf_ts_type_error("stdin read failed"); }
+            if (!n) {
+                if (!length) return __cf_ts_any_empty(false);
+                break;
+            }
+            pos = 0;
+            end = (size_t)n;
+        }
+        unsigned char c = data[pos++];
+        if (cr && c == '\n') { cr = false; continue; }
+        cr = c == '\r';
+        if (cr || c == '\n') {
+            __cf_ts_array_push(next, chunk);
+            cf_ts_push_owned(next, __cf_ts_any_from_number(pos));
+            cf_ts_push_owned(next, __cf_ts_any_from_number(end));
+            cf_ts_push_owned(next, __cf_ts_any_from_bool(cr));
+            break;
+        }
+        if (length == capacity) {
+            capacity = capacity ? capacity * 2 : 128;
+            if (capacity <= length) abort();
+            line = realloc(line, capacity);
+            if (!line) abort();
+        }
+        line[length++] = c;
+    }
+    CfTsString *text = cf_ts_decode_utf8(line, length);
+    free(line);
+    /* Keep a final unterminated line visible for one iteration. */
+    if (!next->as.collection->length) __cf_ts_array_push(next, chunk);
+    return cf_ts_box_owned_string(text);
+}
+
+static CfTsAny *cf_ts_readline_interface(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
+    CfTsAny *options = cf_ts_argument(args, 0);
+    CfTsAny *input = options->tag == CF_TS_OBJECT ? cf_ts_node_get(options, "input") : 0;
+    if (!cf_ts_process || !input || input != cf_ts_node_get(cf_ts_process, "stdin"))
+        return cf_ts_type_error("readline requires process.stdin");
+    CfTsAny *state = __cf_ts_any_array();
+    cf_ts_push_owned(state, cf_ts_buffer_new(4096));
+    cf_ts_push_owned(state, __cf_ts_any_from_number(0));
+    cf_ts_push_owned(state, __cf_ts_any_from_number(0));
+    cf_ts_push_owned(state, __cf_ts_any_from_bool(false));
+    CfTsAny *it = __cf_ts_generator(cf_ts_readline_next, state);
+    __cf_ts_any_release(state);
+    return it;
 }
 
 static void cf_ts_drain_jobs(void) {

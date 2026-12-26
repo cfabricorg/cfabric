@@ -25,6 +25,18 @@ def run(*args, expected=0, error="", stdout="", no_opt=False, program=COMPILER):
 
 
 def test_cli():
+    with tempfile.TemporaryDirectory() as tmp:
+        src, exe = Path(tmp) / "lines.ts", Path(tmp) / "lines"
+        src.write_text("""
+            import {createInterface} from "node:readline";
+            const lines = createInterface({input:process.stdin, crlfDelay:Infinity});
+            for await (const line of lines) console.log(line);
+        """)
+        run("--exe", "-o", exe, src)
+        for command in ([COMPILER, src], [exe]):
+            data = "x"*4095 + "🚀\r\n\nhello\rlast"
+            result = subprocess.run(command, input=data, capture_output=True, text=True, timeout=5)
+            assert result.returncode == 0 and result.stdout == "x"*4095 + "🚀\n\nhello\nlast\n", result
     for options in (["--lang=ts"], ["-x", "ts", "-"]):
         piped = subprocess.run([COMPILER, *options], input='console.log("pipe");',
                                text=True, capture_output=True, timeout=10)
