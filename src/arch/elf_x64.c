@@ -1,5 +1,6 @@
 /* Self-contained x86-64 Linux ELF64 executable writer (ET_EXEC). */
 #include "cfabric_ir.h"
+#include "x64_elf.h"
 #include "x64_imports.h"
 #include "arch/object.h"
 #include "arch/cf_elf.h"
@@ -459,64 +460,28 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         }
     }
 
-    size_t dynstr_cap = 80 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 4);
-    uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *name_off = calloc(nimports ? nimports : 1, sizeof(*name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
     uint32_t *tls_name_off = calloc(ntls_imports ? ntls_imports : 1, sizeof(*tls_name_off));
     uint32_t *local_name_off = calloc(ntls_locals ? ntls_locals : 1, sizeof(*local_name_off));
-    if (!dynstr || !name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
-    uint32_t dynstr_len = 1; /* leading NUL */
-    uint32_t needed_off = dynstr_len;
-    const char *libc_name = cf_elf_libc_soname();
-    size_t libc_len = strlen(libc_name) + 1;
-    memcpy(dynstr + dynstr_len, libc_name, libc_len);
-    dynstr_len += (uint32_t)libc_len;
-    uint32_t libm_needed_off = 0;
-    if (add_libm) {
-        libm_needed_off = dynstr_len;
-        size_t libm_len = strlen(libm_name) + 1;
-        memcpy(dynstr + dynstr_len, libm_name, libm_len);
-        dynstr_len += (uint32_t)libm_len;
-    }
-    for (uint32_t i = 0; i < nimports; i++) {
-        name_off[i] = dynstr_len;
-        size_t n = strlen(s_names.names[i]) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, s_names.names[i], n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < nexports; i++) {
-        exp_name_off[i] = dynstr_len;
-        size_t n = strlen(exp_name[i]) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, exp_name[i], n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < ntls_imports; i++) {
-        tls_name_off[i] = dynstr_len;
-        size_t n = strlen(tls_imports[i].name) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, tls_imports[i].name, n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < ntls_locals; i++) {
-        local_name_off[i] = dynstr_len;
-        const char *nm = g_cf.globals[local_gids[i]].name;
-        size_t n = strlen(nm) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, nm, n);
-        dynstr_len += (uint32_t)n;
-    }
+    if (!name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
+    X64Strings dynstr = {0};
+    x64_string(&dynstr, "");
+    uint32_t needed_off = x64_string(&dynstr, cf_elf_libc_soname());
+    uint32_t libm_needed_off = add_libm ? x64_string(&dynstr, libm_name) : 0;
     uint32_t var_name_off[3] = {0, 0, 0};
     const char *var_names[3] = {"environ", "__progname", "__ps_strings"};
-    if (dynstr_cap < dynstr_len + 32) { dynstr_cap = dynstr_len + 64; dynstr = realloc(dynstr, dynstr_cap); }
-    for (uint32_t i = 0; i < nvars; i++) {
-        var_name_off[i] = dynstr_len;
-        size_t n = strlen(var_names[i]) + 1;
-        memcpy(dynstr + dynstr_len, var_names[i], n);
-        dynstr_len += (uint32_t)n;
-    }
+    for (uint32_t i = 0; i < nimports; i++)
+        name_off[i] = x64_string(&dynstr, s_names.names[i]);
+    for (uint32_t i = 0; i < nexports; i++)
+        exp_name_off[i] = x64_string(&dynstr, exp_name[i]);
+    for (uint32_t i = 0; i < ntls_imports; i++)
+        tls_name_off[i] = x64_string(&dynstr, tls_imports[i].name);
+    for (uint32_t i = 0; i < ntls_locals; i++)
+        local_name_off[i] = x64_string(&dynstr, g_cf.globals[local_gids[i]].name);
+    for (uint32_t i = 0; i < nvars; i++)
+        var_name_off[i] = x64_string(&dynstr, var_names[i]);
+    uint32_t dynstr_len = (uint32_t)dynstr.count;
     uint32_t dynstr_off = ex_align(const_off + const_size, 8);
     uint32_t dynsym_off = ex_align(dynstr_off + dynstr_len, 8);
     uint32_t nglobal_syms = nimports + nexports + nvars + ntls_imports;
@@ -612,7 +577,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
         if (p->width == 4) ex_put32(dst, (uint32_t)value);
         else ex_put64(dst, value);
     }
-    memcpy(file + dynstr_off, dynstr, dynstr_len);
+    memcpy(file + dynstr_off, dynstr.data, dynstr_len);
     for (uint32_t i = 0; i < nvars; i++) {
         uint64_t initv = (i == 1u) ? (uint64_t)(EX_BASE + dynstr_off) : 0u;
         ex_put64(file + data_off_file + exvars_rel + i * 8u, initv);
@@ -1046,7 +1011,7 @@ int cf_x64_write_elf_executable(const char *path, CfDwarf *dw) {
     if (out && fclose(out) != 0) ok = false;
     if (ok && debug_split)
         ok = cf_dwarf_elf_companion(dpath, dw, true, false, 62, 2, text_va, text_sec_end) == 0;
-    free(file); free(dynstr); free(name_off); free(exp_name_off);
+    free(file); free(dynstr.data); free(name_off); free(exp_name_off);
     free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
     free(tls_imports); free(tls_refs); free(tls_name_off); free(local_name_off);
     free(gid_dynsym); free(local_gids);
@@ -1294,57 +1259,25 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
         if (cf_elf_symbol_needs_libm(imports[i].name)) { add_libm = true; break; }
     const char *libm_name = add_libm ? cf_elf_libm_soname() : NULL;
     add_libm = libm_name != NULL;
-    size_t dynstr_cap = 80 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 4);
-    uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
     uint32_t *tls_name_off = calloc(ntls_imports ? ntls_imports : 1, sizeof(*tls_name_off));
     uint32_t *local_name_off = calloc(ntls_locals ? ntls_locals : 1, sizeof(*local_name_off));
-    if (!dynstr || !imp_name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
-    uint32_t dynstr_len = 1, needed_off = 1;
-    const char *libc_name = cf_elf_libc_soname();
-    size_t libc_len = strlen(libc_name) + 1;
-    memcpy(dynstr + dynstr_len, libc_name, libc_len); dynstr_len += (uint32_t)libc_len;
-    uint32_t libm_needed_off = 0;
-    if (add_libm) {
-        libm_needed_off = dynstr_len;
-        size_t libm_len = strlen(libm_name) + 1;
-        memcpy(dynstr + dynstr_len, libm_name, libm_len);
-        dynstr_len += (uint32_t)libm_len;
-    }
-    uint32_t soname_off = dynstr_len;
-    size_t son_len = strlen(soname && *soname ? soname : "libcfabric.so") + 1;
-    memcpy(dynstr + dynstr_len, soname && *soname ? soname : "libcfabric.so", son_len);
-    dynstr_len += (uint32_t)son_len;
-    for (uint32_t i = 0; i < nimports; i++) {
-        imp_name_off[i] = dynstr_len;
-        size_t n = strlen(imports[i].name) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, imports[i].name, n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < nexports; i++) {
-        exp_name_off[i] = dynstr_len;
-        size_t n = strlen(exp_name[i]) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, exp_name[i], n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < ntls_imports; i++) {
-        tls_name_off[i] = dynstr_len;
-        size_t n = strlen(tls_imports[i].name) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, tls_imports[i].name, n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < ntls_locals; i++) {
-        local_name_off[i] = dynstr_len;
-        const char *nm = g_cf.globals[local_gids[i]].name;
-        size_t n = strlen(nm) + 1;
-        if (dynstr_len + n > dynstr_cap) cf_die(0, "ELF string table overflow");
-        memcpy(dynstr + dynstr_len, nm, n);
-        dynstr_len += (uint32_t)n;
-    }
+    if (!imp_name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
+    X64Strings dynstr = {0};
+    x64_string(&dynstr, "");
+    uint32_t needed_off = x64_string(&dynstr, cf_elf_libc_soname());
+    uint32_t libm_needed_off = add_libm ? x64_string(&dynstr, libm_name) : 0;
+    uint32_t soname_off = x64_string(&dynstr, soname && *soname ? soname : "libcfabric.so");
+    for (uint32_t i = 0; i < nimports; i++)
+        imp_name_off[i] = x64_string(&dynstr, imports[i].name);
+    for (uint32_t i = 0; i < nexports; i++)
+        exp_name_off[i] = x64_string(&dynstr, exp_name[i]);
+    for (uint32_t i = 0; i < ntls_imports; i++)
+        tls_name_off[i] = x64_string(&dynstr, tls_imports[i].name);
+    for (uint32_t i = 0; i < ntls_locals; i++)
+        local_name_off[i] = x64_string(&dynstr, g_cf.globals[local_gids[i]].name);
+    uint32_t dynstr_len = (uint32_t)dynstr.count;
     uint32_t dynsym_off = ex_align(dynstr_off + dynstr_len, 8);
     uint32_t nglobal_syms = nimports + nexports + ntls_imports;
     uint32_t nsyms = 1u + nglobal_syms + ntls_locals;
@@ -1399,7 +1332,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     if (data_size) memcpy(file + data_off + data_rel, xd.data, data_size);
     if (tls.tdata_size)
         memcpy(file + data_off + tls_rel, tls.tdata, tls.tdata_size);
-    memcpy(file + dynstr_off, dynstr, dynstr_len);
+    memcpy(file + dynstr_off, dynstr.data, dynstr_len);
 
     /* Patch the object-mode placeholder references (7 bytes each). */
     for (size_t ri = 0; ri < nrefs; ri++) {
@@ -1660,7 +1593,7 @@ int cf_x64_write_elf_shared(const char *path, const char *soname) {
     if (ok && debug_split)
         ok = cf_dwarf_elf_companion(dpath, &dw, true, false, 62, 3, text_va, code_size) == 0;
     if (debug) cf_dwarf_free(&dw);
-    free(file); free(dynstr); free(imp_name_off); free(exp_name_off);
+    free(file); free(dynstr.data); free(imp_name_off); free(exp_name_off);
     free(imports); free(ext_import); free(ext_imp_index);
     free(exp_name); free(exp_is_code); free(exp_is_tls); free(exp_core); free(exp_global);
     free(tls_imports); free(tls_refs); free(tls_name_off); free(local_name_off);

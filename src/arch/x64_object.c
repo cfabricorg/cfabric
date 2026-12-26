@@ -6,6 +6,7 @@
  * references, serializes pointer initializers, and writes ELF32? no: ELF64
  * relocatable objects, executables and shared libraries in-process. */
 #include "cfabric_ir.h"
+#include "x64_elf.h"
 #include "cf_names.h"
 #include "arch/object.h"
 #include "cf_elf.h"
@@ -1237,61 +1238,27 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     const char *var_names[3] = {"environ", "__progname", "__ps_strings"};
     uint32_t var_name_off[3] = {0, 0, 0};
     /* Dynamic string table. */
-    size_t dynstr_cap = 112 + (size_t)(nimports + nexports + ntls_imports + ntls_locals) * (CF_IDENT_SIZE + 8);
-    uint8_t *dynstr = calloc(1, dynstr_cap);
     uint32_t *imp_name_off = calloc(nimports ? nimports : 1, sizeof(*imp_name_off));
     uint32_t *exp_name_off = calloc(nexports ? nexports : 1, sizeof(*exp_name_off));
     uint32_t *tls_name_off = calloc(ntls_imports ? ntls_imports : 1, sizeof(*tls_name_off));
     uint32_t *local_name_off = calloc(ntls_locals ? ntls_locals : 1, sizeof(*local_name_off));
-    if (!dynstr || !imp_name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
-    uint32_t dynstr_len = 1;
-    uint32_t needed_off = dynstr_len;
-    size_t ln = strlen(libc_name) + 1;
-    memcpy(dynstr + dynstr_len, libc_name, ln); dynstr_len += (uint32_t)ln;
-    uint32_t libm_needed_off = 0;
-    if (add_libm) {
-        libm_needed_off = dynstr_len;
-        size_t lm = strlen(libm_name) + 1;
-        memcpy(dynstr + dynstr_len, libm_name, lm); dynstr_len += (uint32_t)lm;
-    }
-    uint32_t soname_off = 0;
-    if (shared) {
-        soname_off = dynstr_len;
-        size_t sn = strlen(soname_s) + 1;
-        memcpy(dynstr + dynstr_len, soname_s, sn); dynstr_len += (uint32_t)sn;
-    }
-    for (uint32_t i = 0; i < nimports; i++) {
-        imp_name_off[i] = dynstr_len;
-        size_t n = strlen(imports[i].name) + 1;
-        memcpy(dynstr + dynstr_len, imports[i].name, n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < nexports; i++) {
-        exp_name_off[i] = dynstr_len;
-        size_t n = strlen(exports[i].name) + 1;
-        memcpy(dynstr + dynstr_len, exports[i].name, n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < nvars; i++) {
-        var_name_off[i] = dynstr_len;
-        size_t n = strlen(var_names[i]) + 1;
-        memcpy(dynstr + dynstr_len, var_names[i], n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < ntls_imports; i++) {
-        tls_name_off[i] = dynstr_len;
-        size_t n = strlen(tls_imports[i].name) + 1;
-        memcpy(dynstr + dynstr_len, tls_imports[i].name, n);
-        dynstr_len += (uint32_t)n;
-    }
-    for (uint32_t i = 0; i < ntls_locals; i++) {
-        local_name_off[i] = dynstr_len;
-        const char *nm = agg->sym[local_tls_syms[i]].name;
-        size_t n = strlen(nm) + 1;
-        memcpy(dynstr + dynstr_len, nm, n);
-        dynstr_len += (uint32_t)n;
-    }
-    if (dynstr_len > dynstr_cap) cf_die(0, "ELF string table overflow");
+    if (!imp_name_off || !exp_name_off || !tls_name_off || !local_name_off) cf_die(0, "out of memory");
+    X64Strings dynstr = {0};
+    x64_string(&dynstr, "");
+    uint32_t needed_off = x64_string(&dynstr, libc_name);
+    uint32_t libm_needed_off = add_libm ? x64_string(&dynstr, libm_name) : 0;
+    uint32_t soname_off = shared ? x64_string(&dynstr, soname_s) : 0;
+    for (uint32_t i = 0; i < nimports; i++)
+        imp_name_off[i] = x64_string(&dynstr, imports[i].name);
+    for (uint32_t i = 0; i < nexports; i++)
+        exp_name_off[i] = x64_string(&dynstr, exports[i].name);
+    for (uint32_t i = 0; i < nvars; i++)
+        var_name_off[i] = x64_string(&dynstr, var_names[i]);
+    for (uint32_t i = 0; i < ntls_imports; i++)
+        tls_name_off[i] = x64_string(&dynstr, tls_imports[i].name);
+    for (uint32_t i = 0; i < ntls_locals; i++)
+        local_name_off[i] = x64_string(&dynstr, agg->sym[local_tls_syms[i]].name);
+    uint32_t dynstr_len = (uint32_t)dynstr.count;
     uint32_t dynstr_off = x64align(const_off + const_size, 8);
     uint32_t dynsym_off = x64align(dynstr_off + dynstr_len, 8);
     uint32_t nglobal_syms = nimports + nexports + nvars + ntls_imports;
@@ -1377,7 +1344,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     if (const_size) memcpy(file + const_off, agg->str, const_size);
     if (agg->data_len) memcpy(file + data_off_file, agg->data, agg->data_len);
     if (agg->tdata_len) memcpy(file + data_off_file + tls_rel, agg->tdata, agg->tdata_len);
-    memcpy(file + dynstr_off, dynstr, dynstr_len);
+    memcpy(file + dynstr_off, dynstr.data, dynstr_len);
     for (uint32_t i = 0; i < nvars; i++) {
         uint64_t initv = (i == 1u) ? dynstr_va : 0u;
         x64put64(file + data_off_file + exvars_off + i * 8u, initv);
@@ -1883,7 +1850,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
     FILE *out = fopen(path, "wb");
     bool ok = out && fwrite(file, 1, (size_t)file_size, out) == (size_t)file_size &&
               fclose(out) == 0;
-    free(file); free(dynstr); free(imp_name_off); free(exp_name_off);
+    free(file); free(dynstr.data); free(imp_name_off); free(exp_name_off);
     free(imports); free(exports); free(tls_imports); free(tls_rels); free(tls_name_off);
     free(local_name_off); free(agg_dynsym); free(local_tls_syms);
     if (!ok) {
