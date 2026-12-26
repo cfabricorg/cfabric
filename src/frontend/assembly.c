@@ -193,22 +193,92 @@ static IPCore *asm_symbol(CfStr name, int line) {
     return core;
 }
 
-static void asm_file_statement(CfStr text, uint32_t *offset, uint32_t capacity, int line) {
+/* Straight-line ARM64 leaf functions can use the normal integer IR on
+ * Wasm and RISC-V. No raw target instructions or host registers are
+ * available in this mode. All operands must be defined within the leaf. */
+typedef struct {
+    bool active;
+    IPCore *function;
+    uint16_t regs[32];
+} AsmLeaf;
+
+static void asm_leaf_insn(AsmLeaf *leaf, CfStr mnemonic, CfStr args, int line) {
+    if (!leaf->function) cf_die(line, "expected a function label before instruction");
+    if (g_cf.node_count >= MAX_NODES) cf_die(line, "assembly IR limit exceeded");
+    if (!args.len && cf_str_eq(mnemonic, CF_STR_LIT("nop"))) return;
+    if (!args.len && cf_str_eq(mnemonic, CF_STR_LIT("ret"))) {
+        if (leaf->regs[0] == WIRE_NONE) cf_die(line, "assembly return requires a value in x0");
+        cf_ir_append(OP_RET, 0, 0, leaf->regs[0], WIRE_NONE, WIRE_NONE, 0);
+        leaf->function->end_node = g_cf.node_count;
+        leaf->function = NULL;
+        return;
+    }
+    unsigned dest, lhs, rhs, imm;
+    if (!arm64_register(&args, 'x', &dest) || !asm_separator(&args))
+        cf_die(line, "unsupported portable assembly instruction '%.*s'", CF_STR_FMT(mnemonic));
+    uint16_t result = WIRE_NONE;
+    if (cf_str_eq(mnemonic, CF_STR_LIT("mov")) && asm_uint16(args, &imm)) {
+        result = cf_ir_append(OP_CONST, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(imm));
+    } else {
+        if (!arm64_register(&args, 'x', &lhs) || leaf->regs[lhs] == WIRE_NONE)
+            cf_die(line, "expected an initialized source register");
+        if (cf_str_eq(mnemonic, CF_STR_LIT("mov"))) {
+            result = leaf->regs[lhs];
+        } else {
+            static const struct { CfStr name; uint8_t op; } ops[] = {
+                {CF_STR_INIT("add"), OP_ADD}, {CF_STR_INIT("sub"), OP_SUB}, {CF_STR_INIT("mul"), OP_MUL},
+                {CF_STR_INIT("and"), OP_AND}, {CF_STR_INIT("orr"), OP_OR}, {CF_STR_INIT("eor"), OP_XOR},
+            };
+            if (!asm_separator(&args) || !arm64_register(&args, 'x', &rhs) || leaf->regs[rhs] == WIRE_NONE)
+                cf_die(line, "expected an initialized second source register");
+            for (size_t i = 0; i < sizeof(ops) / sizeof(*ops); i++) {
+                if (!cf_str_eq(mnemonic, ops[i].name)) continue;
+                result = cf_ir_append(ops[i].op, FLAG_PURE, 0, leaf->regs[lhs], leaf->regs[rhs], WIRE_NONE, 0);
+                break;
+            }
+        }
+        if (args.len || result == WIRE_NONE)
+            cf_die(line, "unsupported portable assembly instruction '%.*s'", CF_STR_FMT(mnemonic));
+    }
+    if (dest != 31) leaf->regs[dest] = result;
+}
+
+static void asm_file_statement(CfStr text, uint32_t *offset, uint32_t capacity, int line, AsmLeaf *leaf) {
     const char *colon;
     while (text.len && (colon = memchr(text.ptr, ':', text.len))) {
         IPCore *core = asm_symbol(asm_trim(cf_str_between(text.ptr, colon)), line);
         if (core->is_defined) cf_die(line, "duplicate assembly label '%s'", core->name);
         core->is_defined = true;
         core->jit_offset = core->body_offset = *offset;
+        if (leaf->active) {
+            if (leaf->function) cf_die(line, "missing ret before assembly label");
+            core->is_asm = false;
+            core->start_node = g_cf.node_count;
+            core->ret_type = (CType){.base = cf_target_ilp32() ? TY_I32 : TY_I64};
+            leaf->function = core;
+            for (unsigned r = 0; r < 31; r++) leaf->regs[r] = WIRE_NONE;
+            if (g_cf.node_count >= MAX_NODES) cf_die(line, "assembly IR limit exceeded");
+            leaf->regs[31] = cf_ir_append(OP_CONST, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, cf_add_const(0));
+        }
         size_t used = (size_t)(colon + 1 - text.ptr);
         text = asm_trim(cf_str(colon + 1, text.len - used));
     }
     if (!text.len) return;
 
     CfStr mnemonic = asm_mnemonic(&text);
+    if (cf_str_eq(mnemonic, CF_STR_LIT(".arch")) && cf_str_eq(text, CF_STR_LIT("armv8-a"))) {
+        if (g_cf.core_count || *offset != g_cf.jit_base_off || g_cf.target_arch == ARCH_X64)
+            cf_die(line, "unexpected .arch armv8-a");
+        leaf->active = g_cf.target_arch != ARCH_ARM64;
+        return;
+    }
     if (cf_str_eq(mnemonic, CF_STR_LIT(".text")) && !text.len) return;
     if (cf_str_eq(mnemonic, CF_STR_LIT(".global")) || cf_str_eq(mnemonic, CF_STR_LIT(".globl"))) {
         asm_symbol(text, line)->is_static = false;
+        return;
+    }
+    if (leaf->active) {
+        asm_leaf_insn(leaf, mnemonic, text, line);
         return;
     }
     AsmInsn insn = cf_asm_file_insn(g_cf.target_arch, mnemonic, text);
@@ -221,8 +291,8 @@ static void asm_file_statement(CfStr text, uint32_t *offset, uint32_t capacity, 
 
 void cf_assemble(const char *source, const char *path) {
     int arch = g_cf.target_arch;
-    if (arch != ARCH_ARM64 && arch != ARCH_X64 && arch != ARCH_RV64)
-        cf_die(0, "assembly requires an ARM64, x86-64 or RV64 target");
+    if (arch != ARCH_ARM64 && arch != ARCH_X64 && arch != ARCH_RV64 && arch != ARCH_RV32 && arch != ARCH_WASM)
+        cf_die(0, "assembly requires an ARM64, x86-64, RISC-V or Wasm target");
     if (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL))
         cf_die(0, "standalone assembly is unsupported with --verilog or --bare-metal");
     const char *suffix = path ? strrchr(path, '.') : NULL;
@@ -237,7 +307,8 @@ void cf_assemble(const char *source, const char *path) {
     bool link = cf_link_active();
     uint32_t offset = link ? g_cf.jit_base_off : 0;
     uint32_t capacity = cf_jit_capacity();
-    cf_fabric_write_enable();
+    AsmLeaf leaf = {.active = arch == ARCH_WASM};
+    if (!leaf.active) cf_fabric_write_enable();
     for (int line = 1; *source; line++) {
         const char *end = strchr(source, '\n');
         if (!end) end = source + strlen(source);
@@ -247,21 +318,28 @@ void cf_assemble(const char *source, const char *path) {
         const char *comment = memchr(text.ptr, '/', text.len);
         if (comment && comment + 1 < text.ptr + text.len && comment[1] == '/')
             text.len = (size_t)(comment - text.ptr);
-        if (arch != ARCH_ARM64 && (comment = memchr(text.ptr, '#', text.len)))
+        if (!leaf.active && arch != ARCH_ARM64 && (comment = memchr(text.ptr, '#', text.len)))
             text.len = (size_t)(comment - text.ptr);
         while (text.len) {
             const char *sep = memchr(text.ptr, ';', text.len);
             size_t len = sep ? (size_t)(sep - text.ptr) : text.len;
-            asm_file_statement(asm_trim(cf_str(text.ptr, len)), &offset, capacity, line);
+            asm_file_statement(asm_trim(cf_str(text.ptr, len)), &offset, capacity, line, &leaf);
             size_t used = len + (sep != NULL);
             text.ptr += used;
             text.len -= used;
         }
     }
+    if (leaf.function) cf_die(0, "missing ret in '%s'", leaf.function->name);
     for (uint32_t i = 0; i < g_cf.core_count; i++) {
         const IPCore *core = &g_cf.cores[i];
         if (!core->is_defined) cf_die(0, "assembly symbol '%s' has no definition", core->name);
-        if (core->jit_offset < offset && !strcmp(core->name, "main")) g_cf.main_core_id = (int32_t)i;
+        if ((leaf.active || core->jit_offset < offset) && !strcmp(core->name, "main")) g_cf.main_core_id = (int32_t)i;
+    }
+    if (leaf.active) {
+        int64_t parsed = cf_now_ns();
+        cf_codegen(start, parsed, parsed);
+        g_cf.diagnostic_file = NULL;
+        return;
     }
     g_cf.jit_len = offset;
     if (!link) {
