@@ -95,6 +95,13 @@ void sw_enum_def(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+                sw_die(p->lex.t.line, "expected 'func' after 'static' in enum");
+            sw_declare_function(p, en->name);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &en->naliases, en->alias_names,
                                en->alias_types, line);
@@ -1005,15 +1012,22 @@ int sw_native_decl(SwiftParser *p, int declare) {
     return 1;
 }
 
-void sw_declare_function(SwiftParser *p) {
+void sw_static_name(char *out, const char *owner, const SwToken *member) {
+    if (snprintf(out, 48, "%s.%s", owner, member->text) >= 48)
+        sw_die(member->line, "qualified static method name exceeds 47 characters");
+}
+
+void sw_declare_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* func */
     if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a function name");
     SwToken name = p->lex.t;
+    if (owner) sw_static_name(name.text, owner, &p->lex.t);
     if (sw_func(p, name.text) || sw_generic(p, name.text))
         sw_die(line, "duplicate function '%s'", name.text);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
+        if (owner) sw_die(line, "generic static methods are unsupported");
         sw_declare_generic_function(p, name, line);
         return;
     }
@@ -1118,11 +1132,12 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
 
 
 
-void sw_function(SwiftParser *p) {
+void sw_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                        /* func */
     if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a function name");
     SwToken name = p->lex.t;
+    if (owner) sw_static_name(name.text, owner, &p->lex.t);
     sw_next(&p->lex);
     if (sw_generic(p, name.text)) {
         /* S8a: generic bodies are emitted once per instantiation after
@@ -1603,6 +1618,13 @@ void sw_enum_functions(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "func"))
+                sw_die(p->lex.t.line, "expected 'func' after 'static' in enum");
+            sw_function(p, en->name);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
@@ -1614,6 +1636,7 @@ void sw_enum_functions(SwiftParser *p) {
             sw_next(&p->lex);
             while (p->lex.t.kind != SW_EOF &&
                    !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "case") ||
+                                                !strcmp(p->lex.t.text, "static") ||
                                                 !strcmp(p->lex.t.text, "func") ||
                                                 !strcmp(p->lex.t.text, "mutating"))) &&
                    !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}")))

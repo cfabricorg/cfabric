@@ -41,6 +41,13 @@ print(run())
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """public enum A { public static func f(_ x: Int) -> Int { return x + 1 } }
+enum B { case other
+    static func f(_ x: Int) -> Int { return A.f(x) * 2 }
+}
+print(B.f(20))""")
+    assert r.returncode == 0 and r.stdout == '42\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)

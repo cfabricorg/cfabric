@@ -1338,6 +1338,18 @@ SwVal sw_primary(SwiftParser *p) {
             if (p->lex.t.kind != SW_ID)
                 sw_die(p->lex.t.line, "expected an enum case after '.'");
             int ln = p->lex.t.line;
+            if (strlen(en->name) + strlen(p->lex.t.text) + 1 < 48) {
+                char qualified[48];
+                sw_static_name(qualified, en->name, &p->lex.t);
+                SwFunc *method = sw_func(p, qualified);
+                if (method) {
+                    sw_next(&p->lex);
+                    SwVal args[64];
+                    unsigned nargs = 0;
+                    sw_parse_call_args(p, args, &nargs, ln);
+                    return sw_call(p, method, args, nargs, ln);
+                }
+            }
             int ci = sw_enum_case_index(p, en, p->lex.t.text, ln);
             sw_next(&p->lex);
             return sw_enum_value(p, en, ci, ln);

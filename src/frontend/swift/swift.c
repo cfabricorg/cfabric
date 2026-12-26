@@ -69,7 +69,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
             continue;
         }
         if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "func")) {
-            sw_declare_function(&p);
+            sw_declare_function(&p, NULL);
             continue;
         }
         sw_next(&p.lex);
@@ -135,7 +135,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
             continue;
         }
         if (p.lex.t.kind == SW_ID && !strcmp(p.lex.t.text, "func")) {
-            sw_function(&p);
+            sw_function(&p, NULL);
             continue;
         }
         sw_next(&p.lex);
