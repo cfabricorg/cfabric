@@ -2471,7 +2471,7 @@ class Box<T> {
 class Pair<T> {
     var a: T
     var b: T
-    init<U>(_ x: T, _ y: U) where U == T {
+    init(_ x: T, _ y: T) {
         self.a = x
         self.b = y
     }

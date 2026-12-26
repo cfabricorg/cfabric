@@ -29,8 +29,8 @@ func readInt<C: Container>(_ c: C) -> Int where C.Item == Int {
 func readItem<C: Container>(_ c: C) -> C.Item where C.Item == Int {
     return c.get()
 }
-func sameAsInt<T>(_ a: T, _ b: T) -> T where T == Int {
-    return a + b
+func sum<C: Container>(_ a: C, _ b: C) -> Int where C.Item == Int {
+    return a.get() + b.get()
 }
 func showNamed<N: Named>(_ n: N) -> N.Value {
     return n.read()
@@ -80,7 +80,7 @@ struct ConstrainedBox<T: Container> {
 }
 print(readInt(IntBox(v: 7)))
 print(readItem(IntBox(v: 8)))
-print(sameAsInt(4, 5))
+print(sum(IntBox(v: 4), IntBox(v: 5)))
 print(showNamed(Inferred(val: 9)))
 print(showNamed(PropInferred(val: "prop")))
 print(Pair(c: IntBox(v: 10)).value())

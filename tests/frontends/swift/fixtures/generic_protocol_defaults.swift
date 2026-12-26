@@ -20,11 +20,11 @@ struct Acc: Accumulator {
     }
 }
 protocol DefaultEq {
-    func pick<A, B>(_ a: A, _ b: B) -> A where B == A
+    func pick<A>(_ a: A, _ b: A) -> A
     func mark(_ n: Int) -> Int
 }
 extension DefaultEq {
-    func pick<A, B>(_ a: A, _ b: B) -> A where B == A {
+    func pick<A>(_ a: A, _ b: A) -> A {
         let k = self.mark(3)
         return a
     }
