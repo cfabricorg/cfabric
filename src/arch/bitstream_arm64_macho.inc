@@ -1,6 +1,6 @@
 /* Native ARM64 Mach-O serialization. The section contents and fixups are
  * already available from the emitter, so only the system linker is needed. */
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(__CFABRIC__)
 #include <mach-o/arm64/reloc.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>

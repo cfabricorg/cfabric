@@ -5,26 +5,6 @@
 # compiles; `make test-selfhost` names the stale entries.  Regenerate with
 # the same arguments `make test-selfhost` uses plus --update.
 
-src/arch/bitstream_arm64.c  # cfabric: line 324: non-constant identifier 'PLATFORM_MACOS' in constant expression
-src/arch/bitstream_mips32.c  # cfabric: line 345: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/bitstream_or1k.c  # cfabric: line 367: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/bitstream_ppc32.c  # cfabric: line 347: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/elf32_arm.c  # cfabric: line 63: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/elf32_mips.c  # cfabric: line 63: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/elf32_or1k.c  # cfabric: line 63: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/elf32_ppc.c  # cfabric: line 63: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/elf32_riscv.c  # cfabric: line 63: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/arch/elf32_x86.c  # cfabric: line 63: implicit declaration of function '__builtin_bswap32' (add its header or a prototype)
-src/frontend/c/c_synth.c  # cfabric: line 1264: implicit declaration of function '__builtin_add_overflow' (add its header or a prototype)
-src/frontend/c/c_virtual_headers.c  # cfabric: line 2517: undeclared identifier 'WNOHANG'
-src/frontend/v/v.c  # cfabric: line 2026: non-constant identifier 'EADDRNOTAVAIL' in constant expression
-src/frontend/vala/expr.c  # cfabric: line 1919: expected constant expression
-src/frontend/vala/generics.c  # cfabric: line 165: expected constant expression
-src/frontend/vala/parser.c  # cfabric: line 4144: expected constant expression
-src/ir/opt.c  # cfabric: line 1196: implicit declaration of function '__builtin_add_overflow' (add its header or a prototype)
-src/ir/rt_caps.c  # cfabric: line 4487: string literal exceeds 65535 bytes
-src/main.c  # cfabric: line 1339: struct/union 'mach_header_64' has no field 'magic'
-src/runtime/pyhost/pyhost_core.c  # cfabric: preprocessor buffer exceeds the static capacity (use --grow-buffers)
+src/frontend/v/v.c  # cfabric: line 315: expected type specifier
+src/ir/rt_caps.c  # cfabric: cfrt_lisp_vm:233: string literal exceeds 65535 bytes
 src/micro/micro_wren_native.c  # cfabric: line 4147: string literal exceeds 65535 bytes
-third_party/wren/src/vm/wren_compiler.c  # cfabric: line 2831: non-static declaration of 'parsePrecedence' follows static declaration
-third_party/wren/src/vm/wren_core.c  # cfabric: line 717: undeclared identifier 'CLOCKS_PER_SEC'
