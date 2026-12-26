@@ -1026,6 +1026,13 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ({ $($it:item)* }) => { $(#[cfg(all())] $it)* }
+        }
+        def! { { const N: i32 = 40; fn answer() -> i32 { N + 2 } } }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ([$($m:meta),*]) => { fn answer() -> i32 { ${count($m)} } }
         }
         def! { [all(a, b), target_os = "linux", unix] }

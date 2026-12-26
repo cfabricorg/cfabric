@@ -5199,6 +5199,36 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     return true;
 }
 
+/* Consume one item through its terminating semicolon or outer body.
+ * Nested attribute and argument lists can contain their own semicolons. */
+static const char *macro_item_end(const char *p, const char *end) {
+    const char *start = p;
+    while (p < end) {
+        p = macro_space(p);
+        if (p >= end || strchr(")}]", *p)) return start;
+        if (*p == ';') return p + 1;
+        if (macro_close(*p)) {
+            bool body = *p == '{';
+            p = macro_boundary(p + 1, macro_close(*p), false);
+            if (p >= end) return start;
+            p++;
+            if (body) {
+                const char *next = macro_space(p);
+                return next < end && *next == ';' ? next + 1 : p;
+            }
+        } else if (*p == '"') {
+            p++;
+            while (p < end && *p != '"') {
+                if (*p == '\\' && p + 1 < end) p++;
+                p++;
+            }
+            if (p == end) return start;
+            p++;
+        } else p++;
+    }
+    return start;
+}
+
 static size_t macro_separator(const char *p, const char *end) {
     if (p >= end || strchr("*+?", *p)) return 0;
     if (isalpha((unsigned char)*p) || *p == '_')
@@ -5349,6 +5379,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             if (macro_raw_id(arg)) arg += 2;
             if (arg >= end || (!isalpha((unsigned char)*arg) && *arg != '_')) return false;
             arg = macro_ident_end(arg);
+        } else if (pat == stop && repeating && mg_text_eq(kind, kind_len, "item")) {
+            arg = macro_item_end(arg, end);
         } else if (pat == stop && !repeating &&
             mg_text_eq(kind, kind_len, "item")) {
             /* The final item may contain commas in generic headers. */
