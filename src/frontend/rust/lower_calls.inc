@@ -2133,13 +2133,10 @@ static Value print_expr(Lower *l, const RsExpr *e) {
                 } else if (v.type.kind == RS_TY_VOID) {
                     fmt_append_range_grow(l, &buf, capw9, &pos, literal("()", 2), num(2));
                 } else if (v.type.kind == RS_TY_BOOL) {
-                    unsigned is_true = label(), done2 = label();
-                    branch(OP_BRZ, v.w, is_true);
-                    fmt_append_range_grow(l, &buf, capw9, &pos, literal("true", 4), num(4));
-                    jump(done2);
-                    mark(is_true);
-                    fmt_append_range_grow(l, &buf, capw9, &pos, literal("false", 5), num(5));
-                    mark(done2);
+                    /* Keep the updated buffer and position on a single path. */
+                    Wire text = mux(v.w, literal("true", 4), literal("false", 5));
+                    Wire size = mux(v.w, num(4), num(5));
+                    fmt_append_range_grow(l, &buf, capw9, &pos, text, size);
                 } else if (fp(v.type)) {
                     Wire tsz = num(64);
                     Wire tmp = call(l, true, runtime_alloc_fn("malloc", 1, true),

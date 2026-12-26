@@ -7155,10 +7155,10 @@ def test_general_debug_format_dispatch():
         "fn main() {\n"
         "    println!(\"{:?}\", S(42));\n"
         "    println!(\"{:?} {:x}\", 255u32, 255u32);\n"
-        "    println!(\"{:?}\", true);\n"
+        "    println!(\"{:?} {:?}\", true, false);\n"
         "}\n"
     )
-    run_rs(src, expect_out="42\n255 ff\ntrue")
+    run_rs(src, expect_out="42\n255 ff\ntrue false")
 
 
 def test_general_float_consts_and_methods():
