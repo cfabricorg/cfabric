@@ -661,10 +661,14 @@ def test_rust_macro_crate_origin():
         (lib / "core/src/lib.rs").write_text("pub mod defs; pub fn base() -> i32 { 42 }")
         (lib / "core/src/defs.rs").write_text("""
             #[macro_export]
-            macro_rules! value { () => { $crate::base() } }
+            macro_rules! value { () => { $crate::defs::helper!() } }
+            #[macro_export]
+            macro_rules! helper { () => { $crate::base() } }
+            pub use helper;
             pub use value;
         """)
         (lib / "alloc/src/lib.rs").write_text("""
+            macro_rules! helper { () => { 1 } }
             use core::defs::value;
             pub fn base() -> i32 { 1 }
             pub fn answer() -> i32 { value!() }

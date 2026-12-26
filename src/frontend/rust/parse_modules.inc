@@ -859,7 +859,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = s_mg.modules[module_id];
     if (module->parent >= 0)
         module->macros = s_mg.modules[module->parent]->macros;
-    module->macros.crate = module->crate;
+    module->macros.module = module_id;
     if (module->path && module->source)
         cf_micro_diag_set_source("rust", module->path, module->source);
     module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
@@ -1031,6 +1031,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             mg_scan_handle_mod(mod, &lex, module_id, vis, name, path);
             if (macro_use && s_mg.modules[child]->macros.count > module->macros.count) {
                 module->macros = s_mg.modules[child]->macros;
+                module->macros.module = module_id;
                 mg_expand_suffix(mod, module, &lex);
             }
             continue;

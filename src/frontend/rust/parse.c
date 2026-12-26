@@ -23,7 +23,7 @@ typedef struct {
 typedef struct {
     RsMacroRule *rules;
     size_t count;
-    int crate;
+    int module;
 } RsMacroScope;
 
 static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope);
@@ -5583,7 +5583,7 @@ static const char *macro_decl_name(const char *p) {
 }
 
 static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroScope *scope) {
-    if (!strstr(src, "macro") && !strstr(src, "cfg_select!") && !strstr(src, "cfg") && (!scope->count || !strchr(src, '!'))) return src;
+    if (!strstr(src, "macro") && !strstr(src, "cfg_select!") && !strstr(src, "cfg") && ((!scope->count && !strstr(src, "::")) || !strchr(src, '!'))) return src;
     /* Inherited rules are immutable. Allocate a private table on first write. */
     RsMacroRule *rules = scope->rules;
     size_t rule_count = scope->count;
@@ -5770,6 +5770,38 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                 module_body = module_name;
                 module_name = il == 3 && !memcmp(is, "mod", 3);
             }
+            /* Resolve a qualified invocation as a unit, so a local rule
+             * with the same final identifier cannot consume its tail. */
+            RsMacroRule *candidates = rules;
+            size_t candidate_count = rule_count;
+            int owner = -1;
+            if (p[0] == ':' && p[1] == ':') {
+                MgPath path = {0};
+                const char *seg = is, *q = p;
+                while (q[0] == ':' && q[1] == ':' && path.count < RS_MG_MAX_PATH) {
+                    path.segs[path.count] = seg;
+                    path.lens[path.count++] = (size_t)(q - seg);
+                    seg = q + 2;
+                    q = macro_ident_end(seg);
+                    if (q == seg) break;
+                }
+                if (q != seg && *q == '!') {
+                    char err[192];
+                    RsMgResolved target;
+                    p = q;
+                    is = seg;
+                    il = (size_t)(q - seg);
+                    candidate_count = 0;
+                    if (mg_lookup_path(scope->module, path.segs, path.lens, path.count,
+                                       &target, err, sizeof(err)) == 1 &&
+                        target.kind == RS_MG_ITEM_MODULE) {
+                        owner = target.target_module;
+                        RsMacroScope *source = &s_mg.modules[owner]->macros;
+                        candidates = source->rules;
+                        candidate_count = source->count;
+                    }
+                }
+            }
             const char *open = p;
             if (*open == '!') {
                 open++;
@@ -5777,8 +5809,10 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
             }
             if (*p == '!' && macro_close(*open)) {
                 bool name_known = false;
-                for (size_t ri = 0; ri < rule_count; ri++) {
-                    if (rules[ri].name_len == il && memcmp(rules[ri].name, is, il) == 0) {
+                for (size_t ri = 0; ri < candidate_count; ri++) {
+                    if (owner >= 0 && (!candidates[ri].reexport || candidates[ri].owner != owner ||
+                            !mg_visible(candidates[ri].visibility, owner, scope->module))) continue;
+                    if (candidates[ri].name_len == il && memcmp(candidates[ri].name, is, il) == 0) {
                         name_known = true;
                         break;
                     }
@@ -5789,15 +5823,17 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
                     const char *end = macro_boundary(p, close, false);
                     MacroRow bindings;
                     const RsMacroRule *r = NULL;
-                    for (size_t ri = 0; ri < rule_count && *end == close; ri++) {
+                    for (size_t ri = 0; ri < candidate_count && *end == close; ri++) {
+                        if (owner >= 0 && (!candidates[ri].reexport || candidates[ri].owner != owner ||
+                            !mg_visible(candidates[ri].visibility, owner, scope->module))) continue;
                         const char *arg = p;
                         bindings = (MacroRow){0};
-                        if (rules[ri].reexport && rules[ri].def_crate != scope->crate)
-                            bindings.crate_name = s_mg.crates[rules[ri].def_crate].name;
-                        if (rules[ri].name_len == il && !memcmp(rules[ri].name, is, il) &&
-                            macro_match(arena, rules[ri].pattern, rules[ri].pattern_end,
+                        if (candidates[ri].reexport && candidates[ri].def_crate != mg_module_crate(scope->module))
+                            bindings.crate_name = s_mg.crates[candidates[ri].def_crate].name;
+                        if (candidates[ri].name_len == il && !memcmp(candidates[ri].name, is, il) &&
+                            macro_match(arena, candidates[ri].pattern, candidates[ri].pattern_end,
                                         &arg, end, &bindings, false)) {
-                            r = &rules[ri];
+                            r = &candidates[ri];
                             break;
                         }
                     }
