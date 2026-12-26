@@ -39,7 +39,7 @@ Start with [hello.pl](../examples/cfperl/hello.pl) or try
 | Scalars | Strings, integers, decimal literals, `undef`, `defined`, `length`, `int` |
 | Operators | Arithmetic, comparisons, `eq`, `ne`, `.`, `.=`, `++`, `--`, short-circuit logic, ternary |
 | Control flow | `if`, `elsif`, `else`, `unless`, `while`, `until`, `for`, `foreach`, `next`, `last` |
-| Arrays | `my @a = (1, "two")`, `$a[-1]`, `push`, `pop`, `shift`, `unshift`, `join`, lexical `sort` |
+| Arrays | `my @a = (1, "two")`, `qw(one two)`, `$a[-1]`, `push`, `pop`, `shift`, `unshift`, `join`, lexical `sort` |
 | Hashes | `my %h = (name => "Ada")`, `$h{name}`, `keys`, `values`, `exists`, `delete` |
 | Subroutines | `sub f { my ($x, $y) = @_; ... }`, `sub f($x, $y) { ... }`, recursion |
 | Output | `print`, `say`, `print STDERR`, `print {$fh}`, `exit`, `die` |

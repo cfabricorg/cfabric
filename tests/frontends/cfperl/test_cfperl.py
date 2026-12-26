@@ -60,6 +60,12 @@ def check(tmp):
     run("concat", 'my $a = "foo";\nmy $b = "bar";\nprint $a . $b;\nprint "\\n";\n',
         "foobar\n")
     run("length", 'print length("hello");\nprint "\\n";\n', "5\n")
+    run("words", 'my @a = qw(one  two\n  $three @four); print join("|", @a);'
+        'print join(":", qw{a b(c) d}); print qw/last/;', "one|two|$three|@foura:b(c):dlast")
+    run("word_delimiters", r'print join("-", qw[a[b] c\]d]); print join(",", qw());', "a[b]-c]d")
+    r = compiler("--lang=cfperl", "-e", "my @a = qw(one two;")
+    assert r.returncode != 0 and "unterminated qw list" in r.stderr, r
+    count += 1
 
     run("numeric_concat", 'my $count=78498; print $count. "\\n";'
         'my $s = "n=" . -42; $s .= 7; print $s; print 3 . 4;', "78498\nn=-42734")

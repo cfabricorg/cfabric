@@ -381,6 +381,61 @@ static MplExpr *mpl_string_expr(MplLex *lex) {
     return result;
 }
 
+/* Read qw directly from the source. Its words are literal, even when they
+ * look like variables, operators or comments to the ordinary lexer. */
+static MplExpr *mpl_qw(MplLex *lex) {
+    int line = lex->t.line;
+    const char *p = lex->next;
+    while (p < lex->end && isspace((unsigned char)*p)) lex->line += *p++ == '\n';
+    if (p == lex->end || !ispunct((unsigned char)*p) || *p == '\\')
+        mpl_die(line, "expected a delimiter after qw");
+    char open = *p++, close = open;
+    const char *pairs = "([{<";
+    const char *pair = strchr(pairs, open);
+    if (pair) close = ")]}>"[pair - pairs];
+    MplExpr *list = mpl_expr(MPL_E_LIST, line);
+    unsigned depth = 1;
+    while (p < lex->end) {
+        if (*p == close && depth == 1) {
+            lex->next = p + 1;
+            mpl_next(lex);
+            return list;
+        }
+        if (isspace((unsigned char)*p)) {
+            lex->line += *p++ == '\n';
+            continue;
+        }
+        MplExpr *word = mpl_expr(MPL_E_STR, lex->line);
+        const char *start = p;
+        bool escaped = false;
+        while (p < lex->end && !isspace((unsigned char)*p)) {
+            if (*p == close) {
+                if (depth == 1) break;
+                depth--;
+            } else if (*p == open) depth++;
+            else if (*p == '\\' && p + 1 < lex->end &&
+                     (p[1] == open || p[1] == close || p[1] == '\\')) {
+                escaped = true;
+                p++;
+            }
+            p++;
+        }
+        word->text = cf_str_between(start, p);
+        if (escaped) {
+            char *buf = mpl_alloc(word->text.len);
+            size_t n = 0;
+            for (const char *q = start; q < p; q++) {
+                if (*q == '\\' && q + 1 < p && (q[1] == open || q[1] == close || q[1] == '\\')) q++;
+                buf[n++] = *q;
+            }
+            word->text = cf_str(buf, n);
+        }
+        list->args = mpl_grow(list->args, list->nargs, sizeof(*list->args));
+        list->args[list->nargs++] = word;
+    }
+    mpl_die(line, "unterminated qw list");
+}
+
 static MplExpr *mpl_parse_primary(MplLex *lex) {
     int line = lex->t.line;
     if (mpl_accept_sym(lex, "{")) {
@@ -477,6 +532,10 @@ static MplExpr *mpl_parse_primary(MplLex *lex) {
         MplExpr *e = mpl_string_expr(lex);
         mpl_next(lex);
         return e;
+    }
+    if (lex->t.kind == MPL_T_ID && MPL_IS(lex->t.text, "qw")) {
+        lex->dynamic = true;
+        return mpl_qw(lex);
     }
     if (lex->t.kind == MPL_T_ID) {
         MplExpr *e = mpl_expr(MPL_E_VAR, line);
