@@ -173,6 +173,11 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         const TsBinding *binding = find_binding(p->file, tok.text);
         if (binding && binding->kind == TS_HANDLE_TYPE) return TS_TYPE_HANDLE;
         if (!native_spec) {
+            if (!binding && cf_str_eq(tok.text, CF_STR_LIT("NodeJS")) && take(p, '.')) {
+                TsToken key = name_token(p);
+                if (cf_str_eq(key.text, CF_STR_LIT("ProcessEnv"))) return TS_TYPE_ANY;
+                ts_die(key.line, "unsupported NodeJS type '%.*s'", CF_STR_FMT(key.text));
+            }
             if (!binding && cf_str_eq(tok.text, CF_STR_LIT("ReturnType")) && take(p, '<')) {
                 /* A named function already has a concrete return ABI. Other
                  * callable types (including indexed access) stay structural. */

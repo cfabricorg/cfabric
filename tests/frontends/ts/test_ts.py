@@ -3515,6 +3515,12 @@ def test_deno_cli():
 
 
 def test_process_args():
+    run("--lang=ts", "-e", """
+        function read(env: NodeJS.ProcessEnv, key: string): any { return env[key]; }
+        console.log(read({NODE_ENV: "test"}, "NODE_ENV"), read({}, "missing"));
+    """, stdout="test undefined\n")
+    run("--lang=ts", "-e", "function f(x: NodeJS.Missing): void {}", expected=1,
+        error="unsupported NodeJS type")
     with tempfile.TemporaryDirectory() as tmp:
         source, binary = Path(tmp) / "args.ts", Path(tmp) / "args"
         source.write_text("""
