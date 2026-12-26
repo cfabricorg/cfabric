@@ -406,7 +406,7 @@ def test_build_failures():
          "invalid package name"),
         ("[package]\nname = \"demo\"\nversion = \"1.2\"\nlanguage = \"rust\"\n",
          "invalid package version"),
-        ("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"ruby\"\n",
+        ("[package]\nname = \"demo\"\nversion = \"0.1.0\"\nlanguage = \"unknown_language\"\n",
          "unsupported language"),
         (simple_manifest(extra="edition = \"2021\"\n"), "unknown key 'package.edition'"),
         (simple_manifest(extra="[dependencies]\nutil = { path = \"../util\", bogus = \"1\" }\n"),

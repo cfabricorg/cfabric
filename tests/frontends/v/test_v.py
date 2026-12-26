@@ -653,8 +653,9 @@ def test_dos32():
             'fn main() { println("Hello World") }')
         image = hello.read_bytes()
         assert image[:2] == b"MZ"
-        assert image[32:] == (bytes.fromhex("0e 1f ba 0e 00 b4 09 cd 21 b8 00 4c cd 21") +
-                              b"Hello World\r\n$")
+        payload = bytes.fromhex("0e 1f ba 0e 00 b4 09 cd 21 b8 00 4c cd 21") + b"Hello World\r\n$"
+        # The console writer pads the MZ file to a complete 512-byte page.
+        assert image[32:] == payload.ljust(512 - 32, b"\0")
 
         source = root / "conditions.v"
         source.write_text("""fn main() {
