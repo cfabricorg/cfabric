@@ -99,8 +99,15 @@ static void format_file(Options *o, char *path) {
     if (memchr(src, 0, length)) die("%s: binary input", path);
     FILE *out = open_memstream(&result, &size);
     if (!out) die("cannot allocate output buffer");
-    fwrite(src, 1, length, out);
-    if (length && src[length - 1] != '\n') fputc('\n', out);
+    const char *lang = o->lang ? o->lang : detect(path);
+    if (!strcmp(lang, "c")) {
+        CStyle style = {.indent = 4, .controls = 1, .ternary_before = 1, .ternary_after = 1,
+                        .cases = 1, .pointer_left = 1, .continuation = 1, .condition = 2};
+        format_c(out, src, &style);
+    } else {
+        fwrite(src, 1, length, out);
+        if (length && src[length - 1] != '\n') fputc('\n', out);
+    }
     if (ferror(out) || fclose(out)) die("cannot format %s", path);
     if (o->print || (stream && !o->check)) {
         if (fwrite(result, 1, size, stdout) != size) die("cannot write stdout");

@@ -1,0 +1,339 @@
+#define _POSIX_C_SOURCE 200809L
+#include "fmt.h"
+#include "graph.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Tokens own no source bytes. The spelling arena and token array are per file.
+ * Whitespace decisions depend on syntactic roles, never on a rendered line. */
+typedef enum { END, WORD, NUMBER, LITERAL, COMMENT, DIRECTIVE, OP } Kind;
+typedef enum { NORMAL, PREFIX, POINTER, CALL, CONTROL, SIGNATURE, PROTOTYPE,
+               CAST, DECLARATOR, BLOCK, INITIALIZER, CASE, LABEL, TERNARY } Role;
+typedef struct Token Token;
+struct Token {
+    char *s;
+    Kind kind;
+    Role role;
+    int lines, aggregate, enumeration;
+    Token *pair;
+};
+
+static int is(Token *t, const char *s) { return !strcmp(t->s, s); }
+static int one(Token *t, const char *words) {
+    if (!*t->s || strchr(t->s, ' ')) return 0;
+    size_t n = strlen(t->s);
+    for (const char *p = words; *p; ) {
+        size_t k = strcspn(p, " ");
+        if (n == k && !memcmp(t->s, p, k)) return 1;
+        p += k + (p[k] != 0);
+    }
+    return 0;
+}
+
+static int ident(int c) {
+    return isalnum((unsigned char)c) || c == '_' || c == '$' || (unsigned char)c >= 128;
+}
+
+static size_t op_length(const char *p) {
+    static const char *ops[] = {"...", "<<=", ">>=", "++", "--", "->", "==", "!=",
+        "<=", ">=", "<<", ">>", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=",
+        "|=", "^=", "##", "::", "<:", ":>", "<%", "%>", "%:", NULL};
+    for (int i = 0; ops[i]; i++) {
+        size_t n = strlen(ops[i]);
+        if (!strncmp(p, ops[i], n)) return n;
+    }
+    return 1;
+}
+
+static const char *logical_end(const char *p) {
+    while (*p) {
+        if (*p == '\\' && p[1] == '\n') p += 2;
+        else if (*p == '\\' && p[1] == '\r' && p[2] == '\n') p += 3;
+        else if (*p == '\n' || *p == '\r') break;
+        else p++;
+    }
+    return p;
+}
+
+static const char *scan(const char *p, Kind *kind) {
+    if (*p == '#' || *p == '\\') {
+        *kind = DIRECTIVE;
+        return logical_end(p);
+    }
+    if (*p == '/' && p[1] == '/') {
+        *kind = COMMENT;
+        return logical_end(p);
+    }
+    if (*p == '/' && p[1] == '*') {
+        *kind = COMMENT;
+        const char *end = strstr(p + 2, "*/");
+        return end ? end + 2 : p + strlen(p);
+    }
+    const char *q = p;
+    if (*p == 'u' && p[1] == '8') q += 2;
+    else if (strchr("LuU", *p)) q++;
+    if (*q == '"' || *q == '\'') {
+        *kind = LITERAL;
+        char quote = *q++;
+        while (*q) {
+            if (*q == '\\' && q[1]) q += 2;
+            else if (*q++ == quote) break;
+        }
+        return q;
+    }
+    if (isdigit((unsigned char)*p) || (*p == '.' && isdigit((unsigned char)p[1]))) {
+        *kind = NUMBER;
+        q = p + 1;
+        while (ident(*q) || *q == '.' || (*q == '\'' && ident(q[1])) ||
+               ((*q == '+' || *q == '-') && strchr("eEpP", q[-1]))) q++;
+        return q;
+    }
+    if (ident(*p)) {
+        *kind = WORD;
+        while (ident(*p)) p++;
+        return p;
+    }
+    *kind = OP;
+    return p + op_length(p);
+}
+
+static Token *lex(const char *src, char **arena) {
+    size_t cap = 256, n = 1;
+    Token *v = malloc(cap * sizeof(*v));
+    char *text = *arena = malloc(strlen(src) * 2 + 1);
+    if (!v || !text) die("out of memory");
+    v[0] = (Token){.s = ""};
+    const char *p = src;
+    while (*p) {
+        int lines = 0;
+        while (isspace((unsigned char)*p)) lines += *p++ == '\n';
+        if (!*p) break;
+        if (n + 2 >= cap) {
+            cap *= 2;
+            v = realloc(v, cap * sizeof(*v));
+            if (!v) die("out of memory");
+        }
+        Token *t = &v[n++];
+        *t = (Token){.s = text, .lines = lines};
+        const char *end = scan(p, &t->kind);
+        memcpy(text, p, end - p);
+        text += end - p;
+        *text++ = 0;
+        p = end;
+    }
+    v[n] = v[n+1] = v[0];
+    Token *open = NULL;
+    for (Token *t = v + 1; t < v + n; t++) {
+        if (one(t, "( [ {")) {
+            t->pair = open;
+            open = t;
+        } else if (open && one(t, ") ] }")) {
+            Token *prev = open->pair;
+            if ((is(open, "(") && is(t, ")")) || (is(open, "[") && is(t, "]")) ||
+                (is(open, "{") && is(t, "}"))) {
+                t->pair = open;
+                open->pair = t;
+            } else open->pair = NULL;
+            open = prev;
+        }
+    }
+    while (open) {
+        Token *prev = open->pair;
+        open->pair = NULL;
+        open = prev;
+    }
+    return v;
+}
+
+static int type_word(Token *t) {
+    if (t->kind != WORD) return 0;
+    size_t n = strlen(t->s);
+    return one(t, "void char short int long float double signed unsigned const static volatile "
+                  "restrict register inline struct union enum typedef extern bool _Bool size_t "
+                  "ssize_t typeof __typeof__ auto _Atomic") ||
+           (n > 2 && !strcmp(t->s + n - 2, "_t")) ||
+           (n > 1 && isupper((unsigned char)t->s[0]) && islower((unsigned char)t->s[n-1])) ||
+           (n > 2 && strchr("us", t->s[0]) && t->s[1] == 't' && isdigit((unsigned char)t->s[2]));
+}
+
+static int is_cast(Token *t) {
+    if (!t->pair || !type_word(t + 1)) return 0;
+    for (Token *a = t + 1; a < t->pair; a++)
+        if (a->kind != WORD && a->kind != NUMBER && !one(a, "* [ ]")) return 0;
+    return 1;
+}
+
+static Role paren(Token *t, Token *base) {
+    Token *p = t - 1;
+    if (one(p, "if for while switch sizeof _Alignof alignof typeof __typeof__ _Static_assert"))
+        return CONTROL;
+    if (is(t + 1, "*") && (type_word(p) || p->role == POINTER) &&
+        t->pair && one(t->pair + 1, "( [")) return DECLARATOR;
+    if (p->kind == WORD && !one(p, "return case goto")) {
+        if (t->pair && is(t->pair + 1, "{") && p > base) return SIGNATURE;
+        if (p > base && !is(p - 1, "return") &&
+            ((p - 1)->kind == WORD || (p - 1)->role == POINTER) &&
+            t->pair && one(t->pair + 1, "; __attribute__")) return PROTOTYPE;
+        return CALL;
+    }
+    if (p->role == DECLARATOR || is(p, "]") || (is(p, ")") && p->role == NORMAL))
+        return p->role == DECLARATOR ? DECLARATOR : CALL;
+    return is_cast(t) ? CAST : NORMAL;
+}
+
+static void classify(Token *v) {
+    Token *base = v + 1;
+    int questions = 0, in_case = 0;
+    for (Token *t = base; t->kind; t++) {
+        Token *p = t - 1;
+        if (t->kind == DIRECTIVE || t->kind == COMMENT) {
+            if (t == base) base++;
+            continue;
+        }
+        if (one(t, "case default")) {
+            t->role = CASE;
+            in_case = 1;
+        } else if (is(t, "(")) {
+            t->role = paren(t, base);
+            if (t->pair) t->pair->role = t->role;
+        } else if (is(t, "{")) {
+            int init = is(p, "=") || p->role == CAST ||
+                (p->role == INITIALIZER && is(p, "{")) ||
+                (is(p, ",") && t->pair && one(t->pair + 1, ", }"));
+            t->role = init ? INITIALIZER : BLOCK;
+            if (t->pair) {
+                t->pair->role = t->role;
+                for (Token *a = base; a < t; a++) {
+                    if (one(a, "struct union enum")) t->aggregate = 1;
+                    if (is(a, "enum")) t->enumeration = 1;
+                    if (a->role == SIGNATURE) t->aggregate = t->enumeration = 0;
+                }
+                t->pair->aggregate = t->aggregate;
+            }
+        } else if (is(t, "?")) {
+            t->role = TERNARY;
+            questions++;
+        } else if (is(t, ":")) {
+            if (questions) {
+                t->role = TERNARY;
+                questions--;
+            } else if (in_case) {
+                t->role = CASE;
+                in_case = 0;
+            } else if (p == base && p->kind == WORD) {
+                p->role = t->role = LABEL;
+            }
+        } else if (one(t, "* & + - ! ~ ++ --")) {
+            if (is(t, "*") && (type_word(p) || p->role == POINTER ||
+                (p->kind == WORD && p == base && isupper((unsigned char)p->s[0]))))
+                t->role = POINTER;
+            else if (one(t, "! ~") || p->role == CAST || p->role == PREFIX ||
+                     one(p, "return case") || !p->kind ||
+                     (p->kind == OP && !one(p, ") ] } ++ --"))) t->role = PREFIX;
+        }
+        if (one(t, "; { }") || (is(t, ":") && t->role != TERNARY)) base = t + 1;
+    }
+}
+
+/* No whitespace policy may fuse two distinct preprocessing tokens. */
+static int would_merge(Token *a, Token *b) {
+    if (a->kind == WORD && (b->kind == WORD || b->kind == NUMBER || b->kind == LITERAL)) return 1;
+    if (a->kind == NUMBER && (b->kind == WORD || b->kind == NUMBER || one(b, ". + -"))) return 1;
+    if (a->kind != OP || b->kind != OP) return 0;
+    if (is(a, "/") && one(b, "* /")) return 1;
+    char pair[8];
+    snprintf(pair, sizeof(pair), "%.3s%.3s", a->s, b->s);
+    return op_length(pair) > strlen(a->s);
+}
+
+static int space(Token *t, const CStyle *s) {
+    Token *p = t - 1;
+    if (would_merge(p, t)) return 1;
+    if (t->kind == COMMENT || p->kind == COMMENT) return 1;
+    if (one(t, ", ; ) ] ->") || one(p, "( [ . ->")) return 0;
+    if (is(t, ".") && !one(p, "{ , =")) return 0;
+    if (is(t, "[") && !one(p, "{ , = return")) return 0;
+    if (is(t, ":") && (t->role == CASE || t->role == LABEL)) return 0;
+    if (t->role == TERNARY) return s->ternary_before;
+    if (p->role == TERNARY) return s->ternary_after;
+    if (p->role == INITIALIZER && is(p, "{")) return s->initializer_spaces;
+    if (t->role == INITIALIZER && is(t, "}")) return s->initializer_spaces;
+    if (t->role == POINTER) return p->role != POINTER && s->pointer_left;
+    if (p->role == POINTER) return s->pointer_right;
+    if (p->role == PREFIX || (one(t, "++ --") && t->role != PREFIX)) return 0;
+    if (is(p, ")") && p->role == CAST) return s->casts || is(t, "(");
+    if (is(t, "(")) {
+        if (t->role == CALL) return !is(p, "__attribute__") && s->calls;
+        if (t->role == CONTROL) return s->controls;
+        if (t->role == SIGNATURE) return s->signatures;
+        if (t->role == PROTOTYPE) return s->prototypes;
+        if (t->role == DECLARATOR) return 0;
+    }
+    return 1;
+}
+
+static void indent(FILE *out, int level, int width) {
+    if (width) fprintf(out, "%*s", level * width, "");
+    else while (level-- > 0) fputc('\t', out);
+}
+
+void format_c(FILE *out, const char *src, const CStyle *s) {
+    char *arena;
+    Token *v = lex(src, &arena);
+    /* A splice outside a directive may split an identifier or operator. */
+    for (Token *t = v + 1; t->kind; t++) {
+        if (t->kind == DIRECTIVE && *t->s == '\\') {
+            fputs(src, out);
+            free(arena);
+            free(v);
+            return;
+        }
+    }
+    classify(v);
+    int level = 0, parens = 0, control = 0, enum_depth = 0;
+    for (Token *t = v + 1; t->kind; t++) {
+        Token *p = t - 1;
+        int block = t->role == BLOCK;
+        int init = t->role == INITIALIZER;
+        int close = is(t, "}");
+        int open = is(t, "{");
+        if (close && enum_depth == level) enum_depth = 0;
+        if (close && level > 0) level--;
+        int line = t->lines > 0;
+        if (open && block) line = s->brace_line;
+        if (is(p, "}") && p->role == BLOCK && one(t, "else while ; ,")) line = 0;
+        if (p->role == BLOCK && is(p, "{")) line = !close;
+        if (close && block && !is(p, "{")) line = 1;
+        if (is(p, ";") && !parens && !one(t, ") }")) line = 1;
+        if (is(p, ":") && (p->role == CASE || p->role == LABEL)) line = 1;
+        if (is(p, "}") && p->role == BLOCK && !p->aggregate &&
+            !one(t, "else while ; , ) ] }")) line = 1;
+        if (is(p, ",") && enum_depth == level && level && !parens) line = 1;
+        if (t->kind == COMMENT && !t->lines) line = 0;
+        if (p->kind == DIRECTIVE || !strncmp(p->s, "//", 2)) line = 1;
+        if (t->kind == DIRECTIVE) line = 1;
+        if (line && p->kind) {
+            fputc('\n', out);
+            if (t->lines > 1) fputc('\n', out);
+            int depth = level;
+            if (t->kind == DIRECTIVE || (t->role == LABEL && !s->labels)) depth = 0;
+            else if (t->role == CASE && !s->cases && depth) depth--;
+            else if (parens && !is(t, ")")) depth += control ? s->condition : s->continuation;
+            else if (t->role == TERNARY || (t->kind == LITERAL &&
+                     (p->kind == LITERAL || is(p, "=")))) depth += s->continuation;
+            indent(out, depth, s->indent);
+        } else if (p->kind && !(open && init && p->role == CAST) &&
+                   !(close && is(p, "{")) && space(t, s)) fputc(' ', out);
+        fputs(t->s, out);
+        if (open) level++;
+        if (t->enumeration) enum_depth = level;
+        if (is(t, "(")) {
+            if (!parens) control = t->role == CONTROL;
+            parens++;
+        } else if (is(t, ")") && parens) parens--;
+    }
+    if (v[1].kind) fputc('\n', out);
+    free(arena);
+    free(v);
+}
