@@ -114,6 +114,14 @@ space-after-comma = false
     assert "foo (1)" in run("--config", "cfabric.toml", "--stdout", c)
     config.write_text('[fmt.c]\nindent-width = -1\n')
     run(c, status=1)
+    config.write_text("invalid TOML")
+    Path("cfabric.toml").write_text("invalid TOML")
+    run("--config", config, "--no-config", c, status=1)
+    run("--no-config", status=1)
+    run("--no-config", "--style", "radare2", "--check", c)
+    run("--no-config", c)
+    assert c.read_text() == "int main() {\n    return foo(1);\n}\n"
+    assert "foo (1)" in run("--no-config", "--style", "radare2", "--stdout", c)
     config.write_text('[fmt.python]\ncommand = ["tr", "a-z", "A-Z"]\n')
     run(py, status=1)
     assert run("--external", "--stdout", py) == "X = FOO(1,2)\n"

@@ -187,7 +187,7 @@ static int compare_paths(const void *a, const void *b) {
 int cfpkg_cmd_fmt(int argc, char **argv) {
     Options o = {0};
     Words paths = {0};
-    int positional = 0;
+    int positional = 0, no_config = 0;
     char *config = NULL, *style = NULL;
     for (int i = 2; i < argc; i++) {
         char *s = argv[i];
@@ -196,6 +196,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
         else if (!strcmp(s, "--help") || !strcmp(s, "-h")) {
             puts("Usage: cfpkg fmt [options] [FILE|DIR ...]\n"
                  "  --external        Allow configured formatter commands (stdin to stdout)\n"
+                 "  --no-config       Ignore project settings (requires a path or stdin)\n"
                  "  --config PATH     Read [fmt] settings from TOML\n"
                  "  --style NAME      C preset (default or radare2)\n"
                  "  --check           List files needing changes and exit 1\n"
@@ -212,6 +213,7 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
         else if (!strcmp(s, "--external")) o.external = 1;
         else if (!strcmp(s, "--stdout")) o.print = 1;
         else if (!strcmp(s, "--stdin")) push(&paths, "-");
+        else if (!strcmp(s, "--no-config")) no_config = 1;
         else if (!strcmp(s, "--config") && i + 1 < argc) config = argv[++i];
         else if (!strcmp(s, "--style") && i + 1 < argc) style = argv[++i];
         else if (!strcmp(s, "--lang") && i + 1 < argc) {
@@ -221,7 +223,9 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
     }
     if (o.check && o.print) die("choose --check or --stdout");
     const char *start = paths.n == 1 && strcmp(paths.v[0], "-") ? paths.v[0] : ".";
-    o.config = fmt_config(config, style, start);
+    if (config && no_config) die("choose --config or --no-config");
+    if (no_config && !paths.n) die("--no-config requires an explicit path or stdin");
+    o.config = fmt_config(config, style, start, no_config);
     if (!paths.n) {
         if (!o.config.root) die("provide a file or directory outside a project");
         push(&paths, o.config.root);

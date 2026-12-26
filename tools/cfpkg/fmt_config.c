@@ -105,10 +105,10 @@ static void apply(CStyle *style, Value *table, int global) {
     }
 }
 
-FmtConfig fmt_config(const char *file, const char *style, const char *start) {
+FmtConfig fmt_config(const char *file, const char *style, const char *start, int no_config) {
     FmtConfig cfg = {0};
-    if (!file) file = discover(start, &cfg.root);
-    else {
+    if (!no_config && !file) file = discover(start, &cfg.root);
+    else if (file) {
         /* A shared configuration file must never redirect a directory walk
          * into its own parent directory. */
         free(discover(start, &cfg.root));
