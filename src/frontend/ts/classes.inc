@@ -154,6 +154,8 @@ static bool is_collection_class(uint32_t id) {
 }
 
 static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
+    uint32_t outer = p->type_params;
+    type_parameters(p, true);
     uint32_t parent_id = 0;
     if (take(p, TS_EXTENDS)) {
         TsToken base = name_token(p);
@@ -164,7 +166,10 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             parent_id = builtin_base(p, base);
         } else if (!parent || parent->kind != TS_CLASS_DECL || !parent->id || parent->id > class_count)
             ts_die(base.line, "expected a previously declared base class '%.*s'", CF_STR_FMT(base.text));
-        else parent_id = parent->id;
+        else {
+            parent_id = parent->id;
+            erased_type_arguments(p);
+        }
     }
     uint32_t id = new_class(binding, name.line);
     TsClass *info = &classes[id];
@@ -273,6 +278,7 @@ static void register_class_body(TsParser *p, TsToken name, TsBinding *binding) {
             syntax_end(p);
         }
     }
+    p->type_params = outer;
 }
 
 static void register_class(TsParser *p, bool exported, bool is_default) {

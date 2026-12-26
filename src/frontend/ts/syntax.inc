@@ -281,6 +281,9 @@ static bool syntax_primary(TsParser *p, int min_prec) {
         if (kind >= 0) {
             name_token(p);
             collection_type_arguments(p, kind);
+        } else if (p->lex.token.kind == TS_NAME && peek_kind(p) == '<') {
+            advance(&p->lex);
+            erased_type_arguments(p);
         } else syntax_expr(p, PREC_UNARY);
     } else if (take(p, TS_INC) || take(p, TS_DEC)) {
         if (!syntax_expr(p, PREC_UNARY)) ts_die(start.line, "invalid update target");
@@ -475,6 +478,9 @@ static void syntax_class(TsParser *p, bool optional_name) {
         if (kind >= 0 && peek_kind(p) == '<') {
             advance(&p->lex);
             collection_type_arguments(p, kind);
+        } else if (p->lex.token.kind == TS_NAME && peek_kind(p) == '<') {
+            advance(&p->lex);
+            erased_type_arguments(p);
         } else syntax_expr(p, 1);
     }
     class_implements(p);

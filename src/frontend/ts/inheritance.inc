@@ -128,6 +128,7 @@ static TsValue construct_instance(TsParser *p, TsToken local, uint8_t expected) 
     TsToken name = p->lex.token;
     if (!take(p, TS_THIS)) name = name_token(p);
     const TsBinding *binding = find_local(p, name.text) ? NULL : constructor_binding(p, name);
+    if (binding && binding->kind == TS_CLASS_DECL) erased_type_arguments(p);
     if (!binding && cf_str_eq(name.text, CF_STR_LIT("Promise"))) {
         if (take(p, '<')) {
             parse_type(p, true, false, false);

@@ -1381,6 +1381,18 @@ def test_scalar_objects():
 
 
 def test_classes():
+    source = """
+        class Box<T> {
+            constructor(public value: T) {}
+            getValue(): T { return this.value; }
+        }
+        class Label extends Box<string> {}
+        const label: Box<string> = new Label("hello");
+        const n = new Box<number>(42);
+        console.log(label.getValue(), n.getValue());
+    """
+    run("--parse-only", "--lang=ts", "-e", source)
+    run("--lang=ts", "-e", source, stdout="hello 42\n")
     run("--lang=ts", "-e", """
         class Adapter {
             constructor(n: number, protected map: (x: number) => number) {}

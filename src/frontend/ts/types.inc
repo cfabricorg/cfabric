@@ -44,6 +44,17 @@ static bool generic_parameters_ahead(TsLexer *lex) {
     return false;
 }
 
+static void erased_type_arguments(TsParser *p) {
+    if (!take(p, '<')) return;
+    bool saved = p->syntax_only;
+    p->syntax_only = true;
+    enter(p);
+    do { parse_type(p, true, false, false); } while (take(p, ',') && *p->lex.token.text.ptr != '>');
+    close_type_arguments(p);
+    p->depth--;
+    p->syntax_only = saved;
+}
+
 /* Type parameters are lexical. Keep their source names for lowering the
  * body and any callbacks later, without changing unrelated scalar ABIs. */
 typedef struct {
@@ -266,7 +277,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
                             cf_str_eq(tok.text, CF_STR_LIT("IterableIterator")) ||
                             cf_str_eq(tok.text, CF_STR_LIT("AsyncIterableIterator"));
             if (iterator && p->lex.token.kind != '<') return TS_TYPE_ANY;
-            if ((iterator || (binding && binding->kind == TS_TYPE)) && take(p, '<')) {
+            if ((iterator || (binding && (binding->kind == TS_TYPE || binding->kind == TS_CLASS_DECL))) && take(p, '<')) {
                 enter(p);
                 do { parse_type(p, true, false, false); } while (take(p, ','));
                 close_type_arguments(p);
@@ -276,7 +287,7 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
             if (cf_str_eq(tok.text, CF_STR_LIT("DataView")) || cf_str_eq(tok.text, CF_STR_LIT("ArrayBuffer")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("RegExpExecArray")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("URL")) || cf_str_eq(tok.text, CF_STR_LIT("Buffer")) ||
-                cf_str_eq(tok.text, CF_STR_LIT("Function")) || error_name(tok.text) ||
+                cf_str_eq(tok.text, CF_STR_LIT("Function")) || cf_str_eq(tok.text, CF_STR_LIT("ErrorOptions")) || error_name(tok.text) ||
                 cf_str_eq(tok.text, CF_STR_LIT("Uint8Array")) || cf_str_eq(tok.text, CF_STR_LIT("RegExp")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("object")) || cf_str_eq(tok.text, CF_STR_LIT("any")) ||
                 cf_str_eq(tok.text, CF_STR_LIT("never")) || cf_str_eq(tok.text, CF_STR_LIT("unknown")) ||
