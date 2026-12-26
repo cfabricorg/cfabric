@@ -124,9 +124,11 @@ void cf_bm_i8086_write_com(const char *out_path, const uint8_t *code, uint32_t c
     uint32_t argv_off  = (end + 1u) & ~1u;
     uint32_t final_end = argv_off + (needs_argv() ? I8086_ARGV_BYTES : 0);
 
-    if (final_end + I8086_STACK_RESERVE > 0x10000u)
+    uint64_t reserve = g_cf.dos_stack_bytes;
+    if (reserve < I8086_STACK_RESERVE) reserve = I8086_STACK_RESERVE;
+    if (final_end + reserve > 0xfffeu)
         cf_die(0, "8086: image is %u bytes; it must fit below 0x%04x to leave a stack",
-               final_end, 0x10000u - I8086_STACK_RESERVE);
+               final_end, reserve > 0xfffeu ? 0u : (unsigned)(0xfffeu - reserve));
     if (str_base > 0xFFFFu || data_base > 0xFFFFu || end > 0xFFFFu || argv_off > 0xFFFFu)
         cf_die(0, "8086: image does not fit in a 64 KiB DOS segment");
 
@@ -160,7 +162,7 @@ void cf_bm_i8086_write_com(const char *out_path, const uint8_t *code, uint32_t c
  * MZ .EXE writer (small model: separate code and data/stack segments)
  *
  * Code lives in segment 0 of the load module; the data segment starts at the
- * next paragraph and contains the string pool, globals, and the 8 KiB stack.
+ * next paragraph and contains the string pool, globals, and the stack.
  * CS = 0 / IP = 0 and SS = DS = data segment, so near pointers are valid for
  * both globals and locals (the data and stack share one segment, as in the
  * classic small memory model).  The startup stub copies SS into DS and ES, so no relocation entries are required.
@@ -180,7 +182,10 @@ void cf_bm_i8086_write_exe(const char *out_path, const uint8_t *code, uint32_t c
     uint32_t data_base    = (str_base + str_len + 1u) & ~1u;
     uint32_t data_seg_size = data_base + data_used;
     uint32_t stack_base   = (data_seg_size + 1u) & ~1u;
-    uint32_t sp           = stack_base + I8086_EXE_STACK_BYTES;
+    uint64_t reserve = g_cf.dos_stack_bytes;
+    if (reserve < I8086_EXE_STACK_BYTES) reserve = I8086_EXE_STACK_BYTES;
+    if (reserve > 0xffffu) cf_die(0, "8086: stack exceeds one segment");
+    uint32_t sp = stack_base + (uint32_t)reserve;
 
     if (code_bytes > 0xFFFFu)
         cf_die(0, "8086: EXE code is %u bytes; one code segment must fit in 64 KiB",

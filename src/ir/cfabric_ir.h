@@ -1192,6 +1192,7 @@ typedef struct {
     CfHlsPragmaEntry hls_pragmas[256];
     uint32_t  hls_pragma_count;
     StructDef structs[MAX_STRUCTS];
+    uint64_t dos_stack_bytes; /* sum of emitted frames plus call overhead */
     GlobalVar globals[MAX_GLOBALS];
     ExternFn  externs[MAX_EXTERNS];
     IPCore    cores[MAX_CORES];

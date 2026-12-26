@@ -394,6 +394,7 @@ static void emit_core(IPCore *core) {
     }
     uint32_t local_mem = (core->local_mem_bytes + 1u) & ~1u;
     s_frame_bytes = (uint32_t)max_slots * I8086_SLOT_BYTES + local_mem + I8086_SCRATCH_BYTES;
+    g_cf.dos_stack_bytes += (uint64_t)s_frame_bytes + 128u;
     if (s_frame_bytes > 32000u) cf_die(0, "8086: stack frame is too large (%u bytes)", s_frame_bytes);
 
     /* Prologue */
@@ -1065,6 +1066,8 @@ static void emit_core(IPCore *core) {
 }
 
 void cf_bitstream_emit_8086(void) {
+    /* Conservative for nonrecursive calls. Include startup and interrupt space. */
+    g_cf.dos_stack_bytes = 1024;
     s_b.buf = g_cf.jit_buf;
     s_b.off = 0;
     s_b.cap = JIT_BUF_SIZE;

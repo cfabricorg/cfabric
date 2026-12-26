@@ -317,6 +317,7 @@ static void emit_prologue(IPCore *core) {
 
     eb(0x55);              /* push ebp */
     eb(0x89); eb(0xE5);    /* mov ebp, esp */
+    g_cf.dos_stack_bytes += (uint64_t)s_frame + 128u;
     if (s_frame) { eb(0x81); eb(0xEC); e32((uint32_t)s_frame); } /* sub esp, frame */
 
     mov_mr(X_EBP, -1, 0, -4,  X_EBX);
@@ -1682,6 +1683,8 @@ static void patch_fixups(void) {
 }
 
 void cf_bitstream_emit_x86(void) {
+    /* Conservative for nonrecursive calls. Include startup and interrupt space. */
+    g_cf.dos_stack_bytes = 1024;
     cf_fabric_write_enable();
     s_off = 0;
     s_end = cf_jit_capacity();

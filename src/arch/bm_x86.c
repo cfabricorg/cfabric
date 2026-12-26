@@ -218,7 +218,10 @@ void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t c
     uint32_t free_off = (data_base + data_used + 15u) & ~15u;
     if (free_off < after_info) free_off = after_info;
     uint32_t stack_base = free_off + (preload ? 0x10000u : 0);
-    uint32_t stack_top = stack_base + DOS_STACK_SIZE;
+    if (g_cf.dos_stack_bytes > 0x90000u) cf_die(0, "dos32: stack too large");
+    uint32_t stack_bytes = ((uint32_t)g_cf.dos_stack_bytes + 15u) & ~15u;
+    if (stack_bytes < DOS_STACK_SIZE) stack_bytes = DOS_STACK_SIZE;
+    uint32_t stack_top = stack_base + stack_bytes;
     if (stack_top > 0x90000u)
         cf_die(0, "dos32: image and stack require %u bytes of conventional memory", stack_top);
 
@@ -255,7 +258,7 @@ void cf_bm_x86_dos32_write(const char *out_path, const uint8_t *code, uint32_t c
     uint16_t extra = (uint16_t)(stack_top / 16 - (image_end + 15) / 16);
     FILE *f = fopen(out_path, "wb");
     if (!f) { free(image); cf_die(0, "cannot open '%s': %s", out_path, strerror(errno)); }
-    bool ok = cf_write_mz_header(f, image_end, extra, stack_base / 16, DOS_STACK_SIZE);
+    bool ok = cf_write_mz_header(f, image_end, extra, (stack_top - DOS_STACK_SIZE) / 16, DOS_STACK_SIZE);
     if (ok) ok = fwrite(image, 1, image_end, f) == image_end;
     if (fclose(f) != 0) ok = false;
     free(image);
