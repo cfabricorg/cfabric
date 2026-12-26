@@ -15,7 +15,7 @@ typedef struct {
     int use_defaults, all;
 } FeatureQuery;
 
-void feature_args(Words *names, char *arg);
+int feature_option(FeatureQuery *q, int argc, char **argv, int *index);
 void native_feature_query(FeatureQuery *q);
 void package_feature_query(FeatureQuery *q);
 int cfpkg_cmd_features(int argc, char **argv, int native);

@@ -387,9 +387,7 @@ static void variables(Table *t, Table *vars) {
 static Table *platform, *architecture, *toolchain;
 static Words probe_flags;
 
-static void configure(void) {
-    struct utsname host;
-    if (uname(&host)) die("cannot identify host");
+static void configure_vars(void) {
     Table *vars = get(root, "vars");
     if (vars) {
         if (vars->kind != CFPKG_TOML_TABLE) die("expected [vars]");
@@ -399,6 +397,12 @@ static void configure(void) {
         }
         variables(root, vars);
     }
+}
+
+static void configure(void) {
+    struct utsname host;
+    if (uname(&host)) die("cannot identify host");
+    configure_vars();
     toolchain = get(get(root, "toolchain"), target);
     if (!same(target, "host") && !toolchain) die("unknown toolchain '%s'", target);
     char *os = value(toolchain, "os", same(host.sysname, "Darwin") ? "macos" : "linux");
@@ -948,12 +952,14 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     keys(get(root, "build"), " flags ldflags libs includes defines pkg-config generated ");
     char *name = label(value(package, "name", NULL));
     build = get(root, "build");
-    if (same(command, "features")) return cfpkg_cmd_features(argc, argv, 1);
+    if (same(command, "features")) {
+        configure_vars();
+        return cfpkg_cmd_features(argc, argv, 1);
+    }
     check = same(command, "check");
     prefix = env("PREFIX", value(get(root, "install"), "prefix", "/usr/local"));
     destdir = env("DESTDIR", "");
-    Words requested = {0}, disabled = {0};
-    int defaults = 1, all = 0;
+    FeatureQuery selection = {.use_defaults = 1};
     int i = 2, db = 0;
     char *task = same(command, "test") ? "test" : NULL;
     if (same(command, "task")) {
@@ -968,19 +974,8 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         }
         if (same(s, "--release") || same(s, "-r"))
             profile_name = "release";
-        else if (same(s, "--no-default-features") || same(s, "-n"))
-            defaults = 0;
-        else if (same(s, "--all-features"))
-            all = 1;
-        else if (same(s, "--features") || same(s, "--no-features") ||
-                 same(s, "-f") || same(s, "-nf")) {
-            if (same(s, "-nf")) defaults = 0;
-            if (++i == argc || *argv[i] == '-') die("%s requires a value", s);
-            feature_args(same(s, "--no-features") ? &disabled : &requested, argv[i]);
-        } else if (!strncmp(s, "--features=", 11))
-            feature_args(&requested, s + 11);
-        else if (!strncmp(s, "--no-features=", 14))
-            feature_args(&disabled, s + 14);
+        else if (feature_option(&selection, argc, argv, &i))
+            continue;
         else if (same(s, "--profile") && i + 1 < argc)
             profile_name = label(argv[++i]);
         else if (same(s, "--target") && i + 1 < argc)
@@ -1030,7 +1025,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     if (!profile && !same(profile_name, "dev") && !same(profile_name, "release"))
         die("unknown profile '%s'", profile_name);
     configure();
-    select_features(requested, disabled, defaults, all);
+    select_features(selection.requested, selection.disabled, selection.use_defaults, selection.all);
     action(&plan, "build");
     action(&plan, "lib");
     push(&lookup(&plan, "build")->deps, "lib");

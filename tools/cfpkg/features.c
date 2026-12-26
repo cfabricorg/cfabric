@@ -4,11 +4,32 @@
 #include <stdlib.h>
 #include <string.h>
 
-void feature_args(Words *names, char *arg) {
+static void feature_args(Words *names, char *arg) {
     char *save, *name = strtok_r(fmt("%s", arg), ", \t", &save);
     if (!name) die("expected a feature name");
     for (; name; name = strtok_r(NULL, ", \t", &save))
         if (!contains(*names, name)) push(names, name);
+}
+
+int feature_option(FeatureQuery *q, int argc, char **argv, int *index) {
+    int i = *index;
+    char *s = argv[i];
+    if (!strcmp(s, "--no-default-features") || !strcmp(s, "-n"))
+        q->use_defaults = 0;
+    else if (!strcmp(s, "--all-features"))
+        q->all = 1;
+    else if (!strcmp(s, "--features") || !strcmp(s, "--no-features") ||
+         !strcmp(s, "-f") || !strcmp(s, "-nf")) {
+        if (!strcmp(s, "-nf")) q->use_defaults = 0;
+        if (++i == argc || *argv[i] == '-') die("%s requires a value", s);
+        feature_args(!strcmp(s, "--no-features") ? &q->disabled : &q->requested, argv[i]);
+    } else if (!strncmp(s, "--features=", 11))
+        feature_args(&q->requested, s + 11);
+    else if (!strncmp(s, "--no-features=", 14))
+        feature_args(&q->disabled, s + 14);
+    else return 0;
+    *index = i;
+    return 1;
 }
 
 static void help(void) {
@@ -142,16 +163,10 @@ int cfpkg_cmd_features(int argc, char **argv, int native) {
         else if (!strcmp(s, "--tree")) show_tree = 1;
         else if (!strcmp(s, "--reverse")) show_tree = reverse = 1;
         else if (!strcmp(s, "-q") || !strcmp(s, "--quiet")) quiet = 1;
-        else if (!strcmp(s, "-n") || !strcmp(s, "--no-default-features")) q.use_defaults = 0;
-        else if (!strcmp(s, "--all-features")) q.all = 1;
-        else if (!strncmp(s, "--features=", 11)) feature_args(&q.requested, s + 11);
-        else if (!strncmp(s, "--no-features=", 14)) feature_args(&q.disabled, s + 14);
-        else if (!strcmp(s, "-nf") || !strcmp(s, "-f") || !strcmp(s, "--features") ||
-                 !strcmp(s, "--no-features") || !strcmp(s, "--has")) {
-            if (++i == argc || *argv[i] == '-') die("%s requires a name", s);
-            if (!strcmp(s, "-nf")) q.use_defaults = 0;
-            if (!strcmp(s, "--has")) has = argv[i];
-            else feature_args(!strcmp(s, "--no-features") ? &q.disabled : &q.requested, argv[i]);
+        else if (feature_option(&q, argc, argv, &i)) continue;
+        else if (!strcmp(s, "--has")) {
+            if (++i == argc || *argv[i] == '-' || has) die("--has requires one name");
+            has = argv[i];
         } else if (*s == '-' || name) die("unexpected argument '%s'", s);
         else name = s;
     }
