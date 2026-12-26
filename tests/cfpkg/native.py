@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -206,6 +208,66 @@ int main(void) {
     assert "unknown feature" in run("build", expected=1).stderr
 
 
+def test_library_versions():
+    manifest = Path("cfabric.toml")
+    manifest.write_text("""
+[package]
+name = "versioned"
+version = "3.2.1"
+language = "c"
+toolchain = "cc"
+
+[lib]
+name = "answer"
+type = ["shared"]
+path = "answer.c"
+soversion = 2
+
+[bin]
+path = "app.c"
+links = ["answer"]
+""")
+    Path("answer.c").write_text("int answer(void) { return 42; }\n")
+    Path("app.c").write_text("int answer(void); int main(void) { return answer(); }\n")
+    run("run", expected=42)
+    darwin = sys.platform == "darwin"
+    real, abi, link = (("libanswer.3.2.1.dylib", "libanswer.2.dylib", "libanswer.dylib")
+                       if darwin else ("libanswer.so.3.2.1", "libanswer.so.2", "libanswer.so"))
+    lib = Path("target/host/dev/lib")
+    assert os.readlink(lib / link) == abi and os.readlink(lib / abi) == real
+    assert (lib / real).is_file() and not (lib / real).is_symlink()
+    assert not run("build", "--explain").stderr
+    (lib / abi).unlink()
+    run("build")
+    assert os.readlink(lib / abi) == real
+    if darwin:
+        metadata = subprocess.check_output(["otool", "-L", lib / real], text=True)
+        assert f"@rpath/{abi}" in metadata and "current version 3.2.1" in metadata, metadata
+        assert "compatibility version 2.0.0" in metadata
+    elif shutil.which("readelf"):
+        metadata = subprocess.check_output(["readelf", "-d", lib / real], text=True)
+        assert "(SONAME)" in metadata and f"[{abi}]" in metadata
+    stage = Path("stage/usr")
+    run("install", "--prefix", "/usr", DESTDIR="stage")
+    assert os.readlink(stage / "lib" / link) == abi
+    assert os.readlink(stage / "lib" / abi) == real
+    assert subprocess.run([stage / "bin/versioned"]).returncode == 42
+    alias = stage / "lib" / link
+    alias.unlink()
+    alias.symlink_to(real)
+    run("uninstall", "--prefix", "/usr", DESTDIR="stage", expected=1)
+    assert (stage / "lib" / real).exists()
+    alias.unlink()
+    alias.symlink_to(abi)
+    run("uninstall", "--prefix", "/usr", DESTDIR="stage")
+    assert not list((stage / "lib").iterdir())
+    linux = manifest.read_text() + '\n[toolchain.elf]\nos = "linux"\n'
+    manifest.write_text(linux)
+    assert "-Wl,-soname,libanswer.so.2" in run("build", "--target", "elf", "--dry-run").stderr
+    manifest.write_text(linux.replace("soversion = 2", 'soversion = "../oops"'))
+    assert "soversion" in run("build", expected=1).stderr
+
+
 def test_frontends():
     # A separate target directory guarantees that dry runs list every action.
     for entry in ("src", "tools", "include", "third_party", "cfabric.toml"):
@@ -240,6 +302,9 @@ if __name__ == "__main__":
         os.chdir(tmp)
         test_native()
         test_features()
+    with tempfile.TemporaryDirectory(prefix="cfpkg versions ") as tmp:
+        os.chdir(tmp)
+        test_library_versions()
     with tempfile.TemporaryDirectory(prefix="cfpkg frontends ") as tmp:
         os.chdir(tmp)
         test_frontends()

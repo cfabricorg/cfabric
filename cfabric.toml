@@ -48,6 +48,7 @@ path = "src/api.c"
 groups = ["core"]
 sources = ["src/api.c"]
 type = ["shared", "static"]
+soversion = 1
 
 [profile.dev]
 flags = ["-O2", "-Isrc", "-Isrc/ir", "-Isrc/frontend", "-Isrc/arch", "-Isrc/gpu",

@@ -585,7 +585,8 @@ static int validate_lib(Ctx *ctx, const CfPkgTomlValue *root,
     static const char *allowed[] = {"name", "path", NULL};
     for (size_t i = 0; i < lib->as.table.count; i++) {
         CfPkgTomlEntry *entry = &lib->as.table.entries[i];
-        int ok = manifest->use_cc && native_target_key(entry->key);
+        int ok = manifest->use_cc && (native_target_key(entry->key) ||
+            !strcmp(entry->key, "version") || !strcmp(entry->key, "soversion"));
         for (size_t j = 0; allowed[j]; j++) {
             if (entry->key_len == strlen(allowed[j]) &&
                 !memcmp(entry->key, allowed[j], entry->key_len)) {

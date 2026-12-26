@@ -8,6 +8,7 @@
 #include "util.h"
 #include "sha256.h"
 #include <ctype.h>
+#include <errno.h>
 #include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -542,16 +543,58 @@ static char *library(char *name, char *kind) {
     return fmt("%s/lib/lib%s.%s", out, label(name), same(kind, "static") ? "a" : suffix);
 }
 
+static char *basename_of(char *path) {
+    char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+static char *versioned_path(char *name, char *version) {
+    return same(suffix, "dylib") ? fmt("%s/lib/lib%s.%s.dylib", out, name, version)
+                                 : fmt("%s/lib/lib%s.so.%s", out, name, version);
+}
+
+static void library_versions(Table *t, char **version, char **abi) {
+    Table *so = get(t, "soversion");
+    if (!so && !get(t, "version")) return;
+    char *v = value(t, "version", value(package, "version", NULL));
+    if (!get(t, "version")) v = fmt("%.*s", (int)strcspn(v, "-+"), v);
+    if (!cfpkg_valid_semver(v) || strspn(v, "0123456789.") != strlen(v))
+        die("lib.version must be a numeric MAJOR.MINOR.PATCH");
+    *version = v;
+    *abi = !so ? fmt("%.*s", (int)strcspn(v, "."), v)
+               : so->kind == CFPKG_TOML_INTEGER ? fmt("%lld", (long long)so->as.integer)
+                                                 : string(so);
+    if (!**abi || strspn(*abi, "0123456789") != strlen(*abi) ||
+        ((*abi)[0] == '0' && (*abi)[1]))
+        die("lib.soversion must be a nonnegative integer");
+    if (same(suffix, "dylib")) {
+        const char *minor = strchr(v, '.') + 1;
+        const char *patch = strchr(minor, '.') + 1;
+        if (strtoul(v, NULL, 10) > 65535 || strtoul(*abi, NULL, 10) > 65535 ||
+            strtoul(minor, NULL, 10) > 255 || strtoul(patch, NULL, 10) > 255)
+            die("macOS library version exceeds 65535.255.255");
+    }
+}
+
 static void artifact(Table *t, char *kind) {
     keys(t, " name path groups sources exclude flags ldflags libs includes defines "
-            "pkg-config links depends type ");
+            "pkg-config links depends type version soversion ");
     int executable = same(kind, "bin"), archive = same(kind, "static");
     if (!executable && !archive && !same(kind, "shared")) die("unknown library type '%s'", kind);
     char *name = label(value(t, "name", value(package, "name", NULL)));
     char *path = executable ? fmt("%s/bin/%s", out, name) : library(name, kind);
     Action *a = action(&plan, executable ? name : fmt("%s:%s", kind, name));
+    char *version = NULL, *abi = NULL;
+    a->shared = !executable && !archive;
+    if (a->shared) library_versions(t, &version, &abi);
+    char *runtime = abi ? versioned_path(name, abi) : path;
+    if (version) {
+        push(&a->outputs, versioned_path(name, version));
+        push(&a->outputs, runtime);
+    }
     if (producer(&plan, path)) die("duplicate output '%s'", path);
     push(&a->outputs, path);
+    path = a->outputs.v[0];
     extend(&a->deps, list(t, "depends"));
     push(&lookup(&plan, executable ? "build" : "lib")->deps, a->name);
     Words sources = paths(t, "sources"), exclude = paths(t, "exclude");
@@ -612,10 +655,16 @@ static void artifact(Table *t, char *kind) {
             if (same(suffix, "dylib")) {
                 push(&a->args, "-dynamiclib");
                 push(&a->args, "-install_name");
-                push(&a->args, fmt("@rpath/lib%s.dylib", name));
+                push(&a->args, fmt("@rpath/%s", basename_of(runtime)));
+                if (version) {
+                    push(&a->args, "-current_version");
+                    push(&a->args, version);
+                    push(&a->args, "-compatibility_version");
+                    push(&a->args, abi);
+                }
             } else {
                 push(&a->args, "-shared");
-                push(&a->args, fmt("-Wl,-soname,lib%s.so", name));
+                push(&a->args, fmt("-Wl,-soname,%s", basename_of(runtime)));
             }
             extend(&a->args, list(platform, "shared-ldflags"));
         }
@@ -661,11 +710,6 @@ static void targets(Table *t, int lib) {
 static char *prefix, *destdir;
 static Words installed;
 
-static char *basename_of(char *path) {
-    char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
 static void write_atomic(char *path, char *data, size_t size, int mode) {
     parent_dir(path);
     char *tmp = fmt("%s.XXXXXX", path);
@@ -708,6 +752,17 @@ static void install_file(char *src, char *data, char *path, int mode) {
     free(data);
 }
 
+static void install_alias(char *target, char *file) {
+    char *path = fmt("lib/%s", file);
+    char *dst = fmt("%s%s/%s", destdir, prefix, path);
+    if (contains(installed, path)) die("duplicate install path %s", path);
+    push(&installed, path);
+    fprintf(stderr, "Link %s -> %s\n", dst, target);
+    if (plan.dry) return;
+    if (link_alias(target, dst)) die("cannot create library link %s", dst);
+    push(&installed, fmt("@%s", checksum(target, strlen(target))));
+}
+
 static char *receipt(char *name) { return fmt("%s%s/share/cfpkg/%s.list", destdir, prefix, name); }
 
 static void uninstall(char *name) {
@@ -715,11 +770,26 @@ static void uninstall(char *name) {
     size_t size;
     if (cfpkg_read_file(record, &text, &size, error, sizeof(error))) die("%s", error);
     for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
+        int alias = *line == '@';
+        if (alias) line++;
         if (strlen(line) < 66 || line[64] != ' ') die("invalid install record");
         line[64] = 0;
         char *path = fmt("%s%s/%s", destdir, prefix, relative(line + 65)), *data;
-        if (!cfpkg_path_exists(path)) continue;
-        if (cfpkg_read_file(path, &data, &size, error, sizeof(error))) die("%s", error);
+        struct stat st;
+        if (lstat(path, &st)) {
+            if (errno == ENOENT) continue;
+            die("cannot inspect %s", path);
+        }
+        if (alias) {
+            data = malloc(CFPKG_PATH_MAX);
+            if (!data) die("out of memory");
+            ssize_t n = readlink(path, data, CFPKG_PATH_MAX);
+            if (n < 0) die("refusing to remove changed link %s", path);
+            size = (size_t)n;
+        } else {
+            if (!S_ISREG(st.st_mode)) die("refusing to remove changed file %s", path);
+            if (cfpkg_read_file(path, &data, &size, error, sizeof(error))) die("%s", error);
+        }
         if (!same(line, checksum(data, size))) die("refusing to remove changed file %s", path);
         free(data);
         push(&installed, path);
@@ -756,8 +826,12 @@ static void install(char *name) {
         int found = 0;
         for (int j = 0; j < 2; j++) {
             char *src = library(libs.v[i], j ? "static" : "shared");
-            if (!producer(&plan, src)) continue;
+            Action *lib = producer(&plan, src);
+            if (!lib) continue;
+            src = lib->outputs.v[0];
             install_file(src, NULL, fmt("lib/%s", basename_of(src)), 0644);
+            for (size_t k = 1; lib->shared && k < lib->outputs.n; k++)
+                install_alias(basename_of(lib->outputs.v[k-1]), basename_of(lib->outputs.v[k]));
             found = 1;
         }
         if (!found) die("unknown library %s", libs.v[i]);

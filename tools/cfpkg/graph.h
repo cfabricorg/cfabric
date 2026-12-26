@@ -21,6 +21,7 @@ struct Action {
     pid_t pid;
     char *depfile, *stamp;
     int archive;
+    int shared; /* outputs after the real library are relative aliases */
 };
 
 typedef struct {
@@ -41,5 +42,6 @@ Action *action(Plan *plan, char *name);
 void select_action(Plan *plan, char *name);
 int execute(Plan *plan);
 void parent_dir(char *path);
+int link_alias(char *target, char *path);
 
 #endif

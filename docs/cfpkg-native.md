@@ -265,6 +265,33 @@ Probes compile and link a temporary program without executing it. Each
 probe defines its name as 1 on success or 0 on failure. Omit `function`
 to check headers or libraries alone. Dry runs skip probes.
 
+## Version shared libraries
+
+Set the ABI major in a library target. Keep it stable for compatible
+updates and bump it when existing clients need to relink.
+
+```toml
+[lib]
+name = "example"
+path = "src/lib.c"
+type = ["shared", "static"]
+version = "3.2.1"
+soversion = 2
+```
+
+On Linux the real file is `libexample.so.3.2.1`. Its SONAME is
+`libexample.so.2`, so binaries linked through `libexample.so` keep loading
+compatible releases. On macOS the real file is `libexample.3.2.1.dylib`,
+with install name `@rpath/libexample.2.dylib`, current version 3.2.1 and
+compatibility version 2. Both the build and install trees use relative
+symlinks from the unversioned name to the ABI name to the real file.
+
+With only `soversion`, the file version comes from the numeric part of
+`package.version`. With only `version`, its major component sets the ABI.
+Omit both keys to keep an unversioned shared library. Static archives retain
+their ordinary `.a` names. Uninstall verifies link targets as well as file
+contents before removing anything.
+
 ## Install and uninstall
 
 ```toml

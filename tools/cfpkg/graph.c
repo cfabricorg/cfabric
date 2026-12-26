@@ -186,6 +186,23 @@ static void tool_key(CfPkgSha256 *hash, char *tool) {
     }
 }
 
+/* Publish relative links atomically so a staged tree is relocatable. */
+int link_alias(char *target, char *path) {
+    char *tmp = fmt("%s.tmp.%ld", path, (long)getpid());
+    if (symlink(target, tmp) != 0) {
+        free(tmp);
+        return -1;
+    }
+    int rc = rename(tmp, path);
+    if (rc) unlink(tmp);
+    free(tmp);
+    return rc;
+}
+
+static char *alias_target(Action *a, size_t i) {
+    return strrchr(a->outputs.v[i - 1], '/') + 1;
+}
+
 static char *fingerprint(Action *a, char key[65]) {
     CfPkgSha256 hash;
     unsigned char digest[32];
@@ -193,8 +210,17 @@ static char *fingerprint(Action *a, char key[65]) {
     tool_key(&hash, a->args.v[0]);
     for (size_t i = 0; i < a->args.n; i++)
         cfpkg_sha256_update(&hash, a->args.v[i], strlen(a->args.v[i]) + 1);
-    for (size_t i = 0; i < a->outputs.n; i++)
-        if (!file_key(&hash, a->outputs.v[i])) return a->outputs.v[i];
+    for (size_t i = 0; i < a->outputs.n; i++) {
+        char *path = a->outputs.v[i];
+        if (a->shared && i) {
+            char link[CFPKG_PATH_MAX];
+            ssize_t n = readlink(path, link, sizeof(link));
+            char *expected = alias_target(a, i);
+            if (n < 0 || (size_t)n != strlen(expected) || memcmp(link, expected, (size_t)n))
+                return path;
+        }
+        if (!file_key(&hash, path)) return path;
+    }
     for (size_t i = 0; i < a->inputs.n; i++)
         if (!file_key(&hash, a->inputs.v[i])) return a->inputs.v[i];
     if (a->depfile) {
@@ -227,6 +253,12 @@ static char *reason(Action *a) {
 
 static int finish(Action *a) {
     if (!a->outputs.n) return 0;
+    for (size_t i = 1; a->shared && i < a->outputs.n; i++) {
+        if (link_alias(alias_target(a, i), a->outputs.v[i])) {
+            perror(a->outputs.v[i]);
+            return 1;
+        }
+    }
     char key[65], error[256];
     char *missing = fingerprint(a, key);
     if (missing) {
@@ -266,6 +298,8 @@ static void launch(Plan *p, Action *a) {
     for (size_t i = 0; i < a->args.n; i++)
         fprintf(stderr, "%s%s", i ? " " : "", a->args.v[i]);
     fputc('\n', stderr);
+    for (size_t i = 1; a->shared && i < a->outputs.n; i++)
+        fprintf(stderr, "ln -sf %s %s\n", alias_target(a, i), a->outputs.v[i]);
     if (p->dry) {
         a->done = 1;
         return;
@@ -277,6 +311,10 @@ static void launch(Plan *p, Action *a) {
         unlink(a->stamp);
     }
     if (a->archive) unlink(a->outputs.v[0]);
+    if (a->shared) {
+        struct stat st;
+        if (!lstat(a->outputs.v[0], &st) && S_ISLNK(st.st_mode)) unlink(a->outputs.v[0]);
+    }
     a->pid = fork();
     if (!a->pid) {
         execvp(a->args.v[0], a->args.v);
