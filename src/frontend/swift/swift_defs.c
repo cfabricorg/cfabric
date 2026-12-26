@@ -932,7 +932,19 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (nparams == 16) sw_die(line, "too many parameters");
         if (labels) snprintf(labels[nparams], 48, "%s", first.text);
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
+        int escaping = 0;
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_ID && !strcmp(look.t.text, "escaping")) {
+                escaping = 1;
+                sw_next(&look);
+                p->lex = look;
+            }
+        }
         ptypes[nparams] = sw_parse_type(p);
+        if (escaping && p->types[ptypes[nparams]].kind != SW_T_CALLBACK)
+            sw_die(line, "@escaping requires a function type");
         if (is_inout) {
             if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
                 sw_die(line, "inout generic type parameters are not in the S8a subset");

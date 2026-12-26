@@ -198,6 +198,45 @@ print(Set(noItems).isEmpty)
         assert r.returncode != 0 and "swift:" in r.stderr, (source, r.stderr)
 
 
+def check_function_references():
+    if sys.platform != "darwin":
+        return
+    source = """final class History {
+    private var handles: [Int: @Sendable () -> Bool] = [:]
+    func register(_ id: Int, stop: @escaping @Sendable () -> Bool) {
+        self.handles[id] = stop
+    }
+    func invoke(_ id: Int) -> Bool {
+        let stop = self.handles[id]
+        return stop?() ?? false
+    }
+}
+func accept() -> Bool { true }
+func reject() -> Bool { false }
+func run(_ callback: () -> Bool) -> Bool { callback() }
+let h = History()
+h.register(1, stop: accept)
+h.register(2, stop: reject)
+print(h.invoke(1))
+print(h.invoke(2))
+print(h.invoke(3))
+print(run(accept))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse\nfalse\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "callbacks.swift"
+        exe = Path(tmp) / "callbacks"
+        path.write_text(source)
+        native = compiler("-o", exe, path)
+        assert native.returncode == 0, native.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid in (source.replace("accept() -> Bool { true }", "accept() -> Int { 1 }"),
+                    "func f(_ x: @escaping Int) { print(x) }"):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_dictionary_layout():
     source = """struct Record {
     let run: Event
@@ -1347,6 +1386,7 @@ def run_fast_tier(s2_cases):
     check_value_arrays()
     check_uuid_sets()
     check_string_sets()
+    check_function_references()
     check_dictionary_layout()
     check_dictionaries()
     check_json_encoder()

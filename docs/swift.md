@@ -200,6 +200,13 @@ reserves the maximum size of the encoded value, allowing six bytes per input
 character for JSON escapes. Unsupported field encodings fail at compile time.
 Decoding and the Foundation binary ABI are unsupported.
 
+## Function references on macOS
+
+Named, noncapturing free functions of type `() -> Bool` or `() -> Int`
+can be passed as arguments, stored in dictionaries and called directly
+or through `callback?()`. Parameters may use `@escaping` and `@Sendable`.
+The frontend does not check actor isolation or support captured environments.
+
 ## Task-local values on macOS
 
 An `@TaskLocal static var` can have a nil optional default or an integer

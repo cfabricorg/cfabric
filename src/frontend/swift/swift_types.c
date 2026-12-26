@@ -694,7 +694,27 @@ int sw_parse_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     int t;
-    if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
+    int sendable = sw_accept_sym(p, "@");
+    if (sendable) {
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Sendable"))
+            sw_die(line, "expected @Sendable function type");
+        sw_next(&p->lex);
+    }
+    SwLexer look = p->lex;
+    int callback = look.t.kind == SW_SYM && !strcmp(look.t.text, "(");
+    if (callback) {
+        sw_next(&look);
+        callback = look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
+    }
+    if (callback || sendable) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, ")");
+        sw_expect_sym(p, "->");
+        int result = sw_parse_type(p);
+        if (result != SW_TYPE_BOOL && result != SW_TYPE_INT)
+            sw_die(line, "callback result must be Bool or Int");
+        t = sw_type_intern(p, SW_T_CALLBACK, 0, result);
+    } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         sw_next(&p->lex);
         int elem = sw_parse_type(p);
         if (sw_accept_sym(p, ":")) {

@@ -1950,6 +1950,9 @@ SwVal sw_primary(SwiftParser *p) {
             return init;
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwVar *local = sw_find_var(p, tok.text);
+            if (local && local->type >= 0 && p->types[local->type].kind == SW_T_CALLBACK)
+                return sw_read_var(p, local);
             SwFunc *f = NULL;
             if (p->static_owner) {
                 char owner[48], qualified[48];
@@ -2009,6 +2012,16 @@ SwVal sw_primary(SwiftParser *p) {
                 if (mi >= 0 && cd->methods[mi].is_getter)
                     return sw_class_call_method(p, cd, &cd->methods[mi], sw_read_slot(self->slots[0]), line);
             }
+            SwFunc *fn = sw_func(p, tok.text);
+            if (fn && !fn->is_extern && !fn->nparams && fn->has_result &&
+                (fn->ret_type == SW_TYPE_BOOL || fn->ret_type == SW_TYPE_INT)) {
+                if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+                    sw_die(line, "function references require native macOS");
+                int type = sw_type_intern(p, SW_T_CALLBACK, 0, fn->ret_type);
+                uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
+                                           WIRE_NONE, WIRE_NONE, fn->core);
+                return (SwVal){.type = type, .n = 1, .w = {address}};
+            }
             sw_die(line, "unknown variable '%s'", tok.text);
         }
         if (plain->is_pending)
@@ -2023,9 +2036,42 @@ SwVal sw_primary(SwiftParser *p) {
 
 
 
+static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int line) {
+    if (optional) sw_expect_sym(p, "?");
+    sw_expect_sym(p, "(");
+    sw_expect_sym(p, ")");
+    int type = optional ? p->types[value.type].inner : value.type;
+    int result = p->types[type].inner;
+    unsigned slot = 0;
+    uint32_t done = 0;
+    if (optional) {
+        done = cf_new_label(line);
+        slot = sw_new_slot(p->core);
+        sw_write_slot(slot, sw_const(0));
+        sw_node(OP_BRZ, 0, 0, value.w[0], WIRE_NONE, WIRE_NONE, done);
+    }
+    uint16_t call = sw_node(OP_CALL_IND, 0, 0, value.w[optional], WIRE_NONE, WIRE_NONE, 1);
+    g_cf.nodes[call].next = 0;
+    p->core->has_calls = true;
+    if (!optional) return (SwVal){.type = result, .n = 1, .w = {call}};
+    sw_write_slot(slot, call);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, result),
+                   .n = 2, .w = {value.w[0], sw_read_slot(slot)}};
+}
+
 SwVal sw_postfix(SwiftParser *p) {
     SwVal v = sw_primary(p);
     for (;;) {
+        if (v.type >= 0 && p->lex.t.kind == SW_SYM) {
+            int optional = sw_is_optional(p, v.type);
+            int type = optional ? p->types[v.type].inner : v.type;
+            if (p->types[type].kind == SW_T_CALLBACK &&
+                !strcmp(p->lex.t.text, optional ? "?" : "(")) {
+                v = sw_invoke_callback(p, v, optional, p->lex.t.line);
+                continue;
+            }
+        }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
             if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
