@@ -305,9 +305,11 @@ static size_t cf_planned_slab_size(int *out_shared) {
     return need < JIT_BUF_SIZE ? JIT_BUF_SIZE : need;
 }
 
-int cf_fabric_init(void) {
+static bool s_output_only;
+
+static int fabric_init(bool output_only) {
     if (g_cf.jit_slab_base != NULL) {
-        return 0;
+        return s_output_only == output_only ? 0 : -1;
     }
 
     int slab_shared = 0;
@@ -327,7 +329,7 @@ int cf_fabric_init(void) {
      * A parallel-link slab is MAP_SHARED, which MAP_JIT rejects (EINVAL), so it
      * also takes the mprotect path and must not use the toggle. */
     Dl_info self_info;
-    int have_self = dladdr((void *)(uintptr_t)&cf_fabric_init, &self_info);
+    int have_self = !output_only && dladdr((void *)(uintptr_t)&cf_fabric_init, &self_info);
     s_slab_is_mapjit = (have_self != 0) && !slab_shared;
 #endif
 
@@ -372,22 +374,36 @@ int cf_fabric_init(void) {
         return -1;
     }
     g_cf.data_arena = (uint8_t *)data;
+    s_output_only = output_only;
 
     if (cf_safe_getenv("CF_JIT_TRACE")) {
+        if (output_only) {
+            fprintf(stderr, "[jit] output-only writable slab=%p data_arena=%p\n",
+                    (void *)g_cf.jit_slab_base, (void *)g_cf.data_arena);
+        } else {
 #if CF_ABI_DARWIN
-        fprintf(stderr, "[jit] slab=%p data_arena=%p (%s; own code %s)\n",
-                (void *)g_cf.jit_slab_base, (void *)g_cf.data_arena,
-                s_slab_is_mapjit ? "MAP_JIT + toggle" : "private + mprotect",
-                have_self ? "in a loaded image" : "JIT-compiled");
+            fprintf(stderr, "[jit] slab=%p data_arena=%p (%s; own code %s)\n",
+                    (void *)g_cf.jit_slab_base, (void *)g_cf.data_arena,
+                    s_slab_is_mapjit ? "MAP_JIT + toggle" : "private + mprotect",
+                    have_self ? "in a loaded image" : "JIT-compiled");
 #else
-        fprintf(stderr, "[jit] slab=%p data_arena=%p (mprotect)\n",
-                (void *)g_cf.jit_slab_base, (void *)g_cf.data_arena);
+            fprintf(stderr, "[jit] slab=%p data_arena=%p (mprotect)\n",
+                    (void *)g_cf.jit_slab_base, (void *)g_cf.data_arena);
 #endif
+        }
     }
 #if defined(__APPLE__)
     mach_timebase_info(&g_timebase);
 #endif
     return 0;
+}
+
+int cf_fabric_init(void) {
+    return fabric_init(false);
+}
+
+int cf_fabric_init_output(void) {
+    return fabric_init(true);
 }
 
 /* Is the slab currently writable?  cf_die() uses this to put W^X back before
@@ -403,6 +419,7 @@ static int s_write_on;
 static int s_slab_rx;
 
 void cf_fabric_write_enable(void) {
+    if (s_output_only) return;
 #if CF_ABI_DARWIN
     /* A MAP_JIT slab is switched by the platform toggle -- mprotect cannot make
      * it executable afterwards (empirically: the code then faults on entry).  A
@@ -432,6 +449,7 @@ void cf_fabric_write_enable(void) {
 }
 
 void cf_fabric_exec_enable(void) {
+    if (s_output_only) return;
 #if CF_ABI_DARWIN
     if (s_slab_is_mapjit) {
         pthread_jit_write_protect_np(1);
@@ -457,6 +475,7 @@ void cf_fabric_exec_enable(void) {
 }
 
 void cf_fabric_flush_icache(void *ptr, size_t len) {
+    if (s_output_only) return;
 #if CF_ABI_DARWIN && (defined(__aarch64__) || defined(__riscv))
     /* Split I/D caches: the written range has to be invalidated, and Darwin's
      * call is the platform one.  It is declared by <libkern/OSCacheControl.h>

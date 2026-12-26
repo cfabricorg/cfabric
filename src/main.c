@@ -3199,7 +3199,7 @@ static int lua_batch(const char *dir, int count, char **paths) {
             cf_die(0, "output '%s' is an input file", outputs[i]);
     }
     free(inputs);
-    if (cf_fabric_init() != 0) cf_die(0, "failed to initialize JIT fabric");
+    if (cf_fabric_init_output() != 0) cf_die(0, "failed to allocate output buffers");
     int rc = 0;
     for (int i = 0; i < count && !rc; i++) {
         g_cf.cli_flags = CLI_HOSTED_EXE;
@@ -4738,7 +4738,9 @@ static int run_cli(int argc, char **argv) {
     bool py_jit = rt_lang == CF_LANG_PYTHON && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
                   (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
     if (py_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
-    if (cf_fabric_init() != 0) {
+    /* Lua emits hosted images without executing code during compilation. */
+    bool output_only = rt_lang == CF_LANG_LUA && (g_cf.cli_flags & CLI_HOSTED);
+    if ((output_only ? cf_fabric_init_output() : cf_fabric_init()) != 0) {
         fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
         return 1;
     }

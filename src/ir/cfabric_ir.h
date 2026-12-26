@@ -1706,6 +1706,8 @@ const char *cf_load_source(const char *path);
 char     *cf_load_source_owned(const char *path);
 char     *cf_grow_source_buffer(char *buf, const char *initial, size_t *capacity);
 int      cf_fabric_init(void);
+/* One-shot CLI output only. The slab remains writable and cannot run code. */
+int      cf_fabric_init_output(void);
 void     cf_fabric_write_enable(void);
 void     cf_fabric_exec_enable(void);
 void     cf_fabric_flush_icache(void *ptr, size_t len);
