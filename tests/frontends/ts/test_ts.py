@@ -4394,6 +4394,14 @@ alive 0
 
 
 def test_module_variables():
+    mapped = """
+        type Copy<T> = { -readonly [K in keyof T]-?: T[K] };
+        type Result<T> = [T] extends [never] ? string : Copy<T>;
+        const x: Result<{readonly id:number}> = {id: 42};
+        console.log(x.id);
+    """
+    run("--parse-only", "--lang=ts", "-e", mapped)
+    run("--lang=ts", "-e", mapped, stdout="42\n")
     callbacks = """
         type Identity = <T>(value: T) => T;
         const id: Identity = <T>(value: T) => value;

@@ -96,12 +96,20 @@ static void syntax_members(TsParser *p) {
     enter(p);
     expect(p, '{', "'{' before type members");
     while (!take(p, '}')) {
-        take_word(p, CF_STR_LIT("readonly"));
+        bool modifier = take(p, '-') || take(p, '+');
+        if (modifier) expect_word(p, "readonly");
+        else take_word(p, CF_STR_LIT("readonly"));
         if (take(p, '[')) {
             name_token(p);
-            expect(p, ':', "':' before index type");
+            bool mapped = take(p, TS_IN);
+            if (!mapped) expect(p, ':', "':' before index type");
             parse_type(p, false, false, false);
+            if (mapped && take_word(p, CF_STR_LIT("as"))) parse_type(p, false, false, false);
             expect(p, ']', "']' after index signature");
+            if (mapped) {
+                if (take(p, '-') || take(p, '+')) expect(p, '?', "'?' after mapped modifier");
+                else take(p, '?');
+            }
         } else {
             syntax_key(p);
             take(p, '?');

@@ -412,6 +412,21 @@ static uint8_t parse_type_elem(TsParser *p, bool allow_void, bool native_spec, b
         first = false;
         compound = true;
     } while (take(p, '|') || take(p, '&'));
+    if (take(p, TS_EXTENDS)) {
+        /* Either branch may be selected at instantiation. */
+        enter(p);
+        bool syntax = p->syntax_only;
+        p->syntax_only = true;
+        parse_type(p, true, false, false);
+        expect(p, '?', "'?' in conditional type");
+        parse_type(p, true, false, false);
+        expect(p, ':', "':' in conditional type");
+        parse_type(p, true, false, false);
+        p->syntax_only = syntax;
+        p->depth--;
+        if (elem_out) *elem_out = TY_VOID;
+        return TS_TYPE_ANY;
+    }
     return result;
 }
 
