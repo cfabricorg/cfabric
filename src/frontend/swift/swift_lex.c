@@ -1,5 +1,6 @@
 #include "swift_internal.h"
 #include "cf_utf8.h"
+#include <float.h>
 
 
 
@@ -297,7 +298,7 @@ void sw_conditions(SwLexer *l, SwSkip *skips, int capacity) {
             if (len >= sizeof(buf)) sw_die(line, "conditional directive too long");
             memcpy(buf, expr, len);
             buf[len] = 0;
-            SwLexer test = {.src = buf, .line = line};
+            SwLexer test = {.src = buf, .line = line, .directive = 1};
             sw_next(&test);
             if (finish) {
                 active = stack[i].parent;
@@ -393,6 +394,7 @@ void sw_next(SwLexer *l) {
         return;
     }
     if (c >= '0' && c <= '9') {
+        int start = l->pos;
         long long value = 0;
         int overflow = 0;
         int n = 0;
@@ -405,6 +407,18 @@ void sw_next(SwLexer *l) {
                 value = value * 10 + d;
             if (n < 63) t->text[n++] = l->src[l->pos];
             l->pos++;
+        }
+        const char *s = l->src;
+        int fraction = s[l->pos] == '.' && s[l->pos + 1] >= '0' && s[l->pos + 1] <= '9';
+        if (!l->directive && (fraction || s[l->pos] == 'e' || s[l->pos] == 'E')) {
+            char *end;
+            double number = strtod(s + start, &end);
+            if (*end == 'e' || *end == 'E') sw_die(t->line, "invalid Double exponent");
+            if (number > DBL_MAX) sw_die(t->line, "Double literal out of range");
+            l->pos = (int)(end - s);
+            memcpy(&t->value, &number, sizeof(number));
+            t->kind = SW_DOUBLE;
+            return;
         }
         if (overflow) sw_die(t->line, "integer literal is too large");
         t->text[n] = 0;

@@ -57,6 +57,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_UUID, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSLock"))
         return sw_type_intern(p, SW_T_LOCK, 0, 0);
+    if (!strcmp(name, "Double")) return SW_TYPE_DOUBLE;
     if (!strcmp(name, "UInt64")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
@@ -462,6 +463,10 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
     if (wt->kind == SW_T_SET && v.array_literal) return sw_make_set(p, want, v, line);
+    if (want == SW_TYPE_DOUBLE && v.type == SW_TYPE_INT && v.integer_literal) {
+        uint16_t fp = sw_node(OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0, v.w[0], WIRE_NONE, WIRE_NONE, 0);
+        return (SwVal){.type = want, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
+    }
     if (wt->kind == SW_T_UINT64 && v.type == SW_TYPE_INT && v.integer_literal) {
         v.type = want;
         return v;
@@ -923,6 +928,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     if (t < 0) { snprintf(out, cap, "Unknown"); return; }
     SwType *ty = &p->types[t];
     if (ty->kind == SW_T_INT) snprintf(out, cap, "Int");
+    else if (ty->kind == SW_T_DOUBLE) snprintf(out, cap, "Double");
     else if (ty->kind == SW_T_UINT64) snprintf(out, cap, "UInt64");
     else if (ty->kind == SW_T_BOOL) snprintf(out, cap, "Bool");
     else if (ty->kind == SW_T_STRING) snprintf(out, cap, "String");

@@ -15,7 +15,7 @@
 #include <string.h>
 
 
-typedef enum { SW_EOF, SW_ID, SW_INT, SW_STR, SW_SYM, SW_REGEX } SwKind;
+typedef enum { SW_EOF, SW_ID, SW_INT, SW_DOUBLE, SW_STR, SW_SYM, SW_REGEX } SwKind;
 
 
 typedef struct {
@@ -45,6 +45,7 @@ typedef struct {
     const SwSkip *skips;
     int nskips;
     int *string_limit;
+    int directive;
     const char *src;
     int pos, line;
     SwToken t;
@@ -61,12 +62,12 @@ typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING, SW_T_REGEX,
     SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_DICT, SW_T_VALUES,
-    SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_DATA, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK
+    SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_DATA, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_DOUBLE
 } SwTKind;
 
 
 enum { SW_TYPE_INT = SW_SWIFT_TYPE_INT, SW_TYPE_BOOL = SW_SWIFT_TYPE_BOOL,
-       SW_TYPE_STRING = SW_SWIFT_TYPE_STRING };
+       SW_TYPE_STRING = SW_SWIFT_TYPE_STRING, SW_TYPE_DOUBLE = 3 };
 
 
 typedef struct {
@@ -665,6 +666,7 @@ int sw_type_has_param(SwiftParser *p, int type);
 SwVal sw_optional_none(SwiftParser *p, int want, int line);
 SwVal sw_dot_none_value(SwiftParser *p, int want, int line);
 SwVal sw_convert_some(SwiftParser *p, SwVal v, int want, int line);
+uint16_t sw_double_bits(SwiftParser *p, uint16_t wire, int to_float);
 SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line);
 int sw_is_id_start(char c);
 int sw_is_id(char c);

@@ -724,6 +724,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
     if (value.n != want)
         sw_die(line, "print value has the wrong shape");
     SwType *t = &p->types[type];
+    if (type == SW_TYPE_DOUBLE) sw_die(line, "printing Double is unsupported");
     if (t->kind == SW_T_INT || t->kind == SW_T_UINT64) {
         sw_emit_printf(p, "", t->kind == SW_T_UINT64 ? "%llu" : "%lld", value.w[0]);
         return;

@@ -176,7 +176,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     int minus = sw_accept_sym(p, "-");
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
-    if (literal.kind == SW_INT) {
+    if (literal.kind == SW_DOUBLE) {
+        type = SW_TYPE_DOUBLE;
+        if (minus) literal.value ^= INT64_MIN;
+    } else if (literal.kind == SW_INT) {
         if (annotation >= 0 && p->types[annotation].kind == SW_T_UINT64 && !minus)
             type = annotation;
         if (minus) literal.value = -literal.value;
@@ -495,7 +498,9 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
     }
     SwToken token = p->lex.t;
     int inferred = -1;
-    if (token.kind == SW_INT) {
+    if (token.kind == SW_DOUBLE) {
+        inferred = SW_TYPE_DOUBLE;
+    } else if (token.kind == SW_INT) {
         inferred = type >= 0 && p->types[type].kind == SW_T_UINT64 ? type : SW_TYPE_INT;
     } else if (token.kind == SW_STR && !token.interp) {
         inferred = SW_TYPE_STRING;

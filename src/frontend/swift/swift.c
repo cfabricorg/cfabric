@@ -41,7 +41,8 @@ void swift_compile_pipeline(const char *source, const char *path) {
     p.types[SW_TYPE_INT] = (SwType){SW_T_INT, 0, 0};
     p.types[SW_TYPE_BOOL] = (SwType){SW_T_BOOL, 0, 0};
     p.types[SW_TYPE_STRING] = (SwType){SW_T_STRING, 0, 0};
-    p.type_count = 3;
+    p.types[SW_TYPE_DOUBLE] = (SwType){SW_T_DOUBLE, 0, 0};
+    p.type_count = 4;
 
     p.main_core = g_cf.core_count++;
     IPCore *main = &g_cf.cores[p.main_core];

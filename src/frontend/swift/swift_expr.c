@@ -928,7 +928,7 @@ uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
         sw_die(line, "%s cannot use an array value", where);
     if (sw_is_optional(p, v.type))
         sw_die(line, "%s cannot use an optional value; unwrap it with ! or ??", where);
-    if (sw_is_bool(p, v.type))
+    if (sw_is_bool(p, v.type) || v.type == SW_TYPE_DOUBLE)
         sw_die(line, "%s requires an Int value", where);
     return v.w[0];
 }
@@ -1379,6 +1379,16 @@ static uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes) {
     return sw_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
 }
 
+/* Swift calls, locals and aggregates carry untyped 64-bit words. Change
+ * register classes via a private stack slot without numeric conversion. */
+uint16_t sw_double_bits(SwiftParser *p, uint16_t wire, int to_float) {
+    uint16_t addr = sw_stack_buffer(p, 8);
+    sw_node(OP_MEM_ST, to_float ? 0 : FLAG_FLOAT, to_float ? MEM_I64 : MEM_F64,
+            addr, WIRE_NONE, wire, 0);
+    return sw_node(OP_MEM_LD, to_float ? FLAG_FLOAT : 0, to_float ? MEM_F64 : MEM_I64,
+                   addr, WIRE_NONE, WIRE_NONE, 0);
+}
+
 static SwVal sw_make_uuid(SwiftParser *p, int line) {
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
     uint16_t addr = sw_stack_buffer(p, 16);
@@ -1586,6 +1596,10 @@ SwVal sw_primary(SwiftParser *p) {
         tok.kind = SW_INT;
         tok.value = INT64_MAX;
     }
+    if (tok.kind == SW_DOUBLE) {
+        sw_next(&p->lex);
+        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_const(tok.value)}};
+    }
     if (tok.kind == SW_INT) {
         sw_next(&p->lex);
         SwVal v;
@@ -1785,6 +1799,16 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal lock = {.type = sw_type_intern(p, SW_T_LOCK, 0, 0), .n = 1};
             lock.w[0] = sw_alloc_words(p, 1, "NSLock", line);
             return lock;
+        }
+        if (!strcmp(tok.text, "Double") && !sw_find_var(p, "Double") && sw_accept_sym(p, "(")) {
+            SwVal arg = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (arg.type == SW_TYPE_DOUBLE) return arg;
+            int uns = arg.type >= 0 && p->types[arg.type].kind == SW_T_UINT64;
+            if (!uns && arg.type != SW_TYPE_INT) sw_die(line, "Double requires a numeric value");
+            uint16_t fp = sw_node(uns ? OP_UTOF : OP_ITOF, FLAG_PURE | FLAG_FLOAT, 0,
+                                  arg.w[0], WIRE_NONE, WIRE_NONE, 0);
+            return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, fp, 0)}};
         }
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
@@ -2590,6 +2614,11 @@ SwVal sw_unary(SwiftParser *p) {
         int line = p->lex.t.line;
         sw_next(&p->lex);
         SwVal value = sw_unary(p);
+        if (value.type == SW_TYPE_DOUBLE) {
+            value.w[0] = sw_node(OP_XOR, FLAG_PURE, 0, value.w[0], sw_const(INT64_MIN), WIRE_NONE, 0);
+            sw_nest_leave(p);
+            return value;
+        }
         uint16_t w = sw_int_wire(p, value, "unary '-'", line);
         uint16_t zero = sw_const(0);
         memset(&r, 0, sizeof(r));
@@ -2790,6 +2819,11 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         if (!left_time || !right_time || (!is_order && !is_eq))
             sw_die(line, "unsupported ContinuousClock.Instant operation");
     }
+    int fp = left.type == SW_TYPE_DOUBLE || right.type == SW_TYPE_DOUBLE;
+    if (fp) {
+        left = sw_convert(p, left, SW_TYPE_DOUBLE, line);
+        right = sw_convert(p, right, SW_TYPE_DOUBLE, line);
+    }
     int unsigned_type = -1;
     if (left.type >= 0 && p->types[left.type].kind == SW_T_UINT64) unsigned_type = left.type;
     if (right.type >= 0 && p->types[right.type].kind == SW_T_UINT64) unsigned_type = right.type;
@@ -2798,7 +2832,16 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         right = sw_convert(p, right, unsigned_type, line);
     }
     uint16_t lw, rw;
-    if (is_arith) {
+    if (fp) {
+        lw = sw_double_bits(p, left.w[0], 1);
+        rw = sw_double_bits(p, right.w[0], 1);
+        if (is_arith) {
+            if (*op == '%') sw_die(line, "Double does not support remainder with %%");
+            int code = *op == '+' ? OP_FADD : *op == '-' ? OP_FSUB : *op == '*' ? OP_FMUL : OP_FDIV;
+            uint16_t result = sw_node(code, FLAG_PURE | FLAG_FLOAT, 0, lw, rw, WIRE_NONE, 0);
+            return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, result, 0)}};
+        }
+    } else if (is_arith) {
         lw = sw_int_wire(p, left, op, line);
         rw = sw_int_wire(p, right, op, line);
     } else {
@@ -2833,7 +2876,7 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
             else if (cc == CC_GT) cc = CC_HI;
             else cc = CC_HS;
         }
-        r.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
+        r.w[0] = sw_node(fp ? OP_FCMP : OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
     }
     return r;
 }

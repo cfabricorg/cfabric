@@ -1218,6 +1218,11 @@ SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from,
  * are present and the payloads compare equal recursively. */
 uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
                                     int line) {
+    if (type == SW_TYPE_DOUBLE) {
+        uint16_t lhs = sw_double_bits(p, a.w[0], 1);
+        uint16_t rhs = sw_double_bits(p, b.w[0], 1);
+        return sw_node(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, lhs, rhs, WIRE_NONE, 0);
+    }
     if (sw_is_optional(p, type)) {
         int inner = p->types[type].inner;
         int n = sw_type_nvals(p, inner);

@@ -461,6 +461,40 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_double_arithmetic():
+    source = """enum Policy {
+    static let minimumShare = 0.3
+}
+func share(_ n: Int, _ total: Int) -> Double {
+    return Double(n) / Double(total)
+}
+func meets(_ n: Int, _ total: Int) -> Bool {
+    return total == 0 || share(n, total) >= Policy.minimumShare
+}
+print(meets(29, 100))
+print(meets(3, 10))
+print(meets(31, 100))
+print(meets(0, 0))
+let ratio = share(1, 4)
+print(ratio == 2.5e-1)
+print(-ratio * 2 + 1.5 == 1)
+print(0.0 == -0.0)
+let zero = share(0, 1)
+let nan = zero / zero
+print(nan == nan)
+print(nan != nan)
+print(nan < 0.1)
+print(nan <= 0.1)
+print(nan >= 0.1)
+print(nan > 0.1)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == 'false\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\nfalse\nfalse\nfalse\n', (r.stdout, r.stderr)
+    for bad in ["print(1.0 % 2.0)", "let n = 1; print(0.5 < n)", "let x = 1e+"]:
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode != 0, bad
+
+
 def check_multiline_strings():
     source = r'''enum Prompts {
     static let template = """
@@ -1508,6 +1542,7 @@ def run_fast_tier(s2_cases):
     check_dictionary_layout()
     check_dictionaries()
     check_unicode_strings()
+    check_double_arithmetic()
     check_multiline_strings()
     check_json_encoder()
     check_trimming()
