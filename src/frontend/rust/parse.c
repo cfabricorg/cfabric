@@ -2970,6 +2970,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     RsBlockFn *outer = s_block_fns;
     collect_block_fns(*p);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        if (match(p, RS_TOK_SEMI)) continue;
         RsAttr *attrs = NULL;
         if (cur(p)->kind == RS_TOK_HASH) {
             int stmt_enabled = 1;
