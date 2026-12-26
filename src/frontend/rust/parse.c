@@ -3294,6 +3294,11 @@ static RsAttr *parse_attrs(RsParser *p, int *out_enabled) {
             continue;
         }
         int skip_attr = (out_enabled && !*out_enabled) ||
+            /* Release-channel metadata on upstream library items. */
+            mg_text_eq(id.text, id.text_len, "stable") ||
+            mg_text_eq(id.text, id.text_len, "unstable") ||
+            mg_text_eq(id.text, id.text_len, "rustc_const_stable") ||
+            mg_text_eq(id.text, id.text_len, "rustc_const_unstable") ||
             (id.text_len == 3 && memcmp(id.text, "doc", 3) == 0) ||
             (id.text_len == 6 && memcmp(id.text, "inline", 6) == 0) ||
             (id.text_len == 5 && memcmp(id.text, "allow", 5) == 0) ||

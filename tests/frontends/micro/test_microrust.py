@@ -2245,6 +2245,13 @@ def test_cfg_select():
 
 def test_const_impl():
     run_rs("""
+        #![stable(feature = "core", since = "1.6.0")]
+        #[unstable(feature = "internal", issue = "none")]
+        #[rustc_const_stable(feature = "answer", since = "1.0.0")]
+        const fn answer() -> i32 { 42 }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
         #[cfg(target_pointer_width = "64")]
         const WIDTH: usize = 8;
         #[cfg(target_pointer_width = "32")]
