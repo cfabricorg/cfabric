@@ -210,6 +210,9 @@ to wait for a complete batch. The requested batch size must fit the
 queue limit when one is set. Set `$q->limit() = 2;` to make
 producers wait when two or more items are pending. A batch that starts
 below the limit enters together. A zero limit removes the bound.
+`$q->end()` wakes waiting consumers. They can drain any remaining items,
+including a final partial batch, then receive `undef` without waiting.
+Enqueuing after `end()` is an error.
 A queue can carry another queue created by the same thread, so a worker
 can receive a job and its reply queue in one operation. Drain bounded
 queues before joining their producers. For example, a producer can send

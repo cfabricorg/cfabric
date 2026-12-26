@@ -342,6 +342,8 @@ if (scalar @batch) {
         }
         $i++;
     }
+    # Let idle workers exit while the reader drains the final results.
+    if ($i == scalar @batch) { $work->end(); }
     my @workers;
     while (scalar @workers < $jobs) {
         my $worker = threads->create("run_worker", $pattern, $count, $numbers, $work, $done);
@@ -358,12 +360,12 @@ if (scalar @batch) {
             if ($i < scalar @batch) {
                 $work->enqueue($stream, $batch[$i]);
                 $i++;
+                if ($i == scalar @batch) { $work->end(); }
             }
             $slot++;
             if ($slot == $window) { $slot = 0; }
         }
     }
-    for my $worker (@workers) { $work->enqueue(undef, undef); }
     for my $worker (@workers) {
         if (!$worker->join()) { die "Search worker failed\n"; }
     }

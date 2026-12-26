@@ -320,6 +320,8 @@ static const char *mpl_method(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("dequeue(%s,0,1,%d)", mpl_value(d, e->a), MPL_IS(e->text, "dequeue"));
         if (!e->nargs && MPL_IS(e->text, "limit"))
             return mpl_fmt("queue_limit(%s,0,0)", mpl_value(d, e->a));
+        if (!e->nargs && MPL_IS(e->text, "end"))
+            return mpl_fmt("queue_end(%s)", mpl_value(d, e->a));
         if (create || MPL_IS(e->text, "enqueue")) {
             if (create && !e->nargs) return "new_queue()";
             unsigned k = d->serial++;

@@ -1157,6 +1157,7 @@ typedef struct Queue {
     pthread_mutex_t lock;
     pthread_cond_t changed;
     size_t count, waiters, request;
+    int ended;
     V limit;
     void *owner;
     Item *head, *tail;
@@ -1187,6 +1188,13 @@ static void queue_unlock(Queue *q) {
     if (q->waiters) pthread_cond_broadcast(&q->changed);
     pthread_mutex_unlock(&q->lock);
 }
+static V queue_end(V id) {
+    Queue *q = queue_ref(id);
+    pthread_mutex_lock(&q->lock);
+    q->ended = 1;
+    queue_unlock(q);
+    return 0;
+}
 static V queue_limit(V id, V value, int set) {
     Queue *q = queue_ref(id);
     pthread_mutex_lock(&q->lock);
@@ -1203,7 +1211,8 @@ static void queue_send(Queue *q, Item *first, Item *last, size_t n, Page *owned)
     pthread_mutex_lock(&q->lock);
     /* A batch admitted below the limit enters atomically, even when it
      * crosses the limit. Waiting never holds up a consumer. */
-    while (q->limit > 1 && q->count >= (size_t)(q->limit >> 1)) queue_wait(q, 0);
+    while (!q->ended && q->limit > 1 && q->count >= (size_t)(q->limit >> 1)) queue_wait(q, 0);
+    if (q->ended) { fprintf(stderr, "cannot enqueue after end\n"); exit(2); }
     while (owned) {
         Page *page = owned;
         owned = page->prev;
@@ -1270,7 +1279,8 @@ static Item *queue_pop(V id, size_t n, int wait) {
             fprintf(stderr, "dequeue count exceeds queue limit\n");
             exit(2);
         }
-        if (q->count >= n) break;
+        /* An ended queue yields a final partial batch, then undef. */
+        if (q->count >= n || q->ended) break;
         queue_wait(q, n);
     }
     Item *first = q->head, *last = 0;
@@ -1302,6 +1312,7 @@ static V dequeue(V id, V *dest, size_t n, int wait) {
 /* Only a lexical consumed by print alone may bypass the consumer arena. */
 static int print_queued(V id) {
     Item *item = queue_pop(id, 1, 1);
+    if (!item) return 0;
     int more = truth(item->value);
     if (more) output(stdout, item->value);
     if (!MPL_NO_FREE) free(item);

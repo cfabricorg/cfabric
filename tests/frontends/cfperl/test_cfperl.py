@@ -832,6 +832,30 @@ def check(tmp):
         $q->limit() = 1;
         my ($a, $b) = $q->dequeue(2);
     """, "", want_code=2)
+    run("thread_queue_end", r"""
+        use threads;
+        use Thread::Queue;
+        sub send {
+            my ($q) = @_;
+            $q->enqueue("foo", "bar");
+            $q->end();
+            return 1;
+        }
+        my $q = Thread::Queue->new();
+        my $producer = threads->create("send", $q);
+        my ($a, $b, $c) = $q->dequeue(3);
+        print $a, $b, defined($c), defined($q->dequeue()), $producer->join();
+        my $out = Thread::Queue->new("x", "y");
+        $out->end();
+        while (my $s = $out->dequeue()) { print $s; }
+    """, "foobar001xy")
+    run("thread_queue_closed", r"""
+        use threads;
+        use Thread::Queue;
+        my $q = Thread::Queue->new();
+        $q->end();
+        $q->enqueue(1);
+    """, "", want_code=2)
     run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
     run("thread_append", r"""
         use threads;
