@@ -1,4 +1,5 @@
 #include "native.h"
+#include "fmt.h"
 #include "cfpkg.h"
 #include "commands.h"
 #include "feature_query.h"
@@ -26,6 +27,7 @@ static void print_help(FILE *out) {
           "  tasks            List native build tasks\n"
           "  clean            Remove the package's target directory\n"
           "  tree             Show the dependency tree\n"
+          "  fmt              Format source files or check their formatting\n"
           "  features         Inspect package features and their activation\n"
           "  metadata         Print package metadata as JSON\n"
           "  add              Add a path dependency to cfabric.toml\n"
@@ -121,6 +123,7 @@ int main(int argc, char **argv) {
             return cfpkg_cmd_test(sub_argc, sub_argv, argv[0]);
         if (!strcmp(cmd, "clean")) return cfpkg_cmd_clean(sub_argc, sub_argv);
         if (!strcmp(cmd, "tree")) return cfpkg_cmd_tree(sub_argc, sub_argv);
+        if (!strcmp(cmd, "fmt")) return cfpkg_cmd_fmt(sub_argc, sub_argv);
         if (!strcmp(cmd, "features")) return cfpkg_cmd_features(sub_argc, sub_argv, 0);
         if (!strcmp(cmd, "metadata"))
             return cfpkg_cmd_metadata(sub_argc, sub_argv);
@@ -156,6 +159,7 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && (!strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")) &&
         native_help(arg)) return 0;
+    if (!strcmp(arg, "fmt")) return cfpkg_cmd_fmt(argc, argv);
     int native = cfpkg_native(argc, argv, arg);
     if (native >= 0) return native;
     if (!strcmp(arg, "task") || !strcmp(arg, "tasks") || !strcmp(arg, "uninstall")) {

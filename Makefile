@@ -172,6 +172,7 @@ TARGET   := cfabric
 CFPKG_TARGET    := cfpkg
 CFPKG_CFLAGS    ?= -O2 -Wall -Wextra -Werror -std=c99 -Itools/cfpkg
 CFPKG_SRCS      := tools/cfpkg/native.c tools/cfpkg/graph.c tools/cfpkg/features.c \
+                   tools/cfpkg/fmt.c \
                    tools/cfpkg/main.c tools/cfpkg/commands.c \
                    tools/cfpkg/manifest.c tools/cfpkg/util.c \
                    tools/cfpkg/sha256.c tools/cfpkg/toml.c \
@@ -180,6 +181,7 @@ CFPKG_SRCS      := tools/cfpkg/native.c tools/cfpkg/graph.c tools/cfpkg/features
                    tools/cfpkg/import_cargo.c tools/cfpkg/import_pyproject.c \
                    tools/cfpkg/import_requirements.c tools/cfpkg/import_swiftpm.c src/lsp/json.c
 CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h tools/cfpkg/feature_query.h \
+                   tools/cfpkg/fmt.h \
                    tools/cfpkg/cfpkg.h tools/cfpkg/commands.h \
                    tools/cfpkg/manifest.h tools/cfpkg/util.h \
                    tools/cfpkg/sha256.h tools/cfpkg/toml.h \
