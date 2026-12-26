@@ -253,6 +253,8 @@ typedef struct {
     int field_types[SW_MAX_FIELDS];
     int field_off[SW_MAX_FIELDS];
     int total_nvals;
+    char raw[SW_MAX_STRING + 1];
+    int raw_len;
 } SwEnumCase;
 
 
@@ -262,6 +264,7 @@ typedef struct {
     int ncases;
     int has_payload;
     int payload_nvals;
+    int string_raw, coding_key, codable;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
@@ -714,6 +717,7 @@ SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m, int mi, SwVal
 uint16_t sw_bool_wire(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_cond(SwiftParser *p, SwVal v, int line);
 int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line);
+SwVal sw_enum_raw_string(SwiftParser *p, SwVal value, int line);
 SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line);
 uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index, const char *what, int line);
 void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t start, uint16_t count, int line);

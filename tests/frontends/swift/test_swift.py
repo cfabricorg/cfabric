@@ -405,6 +405,30 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_string_enums():
+    source = """enum Detail: String, Codable, Sendable {
+    case automatic = "auto", low, high
+}
+func describe(_ d: Detail) -> String { d.rawValue }
+print(describe(Detail.automatic))
+print(describe(Detail.high))
+print(Detail(rawValue: "low") == Detail.low)
+print(Detail(rawValue: "automatic") == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "auto\nhigh\ntrue\ntrue\n", (r.stdout, r.stderr)
+    for invalid in ['enum E: String { case a, b = "a" }', 'enum E: String { case x(Int) }']:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0, invalid
+    if sys.platform == "darwin":
+        r = compiler("--lang=swift", "-e", "import Foundation\n" + source + """
+let data = try JSONEncoder().encode(Detail.automatic)
+for byte in data { print(byte) }
+""")
+        assert r.returncode == 0, r.stderr
+        assert bytes(map(int, r.stdout.splitlines()[4:])) == b'"auto"'
+
+
 def check_zip_predicates():
     r = compiler("--lang=swift", "-e", """struct Message: Equatable { let id: Int; let text: String }
 struct Chat {
@@ -846,6 +870,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_string_enums()
     check_zip_predicates()
     check_observers()
     check_structs()

@@ -979,6 +979,47 @@ int sw_enum_case_index(SwiftParser *p, SwEnum *en, const char *name, int line) {
 
 
 
+SwVal sw_enum_raw_string(SwiftParser *p, SwVal value, int line) {
+    SwEnum *en = &p->enums[p->types[value.type].ref];
+    SwVal result = {.type = SW_TYPE_STRING, .n = 2};
+    if (!en->ncases) sw_die(line, "raw enum has no cases");
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        SwVal text = sw_string_value(p, ec->raw, ec->raw_len, line);
+        if (!i) result = text;
+        else {
+            uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                                     value.w[0], sw_const(ec->value), WIRE_NONE, 0);
+            for (int j = 0; j < 2; j++)
+                result.w[j] = sw_node(OP_MUX, FLAG_PURE, 0, text.w[j], result.w[j], match, 0);
+        }
+    }
+    return result;
+}
+
+static SwVal sw_raw_enum_init(SwiftParser *p, SwEnum *en, int line) {
+    sw_expect_sym(p, "(");
+    int integer = en->coding_key && !strcmp(p->lex.t.text, "intValue");
+    if (p->lex.t.kind != SW_ID || (strcmp(p->lex.t.text, "rawValue") &&
+        !(en->coding_key && !strcmp(p->lex.t.text, "stringValue")) && !integer))
+        sw_die(line, "expected rawValue: for enum initializer");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwVal key = sw_convert(p, sw_expr(p, 1), integer ? SW_TYPE_INT : SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    int type = sw_type_intern(p, SW_T_OPTIONAL, 0, en->type_id);
+    SwVal result = sw_optional_none(p, type, line);
+    if (integer) return result;
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        SwVal text = sw_string_value(p, ec->raw, ec->raw_len, line);
+        uint16_t match = sw_string_compare(p, key, text, "==", line).w[0];
+        result.w[0] = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, result.w[0], match, WIRE_NONE, 0);
+        result.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(ec->value), result.w[1], match, 0);
+    }
+    return result;
+}
+
 SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line) {
     SwEnumCase *ec = &en->cases[ci];
     SwVal v;
@@ -1715,6 +1756,10 @@ SwVal sw_primary(SwiftParser *p) {
                 return sw_enum_value(p, en, ci, member.line);
             }
         }
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+            SwEnum *raw = sw_enum_find(p, tok.text);
+            if (raw && raw->string_raw) return sw_raw_enum_init(p, raw, line);
+        }
         /* Actor initializer: Counter(1) */
         SwActor *ctor_actor = sw_actor_find(p, tok.text);
         if (ctor_actor && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
@@ -2236,6 +2281,15 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (sw_is_enum(p, v.type)) {
             SwEnum *en = &p->enums[p->types[v.type].ref];
+            if (en->string_raw && (!strcmp(field, "rawValue") ||
+                (en->coding_key && !strcmp(field, "stringValue")))) {
+                v = sw_enum_raw_string(p, v, line);
+                continue;
+            }
+            if (en->coding_key && !strcmp(field, "intValue")) {
+                v = sw_optional_none(p, sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), line);
+                continue;
+            }
             int mi = sw_enum_method_index(en, field);
             if (mi >= 0 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "<") && en->methods[mi].is_generic)

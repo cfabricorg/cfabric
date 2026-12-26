@@ -18,7 +18,14 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
         int derived = !strcmp(pname, "Equatable") || !strcmp(pname, "Codable");
-        if (derived && strcmp(kind, "struct") && strcmp(kind, "protocol"))
+        SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
+        int raw = en && en->string_raw;
+        if (raw && !strcmp(pname, "CodingKey")) {
+            en->coding_key = 1;
+            derived = 1;
+        }
+        if (raw && !strcmp(pname, "Codable")) en->codable = 1;
+        if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol"))
             sw_die(pline, "%s synthesis requires a struct", pname);
         SwProtocol *pr = sw_protocol_find(p, pname);
         if (!pr) {
@@ -173,8 +180,14 @@ void sw_enum_def(SwiftParser *p) {
     snprintf(en->name, sizeof(en->name), "%s", ename);
     en->type_id = sw_type_intern(p, SW_T_ENUM, p->enum_count, 0);
     p->enum_count++;
-    if (sw_accept_sym(p, ":"))
-        sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
+    if (sw_accept_sym(p, ":")) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "String")) {
+            en->string_raw = 1;
+            sw_next(&p->lex);
+        }
+        if (!en->string_raw || sw_accept_sym(p, ","))
+            sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
+    }
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
@@ -245,7 +258,24 @@ void sw_enum_def(SwiftParser *p) {
             memset(ec, 0, sizeof(*ec));
             ec->value = en->ncases;
             snprintf(ec->name, sizeof(ec->name), "%s", cname);
+            if (en->string_raw) {
+                if (sw_accept_sym(p, "=")) {
+                    if (p->lex.t.kind != SW_STR || p->lex.t.interp)
+                        sw_die(cline, "expected a string literal as the raw value");
+                    ec->raw_len = (int)p->lex.t.value;
+                    memcpy(ec->raw, p->lex.t.text, ec->raw_len);
+                    sw_next(&p->lex);
+                } else {
+                    ec->raw_len = (int)strlen(cname);
+                    strcpy(ec->raw, cname);
+                }
+                for (int i = 0; i < en->ncases; i++)
+                    if (ec->raw_len == en->cases[i].raw_len &&
+                        !memcmp(ec->raw, en->cases[i].raw, ec->raw_len))
+                        sw_die(cline, "duplicate enum raw value");
+            }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
+                if (en->string_raw) sw_die(cline, "raw enum cases cannot have payloads");
                 sw_next(&p->lex);
                 while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {
                     if (ec->nfields == SW_MAX_FIELDS)
@@ -297,6 +327,10 @@ static int sw_derivable_field(SwiftParser *p, int type, int coding) {
     switch (p->types[type].kind) {
     case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
     case SW_T_UUID: case SW_T_ARRAY: return 1;
+    case SW_T_ENUM: {
+        SwEnum *en = &p->enums[p->types[type].ref];
+        return coding ? en->codable : en->string_raw;
+    }
     case SW_T_VALUE_ARRAY: return sw_derivable_field(p, p->types[type].inner, coding);
     case SW_T_STRUCT: {
         SwStruct *nested = &p->structs[p->types[type].ref];
@@ -892,7 +926,7 @@ void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++)
         sw_expand_protocols(p, p->classes[i].protos, &p->classes[i].nproto, 0);
     for (int i = 0; i < p->enum_count; i++)
-        sw_expand_protocols(p, p->enums[i].protos, &p->enums[i].nproto, 0);
+        sw_expand_protocols(p, p->enums[i].protos, &p->enums[i].nproto, p->enums[i].string_raw);
     for (int i = 0; i < p->gen_type_count; i++)
         sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, 0);
 }

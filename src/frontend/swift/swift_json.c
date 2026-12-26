@@ -8,6 +8,14 @@ static int json_capacity(SwiftParser *p, int type, uint16_t *words, uint16_t *ch
     case SW_T_STRING:
         *chars = sw_node(OP_ADD, FLAG_PURE, 0, *chars, words[1], WIRE_NONE, 0);
         return 2;
+    case SW_T_ENUM: {
+        SwEnum *en = &p->enums[t.ref];
+        if (!en->codable) sw_die(line, "JSONEncoder requires a Codable string enum");
+        int longest = 0;
+        for (int i = 0; i < en->ncases; i++)
+            if (en->cases[i].raw_len > longest) longest = en->cases[i].raw_len;
+        return 2 + longest * 6;
+    }
     case SW_T_INT: return 20;
     case SW_T_UUID: return 38;
     case SW_T_BOOL: return 5;
@@ -96,6 +104,10 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
             json_write(p, data, field, line);
         }
         json_text(p, data, "}", line);
+        return;
+    }
+    if (t.kind == SW_T_ENUM) {
+        json_string(p, data, sw_enum_raw_string(p, v, line), line);
         return;
     }
     if (t.kind == SW_T_STRING) {
