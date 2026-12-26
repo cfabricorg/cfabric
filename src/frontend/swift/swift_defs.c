@@ -150,6 +150,32 @@ static int sw_task_local_decl(SwiftParser *p, int owner, int declare) {
     return 1;
 }
 
+/* Validate at declaration and replay on use. Only the declaring type's
+ * constants are visible here, regardless of locals at the use site. */
+int sw_static_strings(SwiftParser *p, int owner, SwToken *items) {
+    int n = 0;
+    sw_next(&p->lex);
+    while (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "]")) {
+        SwToken value = p->lex.t;
+        if (n == SW_MAX_ARRAY) sw_die(value.line, "too many static array elements");
+        if (value.kind == SW_ID) {
+            SwStaticLet *ref = sw_static_let(p, owner, value.text);
+            if (!ref || ref->task_local || ref->type != SW_TYPE_STRING)
+                sw_die(value.line, "expected a static String constant");
+            value = ref->literal;
+        }
+        if (value.kind != SW_STR || value.interp)
+            sw_die(value.line, "expected a constant String array element");
+        if (items) items[n] = value;
+        n++;
+        sw_next(&p->lex);
+        if (!sw_accept_sym(p, ",")) break;
+    }
+    if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "]"))
+        sw_die(p->lex.t.line, "expected ']' after static array");
+    return n;
+}
+
 /* Static constants have no instance offsets or initializer parameters. */
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
@@ -176,7 +202,14 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     int minus = sw_accept_sym(p, "-");
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
-    if (literal.kind == SW_DOUBLE) {
+    if (!minus && literal.kind == SW_SYM && !strcmp(literal.text, "[")) {
+        type = sw_array_type(p, SW_TYPE_STRING, literal.line);
+        literal.kind = SW_STATIC_STRINGS;
+        literal.value = owner;
+        literal.raw_pos = p->lex.pos;
+        if (!sw_static_strings(p, owner, NULL) && annotation < 0)
+            sw_die(literal.line, "empty static array requires a type");
+    } else if (literal.kind == SW_DOUBLE) {
         type = SW_TYPE_DOUBLE;
         if (minus) literal.value ^= INT64_MIN;
     } else if (literal.kind == SW_INT) {

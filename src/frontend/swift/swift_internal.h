@@ -15,7 +15,7 @@
 #include <string.h>
 
 
-typedef enum { SW_EOF, SW_ID, SW_INT, SW_DOUBLE, SW_STR, SW_SYM, SW_REGEX } SwKind;
+typedef enum { SW_EOF, SW_ID, SW_INT, SW_DOUBLE, SW_STATIC_STRINGS, SW_STR, SW_SYM, SW_REGEX } SwKind;
 
 
 typedef struct {
@@ -884,6 +884,7 @@ void sw_actor_def(SwiftParser *p);
 void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
 void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);
+int sw_static_strings(SwiftParser *p, int owner, SwToken *items);
 SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
 void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);

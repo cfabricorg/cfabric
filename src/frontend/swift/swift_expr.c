@@ -131,6 +131,23 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
 
 static SwVal sw_make_uuid(SwiftParser *p, int line);
 
+static SwVal sw_string_array_constant(SwiftParser *p, int type, const SwToken *token, int line) {
+    SwLexer saved = p->lex;
+    p->lex.pos = token->raw_pos;
+    p->lex.line = token->line;
+    SwToken items[SW_MAX_ARRAY];
+    int n = sw_static_strings(p, (int)token->value, items);
+    p->lex = saved;
+    uint16_t base = n ? sw_field_arena_alloc_words(p, sw_const(2 * n), line) : sw_const(0);
+    for (int i = 0; i < n; i++) {
+        SwVal value = sw_literal_value(p, &items[i], line);
+        for (int j = 0; j < 2; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE,
+                    value.w[j], (2 * i + j) * 8);
+    }
+    return (SwVal){.type = type, .n = 2, .w = {base, sw_const(n)}};
+}
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
     if (sw_is_class(p, type)) {
         SwVal args[16];
@@ -140,6 +157,8 @@ static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line
     if (sw_is_optional(p, type)) return sw_optional_none(p, type, line);
     if (sw_is_string(p, type))
         return sw_literal_value(p, token, line);
+    if (token->kind == SW_STATIC_STRINGS)
+        return sw_string_array_constant(p, type, token, line);
     if (token->kind == SW_SYM)
         return sw_convert(p, (SwVal){.type = SW_TYPE_EMPTY_ARRAY, .n = 2,
                           .w = {sw_const(0), sw_const(0)}}, type, line);
@@ -1583,6 +1602,8 @@ static SwVal sw_duration(SwiftParser *p, int line) {
 
 static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->task_local) return sw_task_value(p, item, 0, line);
+    if (item->literal.kind == SW_STATIC_STRINGS)
+        return sw_string_array_constant(p, item->type, &item->literal, line);
     if (item->type == SW_TYPE_STRING)
         return sw_literal_value(p, &item->literal, line);
     return (SwVal){.type = item->type, .n = 1, .w = {sw_const(item->literal.value)}};

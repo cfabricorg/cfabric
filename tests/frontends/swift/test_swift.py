@@ -499,6 +499,27 @@ print(AgentTranscriptEditor.answeringUnansweredToolCallsAgain(1))
     assert r.returncode == 0 and r.stdout == '2\n3\n', (r.stdout, r.stderr)
 
 
+def check_static_strings():
+    source = r"""public enum MaiContextTools {
+  public static let listName = "context_list"
+  public static let recallName = "context_recall"
+  public static let removeName = "context_remove"
+  public static let rewriteName = "context_rewrite"
+  public static let compactName = "context_compact"
+  public static let groupID = "context"
+
+  public static let toolNames = [listName, recallName, removeName, rewriteName, compactName]
+    static let other: [String] = ["hello", listName, "hello"]
+}
+let listName = "shadow"
+print(MaiContextTools.toolNames)
+print(MaiContextTools.other)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == '["context_list", "context_recall", "context_remove", "context_rewrite", "context_compact"]\n["hello", "context_list", "hello"]\n', (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "enum Token { static let names = [missing] }")
+    assert r.returncode != 0 and "expected a static String" in r.stderr, r.stderr
+
 def check_double_arithmetic():
     source = """enum Policy {
     static let minimumShare = 0.3
@@ -1592,6 +1613,7 @@ def run_fast_tier(s2_cases):
     check_unicode_strings()
     check_static_overloads()
     check_static_names()
+    check_static_strings()
     check_double_arithmetic()
     check_long_strings()
     check_multiline_strings()
