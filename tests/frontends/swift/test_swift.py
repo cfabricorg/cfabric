@@ -48,6 +48,15 @@ enum B { case other
 print(B.f(20))""")
     assert r.returncode == 0 and r.stdout == '42\n', (r.stdout, r.stderr)
 
+    r = compiler("--lang=swift", "-e", """func unwrap(_ x: Int?) -> Int {
+    guard let n = x, n > 0 else { return -1 }
+    return n
+}
+print(unwrap(nil))
+print(unwrap(0))
+print(unwrap(42))""")
+    assert r.returncode == 0 and r.stdout == '-1\n-1\n42\n', (r.stdout, r.stderr)
+
 
 def check_conditions():
     source = """#if canImport(FoundationNetworking)

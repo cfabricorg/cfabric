@@ -1143,6 +1143,30 @@ void sw_stmt(SwiftParser *p) {
         sw_emit_return(p, 1, value, tok.line);
         return;
     }
+    if (tok.kind == SW_ID && !strcmp(tok.text, "guard")) {
+        if (p->in_top_level) sw_die(tok.line, "guard requires a function");
+        sw_next(&p->lex);
+        uint32_t fail = cf_new_label(tok.line);
+        uint32_t success = cf_new_label(tok.line);
+        unsigned before = p->var_count;
+        sw_condition_clauses(p, fail);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)success);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)fail);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "else"))
+            sw_die(p->lex.t.line, "expected else after guard conditions");
+        sw_next(&p->lex);
+        sw_expect_sym(p, "{");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "return"))
+            sw_die(p->lex.t.line, "guard else requires a single return statement");
+        /* Bindings are visible only on the success path. */
+        unsigned bound = p->var_count;
+        p->var_count = before;
+        sw_stmt(p);
+        sw_expect_sym(p, "}");
+        p->var_count = bound;
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)success);
+        return;
+    }
     if (tok.kind == SW_ID && !strcmp(tok.text, "if")) {
         sw_next(&p->lex);
         sw_if(p);
