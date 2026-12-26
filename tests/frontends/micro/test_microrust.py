@@ -1711,6 +1711,14 @@ def test_tier22_i128_u128():
 
 
 def test_modules_and_use():
+    run_rs("""
+        mod api {
+            pub fn map() -> i32 { 40 }
+            pub mod map { pub fn extra() -> i32 { 2 } }
+        }
+        use api::map;
+        fn main() -> i32 { map() + map::extra() - 42 }
+    """)
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in {
             "main.rs": "mod user; mod defs; fn main() -> i32 { user::answer() - 42 }",

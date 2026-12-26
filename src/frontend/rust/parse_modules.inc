@@ -251,10 +251,10 @@ static char *mg_mangle_decl(RsModule *mod, int module, const char *name,
     return mangled;
 }
 
-/* Record structs have no value constructor named like the type. */
+/* Neither modules nor record structs introduce a value constructor. */
 static bool mg_distinct_namespaces(int a, int b) {
-    return (a == RS_MG_ITEM_STRUCT && b == RS_MG_ITEM_FN) ||
-           (a == RS_MG_ITEM_FN && b == RS_MG_ITEM_STRUCT);
+    return ((a == RS_MG_ITEM_STRUCT || a == RS_MG_ITEM_MODULE) && b == RS_MG_ITEM_FN) ||
+           ((b == RS_MG_ITEM_STRUCT || b == RS_MG_ITEM_MODULE) && a == RS_MG_ITEM_FN);
 }
 
 static void mg_add_decl(RsModule *mod, int module, const char *name, size_t len,
@@ -1425,7 +1425,7 @@ static void mg_resolve_imports(RsModule *mod) {
                 continue;
             }
             mg_add_import_alias(mod, use, &target, use->alias, use->alias_len);
-            if (target.kind == RS_MG_ITEM_STRUCT) {
+            if (target.kind == RS_MG_ITEM_STRUCT || target.kind == RS_MG_ITEM_MODULE) {
                 RsMgResolved fn;
                 if (mg_lookup_path_kind(use->module, use->segs, use->lens, use->seg_count,
                                         &fn, error, sizeof(error), true) == 1 && fn.kind == RS_MG_ITEM_FN)
