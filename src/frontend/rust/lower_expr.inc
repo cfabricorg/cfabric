@@ -2762,6 +2762,14 @@ static Value call_fn_value(Lower *l, int fid, Type ret, Wire *argv, unsigned n) 
             return convert(l, ret, rv);
         }
     }
+    if (ret.kind == RS_TY_ENUM && ret.id >= 0 &&
+        (size_t)ret.id < l->mod->enum_count &&
+        enum_niche_info(l->mod, &l->mod->enums[ret.id],
+                        NULL, NULL, NULL)) {
+        Wire fr9 = frame(l, ret);
+        store(scalar(RS_TY_PTR), fr9, 0, w);
+        return value(ret, fr9);
+    }
     return value(ret, fp(ret) ? w : narrow(ret, w));
 }
 

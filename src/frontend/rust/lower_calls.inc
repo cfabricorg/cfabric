@@ -1,7 +1,15 @@
 /* Declare every signature before emitting bodies. Split pair arguments into
  * scalar ABI slots. A hidden first argument points at caller-owned storage
  * for multiword results, including recursive calls. */
-static bool indirect_result(Lower *l, Type t) { return pair(t) || record(l, t); }
+static bool indirect_result(Lower *l, Type t) {
+    /* Niche enums return as the bare payload word (their ABI is
+     * the payload pointer itself, e.g. Option<&T> as &T). */
+    if (t.kind == RS_TY_ENUM && t.id >= 0 &&
+        (size_t)t.id < l->mod->enum_count &&
+        enum_niche_info(l->mod, &l->mod->enums[t.id], NULL, NULL, NULL))
+        return false;
+    return pair(t) || record(l, t);
+}
 
 static unsigned declare_function(Lower *l, const RsFn *fn, const char *path) {
     s_cur_fn = fn->name;
@@ -684,6 +692,15 @@ static Value invoke(Lower *l, const RsFn *fn, const RsExpr *recv, const RsExprLi
     for (unsigned ci9 = 0; ci9 < nc9; ci9++) temp_unregister(l, consumed9[ci9]);
     if (dest != WIRE_NONE) return fetch(l, ret, dest, 0);
     if (ret.kind == RS_TY_VOID) return unit();
+    if (ret.kind == RS_TY_ENUM && ret.id >= 0 &&
+        (size_t)ret.id < l->mod->enum_count &&
+        enum_niche_info(l->mod, &l->mod->enums[ret.id],
+                        NULL, NULL, NULL)) {
+        /* Niche enum returned as bare word: materialize its frame. */
+        Wire fr9 = frame(l, ret);
+        store(scalar(RS_TY_PTR), fr9, 0, w);
+        return value(ret, fr9);
+    }
     return value(ret, fp(ret) ? w : narrow(ret, w));
 }
 
@@ -2702,6 +2719,12 @@ static void return_value(Lower *l, Value v) {
     if (l->result != WIRE_NONE) {
         put(l, l->result, 0, v);
         v = unit();
+    } else if (ret.kind == RS_TY_ENUM && ret.id >= 0 &&
+               (size_t)ret.id < l->mod->enum_count &&
+               enum_niche_info(l->mod, &l->mod->enums[ret.id],
+                               NULL, NULL, NULL)) {
+        /* Niche return: the word itself (payload pointer). */
+        v = value(ret, load(scalar(RS_TY_PTR), v.w, 0));
     }
     cleanup(l, 0);
     if (l->panic_jb != WIRE_NONE) {
