@@ -5074,6 +5074,11 @@ static const char *macro_space(const char *p) {
     }
 }
 
+static bool macro_raw_id(const char *p) {
+    return p[0] == 'r' && p[1] == '#' &&
+           (isalpha((unsigned char)p[2]) || p[2] == '_');
+}
+
 static const char *macro_ident_end(const char *p) {
     while (isalnum((unsigned char)*p) || *p == '_') p++;
     return p;
@@ -5267,7 +5272,11 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
         bool token_tree = mg_text_eq(kind, (size_t)(pat - kind), "tt");
         const char *value = arg;
         if (pat < stop) pat = macro_space(pat);
-        if (pat == stop && !repeating &&
+        if (mg_text_eq(kind, (size_t)(pat - kind), "ident")) {
+            if (macro_raw_id(arg)) arg += 2;
+            if (arg >= end || (!isalpha((unsigned char)*arg) && *arg != '_')) return false;
+            arg = macro_ident_end(arg);
+        } else if (pat == stop && !repeating &&
             mg_text_eq(kind, (size_t)(pat - kind), "item")) {
             /* The final item may contain commas in generic headers. */
             arg = end;
@@ -5479,10 +5488,6 @@ static const char *macro_cfg_select(const char *open, bool items, char **out,
     return p + 1;
 }
 
-static bool macro_raw_id(const char *p) {
-    return p[0] == 'r' && p[1] == '#' &&
-           (isalpha((unsigned char)p[2]) || p[2] == '_');
-}
 
 /* Recognize the declaration prefix without consuming ordinary pub items. */
 static const char *macro_decl_name(const char *p) {

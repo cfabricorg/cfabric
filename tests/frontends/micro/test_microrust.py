@@ -1022,6 +1022,13 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! forward {
+            ($name:ident) => { forward!(@impl $name) };
+            (@impl $name:ident) => { 42 };
+        }
+        fn main() -> i32 { forward!(answer) - 42 }
+    """)
+    run_rs("""
         macro_rules! def {
             (#[$attr : meta] $name:ident) => { fn $name() -> i32 { 42 } }
         }
