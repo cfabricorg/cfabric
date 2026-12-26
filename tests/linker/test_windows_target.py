@@ -161,6 +161,7 @@ int c(int x) {return b(x);}
     i386 = build("i386", "weak.obj", source, "-c")
     symbols = run([LLVM_READOBJ, "--symbols", i386]).stdout
     assert re.search(r"Name: _optional\s+Value: 0[^}]*StorageClass: WeakExternal", symbols), symbols
+    assert "Name: real_fn\n" in symbols and "Name: _real_fn" not in symbols
     assert "Search: Alias" in symbols and "Section: IMAGE_SYM_ABSOLUTE" in symbols
 
     def entry(path):

@@ -22,7 +22,7 @@
 typedef struct {
     uint32_t off;        /* code offset in merged code */
     uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern, 4 TLS sym */
-    uint8_t  is_var, call, raw, tls;
+    uint8_t  is_var, call, raw, tls, literal;
     uint32_t target;     /* resolved offset, import index or TLS sym index */
     char    *name;
 } X64Ref;
@@ -32,7 +32,7 @@ typedef struct {
     uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern */
     uint8_t  width;
     uint8_t  init_kind;
-    uint8_t  is_var;
+    uint8_t  is_var, literal;
     uint32_t target;
     int64_t  addend;
     char    *name;
@@ -130,7 +130,7 @@ static void x64d_pointer(void *ctx, const GlobalInit *init) {
     x64_need(d, d->cursor + width);
     d->ptrs = x64grow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
     d->ptrs[d->nptr++] = (X64Ptr){d->cursor, 0, (uint8_t)width,
-                                  (uint8_t)init->sym_kind, 0, init->sym_id,
+                                  (uint8_t)init->sym_kind, 0, 0, init->sym_id,
                                   init->val, NULL};
     d->cursor += width;
 }
@@ -362,6 +362,7 @@ static int x64_snapshot_unit(X64Agg *agg) {
             if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
             const ExternFn *ef = &g_cf.externs[target];
             rec.space = 3;
+            rec.literal = ef->asm_label != 0;
             rec.name = x64strdup(x64_extern_name(ef));
             rec.is_var = ef->is_var ? 1 : 0;
             break;
@@ -382,6 +383,7 @@ static int x64_snapshot_unit(X64Agg *agg) {
             if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
             rec.tls = kind == CF_OBJ_TLSGD_EXTERN ? 2 : 1;
             rec.space = 3;
+            rec.literal = g_cf.externs[target].asm_label != 0;
             rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
             rec.is_var = 1;
             break;
@@ -399,6 +401,7 @@ static int x64_snapshot_unit(X64Agg *agg) {
             if (target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
             rec.tls = 3;
             rec.space = 3;
+            rec.literal = g_cf.externs[target].asm_label != 0;
             rec.name = x64strdup(x64_extern_name(&g_cf.externs[target]));
             rec.is_var = 1;
             break;
@@ -435,6 +438,7 @@ static int x64_snapshot_unit(X64Agg *agg) {
             if (rec.target >= g_cf.extern_count) { free(xd.buf); free(xd.ptrs); return 1; }
             const ExternFn *ef = &g_cf.externs[rec.target];
             rec.space = 3;
+            rec.literal = ef->asm_label != 0;
             rec.name = x64strdup(x64_extern_name(ef));
             rec.is_var = ef->is_var ? 1 : 0;
             break;
@@ -2301,8 +2305,8 @@ int cf_x64_write_macho_object(const char *path) {
             nsym++;
         }
     }
-    #define MO_UNDEF(name_) ({ \
-        const char *_src = (name_); char *_mn = mo_name(_src); uint32_t _id = UINT32_MAX; \
+    #define MO_UNDEF(ref_) ({ \
+        char *_mn = (ref_)->literal ? x64strdup((ref_)->name) : mo_name((ref_)->name); uint32_t _id = UINT32_MAX; \
         for (uint32_t _i = 0; _i < nsym; _i++) \
             if (sym[_i].sect == 0 && sym[_i].name && !strcmp(sym[_i].name, _mn)) { _id = _i; break; } \
         if (_id == UINT32_MAX) { \
@@ -2353,7 +2357,7 @@ int cf_x64_write_macho_object(const char *path) {
                 rel.type = 1; /* SIGNED */
             } else {
                 code[r->off + 1] = 0x8b;
-                rel.sym = MO_UNDEF(r->name);
+                rel.sym = MO_UNDEF(r);
                 rel.type = 3; /* GOT_LOAD */
             }
         } else if (r->space == 2) {
@@ -2384,7 +2388,7 @@ int cf_x64_write_macho_object(const char *path) {
         MoRel rel = {p->off, 0, 0, 3, 1, 0};
         if (p->space == 3) {
             int sid = x64_lookup(&agg, p->name);
-            rel.sym = sid >= 0 ? agg_sym_idx[sid] : MO_UNDEF(p->name);
+            rel.sym = sid >= 0 ? agg_sym_idx[sid] : MO_UNDEF(p);
         } else if (p->space == 2) {
             rel.ext = 0; rel.sym = 2;
         } else {

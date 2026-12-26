@@ -84,6 +84,12 @@ def check_x64_gc(td):
 
 def check_imports(td):
     root = Path(td)
+    renamed = root / "rename.c"
+    renamed.write_text('extern int f(int) __asm__("real_fn"); int use(int x){return f(x);}')
+    obj = root / "rename.o"
+    p = run([CF, "--target=x64-macos", "-c", "-o", obj, renamed])
+    assert p.returncode == 0, p.stderr
+    assert b"\0real_fn\0" in obj.read_bytes() and b"\0_real_fn\0" not in obj.read_bytes()
     exe = root / "imports"
     src = root / "imports.c"
     src.write_text("""

@@ -29,7 +29,7 @@ enum {
 typedef struct {
     uint32_t off;        /* code offset in merged code */
     uint8_t  kind;
-    uint8_t  is_var, weak;
+    uint8_t  is_var, weak, literal;
     uint32_t target;     /* resolved code/data/string offset or import index */
     int64_t  addend;
     char    *name;       /* external symbol name when applicable */
@@ -40,7 +40,7 @@ typedef struct {
     uint8_t  space;      /* 0 code, 1 data, 2 string, 3 extern */
     uint8_t  width;
     uint8_t  init_kind;
-    uint8_t  is_var, weak;
+    uint8_t  is_var, weak, literal;
     uint32_t target;     /* init id or resolved offset or import index */
     int64_t  addend;
     char    *name;
@@ -199,7 +199,7 @@ static void xd_pointer(void *ctx, const GlobalInit *init) {
     xd_need(d, d->cursor + width);
     d->ptrs = xgrow(d->ptrs, &d->cap_ptr, d->nptr + 1, sizeof(*d->ptrs));
     d->ptrs[d->nptr++] = (X86PtrRec){d->cursor, 0, (uint8_t)width,
-                                     (uint8_t)init->sym_kind, 0, 0, init->sym_id,
+                                     (uint8_t)init->sym_kind, 0, 0, 0, init->sym_id,
                                      init->val, NULL};
     d->cursor += width;
 }
@@ -285,6 +285,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
             const ExternFn *ef = &g_cf.externs[target];
             rec.kind = kind == CF_X86_FIX_EXTERN_REL32 ? XF_IMG_REL_EXT : XF_IMG_ABS_EXT;
             rec.name = xg_strdup(xg_extern_name(ef));
+            rec.literal = ef->asm_label != 0;
             rec.weak = ef->weak || ef->weak_undefined;
             rec.is_var = ef->is_var ? 1 : 0;
             break;
@@ -329,6 +330,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
             const ExternFn *ef = &g_cf.externs[id];
             rec.space = 3;
             rec.name = xg_strdup(xg_extern_name(ef));
+            rec.literal = ef->asm_label != 0;
             rec.weak = ef->weak || ef->weak_undefined;
             rec.is_var = ef->is_var ? 1 : 0;
             break;
@@ -1057,9 +1059,9 @@ static const char *xg_coff_name(const char *name, char *buf, size_t cap) {
 }
 
 static uint32_t xg_coff_undef(X86CoffSym *syms, uint32_t first, uint32_t *count,
-                              const char *name, bool weak) {
+                              const char *name, bool weak, bool literal) {
     char buf[CF_IDENT_SIZE + 8];
-    name = xg_coff_name(name, buf, sizeof(buf));
+    if (!literal) name = xg_coff_name(name, buf, sizeof(buf));
     for (uint32_t i = first; i < *count; i++)
         if (syms[i].name && !syms[i].section && !strcmp(syms[i].name, name)) return i;
     if (weak) {
@@ -1171,12 +1173,12 @@ int cf_coff_x86_write(const char *path) {
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         } else if (f->kind == XF_IMG_REL_EXT) {
             int sid = xg_lookup(&agg, f->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak);
+            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak, f->literal);
             xg_put32(agg.code + f->off, (uint32_t)-4);
             XG_REL_ADD(0, f->off, symidx, 0x0014);
         } else if (f->kind == XF_IMG_ABS_EXT) {
             int sid = xg_lookup(&agg, f->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak);
+            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, f->name, f->weak, f->literal);
             xg_put32(agg.code + f->off, 0);
             XG_REL_ADD(0, f->off, symidx, 0x0006);
         }
@@ -1187,7 +1189,7 @@ int cf_coff_x86_write(const char *path) {
         uint32_t symidx, addend = 0;
         if (p->space == 3) {
             int sid = xg_lookup(&agg, p->name);
-            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, p->name, p->weak);
+            symidx = sid >= 0 ? agg_sym_idx[sid] : xg_coff_undef(syms, first_undef, &nsyms, p->name, p->weak, p->literal);
         } else {
             uint32_t best = 0; bool have = false;
             if (p->space != 2)
