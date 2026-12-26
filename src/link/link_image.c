@@ -20,9 +20,13 @@ static uint64_t align_up(uint64_t v, uint64_t a) {
 /* --- Growable byte buffer -------------------------------------------------- */
 typedef struct { uint8_t *p; size_t len, cap; } Buf;
 static bool buf_need(Buf *b, size_t extra) {
+    if (extra > SIZE_MAX - b->len) return false;
     if (b->len + extra <= b->cap) return true;
     size_t cap = b->cap ? b->cap : 128;
-    while (cap < b->len + extra) cap *= 2;
+    while (cap < b->len + extra) {
+        if (cap > SIZE_MAX / 2) return false;
+        cap *= 2;
+    }
     uint8_t *np = realloc(b->p, cap);
     if (!np) return false;
     b->p = np; b->cap = cap;
@@ -95,15 +99,15 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
 
     /* String tables and symbol table first, so their sizes are known. */
     Buf strtab = {0}, shstr = {0}, symtab = {0};
-    buf_str(&strtab, "");
-    buf_str(&shstr, "");
+    if (!buf_str(&strtab, "")) goto oom;
+    if (!buf_str(&shstr, "")) goto oom;
     /* shstrtab: index order must match section header indices. */
-    buf_str(&shstr, ".text");
-    buf_str(&shstr, ".data");
-    buf_str(&shstr, ".bss");
-    buf_str(&shstr, ".symtab");
-    buf_str(&shstr, ".strtab");
-    buf_str(&shstr, ".shstrtab");
+    if (!buf_str(&shstr, ".text")) goto oom;
+    if (!buf_str(&shstr, ".data")) goto oom;
+    if (!buf_str(&shstr, ".bss")) goto oom;
+    if (!buf_str(&shstr, ".symtab")) goto oom;
+    if (!buf_str(&shstr, ".strtab")) goto oom;
+    if (!buf_str(&shstr, ".shstrtab")) goto oom;
     if (img->imports) {
         /* Keep the import tables separate so the static stack stays NOBITS. */
         dyn.addr = align_up(img->bss_addr + img->bss_size, 0x1000);
@@ -118,8 +122,7 @@ bool cf_link_write_elf_image(const CfLinkImage *img, const char *out_path,
     }
 
     /* Null symbol. */
-    if (is64) { for (int i = 0; i < 24; i++) buf_zeros(&symtab, 1); }
-    else      { for (int i = 0; i < 16; i++) buf_zeros(&symtab, 1); }
+    if (!buf_zeros(&symtab, is64 ? 24 : 16)) goto oom;
 
     uint32_t first_global = 0;
     /* Locals first (the outs array is already ordered locals-then-globals). */
