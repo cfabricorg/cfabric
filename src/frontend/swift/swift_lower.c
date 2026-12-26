@@ -1076,6 +1076,21 @@ SwVal sw_call(SwiftParser *p, SwFunc *f, SwVal *args, unsigned nargs,
 
 
 
+SwActorInstance *sw_actor_reserve(SwiftParser *p, SwActor *ac, int line) {
+    if (ac->ninstances == SW_MAX_ACTOR_INSTANCES)
+        sw_die(line, "actor '%s' can have at most %d instances in the S5c subset",
+               ac->name, SW_MAX_ACTOR_INSTANCES);
+    if (sw_actor_total_instances(p) == SW_MAX_ACTOR_TOTAL)
+        sw_die(line, "at most %d actor instances are supported in the S5c subset",
+               SW_MAX_ACTOR_TOTAL);
+    int id = ac->ninstances++;
+    SwActorInstance *inst = &ac->inst[id];
+    char name[80];
+    snprintf(name, sizeof(name), "%s_%d", ac->name, id);
+    inst->mbox_off = sw_actor_mailbox_alloc(p, name, SW_ACTOR_DEPTH);
+    return inst;
+}
+
 void sw_actor_discover_instances(SwiftParser *p) {
     if (p->actor_count == 0) return;
     p->lex.pos = 0;
@@ -1098,23 +1113,7 @@ void sw_actor_discover_instances(SwiftParser *p) {
                 SwSave save = {p->lex.pos, p->lex.line, p->lex.t};
                 sw_next(&p->lex);
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-                    if (ac->ninstances == SW_MAX_ACTOR_INSTANCES)
-                        sw_die(save.t.line,
-                               "actor '%s' can have at most %d instances in the S5c subset",
-                               ac->name, SW_MAX_ACTOR_INSTANCES);
-                    if (sw_actor_total_instances(p) == SW_MAX_ACTOR_TOTAL)
-                        sw_die(save.t.line,
-                               "at most %d actor instances are supported in the S5c subset",
-                               SW_MAX_ACTOR_TOTAL);
-                    int id = ac->ninstances;
-                    SwActorInstance *inst = &ac->inst[id];
-                    memset(inst, 0, sizeof(*inst));
-                    char gname[96];
-                    snprintf(gname, sizeof(gname), "__cf_sw_actor_%s_%d", ac->name, id);
-                    uint32_t size = (4u + SW_ACTOR_DEPTH) * 4u;
-                    inst->mbox_off = sw_global_alloc(p, gname, size, 4,
-                                                     (CType){.base = TY_U32});
-                    ac->ninstances++;
+                    sw_actor_reserve(p, ac, save.t.line);
                 }
                 p->lex.pos = save.pos;
                 p->lex.line = save.line;
@@ -1401,6 +1400,11 @@ void sw_actor_main_begin(SwiftParser *p) {
     for (int ai = 0; ai < p->actor_count; ai++) {
         SwActor *ac = &p->actors[ai];
         for (int k = 0; k < ac->ninstances; k++) {
+            SwActorInstance *inst = &ac->inst[k];
+            if (inst->static_name[0]) {
+                inst->ready_slot = sw_new_slot(p->core);
+                sw_write_slot(inst->ready_slot, sw_const(0));
+            }
             uint16_t args[2] = { sw_glob_addr(ac->inst[k].mbox_off),
                                  sw_const(SW_ACTOR_DEPTH) };
             (void)sw_cap_call(p, CF_RT_CAP_ACTOR_INIT, args, 2, 0);

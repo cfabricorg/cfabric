@@ -613,8 +613,11 @@ S2 additions:
   reply queue. Natively the dispatcher runs in a pthread so the main script and
   actor state machines execute concurrently; on RTL `main` and
   `__actor_dispatch` are two pipeline kernels connected by one `cf_fifo_*`
-  mailbox per actor instance plus the reply mailbox. Actor construction and
-  method calls must be at top level, and `async let` is top-level only; actor
+  mailbox per actor instance plus the reply mailbox. An actor can declare
+  `static let shared = Counter()` with its own nonthrowing zero-argument
+  initializer. Each such declaration reserves a mailbox and initializes
+  its state once on first access. Actor construction, static instance access,
+  method calls and `async let` require top-level code. Actor
   fields are isolated from the caller; calling a method on `self`, actor
   inheritance/protocol conformance, non-Int message parameters/returns,
   default field values and construction beyond the instance bounds are

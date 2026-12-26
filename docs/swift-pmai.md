@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentPmaiCommands.swift:14` declares `static let shared = PmaiCommandHost()` inside an actor. |
+| MaiCore | 147 | `AgentPmaiCommands.swift:22` passes an optional callback to the actor method `install(runner:)`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -41,8 +41,10 @@ also rejects extensions on a known actor.
 The declaration scan now handles the two event handler aliases at the end of
 `AgentModels.swift` and the actor-scoped `PmaiCommandHost.Runner` alias.
 Reduced tests execute named async callbacks with an enum payload and a
-throwing string callback. The complete actor still needs a shared instance,
-an optional callback argument and an async throwing method returning a string.
+throwing string callback. The actor's `static let shared` now parses and a reduced
+counter test verifies lazy initialization and shared state. The complete actor
+still needs an optional callback argument and an async throwing method
+returning a string.
 The build stops before checking all method bodies.
 
 ## Work needed for a native build

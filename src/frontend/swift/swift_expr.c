@@ -1137,6 +1137,25 @@ void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id,
 
 
 
+static SwVal sw_actor_static(SwiftParser *p, SwActor *ac, int line) {
+    if (!p->in_top_level) sw_die(line, "static actor access requires top-level code");
+    sw_expect_sym(p, ".");
+    for (int i = 0; i < ac->ninstances; i++) {
+        SwActorInstance *inst = &ac->inst[i];
+        if (!inst->static_name[0] || p->lex.t.kind != SW_ID ||
+            strcmp(inst->static_name, p->lex.t.text)) continue;
+        sw_next(&p->lex);
+        uint32_t done = cf_new_label(line);
+        sw_node(OP_BRNZ, 0, 0, sw_read_slot(inst->ready_slot), WIRE_NONE, WIRE_NONE, done);
+        (void)sw_actor_roundtrip(p, inst->mbox_off, 0, NULL, 0, line);
+        sw_write_slot(inst->ready_slot, sw_const(1));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return (SwVal){.type = ac->type_id, .n = 1, .w = {sw_const(i)}};
+    }
+    sw_die(line, "unknown static actor instance '%s.%s'", ac->name, p->lex.t.text);
+    return (SwVal){0};
+}
+
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     if (!p->in_top_level)
         sw_die(line, "actor construction is only supported at top level in the S5b subset");
@@ -2113,6 +2132,8 @@ SwVal sw_primary(SwiftParser *p) {
             SwEnum *en = sw_enum_find(p, tok.text);
             SwStruct *sd = sw_struct_find(p, tok.text);
             SwClass *cd = sw_class_find(p, tok.text);
+            SwActor *actor = sw_actor_find(p, tok.text);
+            if (actor) return sw_actor_static(p, actor, line);
             int owner = en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : -1;
             if (owner >= 0) {
                 sw_next(&p->lex);

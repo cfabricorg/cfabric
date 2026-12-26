@@ -2533,6 +2533,26 @@ void sw_actor_def(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
+            sw_next(&p->lex);
+            sw_expect_word(p, "let");
+            SwToken member = p->lex.t;
+            if (member.kind != SW_ID || strlen(member.text) >= 48)
+                sw_die(member.line, "expected a static actor instance name");
+            for (int i = 0; i < ac->ninstances; i++)
+                if (!strcmp(ac->inst[i].static_name, member.text))
+                    sw_die(member.line, "duplicate static constant '%s'", member.text);
+            sw_next(&p->lex);
+            if (sw_accept_sym(p, ":")) sw_expect_word(p, ac->name);
+            sw_expect_sym(p, "=");
+            sw_expect_word(p, ac->name);
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            (void)sw_accept_sym(p, ";");
+            SwActorInstance *inst = sw_actor_reserve(p, ac, member.line);
+            strcpy(inst->static_name, member.text);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_parse_typealias(p, &ac->naliases, ac->alias_names,
                                ac->alias_types, SW_MAX_TYPEALIASES);
@@ -2655,6 +2675,11 @@ void sw_actor_def(SwiftParser *p) {
     sw_expect_sym(p, "}");
     (void)sw_accept_sym(p, ";");
     p->type_scope = outer;
+    /* Static handles occupy the prefix before ordinary construction sites. */
+    ac->next_construct = ac->ninstances;
+    if (ac->ninstances && ac->has_init &&
+        (ac->init.nparams || p->types[ac->init.ret_type].kind == SW_T_EFFECT_RESULT))
+        sw_die(line, "static actor instances require a nonthrowing zero-argument init");
     if (ac->nfields > 0 && !ac->has_init)
         sw_die(line, "actor '%s' requires an explicit init", ac->name);
 }

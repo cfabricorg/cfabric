@@ -405,6 +405,8 @@ typedef struct {
 typedef struct {
     uint32_t mbox_off;
     unsigned initialized_slot;
+    char static_name[48];
+    unsigned ready_slot; /* main-side lazy initialization guard */
     int state_slots[SW_MAX_WIRES];
     uint32_t handler_label;
     uint32_t method_labels[SW_MAX_METHODS + 1];
@@ -965,6 +967,7 @@ void sw_class_functions(SwiftParser *p);
 void sw_emit_value_callable(SwiftParser *p, const char *type_name, int type_id, SwFunc *f, char params[16][48], int ptypes[16], unsigned nparams, int line, int gen_idx);
 void sw_struct_functions(SwiftParser *p);
 void sw_enum_functions(SwiftParser *p);
+SwActorInstance *sw_actor_reserve(SwiftParser *p, SwActor *ac, int line);
 void sw_actor_discover_instances(SwiftParser *p);
 void sw_actor_send_reply(SwiftParser *p, uint16_t token, uint16_t value, int line);
 int sw_actor_collect_instances(SwiftParser *p, SwActorInstance **insts);

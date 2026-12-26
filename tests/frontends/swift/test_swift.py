@@ -330,6 +330,29 @@ print(await log.record("other", value: 7))
         assert r.returncode > 0 and error in r.stderr, r.stderr
 
 
+def check_shared_actor():
+    source = """actor Counter {
+    static let shared = Counter()
+    static let unused = Counter()
+    var count: Int
+    init() { self.count = 0; print(100) }
+    func add(_ n: Int) -> Int { self.count = self.count + n; return self.count }
+}
+print(1)
+print(await Counter.shared.add(40))
+let other = Counter()
+print(await other.add(7))
+print(await Counter.shared.add(2))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n100\n40\n100\n7\n42\n", (r.stdout, r.stderr)
+    for invalid in (source.replace("let unused", "let shared"),
+                    source.replace("init()", "init(_ n: Int)"),
+                    source.replace("Counter.shared.add", "Counter.missing.add")):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_actor_deinit():
     source = """actor Counter {
     var count: Int
@@ -2869,6 +2892,7 @@ def run_fast_tier(s2_cases):
     check_generic_field_forward_references()
     check_nested_actor_entries()
     check_generic_actor_methods()
+    check_shared_actor()
     check_actor_deinit()
     check_throwing_actor_init()
     check_actor_urls()
