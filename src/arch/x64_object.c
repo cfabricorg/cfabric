@@ -6,6 +6,7 @@
  * references, serializes pointer initializers, and writes ELF32? no: ELF64
  * relocatable objects, executables and shared libraries in-process. */
 #include "cfabric_ir.h"
+#include "cf_names.h"
 #include "arch/object.h"
 #include "cf_elf.h"
 #include "dwarf.h"
@@ -61,6 +62,7 @@ typedef struct {
     X64Ref *refs; uint32_t nref, ref_cap;
     X64Ptr *ptr; uint32_t nptr, ptr_cap;
     X64Sym *sym; uint32_t nsym, sym_cap;
+    CfNames definitions;
     X64TlsOff *tlsoff; uint32_t ntlsoff, tlsoff_cap;
     uint32_t *inits; uint32_t ninits, init_cap;
     uint32_t main_off;
@@ -454,13 +456,28 @@ static int x64_snapshot_unit(X64Agg *agg) {
     return 0;
 }
 
+/* Build once after merging all units. Preserve the first external
+ * definition even when static symbols share its spelling. */
+static bool x64_index_symbols(X64Agg *agg, bool check_tls) {
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        const X64Sym *s = &agg->sym[i];
+        if (s->is_static) continue;
+        uint32_t first = cf_names_add(&agg->definitions, 0, s->name, i);
+        if (check_tls && first != i && (s->is_tls || agg->sym[first].is_tls)) {
+            fprintf(stderr, "cfabric: duplicate definition of x86-64 Mach-O TLS symbol '%s'\n", s->name);
+            return false;
+        }
+    }
+    return true;
+}
+
 static int x64_lookup(const X64Agg *agg, const char *name) {
-    for (uint32_t i = 0; i < agg->nsym; i++)
-        if (!agg->sym[i].is_static && !strcmp(agg->sym[i].name, name)) return (int)i;
-    return -1;
+    uint32_t id = cf_names_find(&agg->definitions, 0, cf_str_cstr(name));
+    return id == UINT32_MAX ? -1 : (int)id;
 }
 
 static void x64_free_agg(X64Agg *agg) {
+    cf_names_free(&agg->definitions);
     free(agg->code); free(agg->data); free(agg->str); free(agg->tdata);
     for (uint32_t i = 0; i < agg->nref; i++) free(agg->refs[i].name);
     for (uint32_t i = 0; i < agg->nptr; i++) free(agg->ptr[i].name);
@@ -969,6 +986,7 @@ static int x64_elf_image(X64Agg *agg, const char *path, bool shared, const char 
         fprintf(stderr, "cfabric: --exe requires main()\n");
         return 1;
     }
+    x64_index_symbols(agg, false);
     X64Import *imports = calloc(512, sizeof(*imports));
     uint32_t nimports = 0;
     X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
@@ -2283,6 +2301,7 @@ int cf_x64_write_macho_object(const char *path) {
         x64_free_agg(&agg);
         return 1;
     }
+    x64_index_symbols(&agg, false);
     /* Symbol table: statics/locals first, then external definitions, then
      * undefined imports. */
     uint32_t maxsyms = agg.nsym + agg.nref + agg.nptr + 8;
@@ -2613,18 +2632,13 @@ static int x64_macho_image(X64Agg *agg, const char *path, const char *identifier
         fprintf(stderr, "cfabric: TLS is unsupported in x86-64 Mach-O dylibs\n");
         return 1;
     }
+    if (!x64_index_symbols(agg, true)) return 1;
     /* Each TLS definition, including a file-local one, has a descriptor. */
     uint32_t ntls = 0;
     for (uint32_t i = 0; i < agg->nsym; i++) {
         X64Sym *s = &agg->sym[i];
         if (!s->is_tls) continue;
         s->tlv_off = ntls++ * 24u;
-        if (s->is_static) continue;
-        for (uint32_t j = 0; j < agg->nsym; j++) {
-            if (i == j || agg->sym[j].is_static || strcmp(s->name, agg->sym[j].name)) continue;
-            fprintf(stderr, "cfabric: duplicate definition of x86-64 Mach-O TLS symbol '%s'\n", s->name);
-            return 1;
-        }
     }
     X64Import *imports = calloc(512, sizeof(*imports));
     X64Export *exports = calloc((agg->nsym ? agg->nsym : 1) + 1, sizeof(*exports));
