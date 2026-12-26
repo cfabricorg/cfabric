@@ -49,7 +49,6 @@ if (!defined($jobs) || $jobs !~ /^[0-9]+$/ || $jobs > 32 ||
 # A regular v2 index can prove every candidate is tracked. Only Git can
 # decide which untracked paths survive all local and global ignore rules.
 my %tracked_path;
-my @ordered;
 my $checking = 0;
 sub load_index {
     if (!-d ".git" || !-f ".git/index" || !-f ".git/HEAD") { return 0; }
@@ -61,6 +60,7 @@ sub load_index {
     if (read($idx, $buf, 12) == 12 && unpack("N", $buf) == 0x44495243 &&
         unpack("x4N", $buf) == 2) {
         my $left = unpack("x8N", $buf);
+        my $index = 0;
         while ($left > 0) {
             if (read($idx, $buf, 62) != 62) { last; }
             my $len = unpack("x60n", $buf);
@@ -69,8 +69,8 @@ sub load_index {
             if (read($idx, $name, $len) != $len) { last; }
             my $pad = 8 - (62 + $len) % 8;
             if (read($idx, $buf, $pad) != $pad || unpack("C", $buf) != 0) { last; }
-            push @ordered, $name;
-            $tracked_path{$name} = scalar @ordered;
+            $index++;
+            $tracked_path{$name} = $index;
             $left--;
         }
         # A split index may omit entries stored in a separate shared index.
@@ -92,7 +92,9 @@ sub load_index {
 }
 
 my @files;
-my %present;
+# Keep discovery results in index order without a second path hash.
+# Slot zero is unused so a missing lookup is always false.
+my @present;
 sub walk {
     my ($dir) = @_;
     opendir my $dh, $dir or die "Cannot open directory\n";
@@ -108,8 +110,11 @@ sub walk {
         }
         elsif (-f _) {
             if (!$checking) { push @files, $file; }
-            elsif ($tracked_path{$file}) { $present{$file} = 1; }
-            elsif (!$tracked) { $checking = 0; last; }
+            else {
+                my $index = $tracked_path{$file};
+                if ($index) { $present[$index] = $file; }
+                elsif (!$tracked) { $checking = 0; last; }
+            }
         }
     }
     closedir $dh;
@@ -131,8 +136,8 @@ else {
         walk($root);
     }
     if ($checking) {
-        for my $path (@ordered) {
-            if ($present{$path}) { push @files, $path; }
+        for my $path (@present) {
+            if (defined($path)) { push @files, $path; }
         }
     } else {
         if ($tracked) { @files = `git -c core.quotepath=false ls-files --cached`; }

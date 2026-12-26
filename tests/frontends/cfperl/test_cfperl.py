@@ -525,6 +525,16 @@ def check(tmp):
                            capture_output=True, timeout=10)
         assert r.returncode == 0 and r.stdout == "lib/source.c\n", r
         count += 1
+    # Index slots can be absent from the walk. Preserve Git order even
+    # across a deleted file, a hidden file and an untracked neighbor.
+    for path in ("z.c", "deleted.c", "a.c"):
+        write(tree, path, "ok\n")
+    subprocess.run(["git", "add", "z.c", "deleted.c", "a.c", ".hidden"], cwd=tree, check=True)
+    (tree / "deleted.c").unlink()
+    r = subprocess.run([search, "--files", "--tracked"], cwd=tree, env=env, text=True,
+                       capture_output=True, timeout=10)
+    assert (r.returncode, r.stdout) == (0, "a.c\nlib/source.c\nz.c\n"), r
+    count += 1
     # Other index encodings use Git and retain its ignore semantics.
     subprocess.run(["git", "update-index", "--index-version=4"], cwd=tree, check=True)
     r = subprocess.run([search, "-c", "error:"], cwd=tree, text=True, capture_output=True, timeout=10)
