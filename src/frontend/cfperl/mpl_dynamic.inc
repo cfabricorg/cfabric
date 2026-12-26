@@ -15,6 +15,12 @@ typedef struct {
     size_t len, cap;
 } MplCode;
 
+typedef struct MplLoopFlag {
+    struct MplLoopFlag *next;
+    CfStr name;
+    const char *predicate;
+} MplLoopFlag;
+
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
@@ -25,6 +31,7 @@ typedef struct {
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
     CfStr counter, borrowed_name;
+    MplLoopFlag *loop_flags;
     const char *native_counter;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -485,6 +492,10 @@ static const char *mpl_word(MplDynamic *d, MplExpr *e) {
  * context && and || still have to return the selected original scalar. */
 static const char *mpl_condition(MplDynamic *d, MplExpr *e) {
     CfStr op = e->text;
+    if (e->kind == MPL_E_VAR) {
+        for (MplLoopFlag *f = d->loop_flags; f; f = f->next)
+            if (f->predicate && cf_str_eq(f->name, op)) return f->predicate;
+    }
     if (mpl_native_counter(d, e)) return d->native_counter;
     if (e->kind == MPL_E_UNARY && MPL_IS(op, "!"))
         return mpl_fmt("(!(%s))", mpl_condition(d, e->a));
@@ -676,7 +687,33 @@ static bool mpl_line_expr(MplExpr *e) {
     }
 }
 
-static bool mpl_line_body(MplStmt **stmts, unsigned count, CfStr line) {
+/* The read-only expression subset above excludes user calls and hidden
+ * writes. Collect scalar conditions, cancelling any that are declared
+ * or written anywhere in the loop, regardless of traversal order. */
+static void mpl_loop_flag(MplLoopFlag **flags, CfStr name, bool written) {
+    if (name.ptr[0] != '$' || MPL_IS(name, "$_") || MPL_IS(name, "$?")) return;
+    for (MplLoopFlag *f = *flags; f; f = f->next) {
+        if (!cf_str_eq(f->name, name)) continue;
+        if (written) f->predicate = NULL;
+        return;
+    }
+    MplLoopFlag *f = mpl_alloc(sizeof(*f));
+    *f = (MplLoopFlag){*flags, name, written ? NULL : ""};
+    *flags = f;
+}
+
+static void mpl_loop_conditions(MplLoopFlag **flags, MplExpr *e, bool condition) {
+    if (!e) return;
+    if (e->kind == MPL_E_VAR && condition) mpl_loop_flag(flags, e->text, false);
+    bool logical = condition && e->kind == MPL_E_OP && (MPL_IS(e->text, "&&") || MPL_IS(e->text, "||"));
+    mpl_loop_conditions(flags, e->a, logical || e->kind == MPL_E_TERNARY ||
+                        (e->kind == MPL_E_UNARY && MPL_IS(e->text, "!")));
+    mpl_loop_conditions(flags, e->b, logical);
+    mpl_loop_conditions(flags, e->c, false);
+    for (unsigned j = 0; j < e->nargs; j++) mpl_loop_conditions(flags, e->args[j], false);
+}
+
+static bool mpl_line_body(MplStmt **stmts, unsigned count, CfStr line, MplLoopFlag **flags) {
     for (unsigned i = 0; i < count; i++) {
         MplStmt *s = stmts[i];
         MplExpr *e = s->e;
@@ -684,10 +721,11 @@ static bool mpl_line_body(MplStmt **stmts, unsigned count, CfStr line) {
         case MPL_S_DECL:
             if (!s->decl_my || s->nnames != 1 || s->text.ptr[0] != '$' ||
                 cf_str_eq(s->text, line) || !mpl_line_expr(e)) return false;
+            mpl_loop_flag(flags, s->text, true);
             break;
         case MPL_S_IF: case MPL_S_BLOCK:
-            if (!mpl_line_expr(e) || !mpl_line_body(s->body, s->nbody, line) ||
-                !mpl_line_body(s->els, s->nels, line)) return false;
+            if (!mpl_line_expr(e) || !mpl_line_body(s->body, s->nbody, line, flags) ||
+                !mpl_line_body(s->els, s->nels, line, flags)) return false;
             break;
         case MPL_S_PRINT: case MPL_S_LOOPCTRL:
             if (!mpl_line_expr(e)) return false;
@@ -695,12 +733,14 @@ static bool mpl_line_body(MplStmt **stmts, unsigned count, CfStr line) {
         case MPL_S_EXPR:
             if ((e->kind == MPL_E_INCDEC || e->kind == MPL_E_ASSIGN) &&
                 e->a->kind == MPL_E_VAR && cf_str_eq(e->a->text, line)) return false;
-            if (e->kind == MPL_E_INCDEC && e->a->kind == MPL_E_VAR) break;
-            if (e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
-                e->a->kind == MPL_E_VAR && e->b->kind == MPL_E_NUM) break;
-            return false;
+            if (e->kind != MPL_E_INCDEC && !(e->kind == MPL_E_ASSIGN &&
+                MPL_IS(e->text, "=") && e->b->kind == MPL_E_NUM)) return false;
+            if (e->a->kind != MPL_E_VAR) return false;
+            mpl_loop_flag(flags, e->a->text, true);
+            break;
         default: return false;
         }
+        mpl_loop_conditions(flags, e, s->kind == MPL_S_IF);
     }
     return true;
 }
@@ -1111,9 +1151,17 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                 mpl_add(out, mpl_fmt("{V %s=%lld;\n", d->native_counter, (long long)stmts[i-1]->e->num));
             }
             if (loop) mpl_entry_hint(d, s);
+            MplLoopFlag *flags = NULL;
             if (loop && e->kind == MPL_E_ASSIGN && MPL_IS(e->text, "=") &&
                 e->a->kind == MPL_E_VAR && e->a->num && e->b->kind == MPL_E_READ &&
-                mpl_line_body(s->body, s->nbody, e->a->text)) {
+                mpl_line_body(s->body, s->nbody, e->a->text, &flags)) {
+                mpl_loop_flag(&flags, e->a->text, true);
+                for (MplLoopFlag *f = flags; f; f = f->next) {
+                    if (!f->predicate) continue;
+                    f->predicate = mpl_fmt("flag%u", d->serial++);
+                    mpl_add(out, mpl_fmt("int %s=truth(%s);\n", f->predicate, mpl_name(d, f->name, '$')));
+                }
+                d->loop_flags = flags;
                 d->borrowed_read = e->b;
                 d->borrowed_name = e->a->text;
             }
@@ -1128,6 +1176,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             mpl_statements(d, s->body, s->nbody, false);
             mpl_add(out, "}\n");
             if (loop) {
+                d->loop_flags = NULL;
                 d->borrowed_read = NULL;
                 d->borrowed_name = (CfStr){0};
             }

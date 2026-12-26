@@ -1161,6 +1161,17 @@ def check(tmp):
         print length(undef . "");
     """)
     streams(lengths, "", "13 24 46 35 02 100", "")
+    flags = write(tmp, "flags.pl", r"""
+        my $enabled = "yes";
+        my $changed = 0;
+        while (my $line = <STDIN>) {
+            my $local = $enabled ? $line =~ /^a/ : 0;
+            if ($enabled && $local) { print "a"; }
+            if ($changed) { print "b"; }
+            if (!$changed) { $changed = 1; }
+        }
+    """)
+    streams(flags, "a\nb\na\n", "abab", "")
     line_types = write(tmp, "line_types.pl", r"""
         my $pat = "a";
         while (my $line = <STDIN>) {
