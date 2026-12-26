@@ -21,6 +21,8 @@ int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
 int sw_type_lookup(SwiftParser *p, const char *name, int line) {
     if (!strcmp(name, "Int") || (p->imports_foundation && !strcmp(name, "NSInteger")))
         return SW_TYPE_INT;
+    if (p->imports_foundation && !strcmp(name, "Data"))
+        return sw_type_intern(p, SW_T_DATA, 0, 0);
     if (p->imports_foundation && !strcmp(name, "UUID"))
         return sw_type_intern(p, SW_T_UUID, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSLock"))
@@ -59,7 +61,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
-    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID) return 2;
+    if (t->kind == SW_T_STRING || t->kind == SW_T_UUID || t->kind == SW_T_DATA) return 2;
     return 1;
 }
 

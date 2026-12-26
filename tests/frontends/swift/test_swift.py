@@ -152,6 +152,28 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_json_encoder():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+struct Flags: Codable { let active: Bool; let hidden: Bool }
+struct Entry: Codable { let flags: Flags; let delta: Int }
+let entry = Entry(flags: Flags(active: true, hidden: false), delta: -42)
+let payload: Data = try JSONEncoder().encode(entry)
+print(payload.count)
+for byte in payload { print(byte) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0, r.stderr
+    count, *octets = map(int, r.stdout.splitlines())
+    assert len(octets) == count
+    assert bytes(octets) == b'{"flags":{"active":true,"hidden":false},"delta":-42}', bytes(octets)
+    for invalid, error in [(source.replace("try JSONEncoder", "JSONEncoder"), "requires try"),
+                           (source.replace("Entry: Codable", "Entry"), "requires a Codable struct")]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
 def check_structs():
     r = compiler("--lang=swift", "-e", """struct Plain { let id: Int }
 struct Invalid: Codable { let item: Plain? }""")
@@ -496,6 +518,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_continuations()
     check_dictionaries()
+    check_json_encoder()
     check_structs()
     check_effects()
     check_properties()

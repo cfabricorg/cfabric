@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in macOS comparison against a trusted pmai checkout and Apple Swift."""
 import argparse
+import json
 from collections import Counter
 from pathlib import Path
 import subprocess
@@ -62,13 +63,22 @@ signal.notify()
 print(signal.revision)
 signal.notify()
 print(signal.revision)
+print(root)
+let encoded: Data = try JSONEncoder().encode(fork)
+print(encoded.count)
+for byte in encoded { print(byte) }
 """)
     for compiler in ("swiftc", COMPILER):
         exe = tmp / ("fragments-" + Path(compiler).name)
         flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
         subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
         lines = subprocess.check_output([exe], text=True, timeout=10).splitlines()
-        original, legacy, first, second, same, different, *revisions = lines
+        original, legacy, first, second, same, different, *tail = lines
+        revisions = tail[:3]
+        root, length, *octets = tail[3:]
+        payload = bytes(map(int, octets))
+        if len(payload) != int(length) or json.loads(payload) != {"parentID": original, "rootID": root}:
+            raise SystemExit(f"{compiler} encoded an incorrect AgentChatFork: {payload!r}")
         if (legacy != str(UUID(original)) or first == second or
                 any(str(UUID(value)) != value for value in (first, second)) or
                 same != "true" or different != "true" or revisions != ["0", "1", "2"]):

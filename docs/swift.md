@@ -73,6 +73,22 @@ Lookup scans entries. Mutation copies the entries into the bounded field
 arena, so copies retain their previous contents. Space is not reclaimed.
 `keepingCapacity` is accepted as a hint and does not reserve space.
 
+## Value structs and JSON on macOS
+
+An explicit memberwise initializer may follow the stored fields. Use the same
+field names, types and order for its parameters and assign each parameter to
+its matching field with `self.field = field`. A struct declaring `Equatable`
+gets field-wise comparisons, including string contents and nested equatable
+structs.
+
+`Codable` declarations check stored field types. With `import Foundation`,
+`try JSONEncoder().encode(value)` produces immutable `Data` for structs with
+`UUID`, `Int`, `Bool` and nested encodable struct fields. Read `data.count`
+or iterate over the bytes with `for byte in data`. CFabric stores each byte
+in a word of the shared 512-word object arena and reserves the maximum size
+of the encoded value. Unsupported field encodings fail at compile time.
+Decoding, custom coding keys and the Foundation binary ABI are unsupported.
+
 ## Async functions and checked continuations
 
 Free functions and concrete class methods can declare `async`, `throws` or
@@ -712,6 +728,7 @@ emitted IR:
 - `swift_generics.c` — generic functions/types, constraints and conformers
 - `swift_lower.c` — IR builders, arenas, capabilities, calls and actor helpers
 - `swift_expr.c` — expression parsing
+- `swift_json.c` — JSON encoding of Swift value structs
 - `swift_continuation.c` — checked continuations on Darwin
 - `swift_aggregates.c` — arrays, strings, fields and optional aggregates
 - `swift_stmt.c` — statements and pattern matching

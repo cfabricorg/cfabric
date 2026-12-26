@@ -958,7 +958,8 @@ void sw_for(SwiftParser *p) {
         return;
     }
     int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
-    if (sw_is_array(p, iter.type) || values) {
+    int data = iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA;
+    if (sw_is_array(p, iter.type) || values || data) {
         if (iter.n != 2) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
         sw_write_slot(idx_slot, sw_const(0));

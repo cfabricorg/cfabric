@@ -1535,6 +1535,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_clock_now(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder"))
+            return sw_json_encode(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
             sw_expect_sym(p, ")");
             return sw_make_uuid(p, line);
@@ -1823,6 +1825,10 @@ SwVal sw_postfix(SwiftParser *p) {
         char field[48];
         snprintf(field, sizeof(field), "%s", p->lex.t.text);
         sw_next(&p->lex);
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "count")) {
+            v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID && !strcmp(field, "uuidString")) {
             v = sw_uuid_string(p, v, line);
             continue;
