@@ -137,6 +137,12 @@ static bool demand_local(uint32_t c) {
            strncmp(f->name, "__cf_par_", 9) && !cf_function_gc_is_explicit_root(f->name);
 }
 
+static bool demand_arithmetic(unsigned op) {
+    return (op >= OP_COPY && op <= OP_CMP_IMM && !(op >= OP_SDIV && op <= OP_UMOD)) ||
+           op == OP_FADD || op == OP_FSUB || op == OP_FMUL || op == OP_FNEG ||
+           op == OP_FABS || op == OP_DSP_FMADD || op == OP_DSP_FMSUB;
+}
+
 /* Positive proof of a terminating, side-effect-free leaf. Exclude loads,
  * division, indirect control flow and even pure-looking recursive calls. */
 static bool demand_removable(const IPCore *core) {
@@ -150,8 +156,7 @@ static bool demand_removable(const IPCore *core) {
         else if (op == OP_LABEL || is_opt_branch(op)) continue;
         else if (op == OP_FFLOP_RD || op == OP_FFLOP_WR || op == OP_GLOB_ADDR ||
                    op == OP_STR_ADDR || op == OP_NOP || op == OP_CLZ) continue;
-        else if (op < OP_CONST || op > OP_CMP_IMM || (op >= OP_SDIV && op <= OP_UMOD))
-            return false;
+        else if (op != OP_CONST && !demand_arithmetic(op)) return false;
     }
     return returned && !count_core_loops(core);
 }
@@ -162,9 +167,10 @@ static bool demand_removable(const IPCore *core) {
 static bool demand_zero(uint16_t w) {
     if (w == WIRE_NONE || s_dsp_uses[w] != 1) return false;
     Node *n = &g_cf.nodes[w];
-    if (n->flags & (FLAG_FLOAT | FLAG_DEAD)) return false;
-    if (n->op != OP_FFLOP_RD && n->op != OP_STACK_ADDR && !(n->op >= OP_COPY && n->op <= OP_CMP_IMM)) return false;
-    *n = (Node){OP_CONST, FLAG_PURE | FLAG_NONNEG, REG_NONE, 0,
+    if (n->flags & (FLAG_PINNED | FLAG_DEAD)) return false;
+    if (n->op != OP_FFLOP_RD && n->op != OP_STACK_ADDR && !demand_arithmetic(n->op)) return false;
+    uint8_t kind = n->flags & (FLAG_FLOAT | FLAG_F32);
+    *n = (Node){OP_CONST, FLAG_PURE | (kind ? kind : FLAG_NONNEG), REG_NONE, 0,
                 WIRE_NONE, WIRE_NONE, WIRE_NONE, 0, (int32_t)cf_add_const(0)};
     return true;
 }
@@ -178,13 +184,17 @@ static bool demand_bundle(uint32_t start, uint32_t i) {
     const IPCore *callee = &g_cf.cores[id];
     unsigned count = callee->num_params;
     if (count != call->aux || count > i - start) return false;
-    /* Require the canonical contiguous integer argument bundle. Mixed
-     * register classes, hidden arguments and varargs have other mappings. */
+    /* Each register bank has its own argument index. Verify source order
+     * against the callee slots before using positional parameter facts. */
+    if (count > callee->num_locals) return false;
     Node *args = call - count;
-    for (unsigned j = 0; j < count; j++)
-        if (args[j].op != OP_ARG || args[j].aux != j ||
-            (args[j].flags & (FLAG_FLOAT | FLAG_DEAD)) || args[j].next != UINT16_MAX)
+    unsigned gp = 0, fp = 0;
+    for (unsigned j = 0; j < count; j++) {
+        bool floating = (args[j].flags & FLAG_FLOAT) != 0;
+        if (args[j].op != OP_ARG || args[j].flags & FLAG_DEAD || args[j].next != UINT16_MAX ||
+            floating != (callee->slots[j].is_fp != 0) || args[j].aux != (floating ? fp++ : gp++))
             return false;
+    }
     return true;
 }
 
@@ -300,7 +310,7 @@ static bool pass_demand(void) {
                     }
                 }
                 if (n->op == OP_RET && d->local && !(d->outputs & (d->writes ? 1 : UINT64_MAX)) &&
-                    !n->aux && !(n->flags & FLAG_FLOAT))
+                    !n->aux)
                     dirty |= demand_zero(n->in0);
             }
             if (dirty) {
@@ -340,9 +350,9 @@ static int demand_clone(uint32_t id, uint64_t mask, unsigned budget) {
             if (bit != UINT64_MAX && !(bit & mask)) useful = true;
         }
         if (!mask && n->op == OP_RET && !n->aux && n->in0 != WIRE_NONE &&
-            !(n->flags & FLAG_FLOAT) && s_dsp_uses[n->in0] == 1) {
+            s_dsp_uses[n->in0] == 1) {
             unsigned op = g_cf.nodes[n->in0].op;
-            if (op >= OP_ADD && op <= OP_CMP_IMM) useful = true;
+            if (demand_arithmetic(op)) useful = true;
         }
     }
     if (!useful || g_cf.label_count + labels >= cf_label_limit()) return -1;

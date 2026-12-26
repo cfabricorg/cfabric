@@ -167,10 +167,29 @@ int main(void) {
     assert "core=ordered" in ir and "val=19" in ir, ir
 
 
+def test_frontends():
+    for lang, source, expected in [
+        ("pl", 'sub spare { my ($n) = @_; return $n * 113; } spare(7); print "ok\\n";', "ok\n"),
+        ("lua", 'local function spare(n) return n*113 end spare(7) print(123)', "123\n"),
+    ]:
+        before, after = compare(source, expected, lang)
+        assert "spare" in before and "spare" not in after, (before, after)
+    before, after = compare(r"""
+#include <stdio.h>
+static double combine(int a, double b, int c, double d) { return a + d; }
+int main(int argc, char **argv) {
+    printf("%.1f\n", combine(argc, argc * 1.5, argc * 113, 3.5));
+    return 0;
+}
+""", "4.5\n")
+    assert "val=113" in before and "val=113" not in after, (before, after)
+
+
 if __name__ == "__main__":
     test_slots()
     test_calls()
     test_outputs()
     test_specialization()
     test_pointer_outputs()
+    test_frontends()
     print("Demand tests passed")
