@@ -130,7 +130,7 @@ static void json_write(SwiftParser *p, SwVal *data, SwVal v, int line) {
         for (int i = 0; i < sd->nfields; i++) {
             if (sd->coding_keys && sd->key_index[i] < 0) continue;
             int ft = sd->fields[i].type, offset = sd->field_off[i];
-            int omit_nil = sw_is_optional(p, ft);
+            int omit_nil = sw_is_optional(p, ft) && !sd->encode_nil[i];
             unsigned pos = 0;
             uint32_t skip = 0;
             if (omit_nil) {

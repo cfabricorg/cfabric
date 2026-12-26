@@ -280,6 +280,35 @@ print(job ?? -1)
 def check_json_encoder():
     if sys.platform != "darwin":
         return
+    keyed = """import Foundation
+struct Chat: Encodable {
+    let title: String
+    let goal: String?
+    let fork: Int?
+    let ignored: Bool
+    enum CodingKeys: String, CodingKey { case name = "label", goal, fork }
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.title, forKey: .name)
+        try container.encodeIfPresent(goal, forKey: .goal)
+        try container.encode(fork, forKey: .fork)
+    }
+}
+let item = Chat(title: "Hello", goal: nil, fork: nil, ignored: true)
+let data = try JSONEncoder().encode(item)
+for byte in data { print(byte) }
+"""
+    for source, expected in (
+        (keyed, {"label": "Hello", "fork": None}),
+        (keyed.replace("any Encoder", "Encoder").replace("goal: nil, fork: nil", 'goal: "test", fork: 7'),
+         {"label": "Hello", "goal": "test", "fork": 7}),
+    ):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert json.loads(bytes(map(int, r.stdout.splitlines()))) == expected, r.stdout
+    for replacement, message in ((".unknown", "has no case"), (".name", "duplicate encoding key")):
+        r = compiler("--lang=swift", "-e", keyed.replace("forKey: .fork", "forKey: " + replacement))
+        assert r.returncode != 0 and message in r.stderr, r.stderr
     optional = """import Foundation
 struct Row: Encodable {
     let first: String?

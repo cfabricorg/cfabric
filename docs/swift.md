@@ -138,7 +138,10 @@ keys support `stringValue` and return `nil` for `intValue`.
 With `import Foundation`, `try JSONEncoder().encode(value)` produces immutable
 `Data` for supported `Encodable` and `Codable` structs and string enums.
 Synthesized encoding omits nil optional fields. A nil top-level optional
-encodes as JSON `null`. Encodable fields
+encodes as JSON `null`. A custom `encode(to:)` can create a keyed container
+using `CodingKeys.self` and write stored fields once each. For nil fields,
+`encode` writes `null` and `encodeIfPresent` omits the key. General control
+flow and arbitrary encoding expressions are unsupported. Encodable fields
 include `UUID`, `Int`, `Bool`, ASCII `String`, string enums and nested encodable
 structs. Read `data.count` or iterate over the bytes with `for byte in data`.
 CFabric stores each byte in a word of the shared 512-word object arena and

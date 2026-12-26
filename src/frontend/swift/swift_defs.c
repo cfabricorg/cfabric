@@ -600,6 +600,35 @@ static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
     sw_expect_sym(p, "}");
 }
 
+/* Capture only the Encodable witness. Other methods named encode still
+ * use ordinary method lowering. Resolve field and key names after layout. */
+static int sw_encoder_witness(SwiftParser *p, SwStruct *sd, int declare) {
+    SwLexer saved = p->lex;
+    if (!sw_accept_sym(p, "(") || p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "to"))
+        goto ordinary;
+    sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID) goto ordinary;
+    SwToken local = p->lex.t;
+    sw_next(&p->lex);
+    if (!sw_accept_sym(p, ":")) goto ordinary;
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "any")) sw_next(&p->lex);
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Encoder")) goto ordinary;
+    sw_next(&p->lex);
+    sw_expect_sym(p, ")");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) sw_next(&p->lex);
+    if (declare) {
+        if (sd->encoder_body.line) sw_die(local.line, "duplicate encode(to:) witness");
+        snprintf(sd->encoder_name, sizeof(sd->encoder_name), "%s", local.text);
+        sd->encoder_body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    }
+    sw_skip_block(p);
+    (void)sw_accept_sym(p, ";");
+    return 1;
+ordinary:
+    p->lex = saved;
+    return 0;
+}
+
 void sw_struct_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
@@ -679,6 +708,7 @@ void sw_struct_def(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
+            if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 1)) continue;
             if (sw_struct_method_index(sd, mname) >= 0)
                 sw_die(mline, "duplicate method '%s'", mname);
             if (sd->nmethods == SW_MAX_METHODS)
@@ -941,9 +971,75 @@ static void sw_expand_protocols(SwiftParser *p, int *ids, int *count, int is_str
     }
 }
 
+/* Direct keyed writes are a projection of stored fields. Reject other
+ * statements instead of silently substituting synthesized encoding. */
+static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
+    SwLexer saved = p->lex;
+    SwSave body = sd->encoder_body;
+    p->lex.pos = body.pos;
+    p->lex.line = body.line;
+    p->lex.t = body.t;
+    if (!sd->coding_keys) sw_die(body.line, "keyed encoding requires CodingKeys");
+    SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
+    int used[SW_MAX_ENUM_CASES] = {0};
+    for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
+    sw_expect_sym(p, "{");
+    sw_expect_word(p, "var");
+    if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected encoding container name");
+    SwToken container = p->lex.t;
+    sw_next(&p->lex);
+    sw_expect_sym(p, "=");
+    sw_expect_word(p, sd->encoder_name);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "container");
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "keyedBy");
+    sw_expect_sym(p, ":");
+    sw_expect_word(p, "CodingKeys");
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "self");
+    sw_expect_sym(p, ")");
+    (void)sw_accept_sym(p, ";");
+    while (!sw_accept_sym(p, "}")) {
+        int line = p->lex.t.line;
+        sw_expect_word(p, "try");
+        sw_expect_word(p, container.text);
+        sw_expect_sym(p, ".");
+        int omit = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "encodeIfPresent");
+        sw_expect_word(p, omit ? "encodeIfPresent" : "encode");
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ".");
+        }
+        int i = 0;
+        while (i < sd->nfields && strcmp(sd->fields[i].name, p->lex.t.text)) i++;
+        if (i == sd->nfields || p->lex.t.kind != SW_ID)
+            sw_die(line, "expected stored field in keyed encoding");
+        if (sd->key_index[i] >= 0) sw_die(line, "repeated encoding of a field is unsupported");
+        if (!sw_derivable_field(p, sd->fields[i].type, 1))
+            sw_die(line, "field '%s' is not encodable", sd->fields[i].name);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ",");
+        sw_expect_word(p, "forKey");
+        sw_expect_sym(p, ":");
+        sw_expect_sym(p, ".");
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected coding key");
+        int k = sw_enum_case_index(p, keys, p->lex.t.text, line);
+        if (used[k]++) sw_die(line, "duplicate encoding key");
+        sd->key_index[i] = k;
+        sd->encode_nil[i] = !omit;
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+        (void)sw_accept_sym(p, ";");
+    }
+    p->lex = saved;
+}
+
 static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
-    if (sd->codable && sd->coding_keys) {
+    if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
+    else if (sd->codable && sd->coding_keys) {
         SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
         for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
         for (int k = 0; k < keys->ncases; k++) {
@@ -956,6 +1052,7 @@ static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     for (int i = 0; i < sd->nproto; i++) {
         const char *name = p->protocols[sd->protos[i]].name;
         int coding = sw_encoding_protocol(name);
+        if (coding && sd->encoder_body.line) continue;
         if (!coding && strcmp(name, "Equatable")) continue;
         for (int j = 0; j < sd->nfields; j++) {
             if (coding && sd->coding_keys && sd->key_index[j] < 0) {
@@ -2261,6 +2358,7 @@ void sw_struct_functions(SwiftParser *p) {
             char mname[48];
             snprintf(mname, sizeof(mname), "%s", p->lex.t.text);
             sw_next(&p->lex);
+            if (!is_mutating && !strcmp(mname, "encode") && sw_encoder_witness(p, sd, 0)) continue;
             int mi = sw_struct_method_index(sd, mname);
             if (mi < 0) sw_die(mline, "undeclared method '%s'", mname);
             SwFunc *m = &sd->methods[mi];
