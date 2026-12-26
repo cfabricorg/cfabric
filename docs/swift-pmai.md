@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentDebugLog.swift:7` uses Foundation’s `FileHandle` type. |
+| MaiCore | 147 | `AgentDebugLog.swift:8` stores a `JSONEncoder` instance. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -75,8 +75,11 @@ also rejects extensions on a known actor.
    `CommandLine.arguments` and `ProcessInfo.processInfo.environment`.
    Absolute file URLs support path access, appending components and
    extracting the last component or parent. MaiCore still needs relative
-   paths, `standardizedFileURL`, `FileHandle`, `Date`, `FileManager` and
-   JSON decoding. The package imports C modules including
+   paths, `standardizedFileURL`, `Date`, `FileManager` and JSON decoding.
+   CFabric can open an existing log, seek to the end and write encoded
+   bytes. It supports the direct expression `JSONEncoder().encode(value)`.
+   The logger stores the encoder and configures date encoding and key
+   ordering, which still need support. The package imports C modules including
    `CMaiTerminal` and `CMaiWinHTTP`, and Swift dependencies including
    Crypto, NIO, QRCodeGenerator and Forwiroh.
 5. **Execute concurrent work.** Inline `await` can run the entry wrapper.

@@ -1,0 +1,155 @@
+#include "swift_internal.h"
+
+static const CType fd_type = {.base = TY_I32};
+static const CType word_type = {.base = TY_I64};
+static const CType pointer_type = {.base = TY_VOID, .ptr_depth = 1};
+
+static uint16_t compare(int cc, uint16_t a, uint16_t b) {
+    return sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, cc, a, b, WIRE_NONE, 0);
+}
+
+static void require_valid(uint16_t valid, int line) {
+    uint32_t ok = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
+/* Swift String and Data carry one byte per word. POSIX expects contiguous
+ * bytes. Only file names are NUL terminated, and must not contain NULs. */
+static uint16_t packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
+    int limit = path ? p->string_limit : SW_MAX_LONG_STRING;
+    require_valid(compare(CC_LE, value.w[1], sw_const(limit)), line);
+    uint16_t buf = sw_stack_buffer(p, limit + path);
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    sw_node(OP_BRZ, 0, 0, compare(CC_LT, i, value.w[1]), WIRE_NONE, WIRE_NONE, done);
+    uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
+    uint16_t ch = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+    if (path) require_valid(ch, line);
+    uint16_t dst = sw_node(OP_ADD, FLAG_PURE, 0, buf, i, WIRE_NONE, 0);
+    sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), dst, WIRE_NONE, ch, 0);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (path) {
+        uint16_t end = sw_node(OP_ADD, FLAG_PURE, 0, buf, value.w[1], WIRE_NONE, 0);
+        sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), end, WIRE_NONE, sw_const(0), 0);
+    }
+    return buf;
+}
+
+static SwVal file_result(SwiftParser *p, int type, uint16_t success, uint16_t value, int line) {
+    int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
+    SwVal out = {.type = result, .n = 2, .w = {success, value}};
+    return sw_effect_result(p, out, p->try_mode, line);
+}
+
+SwVal sw_file_handle(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "FileHandle requires native macOS");
+    int type = sw_type_intern(p, SW_T_FILE_HANDLE, 0, 0);
+    if (sw_accept_sym(p, ".")) {
+        const char *names[] = {"standardInput", "standardOutput", "standardError"};
+        int fd = 0;
+        while (fd < 3 && strcmp(p->lex.t.text, names[fd])) fd++;
+        if (p->lex.t.kind != SW_ID || fd == 3) sw_die(line, "expected a standard file handle");
+        sw_next(&p->lex);
+        if (!p->standard_handles_ready) {
+            p->standard_handles = sw_global_alloc(p, "__swift_stdio", 24, 8, word_type);
+            memset(g_cf.data_arena + p->standard_handles, 0, 24);
+            p->standard_handles_ready = 1;
+        }
+        uint16_t slot = sw_node(OP_ADD, FLAG_PURE, 0, sw_glob_addr(p->standard_handles),
+                                sw_const(8 * fd), WIRE_NONE, 0);
+        /* Native objects use zero-filled storage. Preserve -1 after close. */
+        if (fd) {
+            uint16_t old = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), slot, WIRE_NONE, WIRE_NONE, 0);
+            uint16_t value = sw_node(OP_MUX, FLAG_PURE, 0, old, sw_const(fd),
+                                     compare(CC_NE, old, sw_const(0)), 0);
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, value, 0);
+        }
+        return (SwVal){.type = type, .n = 1, .w = {slot}};
+    }
+    sw_expect_sym(p, "(");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "forWritingTo"))
+        sw_die(line, "expected FileHandle(forWritingTo:)");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwVal url = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (url.type < 0 || p->types[url.type].kind != SW_T_URL) sw_die(line, "expected a file URL");
+    uint16_t slot = sw_alloc_words(p, 1, "FileHandle", line);
+    /* Darwin O_WRONLY | O_CLOEXEC. Open an existing file without truncation. */
+    uint16_t args[] = {packed_bytes(p, url, 1, line), sw_const(0x1000001)};
+    CType params[] = {pointer_type, fd_type};
+    uint16_t fd = sw_extern_call(p, "open", fd_type, args, 2, params, line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, fd, 0);
+    return file_result(p, type, compare(CC_LO, fd, sw_const(0x80000000LL)), slot, line);
+}
+
+/* A short write advances the buffer. Zero progress and errors terminate
+ * the loop, leaving the success flag clear. */
+static uint16_t write_data(SwiftParser *p, uint16_t fd, SwVal data, int line) {
+    uint16_t buf = packed_bytes(p, data, 0, line);
+    unsigned offset = sw_new_slot(p->core);
+    sw_write_slot(offset, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(offset);
+    uint16_t left = sw_node(OP_SUB, FLAG_PURE, 0, data.w[1], i, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, left, WIRE_NONE, WIRE_NONE, done);
+    uint16_t src = sw_node(OP_ADD, FLAG_PURE, 0, buf, i, WIRE_NONE, 0);
+    uint16_t args[] = {fd, src, left};
+    CType params[] = {fd_type, pointer_type, word_type};
+    uint16_t n = sw_extern_call(p, "write", word_type, args, 3, params, line);
+    sw_node(OP_BRZ, 0, 0, compare(CC_GT, n, sw_const(0)), WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(offset, sw_node(OP_ADD, FLAG_PURE, 0, i, n, WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return compare(CC_EQ, sw_read_slot(offset), data.w[1]);
+}
+
+SwVal sw_handle_member(SwiftParser *p, SwVal handle, const char *name, int line) {
+    int write = !strcmp(name, "write");
+    int seek = !strcmp(name, "seekToEnd");
+    if (!write && !seek && strcmp(name, "close")) sw_die(line, "unsupported FileHandle member '%s'", name);
+    sw_expect_sym(p, "(");
+    int throwing = 1;
+    SwVal data = {0};
+    if (write) {
+        throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOf");
+        if (throwing) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+        }
+        data = sw_expr(p, 1);
+        if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(line, "write requires Data");
+    }
+    sw_expect_sym(p, ")");
+    uint16_t fd = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), handle.w[0], WIRE_NONE, WIRE_NONE, 0);
+    if (seek) {
+        uint16_t args[] = {fd, sw_const(0), sw_const(2)};
+        CType params[] = {fd_type, word_type, fd_type};
+        uint16_t pos = sw_extern_call(p, "lseek", word_type, args, 3, params, line);
+        int type = sw_type_intern(p, SW_T_UINT64, 0, 0);
+        return file_result(p, type, compare(CC_GE, pos, sw_const(0)), pos, line);
+    }
+    uint16_t ok;
+    if (write) {
+        ok = write_data(p, fd, data, line);
+        if (!throwing) {
+            require_valid(ok, line);
+            return sw_void_value();
+        }
+    } else {
+        /* All aliases share this slot, even if the OS later reuses the fd. */
+        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), handle.w[0], WIRE_NONE, sw_const(-1), 0);
+        uint16_t rc = sw_extern_call(p, "close", fd_type, &fd, 1, &fd_type, line);
+        ok = compare(CC_EQ, rc, sw_const(0));
+    }
+    return file_result(p, sw_type_intern(p, SW_T_UNIT, 0, 0), ok, sw_const(0), line);
+}

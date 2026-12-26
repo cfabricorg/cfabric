@@ -195,6 +195,46 @@ print(xs != [])
     assert r.returncode == 0 and r.stdout == "y\ntrue\ntrue\n2\n7\ntrue\ntrue\nfirst\n2\nfalse\n[3]\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_file_handles():
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "log"
+        exe = Path(tmp) / "handles"
+        source = r"""import Foundation
+struct Log { let handle: FileHandle }
+let warning = "warning: 猫\n".utf8
+FileHandle.standardError.write(Data(warning))
+try FileHandle.standardOutput.write(contentsOf: Data("hello\n".utf8))
+let url = URL(fileURLWithPath: "LOG_PATH")
+let handle = try FileHandle(forWritingTo: url)
+let log = Log(handle: handle)
+let size = try log.handle.seekToEnd()
+print(size)
+try handle.write(contentsOf: Data("✓\n".utf8))
+try handle.close()
+let replacement = try FileHandle(forWritingTo: url)
+let position = try? log.handle.seekToEnd()
+print(position == nil)
+try replacement.close()
+let missing = try? FileHandle(forWritingTo: URL(fileURLWithPath: "LOG_PATH.missing"))
+print(missing == nil)
+""".replace("LOG_PATH", str(log))
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        for native in (False, True):
+            log.write_bytes(b"abc")
+            r = (subprocess.run([exe], capture_output=True, text=True, timeout=10)
+                 if native else compiler("--lang=swift", "-e", source))
+            assert r.returncode == 0 and r.stdout == "hello\n3\ntrue\ntrue\n", (r.stdout, r.stderr)
+            assert r.stderr == "warning: 猫\n", r.stderr
+            assert log.read_bytes() == "abc✓\n".encode(), log.read_bytes()
+    for bad in ('FileHandle.standardError.write("message")', 'FileHandle(forWritingTo: "/tmp")',
+                'FileHandle.standardOutput.write(contentsOf: Data("a".utf8))', 'Data("a")'):
+        r = compiler("--lang=swift", "-e", "import Foundation\n" + bad)
+        assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_file_urls():
     if sys.platform != "darwin":
         return
@@ -1868,6 +1908,7 @@ def run_fast_tier(s2_cases):
     check_continuations()
     check_protocol_inheritance()
     check_value_arrays()
+    check_file_handles()
     check_file_urls()
     check_uuid_sets()
     check_string_sets()

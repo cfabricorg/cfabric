@@ -324,7 +324,17 @@ retains its UTF-8 bytes without filesystem normalization. Trailing slashes
 are removed except at the root. Relative literal paths are rejected.
 Computed relative paths and appends exceeding the string limit trap.
 Network URLs, URL equality and `standardizedFileURL` remain unsupported.
-Other missing Foundation types include `FileHandle` and `Date`.
+
+On native macOS, `FileHandle(forWritingTo:)` opens an existing file without
+truncating it. Use `try handle.seekToEnd()` before appending. The standard
+handles are available through `standardInput`, `standardOutput` and
+`standardError`. Both `try handle.write(contentsOf: data)` and
+`handle.write(data)` accept immutable `Data` from `Data(text.utf8)` or
+`JSONEncoder().encode`. A write is bounded to 1,024 bytes. The unlabeled
+write traps on failure. Throwing operations use the frontend's existing
+success flag and support `try?` without a Foundation error object.
+Use `try handle.close()` explicitly. Aliases share the descriptor and its
+closed state. Automatic close, file reads and file creation are unsupported.
 
 Line-based `#if`, `#elseif`, `#else` and `#endif` select code before parsing.
 Conditions support `os(macOS)`, `os(Linux)`, `os(Windows)`, `arch`, `canImport`,
@@ -923,6 +933,7 @@ emitted IR:
 - `swift_continuation.c` — checked continuations on Darwin
 - `swift_aggregates.c` — arrays, strings, fields and optional aggregates
 - `swift_url.c` — absolute file URLs and path operations
+- `swift_file.c` — file handles, standard streams and byte writes
 - `swift_stmt.c` — statements and pattern matching
 - `swift_defs.c` — declarations, instantiation emission and validation
 - `swift_diag.c` / `swift_limits.h` — diagnostics wrapper and central limits

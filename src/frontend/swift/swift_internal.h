@@ -63,7 +63,7 @@ typedef struct {
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING, SW_T_REGEX,
-    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_URL, SW_T_DICT, SW_T_VALUES,
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_URL, SW_T_FILE_HANDLE, SW_T_UTF8, SW_T_DICT, SW_T_VALUES,
     SW_T_CONTINUATION, SW_T_UNIT, SW_T_CLOCK, SW_T_INSTANT, SW_T_DURATION, SW_T_EFFECT_RESULT, SW_T_DATA, SW_T_VALUE_ARRAY, SW_T_SET, SW_T_CALLBACK, SW_T_DOUBLE
 } SwTKind;
 
@@ -533,6 +533,8 @@ typedef struct {
     int arena_ready;
     uint32_t arena_off;
     int field_arena_ready;
+    int standard_handles_ready;
+    uint32_t standard_handles;
     uint32_t field_arena_off;
     uint32_t break_labels[SW_MAX_BREAK];
     int break_depth;
@@ -812,6 +814,9 @@ void sw_infer_bind(SwiftParser *p, int pat, int actual, int *bound, int *types, 
 SwVal sw_generic_struct_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_generic_class_construct(SwiftParser *p, SwGenericType *gt, int explicit_tid, int line);
 SwVal sw_json_encode(SwiftParser *p, int line);
+uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes);
+SwVal sw_file_handle(SwiftParser *p, int line);
+SwVal sw_handle_member(SwiftParser *p, SwVal handle, const char *name, int line);
 SwVal sw_file_url(SwiftParser *p, int line);
 SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line);
 SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line);

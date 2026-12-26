@@ -1414,8 +1414,7 @@ static SwVal sw_random_bytes(SwiftParser *p, int line) {
     return status;
 }
 
-/* Keep UUIDs as two value words. Darwin's uuid routines take byte buffers. */
-static uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes) {
+uint16_t sw_stack_buffer(SwiftParser *p, unsigned bytes) {
     uint32_t off = p->core->local_mem_bytes;
     p->core->local_mem_bytes += (bytes + 7u) & ~7u;
     return sw_node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off);
@@ -1833,6 +1832,16 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "JSONEncoder"))
             return sw_json_encode(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "FileHandle") && !sw_find_var(p, tok.text))
+            return sw_file_handle(p, line);
+        if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
+            SwVal bytes = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (bytes.type < 0 || p->types[bytes.type].kind != SW_T_UTF8)
+                sw_die(line, "Data requires a String UTF-8 view");
+            return (SwVal){.type = sw_type_intern(p, SW_T_DATA, 0, 0), .n = 2,
+                           .w = {bytes.w[0], bytes.w[1]}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "URL") && sw_accept_sym(p, "("))
             return sw_file_url(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
@@ -2263,9 +2272,14 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
             continue;
         }
-        if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || p->types[v.type].kind == SW_T_SET ||
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_DATA || p->types[v.type].kind == SW_T_UTF8 ||
+                            p->types[v.type].kind == SW_T_SET ||
                             p->types[v.type].kind == SW_T_VALUE_ARRAY) && !strcmp(field, "count")) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_HANDLE) {
+            v = sw_handle_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
@@ -2316,6 +2330,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 continue;
             }
             if (!strcmp(field, "utf8")) {
+                if (p->imports_foundation && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))) {
+                    v = sw_materialize_field_payload(p, v, sw_type_intern(p, SW_T_UTF8, 0, 0), line);
+                    continue;
+                }
                 sw_expect_sym(p, ".");
                 if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "count"))
                     sw_die(line, "expected utf8.count");
