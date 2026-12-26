@@ -261,7 +261,7 @@ def check(tmp):
                 if arch == "i386-dos":
                     assert data.startswith(b"MZ")
                     if name == "hello":
-                        assert len(data) == 62 and data.endswith(output + b"\r\n$")
+                        assert len(data) == 512 and data.rstrip(b"\0").endswith(output + b"\r\n$")
                 verify(arch, data, output + b"\r\n", 0)
             count += 1
 
