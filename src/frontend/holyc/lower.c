@@ -55,10 +55,12 @@ static bool aggregate(HcType *t) { return t->kind == HC_ARRAY || t->kind == HC_C
 
 static uint8_t memory(HcType *t) {
     if (fp(t)) return t->size == 4 ? MEM_F32 : MEM_F64;
-    if (t->kind != HC_INT) return MEM_I64;
+    if (t->kind != HC_INT) return g_cf.target_arch == ARCH_RV32 ? MEM_U32 : MEM_I64;
     if (t->size == 1) return t->is_unsigned ? MEM_U8 : MEM_I8;
     if (t->size == 2) return t->is_unsigned ? MEM_U16 : MEM_I16;
     if (t->size == 4) return t->is_unsigned ? MEM_U32 : MEM_I32;
+    if (g_cf.target_arch == ARCH_RV32)
+        cf_die(0, "holyc: RV32 requires word-sized integer storage (I32 or U32)");
     return MEM_I64;
 }
 
@@ -66,6 +68,8 @@ static CType abi(HcType *t) {
     if (t->kind == HC_VOID) return (CType){.base = TY_VOID};
     if (fp(t)) return (CType){.base = t->size == 4 ? TY_F32 : TY_F64};
     if (t->kind != HC_INT) return (CType){.base = TY_U8, .ptr_depth = 1};
+    if (g_cf.target_arch == ARCH_RV32 && t->size <= 4)
+        return (CType){.base = t->is_unsigned ? TY_U32 : TY_I32};
     return (CType){.base = t->is_unsigned ? TY_U64 : TY_I64};
 }
 
@@ -233,6 +237,7 @@ static int declare(HcLower *p, HcObj *fn) {
         ret = (CType){.base = TY_I32};
         params[0] = ret;
         params[1] = (CType){.base = TY_I8, .ptr_depth = 2};
+        if (g_cf.target_arch == ARCH_WASM) count = 0;
     }
     core->ret_type = ret;
     core->num_params = count;
@@ -250,7 +255,7 @@ static uint16_t call(HcLower *p, uint8_t code, int id, uint8_t flags, uint16_t t
     for (int i = 0; i < count; i++) {
         uint8_t f = result_fp(args[i]);
         uint16_t arg = hc_emit(p, OP_ARG, f, f ? floats++ : gp++, args[i], WIRE_NONE, WIRE_NONE,
-                               f & FLAG_F32 ? 4 : 8);
+                               (f & FLAG_F32) || (!f && g_cf.target_arch == ARCH_RV32) ? 4 : 8);
         g_cf.nodes[arg].next = i < fixed ? UINT16_MAX : i - fixed;
     }
     uint16_t result = hc_emit(p, code, flags, count, target, WIRE_NONE, WIRE_NONE, id);
@@ -333,6 +338,22 @@ static void propagate(HcLower *p, uint16_t pending) {
     branch(p, OP_BRNZ, pending, p->handler);
 }
 
+/* Literal decimal Print calls need only printf. Keep HolyC-specific
+ * formatting on the prelude path, including any dynamic format. */
+static bool decimal_print(HcObj *fn, HcNode *fmt) {
+    if (g_cf.target_arch != ARCH_WASM && g_cf.target_arch != ARCH_RV32) return false;
+    if (!fn || !fn->from_prelude || strcmp(fn->name, "Print") || !fmt || fmt->kind != ND_STR) return false;
+    HcNode *arg = fmt->next;
+    for (int i = 0; i < fmt->as.str.len; i++) {
+        if (fmt->as.str.data[i] != '%') continue;
+        if (++i == fmt->as.str.len) return false;
+        if (fmt->as.str.data[i] == '%') continue;
+        if (fmt->as.str.data[i] != 'd' || !arg || arg->ty->kind != HC_INT) return false;
+        arg = arg->next;
+    }
+    return !arg;
+}
+
 static uint16_t invoke(HcLower *p, HcNode *n) {
     HcObj *fn = n->as.call.func;
     HcType *sig = fn ? fn->ty : n->lhs->ty->base;
@@ -341,9 +362,17 @@ static uint16_t invoke(HcLower *p, HcNode *n) {
     int fixed = n->as.call.nfixed, count = 0;
     uint16_t args[MAX_CALL_ARGS];
     HcNode *a = n->as.call.args;
+    bool decimal = decimal_print(fn, a);
+    if (decimal) pack = false;
     for (; a && (!pack || count < fixed); a = a->next) {
         if (count == MAX_CALL_ARGS) hc_error_tok(p->cc, n->tok, "too many arguments");
         args[count++] = value(p, a);
+    }
+    if (decimal) {
+        CType format = {.base = TY_U8, .ptr_depth = 1};
+        int id = external(p, "printf", (CType){.base = TY_I32}, 1, &format, true);
+        call(p, OP_EXTERN_CALL, id, 0, WIRE_NONE, args, count, 1);
+        return integer(p, 0);
     }
     if (pack) {
         if (count > MAX_CALL_ARGS - 2) hc_error_tok(p->cc, n->tok, "too many variadic parameters");
@@ -616,8 +645,10 @@ static void function(HcLower *p, HcObj *fn) {
     }
     for (HcObj *a = fn->ty->params; a; a = a->next) {
         if (a->ty->kind == HC_CLASS) continue;
-        uint16_t v = leaf(p, OP_FFLOP_RD, fp(a->ty), a->id);
-        if (fn == p->program->startup) {
+        bool startup = fn == p->program->startup;
+        bool wasm = startup && g_cf.target_arch == ARCH_WASM;
+        uint16_t v = wasm ? integer(p, 0) : leaf(p, OP_FFLOP_RD, fp(a->ty), a->id);
+        if (startup && !wasm) {
             /* The hosted main includes argv[0]. HolyC receives only user arguments. */
             if (a == fn->ty->params) v = op(p, OP_SUB, op(p, OP_SXTW, v, WIRE_NONE), integer(p, 1));
             else v = op(p, OP_ADD, v, integer(p, cf_ptr_size()));

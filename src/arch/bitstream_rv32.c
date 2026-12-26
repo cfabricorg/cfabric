@@ -901,6 +901,8 @@ static void emit_core(IPCore *core) {
                 continue;
             }
             bool wide = ty_is_wide_int(pty);
+            if (wide && !g_cf.body_params)
+                cf_die(0, "RV32: missing wide parameter storage in '%s'", core->name);
             uint32_t need = wide ? 2u : 1u;
             if (wide && (reg & 1u)) reg++;
             if (reg + need <= 8u) {
