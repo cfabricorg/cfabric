@@ -24,7 +24,7 @@ Save the following as `hi.ts` and run `cfabric --os=dos --target=i386-dos hi.ts`
 console.log("Hello World");
 ```
 
-The complete MZ file is **60 bytes**. DOS reads a 32-byte header and
+The MZ image uses **60 bytes** padded to a full 512-byte page. DOS reads a 32-byte header and
 loads 14 bytes of code followed by 14 bytes of text. The 512-byte stack
 is a memory allocation only. This is the entire load module in NASM syntax.
 
@@ -82,7 +82,7 @@ fn main() {
 }
 ```
 
-This also produces a 60-byte MZ file. Runtime-free functions, arithmetic and
+This also produces a 60-byte MZ image padded to 512 bytes. Runtime-free functions, arithmetic and
 control flow use the protected-mode backend below. The V target platform is
 `msdos`; `i386`, `x32`, `little_endian` and `freestanding` are true, while
 `x64`, `big_endian` and `posix` are false. Hosted helpers are unavailable:

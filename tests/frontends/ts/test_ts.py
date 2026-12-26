@@ -85,21 +85,22 @@ def test_dos32():
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode == 0 and "[rt-core]" not in result.stderr, result
         image = (root / "a.exe").read_bytes()
-        assert image.startswith(b"MZ") and image.endswith(b"Hello, world!\r\n$")
+        assert len(image) == 512 and image[:6] == b"MZ\x00\x00\x01\x00"
+        payload = b"Hello, world!\r\n$"
+        assert image[46:] == payload.ljust(512 - 46, b"\0")
 
         piped = subprocess.run([COMPILER, "--lang=ts", "--target=i386-dos", "-", "-o", "pipe.exe"],
                                input=source.read_text(), cwd=root, capture_output=True, text=True, timeout=10)
         assert piped.returncode == 0 and (root / "pipe.exe").read_bytes() == image, piped
-        assert len(image) == 62
         for arch in ("8086", "z80"):
             com = root / f"{arch}.com"
             run(f"--arch={arch}", "-o", com, source)
-            assert len(com.read_bytes()) == 28 and com.read_bytes().endswith(image[46:])
+            assert len(com.read_bytes()) == 28 and com.read_bytes().endswith(payload)
 
         binary = root / "hi.exe"
         source.write_text('console.log(`Hello, ${"DOS"}!`);\n')
         run("--target=i386-dos", source, "-o", binary, no_opt=True)
-        assert binary.read_bytes().endswith(b"Hello, DOS!\r\n$")
+        assert binary.read_bytes()[46:] == b"Hello, DOS!\r\n$".ljust(512 - 46, b"\0")
         for code, error in (
             ('console.log("a\\0b");', "ASCII text without NUL"),
             ('console.log(JSON.stringify({x: 1}));', "i386-dos has no hosted TypeScript runtime"),

@@ -23,7 +23,7 @@ The default build includes the C frontend used to compile the runtime.
 
 For [32-bit MS-DOS](../../docs/dos32-target.md#typescript-and-console-output),
 run `./cfabric --target=i386-dos -o hello.exe examples/ts/hello.ts`.
-The greeting uses 7 real-mode instructions in a 62-byte MZ file.
+The greeting uses 7 real-mode instructions in a 62-byte MZ image padded to 512 bytes.
 For a 28-byte DOS or CP/M `.COM` use `--arch=8086` or `--arch=z80` with
 `-o hello.com`. These two targets support constant output and exit.
 IA-32 also supports typed control flow with up to 192 bytes of buffered
