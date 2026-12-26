@@ -50,6 +50,19 @@ target, pass the sources together.
 ./cfabric -c -o build/MaiCore.o ../pmai/MaiCore/Sources/MaiCore/*.swift
 ```
 
+## Dictionaries
+
+Use `var scores: [String: Int] = [:]` or a nonempty literal. Keys can be
+`Int`, `UInt64`, `Bool`, `String` or macOS `UUID`. Subscript reads return
+optionals. Subscript writes insert or replace, and assigning `nil` removes
+an entry. The subset includes `count`, `isEmpty`, `removeValue(forKey:)`,
+`removeAll()` and iteration over `values`. `Array(d.values)` captures a
+snapshot for iteration and does not provide general array operations.
+
+Lookup scans entries. Mutation copies the entries into the bounded field
+arena, so copies retain their previous contents. Space is not reclaimed.
+`keepingCapacity` is accepted as a hint and does not reserve space.
+
 ## macOS frameworks and C calls
 
 The [dice example](../examples/swift/dice.swift) uses the same source with

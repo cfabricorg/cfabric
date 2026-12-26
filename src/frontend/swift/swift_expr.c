@@ -87,6 +87,8 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
     uint16_t obj = sw_alloc_object(p, cd, line);
     for (int i = 0; i < cd->nfields; i++) {
         if (!(cd->default_mask & (1u << i))) continue;
+        /* The zero-filled object already contains the empty (base, count) pair. */
+        if (p->types[cd->fields[i].type].kind == SW_T_DICT) continue;
         uint16_t initial = p->types[cd->fields[i].type].kind == SW_T_LOCK
             ? sw_alloc_words(p, 1, "NSLock", line) : sw_const(cd->defaults[i]);
         sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, initial, cd->field_off[i] * 8);
@@ -1067,6 +1069,12 @@ SwVal sw_array_literal(SwiftParser *p) {
     if (sw_actor_total_instances(p) > 0)
         sw_die(line, "arrays and actors in one program are not in the S6a subset");
     sw_next(&p->lex);                       /* [ */
+    if (sw_accept_sym(p, ":")) {
+        sw_expect_sym(p, "]");
+        SwVal empty = {.type = SW_TYPE_EMPTY_DICT, .n = 2};
+        empty.w[0] = empty.w[1] = sw_const(0);
+        return empty;
+    }
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))
         sw_die(line, "empty array literals are not in the S6a subset");
     SwVal items[SW_MAX_ARRAY];
@@ -1076,6 +1084,26 @@ SwVal sw_array_literal(SwiftParser *p) {
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
         SwVal item = sw_expr(p, 1);
+        if (!n && sw_accept_sym(p, ":")) {
+            SwVal value = sw_expr(p, 1);
+            int type = sw_dict_type(p, item.type, value.type, line);
+            SwVar temp = {.type = type, .n = 2, .is_var = 1};
+            for (int j = 0; j < 2; j++) {
+                temp.slots[j] = sw_new_slot(p->core);
+                sw_write_slot(temp.slots[j], sw_const(0));
+            }
+            for (;;) {
+                sw_dict_access(p, sw_read_var(p, &temp), item, &value, line);
+                if (!sw_accept_sym(p, ",") || (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "]"))) break;
+                item = sw_expr(p, 1);
+                sw_expect_sym(p, ":");
+                value = sw_expr(p, 1);
+            }
+            sw_expect_sym(p, "]");
+            SwVal dict = sw_read_var(p, &temp);
+            dict.lv_var = NULL;
+            return dict;
+        }
         items[n++] = sw_convert(p, item, SW_TYPE_INT, line);
         if (!sw_accept_sym(p, ",")) break;
     }
@@ -1408,6 +1436,14 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        /* Immutable dictionary storage is already a snapshot for iteration. */
+        if (!strcmp(tok.text, "Array") && sw_accept_sym(p, "(")) {
+            SwVal values = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (values.type < 0 || p->types[values.type].kind != SW_T_VALUES)
+                sw_die(line, "Array conversion requires dictionary values");
+            return values;
+        }
         /* S7d: String(Int) decimal conversion. */
         if (!strcmp(tok.text, "String") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "String")) {
@@ -1603,6 +1639,13 @@ SwVal sw_postfix(SwiftParser *p) {
     for (;;) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             int line = p->lex.t.line;
+            if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
+                sw_next(&p->lex);
+                SwVal key = sw_expr(p, 1);
+                sw_expect_sym(p, "]");
+                v = sw_dict_access(p, v, key, NULL, line);
+                continue;
+            }
             if (!sw_is_array(p, v.type))
                 sw_die(line, "subscript requires an array value");
             if (v.n != 2) sw_die(line, "malformed array value");
@@ -1664,6 +1707,10 @@ SwVal sw_postfix(SwiftParser *p) {
         sw_next(&p->lex);
         if (v.type >= 0 && p->types[v.type].kind == SW_T_UUID && !strcmp(field, "uuidString")) {
             v = sw_uuid_string(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DICT) {
+            v = sw_dict_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK) {

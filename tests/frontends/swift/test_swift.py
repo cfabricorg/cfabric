@@ -43,6 +43,57 @@ def check_swift_files():
         assert r.returncode != 0 and f"{main}:2:" in r.stderr, r.stderr
 
 
+def check_dictionaries():
+    r = compiler("--lang=swift", "-e", """var a: [Int: Int] = [:]
+print(a.isEmpty)
+a[1] = 4
+a[2] = 9
+let b = a
+a[1] = 5
+print(a[1] ?? -1)
+print(b[1] ?? -1)
+print(a.count)
+print(a.removeValue(forKey: 1) ?? -1)
+print(a[2] ?? -1)
+print(a[1] ?? -1)
+a[2] = nil
+print(a.count)
+var s = ["a": 24, "b": 42]
+print(s["b"] ?? -1)
+let snapshot = Array(s.values)
+s.removeAll(keepingCapacity: true)
+print(s.count)
+var total = 0
+for v in snapshot { total = total + v }
+print(total)
+""")
+    assert r.returncode == 0 and r.stdout == "true\n5\n4\n2\n5\n9\n-1\n0\n42\n0\n66\n", (r.stdout, r.stderr)
+    for invalid in ("let d: [Int: Int] = [:]; d[0] = 2",
+                    'var d: [Int: Int] = [:]; d["x"] = 1'):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+    if sys.platform == "darwin":
+        r = compiler("--lang=swift", "-e", """import Foundation
+final class Waiters {
+    private var table: [UUID: Int] = [:]
+    func put(_ key: UUID, _ x: Int) -> Int {
+        self.table[key] = x
+        return self.table.count
+    }
+    func take(_ key: UUID) -> Int? {
+        return self.table.removeValue(forKey: key)
+    }
+}
+let w = Waiters()
+let k = UUID()
+print(w.put(k, 42))
+print(w.take(UUID()) ?? -1)
+print(w.take(k) ?? -1)
+print(w.take(k) ?? -1)
+""")
+        assert r.returncode == 0 and r.stdout == "1\n-1\n42\n-1\n", (r.stdout, r.stderr)
+
+
 def check_maicore():
     source = """public struct Counter {
     public let value: Int
@@ -230,6 +281,7 @@ print(x != y)
 
 def run_fast_tier(s2_cases):
     check_swift_files()
+    check_dictionaries()
     check_maicore()
     check_conditions()
     check_c_calls()

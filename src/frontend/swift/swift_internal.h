@@ -50,7 +50,7 @@ typedef struct {
 typedef enum {
     SW_T_INT, SW_T_BOOL, SW_T_ENUM, SW_T_OPTIONAL, SW_T_STRUCT, SW_T_CLASS,
     SW_T_PROTOCOL, SW_T_ACTOR, SW_T_ARRAY, SW_T_RANGE, SW_T_STRING,
-    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID
+    SW_T_PARAM, SW_T_ASSOC, SW_T_ASSOC_PARAM, SW_T_LOCK, SW_T_UINT64, SW_T_UUID, SW_T_DICT, SW_T_VALUES
 } SwTKind;
 
 
@@ -675,6 +675,9 @@ SwVal sw_enum_value(SwiftParser *p, SwEnum *en, int ci, int line);
 uint16_t sw_range_bound(SwiftParser *p, SwVal range, int index, const char *what, int line);
 void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t start, uint16_t count, int line);
 SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line);
+int sw_dict_type(SwiftParser *p, int key, int value, int line);
+SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line);
+SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line);
 SwVal sw_array_literal(SwiftParser *p);
 SwVal sw_void_value(void);
 uint16_t sw_field_arena_alloc_words(SwiftParser *p, uint16_t words, int line);

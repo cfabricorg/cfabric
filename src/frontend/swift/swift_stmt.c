@@ -926,7 +926,8 @@ void sw_for(SwiftParser *p) {
         p->var_count = saved_vars;
         return;
     }
-    if (sw_is_array(p, iter.type)) {
+    int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
+    if (sw_is_array(p, iter.type) || values) {
         if (iter.n != 2) sw_die(line, "malformed array in for loop");
         unsigned idx_slot = sw_new_slot(p->core);
         sw_write_slot(idx_slot, sw_const(0));
@@ -942,17 +943,18 @@ void sw_for(SwiftParser *p) {
                                 idx, iter.w[1], WIRE_NONE, 0);
         sw_node(OP_BRZ, 0, 0, cond, WIRE_NONE, WIRE_NONE,
                 (int32_t)end_label);
-        uint16_t addr = sw_array_elem_addr(p, iter.w[0], idx, line);
-        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(),
-                                addr, WIRE_NONE, WIRE_NONE, 0);
         unsigned before_bind = p->var_count;
         if (strcmp(name, "_")) {
-            SwVal item;
-            memset(&item, 0, sizeof(item));
-            item.type = SW_TYPE_INT;
-            item.n = 1;
-            item.w[0] = word;
-            sw_add_local(p, name, SW_TYPE_INT, item, line);
+            int type = values ? p->types[iter.type].inner : SW_TYPE_INT;
+            int offset = values ? sw_type_nvals(p, p->types[iter.type].ref) : 0;
+            SwVal item = {.type = type, .n = sw_type_nvals(p, type)};
+            uint16_t position = values ? sw_node(OP_MUL, FLAG_PURE, 0, idx,
+                sw_const(offset + item.n), WIRE_NONE, 0) : idx;
+            uint16_t addr = sw_array_elem_addr(p, iter.w[0], position, line);
+            for (int j = 0; j < item.n; j++)
+                item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                                     WIRE_NONE, WIRE_NONE, (offset + j) * 8);
+            sw_add_local(p, name, type, item, line);
         }
         sw_block(p);
         p->break_depth--;
@@ -1298,7 +1300,10 @@ void sw_stmt(SwiftParser *p) {
                 sw_next(&p->lex);
                 SwVal value = sw_expr(p, 1);
                 (void)sw_accept_sym(p, ";");
-                sw_array_assign_lvalue(p, lv, index, value, line);
+                if (p->types[lv.type].kind == SW_T_DICT)
+                    sw_dict_access(p, lv, index, &value, line);
+                else
+                    sw_array_assign_lvalue(p, lv, index, value, line);
                 return;
             }
             if (p->lex.t.kind == SW_SYM &&
@@ -1365,7 +1370,7 @@ void sw_stmt(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
             SwVar *av = sw_find_var(p, array_name.text);
             if (av) {
-                if (!sw_is_array(p, av->type))
+                if (p->types[av->type].kind != SW_T_DICT && !sw_is_array(p, av->type))
                     sw_die(array_name.line, "subscript requires an array value");
                 int sline = p->lex.t.line;
                 sw_next(&p->lex);
@@ -1375,6 +1380,10 @@ void sw_stmt(SwiftParser *p) {
                     sw_next(&p->lex);
                     SwVal value = sw_expr(p, 1);
                     (void)sw_accept_sym(p, ";");
+                    if (p->types[av->type].kind == SW_T_DICT) {
+                        sw_dict_access(p, sw_read_var(p, av), index, &value, sline);
+                        return;
+                    }
                     index = sw_convert(p, index, SW_TYPE_INT, sline);
                     value = sw_convert(p, value, SW_TYPE_INT, sline);
                     uint16_t iw = sw_int_wire(p, index, "array subscript", sline);

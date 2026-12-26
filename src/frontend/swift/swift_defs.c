@@ -686,6 +686,12 @@ static int sw_class_field_type(SwiftParser *p, SwClass *cd, int fi, int line) {
         if (type < 0) sw_die(line, "expected a field type or initializer");
         return type;
     }
+    if (type >= 0 && p->types[type].kind == SW_T_DICT && sw_accept_sym(p, "[")) {
+        sw_expect_sym(p, ":");
+        sw_expect_sym(p, "]");
+        if (cd) cd->default_mask |= 1u << fi;
+        return type;
+    }
     int inferred;
     int64_t value = 0;
     if (p->lex.t.kind == SW_INT) {

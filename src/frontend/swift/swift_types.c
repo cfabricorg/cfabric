@@ -57,7 +57,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         SwEnum *en = &p->enums[t->ref];
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
-    if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE) return 2;
+    if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;
     if (t->kind == SW_T_STRING || t->kind == SW_T_UUID) return 2;
     return 1;
 }
@@ -388,6 +388,11 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
         sw_die(line, "'&' is only supported for 'inout [Int]' parameters of "
                "free functions in the S6d subset");
     SwType *wt = &p->types[want];
+    if (v.type == SW_TYPE_EMPTY_DICT) {
+        if (wt->kind != SW_T_DICT) sw_die(line, "empty dictionary needs a dictionary type");
+        v.type = want;
+        return v;
+    }
     if (v.type == SW_TYPE_NIL) {
         if (wt->kind == SW_T_OPTIONAL)
             return sw_optional_none(p, want, line);
@@ -609,13 +614,19 @@ int sw_parse_type(SwiftParser *p) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
         sw_next(&p->lex);
         int elem = sw_parse_type(p);
-        sw_expect_sym(p, "]");
-        if ((p->generic_decl >= 0 || p->generic_type_decl >= 0) &&
-            sw_is_param(p, elem))
-            sw_die(line, "array of a generic type parameter is not in the S8a subset");
-        if (elem != SW_TYPE_INT)
-            sw_die(line, "array element type must be Int in the S6a subset");
-        t = sw_type_intern(p, SW_T_ARRAY, elem, 0);
+        if (sw_accept_sym(p, ":")) {
+            int value = sw_parse_type(p);
+            sw_expect_sym(p, "]");
+            t = sw_dict_type(p, elem, value, line);
+        } else {
+            sw_expect_sym(p, "]");
+            if ((p->generic_decl >= 0 || p->generic_type_decl >= 0) &&
+                sw_is_param(p, elem))
+                sw_die(line, "array of a generic type parameter is not in the S8a subset");
+            if (elem != SW_TYPE_INT)
+                sw_die(line, "array element type must be Int in the S6a subset");
+            t = sw_type_intern(p, SW_T_ARRAY, elem, 0);
+        }
     } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         sw_next(&p->lex);
         int parts[SW_MAX_FIELDS];

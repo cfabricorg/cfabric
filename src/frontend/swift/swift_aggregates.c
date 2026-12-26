@@ -1128,3 +1128,129 @@ uint16_t sw_equal_value_wire(SwiftParser *p, int type, SwVal a, SwVal b,
     return eq;
 }
 
+
+/* Dictionaries use a base/count pair over immutable, interleaved key/value
+ * words. A write publishes a new block so copies remain independent. */
+int sw_dict_type(SwiftParser *p, int key, int value, int line) {
+    if (key < 0 || value < 0) sw_die(line, "cannot infer dictionary entry type");
+    SwTKind k = p->types[key].kind;
+    if (k != SW_T_INT && k != SW_T_STRING && k != SW_T_UUID &&
+        k != SW_T_BOOL && k != SW_T_UINT64)
+        sw_die(line, "unsupported dictionary key type");
+    if (sw_type_nvals(p, value) >= SW_MAX_WIRES || sw_type_has_param(p, value))
+        sw_die(line, "unsupported dictionary value type");
+    return sw_type_intern(p, SW_T_DICT, key, value);
+}
+
+static void dict_mutable(SwVal dict, int line) {
+    if (!sw_lv_valid(dict) || (!dict.lv_mem && !dict.lv_var->is_var))
+        sw_die(line, "dictionary mutation requires a variable");
+}
+
+static uint16_t dict_offset(uint16_t index, int stride) {
+    return sw_node(OP_MUL, FLAG_PURE, 0, index, sw_const(stride), WIRE_NONE, 0);
+}
+
+SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line) {
+    SwType type = p->types[dict.type];
+    key = sw_convert(p, key, type.ref, line);
+    int nk = key.n, nv = sw_type_nvals(p, type.inner), stride = nk + nv;
+    unsigned index = sw_new_slot(p->core), payload[SW_MAX_WIRES];
+    sw_write_slot(index, sw_const(0));
+    for (int j = 0; j < nv; j++) {
+        payload[j] = sw_new_slot(p->core);
+        sw_write_slot(payload[j], sw_const(0));
+    }
+    uint32_t loop = cf_new_label(line), hit = cf_new_label(line), end = cf_new_label(line);
+    uint8_t aux = sw_mem_aux_i64();
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, dict.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, end);
+    uint16_t entry = sw_array_elem_addr(p, dict.w[0], dict_offset(i, stride), line);
+    SwVal candidate = {.type = type.ref, .n = nk};
+    for (int j = 0; j < nk; j++)
+        candidate.w[j] = sw_node(OP_MEM_LD, 0, aux, entry, WIRE_NONE, WIRE_NONE, j * 8);
+    uint16_t eq = sw_equal_value_wire(p, type.ref, key, candidate, line);
+    sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, hit);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, hit);
+    for (int j = 0; j < nv; j++)
+        sw_write_slot(payload[j], sw_node(OP_MEM_LD, 0, aux, entry, WIRE_NONE, WIRE_NONE, (nk+j)*8));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
+
+    i = sw_read_slot(index);
+    SwVal old = {.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner), .n = nv + 1};
+    old.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, dict.w[1], WIRE_NONE, 0);
+    for (int j = 0; j < nv; j++) old.w[j+1] = sw_read_slot(payload[j]);
+    if (!update) return old;
+    dict_mutable(dict, line);
+    SwVal next = {.type = dict.type, .n = 2};
+    uint16_t words = dict_offset(dict.w[1], stride);
+    if (update->type == SW_TYPE_NIL) {
+        uint32_t skip = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, old.w[0], WIRE_NONE, WIRE_NONE, skip);
+        next.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, dict.w[1], sw_const(1), WIRE_NONE, 0);
+        next.w[0] = sw_field_arena_alloc_words(p, words, line);
+        sw_array_copy_dynamic(p, next.w[0], dict.w[0], words, line);
+        /* Fill the hole with the last entry. Dictionary order is unspecified. */
+        uint16_t last = sw_array_elem_addr(p, dict.w[0], dict_offset(next.w[1], stride), line);
+        uint16_t hole = sw_array_elem_addr(p, next.w[0], dict_offset(i, stride), line);
+        sw_array_copy_dynamic(p, hole, last, sw_const(stride), line);
+        sw_lv_store_value(p, dict, next, line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, skip);
+    } else {
+        SwVal value = sw_convert(p, *update, type.inner, line);
+        key = sw_copy_aggregate_field(p, key, type.ref, line);
+        value = sw_copy_aggregate_field(p, value, type.inner, line);
+        uint16_t add = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, old.w[0], WIRE_NONE, WIRE_NONE, 0);
+        next.w[1] = sw_node(OP_ADD, FLAG_PURE, 0, dict.w[1], add, WIRE_NONE, 0);
+        next.w[0] = sw_field_arena_alloc_words(p, dict_offset(next.w[1], stride), line);
+        sw_array_copy_dynamic(p, next.w[0], dict.w[0], words, line);
+        uint16_t dest = sw_array_elem_addr(p, next.w[0], dict_offset(i, stride), line);
+        for (int j = 0; j < stride; j++)
+            sw_node(OP_MEM_ST, 0, aux, dest, WIRE_NONE, j < nk ? key.w[j] : value.w[j-nk], j*8);
+        sw_lv_store_value(p, dict, next, line);
+    }
+    return old;
+}
+
+SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
+    if (!strcmp(name, "values")) {
+        SwType t = p->types[dict.type];
+        int type = sw_type_intern(p, SW_T_VALUES, t.ref, t.inner);
+        return (SwVal){.type = type, .n = 2, .w = {dict.w[0], dict.w[1]}};
+    }
+    if (!strcmp(name, "count")) return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {dict.w[1]}};
+    if (!strcmp(name, "isEmpty")) {
+        uint16_t empty = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0, dict.w[1], WIRE_NONE, WIRE_NONE, 0);
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {empty}};
+    }
+    if (!strcmp(name, "removeValue")) {
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "forKey"))
+            sw_die(line, "expected removeValue(forKey:)");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        SwVal key = sw_expr(p, 1);
+        sw_expect_sym(p, ")");
+        SwVal nil = {.type = SW_TYPE_NIL};
+        return sw_dict_access(p, dict, key, &nil, line);
+    }
+    if (!strcmp(name, "removeAll")) {
+        dict_mutable(dict, line);
+        sw_expect_sym(p, "(");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "keepingCapacity")) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            (void)sw_bool_wire(p, sw_expr(p, 1), name, line);
+        }
+        sw_expect_sym(p, ")");
+        SwVal empty = {.type = dict.type, .n = 2};
+        empty.w[0] = empty.w[1] = sw_const(0);
+        sw_lv_store_value(p, dict, empty, line);
+        return sw_void_value();
+    }
+    sw_die(line, "unsupported dictionary member '%s'", name);
+}
