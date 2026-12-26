@@ -641,7 +641,24 @@ static void save_line(void *array, const char *p, size_t n) {
  * the growing page outside the arena until its address is stable, then
  * let a joining thread take ownership like any other large string. */
 static const char mpl_format_lines[] = MPL_C(
-typedef struct { Page *page; size_t len, cap; Str *prefix; LineNumber *number; } LineBuffer;
+typedef struct {
+    Page *page;
+    char *data;
+    size_t len, cap;
+    Str *prefix;
+    LineNumber *number;
+    int printing;
+} LineBuffer;
+/* A print loop never exposes its result. Reuse one block across files and
+ * bypass it entirely for an oversized record already in the input buffer. */
+static MPL_TLS char *print_block;
+static void print_bytes(const char *p, size_t n) {
+    if (n && fwrite(p, 1, n, stdout) != n) exit(1);
+}
+static void flush_lines(LineBuffer *b) {
+    print_bytes(b->data, b->len);
+    b->len = 0;
+}
 static void format_line(void *state, const char *p, size_t n) {
     LineBuffer *b = state;
     Str *prefix = b->prefix;
@@ -675,7 +692,20 @@ static void format_line(void *state, const char *p, size_t n) {
     if (b->len > max) exit(1);
     if (prefix->len >= max-b->len || n > max-b->len-prefix->len-1) exit(1);
     size_t need = b->len+prefix->len+n+width+1;
-    if (need > b->cap) {
+    if (need > b->cap && b->printing) {
+        need -= b->len;
+        flush_lines(b);
+        if (!print_block) print_block = take(65536);
+        b->data = print_block;
+        b->cap = 65536;
+        if (need > b->cap) {
+            print_bytes(prefix->ptr, prefix->len);
+            print_bytes(digits+sizeof(digits)-width, width);
+            print_bytes(p, n);
+            if (!n || p[n-1] != 10) print_bytes("\n", 1);
+            return;
+        }
+    } else if (need > b->cap) {
         /* Stay small for sparse matches. Grow through a read block and
          * then a MiB before doubling. Include headers in the size class. */
         size_t size = b->cap ? b->cap + header : 4096;
@@ -686,8 +716,9 @@ static void format_line(void *state, const char *p, size_t n) {
         b->page = realloc(b->page, size);
         if (!b->page) exit(1);
         b->cap = size - header;
+        b->data = (char *)(b->page+1)+sizeof(Str);
     }
-    char *dest = (char *)(b->page+1)+sizeof(Str)+b->len;
+    char *dest = b->data+b->len;
     memcpy(dest, prefix->ptr, prefix->len);
     dest += prefix->len;
     if (width) {

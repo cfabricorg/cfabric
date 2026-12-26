@@ -150,7 +150,7 @@ else {
 }
 
 # Keep the read/test loops simple so CFPerl can scan blocks and copy only
-# the selected lines. Each call returns one string for the selected paths.
+# the selected lines. A single worker can print directly in discovery order.
 sub count_files {
     my ($pattern, @paths) = @_;
     my @out;
@@ -203,6 +203,46 @@ sub numbered_lines {
         close INPUT;
     }
     return join("", @out);
+}
+
+sub print_lines {
+    my ($pattern, @paths) = @_;
+    my $hits = 0;
+    for my $file (@paths) {
+        my $prefix = $file . ":";
+        open INPUT, "<", $file or die "Cannot open file\n";
+        if (-B INPUT) { close INPUT; next; }
+        while (my $text = <INPUT>) {
+            if ($text =~ /$pattern/) {
+                chomp($text);
+                print $prefix, $text, "\n";
+                $hits++;
+            }
+        }
+        close INPUT;
+    }
+    return $hits;
+}
+
+sub print_numbered {
+    my ($pattern, @paths) = @_;
+    my $hits = 0;
+    for my $file (@paths) {
+        my $prefix = $file . ":";
+        open INPUT, "<", $file or die "Cannot open file\n";
+        if (-B INPUT) { close INPUT; next; }
+        my $line = 0;
+        while (my $text = <INPUT>) {
+            $line++;
+            if ($text =~ /$pattern/) {
+                chomp($text);
+                print $prefix, $line, ":", $text, "\n";
+                $hits++;
+            }
+        }
+        close INPUT;
+    }
+    return $hits;
 }
 
 # Claim a file only when ready. A single enqueue/dequeue keeps each
@@ -261,6 +301,13 @@ for my $file (@files) {
 if (scalar @batch) {
     if (!$jobs) { $jobs = 12; }
     if ($jobs > scalar @batch) { $jobs = scalar @batch; }
+    if ($jobs == 1 && !$count) {
+        for my $file (@batch) {
+            my $hits = $numbers ? print_numbered($pattern, $file) : print_lines($pattern, $file);
+            if ($hits) { $found = 1; }
+        }
+        exit ($found ? 0 : 1);
+    }
     my $work = Thread::Queue->new();
     my $done = Thread::Queue->new();
     my $i = 0;
@@ -328,7 +375,8 @@ even if the pattern matches several times.
 
 Use up to I<N> workers for plain matches, B<-n> or B<-c>. Set I<N> to 1
 through 32, or use 0 (the default) for up to 12 workers. Workers take
-the next file from a shared queue as they finish. The main thread buffers
+the next file from a shared queue as they finish. With one worker plain
+and numbered searches print directly. Otherwise the main thread buffers
 the results and prints them in file discovery order after all workers finish.
 B<-l>, B<-q>, B<-v>, B<-i> and B<-F> use the serial search loop.
 

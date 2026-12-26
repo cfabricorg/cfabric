@@ -473,7 +473,7 @@ def check(tmp):
 
     # Cross multiple output buffer sizes in one worker. Include both a
     # record larger than the read block and a final line without an LF.
-    dense = ["hit" + "x" * n for n in (1, 4000, 100, 66000)] + ["hit" + "z" * 1000] * 1100
+    dense = ["hit" + "x" * n for n in (65526, 4000, 100, 66000)] + ["hit" + "z" * 1000] * 1100
     write(code, "dense", "\n".join(dense))
     for flags in ([], ["-n"]):
         expected = "".join("dense:" + (f"{i}:" if flags else "") + s + "\n"
@@ -956,6 +956,29 @@ def check(tmp):
         """.replace("EXTRA", extra))
         after = "!" if extra.startswith("push") else ""
         streams(formatted, "hit\nmiss\nhit\0again", before + ">hit\n>hit\0again\n" + after, "")
+
+    # Streaming print preserves the hit counter and final line number.
+    # A changing prefix cannot be hoisted out of the scan.
+    printed = write(tmp, "printed.pl", r"""
+        my $file = shift @ARGV;
+        my $prefix = ">";
+        my $count = 7;
+        open INPUT, "<", $file or die "open";
+        my $line = 0;
+        while (my $s = <INPUT>) {
+            $line++;
+            if ($s =~ /hit/) { chomp($s); print $prefix, $line, ":", $s, "\n"; $count++; }
+        }
+        close INPUT;
+        print $line, "/", $count, "\n";
+        open INPUT, "<", $file or die "open";
+        while (my $s = <INPUT>) {
+            if ($s =~ /hit/) { chomp($s); print $count, $s, "\n"; $count++; }
+        }
+        close INPUT;
+    """)
+    data = write(tmp, "printed.txt", "hit\nmiss\nhit\0again\nmiss")
+    streams(printed, "", ">1:hit\n>3:hit\0again\n4/9\n9hit\n10hit\0again\n", "", args=[data])
 
     # Reuse a single scalar-pattern site across fast paths and fallbacks.
     # The 32nd mask bit is usable, while the 33rd requires the DFA.

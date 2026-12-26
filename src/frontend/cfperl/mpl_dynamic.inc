@@ -889,12 +889,12 @@ static MplExpr *mpl_join_source(MplSub *sub) {
 
 typedef struct {
     MplExpr *read, *match, *counter, *array;
-    bool topic;
+    bool topic, printing;
     MplExpr *prefix, *number;
 } MplCount;
 
 /* Fuse a regex test followed by an increment, a record push or a private
- * formatted join. Reject aliases, computed destinations and other effects. */
+ * formatted join or print. Reject aliases, computed destinations and other effects. */
 static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *loop) {
     if (s->kind != MPL_S_WHILE) return false;
     MplExpr *read = s->e;
@@ -909,7 +909,7 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
     }
     MplStmt *test = mpl_single_statement(s);
     MplExpr *number = NULL;
-    if (!test && d->joined && init && init->decl_my && init->nnames == 1 &&
+    if (!test && init && init->decl_my && init->nnames == 1 &&
         init->e && init->e->kind == MPL_E_NUM && !init->e->num && s->nbody == 1) {
         MplStmt *block = s->body[0];
         if (block->kind != MPL_S_BLOCK || block->nbody != 2 || block->body[0]->kind != MPL_S_EXPR) return false;
@@ -926,24 +926,50 @@ static bool mpl_count_loop(MplDynamic *d, MplStmt *s, MplStmt *init, MplCount *l
     CfStr target = match->a ? match->a->text : CF_STR_LIT("$_");
     if (!cf_str_eq(target, subject) || (match->b && cf_str_eq(match->b->text, subject))) return false;
     MplStmt *body = mpl_single_statement(test);
-    if (!body && !topic && d->joined && test->nbody == 1) {
+    if (!body && !topic && test->nbody == 1) {
         MplStmt *block = test->body[0];
-        if (block->kind != MPL_S_BLOCK || block->nbody != 2 ||
-            block->body[0]->kind != MPL_S_EXPR || block->body[1]->kind != MPL_S_EXPR) return false;
-        MplExpr *trim = block->body[0]->e, *push = block->body[1]->e;
-        unsigned pos = number ? 4 : 2;
+        if (block->kind != MPL_S_BLOCK || block->nbody < 2 || block->body[0]->kind != MPL_S_EXPR) return false;
+        MplExpr *trim = block->body[0]->e;
         if (trim->kind != MPL_E_CALL || !MPL_IS(trim->text, "chomp") || trim->nargs != 1 ||
-            trim->args[0]->kind != MPL_E_VAR || !cf_str_eq(trim->args[0]->text, subject) ||
-            push->kind != MPL_E_CALL || !MPL_IS(push->text, "push") || push->nargs != pos+2 ||
-            push->args[0] != d->joined || push->args[1]->kind != MPL_E_VAR ||
-            push->args[1]->text.ptr[0] != '$' || cf_str_eq(push->args[1]->text, subject) ||
-            push->args[pos]->kind != MPL_E_VAR || !cf_str_eq(push->args[pos]->text, subject) ||
-            push->args[pos+1]->kind != MPL_E_STR || !MPL_IS(push->args[pos+1]->text, "\n")) return false;
-        if (number && (cf_str_eq(number->text, push->args[1]->text) ||
+            trim->args[0]->kind != MPL_E_VAR || !cf_str_eq(trim->args[0]->text, subject)) return false;
+        unsigned n = number ? 5 : 3;
+        MplExpr *parts[5], *counter = NULL;
+        bool printing = block->body[1]->kind == MPL_S_PRINT;
+        if (printing) {
+            /* The parser splits a print list into one statement per operand. */
+            if (block->nbody != n+1 && block->nbody != n+2) return false;
+            for (unsigned i = 0; i < n; i++) {
+                MplStmt *part = block->body[i+1];
+                if (part->kind != MPL_S_PRINT || !MPL_IS(part->text, "print") || !part->e ||
+                    (part->handle.len && !MPL_IS(part->handle, "STDOUT"))) return false;
+                parts[i] = part->e;
+            }
+            if (block->nbody == n+2) {
+                MplStmt *last = block->body[n+1];
+                if (last->kind != MPL_S_EXPR || last->e->kind != MPL_E_INCDEC ||
+                    !MPL_IS(last->e->text, "++")) return false;
+                counter = last->e->a;
+                if (counter->kind != MPL_E_VAR || counter->text.ptr[0] != '$' ||
+                    cf_str_eq(counter->text, subject) || cf_str_eq(counter->text, parts[0]->text) ||
+                    (number && cf_str_eq(counter->text, number->text)) ||
+                    (match->b && cf_str_eq(counter->text, match->b->text))) return false;
+            }
+        } else {
+            if (block->nbody != 2 || block->body[1]->kind != MPL_S_EXPR) return false;
+            MplExpr *push = block->body[1]->e;
+            if (push->kind != MPL_E_CALL || !MPL_IS(push->text, "push") || push->nargs != n+1 ||
+                push->args[0] != d->joined) return false;
+            for (unsigned i = 0; i < n; i++) parts[i] = push->args[i+1];
+        }
+        if (parts[0]->kind != MPL_E_VAR || parts[0]->text.ptr[0] != '$' || cf_str_eq(parts[0]->text, subject) ||
+            parts[n-2]->kind != MPL_E_VAR || !cf_str_eq(parts[n-2]->text, subject) ||
+            parts[n-1]->kind != MPL_E_STR || !MPL_IS(parts[n-1]->text, "\n")) return false;
+        if (number && (cf_str_eq(number->text, parts[0]->text) ||
                        (match->b && cf_str_eq(number->text, match->b->text)) ||
-                       push->args[2]->kind != MPL_E_VAR || !cf_str_eq(push->args[2]->text, number->text) ||
-                       push->args[3]->kind != MPL_E_STR || !MPL_IS(push->args[3]->text, ":"))) return false;
-        *loop = (MplCount){.read=read, .match=match, .prefix=push->args[1], .number=number};
+                       parts[1]->kind != MPL_E_VAR || !cf_str_eq(parts[1]->text, number->text) ||
+                       parts[2]->kind != MPL_E_STR || !MPL_IS(parts[2]->text, ":"))) return false;
+        *loop = (MplCount){.read=read, .match=match, .prefix=parts[0], .number=number,
+                           .printing=printing, .counter=counter};
         return true;
     }
     if (number || !body || body->kind != MPL_S_EXPR) return false;
@@ -970,11 +996,13 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     mpl_add(&d->body, "{");
     const char *dest;
     if (loop.prefix) {
-        d->format_lines = d->buffered = true;
+        d->format_lines = true;
+        if (loop.printing) mpl_add(&d->body, "LineBuffer result={0};result.printing=1;");
+        else d->buffered = true;
         if (loop.number) mpl_add(&d->body, "LineNumber line={0};result.number=&line;");
         mpl_add(&d->body, mpl_fmt("result.prefix=bytes(%s);Collector out={&result,format_line,%s};",
                                    mpl_value(d, loop.prefix), loop.number ? "&line" : "0"));
-        dest = "0,&out";
+        dest = loop.counter ? mpl_fmt("&%s,&out", mpl_value(d, loop.counter)) : "0,&out";
     } else if (loop.array) {
         d->collect_lines = true;
         mpl_add(&d->body, mpl_fmt("Collector out={%s,save_line};", mpl_items(d, loop.array)));
@@ -995,6 +1023,7 @@ static void mpl_emit_count(MplDynamic *d, MplCount loop, const char *fd, bool pr
     }
     mpl_add(&d->body, mpl_fmt("%scount_lines(%s,%s,%d,%s);", probe ? "int skip=" : "",
                                source, scan, !!(match->num & MPL_RE_NEGATE), dest));
+    if (loop.printing) mpl_add(&d->body, "flush_lines(&result);");
     if (fd) mpl_add(&d->body, mpl_fmt("close(%s);", fd));
     if (probe) mpl_add(&d->body, "if(skip)continue;");
     if (loop.number) mpl_add(&d->body, mpl_fmt("%s=numeric(line.value);", mpl_value(d, loop.number)));
@@ -1178,7 +1207,9 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_WHILE: case MPL_S_IF: {
             bool loop = s->kind == MPL_S_WHILE;
             MplCount scan;
-            if (loop && mpl_count_loop(d, s, NULL, &scan)) {
+            /* Keep interactive print loops on getline. A block read can
+             * otherwise wait for more input before emitting a response. */
+            if (loop && mpl_count_loop(d, s, NULL, &scan) && !scan.printing) {
                 mpl_emit_count(d, scan, NULL, false);
                 break;
             }
