@@ -1025,6 +1025,14 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        mod api { pub fn answer() -> i32 { 42 } }
+        macro_rules! def {
+            ($( $tokens:tt )*) => { $( $tokens )* }
+        }
+        def! { use api::answer; }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
         macro_rules! def {
             ($($tokens:tt)*) => {
                 // Expanding $($tokens)* here would break the comment.

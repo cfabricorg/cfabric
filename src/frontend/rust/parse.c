@@ -5098,6 +5098,7 @@ static const char *macro_boundary(const char *p, char close, bool argument) {
 typedef struct {
     const char *name, *value;
     size_t name_len, value_len;
+    bool token_tree;
 } MacroBinding;
 
 static const char *macro_space(const char *p) {
@@ -5232,7 +5233,7 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
     char *out = value;
     out = macro_write_doc(out, start, end);
     if (literal) value += 6; /* omit the doc = prefix */
-    row->bindings[row->count++] = (MacroBinding){name, value, n, (size_t)(out - value)};
+    row->bindings[row->count++] = (MacroBinding){name, value, n, (size_t)(out - value), false};
     *cursor = end;
     *pattern = p + 1;
     return true;
@@ -5381,7 +5382,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             doc[1] = '[';
             char *finish = macro_write_doc(doc + 2, line, arg);
             *finish++ = ']';
-            row->bindings[row->count++] = (MacroBinding){name, doc, len, (size_t)(finish - doc)};
+            row->bindings[row->count++] = (MacroBinding){name, doc, len, (size_t)(finish - doc), true};
             continue;
         }
         if (mg_text_eq(kind, kind_len, "meta") && ((pat == stop && repeating) || *pat == ',')) {
@@ -5488,7 +5489,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
          * tokens when forwarding a stream through $($token:tt)*. */
         if (token_tree && repeating) last = macro_space(arg);
         else while (last > value && isspace((unsigned char)last[-1])) last--;
-        row->bindings[row->count++] = (MacroBinding){name, value, len, (size_t)(last - value)};
+        row->bindings[row->count++] = (MacroBinding){name, value, len, (size_t)(last - value), token_tree};
     }
 }
 
@@ -5628,7 +5629,19 @@ static void macro_render(char **out, size_t *len, size_t *cap,
                 if (group && op < end && strchr("*+?", *op)) {
                     for (const MacroRow *r = group->items; r; r = r->next) {
                         if (r != group->items && sep_len) mb_grow_copy(out, len, cap, sep, sep_len);
-                        macro_render(out, len, cap, p + 2, close, r);
+                        /* In a pure token stream, preserve the original
+                         * spacing instead of splitting joint punctuation. */
+                        const char *begin = p + 2, *finish = close;
+                        const char *token = macro_space(begin);
+                        if (*token == '$' && macro_space(macro_ident_end(token + 1)) == close) {
+                            const MacroBinding *binding = macro_lookup(r, token + 1,
+                                (size_t)(macro_ident_end(token + 1) - (token + 1)));
+                            if (binding && binding->token_tree) {
+                                begin = token;
+                                finish = macro_ident_end(token + 1);
+                            }
+                        }
+                        macro_render(out, len, cap, begin, finish, r);
                     }
                     p = op + 1;
                     continue;
