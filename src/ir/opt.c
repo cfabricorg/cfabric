@@ -2264,12 +2264,12 @@ static uint8_t cond_of_wire(uint16_t w, const uint8_t *cond,
         uint8_t c = cond_of_wire(n->in0, cond, slots, nslots, bc_idx, start, end, depth + 1);
         return c == 1 ? 2 : c == 2 ? 1 : 0;
     }
-    if (n->op == OP_CMP_IMM && n->imm == 0 && (n->aux == CC_EQ || n->aux == CC_NE))
-        return cond_of_wire(n->in0, cond, slots, nslots, bc_idx, start, end, depth + 1);
-    if (n->op == OP_CMP && (n->aux == CC_EQ || n->aux == CC_NE)) {
-        int64_t c1 = 0;
-        if (fold_const_value(n->in1, &c1) && c1 == 0)
-            return cond_of_wire(n->in0, cond, slots, nslots, bc_idx, start, end, depth + 1);
+    if ((n->op == OP_CMP_IMM || n->op == OP_CMP) && (n->aux == CC_EQ || n->aux == CC_NE)) {
+        int64_t rhs = 0;
+        if (n->op == OP_CMP_IMM ? n->imm == 0 : fold_const_value(n->in1, &rhs) && rhs == 0) {
+            uint8_t c = cond_of_wire(n->in0, cond, slots, nslots, bc_idx, start, end, depth + 1);
+            return n->aux == CC_EQ && c ? 3 - c : c;
+        }
     }
     if (bc_idx && bc_idx[w - start] >= 0) {
         uint8_t c = cond[nslots + (uint32_t)bc_idx[w - start]];
@@ -2309,13 +2309,13 @@ static void cond_set_edge(uint16_t w, uint8_t *cond,
         return;
     }
     if (n->op == OP_CMP_IMM && n->imm == 0 && (n->aux == CC_EQ || n->aux == CC_NE)) {
-        cond_set_edge(n->in0, cond, slots, nslots, bc_idx, start, end, want_zero, depth + 1, slot_wire);
+        cond_set_edge(n->in0, cond, slots, nslots, bc_idx, start, end, want_zero ^ (n->aux == CC_EQ), depth + 1, slot_wire);
         return;
     }
     if (n->op == OP_CMP && (n->aux == CC_EQ || n->aux == CC_NE)) {
         int64_t c1 = 0;
         if (fold_const_value(n->in1, &c1) && c1 == 0)
-            cond_set_edge(n->in0, cond, slots, nslots, bc_idx, start, end, want_zero, depth + 1, slot_wire);
+            cond_set_edge(n->in0, cond, slots, nslots, bc_idx, start, end, want_zero ^ (n->aux == CC_EQ), depth + 1, slot_wire);
     }
 }
 
@@ -2456,6 +2456,10 @@ static void fold_flop_consts(IPCore *core) {
     if (!succ || !in_state || !out_state || !work)
         cf_die(0, "out of memory in flop const propagation");
     memset(succ, 0xFF, (succ_off[nbb] ? succ_off[nbb] : 1) * sizeof(*succ));
+    /* An incoming argument is a real value even on paths that never
+     * assign it. Undef would let a conditional write win at the join. */
+    for (uint32_t k = 0; k < nslots; k++)
+        if (s_flop_slots[k] < core->num_params) in_state[k].st = 2;
     /* Seed entry state from constant-parameter records: parameters are
      * allocated flop slots 0..num_params-1 in order at core entry. */
     {
@@ -2679,6 +2683,7 @@ static void fold_flop_consts(IPCore *core) {
             if (!cond_in || !cond_out || !cond_work || !cond_adj)
                 cf_die(0, "out of memory in flop const propagation");
             memset(cond_in, 3, (size_t)nbb * ncond);
+            memset(cond_in, 0, ncond); /* Entry has no known branch outcomes. */
             memset(cond_out, 0, (size_t)nbb * ncond);
         }
     }
@@ -2906,7 +2911,8 @@ static void pass_fold_pure_consts(IPCore *core) {
                 bool cond;
                 if (op == OP_BR_CMP_IMM) {
                     if (!k0) continue;
-                    cond = fold_eval_cc(n->aux, c0, n->imm);
+                    /* imm is the destination label, next is the comparand. */
+                    cond = fold_eval_cc(n->aux, c0, n->next);
                 } else if (op == OP_BR_CMP) {
                     if (!k0 || !k1) continue;
                     cond = fold_eval_cc(n->aux, c0, c1);
@@ -3600,7 +3606,7 @@ void cf_opt_netlist(void) {
 
 #define RUN_CAS_IF_DIRTY(cptr) do {                                           \
     if ((cptr)->state != CF_CORE_LOCAL_CLEAN) {                               \
-        pass_fold_pure_consts(cptr);  \
+        OPT_PASS(P_FOLD, pass_fold_pure_consts(cptr)); \
         OPT_PASS(P_CAS, pass_const_and_sr((cptr)->start_node,                 \
                                           (cptr)->end_node,                   \
                                           (cptr)->num_params,                 \
