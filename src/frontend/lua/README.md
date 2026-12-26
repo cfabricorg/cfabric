@@ -71,7 +71,10 @@ FFI and JIT control APIs are outside this subset.
 
 Conditions branch directly on short-circuit operands. Small straight-line
 inner loops over tables can be unrolled for up to 16 iterations. Assigning
-to the index disables the transformation.
+to the index disables the transformation. On ARM64, a single assignment
+over an even number of elements can use two double-precision NEON lanes
+when all table accesses use the loop index directly. Other subscripts and
+multi-statement bodies retain scalar ordering.
 
 On native ARM64 and x86-64, a pure numeric function with one argument
 and multiple self-calls in a return expression can reuse results for

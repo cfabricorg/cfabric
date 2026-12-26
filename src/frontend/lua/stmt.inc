@@ -185,6 +185,8 @@ static bool small_body(Cursor c, int trips) {
     return false;
 }
 
+#include "vector.inc"
+
 static void loop(Parser *p, int t) {
     int prev = p->break_to, start = label(p), done = label(p);
     int count = p->count;
@@ -234,8 +236,10 @@ static void loop(Parser *p, int t) {
                 var->iteration = n;
                 var->limit = (unsigned)hi;
                 write_local(p, var, number(p, n));
+                unsigned first_node = g_cf.node_count;
                 block(p);
                 need(p, END, "end");
+                if (n == 1 && vector_table(p, var, body, first_node)) break;
             }
             p->break_to = prev;
             p->count = count;

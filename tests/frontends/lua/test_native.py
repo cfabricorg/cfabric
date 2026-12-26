@@ -58,6 +58,23 @@ CASES = {
         repeat count = count - 1 until count == 0 or false and tick()
         print(count)
     """, "1\n0\n"),
+    "table_pairs": ("""
+        local function update(a,b)
+            for pass = 1,3 do
+                for i = 1,#a do a[i] = b[i] * 2 + pass * i end
+            end
+        end
+        local a = {1,2,3,4,5,6}
+        update(a,a)
+        print(a[1],a[2],a[5],a[6])
+        local b = {1,2,3,4,5,6}
+        update(a,b)
+        print(a[1],a[2],a[5],a[6])
+        for pass = 1,2 do
+            for i = 1,#a do a[i] = a[1] + i end
+        end
+        print(a[1],a[2],a[6])
+    """, "19\t38\t95\t114\n5\t10\t25\t30\n7\t9\t13\n"),
     "nested_table": ("""
         local a = {1,2,3,4}
         for j = 1,3 do
