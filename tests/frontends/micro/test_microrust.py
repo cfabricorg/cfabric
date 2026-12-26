@@ -2362,7 +2362,10 @@ def test_const_impl():
     run_rs("fn main() -> i32 { let n = 0; fn f() -> i32 { n } f() }", expect_fail=True)
     run_rs("fn main() -> i32 { { fn f() -> i32 { 0 } } f() }", expect_fail=True)
     run_rs("""
-        fn stop() -> ! { panic!("failed") }
+        #[macro_export]
+        #[rustc_builtin_macro(core_panic)]
+        macro_rules! panic { ($($arg:tt)*) => {} }
+        fn stop() -> ! { crate::panic!("failed") }
         fn abort() -> ! { stop() }
         fn main() -> i32 { 0 }
     """)

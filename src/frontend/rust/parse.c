@@ -1172,7 +1172,42 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
     return 0;
 }
 
+static RsExpr *parse_panic_macro(RsParser *p, RsSpan span) {
+    advance(p);
+    expect(p, RS_TOK_LPAREN);
+    int pdepth = 1;
+    while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
+        if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
+        else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
+        advance(p);
+    }
+    RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, span);
+    f->type = RS_TY_BOOL;
+    f->u.bool_val = false;
+    RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, span);
+    e->type = RS_TY_VOID;
+    e->u.assert_expr.cond = f;
+    return e;
+}
+
 static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
+    if (path->count > 1 && cur(p)->kind == RS_TOK_BANG &&
+        mg_text_eq(path->segs[path->count - 1], path->lens[path->count - 1], "panic")) {
+        RsMgResolved target;
+        char err[192] = {0};
+        if (mg_lookup_path(s_parse_module_id, path->segs, path->lens, path->count - 1,
+                           &target, err, sizeof(err)) == 1 && target.kind == RS_MG_ITEM_MODULE) {
+            int owner = target.target_module;
+            const RsMacroScope *scope = &s_mg.modules[owner]->macros;
+            for (size_t i = 0; i < scope->count; i++) {
+                const RsMacroRule *rule = &scope->rules[i];
+                if (rule->builtin && rule->owner == owner && rule->reexport &&
+                    mg_visible(rule->visibility, owner, s_parse_module_id) &&
+                    mg_text_eq(rule->name, rule->name_len, "panic"))
+                    return parse_panic_macro(p, span);
+            }
+        }
+    }
     char raw[256];
     rs_join_path(raw, sizeof(raw), path->segs, path->lens, path->count);
     if (path->count == 1) {
@@ -2254,21 +2289,7 @@ static RsExpr *parse_primary(RsParser *p) {
             ((tok.text_len == 5 && memcmp(tok.text, "panic", 5) == 0) ||
              (tok.text_len == 4 && memcmp(tok.text, "todo", 4) == 0) ||
              (tok.text_len == 13 && memcmp(tok.text, "unimplemented", 13) == 0))) {
-            advance(p);
-            expect(p, RS_TOK_LPAREN);
-            int pdepth = 1;
-            while (pdepth > 0 && cur(p)->kind != RS_TOK_EOF) {
-                if (cur(p)->kind == RS_TOK_LPAREN) pdepth++;
-                else if (cur(p)->kind == RS_TOK_RPAREN) pdepth--;
-                advance(p);
-            }
-            RsExpr *f = rs_new_expr(&p->mod->arena, RS_EXPR_BOOL, tok.span);
-            f->type = RS_TY_BOOL;
-            f->u.bool_val = false;
-            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_ASSERT, tok.span);
-            e->type = RS_TY_VOID;
-            e->u.assert_expr.cond = f;
-            return e;
+            return parse_panic_macro(p, tok.span);
         }
         if (cur(p)->kind == RS_TOK_LPAREN) {
             const RsClosureAlias *ca = find_closure_alias(tok.text, tok.text_len);
