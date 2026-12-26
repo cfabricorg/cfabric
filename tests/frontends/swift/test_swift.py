@@ -29,6 +29,19 @@ def compiler(*args):
                           timeout=180)
 
 
+def check_maicore():
+    source = """public struct Counter {
+    public let value: Int
+    private func doubled() -> Int { return self.value * 2 }
+    public func answer() -> Int { return self.doubled() }
+}
+internal func run() -> Int { return Counter(value: 21).answer() }
+print(run())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+
+
 def check_conditions():
     source = """#if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -100,6 +113,7 @@ def check_c_calls():
 
 
 def run_fast_tier(s2_cases):
+    check_maicore()
     check_conditions()
     check_c_calls()
     generics_ops_source = fixture_path("generics_ops").read_text()

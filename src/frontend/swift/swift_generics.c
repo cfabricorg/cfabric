@@ -1146,6 +1146,7 @@ void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
 void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(gt->line, "unterminated generic type '%s'", gt->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {

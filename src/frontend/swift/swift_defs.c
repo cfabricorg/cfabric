@@ -92,6 +92,7 @@ void sw_enum_def(SwiftParser *p) {
         sw_parse_proto_list(p, en->protos, &en->nproto, "enum", en->name, line);
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -229,6 +230,7 @@ void sw_struct_def(SwiftParser *p) {
         sw_parse_proto_list(p, sd->protos, &sd->nproto, "struct", sd->name, line);
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -444,6 +446,7 @@ void sw_protocol_def(SwiftParser *p) {
     int saved_protocol_decl = p->protocol_decl;
     p->protocol_decl = idx;
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated protocol '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "associatedtype")) {
@@ -587,6 +590,7 @@ void sw_extension_def(SwiftParser *p) {
         sw_die(line, "protocol extension constraints are not in the S4d subset");
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -679,6 +683,7 @@ void sw_class_def(SwiftParser *p) {
         sw_parse_proto_list(p, cd->protos, &cd->nproto, "class", cd->name, line);
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated class '%s'", cd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -829,6 +834,7 @@ void sw_actor_def(SwiftParser *p) {
         sw_die(p->lex.t.line, "actor inheritance/protocol conformance is not in the S5b subset");
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
         if (p->lex.t.kind == SW_ID &&
@@ -929,8 +935,21 @@ static void sw_expect_word(SwiftParser *p, const char *word) {
     sw_next(&p->lex);
 }
 
+/* The single-file frontend has one visibility domain. */
+void sw_access_modifier(SwiftParser *p) {
+    if (p->lex.t.kind != SW_ID) return;
+    const char *word = p->lex.t.text;
+    if (!strcmp(word, "public") || !strcmp(word, "internal") ||
+        !strcmp(word, "private") || !strcmp(word, "fileprivate")) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID)
+            sw_die(p->lex.t.line, "expected declaration after access modifier");
+    }
+}
+
 /* Bodyless declarations must be consumed in every top-level scan. */
 int sw_native_decl(SwiftParser *p, int declare) {
+    sw_access_modifier(p);
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "import")) {
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID)
@@ -1230,6 +1249,7 @@ void sw_extension_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -1352,6 +1372,7 @@ void sw_class_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
             sw_next(&p->lex);
             if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
@@ -1505,6 +1526,7 @@ void sw_struct_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {
@@ -1578,6 +1600,7 @@ void sw_enum_functions(SwiftParser *p) {
     }
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
+        sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated enum '%s'", en->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "typealias")) {

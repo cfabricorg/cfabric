@@ -772,6 +772,7 @@ void sw_class_def(SwiftParser *p);
 void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line);
 void sw_actor_def(SwiftParser *p);
 void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
+void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);
 void sw_declare_function(SwiftParser *p);
 void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int line);
