@@ -140,8 +140,70 @@ depends = ["loop"]
     run("run", PKG_CONFIG="./pkg-config", expected=42)
 
 
+def test_features():
+    manifest = Path("cfabric.toml")
+    manifest.write_text("""
+[package]
+name = "demo"
+version = "1.0.0"
+language = "c"
+toolchain = "cc"
+
+[features]
+default = ["ui"]
+ui = ["color-mode"]
+trace = []
+[features.color-mode]
+enables = ["ui"]
+defines = ["COLOR=2"]
+libs = ["m"]
+
+[group.color]
+feature = "color-mode"
+sources = ["color.c"]
+[bin]
+sources = ["main.c"]
+groups = ["color"]
+""")
+    Path("color.c").write_text("int color(void) { return COLOR; }")
+    Path("main.c").write_text("""
+int color(void);
+int main(void) {
+    int result = 0;
+#ifdef CFPKG_FEATURE_UI
+    result += 1;
+#endif
+#ifdef CFPKG_FEATURE_COLOR_MODE
+    result += color();
+#endif
+#ifdef CFPKG_FEATURE_TRACE
+    result += 4;
+#endif
+    return result;
+}
+""")
+    run("run", expected=3)
+    run("run", "--no-default-features")
+    run("run", "--all-features", expected=7)
+    run("run", "--no-features=color-mode", expected=1)
+    run("run", "--no-default-features", "--features=trace,ui", "--features", "ui", expected=7)
+    run("run", expected=3)
+    plan = run("build", "--dry-run", "--all-features", "--no-features", "color-mode")
+    assert "-DCFPKG_FEATURE_TRACE" in plan.stderr
+    assert "color.c" not in plan.stderr and "-lm" not in plan.stderr
+    assert "unknown feature" in run("check", "--features", "typo", expected=1).stderr
+    assert "both enabled and disabled" in run(
+        "build", "--features", "ui", "--no-features", "ui", expected=1).stderr
+    original = manifest.read_text()
+    manifest.write_text(original.replace("trace = []", "color_mode = []"))
+    assert "ambiguous feature macro" in run("build", expected=1).stderr
+    manifest.write_text(original.replace("trace = []", 'trace = ["typo"]'))
+    assert "unknown feature" in run("build", expected=1).stderr
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="cfpkg native ") as tmp:
         os.chdir(tmp)
         test_native()
+        test_features()
     print("ok - native build graph")

@@ -76,8 +76,54 @@ ldflags = ["-fsanitize=address"]
   resulting flags as compiler and linker arguments. CFabric's own provider
   uses its built-in reader instead.
 - Native cc builds work within one project. Use local targets and source
-  groups for this graph. Workspace selection, package path dependencies,
-  watch mode and Cargo features belong to the CFabric provider.
+  groups for this graph. Workspace selection, package path dependencies
+  and watch mode belong to the CFabric provider.
+
+## Select native features
+
+Use `[features]` to name optional parts of a package. An array lists other
+features to enable. A table can also supply build options.
+
+```toml
+[features]
+default = ["terminal"]
+trace = []
+full = ["terminal", "trace"]
+
+[features.terminal]
+defines = ["USE_CURSES"]
+libs = ["ncurses"]
+
+[group.term]
+feature = "terminal"
+sources = ["src/term.c"]
+
+[bin]
+sources = ["src/main.c"]
+groups = ["term"]
+```
+
+```sh
+cfpkg build --features trace
+cfpkg run --no-default-features --features trace
+cfpkg test --all-features --no-features terminal
+```
+
+The first command builds both features. The second builds only tracing.
+The third skips the terminal source and library even though `full` includes
+`terminal`. Both list options accept repeated, comma-separated or quoted
+space-separated names. Explicitly enabling and disabling the same name is
+an error. Unknown names also fail the build.
+
+Each enabled feature defines a C macro such as `CFPKG_FEATURE_TERMINAL=1`.
+Names use ASCII letters, digits, underscores and interior or trailing hyphens.
+Macro names use uppercase and replace hyphens with underscores. All
+declared names must yield distinct macros.
+
+Feature tables accept `enables` for nested features and `flags`, `includes`,
+`defines`, `ldflags`, `libs` and `pkg-config` for all targets and probes.
+Options apply once in manifest order after `[build]`. A source group with
+`feature` contributes its sources and exclusions only while enabled.
 
 ## Build and inspect
 

@@ -63,6 +63,10 @@ static const char *const build_help =
     "  --dry-run          Print pending cc commands without building\n"
     "  --explain          Show why cc actions need rebuilding\n"
     "  --compile-commands Write compile_commands.json for cc builds\n"
+    "  --features <list>  Enable comma- or space-separated features\n"
+    "  --no-features <list>  Disable named features (native cc)\n"
+    "  --no-default-features Disable the default feature set\n"
+    "  --all-features     Enable every feature\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
 
@@ -78,6 +82,10 @@ static const char *const run_help =
     "  --bin <name>       Run the named binary target\n"
     "  --lib              Select the library target (cannot be run)\n"
     "  --workspace        Select across all workspace members\n"
+    "  --features <list>  Enable comma- or space-separated features\n"
+    "  --no-features <list>  Disable named features (native cc)\n"
+    "  --no-default-features Disable the default feature set\n"
+    "  --all-features     Enable every feature\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n"
     "\n"
@@ -102,6 +110,7 @@ static const char *const check_help =
     "  --workspace             Check all workspace members\n"
     "  --features <list>       Enable comma- or space-separated features\n"
     "  --no-default-features   Disable the default feature set\n"
+    "  --no-features <list>    Disable named features (native cc)\n"
     "  --all-features          Enable every feature\n"
     "  --cfabric <path>        Path to the cfabric executable\n"
     "  -h, --help              Show this help\n";
@@ -119,6 +128,7 @@ static const char *const test_help =
     "  --workspace             Test all workspace members\n"
     "  --features <list>       Enable comma- or space-separated features\n"
     "  --no-default-features   Disable the default feature set\n"
+    "  --no-features <list>    Disable named features (native cc)\n"
     "  --all-features          Enable every feature\n"
     "  --cfabric <path>        Path to the cfabric executable\n"
     "  -h, --help              Show this help\n";
@@ -8072,6 +8082,7 @@ static void install_help(FILE *out) {
           "  --target <name>         Build target (default: host)\n"
           "  --features <list>       Enable comma- or space-separated features\n"
           "  --no-default-features   Disable the default feature set\n"
+          "  --no-features <list>    Disable named features (native cc)\n"
           "  --all-features          Enable every feature\n"
           "  --cfabric <path>        Path to the cfabric executable\n"
           "  -h, --help              Show this help\n", out);

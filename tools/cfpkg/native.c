@@ -168,6 +168,79 @@ static void options(Table *t, Words *flags, Words *ld, Words *packages) {
     extend(packages, list(t, "pkg-config"));
 }
 
+static Words enabled, feature_flags, feature_ld, feature_packages;
+
+static void feature_args(Words *names, char *arg) {
+    char *save, *name = strtok_r(fmt("%s", arg), ", \t", &save);
+    if (!name) die("expected a feature name");
+    for (; name; name = strtok_r(NULL, ", \t", &save))
+        if (!contains(*names, name)) push(names, name);
+}
+
+static void require_feature(char *name) {
+    if (!get(get(root, "features"), name)) die("unknown feature '%s'", name);
+}
+
+static void select_features(Words requested, Words disabled, int defaults, int all) {
+    Table *features = get(root, "features");
+    if (features && features->kind != CFPKG_TOML_TABLE) die("expected [features]");
+    each (i, disabled) require_feature(disabled.v[i]);
+    each (i, requested) {
+        char *name = requested.v[i];
+        require_feature(name);
+        if (contains(disabled, name)) die("feature '%s' both enabled and disabled", name);
+        push(&enabled, name);
+    }
+    if (!features) return;
+    size_t count = features->as.table.count;
+    for (size_t i = 0; i < count; i++) {
+        CfPkgTomlEntry e = features->as.table.entries[i];
+        char *name = e.key;
+        if (strlen(name) != e.key_len || !*name || *name == '-' ||
+            strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") !=
+                e.key_len)
+            die("invalid feature name '%s'", name);
+        Words members;
+        if (e.value->kind == CFPKG_TOML_TABLE) {
+            keys(e.value, " enables flags ldflags libs includes defines pkg-config ");
+            members = list(e.value, "enables");
+        } else {
+            members = list(features, name);
+        }
+        each (j, members) require_feature(members.v[j]);
+        free(members.v);
+        if ((all || (defaults && same(name, "default"))) &&
+            !contains(disabled, name) && !contains(enabled, name))
+            push(&enabled, name);
+    }
+    // The growing work list visits each feature once, including cycles.
+    each (i, enabled) {
+        Table *entry = get(features, enabled.v[i]);
+        Words members = entry->kind == CFPKG_TOML_TABLE ? list(entry, "enables")
+                                                        : list(features, enabled.v[i]);
+        each (j, members) {
+            char *name = members.v[j];
+            if (!contains(disabled, name) && !contains(enabled, name)) push(&enabled, name);
+        }
+        free(members.v);
+    }
+    // Keep compiler and linker argument order independent of CLI order.
+    Words macros = {0};
+    for (size_t i = 0; i < count; i++) {
+        CfPkgTomlEntry e = features->as.table.entries[i];
+        char *macro = fmt("CFPKG_FEATURE_%s", e.key);
+        for (char *p = macro; *p; p++)
+            *p = *p == '-' ? '_' : toupper((unsigned char)*p);
+        if (contains(macros, macro)) die("ambiguous feature macro %s", macro);
+        push(&macros, macro);
+        if (!contains(enabled, e.key)) continue;
+        push(&feature_flags, fmt("-D%s=1", macro));
+        if (e.value->kind == CFPKG_TOML_TABLE)
+            options(e.value, &feature_flags, &feature_ld, &feature_packages);
+    }
+    free(macros.v);
+}
+
 static char *replace(char *text, char *key, char *replacement) {
     char *result = "", *hit;
     while ((hit = strstr(text, key))) {
@@ -261,6 +334,16 @@ static void configure(void) {
     if (!*cc || !*ar) die("empty compiler or archiver");
 }
 
+static void common_options(Words *flags, Words *ld, Words *packages) {
+    options(build, flags, ld, packages);
+    extend(flags, feature_flags);
+    extend(ld, feature_ld);
+    extend(packages, feature_packages);
+    options(platform, flags, ld, packages);
+    options(architecture, flags, ld, packages);
+    options(toolchain, flags, ld, packages);
+}
+
 static void probes(void) {
     Table *tests = get(root, "probe");
     if (!tests) return;
@@ -287,10 +370,7 @@ static void probes(void) {
         if (fclose(f)) die("cannot write probe");
         Words args = {0}, ld = {0}, pkgs = {0};
         split(&args, cc);
-        options(build, &args, &ld, &pkgs);
-        options(platform, &args, &ld, &pkgs);
-        options(architecture, &args, &ld, &pkgs);
-        options(toolchain, &args, &ld, &pkgs);
+        common_options(&args, &ld, &pkgs);
         options(e.value, &args, &ld, &pkgs);
         split(&args, env("CPPFLAGS", ""));
         split(&args, env("CFLAGS", ""));
@@ -457,6 +537,11 @@ static void artifact(Table *t, char *kind) {
     each (g, groups) {
         Table *group = get(get(root, "group"), groups.v[g]);
         if (!group) die("unknown source group '%s'", groups.v[g]);
+        char *feature = value(group, "feature", NULL);
+        if (feature) {
+            require_feature(feature);
+            if (!contains(enabled, feature)) continue;
+        }
         Words extra = paths(group, "sources");
         each (j, extra)
             if (!contains(sources, extra.v[j])) push(&sources, extra.v[j]);
@@ -465,10 +550,7 @@ static void artifact(Table *t, char *kind) {
     if (!groups.n && !get(t, "sources"))
         expand(&sources, value(t, "path", executable ? "src/main.c" : "src/lib.c"));
     Words flags = {0}, ld = {0}, packages = list(package, "pkg-config");
-    options(build, &flags, &ld, &packages);
-    options(platform, &flags, &ld, &packages);
-    options(architecture, &flags, &ld, &packages);
-    options(toolchain, &flags, &ld, &packages);
+    common_options(&flags, &ld, &packages);
     extend(&flags, probe_flags);
     options(profile, &flags, &ld, &packages);
     options(t, &flags, &ld, &packages);
@@ -700,7 +782,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     if (!same(value(package, "language", ""), "c")) die("cc requires language = c");
     fragments();
     keys(root, " package include build group file task rule profile platform arch toolchain "
-               "vars probe install bin lib ");
+               "vars probe install bin lib features ");
     keys(get(root, "install"), " prefix bins libs headers pkg-config description ");
     keys(get(root, "build"), " flags ldflags libs includes defines pkg-config generated ");
     char *name = label(value(package, "name", NULL));
@@ -708,6 +790,8 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     check = same(command, "check");
     prefix = env("PREFIX", value(get(root, "install"), "prefix", "/usr/local"));
     destdir = env("DESTDIR", "");
+    Words requested = {0}, disabled = {0};
+    int defaults = 1, all = 0;
     int i = 2, db = 0;
     char *task = same(command, "test") ? "test" : NULL;
     if (same(command, "task")) {
@@ -722,6 +806,17 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         }
         if (same(s, "--release") || same(s, "-r"))
             profile_name = "release";
+        else if (same(s, "--no-default-features"))
+            defaults = 0;
+        else if (same(s, "--all-features"))
+            all = 1;
+        else if (same(s, "--features") || same(s, "--no-features")) {
+            if (++i == argc || *argv[i] == '-') die("%s requires a value", s);
+            feature_args(same(s, "--features") ? &requested : &disabled, argv[i]);
+        } else if (!strncmp(s, "--features=", 11))
+            feature_args(&requested, s + 11);
+        else if (!strncmp(s, "--no-features=", 14))
+            feature_args(&disabled, s + 14);
         else if (same(s, "--profile") && i + 1 < argc)
             profile_name = label(argv[++i]);
         else if (same(s, "--target") && i + 1 < argc)
@@ -771,6 +866,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     if (!profile && !same(profile_name, "dev") && !same(profile_name, "release"))
         die("unknown profile '%s'", profile_name);
     configure();
+    select_features(requested, disabled, defaults, all);
     action(&plan, "build");
     action(&plan, "lib");
     push(&lookup(&plan, "build")->deps, "lib");
