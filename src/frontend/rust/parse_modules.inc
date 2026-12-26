@@ -1233,6 +1233,11 @@ static void mg_add_import_alias(RsModule *mod, RsMgUse *use,
     item->col = use->col;
 }
 
+static void mg_import_source(const RsMgUse *use) {
+    RsMgModule *module = s_mg.modules[use->module];
+    cf_micro_diag_set_source("rust", module->path, module->source);
+}
+
 static void mg_resolve_imports(RsModule *mod) {
     int remaining = s_mg.use_count;
     while (remaining > 0) {
@@ -1240,6 +1245,7 @@ static void mg_resolve_imports(RsModule *mod) {
         for (int i = 0; i < s_mg.use_count; i++) {
             RsMgUse *use = &s_mg.uses[i];
             if (use->resolved) continue;
+            mg_import_source(use);
             if (use->seg_count > 0 &&
                 ((mg_text_eq(use->segs[0], use->lens[0], "core") &&
                   mg_find_crate("core", 4) < 0) ||
@@ -1289,6 +1295,7 @@ static void mg_resolve_imports(RsModule *mod) {
                 }
             }
             if (!use) break;
+            mg_import_source(use);
             char pathbuf[160];
             size_t used = 0;
             pathbuf[0] = '\0';
@@ -1302,6 +1309,8 @@ static void mg_resolve_imports(RsModule *mod) {
                                    "unresolved import '%s'", pathbuf);
         }
     }
+    RsMgModule *root = s_mg.modules[s_mg.root_module];
+    cf_micro_diag_set_source("rust", root->path, root->source);
 }
 
 static int mg_topo_crates(void) {

@@ -1618,6 +1618,14 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "main.rs"), "w") as f:
+            f.write("mod inner; fn main() {}")
+        with open(os.path.join(tmp, "inner.rs"), "w") as f:
+            f.write("use crate::missing;")
+        error = subprocess.run([CF, os.path.join(tmp, "main.rs")], capture_output=True, text=True)
+        assert error.returncode and "inner.rs:1" in error.stderr, error.stderr
+
+    with tempfile.TemporaryDirectory() as tmp:
         for name, body in {
             "main.rs": 'include!("items.rs"); fn main() -> i32 { answer!() - 42 }',
             "items.rs": "fn value() -> i32 { 42 } macro_rules! answer { () => { value() } }",
