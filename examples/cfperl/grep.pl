@@ -179,8 +179,28 @@ sub matching_lines {
     return join("", @out);
 }
 
+sub numbered_lines {
+    my ($pattern, @paths) = @_;
+    my @out;
+    for my $file (@paths) {
+        my $prefix = $file . ":";
+        open INPUT, "<", $file or die "Cannot open file\n";
+        if (-B INPUT) { close INPUT; next; }
+        my $line = 0;
+        while (my $text = <INPUT>) {
+            $line++;
+            if ($text =~ /$pattern/) {
+                chomp($text);
+                push @out, $prefix, $line, ":", $text, "\n";
+            }
+        }
+        close INPUT;
+    }
+    return join("", @out);
+}
+
 my $found = 0;
-my $parallel = ($count || !$numbers) && !$list && !$quiet && !$invert && !$fold && !$fixed;
+my $parallel = !$list && !$quiet && !$invert && !$fold && !$fixed;
 my @batch;
 for my $file (@files) {
     if ($git) {
@@ -229,6 +249,7 @@ if (scalar @batch) {
         }
         my $worker;
         if ($count) { $worker = threads->create("count_files", $pattern, @chunk); }
+        elsif ($numbers) { $worker = threads->create("numbered_lines", $pattern, @chunk); }
         else { $worker = threads->create("matching_lines", $pattern, @chunk); }
         push @workers, $worker;
     }
@@ -282,10 +303,10 @@ even if the pattern matches several times.
 
 =item B<-j> I<N>
 
-Use up to I<N> workers for plain matches or B<-c> counts. Set I<N> to 1
+Use up to I<N> workers for plain matches, B<-n> or B<-c>. Set I<N> to 1
 through 32, or use 0 (the default) for up to 12 workers. The main thread
 buffers the results and prints them in file discovery order after all
-workers finish. Numbered lines, B<-l>, B<-q>, B<-v>, B<-i> and B<-F>
+workers finish. B<-l>, B<-q>, B<-v>, B<-i> and B<-F>
 use the serial search loop.
 
 =item B<-l>

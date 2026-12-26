@@ -219,17 +219,18 @@ masks for its current scalar pattern. A newline resets matching. Patterns
 that can consume a newline and inverted matches use the record-by-record
 matcher.
 
-For plain searches and `-c`, `grep.pl` assigns chunks of files to up to 12
+For plain searches, `-n` and `-c`, `grep.pl` assigns chunks of files to up to 12
 workers by default. Each returns a string. The main thread prints the
 list once in file discovery order. This buffers the output until all
 workers finish, so memory use grows with the size of the results.
+For numbered lines the scanner counts line breaks in skipped ranges
+eight bytes at a time and formats the line number only on a match.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep, git grep and bgrep if available on `PATH`.
 Speeds are relative to ripgrep (1.00×). Add `--lines` to time printing
 matching lines and check the sorted output, including duplicate lines.
-Use `--numbers` for the separate `-n` benchmark. The script processes
-numbered lines serially, even with its default worker setting.
+Use `--numbers` for the separate `-n` benchmark.
 By default the benchmark copies tracked files
 from the current `src/` tree into a temporary repository, checks per-file
 counts, and reports the median of five warm runs including process startup

@@ -545,13 +545,28 @@ static void save_line(void *array, const char *p, size_t n) {
  * the growing page outside the arena until its address is stable, then
  * let a joining thread take ownership like any other large string. */
 static const char mpl_format_lines[] = MPL_C(
-typedef struct { Page *page; size_t len, cap; Str *prefix; } LineBuffer;
+typedef struct { Page *page; size_t len, cap; Str *prefix; LineNumber *number; } LineBuffer;
 static void format_line(void *state, const char *p, size_t n) {
     LineBuffer *b = state;
     Str *prefix = b->prefix;
-    size_t max = (size_t)-1 - sizeof(Page) - sizeof(Str);
+    char digits[24];
+    size_t width = 0;
+    if (b->number) {
+        LineNumber *line = b->number;
+        line->value += count_lf(line->cursor, p)+1;
+        line->cursor = p+n;
+        uint64_t value = line->value;
+        digits[sizeof(digits)-1] = ':';
+        width = 1;
+        do {
+            digits[sizeof(digits)-++width] = '0'+value%10;
+            value /= 10;
+        } while (value);
+    }
+    size_t max = (size_t)-1 - sizeof(Page) - sizeof(Str) - width;
+    if (b->len > max) exit(1);
     if (prefix->len >= max-b->len || n > max-b->len-prefix->len-1) exit(1);
-    size_t need = b->len+prefix->len+n+1;
+    size_t need = b->len+prefix->len+n+width+1;
     if (need > b->cap) {
         size_t cap = b->cap ? b->cap : 4096;
         while (cap < need) cap = cap > max/2 ? need : cap*2;
@@ -562,8 +577,12 @@ static void format_line(void *state, const char *p, size_t n) {
     char *dest = (char *)(b->page+1)+sizeof(Str)+b->len;
     memcpy(dest, prefix->ptr, prefix->len);
     dest += prefix->len;
+    if (width) {
+        memcpy(dest, digits+sizeof(digits)-width, width);
+        dest += width;
+    }
     memcpy(dest, p, n);
-    b->len += prefix->len+n;
+    b->len += prefix->len+width+n;
     if (!n || p[n-1] != 10) {
         dest[n] = 10;
         b->len++;
@@ -583,7 +602,23 @@ static V finish_buffer(LineBuffer *b) {
 /* One callback per block keeps the pattern-specific matcher inside the
  * record loop. An empty stream never needs a runtime pattern compiled. */
 static const char mpl_count_lines[] = MPL_C(
-typedef struct { void *array; void (*save)(void *,const char *,size_t); } Collector;
+typedef struct { const char *cursor; uint64_t value; } LineNumber;
+typedef struct { void *array; void (*save)(void *,const char *,size_t); LineNumber *number; } Collector;
+/* Count separators skipped by a block search. Mask before adding so
+ * carries cannot cross lanes, even for adjacent LF and VT bytes. */
+static size_t count_lf(const char *p, const char *end) {
+    size_t count = 0;
+    uint64_t low = 0x7f7f7f7f7f7f7f7fULL;
+    while (end-p >= 8) {
+        uint64_t x;
+        memcpy(&x, p, 8);
+        x ^= 0x0a0a0a0a0a0a0a0aULL;
+        count += __builtin_popcountll(~(((x & low) + low) | x | low));
+        p += 8;
+    }
+    while (p < end) count += *p++ == 10;
+    return count;
+}
 /* These matchers cannot consume LF. Find the start only on a hit that
  * needs to be copied, then resume at the next record in either mode. */
 static const char *finish_match(Collector *out, const char *base, const char *p, const char *end) {
@@ -633,7 +668,13 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
         if (!used) break;
         char *end = buf + used;
         if (more) while (end > buf && end[-1] != 10) end--;
-        if (end > buf) hits += scan(ctx, buf, end, invert, out);
+        if (end > buf) {
+            LineNumber *line = out ? out->number : 0;
+            if (line) line->cursor = buf;
+            hits += scan(ctx, buf, end, invert, out);
+            if (line && line->cursor < end)
+                line->value += count_lf(line->cursor, end) + (end[-1] != 10);
+        }
         if (!more) break;
         used -= end-buf;
         if (used && end != buf) memmove(buf, end, used);

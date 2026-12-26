@@ -396,7 +396,7 @@ def check(tmp):
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
     r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
-    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line"):
+    for helper in ("entry_link", "read_block", "count_literal", "count_shift", "format_line", "count_lf"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
     for args, lines, status in [
@@ -461,13 +461,15 @@ def check(tmp):
         write(ordered, f"file{i}", "miss\n" if i % 3 == 0 else f"hit hit\nmiss\nhit {i}")
     (ordered / "binary").write_bytes(b"hit\0\n")
     paths = subprocess.check_output([search, "--no-ignore", "--files"], cwd=ordered, text=True).splitlines()
-    expected = "".join(f"{p}:{line}\n" for p in paths if p != "binary"
-                       for line in (ordered / p).read_text().splitlines() if "hit" in line)
-    for jobs in ("1", "3", "0"):
-        r = subprocess.run([search, "--no-ignore", "-j", jobs, "hit"], cwd=ordered,
-                           text=True, capture_output=True, timeout=10)
-        assert (r.returncode, r.stdout, r.stderr) == (0, expected, ""), (jobs, r)
-        count += 1
+    for flags in ([], ["-n"]):
+        expected = "".join(f"{p}:" + (f"{i}:" if flags else "") + line + "\n"
+                           for p in paths if p != "binary"
+                           for i, line in enumerate((ordered / p).read_text().splitlines(), 1) if "hit" in line)
+        for jobs in ("1", "3", "0"):
+            r = subprocess.run([search, "--no-ignore", "-j", jobs, *flags, "hit"], cwd=ordered,
+                               text=True, capture_output=True, timeout=10)
+            assert (r.returncode, r.stdout, r.stderr) == (0, expected, ""), (jobs, flags, r)
+            count += 1
 
     # Retained worker arenas must still deliver each joined string to the caller.
     retained = Path(tmp) / "grep-retained"
@@ -499,6 +501,16 @@ def check(tmp):
         expected = ["long:" + "x" * 65535 + "abc" + "x" * 150000, "long:def",
                     "text:abc" + "x" * 8189 + "\0abc", "text:\0abc", "text:abc"]
         assert r.returncode == 0 and sorted(r.stdout.splitlines()) == sorted(expected), r
+        count += 1
+    # Count LF across full blocks with no matches, including consecutive
+    # separators, nearby vertical tabs and a long unterminated record.
+    skipped = b"\n\v\n\n\xff\n" * 25000
+    payload = b"abc\n" + skipped + b"abc\0def\n" + b"x" * 70000 + b"abc"
+    (corpus / "numbered").write_bytes(payload)
+    expected = b"numbered:1:abc\nnumbered:100002:abc\0def\nnumbered:100003:" + b"x" * 70000 + b"abc\n"
+    for pattern in ("abc", "(abc|zzz)", "ab[c]+", "^.*abc"):
+        r = subprocess.run([search, "-n", pattern, "numbered"], cwd=corpus, capture_output=True, timeout=10)
+        assert (r.returncode, r.stdout, r.stderr) == (0, expected, b""), (pattern, r.stdout[:80], r.stderr)
         count += 1
     for path in ("empty", "binary"):
         r = subprocess.run([search, "-c", "(", path], cwd=corpus, text=True, capture_output=True, timeout=10)
