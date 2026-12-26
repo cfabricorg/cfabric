@@ -2420,6 +2420,14 @@ def test_const_impl():
         }
     """)
     run_rs("""
+        fn main() -> i32 {
+            let pairs: [(i32, i32); 2] = [(10, 11), (8, 11)];
+            let mut n = 0;
+            for (a, mut b) in pairs { b += 1; n += a + b; }
+            n - 42
+        }
+    """)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

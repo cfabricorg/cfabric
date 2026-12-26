@@ -3031,6 +3031,65 @@ static void parse_block_fn(RsParser *p, RsAttr *attrs) {
     s_parse_local_count = count;
 }
 
+typedef struct {
+    const char *bnames[8];
+    size_t blens[8];
+    bool bmut[8];
+    size_t bcount;
+} RsTupleBindings;
+
+static void tuple_pattern(RsParser *p, RsTupleBindings *pat) {
+    while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
+        if (pat->bcount >= 8) {
+            cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
+                                   "too many tuple bindings (max 8)");
+        }
+        pat->bmut[pat->bcount] = match(p, RS_TOK_MUT);
+        RsTok btok = expect(p, RS_TOK_ID);
+        pat->bnames[pat->bcount] = btok.text;
+        pat->blens[pat->bcount] = btok.text_len;
+        pat->bcount++;
+        if (!match(p, RS_TOK_COMMA)) break;
+    }
+    expect(p, RS_TOK_RPAREN);
+}
+
+static void bind_tuple(RsParser *p, RsBlock *blk, RsTupleBindings *pat, RsTok tok, RsExpr *init) {
+    char *tbuf = (char *)rs_alloc(&p->mod->arena, 32);
+    int tlen = snprintf(tbuf, 32, "_rs_tup_%zu", ++s_closure_seq);
+    RsStmt *ts = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+    ts->u.let_s.name = tbuf;
+    ts->u.let_s.name_len = (size_t)tlen;
+    ts->u.let_s.type = RS_TY_INFER;
+    ts->u.let_s.struct_id = -1;
+    ts->u.let_s.init = init;
+    rs_block_push(&p->mod->arena, blk, ts);
+    for (size_t bi = 0; bi < pat->bcount; bi++) {
+        if (pat->blens[bi] == 1 && pat->bnames[bi][0] == '_') continue;
+        RsExpr *tref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
+        tref->u.var.name = tbuf;
+        tref->u.var.len = (size_t)tlen;
+        tref->struct_id = -1;
+        RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, tok.span);
+        idx->u.tuple_index.base = tref;
+        idx->u.tuple_index.index = bi;
+        idx->struct_id = -1;
+        RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
+        bs->u.let_s.is_mut = pat->bmut[bi];
+        bs->u.let_s.name = pat->bnames[bi];
+        bs->u.let_s.name_len = pat->blens[bi];
+        bs->u.let_s.type = RS_TY_INFER;
+        bs->u.let_s.struct_id = -1;
+        bs->u.let_s.init = idx;
+        rs_block_push(&p->mod->arena, blk, bs);
+        if (s_parse_local_count < 128) {
+            s_parse_locals[s_parse_local_count++] = (RsParseLocal){
+                pat->bnames[bi], pat->blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1
+            };
+        }
+    }
+}
+
 static void parse_block(RsParser *p, RsBlock *blk) {
     size_t saved_locals = s_parse_local_count;
     expect(p, RS_TOK_LBRACE);
@@ -3086,59 +3145,12 @@ static void parse_block(RsParser *p, RsBlock *blk) {
         if (tok.kind == RS_TOK_LET) {
             advance(p);
             if (match(p, RS_TOK_LPAREN)) {
-                const char *bnames[8];
-                size_t blens[8];
-                bool bmut[8];
-                size_t bcount = 0;
-                while (cur(p)->kind != RS_TOK_RPAREN && cur(p)->kind != RS_TOK_EOF) {
-                    if (bcount >= 8) {
-                        cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
-                                               "too many tuple bindings (max 8)");
-                    }
-                    bmut[bcount] = match(p, RS_TOK_MUT);
-                    RsTok btok = expect(p, RS_TOK_ID);
-                    bnames[bcount] = btok.text;
-                    blens[bcount] = btok.text_len;
-                    bcount++;
-                    if (!match(p, RS_TOK_COMMA)) break;
-                }
-                expect(p, RS_TOK_RPAREN);
+                RsTupleBindings pattern = {0};
+                tuple_pattern(p, &pattern);
                 expect(p, RS_TOK_EQ);
                 RsExpr *init = parse_expr(p);
                 expect(p, RS_TOK_SEMI);
-                char *tbuf = (char *)rs_alloc(&p->mod->arena, 32);
-                int tlen = snprintf(tbuf, 32, "_rs_tup_%zu", ++s_closure_seq);
-                RsStmt *ts = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
-                ts->u.let_s.name = tbuf;
-                ts->u.let_s.name_len = (size_t)tlen;
-                ts->u.let_s.type = RS_TY_INFER;
-                ts->u.let_s.struct_id = -1;
-                ts->u.let_s.init = init;
-                rs_block_push(&p->mod->arena, blk, ts);
-                for (size_t bi = 0; bi < bcount; bi++) {
-                    if (blens[bi] == 1 && bnames[bi][0] == '_') continue;
-                    RsExpr *tref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
-                    tref->u.var.name = tbuf;
-                    tref->u.var.len = (size_t)tlen;
-                    tref->struct_id = -1;
-                    RsExpr *idx = rs_new_expr(&p->mod->arena, RS_EXPR_TUPLE_INDEX, tok.span);
-                    idx->u.tuple_index.base = tref;
-                    idx->u.tuple_index.index = bi;
-                    idx->struct_id = -1;
-                    RsStmt *bs = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
-                    bs->u.let_s.is_mut = bmut[bi];
-                    bs->u.let_s.name = bnames[bi];
-                    bs->u.let_s.name_len = blens[bi];
-                    bs->u.let_s.type = RS_TY_INFER;
-                    bs->u.let_s.struct_id = -1;
-                    bs->u.let_s.init = idx;
-                    rs_block_push(&p->mod->arena, blk, bs);
-                    if (s_parse_local_count < 128) {
-                        s_parse_locals[s_parse_local_count++] = (RsParseLocal){
-                            bnames[bi], blens[bi], RS_TY_INFER, -1, RS_TY_INFER, -1
-                        };
-                    }
-                }
+                bind_tuple(p, blk, &pattern, tok, init);
                 continue;
             }
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
@@ -3326,7 +3338,11 @@ static void parse_block(RsParser *p, RsBlock *blk) {
             RsStmt *s = rs_new_stmt(&p->mod->arena, RS_STMT_FOR, tok.span);
             s->label = stmt_label;
             s->label_len = stmt_label_len;
-            RsTok var = expect(p, RS_TOK_ID);
+            RsTupleBindings pattern = {0};
+            bool tuple = match(p, RS_TOK_LPAREN);
+            RsTok var = {0};
+            if (tuple) tuple_pattern(p, &pattern);
+            else var = expect(p, RS_TOK_ID);
             expect(p, RS_TOK_IN);
             RsExpr *start_e = parse_expr(p);
             if (cur(p)->kind == RS_TOK_LBRACE) {
@@ -3345,7 +3361,6 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 len_call->u.method_call.name_len = 3;
                 len_call->u.method_call.recv_struct_id = -1;
                 s->u.for_s.end = len_call;
-                parse_block(p, &s->u.for_s.body);
                 RsExpr *iref = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, tok.span);
                 iref->u.var.name = ibuf;
                 iref->u.var.len = (size_t)ilen;
@@ -3354,6 +3369,18 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 idx_e->u.index.base = start_e;
                 idx_e->u.index.index = iref;
                 idx_e->struct_id = -1;
+                if (tuple) {
+                    size_t saved = s_parse_local_count;
+                    RsBlock bindings = {0};
+                    bind_tuple(p, &bindings, &pattern, tok, idx_e);
+                    parse_block(p, &s->u.for_s.body);
+                    s_parse_local_count = saved;
+                    for (size_t i = bindings.count; i; i--)
+                        prepend_stmt(&p->mod->arena, &s->u.for_s.body, bindings.items[i - 1]);
+                    rs_block_push(&p->mod->arena, blk, s);
+                    continue;
+                }
+                parse_block(p, &s->u.for_s.body);
                 RsStmt *ls = rs_new_stmt(&p->mod->arena, RS_STMT_LET, tok.span);
                 ls->u.let_s.name = var.text;
                 ls->u.let_s.name_len = var.text_len;
@@ -3364,6 +3391,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
                 rs_block_push(&p->mod->arena, blk, s);
                 continue;
             }
+            if (tuple) cf_micro_diag_error_at(tok.span.line, tok.span.col, "tuple binding on scalar range");
             s->u.for_s.var = var.text;
             s->u.for_s.var_len = var.text_len;
             s->u.for_s.start = start_e;
