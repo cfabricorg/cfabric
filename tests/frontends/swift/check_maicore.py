@@ -55,6 +55,21 @@ def compare_output(main, tmp, label):
     return outputs
 
 
+def compare_bridge(sources, tmp):
+    main = tmp / "main.swift"
+    main.write_text("print(WebXDCPocketMaiBridge.script)\n")
+    bridge = sources / "WebXDCPocketMaiBridge.swift"
+    outputs = []
+    for compiler in ("swiftc", COMPILER):
+        exe = tmp / ("bridge-" + Path(compiler).name)
+        flags = ["-swift-version", "6", "-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        subprocess.run([compiler, *flags, "-o", exe, bridge, main], check=True, timeout=120)
+        outputs.append(subprocess.check_output([exe], timeout=10))
+    if not outputs[0] or outputs[0] != outputs[1]:
+        raise SystemExit("WebXDCPocketMaiBridge script differs from swiftc")
+    print(f"WebXDCPocketMaiBridge matched swiftc on {len(outputs[0])} output bytes", flush=True)
+
+
 def compare_command_host(sources, tmp):
     commands = (sources / "AgentPmaiCommands.swift").read_text()
     start = commands.index("public actor PmaiCommandHost")
@@ -514,6 +529,7 @@ def main():
         compare_provider_models(core, tmp)
         compare_json_payloads(core, tmp)
         compare_run_limits(core, tmp)
+        compare_bridge(core, tmp)
         compare_command_host(core, tmp)
         compare_tool_names(core, tmp)
         if args.scan:

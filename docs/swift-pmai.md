@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentPmaiCommands.swift:22` passes an optional callback to the actor method `install(runner:)`. |
+| MaiCore | 147 | `AgentProcessTools.swift:335` stores a `Task<AgentResult, Error>` in `Launch`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -29,23 +29,29 @@ at an unsupported module import. The 395 Swift files alone occupy 4.89 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
-In isolation, only `ListIndex.swift` compiled in MaiCore. The other five
+In isolation, `ListIndex.swift` and `WebXDCPocketMaiBridge.swift` compiled
+in MaiCore. The latter uses an extended multiline string. The probe prints
+the script and compares all 2,871 output bytes with Apple Swift. The other five
 accepted files across the package were four Windows implementations and an
 AVFoundation implementation with their bodies excluded by conditional
 compilation. Of the 119 MaiCLI files, 110 stopped at imports. These are first
-errors only. For example, 17 MaiCore files refer to `AgentRuntime` in an
+errors only. For example, 18 MaiCore files refer to `AgentRuntime` in an
 extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
 
-The declaration scan now handles the two event handler aliases at the end of
-`AgentModels.swift` and the actor-scoped `PmaiCommandHost.Runner` alias.
-Reduced tests execute named async callbacks with an enum payload and a
-throwing string callback. The actor's `static let shared` now parses and a reduced
-counter test verifies lazy initialization and shared state. The complete actor
-still needs an optional callback argument and an async throwing method
-returning a string.
-The build stops before checking all method bodies.
+The declaration scan reaches the 27th sorted source file. This measures
+the location of the first error. CFabric has yet to resolve all declarations
+or check the method bodies. In particular, Swift task handles need result
+storage, error propagation, cancellation and lifetime management. The
+existing actor mailbox implementation does not provide general Swift tasks.
+
+The probe extracts `PmaiCommandHost` and substitutes `CancellationError()`
+for `PmaiCommandError.noRunner`. It checks installation of an async throwing
+string callback, a successful command, removal and the missing-runner path.
+The runtime currently propagates a failure flag without a typed error payload.
+Another probe uses the original `AgentProcessTools` constants to check the
+union of current, renamed and legacy tool names against Apple Swift.
 
 ## Work needed for a native build
 
@@ -86,8 +92,8 @@ The build stops before checking all method bodies.
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
    declarations from `AgentModels.swift` against Apple Swift. It checks
    string literals, description, JSON bytes, dictionary lookup, set
-   membership, capability masks and empty defaults. Other failures include failable initializers,
-   raw strings and generic static methods. The computed static getter in
+   membership, capability masks and empty defaults. Other failures include failable initializers
+   and generic static methods. The computed static getter in
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
