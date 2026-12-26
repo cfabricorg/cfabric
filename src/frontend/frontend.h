@@ -47,7 +47,8 @@ typedef enum {
     CF_LANG_CFPERL,
     CF_LANG_DYNAMO,
     CF_LANG_MICROLUA,
-    CF_LANG_RUBY
+    CF_LANG_RUBY,
+    CF_LANG_OBJC
 } CfLanguage;
 
 CfLanguage cf_frontend_extension(const char *path);

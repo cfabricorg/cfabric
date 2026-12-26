@@ -17,6 +17,7 @@ typedef struct {
 } Language;
 
 static const Language languages[] = {
+    [CF_LANG_OBJC]    = {"objc",       {".objc"}, {"objective-c"}},
     [CF_LANG_C]       = {"c",          {".c", ".h", ".i"}, {0}},
     [CF_LANG_FAB]     = {"fab",        {".fab"}, {0}},
     [CF_LANG_VALA]    = {"vala",       {".vala"}, {"microvala"}},
@@ -146,6 +147,7 @@ void cf_frontend_help_topics(void) {
 bool cf_frontend_enabled(CfLanguage language) {
     switch (language) {
     case CF_LANG_AUTO: case CF_LANG_ASM: return true;
+    case CF_LANG_OBJC: return true;
     case CF_LANG_C: return CF_FRONTEND_C;
     case CF_LANG_FAB: return CF_FRONTEND_FAB;
     case CF_LANG_VALA: return CF_FRONTEND_VALA;
@@ -235,6 +237,7 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
 #if CF_FRONTEND_HOLYC
     case CF_LANG_HOLYC: holyc_compile_pipeline(source, path); return;
 #endif
+    case CF_LANG_OBJC: cf_die(0, "Objective-C requires a hosted file build"); return;
     case CF_LANG_ASM: cf_assemble(source, path); return;
 #if CF_FRONTEND_C
     case CF_LANG_C: cf_compile_pipeline(source); return;

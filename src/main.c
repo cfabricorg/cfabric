@@ -40,9 +40,28 @@ static bool g_verilog_tb = false;
 static const char *debug_path;
 static bool g_linker_force_system = false;
 
+#include <sys/stat.h>
+
+/* .m is shared with MicroMATLAB. Only inspect regular source files, never
+ * stdin or arbitrary program arguments during the option pre-scan. */
+static bool objc_source(const char *path) {
+    struct stat st;
+    if (!cf_safe_read_allowed(path) || stat(path, &st) || !S_ISREG(st.st_mode)) return false;
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char buf[4097];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    const char *s = buf + strspn(buf, " \t\r\n");
+    return *s == '#' || *s == '@' || !strncmp(s, "//", 2) || !strncmp(s, "/*", 2) ||
+           (*s != '%' && (strchr(s, '{') || strstr(s, "@interface") || strstr(s, "@implementation")));
+}
+
 static CfLanguage input_language(const char *path) {
     if (g_language != CF_LANG_AUTO) return g_language;
-    return cf_frontend_detect((g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : path);
+    CfLanguage lang = cf_frontend_detect((g_cf.cli_flags & CLI_INLINE_CODE) ? NULL : path);
+    return lang == CF_LANG_MATLAB && objc_source(path) ? CF_LANG_OBJC : lang;
 }
 #include "cfabric.h"
 
@@ -324,6 +343,7 @@ static void print_usage(void) {
         "  --gpu-auto-loop         Rewrite simple counted loops as per-thread GPU work\n"
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
+        "  --lang=objc            Compile Objective-C (.m or .objc) with Clang on macOS\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
 #if CF_FRONTEND_RUBY
         "  --lang=ruby            Compile Ruby (.rb) directly to CFabric IR\n"
@@ -521,7 +541,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
     bool output = false, first_artifact = false, artifact = false, link_flag = false, jobs = false;
     bool s390x = false, cf_linker = false;
     bool vala_source = false, v_source = false, c_source = false, ts_source = false, typed_forth_source = false;
-    bool swift_source = false, asm_source = false, holyc_source = false, gc_functions = false, windows = false;
+    bool possible_objc = false, swift_source = false, asm_source = false, holyc_source = false, gc_functions = false, windows = false;
     int files = 0;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -531,6 +551,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
             artifact |= binary;
             if (!binary) {
                 CfLanguage lang = cf_frontend_detect(arg);
+                possible_objc |= lang == CF_LANG_MATLAB || lang == CF_LANG_OBJC;
                 vala_source |= source_suffix(arg, ".vala");
                 v_source |= CF_FRONTEND_V && lang == CF_LANG_V;
                 c_source |= source_suffix(arg, ".c") || source_suffix(arg, ".i");
@@ -582,7 +603,7 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
         return false;
     }
     return first_artifact || link_flag || (s390x && cf_linker && files) ||
-           (output && (artifact || ((vala_source || v_source || swift_source) && c_source) ||
+           (output && (artifact || (possible_objc && files > 1) || ((vala_source || v_source || swift_source) && c_source) ||
                        ((jobs || gc_functions || ts_source || typed_forth_source || holyc_source || asm_source) && files > 1)));
 }
 
@@ -3040,17 +3061,21 @@ static int write_hosted(const char *input, const char *output, bool object,
     return rc;
 }
 
-#if CF_FRONTEND_V
-static int run_v_linked(const char *input, int argc, char **argv, int prog_arg_start) {
-    char directory[] = "/tmp/cfabric-v-run.XXXXXX";
-    if (!mkdtemp(directory)) cf_die(0, "cannot create V executable staging directory: %s", strerror(errno));
+static int link_native(char *const inputs[], int count, const char *output, bool shared, int jobs);
+
+static int run_hosted_file(const char *input, int argc, char **argv, int prog_arg_start) {
+    char directory[] = "/tmp/cfabric-run.XXXXXX";
+    if (!mkdtemp(directory)) cf_die(0, "cannot create executable staging directory: %s", strerror(errno));
     char binary[sizeof(directory) + sizeof("/program")];
     snprintf(binary, sizeof(binary), "%s/program", directory);
-    int result = write_hosted(input, binary, false, NULL);
+    char *source = (char *)input;
+    int result = input_language(input) == CF_LANG_OBJC
+        ? link_native(&source, 1, binary, false, 1)
+        : write_hosted(input, binary, false, NULL);
     if (!result) {
         size_t count = (size_t)(argc - prog_arg_start);
         char **args = calloc(count + 2, sizeof(*args));
-        if (!args) cf_die(0, "cannot allocate V program arguments");
+        if (!args) cf_die(0, "cannot allocate program arguments");
         args[0] = (char *)input;
         memcpy(args + 1, argv + prog_arg_start, count * sizeof(*args));
         cf_safe_check_exec(binary);
@@ -3059,7 +3084,7 @@ static int run_v_linked(const char *input, int argc, char **argv, int prog_arg_s
         free(args);
         result = 1;
         if (error) {
-            fprintf(stderr, "cfabric: cannot run the linked V program: %s\n", strerror(error));
+            fprintf(stderr, "cfabric: cannot run the linked program: %s\n", strerror(error));
         } else {
             int status;
             pid_t waited;
@@ -3076,10 +3101,49 @@ static int run_v_linked(const char *input, int argc, char **argv, int prog_arg_s
     rmdir(directory);
     return result;
 }
+
+static int compile_objc(const char *source, const char *object) {
+#ifndef __APPLE__
+    (void)source;
+    (void)object;
+    cf_die(0, "Objective-C requires a macOS host");
+    return 1;
+#else
+    if (g_cf.target_os != HOST_OS || g_cf.target_arch != HOST_ARCH)
+        cf_die(0, "Objective-C requires the native macOS target");
+    char defs[64][192];
+    char **args = calloc(12 + 2 * (g_cf.inc_dir_count + g_cf.cli_def_count), sizeof(*args));
+    if (!args) cf_die(0, "cannot allocate Objective-C compiler arguments");
+    unsigned n = 0;
+    args[n++] = "clang";
+    args[n++] = "-x";
+    args[n++] = "objective-c";
+    if (g_cf.cli_flags & CLI_DEBUG) args[n++] = "-g";
+    for (unsigned i = 0; i < g_cf.inc_dir_count; i++) {
+        args[n++] = "-I";
+        args[n++] = g_cf.inc_dirs[i];
+    }
+    for (unsigned i = 0; i < g_cf.cli_def_count; i++) {
+        snprintf(defs[i], sizeof(defs[i]), "%s=%s", g_cf.cli_defs_name[i], g_cf.cli_defs_val[i]);
+        args[n++] = "-D";
+        args[n++] = defs[i];
+    }
+    if (object) {
+        args[n++] = "-c";
+        args[n++] = "-o";
+        args[n++] = (char *)object;
+    } else args[n++] = "-fsyntax-only";
+    args[n++] = "--";
+    args[n++] = (char *)source;
+    int rc = run_cc(args, "compile Objective-C");
+    free(args);
+    return rc;
 #endif
+}
 
 static int compile_link_input(const char *source, const char *object, bool parallel,
                               const char *const *vala_paths, int vala_count) {
+    if (input_language(source) == CF_LANG_OBJC) return compile_objc(source, object);
     /* A multi-TU build already has a pool. Keep per-object parallelism available
      * when the caller provides an explicit CF_OBJECT_JOBS setting. */
     if (parallel && setenv("CF_OBJECT_JOBS", "1", 0) != 0)
@@ -3233,7 +3297,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
     if (pkg_count) memcpy(args + arg_end, pkg_libs, pkg_count * sizeof(*args));
     int link_arg_count = arg_end + (int)pkg_count;
     int source_count = 0, vala_count = 0, first_vala = -1;
-    bool ts_input = false;
+    bool objc_input = false, ts_input = false;
     const char **vala_paths = calloc((size_t)count, sizeof(*vala_paths));
     if (!vala_paths) cf_die(0, "cannot allocate Vala linker inputs");
 #ifdef __APPLE__
@@ -3258,11 +3322,12 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         const char *suffix = strrchr(inputs[i], '.');
         bool c_source = suffix && (!strcmp(suffix, ".c") || !strcmp(suffix, ".i"));
         CfLanguage language = input_language(inputs[i]);
+        if (language == CF_LANG_OBJC) objc_input = true;
         if (language == CF_LANG_TS) ts_input = true;
 #if defined(__APPLE__) && CF_FRONTEND_V
         if (language == CF_LANG_V) can_overlap = false;
 #endif
-        if (!c_source && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
+        if (!c_source && language != CF_LANG_OBJC && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
             language != CF_LANG_LUA && language != CF_LANG_RUBY && language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
             language != CF_LANG_SWIFT && language != CF_LANG_ASM)
             continue;
@@ -3287,6 +3352,11 @@ static int link_native(char *const inputs[], int count, const char *output, bool
 #ifdef __APPLE__
         source_index = i + first;
 #endif
+    }
+    if (objc_input) {
+        args[link_arg_count++] = "-lobjc";
+        args[link_arg_count++] = "-framework";
+        args[link_arg_count++] = "Foundation";
     }
     char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
     if (rc == 0 && !ts_input && (g_rust_core_link || g_rust_test_mode)) {
@@ -5014,6 +5084,18 @@ static int run_cli(int argc, char **argv) {
     }
 
     cf_safe_check_output(out_path);
+#ifdef CF_HOSTED_POSIX
+    if (rt_lang == CF_LANG_OBJC && !link_mode) {
+        if (!input_arg || stdin_source || special_output || (g_cf.cli_flags & CLI_INLINE_CODE) || cf_linker)
+            cf_die(0, "Objective-C requires a source file and the native system linker");
+        if (out_path && same_file(input_arg, out_path)) cf_die(0, "output is the input source file");
+        if (object || parse_only || (g_cf.cli_flags & CLI_EMIT_ONLY))
+            return compile_objc(input_arg, object ? out_path : NULL);
+        if (!out_path) return run_hosted_file(input_arg, argc, argv, prog_arg_start);
+        char *source = (char *)input_arg;
+        return link_native(&source, 1, out_path, false, link_jobs);
+    }
+#endif
     if (link_jobs != 0 && !link_mode) {
         /* --jobs means "compile these TUs concurrently"; without --link there
          * is exactly one TU, so accepting it would silently do nothing. */
@@ -5361,7 +5443,7 @@ static int run_cli(int argc, char **argv) {
 #if CF_FRONTEND_V
     if (lang == CF_LANG_V && (g_cf.cli_flags & CLI_HOSTED) && !out_path) {
         if (g_cf.cli_flags & CLI_EMIT_ONLY) return 0;
-        return run_v_linked(input_arg, argc, argv, prog_arg_start);
+        return run_hosted_file(input_arg, argc, argv, prog_arg_start);
     }
 #endif
     if (g_cf.cli_flags & CLI_HOSTED) {
