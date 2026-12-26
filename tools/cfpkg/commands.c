@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "commands.h"
+#include "feature_query.h"
 
 #include "cfpkg.h"
 #include "manifest.h"
@@ -2696,6 +2697,47 @@ static int build_feature_set(const CfPkgManifest *manifest,
         out->names[out->count++] = out->activation.features[i];
     }
     return 0;
+}
+
+void package_feature_query(FeatureQuery *q) {
+    char error[512];
+    char *dir = cfpkg_find_package_root(error, sizeof(error));
+    CfPkgManifest *m = NULL;
+    if (!dir || load_manifest_at(dir, &m, error, sizeof(error))) die("%s", error);
+    free(dir);
+    if (!m->name) die("run features inside a workspace member");
+    if (q->disabled.n) die("--no-features requires toolchain = cc");
+    PackageActivation active, defaults;
+    if (resolve_package_activation(m, (const char *const *)q->requested.v, q->requested.n,
+                                   q->use_defaults, q->all, &active, error, sizeof(error)) ||
+        expand_package_activation(m, NULL, 0, 1, 0, &defaults, error, sizeof(error)))
+        die("%s", error);
+    for (size_t i = 0; i < active.feature_count; i++)
+        push(&q->active, (char *)active.features[i]);
+    for (size_t i = 0; i < defaults.feature_count; i++)
+        push(&q->defaults, (char *)defaults.features[i]);
+
+    /* The query borrows manifest strings for the lifetime of the command. */
+    q->package = m->name;
+    size_t cap = m->feature_count + m->dependency_count;
+    q->items = calloc(cap, sizeof(*q->items));
+    if (cap && !q->items) die("out of memory");
+    for (size_t i = 0; i < m->feature_count; i++) {
+        CfPkgFeature *f = &m->features[i];
+        q->items[q->count++] = (FeatureInfo){
+            .name = f->name, .description = f->description ? f->description : "",
+            .category = f->category ? f->category : "",
+            .enables = {f->members, f->member_count, 0},
+            .requires = {f->requires, f->require_count, 0},
+            .conflicts = {f->conflicts, f->conflict_count, 0},
+        };
+    }
+    for (size_t i = 0; i < m->dependency_count; i++) {
+        CfPkgDependency *d = &m->dependencies[i];
+        if (d->optional && !cfpkg_manifest_find_feature(m, d->name))
+            q->items[q->count++] = (FeatureInfo){
+                .name = d->name, .description = "Optional dependency", .category = "dependency"};
+    }
 }
 
 #define CFPKG_SCRIPT_MAX_CFGS 64

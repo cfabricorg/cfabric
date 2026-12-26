@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "native.h"
 #include "commands.h"
+#include "feature_query.h"
 #include "manifest.h"
 #include "graph.h"
 #include "toml.h"
@@ -172,18 +173,12 @@ static void options(Table *t, Words *flags, Words *ld, Words *packages) {
 
 static Words enabled, feature_flags, feature_ld, feature_packages;
 
-static void feature_args(Words *names, char *arg) {
-    char *save, *name = strtok_r(fmt("%s", arg), ", \t", &save);
-    if (!name) die("expected a feature name");
-    for (; name; name = strtok_r(NULL, ", \t", &save))
-        if (!contains(*names, name)) push(names, name);
-}
-
 static void require_feature(char *name) {
     if (!get(get(root, "features"), name)) die("unknown feature '%s'", name);
 }
 
-static void select_features(Words requested, Words disabled, int defaults, int all) {
+static Words resolve_native_features(Words requested, Words disabled, int defaults, int all) {
+    Words enabled = {0};
     Table *features = get(root, "features");
     if (features && features->kind != CFPKG_TOML_TABLE) die("expected [features]");
     each (i, disabled) require_feature(disabled.v[i]);
@@ -193,7 +188,7 @@ static void select_features(Words requested, Words disabled, int defaults, int a
         if (contains(disabled, name)) die("feature '%s' both enabled and disabled", name);
         push(&enabled, name);
     }
-    if (!features) return;
+    if (!features) return enabled;
     size_t count = features->as.table.count;
     for (size_t i = 0; i < count; i++) {
         CfPkgTomlEntry e = features->as.table.entries[i];
@@ -242,13 +237,26 @@ static void select_features(Words requested, Words disabled, int defaults, int a
         }
         free(members.v);
     }
+    return enabled;
+}
+
+static char *feature_macro(char *name) {
+    char *macro = fmt("CFPKG_FEATURE_%s", name);
+    for (char *p = macro; *p; p++)
+        *p = *p == '-' ? '_' : toupper((unsigned char)*p);
+    return macro;
+}
+
+static void select_features(Words requested, Words disabled, int defaults, int all) {
+    enabled = resolve_native_features(requested, disabled, defaults, all);
+    Table *features = get(root, "features");
+    if (!features) return;
+    size_t count = features->as.table.count;
     // Keep compiler and linker argument order independent of CLI order.
     Words macros = {0};
     for (size_t i = 0; i < count; i++) {
         CfPkgTomlEntry e = features->as.table.entries[i];
-        char *macro = fmt("CFPKG_FEATURE_%s", e.key);
-        for (char *p = macro; *p; p++)
-            *p = *p == '-' ? '_' : toupper((unsigned char)*p);
+        char *macro = feature_macro(e.key);
         if (contains(macros, macro)) die("ambiguous feature macro %s", macro);
         push(&macros, macro);
         int active = contains(enabled, e.key);
@@ -273,6 +281,41 @@ static void select_features(Words requested, Words disabled, int defaults, int a
             options(e.value, &feature_flags, &feature_ld, &feature_packages);
     }
     free(macros.v);
+}
+
+void native_feature_query(FeatureQuery *q) {
+    select_features(q->requested, q->disabled, q->use_defaults, q->all);
+    q->active = enabled;
+    q->defaults = resolve_native_features((Words){0}, (Words){0}, 1, 0);
+    q->package = value(package, "name", NULL);
+    Table *features = get(root, "features"), *groups = get(root, "group");
+    if (!features) return;
+    if (groups && groups->kind != CFPKG_TOML_TABLE) die("expected [group]");
+    q->count = features->as.table.count;
+    q->items = calloc(q->count, sizeof(*q->items));
+    if (q->count && !q->items) die("out of memory");
+    for (size_t i = 0; i < q->count; i++) {
+        CfPkgTomlEntry e = features->as.table.entries[i];
+        FeatureInfo *f = &q->items[i];
+        f->name = e.key;
+        f->description = value(e.value, "description", "");
+        f->category = value(e.value, "category", "");
+        f->enables = e.value->kind == CFPKG_TOML_TABLE ? list(e.value, "enables")
+                                                       : list(features, e.key);
+        f->requires = list(e.value, "requires");
+        f->conflicts = list(e.value, "conflicts");
+        f->packages = list(e.value, "pkg-config");
+        char *toggle = value(e.value, "macro", NULL);
+        if (toggle) push(&f->defines, fmt("%s=1", toggle));
+        push(&f->defines, fmt("%s=1", feature_macro(e.key)));
+        extend(&f->defines, list(e.value, "defines"));
+        for (size_t j = 0; groups && j < groups->as.table.count; j++) {
+            Table *group = groups->as.table.entries[j].value;
+            if (same(value(group, "feature", ""), e.key))
+                extend(&f->sources, list(group, "sources"));
+            extend(&f->sources, list(get(group, "feature-sources"), e.key));
+        }
+    }
 }
 
 static char *replace(char *text, char *key, char *replacement) {
@@ -869,7 +912,7 @@ static void install(char *name) {
 }
 
 int cfpkg_native(int argc, char **argv, const char *command) {
-    if (!same(command, "build") && !same(command, "check") && !same(command, "run") &&
+    if (!same(command, "features") && !same(command, "build") && !same(command, "check") && !same(command, "run") &&
         !same(command, "task") && !same(command, "tasks") && !same(command, "test") &&
         !same(command, "install") && !same(command, "uninstall") && !same(command, "clean"))
         return -1;
@@ -917,6 +960,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     keys(get(root, "build"), " flags ldflags libs includes defines pkg-config generated ");
     char *name = label(value(package, "name", NULL));
     build = get(root, "build");
+    if (same(command, "features")) return cfpkg_cmd_features(argc, argv, 1);
     check = same(command, "check");
     prefix = env("PREFIX", value(get(root, "install"), "prefix", "/usr/local"));
     destdir = env("DESTDIR", "");
