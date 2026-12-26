@@ -1450,6 +1450,8 @@ static void mg_resolve_imports(RsModule *mod) {
     int remaining = s_mg.use_count;
     while (remaining > 0) {
         int progress = 0;
+        RsMgUse *blocked = NULL;
+        char blocked_error[192];
         for (int i = 0; i < s_mg.use_count; i++) {
             RsMgUse *use = &s_mg.uses[i];
             if (use->resolved) continue;
@@ -1491,8 +1493,14 @@ static void mg_resolve_imports(RsModule *mod) {
                 continue;
             }
             if (rc < 0) {
-                cf_micro_diag_error_at(use->line, use->col, "%s",
-                                       error[0] ? error : "invalid import");
+                /* A later reexport can supply a visible name in another
+                 * namespace. Report privacy errors only at a fixed point. */
+                if (!blocked) {
+                    blocked = use;
+                    snprintf(blocked_error, sizeof(blocked_error), "%s",
+                             error[0] ? error : "invalid import");
+                }
+                continue;
             }
             if (rc == 0) continue;
             if (use->is_glob) {
@@ -1528,6 +1536,10 @@ static void mg_resolve_imports(RsModule *mod) {
             remaining--;
         }
         if (remaining > 0 && progress == 0) {
+            if (blocked) {
+                mg_import_source(blocked);
+                cf_micro_diag_error_at(blocked->line, blocked->col, "%s", blocked_error);
+            }
             RsMgUse *use = NULL;
             for (int i = 0; i < s_mg.use_count; i++) {
                 if (!s_mg.uses[i].resolved) {

@@ -1722,6 +1722,14 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        use api::chain;
+        mod api {
+            mod chain { pub fn chain() -> i32 { 42 } }
+            pub use self::chain::chain;
+        }
+        fn main() -> i32 { chain() - 42 }
+    """)
+    run_rs("""
         mod api {
             mod chain { pub fn chain() -> i32 { 42 } }
             pub use self::chain::chain;
