@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
-    bool binary_io, file_tests, runtime_regex, command_lines, count_lines;
+    bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -147,10 +147,6 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     else mpl_add(code, "if(s>=128)return 1;");
     mpl_add(code, mpl_fmt("if(!c)return 0;s=step[(s&127)*%u+map[c]];p++;}return 0;}\n", re.width));
     return m->id;
-}
-
-static inline unsigned mpl_regex_span(MplDynamic *d, MplExpr *match) {
-    return mpl_regex(d, match, true);
 }
 
 static char *mpl_name(MplDynamic *d, CfStr s, char sigil) {
@@ -508,9 +504,6 @@ static void mpl_initialize(MplDynamic *d, CfStr var, MplExpr *e) {
     }
 }
 
-/* A lexical input line used solely as a regex subject cannot escape. Fuse
- * the read/test/increment loop and keep the invariant pattern outside it.
- * Leave aliases, other effects and control transfers on the normal path. */
 static MplStmt *mpl_single_statement(MplStmt *s) {
     if (s->nbody != 1) return NULL;
     MplStmt *body = s->body[0];
@@ -518,29 +511,63 @@ static MplStmt *mpl_single_statement(MplStmt *s) {
     return body->nbody == 1 ? body->body[0] : NULL;
 }
 
+/* Reuse one block scanner per bounded constant matcher. */
+static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
+    MplRegex *previous = d->regexes;
+    unsigned id = mpl_regex(d, match, true);
+    if (previous == d->regexes) return id;
+    mpl_add(&d->globals, mpl_fmt("static V scan%u(void *ctx,const char *p,const char *end,int invert){"
+                                  "int zeros=memchr(p,0,end-p)!=0;", id));
+    CfReLiteral lit;
+    if (!(match->num & MPL_RE_FOLD) &&
+        cf_re_literal_bytes(&lit, match->text.ptr, match->text.len, mpl_alloc(match->text.len+1)) &&
+        !lit.anchored && !lit.end && lit.len)
+        mpl_add(&d->globals, mpl_fmt("if(!zeros && !invert)return count_literal(p,end,%s,%zu);",
+                                      mpl_quoted(cf_str(lit.text, lit.len)), lit.len));
+    mpl_add(&d->globals, mpl_fmt(mpl_count_constant, id));
+    return id;
+}
+
+/* If a lexical input line or the topic is used solely as a regex subject,
+ * fuse the read/test/increment loop. Reject aliases and other effects. */
 static bool mpl_count_loop(MplDynamic *d, MplStmt *s) {
     MplExpr *read = s->e;
-    if (read->kind != MPL_E_ASSIGN || !MPL_IS(read->text, "=") ||
-        read->a->kind != MPL_E_VAR || !read->a->num || read->b->kind != MPL_E_READ)
-        return false;
+    bool topic = read->kind == MPL_E_READ;
+    CfStr subject = CF_STR_LIT("$_");
+    if (!topic) {
+        if (read->kind != MPL_E_ASSIGN || !MPL_IS(read->text, "=") ||
+            read->a->kind != MPL_E_VAR || !read->a->num || read->b->kind != MPL_E_READ)
+            return false;
+        subject = read->a->text;
+        read = read->b;
+    }
     MplStmt *test = mpl_single_statement(s);
     if (!test || test->kind != MPL_S_IF || test->nels) return false;
     MplExpr *match = test->e;
-    if (match->kind != MPL_E_MATCH || !match->b || !match->a || match->a->kind != MPL_E_VAR ||
-        !cf_str_eq(match->a->text, read->a->text) || cf_str_eq(match->b->text, read->a->text))
-        return false;
+    if (match->kind != MPL_E_MATCH || (match->a && match->a->kind != MPL_E_VAR)) return false;
+    CfStr target = match->a ? match->a->text : CF_STR_LIT("$_");
+    if (!cf_str_eq(target, subject) || (match->b && cf_str_eq(match->b->text, subject))) return false;
     MplStmt *body = mpl_single_statement(test);
     if (!body || body->kind != MPL_S_EXPR) return false;
     MplExpr *inc = body->e;
     if (inc->kind != MPL_E_INCDEC || !MPL_IS(inc->text, "++") || inc->a->kind != MPL_E_VAR ||
-        inc->a->text.ptr[0] != '$' || cf_str_eq(inc->a->text, read->a->text) ||
-        cf_str_eq(inc->a->text, match->b->text)) return false;
-    unsigned id = d->serial++;
-    d->runtime_regex = d->count_lines = true;
-    mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
-    mpl_add(&d->body, mpl_fmt("count_lines(%s,&pattern%u,%s,%d,%d,&%s);\n",
-            mpl_dyn_stream(read->b->text), id, mpl_value(d, match->b),
-            !!(match->num & MPL_RE_FOLD), !!(match->num & MPL_RE_NEGATE), mpl_value(d, inc->a)));
+        inc->a->text.ptr[0] != '$' || cf_str_eq(inc->a->text, subject) ||
+        (match->b && cf_str_eq(inc->a->text, match->b->text))) return false;
+    d->count_lines = true;
+    const char *fp = mpl_dyn_stream(read->text);
+    const char *counter = mpl_value(d, inc->a);
+    int invert = !!(match->num & MPL_RE_NEGATE);
+    if (match->b) {
+        unsigned id = d->serial++;
+        d->runtime_regex = d->count_pattern = true;
+        mpl_add(&d->globals, mpl_fmt("static MPL_TLS Pattern pattern%u;\n", id));
+        mpl_add(&d->body, mpl_fmt("{Query q={&pattern%u,%s,%d,0};count_lines(%s,count_pattern,&q,%d,&%s);}\n",
+                id, mpl_value(d, match->b), !!(match->num & MPL_RE_FOLD), fp, invert, counter));
+    } else {
+        unsigned scan = mpl_count_span(d, match);
+        mpl_add(&d->body, mpl_fmt("count_lines(%s,scan%u,0,%d,&%s);\n", fp, scan, invert, counter));
+    }
+    if (topic) mpl_add(&d->body, "v__=0;\n"); /* Last read returns undef at EOF. */
     return true;
 }
 
@@ -738,6 +765,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.file_tests) mpl_add(&code, mpl_file_tests);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
     if (d.count_lines) mpl_add(&code, mpl_count_lines);
+    if (d.count_pattern) mpl_add(&code, mpl_count_pattern);
     if (p->threads) mpl_add(&code, mpl_threads);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);

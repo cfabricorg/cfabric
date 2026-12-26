@@ -410,49 +410,24 @@ static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
 }
 );
 
-/* Regex-only counting consumes the entire stream. Carry incomplete records
- * across blocks. Preserve the newline for Perl anchors and explicit LF. */
+/* One callback per block keeps the pattern-specific matcher inside the
+ * record loop. An empty stream never needs a runtime pattern compiled. */
 static const char mpl_count_lines[] = MPL_C(
-static V count_span(Pattern *cache, const char *p, const char *end, int invert) {
+static V count_literal(const char *p, const char *end, const char *text, size_t len) {
     V hits = 0;
-    CfReLiteral *lit = &cache->lit;
-    int zeros = memchr(p, 0, end-p) != 0;
-    if (!zeros && !invert && cache->literal && lit->len && !lit->anchored && !lit->end) {
-        while (p < end) {
-            const char *hit = memmem(p, end-p, lit->text, lit->len);
-            if (!hit) break;
-            hits++;
-            p = hit+lit->len;
-            const char *nl = memchr(p, 10, end-p);
-            if (!nl) break;
-            p = nl+1;
-        }
-        return hits;
-    }
     while (p < end) {
+        const char *hit = memmem(p, end-p, text, len);
+        if (!hit) break;
+        hits++;
+        p = hit+len;
         const char *nl = memchr(p, 10, end-p);
-        const char *next = nl ? nl+1 : end;
-        const char *stop = zeros ? memchr(p, 0, next-p) : 0;
-        if (!stop) stop = next;
-        int hit;
-        if (cache->literal) {
-            if (stop > p && stop[-1] == 10) stop--;
-            size_t n = stop-p;
-            if (n < lit->len) hit = 0;
-            else if (lit->anchored)
-                hit = (!lit->end || n == lit->len) && !memcmp(p, lit->text, lit->len);
-            else if (lit->end) hit = !memcmp(stop-lit->len, lit->text, lit->len);
-            else hit = !lit->len || memmem(p, n, lit->text, lit->len) != 0;
-        } else {
-            hit = cf_re_test_span(&cache->d, (const unsigned char *)p,
-                                 (const unsigned char *)stop, true);
-        }
-        if (hit != invert) hits++;
-        p = next;
+        if (!nl) break;
+        p = nl+1;
     }
     return hits;
 }
-static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int invert, V *counter) {
+static void count_lines(FILE *fp, V (*scan)(void *,const char *,const char *,int),
+                        void *ctx, int invert, V *counter) {
     if (line_cap < 65537) {
         line_cap = 65537;
         line_buf = realloc(line_buf, line_cap);
@@ -461,18 +436,13 @@ static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int inver
     size_t cap = line_cap-1, used = 0;
     char *buf = line_buf;
     V hits = 0;
-    int first = 1;
     for (;;) {
         size_t got = fread(buf+used, 1, cap-used, fp);
         used += got;
         if (!used) break;
-        if (first) {
-            prepare_pattern(cache, pattern, fold);
-            first = 0;
-        }
         char *end = buf + used;
         if (got) while (end > buf && end[-1] != 10) end--;
-        if (end > buf) hits += count_span(cache, buf, end, invert);
+        if (end > buf) hits += scan(ctx, buf, end, invert);
         if (!got) break;
         used -= end-buf;
         if (used && end != buf) memmove(buf, end, used);
@@ -491,6 +461,58 @@ static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int inver
     else while (hits > 0) { change(counter, 1, 0); hits--; }
 }
 );
+
+/* Retain the final LF for both Perl anchors and explicit LF. Embedded
+ * NULs stop matching, but the next record still begins after the LF. */
+#define MPL_COUNT_RECORDS(test) MPL_C( \
+    V hits = 0; \
+    while (p < end) { \
+        const char *nl = memchr(p, 10, end-p); \
+        const char *next = nl ? nl+1 : end; \
+        const char *stop = zeros ? memchr(p, 0, next-p) : 0; \
+        if (!stop) stop = next; \
+        int hit; \
+    ) test MPL_C( \
+        if (hit != invert) hits++; \
+        p = next; \
+    } \
+    return hits; \
+})
+
+static const char mpl_count_constant[] = MPL_COUNT_RECORDS("hit=span%u(p,stop);");
+
+static const char mpl_count_pattern[] = MPL_C(
+typedef struct {
+    Pattern *cache;
+    V pattern;
+    int fold, ready;
+} Query;
+static V count_pattern(void *ctx, const char *p, const char *end, int invert) {
+    Query *q = ctx;
+    Pattern *cache = q->cache;
+    if (!q->ready) {
+        prepare_pattern(cache, q->pattern, q->fold);
+        q->ready = 1;
+    }
+    CfReLiteral *lit = &cache->lit;
+    int zeros = memchr(p, 0, end-p) != 0;
+    if (!zeros && !invert && cache->literal && lit->len && !lit->anchored && !lit->end)
+        return count_literal(p, end, lit->text, lit->len);
+) MPL_COUNT_RECORDS(MPL_C(
+        if (cache->literal) {
+            if (stop > p && stop[-1] == 10) stop--;
+            size_t n = stop-p;
+            if (n < lit->len) hit = 0;
+            else if (lit->anchored)
+                hit = (!lit->end || n == lit->len) && !memcmp(p, lit->text, lit->len);
+            else if (lit->end) hit = !memcmp(stop-lit->len, lit->text, lit->len);
+            else hit = !lit->len || memmem(p, n, lit->text, lit->len) != 0;
+        } else {
+            hit = cf_re_test_span(&cache->d, (const unsigned char *)p,
+                                 (const unsigned char *)stop, true);
+        }
+));
+#undef MPL_COUNT_RECORDS
 
 /* Each worker owns a value arena, regex caches and a line buffer. Calls copy
  * the argument vector before launch. Immutable strings remain valid until

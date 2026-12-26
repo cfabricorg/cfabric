@@ -402,6 +402,40 @@ def check(tmp):
     streams(literal_scan, "needle needle\n" + "x" * 65520 + "needle\nno\nneedle", "3", "")
     streams(literal_scan, "nee\ndle\n", "0", "")
 
+    # Constant expressions use the block reader without a runtime regex compiler.
+    literal_count = write(tmp, "literal_count.pl", r"""
+        my $n = 0;
+        while (my $s = <STDIN>) { if ($s =~ /a\.b/) { $n++; } }
+        print $n;
+    """)
+    streams(literal_count, "a.ba.b\nx\0a.b\na.b\0x\na.\nb\na.b", "3", "")
+    streams(literal_count, "a.ba.b\n" + "x" * 65528 + "a.b\na.b", "3", "")
+    constant_count = write(tmp, "constant_count.pl", r"""
+        my $n = 1;
+        while (my $s = <STDIN>) { if ($s !~ /^(foo|bar)$/i) { ++$n; } }
+        print $n;
+    """)
+    streams(constant_count, "Foo\nbar\n\n" + "z" * 180000 + "\nfoo", "3", "")
+    topic_count = write(tmp, "topic_count.pl", r"""
+        my $n = 0;
+        $_ = "old";
+        while (<STDIN>) { if (/ok\n$/) { $n++; } }
+        print $n, " ", defined($_);
+    """)
+    streams(topic_count, "", "0 0", "")
+    streams(topic_count, "ok\nno\nok\nok", "2 0", "")
+    for source in (literal_count, constant_count, topic_count):
+        result = compiler("--size-report", "--emit-only", source)
+        report = result.stderr + result.stdout
+        assert result.returncode == 0 and "count_lines" in report and "cf_re_compile" not in report, report
+        count += 1
+    topic_alias = write(tmp, "topic_alias.pl", r"""
+        my $n = 0;
+        while (<STDIN>) { if (/$n/) { $n++; } }
+        print $n;
+    """)
+    streams(topic_alias, "0\n1\n2\n0", "3", "")
+
     run("cached_file_tests", f'''
         print "d" if !-l "{tmp}" && -d _;
         print "f" if !-l "{binary}" && -f _;

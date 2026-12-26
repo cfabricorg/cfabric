@@ -155,10 +155,19 @@ the entire Perl interpreter, share mutable objects, or propagate thread
 exceptions. A fatal error exits the process. Join each handle in its creating
 thread. CFPerl waits for remaining workers on normal exit.
 
-CFPerl also recognizes simple read, match and increment loops such as
-`while (my $s = <$fh>) { if ($s =~ /$pattern/) { $n++; } }` and reuses a
-block buffer across files. The ordinary line reader still copies values
-when they may be retained by the program.
+With the dynamic value runtime, CFPerl can count matching records in blocks
+without copying each input line. These loops use the same reusable buffer.
+
+```perl
+while (my $s = <$fh>) { if ($s =~ /$pattern/) { $n++; } }
+while (my $s = <$fh>) { if ($s =~ /needle/) { $n++; } }
+while (<STDIN>) { if (/^(error|warn):/i) { $n++; } }
+```
+
+Constant patterns generate a bounded matcher at compile time. Scalar
+patterns are prepared on the first input record. CFPerl keeps the ordinary
+reader if the line can escape, the counter can change the pattern, or
+the loop has other effects.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files
