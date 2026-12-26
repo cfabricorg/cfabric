@@ -22,7 +22,7 @@ bool cf_link_is_side_deck(const char *path) {
 static bool deck_name(const char *name) {
     if (!name[0]) return false;
     for (const unsigned char *p = (const unsigned char *)name; *p; p++)
-        if (*p < 32 || *p > 126 || *p == '\'') return false;
+        if (*p <= 32 || *p == ',' || *p > 126 || *p == '\'') return false;
     return true;
 }
 

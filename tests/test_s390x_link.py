@@ -145,6 +145,9 @@ def check_decks(td, objects):
     private = td / "private.c"
     private.write_text('__attribute__((visibility("hidden"))) int private_data = 7;')
     run(CFABRIC, "--zos", "--link", "--side-deck=MATH", objects[1], private, "-o", generated)
+    for invalid in ("BAD DLL", "BAD,DLL"):
+        fails("invalid side-deck DLL", "--zos", "--link", "--side-deck=" + invalid,
+              objects[1], "-o", td / "invalid.x")
     assert sorted(generated.read_text().splitlines()) == [
         " IMPORT CODE64,'MATH','sum'", " IMPORT DATA64,'MATH','total'"]
     text, binary = td / "math.x", td / "math.b"
