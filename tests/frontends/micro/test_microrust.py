@@ -1638,6 +1638,18 @@ def test_env_macro():
         assert "option_env! is not supported yet" in res.stderr
 
 
+def test_opaque_types():
+    run_rs("""
+        unsafe extern "C" { type Handle; }
+        fn identity(h: *mut Handle) -> *mut Handle { h }
+        fn main() -> i32 { 0 }
+    """)
+    run_rs("""
+        unsafe extern "C" { type Handle; }
+        fn main() -> i32 { let h = Handle {}; 0 }
+    """, expect_fail=True)
+
+
 def test_union():
     run_rs("""
         union Word { x: u32, y: i32 }
@@ -2547,6 +2559,7 @@ def main():
     test_modules_and_use()
     test_cfg_and_test_mode()
     test_env_macro()
+    test_opaque_types()
     test_union()
     test_const_impl()
     test_cfg_skip_and_extern_crate()

@@ -906,6 +906,15 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 while (!mmatch(&lex, RS_TOK_RBRACE)) {
                     int enabled = mskip_attributes(&lex, NULL, NULL, NULL);
                     unsigned access = mparse_visibility(&lex, module_id);
+                    if (mg_text_eq(mcur(&lex)->text, mcur(&lex)->text_len, "type")) {
+                        madv(&lex);
+                        RsTok name = mexpect_tok(&lex, RS_TOK_ID, "foreign type name");
+                        if (enabled)
+                            mg_add_decl(mod, module_id, name.text, name.text_len,
+                                        RS_MG_ITEM_STRUCT, access, name.span.line, name.span.col, -1);
+                        mexpect_tok(&lex, RS_TOK_SEMI, "';' after foreign type");
+                        continue;
+                    }
                     (void)mforeign_safe(&lex);
                     mexpect_tok(&lex, RS_TOK_FN, "foreign function");
                     RsTok name = mexpect_tok(&lex, RS_TOK_ID, "foreign function name");

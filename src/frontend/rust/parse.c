@@ -4784,6 +4784,16 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
                         skip_parser_until_semi(p);
                         continue;
                     }
+                    if (mg_text_eq(cur(p)->text, cur(p)->text_len, "type")) {
+                        advance(p);
+                        RsTok name = expect(p, RS_TOK_ID);
+                        expect(p, RS_TOK_SEMI);
+                        RsStructDef opaque = {.is_opaque = true, .span = name.span};
+                        opaque.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text,
+                                                    name.text_len, &opaque.name_len);
+                        push_struct(p->mod, opaque);
+                        continue;
+                    }
                     parse_fn_with_prefix(p, foreign_attrs, false, true, NULL, 0);
                     p->mod->fns[p->mod->fn_count - 1].is_unsafe = !safe;
                 }

@@ -141,6 +141,8 @@ static uint32_t aligned(Lower *l, uint64_t n, unsigned a) {
 /* Compute each concrete record layout once. A tagged enum has a 32-bit
  * discriminant followed by space for its largest aligned payload. */
 static Layout layout(Lower *l, Type t) {
+    if (t.kind == RS_TY_STRUCT && t.id >= 0 && l->mod->structs[t.id].is_opaque)
+        cf_micro_diag_error_at(l->span.line, l->span.col, "opaque foreign type has no known layout");
     const RsModule *m = l->mod;
     if (t.kind == RS_TY_ARRAY) {
         if (t.len == 0) return (Layout){.size = 0, .align = 1};
