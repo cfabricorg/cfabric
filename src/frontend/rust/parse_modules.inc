@@ -1376,6 +1376,18 @@ static int mg_lookup_path_kind(int from_module, const char *const *segs,
                     break;
                 }
             }
+            /* Root extern crate aliases enter the extern prelude. Only
+             * consider actual crate roots, not arbitrary local modules. */
+            if (ci < 0 && from_module != root_module) {
+                for (int i = 0; i < s_mg.item_count; i++) {
+                    const RsMgItem *item = &s_mg.items[i];
+                    if (item->home_module != root_module || item->origin ||
+                        item->kind != RS_MG_ITEM_MODULE || item->len != lens[0] ||
+                        memcmp(item->name, segs[0], lens[0])) continue;
+                    int candidate = mg_module_crate(item->target_module);
+                    if (mg_crate_root_module(candidate) == item->target_module) ci = candidate;
+                }
+            }
             if (ci < 0) return 0;
             if (ci != crate && !(s_mg.crates[crate].deps_mask & (1UL << ci))) {
                 if (err && errsz)

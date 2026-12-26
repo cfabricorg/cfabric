@@ -1742,6 +1742,12 @@ def test_tier22_i128_u128():
 
 def test_modules_and_use():
     run_rs("""
+        extern crate self as local;
+        fn answer() -> i32 { 42 }
+        mod user { use local::answer; pub fn run() -> i32 { answer() } }
+        fn main() -> i32 { user::run() - 42 }
+    """)
+    run_rs("""
         mod primitive { pub use i32; pub use bool; }
         use primitive::i32 as Int;
         fn result(t: primitive::bool) -> Int { if t { 42 } else { 0 } }
