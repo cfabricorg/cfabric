@@ -2433,6 +2433,40 @@ def test_use_core_and_alloc_imports():
     )
 
 
+def test_integer_range_updates():
+    src = """
+        fn work(lo: i64, hi: i64, x: i64) -> i64 {
+            let mut s: i64 = 7;
+            for i in lo..hi { s += x * 3; }
+            for i in lo..hi { s -= i; }
+            s
+        }
+        fn main() {
+            println!("{}", work(-2, 4, 5));
+            println!("{}", work(2, 2, 5));
+            println!("{}", work(9, 2, 5));
+        }
+    """
+    run_rs(src, "94\n7\n7")
+    for arch in ("arm64", "x64", "rv64"):
+        ir = subprocess.run([CF, "--lang=rust", "--arch=" + arch, "--emit-only", "--netlist", "-"],
+                            input=src, text=True, capture_output=True, check=True).stderr
+        assert "IP Core:" in ir and " JMP " not in ir, ir
+
+    # Changing operands, side effects and inclusive bounds stay scalar.
+    run_rs("""
+        fn ping() -> i64 { println!("ping"); 1 }
+        fn main() {
+            let mut s: i64 = 1;
+            for i in 0..4 { s += s; }
+            for i in 0..3 { s += i * 2; }
+            for i in 0..2 { s += ping(); }
+            for i in 1..=3 { s -= i; }
+            println!("{}", s);
+        }
+    """, "ping\nping\n18")
+
+
 def test_direct_ir():
     # C keywords are ordinary Rust identifiers. Neither the C lexer nor
     # the C synthesizer should run for any of the Rust language aliases.
@@ -2910,6 +2944,7 @@ def main():
     test_capturing_inline_closure_mono()
     test_slice_borrow_elem_and_arrayvec_ops()
     test_diagnostics()
+    test_integer_range_updates()
     test_direct_ir()
     test_verilog()
     print("microrust/rust Tiers 1-22: all tests passed")
