@@ -144,6 +144,22 @@ int main(void) {
     return 0;
 }
 """,
+    "13_fp_guard_and_licm": r"""
+#include <stdio.h>
+static long kernel(double x, long a, long b, long mask) {
+    long sum = 0;
+    for (long i = 0; i < 1000; i++) {
+        if (x < 2.0 && x >= 0.0) sum += (a ^ b) * (i & mask);
+    }
+    return sum;
+}
+int main(void) {
+    volatile double zero = 0.0;
+    printf("%ld %ld %ld\n", kernel(zero/zero, 3, 5, 7),
+           kernel(1.0, 3, 5, 7), kernel(-1.0, 3, 5, 7));
+    return 0;
+}
+""",
 }
 
 BENCHMARK_CODE = r"""

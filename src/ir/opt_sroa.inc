@@ -994,7 +994,7 @@ static bool pass_tail_accum_loop(uint32_t cid) {
 }
 
 /* CFG peephole cleanup: fallthrough jump elimination and branch-over-jump inversion.
- * Excludes OP_BR_FCMP so IEEE-754 NaN ordering semantics are never altered. */
+ * Only invert FP branches when the target can represent the unordered case. */
 static CF_SCRATCH(uint32_t, s_cfg_lbl_jmp, MAX_LABELS);
 static CF_SCRATCH(uint8_t, s_cfg_lbl_ref, MAX_LABELS);
 
@@ -1106,7 +1106,7 @@ static void pass_cfg_peephole(IPCore *core) {
         }
 
         if (n->op == OP_BRZ || n->op == OP_BRNZ ||
-            n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM) {
+            n->op == OP_BR_CMP || n->op == OP_BR_CMP_IMM || n->op == OP_BR_FCMP) {
             if (jn->op != OP_JMP) continue;
             uint32_t k = j + 1;
             while (k < end && ((g_cf.nodes[k].flags & FLAG_DEAD) || g_cf.nodes[k].op == OP_NOP)) k++;
@@ -1117,7 +1117,9 @@ static void pass_cfg_peephole(IPCore *core) {
             if (kn->op == OP_LABEL && kn->imm == n->imm) {
                 if (n->op == OP_BRZ) n->op = OP_BRNZ;
                 else if (n->op == OP_BRNZ) n->op = OP_BRZ;
-                else n->aux = invert_cc(n->aux);
+                else if (n->op == OP_BR_FCMP) {
+                    if (!can_fuse_br_fcmp(OP_BRZ, n->aux, &n->aux)) continue;
+                } else n->aux = invert_cc(n->aux);
                 n->imm = jn->imm;
                 jn->op = OP_NOP; jn->in0 = jn->in1 = jn->in2 = WIRE_NONE;
                 jn->flags |= FLAG_DEAD;

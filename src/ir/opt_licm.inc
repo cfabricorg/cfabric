@@ -796,7 +796,9 @@ static bool pass_licm(IPCore *core) {
         if (n->op == OP_MUL || n->op == OP_FMUL || n->op == OP_FDIV || n->op == OP_FSQRT ||
             n->op == OP_FADD || n->op == OP_FSUB || n->op == OP_SHL_IMM ||
             n->op == OP_ASR_IMM || n->op == OP_LSR_IMM || n->op == OP_DSP_ADD_SHL ||
-            n->op == OP_ITOF || n->op == OP_UTOF) {
+            n->op == OP_ITOF || n->op == OP_UTOF || n->op == OP_FABS ||
+            n->op == OP_FNEG || n->op == OP_AND || n->op == OP_OR ||
+            n->op == OP_XOR || n->op == OP_SHL || n->op == OP_LSR || n->op == OP_ASR) {
             uint8_t l0_op = 0, l0_fl = 0, l1_op = 0, l1_fl = 0;
             int32_t l0_imm = 0, l1_imm = 0;
             bool ok0 = licm_is_inv_leaf(n->in0, &loops[inner], core, first_wr, &l0_op, &l0_fl, &l0_imm);
@@ -819,6 +821,7 @@ static bool pass_licm(IPCore *core) {
                 for (int h = 0; h < n_hoists; h++) {
                     if (hoists[h].kind == 2 && hoists[h].pre_hdr == loops[target_L].hdr &&
                         hoists[h].op == n->op && hoists[h].aux == n->aux && hoists[h].imm == n->imm &&
+                        !((hoists[h].flags ^ n->flags) & (FLAG_FLOAT | FLAG_F32)) &&
                         hoists[h].l0_op == l0_op && hoists[h].l0_imm == l0_imm &&
                         hoists[h].l1_op == l1_op && hoists[h].l1_imm == l1_imm) {
                         hit = h; break;
