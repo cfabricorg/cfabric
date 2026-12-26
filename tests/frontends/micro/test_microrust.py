@@ -2285,6 +2285,25 @@ def test_const_impl():
         unsafe fn identity<T>(n: T) -> T { n }
         fn main() -> i32 { unsafe { return identity(42) - 42; } }
     """)
+    run_rs("""
+        trait Convert<T> { fn convert(self) -> T; }
+        impl Convert<i32> for i32 { fn convert(self) -> i32 { self } }
+        impl Convert<u32> for i32 { fn convert(self) -> u32 { self as u32 } }
+        fn main() -> i32 { 0 }
+    """)
+    err = run_rs("""
+        trait Convert<T> { fn convert(self) -> T; }
+        impl Convert<u32> for i32 { fn convert(self) -> i32 { self } }
+        fn main() {}
+    """, expect_fail=True)
+    assert "trait return type mismatch" in err, err
+    err = run_rs("""
+        trait Convert<T> { fn convert(self) -> T; }
+        impl Convert<i32> for i32 { fn convert(self) -> i32 { self } }
+        impl Convert<i32> for i32 { fn convert(self) -> i32 { self } }
+        fn main() {}
+    """, expect_fail=True)
+    assert "duplicate generic trait implementation" in err, err
     err = run_rs("""
         fn main() -> i32 { Convert::<i32>::convert(42) }
         trait Convert<T> { fn convert(self) -> T; }

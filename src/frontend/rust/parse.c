@@ -3907,6 +3907,14 @@ static void push_trait_impl(RsModule *mod, RsTraitImpl ti) {
 static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     RsTok ttok = expect(p, RS_TOK_TRAIT);
     RsTok name = expect(p, RS_TOK_ID);
+    RsTypeParam params[4];
+    size_t nparams = parse_type_param_list(p, params);
+    if (nparams && (nparams != 1 || is_auto || params[0].is_const || params[0].trait_bound))
+        cf_micro_diag_error_at(name.span.line, name.span.col, "expected one unbounded trait type parameter");
+    const RsTypeParam *outer = s_active_tps;
+    size_t outer_count = s_active_tp_count;
+    s_active_tps = params;
+    s_active_tp_count = nparams;
     expect(p, RS_TOK_LBRACE);
 
     if (is_auto && cur(p)->kind != RS_TOK_RBRACE)
@@ -3940,6 +3948,7 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
             cf_micro_diag_error_at(cur(p)->span.line, cur(p)->span.col,
                                    "too many trait methods (max 32)");
         }
+        bool has_receiver = false;
         bool unsafe_method = munsafe_fn(&p->lex);
         RsTok fn_tok = expect(p, RS_TOK_FN);
         RsTok mname = expect(p, RS_TOK_ID);
@@ -3950,7 +3959,9 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
                 (void)match(p, RS_TOK_AMP);
                 (void)match(p, RS_TOK_MUT);
                 RsTok pname = expect(p, RS_TOK_ID);
-                if (!(pcount == 0 && pname.text_len == 4 && memcmp(pname.text, "self", 4) == 0)) {
+                if (pcount == 0 && mg_text_eq(pname.text, pname.text_len, "self")) {
+                    has_receiver = true;
+                } else {
                     expect(p, RS_TOK_COLON);
                     (void)parse_type(p, NULL);
                 }
@@ -3960,9 +3971,15 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
             }
         }
         expect(p, RS_TOK_RPAREN);
-        if (match(p, RS_TOK_ARROW)) (void)parse_type(p, NULL);
+        bool returns_param = false;
+        if (match(p, RS_TOK_ARROW)) {
+            returns_param = nparams && is_type_param_name(params, nparams, cur(p)->text, cur(p)->text_len);
+            (void)parse_type(p, NULL);
+        }
         expect(p, RS_TOK_SEMI);
         tmp[count++] = (RsTraitMethodSig){
+            .returns_param = returns_param,
+            .has_receiver = has_receiver,
             .name = mname.text,
             .name_len = mname.text_len,
             .param_count = pcount,
@@ -3972,12 +3989,15 @@ static void parse_trait(RsParser *p, bool is_unsafe, bool is_auto) {
     }
     expect(p, RS_TOK_RBRACE);
     s_in_trait_body = saved_in_trait;
+    s_active_tps = outer;
+    s_active_tp_count = outer_count;
 
     RsTraitDef td;
     memset(&td, 0, sizeof(td));
     td.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
                              &td.name_len);
     td.is_unsafe = is_unsafe;
+    td.generic = nparams != 0;
     td.is_auto = is_auto;
     td.method_count = count;
     td.span = ttok.span;
@@ -4021,6 +4041,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         cf_micro_diag_error_at(itok.span.line, itok.span.col, "unsupported negative impl qualifiers");
     MgPath first_path;
     parse_qualified_name(p, &first_path);
+    RsParser trait_args = *p;
     if (cur(p)->kind == RS_TOK_LT) {
         RsParser saved = *p;
         int adepth = 1;
@@ -4077,6 +4098,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     bool is_trait_impl = false;
     const char *trait_name = NULL;
     size_t trait_len = 0;
+    RsTypeKind argument = RS_TY_INFER;
     if (match(p, RS_TOK_FOR)) {
         if (cur(p)->kind == RS_TOK_LBRACKET) {
             /* Generic/const-generic array trait impl (e.g. impl<T, const N: usize> Trait for [T; N]). */
@@ -4099,6 +4121,12 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         if (trc > 0 && trait_res.kind == RS_MG_ITEM_TRAIT) {
             trait_name = trait_res.mangled;
             trait_len = trait_res.mlen;
+            if (match(&trait_args, RS_TOK_LT) && !impl_tp_count) {
+                argument = parse_type(&trait_args, NULL);
+                if (argument < RS_TY_BOOL || argument > RS_TY_F128)
+                    cf_micro_diag_error_at(itok.span.line, itok.span.col, "expected scalar trait argument");
+                expect(&trait_args, RS_TOK_GT);
+            }
         } else if (first_path.count > 1 &&
                    (mg_text_eq(first_path.segs[0], first_path.lens[0], "core") ||
                     (mg_text_eq(first_path.segs[0], first_path.lens[0], "alloc") &&
@@ -4224,6 +4252,13 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     if (trc < 0)
         cf_micro_diag_error_at(itok.span.line, itok.span.col, "%s",
                                err[0] ? err : "invalid impl type");
+    if (is_trait_impl && trc == 0 && target_path.count == 1 &&
+        rs_parse_type_name(target_path.segs[0], target_path.lens[0]) != RS_TY_INFER) {
+        target.kind = RS_MG_ITEM_PRIMITIVE;
+        target.mangled = target_path.segs[0];
+        target.mlen = target_path.lens[0];
+        trc = 1;
+    }
     if (!is_trait_impl && !is_unsafe && trc == 0 && target_path.count == 1 &&
         s_mg.crates[mg_module_crate(s_parse_module_id)].coherence_core &&
         rs_parse_type_name(target_path.segs[0], target_path.lens[0]) != RS_TY_INFER) {
@@ -4231,7 +4266,8 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         return;
     }
     if (trc == 0 ||
-        (target.kind != RS_MG_ITEM_STRUCT && target.kind != RS_MG_ITEM_ENUM))
+        (target.kind != RS_MG_ITEM_STRUCT && target.kind != RS_MG_ITEM_ENUM &&
+         !(is_trait_impl && target.kind == RS_MG_ITEM_PRIMITIVE)))
         cf_micro_diag_error_at(itok.span.line, itok.span.col,
                                "impl target '%s' is not a struct or enum",
                                raw_target);
@@ -4262,8 +4298,22 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         cf_micro_diag_error_at(itok.span.line, itok.span.col, "expected negative trait impl");
     if (is_unsafe && !is_trait_impl)
         cf_micro_diag_error_at(itok.span.line, itok.span.col, "unsafe inherent impl");
+    char *method_prefix = NULL;
+    if (argument != RS_TY_INFER) {
+        for (size_t i = 0; i < p->mod->trait_impl_count; i++) {
+            const RsTraitImpl *other = &p->mod->trait_impls[i];
+            if (other->argument == argument && other->trait_len == trait_len &&
+                !memcmp(other->trait_name, trait_name, trait_len) && other->type_len == tname_len &&
+                !memcmp(other->type_name, tname_ptr, tname_len))
+                cf_micro_diag_error_at(itok.span.line, itok.span.col, "duplicate generic trait implementation");
+        }
+        method_prefix = rs_alloc(&p->mod->arena, 48);
+        snprintf(method_prefix, 48, "__rs_trait_%zu", p->mod->trait_impl_count);
+    }
     if (is_trait_impl) {
         push_trait_impl(p->mod, (RsTraitImpl){
+            .argument = argument,
+            .method_prefix = method_prefix,
             .is_unsafe = is_unsafe,
             .negative = negative,
             .trait_name = trait_name,
@@ -4278,7 +4328,24 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
         expect(p, RS_TOK_RBRACE);
         return;
     }
+    size_t start = p->mod->fn_count;
     parse_impl_body(p, tname_ptr, tname_len);
+    /* Keep Self bound to the receiver while giving each impl distinct symbols. */
+    if (method_prefix) {
+        size_t len = strlen(method_prefix);
+        for (size_t i = start; i < p->mod->fn_count; i++) {
+            RsFn *fn = &p->mod->fns[i];
+            if (fn->name_len <= tname_len + 2 || memcmp(fn->name, tname_ptr, tname_len) ||
+                memcmp(fn->name + tname_len, "__", 2)) continue;
+            size_t suffix = fn->name_len - tname_len;
+            char *symbol = rs_alloc(&p->mod->arena, len + suffix + 1);
+            memcpy(symbol, method_prefix, len);
+            memcpy(symbol + len, fn->name + tname_len, suffix);
+            symbol[len + suffix] = 0;
+            fn->name = symbol;
+            fn->name_len = len + suffix;
+        }
+    }
 }
 
 static void parse_impl_body(RsParser *p, const char *tname_ptr, size_t tname_len) {

@@ -600,6 +600,8 @@ typedef struct {
     size_t param_count;
     RsSpan span;
     bool is_unsafe;
+    bool returns_param;
+    bool has_receiver;
 } RsTraitMethodSig;
 
 typedef struct {
@@ -610,6 +612,7 @@ typedef struct {
     RsSpan span;
     bool is_unsafe;
     bool is_auto;
+    bool generic;
 } RsTraitDef;
 
 typedef struct {
@@ -620,6 +623,8 @@ typedef struct {
     RsSpan span;
     bool is_unsafe;
     bool negative;
+    RsTypeKind argument;
+    const char *method_prefix;
 } RsTraitImpl;
 
 typedef struct {

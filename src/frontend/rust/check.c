@@ -1652,6 +1652,8 @@ void rs_check_module(RsModule *mod) {
                                    (int)ti->trait_len, ti->trait_name);
         }
         const RsTraitDef *td = &mod->traits[tid];
+        if (td->generic != (ti->argument != RS_TY_INFER))
+            cf_micro_diag_error_at(ti->span.line, ti->span.col, "trait argument count mismatch");
         if (ti->negative) continue;
         if (td->is_unsafe != ti->is_unsafe)
             cf_micro_diag_error_at(ti->span.line, ti->span.col,
@@ -1660,9 +1662,11 @@ void rs_check_module(RsModule *mod) {
         for (size_t m = 0; m < td->method_count; m++) {
             const RsTraitMethodSig *sig = &td->methods[m];
             char mangled[192];
-            size_t tlen = ti->type_len < 80 ? ti->type_len : 80;
+            const char *prefix = ti->method_prefix ? ti->method_prefix : ti->type_name;
+            size_t tlen = ti->method_prefix ? strlen(prefix) : ti->type_len;
+            if (tlen > 80) tlen = 80;
             size_t mlen = sig->name_len < 80 ? sig->name_len : 80;
-            memcpy(mangled, ti->type_name, tlen);
+            memcpy(mangled, prefix, tlen);
             mangled[tlen] = '_';
             mangled[tlen + 1] = '_';
             memcpy(mangled + tlen + 2, sig->name, mlen);
@@ -1674,6 +1678,8 @@ void rs_check_module(RsModule *mod) {
                                        (int)ti->type_len, ti->type_name,
                                        (int)sig->name_len, sig->name);
             }
+            if (sig->returns_param && fn->ret_type != ti->argument)
+                cf_micro_diag_error_at(fn->span.line, fn->span.col, "trait return type mismatch");
             if (fn->is_unsafe != sig->is_unsafe)
                 cf_micro_diag_error_at(fn->span.line, fn->span.col,
                                        "method '%.*s' safety differs from trait declaration",
