@@ -242,13 +242,15 @@ print(s)
 
 def check_static_members():
     r = compiler("--lang=swift", "-e", """struct Chat {
-    static func title(_ text: String) -> String { text.isEmpty ? placeholderTitle : text }
+    static func title(_ text: String) -> String { text.isEmpty ? fallback() : text }
+    static func fallback() -> String { Self.placeholderTitle }
     static let placeholderTitle = "New chat"
     static let derivedTitleLength: Int = 48
     let index: Int
 }
 enum Defaults { static let derivedTitleLength = -3; case empty }
 class Mode { static let enabled: Bool = true }
+func fallback() -> String { "global" }
 print(Chat.title(""))
 print(Chat.derivedTitleLength + Defaults.derivedTitleLength)
 print(Mode.enabled)

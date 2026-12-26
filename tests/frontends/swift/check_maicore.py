@@ -2,6 +2,7 @@
 """Opt-in macOS comparison against a trusted pmai checkout and Apple Swift."""
 import argparse
 import json
+from itertools import product
 from collections import Counter
 from pathlib import Path
 import subprocess
@@ -35,6 +36,31 @@ def compare(sources, tmp):
     if result != reference:
         raise SystemExit(f"ListIndex mismatch: expected {reference!r}, got {result!r}")
     print(f"ListIndex.resolve matched swiftc on {len(result.splitlines())} cases", flush=True)
+
+
+def compare_titles(sources, tmp):
+    source = (sources / "AgentChat.swift").read_text()
+    constants = source.index("  public static let placeholderTitle")
+    fields = source.index("  public var id:", constants)
+    methods = source.index("  public static func isDisposable(")
+    end = source.index("\n  }", source.index("  public static func isPlaceholderTitle(", methods))
+    excerpt = "import Foundation\nstruct AgentChat {\n" + source[constants:fields] + source[methods:end+4] + "\n}\n"
+    cases = []
+    for title in ("", " \\t\\n", "New chat", "  New chat\\r", "New  chat", "Named"):
+        for active, busy, kept in product(("true", "false"), repeat=3):
+            cases.append(f'print(AgentChat.isDisposable(title: "{title}", hasConversation: {active}, '
+                         f'isBusy: {busy}, isKept: {kept}))')
+    main = tmp / "main.swift"
+    main.write_text(excerpt + "\n".join(cases))
+    outputs = []
+    for compiler in ("swiftc", COMPILER):
+        exe = tmp / ("titles-" + Path(compiler).name)
+        flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
+        outputs.append(subprocess.check_output([exe], text=True, timeout=10).splitlines())
+    if outputs[0] != outputs[1] or len(outputs[1]) != len(cases):
+        raise SystemExit(f"AgentChat.isDisposable mismatch: {outputs!r}")
+    print(f"AgentChat.isDisposable matched swiftc on {len(cases)} cases", flush=True)
 
 
 def compare_fragments(sources, tmp):
@@ -96,6 +122,7 @@ def main():
         tmp = Path(directory)
         compare(sources, tmp)
         compare_fragments(sources, tmp)
+        compare_titles(sources, tmp)
         if args.scan:
             files = sorted(sources.rglob("*.swift"))
             errors = Counter()

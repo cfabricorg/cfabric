@@ -1609,6 +1609,8 @@ SwVal sw_primary(SwiftParser *p) {
         /* Type-qualified constants and functions, then enum cases. */
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".") &&
             !sw_find_var(p, tok.text)) {
+            if (p->static_owner && !strcmp(tok.text, "Self"))
+                sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
             SwEnum *en = sw_enum_find(p, tok.text);
             SwStruct *sd = sw_struct_find(p, tok.text);
             SwClass *cd = sw_class_find(p, tok.text);
@@ -1701,7 +1703,16 @@ SwVal sw_primary(SwiftParser *p) {
             return init;
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-            SwGeneric *g = sw_generic(p, tok.text);
+            SwFunc *f = NULL;
+            if (p->static_owner) {
+                char owner[48], qualified[48];
+                sw_type_display(p, p->static_owner, owner, sizeof(owner));
+                if (strlen(owner) + strlen(tok.text) + 1 < sizeof(qualified)) {
+                    sw_static_name(qualified, owner, &tok);
+                    f = sw_func(p, qualified);
+                }
+            }
+            SwGeneric *g = f ? NULL : sw_generic(p, tok.text);
             if (g) {
                 SwVal args[64];
                 unsigned nargs = 0;
@@ -1709,7 +1720,7 @@ SwVal sw_primary(SwiftParser *p) {
                 SwFunc *inst = sw_generic_instantiate(p, g, args, nargs, tok.line);
                 return sw_call(p, inst, args, nargs, tok.line);
             }
-            SwFunc *f = sw_func(p, tok.text);
+            if (!f) f = sw_func(p, tok.text);
             if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
             SwVal args[64];
             unsigned nargs = 0;
