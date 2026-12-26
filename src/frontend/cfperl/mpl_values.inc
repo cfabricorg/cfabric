@@ -10,6 +10,8 @@ typedef intptr_t V;
 typedef struct { const char *ptr; size_t len; } Str;
 typedef struct Page { struct Page *prev; size_t left; } Page;
 static MPL_TLS Page *pages;
+static MPL_TLS Page *active;
+static MPL_TLS size_t page_size;
 static MPL_TLS char *line_buf;
 static MPL_TLS size_t line_cap;
 static MPL_TLS char *scratch;
@@ -17,16 +19,25 @@ static MPL_TLS size_t scratch_cap;
 static void *take(size_t n) {
     if (n > (size_t)-1 - sizeof(Page) - 7) exit(1);
     n = (n + 7) & ~(size_t)7;
-    if (!pages || pages->left < n) {
-        size_t size = n < 4096 ? 4096 : n;
+    if (!active || active->left < n || n >= 4096) {
+        /* Grow the small-object pool gradually. A large array or string
+         * gets its own page and leaves the current page available. */
+        size_t size = n;
+        if (n < 4096) {
+            if (!page_size) page_size = 4096;
+            else if (page_size < 65536) page_size *= 2;
+            size = page_size;
+        }
         Page *p = calloc(1, sizeof(Page) + size);
         if (!p) exit(1);
         p->prev = pages;
-        p->left = size;
         pages = p;
+        if (n >= 4096) return p + 1;
+        p->left = size;
+        active = p;
     }
-    pages->left -= n;
-    return (char *)(pages + 1) + pages->left;
+    active->left -= n;
+    return (char *)(active + 1) + active->left;
 }
 static void release(void) {
     MPL_FINISH();
@@ -36,6 +47,8 @@ static void release(void) {
     line_cap = 0;
     scratch = 0;
     scratch_cap = 0;
+    active = 0;
+    page_size = 0;
     while (pages) {
         Page *prev = pages->prev;
         free(pages);
@@ -689,8 +702,16 @@ static V join_job(V id) {
     if ((result & 3) == 2) { fprintf(stderr,"threads require scalar results\n"); exit(2); }
     if (MPL_NO_FREE) return result;
     Page *page = job->owned;
-    if (result && !(result & 1)) {
-        Str *s = (Str *)result;
+    /* A large final join usually owns the newest page. Detach it from
+     * the worker instead of copying the entire string into the parent.
+     * Other strings can share a page or belong to an argument. */
+    Str *s = (Str *)result;
+    if (page && result == (V)(page + 1) && s->ptr == (char *)(s+1)) {
+        job->owned = page->prev;
+        page->prev = pages;
+        pages = page;
+        page = job->owned;
+    } else if (result && !(result & 1)) {
         result = copy_bytes(s->ptr, s->len);
     }
     while (page) {

@@ -173,6 +173,9 @@ value arena, regex caches and reusable line buffer. CFPerl does not clone
 the entire Perl interpreter, share mutable objects, or propagate thread
 exceptions. A fatal error exits the process. Join each handle in its creating
 thread. CFPerl waits for remaining workers on normal exit.
+When a worker returns a large string on its own arena page, the parent
+can take ownership of that page at join time. By default, joining frees
+the remaining worker pages.
 
 ### Counting matching lines
 

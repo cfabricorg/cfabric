@@ -527,6 +527,19 @@ def check(tmp):
         print $b->join(), " ", $a->join();
     """, "81 test:a-b")
     run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
+    returned = write(tmp, "returned.pl", r"""
+        use threads;
+        sub combine { my ($s) = @_; return $s . $s; }
+        sub shorten { my ($s) = @_; chomp($s); return $s; }
+        my $line = <STDIN>;
+        my $worker = threads->create("combine", $line);
+        my $value = $worker->join();
+        my $second = threads->create("shorten", $value);
+        my $short = $second->join();
+        print length($value), " ", length($short), " ", $short;
+    """)
+    data = "x" * 8192 + "\0y\n"
+    streams(returned, data, f"{len(data)*2} {len(data)*2-1} " + data + data[:-1], "")
     big = write(tmp, "big.txt", "a" * 140000 + "x\nx\n")
     small = write(tmp, "small.txt", "x")
     run("thread_lines", f'''
