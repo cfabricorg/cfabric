@@ -5056,9 +5056,15 @@ static const char *macro_ident_end(const char *p) {
     return p;
 }
 
+typedef struct MacroGroup {
+    const char *pattern, *end;
+    struct MacroRow *items;
+    struct MacroGroup *next;
+} MacroGroup;
+
 typedef struct MacroRow {
-    struct MacroRow *parent, *children, *next;
-    bool has_group;
+    struct MacroRow *parent, *next;
+    MacroGroup *groups;
     size_t count;
     MacroBinding bindings[16];
 } MacroRow;
@@ -5096,10 +5102,14 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 sep = *op;
                 op = macro_space(op + 1);
             }
-            if (op >= stop || !strchr("*+?", *op) || row->has_group)
+            if (op >= stop || !strchr("*+?", *op))
                 return false;
-            row->has_group = true;
-            MacroRow **tail = &row->children;
+            MacroGroup *group = rs_alloc(arena, sizeof(*group));
+            group->pattern = pat + 2;
+            group->end = close;
+            group->next = row->groups;
+            row->groups = group;
+            MacroRow **tail = &group->items;
             while (arg < end) {
                 const char *before = arg;
                 MacroRow *item = rs_alloc(arena, sizeof(*item));
@@ -5118,7 +5128,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                     if (arg == end && !trailing_comma) return false;
                 }
             }
-            if (!row->children && *op == '+') return false;
+            if (!group->items && *op == '+') return false;
             pat = op + 1;
             continue;
         }
@@ -5179,6 +5189,24 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
     }
 }
 
+/* A transcriber may emit sibling groups in any order, including empty
+ * groups. Select by the captured name, not the number of matches. */
+static const MacroGroup *macro_group(const MacroRow *row, const char *p, const char *end) {
+    for (; p < end; p++) {
+        if (*p != '$') continue;
+        const char *name = p + 1;
+        size_t n = (size_t)(macro_ident_end(name) - name);
+        if (!n) continue;
+        for (const MacroGroup *g = row->groups; g; g = g->next) {
+            for (const char *q = g->pattern; q < g->end; q++) {
+                if (*q == '$' && (size_t)(g->end - q) > n + 1 &&
+                    !memcmp(q + 1, name, n) && q[n + 1] == ':') return g;
+            }
+        }
+    }
+    return NULL;
+}
+
 static void macro_render(char **out, size_t *len, size_t *cap,
                          const char *p, const char *end,
                          const MacroRow *row) {
@@ -5187,7 +5215,7 @@ static void macro_render(char **out, size_t *len, size_t *cap,
             mb_grow_copy(out, len, cap, p++, 1);
             continue;
         }
-        if (row->has_group && p[1] == '(') {
+        if (row->groups && p[1] == '(') {
             const char *close = macro_boundary(p + 2, ')', false);
             if (close < end) {
                 const char *op = macro_space(close + 1);
@@ -5196,9 +5224,10 @@ static void macro_render(char **out, size_t *len, size_t *cap,
                     sep = *op;
                     op = macro_space(op + 1);
                 }
-                if (op < end && strchr("*+?", *op)) {
-                    for (const MacroRow *r = row->children; r; r = r->next) {
-                        if (r != row->children && sep) mb_grow_copy(out, len, cap, &sep, 1);
+                const MacroGroup *group = macro_group(row, p + 2, close);
+                if (group && op < end && strchr("*+?", *op)) {
+                    for (const MacroRow *r = group->items; r; r = r->next) {
+                        if (r != group->items && sep) mb_grow_copy(out, len, cap, &sep, 1);
                         macro_render(out, len, cap, p + 2, close, r);
                     }
                     p = op + 1;

@@ -1023,6 +1023,14 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($(#[$m:meta])* fn $($sig:tt)*) => { $(#[$m])* fn $($sig)* { 21 } };
+        }
+        def!(#[inline] fn a() -> i32);
+        def!(fn b() -> i32);
+        fn main() -> i32 { a() + b() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             (@internal $name:ident => $($tokens:tt)*) => { $($tokens)* };
         }
         def! { @internal answer => pub fn answer() -> i32 { 42 } }
