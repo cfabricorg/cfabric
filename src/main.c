@@ -2188,7 +2188,7 @@ static int capture_core_object(const char *input, const char *source_text,
     } else if (lang != CF_LANG_PYTHON) {
         unit = core_runtime_text(input, source_text, lang);
     }
-    if (cf_fabric_init() != 0) return 1;
+    if (!g_cf.jit_slab_base && cf_fabric_init_output() != 0) return 1;
     if (!unit) return 1;
     int saved_main = g_cf.main_core_id;
     uint32_t saved_libs = g_cf.required_libraries;
@@ -2231,7 +2231,7 @@ static int write_core_object(const char *source, CfLanguage lang, const char *di
                              char *path, size_t capacity) {
     /* The object writer re-emits through the same bitstream, which needs the
      * fabric slab; a multi-input link never initialised it. */
-    if (cf_fabric_init() != 0) return 1;
+    if (!g_cf.jit_slab_base && cf_fabric_init_output() != 0) return 1;
     char *unit = NULL;
     uint32_t groups = core_runtime_groups_for_lang(lang);
     if (lang == CF_LANG_PYTHON && !groups) return 0;
@@ -2278,7 +2278,7 @@ static int compile_core_fused(const char *input, const char *source_text, CfLang
     const char *source = source_text;
     if (!source && !(g_cf.cli_flags & CLI_INLINE_CODE)) source = cf_load_source(input);
     if (!source) return 1;
-    if (cf_fabric_init() != 0) return 1;
+    if (!g_cf.jit_slab_base && cf_fabric_init_output() != 0) return 1;
     MicroBuf generated;
     mb_init(&generated);
     const char *body = source;
@@ -4738,8 +4738,12 @@ static int run_cli(int argc, char **argv) {
     bool py_jit = rt_lang == CF_LANG_PYTHON && !special_output && !(g_cf.cli_flags & CLI_HOSTED) &&
                   (g_cf.target_arch == ARCH_ARM64 || g_cf.target_arch == ARCH_X64);
     if (py_jit) g_cf.jit_slab_size = 4u * JIT_BUF_SIZE;
-    /* Lua emits hosted images without executing code during compilation. */
-    bool output_only = rt_lang == CF_LANG_LUA && (g_cf.cli_flags & CLI_HOSTED);
+    /* Only opt in frontends whose hosted builds never execute generated
+     * code. HolyC #exe and embedded runtime paths still need a JIT slab. */
+    bool output_only = (g_cf.cli_flags & CLI_HOSTED) && out_path &&
+        (rt_lang == CF_LANG_LUA || rt_lang == CF_LANG_C || rt_lang == CF_LANG_TS ||
+         rt_lang == CF_LANG_V || rt_lang == CF_LANG_VALA || rt_lang == CF_LANG_SWIFT ||
+         rt_lang == CF_LANG_RUST);
     if ((output_only ? cf_fabric_init_output() : cf_fabric_init()) != 0) {
         fprintf(stderr, "cfabric: failed to initialize JIT fabric\n");
         return 1;
