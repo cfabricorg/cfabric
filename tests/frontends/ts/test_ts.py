@@ -3597,6 +3597,16 @@ def test_views_dates():
                 "1969-12-31T23:59:59.999Z 86400123 true\n")
 
 
+def test_array_text():
+    run("--lang=ts", "-e", """
+        const a:any = [1];
+        a.push(a);
+        a.push([2, null, 3]);
+        console.log(String(a), a.join(":"));
+        console.log(String([["x"], ["y", "z"]]));
+    """, stdout="1,,2,,3 1::2,,3\nx,y,z\n")
+
+
 def test_global_functions():
     run("--lang=ts", "-e", """
         const finite = isFinite;
@@ -5292,6 +5302,7 @@ if __name__ == "__main__":
         test_js_file_modules()
         test_dynamic_classes()
         test_views_dates()
+        test_array_text()
         test_global_functions()
         test_nested_bindings()
         test_native_batches()

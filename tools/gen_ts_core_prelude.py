@@ -548,6 +548,7 @@ static void cf_ts_core_part_boolean(CfTsStringPart *part, bool value) {
 }
 
 static CfTsString *cf_ts_error_text(const CfTsAny *error);
+CfTsString *__cf_ts_array_join(const CfTsAny *array, const CfTsString *separator);
 static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
     if (value->tag == CF_TS_BIGINT) {
         part->kind = CF_TS_PART_OWNED_STRING;
@@ -586,7 +587,16 @@ static void cf_ts_core_part_any(CfTsStringPart *part, const CfTsAny *value) {
     if (value->tag == CF_TS_OBJECT) { cf_ts_core_part_ascii(part, "[object Object]", 15); return; }
     if (value->tag == CF_TS_PROMISE) { cf_ts_core_part_ascii(part, "[object Promise]", 16); return; }
     if (value->tag == CF_TS_BUFFER) cf_ts_core_error("use Buffer.toString() to convert bytes to text");
-    cf_ts_core_error("use JSON.stringify() to convert an array to text");
+    if (value->tag == CF_TS_ARRAY) {
+        CfTsString *comma = cf_ts_new_string(1);
+        comma->text[0] = ',';
+        part->kind = CF_TS_PART_OWNED_STRING;
+        part->value.string = __cf_ts_array_join(value, comma);
+        part->length = part->value.string->length;
+        __cf_ts_string_release(comma);
+        return;
+    }
+    cf_ts_core_error("unsupported value in string conversion");
 }
 
 static void cf_ts_core_part_to_string(CfTsStringPart *part) {
