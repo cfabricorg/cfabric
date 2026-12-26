@@ -9,7 +9,8 @@
 static int usage(FILE *out) {
     fputs("Usage: cfdoc [--deps] [--outline] [--files0] [--format html|markdown|info|json] [-o DIR] [--css "
           "FILE] [PROJECT]\n"
-          "       cfdoc [--deps] [--outline] [--files0] query modules|functions|classes|methods [CLASS] [PROJECT]\n"
+          "       cfdoc [--deps] [--outline] [--files0] query "
+          "modules|functions|classes|structs|enums|unions|methods [CLASS] [PROJECT]\n"
           "  --files0    Read NUL-separated paths relative to the root package from stdin.\n"
           "  --outline   Extract C declarations without compiling translation units.\n"
           "Default output: doc/index.html. JSON and queries go to stdout.\n",
@@ -66,7 +67,8 @@ int main(int argc, char **argv) {
             if (!strcmp(query, "methods")) {
                 if (++i >= argc) return usage(stderr);
                 owner = argv[i];
-            } else if (strcmp(query, "modules") && strcmp(query, "classes") && strcmp(query, "functions"))
+            } else if (strcmp(query, "modules") && strcmp(query, "classes") && strcmp(query, "structs") &&
+                       strcmp(query, "enums") && strcmp(query, "unions") && strcmp(query, "functions"))
                 return usage(stderr);
         } else if (*a == '-' || root)
             return usage(stderr);

@@ -113,7 +113,13 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
     for (int i = 0; mods[i]; i++)
         if (!strncmp(p, mods[i], strlen(mods[i]))) p = trim(p + strlen(mods[i]));
     const char *kind = NULL;
-    if (!strncmp(p, "class ", 6)) {
+    if (rust && !strncmp(p, "struct ", 7)) {
+        kind = "struct";
+        p += 7;
+    } else if ((rust || ts) && !strncmp(p, "enum ", 5)) {
+        kind = "enum";
+        p += 5;
+    } else if (!strncmp(p, "class ", 6)) {
         kind = "class";
         p += 6;
     } else if (ts && !strncmp(p, "interface ", 10)) {
@@ -148,6 +154,76 @@ static void outline(Symbol **tail, CfLanguage lang, char *line, unsigned n, cons
     }
 }
 
+static char *skip_space(char *p) {
+    while (isspace((unsigned char)*p))
+        p++;
+    return p;
+}
+
+/* Index named C tags and typedefs, including anonymous aggregate bodies.
+ * These are source outlines even when the compiler supplies function names. */
+static void c_type(Symbol **at, char *line, char *rest, unsigned n) {
+    bool alias = !strncmp(line, "typedef ", 8);
+    char *p = alias ? skip_space(line + 8) : line;
+    const char *kind;
+    if (!strncmp(p, "struct ", 7))
+        kind = "struct";
+    else if (!strncmp(p, "enum ", 5))
+        kind = "enum";
+    else if (!strncmp(p, "union ", 6))
+        kind = "union";
+    else
+        return;
+    char *name = skip_space(p + strlen(kind));
+    char *end = identifier(name);
+    p = skip_space(end);
+    if (!*p && rest) p = skip_space(rest);
+    if (*p == '{') {
+        if (alias) {
+            /* The declaration may span lines. The first line is already
+             * NUL-terminated by describe(), the remaining text is intact. */
+            unsigned depth = 1;
+            char *q = p + 1;
+            bool first = !rest || p < rest;
+            while (depth) {
+                if (!*q) {
+                    if (!first || !rest) return;
+                    first = false;
+                    q = rest;
+                    continue;
+                }
+                if (!strncmp(q, "/*", 2)) {
+                    char *close = strstr(q + 2, "*/");
+                    if (!close) return;
+                    q = close + 2;
+                } else if (!strncmp(q, "//", 2)) {
+                    q += strcspn(q, "\n");
+                } else {
+                    if (*q == '{') depth++;
+                    if (*q == '}') depth--;
+                    q++;
+                }
+            }
+            q = skip_space(q);
+            if (identifier(q) != q) {
+                name = q;
+                end = identifier(name);
+            }
+        }
+    } else if (alias && identifier(p) != p && *skip_space(identifier(p)) == ';') {
+        name = p;
+        end = identifier(name);
+    } else
+        return;
+    if (name == end) return;
+    char *id = strndup(name, end - name);
+    Symbol *s = add(at, kind, id, "", n);
+    free(id);
+    size_t size = strlen(kind) + strlen(s->name) + 2;
+    s->signature = allocate(size);
+    snprintf(s->signature, size, "%s %s", kind, s->name);
+}
+
 /* Limit C outlines to ordinary, unindented function declarations. A closing
  * parenthesis and either a body or a terminating semicolon are required. */
 static void c_outline(Symbol **tail, char *line, const char *rest, unsigned n, bool header) {
@@ -166,7 +242,8 @@ static void c_outline(Symbol **tail, char *line, const char *rest, unsigned n, b
     if (size >= 4096) return;
     char sig[4096];
     memcpy(sig, line, size + 1);
-    if (rest && !strpbrk(open, ";{")) snprintf(sig + size, sizeof(sig) - size, " %.*s", (int)(sizeof(sig) - size - 1), rest);
+    if (rest && !strpbrk(open, ";{"))
+        snprintf(sig + size, sizeof(sig) - size, " %.*s", (int)(sizeof(sig) - size - 1), rest);
     char *stop = strpbrk(sig, ";{}");
     if (!stop || (*stop != '{' && !(header && *stop == ';'))) return;
     *stop = 0;
@@ -222,13 +299,17 @@ static void describe(Module *m, CfLanguage lang, bool c_text, bool header) {
         }
         if (*p == '@' || !strncmp(p, "#[", 2)) continue;
         if (lang == CF_LANG_PYTHON && *p && p == line) owner = "";
-        if (lang != CF_LANG_C || c_text) {
+        if (lang == CF_LANG_C && line == p) {
+            while (*tail && (*tail)->comment)
+                tail = &(*tail)->next;
+            c_type(tail, p, cursor, n);
+            if (c_text && !*tail) c_outline(tail, p, cursor, n, header);
+            current = *tail;
+        }
+        if (lang != CF_LANG_C) {
             while (*tail)
                 tail = &(*tail)->next;
-            if (c_text) {
-                if (line == p) c_outline(tail, p, cursor, n, header);
-            } else if (depth == 0 || (*owner && depth == 1))
-                outline(tail, lang, p, n, owner);
+            if (depth == 0 || (*owner && depth == 1)) outline(tail, lang, p, n, owner);
             current = *tail;
             if (lang == CF_LANG_TS || lang == CF_LANG_JS || lang == CF_LANG_RUST || lang == CF_LANG_V) {
                 for (char *q = p; *q; q++)
@@ -358,8 +439,13 @@ static void scan(Package *pkg, const char *path, bool target) {
     bool c_text = lang == CF_LANG_C && (fragment || pkg->outline_only);
     if (lang == CF_LANG_C && !c_text && cf_analysis_supported(lang))
         m->analysis = functions(pkg->project, m, path) ? "compiler" : "failed";
-    if (m->symbols || lang != CF_LANG_C || c_text) describe(m, lang, c_text, header);
-    if (m->symbols && (lang != CF_LANG_C || c_text)) m->analysis = "outline";
+    describe(m, lang, c_text, header);
+    if (m->symbols) {
+        Symbol *fn = m->symbols;
+        while (fn && strcmp(fn->kind, "function"))
+            fn = fn->next;
+        if (lang != CF_LANG_C || c_text || !fn) m->analysis = "outline";
+    }
 }
 
 Module *cf_catalog(CfProject *project, bool dependencies, FILE *files, bool outline_only) {

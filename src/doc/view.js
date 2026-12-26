@@ -4,10 +4,120 @@ const files = [...document.querySelectorAll('.file')];
 const packed = sections[0]?.hasAttribute('data-part');
 const compact = packed || !!document.querySelector('pre[data-raw]');
 const statusLine = document.getElementById('empty');
-const index = sections.map((s, i) => (files[i].textContent + ' ' +
-    (packed ? s.dataset.names : s.textContent)).toLowerCase());
 const publicHeader = 'include/' + document.querySelector('h1').textContent + '.h';
 const home = sections[files.findIndex(a => a.textContent === publicHeader)] || sections[0];
+
+const browse = document.getElementById('browse');
+const groups = {
+    Packages: [], Modules: [], Classes: [], Interfaces: [], Structs: [], Unions: [],
+    Enums: [], Functions: [], Methods: [], Files: []
+};
+const categories = {class: 'Classes', interface: 'Interfaces', struct: 'Structs',
+    union: 'Unions', enum: 'Enums', function: 'Functions', method: 'Methods'};
+const modules = new Map();
+const bySection = new Map();
+let pkg;
+for (const child of browse.children) {
+    if (child.tagName === 'H3') {
+        pkg = {name: child.firstChild.textContent.trim(), version: child.querySelector('em').textContent, items: []};
+        groups.Packages.push(pkg);
+    } else if (child.matches('.file')) {
+        const path = child.textContent;
+        const section = document.getElementById(child.hash.slice(1));
+        const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '.';
+        const key = pkg.name + '/' + folder;
+        if (!modules.has(key)) {
+            const entry = {name: folder, context: pkg.name, items: []};
+            modules.set(key, entry);
+            groups.Modules.push(entry);
+            pkg.items.push(entry);
+        }
+        const file = {name: path, context: pkg.name, id: section.id, symbols: []};
+        groups.Files.push(file);
+        modules.get(key).items.push(file);
+        bySection.set(section, file);
+        function symbol(kind, name) {
+            const id = section.id + 'S' + (file.symbols.length + 1);
+            const entry = {name, id, context: path, kind};
+            file.symbols.push(entry);
+            groups[categories[kind]].push(entry);
+        }
+        if (packed) {
+            for (const token of section.dataset.names.split(' ')) {
+                if (!token) continue;
+                const split = token.indexOf(':');
+                if (split < 0) symbol('function', token);
+                else symbol(token.slice(0, split), token.slice(split + 1));
+            }
+        } else {
+            for (const article of section.querySelectorAll('article')) {
+                symbol(article.querySelector('em').textContent, article.querySelector('strong').textContent);
+            }
+        }
+    }
+}
+
+for (const entries of Object.values(groups)) {
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+}
+const local = document.createElement('div');
+local.id = 'local';
+const list = document.createElement('div');
+browse.replaceChildren(list, local);
+
+function label(tag, text) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    return node;
+}
+
+function group(name, entries, open = false, context = false) {
+    const details = document.createElement('details');
+    const summary = label('summary', name);
+    summary.append(label('em', String(entries.length)));
+    details.append(summary);
+    const body = document.createElement('div');
+    details.append(body);
+    let offset = 0;
+    function more() {
+        for (const entry of entries.slice(offset, offset + 60)) {
+            if (entry.items) {
+                const child = group(entry.name, entry.items);
+                child.firstChild.title = entry.context || entry.version;
+                body.append(child);
+                continue;
+            }
+            const link = label('a', entry.name);
+            link.href = '#' + entry.id;
+            link.title = entry.context + ' · ' + entry.name;
+            if (context && entry.kind) link.append(label('em', entry.context));
+            body.append(link);
+        }
+        offset += 60;
+        if (entries.length > offset) {
+            const button = label('button', 'Show more');
+            button.onclick = () => { button.remove(); more(); };
+            body.append(button);
+        }
+    }
+    details.ontoggle = () => { if (details.open && !offset) more(); };
+    if (open) { details.open = true; more(); }
+    return details;
+}
+
+function filter() {
+    const query = input.value.toLowerCase().trim();
+    list.replaceChildren();
+    local.hidden = !!query;
+    for (const [name, entries] of Object.entries(groups)) {
+        const hits = query ? entries.filter(e => e.name.toLowerCase().includes(query)) : entries;
+        if (!hits.length) continue;
+        list.append(group(name, hits, !!query || name === 'Packages', true));
+    }
+    if (!list.childElementCount) list.append(label('p', 'No matches'));
+}
+input.oninput = filter;
+filter();
 
 // Local script tags also work under file://, where fetch is usually unavailable.
 const parts = new Map();
@@ -55,7 +165,7 @@ function numberLines(details) {
     });
 }
 document.addEventListener('toggle', e => {
-    if (e.target.open) numberLines(e.target);
+    if (e.target.open && e.target.closest('main')) numberLines(e.target);
 }, true);
 
 let active = null;
@@ -82,7 +192,15 @@ async function show(section, line) {
         if (request !== revision) return;
     }
     section.hidden = false;
-    if (line) {
+    const file = bySection.get(section);
+    if (local.dataset.file !== section.id) {
+        local.dataset.file = section.id;
+        if (file.symbols.length) local.replaceChildren(group('On this page', file.symbols, true));
+        else local.replaceChildren();
+    }
+    if (line && line.includes('S')) {
+        document.getElementById(line)?.scrollIntoView({block: 'start'});
+    } else if (line) {
         const details = section.querySelector('details');
         numberLines(details);
         details.open = true;
@@ -90,26 +208,15 @@ async function show(section, line) {
     } else if (compact) window.scrollTo(0, 0);
 }
 
-input.oninput = () => {
-    const query = input.value.trim().toLowerCase();
-    let first = null;
-    sections.forEach((s, i) => {
-        const hit = index[i].includes(query);
-        files[i].hidden = !hit;
-        if (hit && !first) first = s;
-        if (!compact) s.hidden = !hit;
-    });
-    show(query ? first : home);
-};
-
 function jump() {
     const id = location.hash.slice(1);
-    const match = /^(m[0-9]+)(L[0-9]+)?$/.exec(id);
+    const match = /^(m[0-9]+)([LS][0-9]+)?$/.exec(id);
     const section = match && document.getElementById(match[1]);
     show(section || home, section && match[2] && id);
 }
 document.querySelector('nav').onclick = e => {
-    if (e.target.hash === location.hash) jump();
+    const link = e.target.closest('a');
+    if (link && link.hash === location.hash) jump();
 };
 addEventListener('hashchange', jump);
 jump();

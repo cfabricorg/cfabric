@@ -17,6 +17,9 @@ void render_json(FILE *out, Module *modules, const char *query, const char *owne
                 if (owner && (strcmp(s->owner, owner) || strcmp(s->kind, "method"))) continue;
                 if (!strcmp(query, "classes") && strcmp(s->kind, "class") && strcmp(s->kind, "interface"))
                     continue;
+                if (!strcmp(query, "structs") && strcmp(s->kind, "struct")) continue;
+                if (!strcmp(query, "enums") && strcmp(s->kind, "enum")) continue;
+                if (!strcmp(query, "unions") && strcmp(s->kind, "union")) continue;
                 if (!strcmp(query, "functions") && strcmp(s->kind, "function")) continue;
             }
             if (!first) fputc(',', out);
@@ -26,7 +29,9 @@ void render_json(FILE *out, Module *modules, const char *query, const char *owne
             field(out, "version", m->version);
             field(out, "path", m->path);
             field(out, "language", m->language);
-            field(out, "analysis", m->analysis);
+            field(out, "analysis",
+                  !module && !strcmp(m->language, "c") && strcmp(s->kind, "function") ? "outline"
+                                                                                      : m->analysis);
             if (!module) {
                 field(out, "kind", s->kind);
                 field(out, "name", s->name);
@@ -156,8 +161,10 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
           "</style>",
           out);
     if (custom) fputs("<link rel='stylesheet' href='custom.css'>", out);
-    fputs("<body><nav><a class='brand' href='#top'>CFDoc</a><input type='search' aria-label='Filter "
-          "modules and symbols' placeholder='Search API…'><small>Packages</small>",
+    fputs("<body><nav aria-label='API navigation'><div class='tools'><a class='brand' "
+          "href='#top'>CFDoc</a><input type='search' aria-label='Filter "
+          "modules and symbols' placeholder='Search names and paths'></div><div "
+          "id='browse'><small>Files</small>",
           out);
     const char *last = "";
     unsigned i = 0, packages = 0, count = 0;
@@ -179,10 +186,10 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
         for (Symbol *s = m->symbols; s; s = s->next)
             count++;
     }
-    fputs("</nav><main id='top'><header><small>API reference</small><h1>", out);
+    fputs("</div></nav><main id='top'><header><small>API reference</small><h1>", out);
     escape(out, title);
     fprintf(out,
-            "</h1>%u package%s &nbsp; / &nbsp; %u modules &nbsp; / &nbsp; %u symbols</header><p hidden "
+            "</h1>%u package%s &nbsp; / &nbsp; %u files &nbsp; / &nbsp; %u symbols</header><p hidden "
             "id='empty'>No matches</p>",
             packages, packages == 1 ? "" : "s", i, count);
     i = 0;
@@ -192,9 +199,10 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
         fputs(" / ", out);
         escape(out, m->path);
         fputs("</h2>", out);
+        unsigned ordinal = 0;
         for (Symbol *s = m->symbols; s; s = s->next) {
-            fprintf(out, "<article><a href='#m%uL%u'>L%u ↗</a><em>%s</em> <strong>", i, s->line, s->line,
-                    s->kind);
+            fprintf(out, "<article id='m%uS%u'><a href='#m%uL%u'>L%u ↗</a><em>%s</em> <strong>", i, ++ordinal,
+                    i, s->line, s->line, s->kind);
             if (*s->owner) {
                 escape(out, s->owner);
                 fputc('.', out);
@@ -215,5 +223,6 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
     }
     fputs("</main><script>"
 #include "doc/view.inc"
-          "</script></body></html>\n", out);
+          "</script></body></html>\n",
+          out);
 }

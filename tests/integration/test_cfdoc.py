@@ -72,10 +72,19 @@ with tempfile.TemporaryDirectory() as tmp:
     (project / "src/lib.c").write_text("int excluded(void) { return 1; }\n")
     (project / "api.h").write_text("/** Read <b> & </section>. */\nint read_count(void);\n")
     (project / "body.inc").write_text("static int inner(void) { return 0; }\n")
-    files = b"api.h\0body.inc\0"
+    (project / "types.h").write_text(
+        "/** Bounds. */\ntypedef struct {\n    int lo, hi;\n} Bounds;\n"
+        "enum State { READY, DONE };\ntypedef union { int integer; float real; } Value;\n"
+        "typedef struct Handle Handle;\nstruct Handle *get_handle(void);\n")
+    types = json.loads(run("query", "structs", project))
+    assert [(s["name"], s["line"]) for s in types] == [("Bounds", 2), ("Handle", 7)]
+    assert types[0]["comment"] == "Bounds." and types[0]["analysis"] == "outline"
+    assert [s["name"] for s in json.loads(run("query", "enums", project))] == ["State"]
+    assert [s["name"] for s in json.loads(run("query", "unions", project))] == ["Value"]
+    files = b"api.h\0body.inc\0types.h\0"
     args = [DOC, "--outline", "--files0"]
     data = subprocess.check_output(args + ["--format", "json", project], input=files)
-    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner"]
+    assert [r["name"] for r in json.loads(data)] == ["read_count", "inner", "Bounds", "State", "Value", "Handle", "get_handle"]
     assert subprocess.run(args + [project], input=b"../outside.c\0", capture_output=True).returncode
     subprocess.run(args + ["-o", project / "raw", project], input=files, check=True, stdout=subprocess.PIPE)
     sys.path.insert(0, str(ROOT / "tools"))
@@ -84,8 +93,10 @@ with tempfile.TemporaryDirectory() as tmp:
     page = (project / "packed/index.html").read_text()
     assert "excluded" not in page and "static int inner" not in page
     assert "data-names='inner'" in page
+    assert "data-names='struct:Bounds enum:State union:Value struct:Handle get_handle'" in page
     part = (project / "packed/part-0.js").read_text()
     unpacked = gzip.decompress(base64.b64decode(part.split("'")[1])).decode()
     assert "&lt;/section&gt;" in unpacked and "static int inner" in unpacked
     assert "excluded" not in unpacked
+    assert "<article id='m3S2'>" in unpacked and "href='#m3L5'" in unpacked
 print("CFDoc file selection, C outlines and offline compression OK")

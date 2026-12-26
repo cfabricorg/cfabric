@@ -35,7 +35,12 @@ def pack(page, destination):
         pending.append(match[0])
         size += len(body)
         api = body.partition("<details>")[0]
-        names = " ".join(re.findall(r"<strong>(.*?)</strong>", api))
+        # One token per article, in anchor order. Functions need no prefix.
+        symbols = re.findall(r"<em>([a-z]+)</em> <strong>(.*?)</strong>", api)
+        if len(symbols) != api.count("<article "):
+            raise ValueError(f"Missing symbol metadata for {module}")
+        names = " ".join(name if kind == "function" else f"{kind}:{name}"
+                         for kind, name in symbols)
         search = html.escape(html.unescape(names), quote=True)
         return f"<section id='{module}' data-part='{part}' data-names='{search}'></section>"
 

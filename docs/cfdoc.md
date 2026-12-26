@@ -8,6 +8,14 @@ decoder to open one group of modules at a time, including over `file://`.
 Search matches file paths and symbol names. The initial view shows the public
 API in `include/cfabric.h`.
 
+The sidebar groups files by package and source directory under **Packages**
+and **Modules**. **Files** lists individual paths. Expand a symbol category
+to jump to a declaration. Each result shows its source path to distinguish
+repeated names. **On this page** lists the current file in source order.
+Use the line number beside a declaration to open the corresponding source.
+The directory groups are a browsing aid. The CLI's `query modules` still
+returns one row per indexed file.
+
 The target uses Git and Python 3's standard library. It selects tracked sources
 in `src`, `include`, `tools`, `examples`, `bench`, `benchmarks` and `tests`,
 including nested examples. Generated build products, third-party trees and
@@ -51,6 +59,9 @@ and comments. Review it before publishing.
 ```sh
 ./cfdoc --deps query modules "$project"
 ./cfdoc query classes "$project"
+./cfdoc --outline query structs .
+./cfdoc --outline query enums .
+./cfdoc --outline query unions .
 ./cfdoc query methods Spec "$project"
 ./cfdoc --deps query functions "$project"
 ./cfdoc --deps --format json "$project" > build/cfdoc-demo/symbols.json
@@ -75,7 +86,8 @@ the frontend extension table and target metadata. Pass `--deps` to include local
 packages outside that root. Nested manifests are handled separately. Discovery
 skips symlinks, hidden entries, build, target, vendor, third_party and node_modules
 directories. Explicit targets may use other extensions. Use UTF-8 text files
-up to 8 MiB each. Every indexed file counts as a module.
+up to 8 MiB each. C struct, union and enum names come from a text outline, including
+ordinary typedefs. Macro-generated names and complex declarators can be missed.
 
 - **compiler** covers C function definitions when the C frontend is enabled.
   Signatures and comments are extracted from nearby text. Macros and split
