@@ -5201,6 +5201,8 @@ static bool macro_doc_line(RsArena *arena, const char **pattern, const char *sto
 
 static size_t macro_separator(const char *p, const char *end) {
     if (p >= end || strchr("*+?", *p)) return 0;
+    if (isalpha((unsigned char)*p) || *p == '_')
+        return (size_t)(macro_ident_end(p) - p);
     if (end - p >= 2 && ((!memcmp(p, "&&", 2)) || !memcmp(p, "||", 2))) return 2;
     return 1;
 }
@@ -5245,6 +5247,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
             row->groups = group;
             MacroRow **tail = &group->items;
             size_t index = 0;
+            const char *separator_start = NULL;
             while (arg < end) {
                 const char *before = arg;
                 MacroRow *item = rs_alloc(arena, sizeof(*item));
@@ -5252,7 +5255,7 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 item->crate_name = row->crate_name;
                 item->index = index++;
                 if (!macro_match(arena, pat + 2, close, &arg, end, item, true)) {
-                    arg = before;
+                    arg = separator_start ? separator_start : before;
                     break;
                 }
                 if (arg == before) return false;
@@ -5261,6 +5264,8 @@ static bool macro_match(RsArena *arena, const char *pat, const char *stop,
                 if (arg == end || *op == '?') break;
                 if (sep_len) {
                     if (end - arg < (ptrdiff_t)sep_len || memcmp(arg, sep, sep_len)) break;
+                    if (isalpha((unsigned char)*sep) && macro_ident_end(arg) != arg + sep_len) break;
+                    separator_start = arg;
                     arg = macro_space(arg + sep_len);
                     if (arg == end && !trailing_comma) return false;
                 }

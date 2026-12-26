@@ -1026,6 +1026,15 @@ def test_slice_rest():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($(if $n:ident) else * else { $last:ident }) => {
+                $(fn $n() -> i32 { 14 })* fn $last() -> i32 { 14 }
+            }
+        }
+        def! { if a else if b else { c } }
+        fn main() -> i32 { a() + b() + c() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($a:ty, $b:ty,) => { fn answer() -> i32 { 42 } }
         }
         def! { Pair<T, A>, Vec<U, A>, }
