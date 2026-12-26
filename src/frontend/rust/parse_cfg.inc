@@ -50,6 +50,36 @@ void rs_set_cfg_specs(const char *const *specs, size_t count) {
     }
 }
 
+static const char *rs_cfg_arch(void) {
+    switch (g_cf.target_arch) {
+    case ARCH_ARM64: return "aarch64";
+    case ARCH_ARM32: return "arm";
+    case ARCH_X64: return "x86_64";
+    case ARCH_X86: return "x86";
+    case ARCH_RV32: return "riscv32";
+    case ARCH_RV64: return "riscv64";
+    case ARCH_PPC32: return "powerpc";
+    case ARCH_MIPS32: return "mips";
+    case ARCH_M68K: return "m68k";
+    case ARCH_S390X: return "s390x";
+    case ARCH_XTENSA: return "xtensa";
+    case ARCH_WASM: return "wasm32";
+    default: return NULL;
+    }
+}
+
+static const char *rs_cfg_os(void) {
+    if (g_cf.target_arch == ARCH_WASM) return "unknown";
+    switch (g_cf.target_os) {
+    case CF_OS_DARWIN: return "macos";
+    case CF_OS_WINDOWS: return "windows";
+    case CF_OS_LINUX: return "linux";
+    case CF_OS_FREEBSD: return "freebsd";
+    case CF_OS_NETBSD: return "netbsd";
+    default: return NULL;
+    }
+}
+
 static int rs_cfg_match(const char *key, size_t klen, const char *value,
                         size_t vlen, int has_value) {
     /* `test` is enabled by the test harness build. */
@@ -65,7 +95,22 @@ static int rs_cfg_match(const char *key, size_t klen, const char *value,
             memcmp(spec->value, value, vlen) == 0)
             return 1;
     }
-    return 0;
+    const char *os = rs_cfg_os();
+    const char *family = !os ? NULL : !strcmp(os, "windows") ? "windows" :
+                         g_cf.target_arch == ARCH_WASM ? "wasm" : "unix";
+    if (!has_value)
+        return family && strlen(family) == klen && !memcmp(key, family, klen);
+    const char *actual = NULL;
+#define CFG_KEY(k) (klen == sizeof(k) - 1 && !memcmp(key, k, klen))
+    if (CFG_KEY("target_pointer_width"))
+        actual = cf_ptr_size() == 8 ? "64" : cf_ptr_size() == 4 ? "32" : "16";
+    else if (CFG_KEY("target_endian")) actual = cf_target_big_endian() ? "big" : "little";
+    else if (CFG_KEY("target_arch")) actual = rs_cfg_arch();
+    else if (CFG_KEY("target_os")) actual = os;
+    else if (CFG_KEY("target_family")) actual = family;
+    else if (CFG_KEY("target_vendor") && os && !strcmp(os, "macos")) actual = "apple";
+#undef CFG_KEY
+    return actual && strlen(actual) == vlen && !memcmp(actual, value, vlen);
 }
 
 typedef struct {

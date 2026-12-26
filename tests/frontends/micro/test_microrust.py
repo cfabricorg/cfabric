@@ -1739,6 +1739,13 @@ def test_union():
 
 
 def test_const_impl():
+    run_rs("""
+        #[cfg(target_pointer_width = "64")]
+        const WIDTH: usize = 8;
+        #[cfg(target_pointer_width = "32")]
+        const WIDTH: usize = 4;
+        fn main() -> i32 { assert_eq!(WIDTH, core::mem::size_of::<usize>()); 0 }
+    """)
     source = """
         unsafe auto trait Mark {}
         struct X { v: i32 }
