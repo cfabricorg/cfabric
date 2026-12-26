@@ -2278,7 +2278,8 @@ def test_const_impl():
         #![no_core]
         #![rustc_coherence_is_core]
         impl i32 {
-            fn increment(self) -> Self { self + 1 }
+            const STEP: i32 = 1;
+            fn increment(self) -> Self { self + Self::STEP }
         }
         fn main() -> i32 { let n: i32 = 41; n.increment() - 42 }
     """)

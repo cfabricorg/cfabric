@@ -1123,6 +1123,10 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
     if (path->count == 1) {
         const char *name = path->segs[0];
         size_t len = path->lens[0];
+        if (s_impl_self_name && mg_text_eq(name, len, "Self")) {
+            name = s_impl_self_name;
+            len = s_impl_self_len;
+        }
         RsTypeKind prim = rs_parse_type_name(name, len);
         if (prim != RS_TY_INFER) {
             *out_name = name;
@@ -1130,24 +1134,6 @@ static int resolve_type_prefix(RsParser *p, MgPath *path, RsSpan span,
             *out_kind = prim;
             *out_sid = -1;
             return 1;
-        }
-        if (s_impl_self_name && len == 4 && memcmp(name, "Self", 4) == 0) {
-            int sid = rs_find_struct(p->mod, s_impl_self_name, s_impl_self_len);
-            if (sid >= 0) {
-                *out_name = p->mod->structs[sid].name;
-                *out_len = p->mod->structs[sid].name_len;
-                *out_kind = RS_TY_STRUCT;
-                *out_sid = sid;
-                return 1;
-            }
-            int eid = rs_find_enum(p->mod, s_impl_self_name, s_impl_self_len);
-            if (eid >= 0) {
-                *out_name = p->mod->enums[eid].name;
-                *out_len = p->mod->enums[eid].name_len;
-                *out_kind = RS_TY_ENUM;
-                *out_sid = eid;
-                return 1;
-            }
         }
         int sid = rs_find_struct(p->mod, name, len);
         if (sid >= 0) {
