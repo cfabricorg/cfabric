@@ -52,6 +52,8 @@ typedef struct {
     uint8_t  is_static;
     uint8_t  is_export;
     uint8_t  is_tls, tls_protected;
+    uint8_t  rank; /* weak, tentative, strong */
+    uint32_t size;
     uint32_t offset;     /* code or data offset in merged buffers */
     uint32_t tls_slot;   /* GOT word index, UINT32_MAX when unused */
 } X86Sym;
@@ -371,6 +373,7 @@ static int xg_snapshot_unit(X86Agg *agg) {
             sym.name = xg_strdup(local);
         }
         sym.is_code = 1;
+        sym.rank = core->weak ? 0 : 2;
         sym.is_static = core->is_static ? 1 : 0;
         sym.is_export = (!core->is_static && strstr(sym.name, "__cf_") == NULL) ? 1 : 0;
         if (!cf_target_windows() && (core->visibility == VIS_HIDDEN || core->visibility == VIS_INTERNAL))
@@ -403,6 +406,8 @@ static int xg_snapshot_unit(X86Agg *agg) {
             sym.name = xg_strdup(local);
         }
         sym.is_code = 0;
+        sym.rank = var->weak ? 0 : var->has_init ? 2 : 1;
+        sym.size = var->byte_size;
         sym.is_static = var->is_static ? 1 : 0;
         sym.is_export = (!var->is_static && strstr(sym.name, "__cf_") == NULL) ? 1 : 0;
         sym.is_tls = var->thread_local ? 1 : 0;
@@ -425,6 +430,49 @@ static int xg_lookup(const X86Agg *agg, const char *name) {
     for (uint32_t i = 0; i < agg->nsym; i++)
         if (!agg->sym[i].is_static && !strcmp(agg->sym[i].name, name)) return (int)i;
     return -1;
+}
+
+/* Resolve definitions before either image writer processes externs. Local
+ * calls and address constants already carry offsets, so redirect those too. */
+static int xg_select_definitions(X86Agg *agg) {
+    for (uint32_t i = 0; i < agg->nsym; i++) {
+        X86Sym *s = &agg->sym[i];
+        if (s->is_static) continue;
+        int other = xg_lookup(agg, s->name);
+        if (other == (int)i) continue;
+        X86Sym *prev = &agg->sym[other];
+        if (prev->is_code != s->is_code || prev->is_tls != s->is_tls ||
+            (prev->rank == 2 && s->rank == 2)) {
+            fprintf(stderr, "cfabric: duplicate definition of '%s'\n", s->name);
+            return 1;
+        }
+        bool replace = s->rank > prev->rank ||
+                       (s->rank == 1 && prev->rank == 1 && s->size > prev->size);
+        uint32_t loser = replace ? (uint32_t)other : i;
+        uint32_t winner = replace ? i : (uint32_t)other;
+        X86Sym *from = &agg->sym[loser], *to = &agg->sym[winner];
+        from->is_static = 1;
+        from->is_export = 0;
+        if (from->is_code && agg->has_main && agg->main_off == from->offset)
+            agg->main_off = to->offset;
+        for (uint32_t j = 0; j < agg->nfix; j++) {
+            X86FixRec *f = &agg->fix[j];
+            if (from->is_tls) {
+                if (f->kind == XF_IMG_ABS_TLS && f->target == loser) f->target = winner;
+            } else if (from->is_code) {
+                if ((f->kind == XF_IMG_REL_CODE || f->kind == XF_IMG_ABS_CODE) &&
+                    f->target == from->offset) f->target = to->offset;
+            } else if (f->kind == XF_IMG_ABS_DATA && f->target - from->offset < from->size) {
+                f->target = to->offset + (f->target - from->offset);
+            }
+        }
+        for (uint32_t j = 0; j < agg->nptr; j++) {
+            X86PtrRec *p = &agg->ptr[j];
+            if (!from->is_tls && p->space == (from->is_code ? 0 : 1) && p->target == from->offset)
+                p->target = to->offset;
+        }
+    }
+    return 0;
 }
 
 /* --- PE32 images --------------------------------------------------------- */
@@ -1043,7 +1091,7 @@ int cf_x86_link_pe_files(const char *const *paths, int count, const char *out_pa
         }
     }
     g_cf.cli_flags = saved_flags;
-    int rc = xg_write_pe(&agg, out_path, shared);
+    int rc = xg_select_definitions(&agg) || xg_write_pe(&agg, out_path, shared);
     xg_free(&agg);
     return rc;
 }
@@ -1816,7 +1864,7 @@ int cf_x86_link_elf_files(const char *const *paths, int count, const char *out_p
         if (xg_snapshot_unit(&agg)) { xg_free(&agg); g_cf.cli_flags = saved; return 1; }
     }
     g_cf.cli_flags = saved;
-    int rc = xg_elf32_write(&agg, out_path, shared, out_path);
+    int rc = xg_select_definitions(&agg) || xg_elf32_write(&agg, out_path, shared, out_path);
     xg_free(&agg);
     if (rc == 0) chmod(out_path, 0755);
     return rc;

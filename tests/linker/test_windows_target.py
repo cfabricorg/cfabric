@@ -197,6 +197,26 @@ int c(int x) {return b(x);}
         p = run([CFABRIC, "--target=x86_64-windows", "--link", "-shared", *inputs, "-o", dll])
         assert p.returncode == 0, p.stderr
         assert run([LLVM_READOBJ, "--coff-exports", dll]).stdout.count("Name: g\n") == 1
+    weak.write_text("int __attribute__((weak)) f(void){return 11;}")
+    strong.write_text("int f(void){return 22;}")
+    caller = root / "caller.c"
+    caller.write_text("int f(void); int use(void){return f();}")
+    for target in ("i386-linux", "i386-windows"):
+        p = run([CFABRIC, "--target=" + target, "--link", "-shared", strong, strong, "-o", dll])
+        assert p.returncode and "duplicate definition" in p.stderr, p.stderr
+    for inputs in ((weak, strong), (strong, weak)):
+        p = run([CFABRIC, "--target=i386-windows", "--link", "-shared", *inputs, caller, "-o", dll])
+        assert p.returncode == 0, p.stderr
+        exports = run([LLVM_READOBJ, "--coff-exports", dll]).stdout
+        rvas = {k: int(v, 16) for k, v in re.findall(r"Name: (\w+)\s+RVA: (0x\w+)", exports)}
+        image = dll.read_bytes()
+        pe = struct.unpack_from("<I", image, 60)[0]
+        text = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
+        base, _, raw = struct.unpack_from("<III", image, text + 12)
+        fn, use = (raw + rvas[name] - base for name in ("f", "use"))
+        assert bytes.fromhex("b8 16 00 00 00") in image[fn:fn+40]
+        call = image.index(b"\xe8", use, use + 40)
+        assert call + 5 + struct.unpack_from("<i", image, call + 1)[0] == fn
     print("  [PASS] split COFF symbols, DLL entries, multi-page relocations and weak exports")
 
 
