@@ -4741,6 +4741,20 @@ static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, boo
         };
     }
     parse_block(p, &fn.body);
+    /* A final braced statement supplies the function result. Return from
+     * inside that scope to preserve local bindings and unsafe checks. */
+    if (fn.ret_type != RS_TY_VOID && !fn.body.tail) {
+        RsBlock *last = &fn.body;
+        while (!last->tail && last->count &&
+               last->items[last->count - 1]->kind == RS_STMT_BLOCK)
+            last = &last->items[last->count - 1]->u.block_s;
+        if (last->tail) {
+            RsStmt *ret = rs_new_stmt(&p->mod->arena, RS_STMT_RETURN, last->tail->span);
+            ret->u.ret_expr = last->tail;
+            last->tail = NULL;
+            rs_block_push(&p->mod->arena, last, ret);
+        }
+    }
     s_parse_local_count = saved_locals;
     s_active_fn_tps = saved_fn_tps;
     s_active_fn_tp_count = saved_fn_tp_count;

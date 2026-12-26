@@ -1937,8 +1937,12 @@ def test_env_macro():
 
 def test_opaque_types():
     run_rs("""
+        fn nested() -> i32 { { let n = 40; { n + 2 } } }
+        fn main() -> i32 { nested() - 42 }
+    """)
+    run_rs("""
         pub unsafe extern "C" fn add(x: i32) -> i32 { x + 1 }
-        extern "C" fn safe_add(x: i32) -> i32 { unsafe { return add(x); } }
+        extern "C" fn safe_add(x: i32) -> i32 { unsafe { let n = add(x); n } }
         fn main() -> i32 { safe_add(41) - 42 }
     """)
     error = run_rs("""
