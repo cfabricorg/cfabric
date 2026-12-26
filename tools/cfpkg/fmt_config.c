@@ -1,0 +1,129 @@
+#define _DARWIN_C_SOURCE
+#define _XOPEN_SOURCE 700
+#include "fmt.h"
+#include "graph.h"
+#include "provider.h"
+#include "util.h"
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef CfPkgTomlValue Value;
+#define get cfpkg_toml_table_get
+
+static char *parent(char *path) {
+    char *slash = strrchr(path, '/');
+    if (!slash || !strcmp(path, "/")) return NULL;
+    slash[slash == path] = 0;
+    return path;
+}
+
+static char *discover(const char *start, char **root) {
+    char *dir = realpath(start, NULL);
+    if (!dir) die("cannot resolve '%s'", start);
+    if (!cfpkg_is_directory(dir)) parent(dir);
+    do {
+        const char *names[] = {"cfpkg-fmt.toml", "cfabric.toml", NULL};
+        for (size_t i = 0; names[i]; i++) {
+            char *path = fmt("%s/%s", dir, names[i]);
+            if (cfpkg_is_regular_file(path)) {
+                *root = dir;
+                return path;
+            }
+            free(path);
+        }
+    } while (parent(dir));
+    free(dir);
+    return NULL;
+}
+
+static const char *string(Value *v, const char *key) {
+    if (!v || v->kind != CFPKG_TOML_STRING || strlen(v->as.string.data) != v->as.string.length)
+        die("fmt.%s must be a string", key);
+    return v->as.string.data;
+}
+
+static const struct { const char *name; size_t offset; int max; } rules[] = {
+#define RULE(name, member, max) {name, offsetof(CStyle, member), max}
+    RULE("indent-width", indent, 16),
+    RULE("continuation-indent", continuation, 8),
+    RULE("condition-indent", condition, 8),
+    RULE("column-limit", width, 4096),
+    RULE("space-before-calls", calls, 0),
+    RULE("space-before-controls", controls, 0),
+    RULE("space-before-definitions", signatures, 0),
+    RULE("space-before-prototypes", prototypes, 0),
+    RULE("space-after-casts", casts, 0),
+    RULE("space-before-ternary", ternary_before, 0),
+    RULE("space-after-ternary", ternary_after, 0),
+    RULE("indent-cases", cases, 0),
+    RULE("indent-labels", labels, 0),
+    RULE("braces-on-new-line", brace_line, 0),
+    RULE("spaces-in-initializers", initializer_spaces, 0),
+    RULE("space-before-pointer", pointer_left, 0),
+    RULE("space-after-pointer", pointer_right, 0),
+#undef RULE
+};
+
+static void apply(CStyle *style, Value *table, int global) {
+    if (!table) return;
+    if (table->kind != CFPKG_TOML_TABLE) die("expected a formatter table");
+    for (size_t i = 0; i < table->as.table.count; i++) {
+        CfPkgTomlEntry e = table->as.table.entries[i];
+        if (!strcmp(e.key, "style")) continue;
+        if (global && cfpkg_language_name(e.key)) {
+            if (e.value->kind != CFPKG_TOML_TABLE) die("expected [fmt.%s]", e.key);
+            continue;
+        }
+        size_t j = 0;
+        for (; j < sizeof(rules) / sizeof(*rules); j++)
+            if (!strcmp(e.key, rules[j].name)) break;
+        if (j == sizeof(rules) / sizeof(*rules)) die("unknown formatter option '%s'", e.key);
+        int *field = (int *)((char *)style + rules[j].offset);
+        int max = rules[j].max;
+        if (max) {
+            if (e.value->kind != CFPKG_TOML_INTEGER || e.value->as.integer < 0 ||
+                e.value->as.integer > max) die("fmt.%s must be 0..%d", e.key, max);
+            *field = (int)e.value->as.integer;
+        } else {
+            if (e.value->kind != CFPKG_TOML_BOOL) die("fmt.%s must be boolean", e.key);
+            *field = e.value->as.boolean;
+        }
+    }
+}
+
+FmtConfig fmt_config(const char *file, const char *style, const char *start) {
+    FmtConfig cfg = {0};
+    if (!file) file = discover(start, &cfg.root);
+    else {
+        cfg.root = realpath(file, NULL);
+        if (!cfg.root) die("cannot resolve '%s'", file);
+        parent(cfg.root);
+    }
+    if (file) {
+        char *data, error[512];
+        size_t length;
+        Value *doc;
+        CfPkgTomlError err;
+        if (cfpkg_read_file(file, &data, &length, error, sizeof(error))) die("%s", error);
+        if (cfpkg_toml_parse(data, length, &doc, &err))
+            die("%s:%d:%d: %s", file, err.line, err.column, err.message);
+        free(data);
+        cfg.settings = get(doc, "fmt");
+        cfg.language = cfpkg_language_name(cfpkg_toml_table_get_string(get(doc, "package"), "language", NULL));
+    }
+    Value *c = get(cfg.settings, "c");
+    Value *preset = get(c, "style");
+    if (!preset) preset = get(cfg.settings, "style");
+    if (!style) style = preset ? string(preset, "style") : "default";
+    cfg.c = (CStyle){.indent = 4, .controls = 1, .ternary_before = 1, .ternary_after = 1,
+                     .cases = 1, .pointer_left = 1, .continuation = 1, .condition = 2};
+    if (!strcmp(style, "radare2") || !strcmp(style, "r2")) {
+        cfg.c.indent = cfg.c.cases = cfg.c.ternary_before = 0;
+        cfg.c.calls = cfg.c.initializer_spaces = 1;
+        cfg.c.width = 140;
+    } else if (strcmp(style, "default")) die("unknown C style '%s'", style);
+    apply(&cfg.c, cfg.settings, 1);
+    apply(&cfg.c, c, 0);
+    return cfg;
+}

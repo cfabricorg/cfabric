@@ -24,6 +24,7 @@ typedef struct {
     const char *lang;
     int check, print, changed;
     Words files;
+    FmtConfig config;
 } Options;
 
 static const char *detect(const char *path) {
@@ -101,9 +102,7 @@ static void format_file(Options *o, char *path) {
     if (!out) die("cannot allocate output buffer");
     const char *lang = o->lang ? o->lang : detect(path);
     if (!strcmp(lang, "c")) {
-        CStyle style = {.indent = 4, .controls = 1, .ternary_before = 1, .ternary_after = 1,
-                        .cases = 1, .pointer_left = 1, .continuation = 1, .condition = 2};
-        format_c(out, src, &style);
+        format_c(out, src, &o->config.c);
     } else {
         fwrite(src, 1, length, out);
         if (length && src[length - 1] != '\n') fputc('\n', out);
@@ -128,12 +127,15 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
     Options o = {0};
     Words paths = {0};
     int positional = 0;
+    char *config = NULL, *style = NULL;
     for (int i = 2; i < argc; i++) {
         char *s = argv[i];
         if (positional || *s != '-' || !strcmp(s, "-")) push(&paths, s);
         else if (!strcmp(s, "--")) positional = 1;
         else if (!strcmp(s, "--help") || !strcmp(s, "-h")) {
             puts("Usage: cfpkg fmt [options] [FILE|DIR ...]\n"
+                 "  --config PATH     Read [fmt] settings from TOML\n"
+                 "  --style NAME      C preset (default or radare2)\n"
                  "  --check           List files needing changes and exit 1\n"
                  "  --stdout          Print a single formatted file\n"
                  "  --lang LANGUAGE   Set input language or restrict directory scans\n"
@@ -147,17 +149,19 @@ int cfpkg_cmd_fmt(int argc, char **argv) {
         } else if (!strcmp(s, "--check")) o.check = 1;
         else if (!strcmp(s, "--stdout")) o.print = 1;
         else if (!strcmp(s, "--stdin")) push(&paths, "-");
+        else if (!strcmp(s, "--config") && i + 1 < argc) config = argv[++i];
+        else if (!strcmp(s, "--style") && i + 1 < argc) style = argv[++i];
         else if (!strcmp(s, "--lang") && i + 1 < argc) {
             o.lang = cfpkg_language_name(argv[++i]);
             if (!o.lang) die("unknown language '%s'", argv[i]);
         } else die("invalid fmt option '%s'", s);
     }
     if (o.check && o.print) die("choose --check or --stdout");
+    const char *start = paths.n == 1 && strcmp(paths.v[0], "-") ? paths.v[0] : ".";
+    o.config = fmt_config(config, style, start);
     if (!paths.n) {
-        char error[512];
-        char *root = cfpkg_find_package_root(error, sizeof(error));
-        if (!root) die("provide a file or directory outside a package");
-        push(&paths, root);
+        if (!o.config.root) die("provide a file or directory outside a project");
+        push(&paths, o.config.root);
     }
     for (size_t i = 0; i < paths.n; i++) {
         if (!strcmp(paths.v[i], "-")) {

@@ -172,7 +172,7 @@ TARGET   := cfabric
 CFPKG_TARGET    := cfpkg
 CFPKG_CFLAGS    ?= -O2 -Wall -Wextra -Werror -std=c99 -Itools/cfpkg
 CFPKG_SRCS      := tools/cfpkg/native.c tools/cfpkg/graph.c tools/cfpkg/features.c \
-                   tools/cfpkg/fmt.c tools/cfpkg/fmt_c.c \
+                   tools/cfpkg/fmt.c tools/cfpkg/fmt_config.c tools/cfpkg/fmt_c.c \
                    tools/cfpkg/main.c tools/cfpkg/commands.c \
                    tools/cfpkg/manifest.c tools/cfpkg/util.c \
                    tools/cfpkg/sha256.c tools/cfpkg/toml.c \

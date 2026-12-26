@@ -1407,7 +1407,7 @@ int cfpkg_manifest_parse(const char *source, size_t length,
         "rule", "platform", "arch", "toolchain", "vars", "probe", "install", NULL};
     static const char *allowed_root[] = {"package", "bin", "lib",
                                          "dependencies", "dev-dependencies",
-                                         "features", "profile", "target",
+                                         "features", "profile", "target", "fmt",
                                          "workspace", NULL};
     for (size_t i = 0; i < root->as.table.count && !ctx.failed; i++) {
         CfPkgTomlEntry *entry = &root->as.table.entries[i];

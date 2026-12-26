@@ -950,7 +950,7 @@ int cfpkg_native(int argc, char **argv, const char *command) {
     if (!same(value(package, "language", ""), "c")) die("cc requires language = c");
     fragments();
     keys(root, " package include build group file task rule profile platform arch toolchain "
-               "vars probe install bin lib features ");
+               "vars probe install bin lib features fmt ");
     keys(get(root, "install"), " prefix bins libs headers pkg-config description ");
     keys(get(root, "build"), " flags ldflags libs includes defines pkg-config generated ");
     char *name = label(value(package, "name", NULL));

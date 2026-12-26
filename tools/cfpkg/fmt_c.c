@@ -292,6 +292,7 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
     }
     classify(v);
     int level = 0, parens = 0, control = 0, enum_depth = 0;
+    size_t column = 0;
     for (Token *t = v + 1; t->kind; t++) {
         Token *p = t - 1;
         int block = t->role == BLOCK;
@@ -313,6 +314,19 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
         if (t->kind == COMMENT && !t->lines) line = 0;
         if (p->kind == DIRECTIVE || !strncmp(p->s, "//", 2)) line = 1;
         if (t->kind == DIRECTIVE) line = 1;
+        /* Break at argument boundaries, logical operators and ternary arms.
+         * Measure the next run of tokens before deciding where to wrap. */
+        int wrap = 0;
+        if (s->width && !line && ((parens && is(p, ",")) || one(t, "&& ||") ||
+                                  t->role == TERNARY)) {
+            size_t end = column;
+            for (Token *a = t; a->kind && end <= (size_t)s->width; a++) {
+                if (a > t && (a->lines || one(a, "&& ||") || a->role == TERNARY)) break;
+                end += strlen(a->s) + space(a, s);
+                if (one(a, ", ; { }")) break;
+            }
+            if (end > (size_t)s->width) wrap = line = 1;
+        }
         if (line && p->kind) {
             fputc('\n', out);
             if (t->lines > 1) fputc('\n', out);
@@ -320,12 +334,18 @@ void format_c(FILE *out, const char *src, const CStyle *s) {
             if (t->kind == DIRECTIVE || (t->role == LABEL && !s->labels)) depth = 0;
             else if (t->role == CASE && !s->cases && depth) depth--;
             else if (parens && !is(t, ")")) depth += control ? s->condition : s->continuation;
-            else if (t->role == TERNARY || (t->kind == LITERAL &&
+            else if (wrap || one(t, "&& ||") || t->role == TERNARY || (t->kind == LITERAL &&
                      (p->kind == LITERAL || is(p, "=")))) depth += s->continuation;
             indent(out, depth, s->indent);
+            column = depth * (s->indent ? s->indent : 8);
         } else if (p->kind && !(open && init && p->role == CAST) &&
-                   !(close && is(p, "{")) && space(t, s)) fputc(' ', out);
+                   !(close && is(p, "{")) && space(t, s)) {
+            fputc(' ', out);
+            column++;
+        }
         fputs(t->s, out);
+        const char *last = strrchr(t->s, '\n');
+        column = last ? strlen(last + 1) : column + strlen(t->s);
         if (open) level++;
         if (t->enumeration) enum_depth = level;
         if (is(t, "(")) {
