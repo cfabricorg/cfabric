@@ -1692,7 +1692,7 @@ SwVal sw_primary(SwiftParser *p) {
             memset(&init, 0, sizeof(init));
             init.type = sd->type_id;
             init.n = sd->total_nvals;
-            int set[SW_MAX_FIELDS];
+            int set[SW_MAX_STRUCT_FIELDS];
             memset(set, 0, sizeof(set));
             int next_field = 0;
             if (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")"))) {

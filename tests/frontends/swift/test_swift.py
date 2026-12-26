@@ -314,6 +314,11 @@ print(Chat(index: 8).index)
 
 
 def check_field_defaults():
+    fields = "; ".join(f"var f{i} = {i}" for i in range(32))
+    r = compiler("--lang=swift", "-e", f"struct Wide {{ {fields} }}; print(Wide(f31: 77).f31)")
+    assert r.returncode == 0 and r.stdout == "77\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", f"struct TooWide {{ {fields}; var extra = 0 }}")
+    assert r.returncode != 0 and "too many fields" in r.stderr, r.stderr
     r = compiler("--lang=swift", "-e", """struct Chat {
     var history = History()
     var name = "New"

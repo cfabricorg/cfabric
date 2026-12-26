@@ -570,7 +570,7 @@ void sw_struct_def(SwiftParser *p) {
         int is_let = !strcmp(p->lex.t.text, "let");
         sw_next(&p->lex);
         if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected a field name");
-        if (sd->nfields == SW_MAX_FIELDS)
+        if (sd->nfields == SW_MAX_STRUCT_FIELDS)
             sw_die(p->lex.t.line, "too many fields in struct '%s'", sd->name);
         char fname[48];
         snprintf(fname, sizeof(fname), "%s", p->lex.t.text);

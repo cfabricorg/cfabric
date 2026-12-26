@@ -217,13 +217,13 @@ typedef struct {
     struct {
         char name[48];
         int line, optionals, array;
-    } deferred[SW_MAX_FIELDS];
+    } deferred[SW_MAX_STRUCT_FIELDS];
     int memberwise_init;
-    unsigned did_set[SW_MAX_FIELDS];
-    SwToken defaults[SW_MAX_FIELDS];
+    unsigned did_set[SW_MAX_STRUCT_FIELDS];
+    SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;
-    int field_off[SW_MAX_FIELDS];
-    SwField fields[SW_MAX_FIELDS];
+    int field_off[SW_MAX_STRUCT_FIELDS];
+    SwField fields[SW_MAX_STRUCT_FIELDS];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
     int nproto;

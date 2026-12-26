@@ -5,6 +5,7 @@
  * place makes every limiter and generated check use the same numbers. */
 #define SW_MAX_FIELDS 16
 #define SW_MAX_WIRES 32
+#define SW_MAX_STRUCT_FIELDS SW_MAX_WIRES
 #define SW_MAX_TYPES 96
 #define SW_MAX_STRUCTS 32
 #define SW_MAX_ENUMS 32
