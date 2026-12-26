@@ -9,6 +9,8 @@ static const char mpl_values[] =
 typedef intptr_t V;
 typedef struct Page { struct Page *prev; size_t left; } Page;
 static Page *pages;
+static char *line_buf;
+static size_t line_cap;
 static void *take(size_t n) {
     n = (n + 7) & ~(size_t)7;
     if (!pages || pages->left < n) {
@@ -23,6 +25,9 @@ static void *take(size_t n) {
     return (char *)(pages + 1) + pages->left;
 }
 static void release(void) {
+    free(line_buf);
+    line_buf = 0;
+    line_cap = 0;
     while (pages) {
         Page *prev = pages->prev;
         free(pages);
@@ -268,16 +273,9 @@ static char *class_name(V v) {
 );
 
 static const char mpl_lines[] = MPL_C(
-static char *line_buf;
-static size_t line_cap;
 static V read_line(FILE *fp) {
     V n = getline(&line_buf, &line_cap, fp);
-    if (n < 0) {
-        free(line_buf);
-        line_buf = 0;
-        line_cap = 0;
-        return 0;
-    }
+    if (n < 0) return 0;
     return (V)memcpy(take(n+1), line_buf, n+1);
 }
 );
@@ -321,34 +319,95 @@ static const char mpl_runtime_regex[] =
 typedef struct {
     CfReDfa d;
     V pattern;
+    CfReLiteral lit;
     int literal;
 } Pattern;
-static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
+static void prepare_pattern(Pattern *cache, V pattern, int fold) {
     const char *p = text(pattern);
-    if (!cache->pattern || strcmp(text(cache->pattern), p)) {
-        cache->pattern = string(p);
-        CfReLiteral lit;
-        cache->literal = !fold && cf_re_literal(&lit, p, strlen(p)) && !lit.anchored && !lit.end;
-        if (!cache->literal) {
-            const char *err = cf_re_compile(&cache->d, p, strlen(p), fold);
-            if (err) {
-                fprintf(stderr, "invalid regex: %s\n", err);
-                exit(2);
-            }
+    if (cache->pattern && !strcmp(text(cache->pattern), p)) return;
+    cache->pattern = string(p);
+    p = text(cache->pattern);
+    cache->literal = !fold && !strchr(p, '\n') && cf_re_literal(&cache->lit, p, strlen(p));
+    if (!cache->literal) {
+        const char *err = cf_re_compile(&cache->d, p, strlen(p), fold);
+        if (err) {
+            fprintf(stderr, "invalid regex: %s\n", err);
+            exit(2);
         }
     }
-    const unsigned char *s = (const unsigned char *)text(subject);
-    if (cache->literal) return integer(strstr((const char *)s, p) != 0);
+}
+static int match_text(Pattern *cache, const char *subject) {
+    if (cache->literal) {
+        CfReLiteral *lit = &cache->lit;
+        if (!lit->anchored && !lit->end) return strstr(subject, lit->text) != 0;
+        if (!lit->end) return !strncmp(subject, lit->text, lit->len);
+        size_t n = strlen(subject);
+        if (n && subject[n-1] == 10) n--;
+        if (n < lit->len || (lit->anchored && n != lit->len)) return 0;
+        return !strncmp(subject+(n-lit->len), lit->text, lit->len);
+    }
+    const unsigned char *s = (const unsigned char *)subject;
     CfReDfa *d = &cache->d;
     unsigned state = d->initial;
     while (state) {
         unsigned c = *s;
-        if (state >= 128 && (!d->end || !c || (c == 10 && !s[1]))) return integer(1);
+        if (state >= 128 && (!d->end || !c || (c == 10 && !s[1]))) return 1;
         if (!c) break;
         state = d->next[(state & 127) * d->width + d->classes[c]];
         s++;
     }
-    return integer(0);
+    return 0;
+}
+static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
+    prepare_pattern(cache, pattern, fold);
+    return integer(match_text(cache, text(subject)));
+}
+);
+
+/* Regex-only counting consumes the entire stream. Carry incomplete records
+ * across blocks. Preserve the newline for Perl anchors and explicit LF. */
+static const char mpl_count_lines[] = MPL_C(
+static void count_lines(FILE *fp, Pattern *cache, V pattern, int fold, int invert, V *counter) {
+    if (line_cap < 65537) {
+        line_cap = 65537;
+        line_buf = realloc(line_buf, line_cap);
+        if (!line_buf) exit(1);
+    }
+    size_t cap = line_cap-1, used = 0;
+    char *buf = line_buf;
+    int prepared = 0;
+    for (;;) {
+        size_t got = fread(buf+used, 1, cap-used, fp);
+        used += got;
+        if (!used) break;
+        if (!prepared) {
+            prepare_pattern(cache, pattern, fold);
+            prepared = 1;
+        }
+        buf[used] = 0;
+        char *p = buf, *end = buf + used;
+        while (p < end) {
+            char *nl = memchr(p, 10, end-p);
+            if (!nl && got) break;
+            char *next = nl ? nl+1 : end;
+            char save = *next;
+            *next = 0;
+            if (match_text(cache, p) != invert) change(counter, 1, 0);
+            *next = save;
+            p = next;
+        }
+        if (!got) break;
+        used = end-p;
+        if (used && p != buf) memmove(buf, p, used);
+        if (used == cap) {
+            if (cap > ((size_t)-1)/2) exit(1);
+            cap *= 2;
+            line_cap = cap+1;
+            line_buf = realloc(buf, line_cap);
+            if (!line_buf) exit(1);
+            buf = line_buf;
+        }
+    }
 }
 );
 

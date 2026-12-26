@@ -304,6 +304,29 @@ def check(tmp):
         print "l" if -l "{link}";
     ''', "dfbl")
 
+    scan = write(tmp, "scan.pl", r"""
+        my $n = 10;
+        my $pat = "end$";
+        while (my $s = <STDIN>) { if ($s =~ /$pat/) { $n++; } }
+        print $n;
+    """)
+    streams(scan, "", "10", "")
+    streams(scan, "x" * 65532 + "end\n" + "x" * 65534 + "end\n" +
+            "x" * 180000 + "end\nmiss\nend", "14", "")
+    inverse = write(tmp, "inverse.pl", r"""
+        my $n = 0;
+        my $pat = "^(foo|bar)$";
+        while (my $s = <STDIN>) { if ($s !~ /$pat/i) { ++$n; } }
+        print $n;
+    """)
+    streams(inverse, "FOO\nbar\n\nx\nfoo", "2", "")
+    alias = write(tmp, "alias.pl", r"""
+        my $n = 0;
+        while (my $s = <STDIN>) { if ($s =~ /$n/) { $n++; } }
+        print $n;
+    """)
+    streams(alias, "0\n1\n2\n0", "3", "")
+
     regex = write(tmp, "regex.pl", r"""
         while (<STDIN>) {
             print $_ if /^(err(or)?|warn):\s+[a-z_]+\/\d+$/i && $_ !~ /ignore/;

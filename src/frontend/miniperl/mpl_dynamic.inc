@@ -18,7 +18,7 @@ typedef struct {
 typedef struct {
     MplCode body, globals;
     MplRegex *regexes;
-    bool file_tests, runtime_regex, command_lines;
+    bool file_tests, runtime_regex, command_lines, count_lines;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub;
     CfStr package, methods[MPL_MAX_FUNCS];
     unsigned nmethods;
@@ -396,6 +396,42 @@ static void mpl_initialize(MplDynamic *d, CfStr var, MplExpr *e) {
     }
 }
 
+/* A lexical input line used solely as a regex subject cannot escape. Fuse
+ * the read/test/increment loop and keep the invariant pattern outside it.
+ * Leave aliases, other effects and control transfers on the normal path. */
+static MplStmt *mpl_single_statement(MplStmt *s) {
+    if (s->nbody != 1) return NULL;
+    MplStmt *body = s->body[0];
+    if (body->kind != MPL_S_BLOCK) return body;
+    return body->nbody == 1 ? body->body[0] : NULL;
+}
+
+static bool mpl_count_loop(MplDynamic *d, MplStmt *s) {
+    MplExpr *read = s->e;
+    if (read->kind != MPL_E_ASSIGN || !MPL_IS(read->text, "=") ||
+        read->a->kind != MPL_E_VAR || !read->a->num || read->b->kind != MPL_E_READ)
+        return false;
+    MplStmt *test = mpl_single_statement(s);
+    if (!test || test->kind != MPL_S_IF || test->nels) return false;
+    MplExpr *match = test->e;
+    if (match->kind != MPL_E_MATCH || !match->b || !match->a || match->a->kind != MPL_E_VAR ||
+        !cf_str_eq(match->a->text, read->a->text) || cf_str_eq(match->b->text, read->a->text))
+        return false;
+    MplStmt *body = mpl_single_statement(test);
+    if (!body || body->kind != MPL_S_EXPR) return false;
+    MplExpr *inc = body->e;
+    if (inc->kind != MPL_E_INCDEC || !MPL_IS(inc->text, "++") || inc->a->kind != MPL_E_VAR ||
+        inc->a->text.ptr[0] != '$' || cf_str_eq(inc->a->text, read->a->text) ||
+        cf_str_eq(inc->a->text, match->b->text)) return false;
+    unsigned id = d->serial++;
+    d->runtime_regex = d->count_lines = true;
+    mpl_add(&d->globals, mpl_fmt("static Pattern pattern%u;\n", id));
+    mpl_add(&d->body, mpl_fmt("count_lines(%s,&pattern%u,%s,%d,%d,&%s);\n",
+            mpl_dyn_stream(read->b->text), id, mpl_value(d, match->b),
+            !!(match->num & MPL_RE_FOLD), !!(match->num & MPL_RE_NEGATE), mpl_value(d, inc->a)));
+    return true;
+}
+
 static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool global) {
     MplCode *out = &d->body;
     for (unsigned i = 0; i < count; i++) {
@@ -450,6 +486,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             break;
         case MPL_S_WHILE: case MPL_S_IF: {
             bool loop = s->kind == MPL_S_WHILE;
+            if (loop && mpl_count_loop(d, s)) break;
             const char *cond = mpl_value(d, e);
             if (loop && (e->kind == MPL_E_READ || e->kind == MPL_E_READDIR)) cond = mpl_fmt("((v__=%s)!=0)", cond);
             else if (loop && e->kind == MPL_E_ASSIGN &&
@@ -582,6 +619,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.command_lines) mpl_add(&code, mpl_command_lines);
     if (d.file_tests) mpl_add(&code, mpl_file_tests);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
+    if (d.count_lines) mpl_add(&code, mpl_count_lines);
     mpl_add(&code, d.globals.data);
     mpl_dispatchers(&code, &d, p);
     if (subs.len) mpl_add(&code, subs.data);
@@ -590,7 +628,6 @@ static void mpl_dynamic_program(MplProgram *p) {
                        "for(int i=1;i<argc;i++)push(&a_ARGV,string(argv[i]));\n");
     else mpl_add(&code, "int main(void){\n");
     if (d.body.len) mpl_add(&code, d.body.data);
-    if (d.lines) mpl_add(&code, "free(line_buf);");
     mpl_add(&code, "release();return 0;}\n");
     cf_compile_pipeline(code.data);
 }
