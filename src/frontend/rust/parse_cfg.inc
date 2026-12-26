@@ -169,6 +169,8 @@ static int cfg_eval_list(RsCfgEval *e, int is_all) {
 
 static int cfg_eval_expr(RsCfgEval *e) {
     const RsTok *tok = cfg_peek(e);
+    if (cfg_match_kind(e, RS_TOK_TRUE)) return 1;
+    if (cfg_match_kind(e, RS_TOK_FALSE)) return 0;
     if (!tok || tok->kind != RS_TOK_ID) {
         cfg_fail_at(e, tok, "expected identifier");
         return 0;

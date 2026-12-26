@@ -2107,6 +2107,11 @@ def test_const_impl():
 
 
 def test_cfg_skip_and_extern_crate():
+    run_rs("""
+        #[cfg(false)] fn answer() -> i32 { 0 }
+        #[cfg(all(true, not(false)))] fn answer() -> i32 { 42 }
+        fn main() -> i32 { answer() - 42 }
+    """)
     many = ", ".join(f'feature = "x{i}"' for i in range(100))
     run_rs(f"""
         #[cfg(any({many}, all()))]
