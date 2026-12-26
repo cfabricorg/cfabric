@@ -176,6 +176,51 @@ int sw_static_strings(SwiftParser *p, int owner, SwToken *items) {
     return n;
 }
 
+/* Each constructed constant has a private accessor. The frontend executes
+ * calls inline, so one state word suffices: 0 fresh, -1 evaluating, 1 ready.
+ * Return the cache address rather than borrowing the shared return buffer. */
+static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
+    int line = item->literal.line;
+    int n = sw_type_nvals(p, item->type);
+    char name[48];
+    snprintf(name, sizeof(name), "__swift_static_%u", item->init_core);
+    uint32_t size = 8 * (n + 1);
+    uint32_t off = sw_global_alloc(p, name, size, 8, (CType){.base = TY_I64});
+    memset(g_cf.data_arena + off, 0, size);
+
+    IPCore *saved = p->core;
+    int owner = p->static_owner;
+    IPCore *core = &g_cf.cores[item->init_core];
+    cf_reset_core(core);
+    snprintf(core->name, sizeof(core->name), "__swift_init_%u", item->init_core);
+    core->is_static = core->is_defined = true;
+    core->ret_type = (CType){.base = TY_I64};
+    core->start_node = g_cf.node_count;
+    p->core = core;
+    p->static_owner = item->owner;
+    uint8_t aux = sw_mem_aux_i64();
+    uint16_t base = sw_glob_addr(off);
+    uint16_t state = sw_node(OP_MEM_LD, 0, aux, base, WIRE_NONE, WIRE_NONE, 0);
+    uint32_t fresh = cf_new_label(line), ready = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, state, WIRE_NONE, WIRE_NONE, fresh);
+    uint16_t done = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, state, sw_const(1), WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, done, WIRE_NONE, WIRE_NONE, ready);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fresh);
+    sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(-1), 0);
+    SwVal value = sw_primary(p);
+    if (value.type != item->type || value.n != n)
+        sw_die(line, "static let initializer type mismatch");
+    for (int i = 0; i < n; i++)
+        sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, value.w[i], 8 * (i + 1));
+    sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, sw_const(1), 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ready);
+    sw_node(OP_RET, 0, 0, sw_glob_addr(off), WIRE_NONE, WIRE_NONE, 0);
+    core->end_node = g_cf.node_count;
+    p->static_owner = owner;
+    p->core = saved;
+}
+
 /* Static constants have no instance offsets or initializer parameters. */
 static int sw_static_member(SwiftParser *p, int owner, const char *name, int declare) {
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@"))
@@ -197,7 +242,19 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     if (member.kind != SW_ID || strlen(member.text) >= 48)
         sw_die(member.line, "expected a static constant name of at most 47 characters");
     sw_next(&p->lex);
-    int annotation = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
+    int annotation = -1;
+    if (sw_accept_sym(p, ":")) {
+        /* Defer a matching Type = Type(...) annotation with the call. */
+        SwLexer look = p->lex;
+        if (look.t.kind == SW_ID) sw_next(&look);
+        int named = p->lex.t.kind == SW_ID && look.t.kind == SW_SYM && !strcmp(look.t.text, "=");
+        if (named) sw_next(&look);
+        if (named && look.t.kind == SW_ID && !strcmp(look.t.text, p->lex.t.text) &&
+            (sw_named_type(p, look.t.text) < 0 || !strcmp(look.t.text, "Self")))
+            sw_next(&p->lex);
+        else
+            annotation = sw_parse_type(p);
+    }
     sw_expect_sym(p, "=");
     int minus = sw_accept_sym(p, "-");
     SwToken literal = p->lex.t;
@@ -223,7 +280,31 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         type = SW_TYPE_BOOL;
         literal.value = !strcmp(literal.text, "true");
     } else {
-        sw_die(literal.line, "static let requires a literal initializer");
+        if (minus || literal.kind != SW_ID)
+            sw_die(literal.line, "expected a literal or constructor in static let");
+        if (!declare) {
+            SwStaticLet *item = sw_static_let(p, owner, member.text);
+            if (!item || !item->init_core) sw_die(member.line, "missing static initializer");
+            sw_emit_static_init(p, item);
+            (void)sw_accept_sym(p, ";");
+            return 1;
+        }
+        /* Defer the call until the other files have supplied their types. */
+        literal.kind = SW_STATIC_INIT;
+        literal.value = p->nstatic_lets;
+        type = !strcmp(literal.text, "Self") ? owner : sw_named_type(p, literal.text);
+        if (type < 0) type = annotation;
+        sw_next(&p->lex);
+        sw_expect_sym(p, "(");
+        int depth = 1;
+        while (depth) {
+            if (p->lex.t.kind == SW_EOF) sw_die(literal.line, "unterminated static initializer");
+            if (p->lex.t.kind == SW_SYM) {
+                if (!strcmp(p->lex.t.text, "(")) depth++;
+                if (!strcmp(p->lex.t.text, ")")) depth--;
+            }
+            if (depth) sw_next(&p->lex);
+        }
     }
     if (annotation >= 0 && annotation != type)
         sw_die(member.line, "static let initializer type mismatch");
@@ -243,6 +324,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         item->type = type;
         strcpy(item->name, member.text);
         item->literal = literal;
+        if (literal.kind == SW_STATIC_INIT) {
+            if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
+            item->init_core = g_cf.core_count++;
+        }
     }
     sw_next(&p->lex);
     (void)sw_accept_sym(p, ";");
@@ -603,6 +688,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (!item || item->task_local || p->lex.t.kind != SW_ID) sw_die(token.line, "expected a static constant");
         token = item->literal;
         inferred = item->type;
+        if (inferred < 0) sw_die(token.line, "unresolved static field default");
     } else if (token.kind == SW_ID) {
         inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, sd, i);
         if (parameter && !sw_is_class(p, inferred) && p->types[inferred].kind != SW_T_UUID)
@@ -1464,6 +1550,15 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
 }
 
 void sw_resolve_protocols(SwiftParser *p) {
+    for (int i = 0; i < p->nstatic_lets; i++) {
+        SwStaticLet *item = &p->static_lets[i];
+        if (!item->init_core) continue;
+        int type = !strcmp(item->literal.text, "Self") ? item->owner :
+                   sw_type_lookup(p, item->literal.text, item->literal.line);
+        if (item->type >= 0 && item->type != type)
+            sw_die(item->literal.line, "static let initializer type mismatch");
+        item->type = type;
+    }
     for (int i = 0; i < p->protocol_count; i++)
         sw_resolve_parent(p, &p->protocols[i]);
     for (int i = 0; i < p->struct_count; i++) {

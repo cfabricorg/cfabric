@@ -148,7 +148,17 @@ static SwVal sw_string_array_constant(SwiftParser *p, int type, const SwToken *t
     return (SwVal){.type = type, .n = 2, .w = {base, sw_const(n)}};
 }
 
+static SwVal sw_static_init_value(SwiftParser *p, SwStaticLet *item, int line) {
+    uint16_t base = sw_call_raw(p, item->init_core, NULL, 0, line);
+    SwVal value = {.type = item->type, .n = sw_type_nvals(p, item->type)};
+    for (int i = 0; i < value.n; i++)
+        value.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, 8 * (i + 1));
+    return value;
+}
+
 static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
+    if (token->kind == SW_STATIC_INIT)
+        return sw_static_init_value(p, &p->static_lets[token->value], line);
     if (sw_is_class(p, type)) {
         SwVal args[16];
         return sw_make_class(p, &p->classes[p->types[type].ref], args, 0, line);
@@ -1602,6 +1612,7 @@ static SwVal sw_duration(SwiftParser *p, int line) {
 
 static SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->task_local) return sw_task_value(p, item, 0, line);
+    if (item->init_core) return sw_static_init_value(p, item, line);
     if (item->literal.kind == SW_STATIC_STRINGS)
         return sw_string_array_constant(p, item->type, &item->literal, line);
     if (item->type == SW_TYPE_STRING)

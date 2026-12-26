@@ -52,7 +52,11 @@ The frontend accepts `public`, `internal`, `private` and `fileprivate` access
 modifiers and `final class` declarations. `Sendable` and `@unchecked Sendable`
 are marker conformances only. CFabric does not verify thread safety or actor
 isolation. Concrete enums, classes and structs support static functions and
-`static let` constants with integer, Boolean and plain string literals.
+`static let` constants with integer, Double, Boolean and plain string literals,
+string arrays and direct constructors such as `static let shared = Store()`.
+Constructed constants initialize on first access and share one cached value
+across callers in the inline runtime. This preserves reference identity for
+class instances. Constructor arguments may reference sibling constants.
 Use qualified calls such as `Index.get(1)`. Static methods can reference
 sibling members directly or through `Self`. Static constants are excluded
 from instance layout and encoding.

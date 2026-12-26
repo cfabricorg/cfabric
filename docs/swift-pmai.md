@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentContextTools.swift:283` initializes a static constant with `ToolGroupDefinition(...)`. |
+| MaiCore | 147 | `AgentContextTools.swift:321` names `ToolDefinition` before its declaration in `Tooling.swift`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -49,9 +49,9 @@ also rejects extensions on a known actor.
    A CFabric module needs a library mode, exported symbols, type information
    and import resolution. Reusing SwiftPM objects also requires compatible
    calling conventions and value layouts, or explicit C bridges.
-2. **Handle static initialization and model declarations.** The first
-   MaiCore failure needs one-time construction of a stored value. Its
-   arguments include sibling constants, concatenated strings and
+2. **Handle static initialization and model declarations.** The constructor
+   at `AgentContextTools.swift:283` now matches Apple Swift with a reduced
+   five-field model, including sibling constants, concatenated strings and
    `Set(toolNames)`. The initializer in `PluginRegistry.swift` also uses
    default arguments. `AgentModels.swift:13` needs string-literal conversion
    to `ProviderID`. Other failures include failable initializers, nested

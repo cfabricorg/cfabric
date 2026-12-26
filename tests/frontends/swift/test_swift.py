@@ -578,6 +578,45 @@ print(MaiContextTools.other)
     r = compiler("--lang=swift", "-e", "enum Token { static let names = [missing] }")
     assert r.returncode != 0 and "expected a static String" in r.stderr, r.stderr
 
+def check_static_constructors():
+    source = """enum Tools {
+    static let id = "context"
+    static let names = ["a", "b", "a"]
+    static let group = Group(id: id, description: "abc" + "def", names: Set(names))
+    static let box: Box = Box(seed())
+    static func seed() -> Int { print(70); return 41 }
+    static func read() -> Int { return box.count }
+}
+struct Group {
+    let id: String
+    let description: String
+    let names: Set<String>
+}
+final class Box {
+    var count: Int
+    init(_ n: Int) { self.count = n }
+    func bump() { self.count += 1 }
+}
+print(Tools.group.id)
+print(Tools.group.description)
+print(Tools.group.names.count)
+Tools.box.bump()
+print(Tools.read())
+print(Tools.box.count)
+"""
+    expected = "context\nabcdef\n2\n70\n42\n42\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "static"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in ("Missing()", "Pair(x: true)", "Pair(x: 1", "Pair(x: 1, x: 2)"):
+        r = compiler("--lang=swift", "-e", "struct Pair { let x: Int; static let p = " + bad + " }")
+        assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
+
+
 def check_double_arithmetic():
     source = """enum Policy {
     static let minimumShare = 0.3
@@ -1685,6 +1724,7 @@ def run_fast_tier(s2_cases):
     check_static_overloads()
     check_static_names()
     check_static_strings()
+    check_static_constructors()
     check_double_arithmetic()
     check_long_strings()
     check_multiline_strings()

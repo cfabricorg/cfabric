@@ -79,6 +79,31 @@ for byte in encoded { print(byte) }
     print("AgentToolDelegation getter, AgentRole lookup and ImageDetail encoding matched swiftc", flush=True)
 
 
+def compare_group(sources, tmp):
+    source = (sources / "AgentContextTools.swift").read_text()
+    start = source.index("public enum MaiContextTools")
+    end = source.index("  private static let previewLength", start)
+    # Keep the actual initializer and supply just the fields it constructs.
+    main = tmp / "main.swift"
+    main.write_text(source[start:end] + """}
+public struct ToolGroupDefinition: Sendable {
+    let id: String
+    let sourceID: String
+    let displayName: String
+    let description: String
+    let toolNames: Set<String>
+}
+print(MaiContextTools.group.id)
+print(MaiContextTools.group.description)
+print(MaiContextTools.group.toolNames.count)
+print(MaiContextTools.group.toolNames.contains(MaiContextTools.listName))
+""")
+    reference, result = compare_output(main, tmp, "group")
+    if not reference or result != reference:
+        raise SystemExit(f"MaiContextTools.group mismatch: expected {reference!r}, got {result!r}")
+    print("MaiContextTools.group with a reduced field model matched swiftc", flush=True)
+
+
 def compare_titles(sources, tmp):
     source = (sources / "AgentChat.swift").read_text()
     constants = source.index("  public static let placeholderTitle")
@@ -217,6 +242,7 @@ def main():
         compare_fragments(core, tmp)
         compare_titles(core, tmp)
         compare_enums(core, tmp)
+        compare_group(core, tmp)
         if args.scan:
             scan(target_files(sources, "MaiCore"), tmp, sources)
 
