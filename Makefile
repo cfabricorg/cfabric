@@ -9,14 +9,14 @@ CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CF_RT_HTTP ?= 1
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts tforth lisp swift rust python holyc miniperl
+FRONTENDS ?= c fab vala v ts lua tforth lisp swift rust python holyc miniperl
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, tforth, lisp, swift, rust, python, holyc, miniperl)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, tforth, lisp, swift, rust, python, holyc, miniperl)
 endif
-ifneq ($(filter-out c fab vala v ts tforth lisp swift rust python holyc miniperl,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v ts lua tforth lisp swift rust python holyc miniperl,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
@@ -29,6 +29,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_FAB=$(if $(filter fab,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_VALA=$(if $(filter vala,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_V=$(if $(filter v,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_LUA=$(if $(filter lua,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TS=$(if $(filter ts,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_TYPED_FORTH=$(if $(filter tforth,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_LISP=$(if $(filter lisp,$(FRONTENDS)),1,0) \
@@ -374,6 +375,8 @@ test: all x64
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/wren/test_wrenvm.py)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/wren/test_wren_native.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
+	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_lua.py)
+	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_native.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
 	$(if $(and $(filter c,$(FRONTENDS)),$(filter vala,$(FRONTENDS))),python3 tests/frontends/lean/test_lean_output.py)
 	$(if $(filter miniperl,$(FRONTENDS)),python3 tests/frontends/miniperl/test_miniperl.py)
@@ -1005,6 +1008,11 @@ test-selfhost: $(TARGET)
 	python3 tests/selfhost/test_selfhost.py --cc ./$(TARGET) \
 	    --cflags '$(SELFHOST_FLAGS)' --smoke tests/programs/01_arith_and_unsigned.c \
 	    $(CLI_SRCS)
+.PHONY: test-lua
+test-lua: $(TARGET) $(LIB_TARGET)
+	python3 tests/frontends/lua/test_lua.py
+	python3 tests/frontends/lua/test_native.py
+
 test-micro-q2: all
 	python3 tests/frontends/micro/test_micro_q2.py
 test-dynamo: all
@@ -1095,6 +1103,8 @@ test-portable: all
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_java.py)
 	$(if $(filter 1,$(LEGACY_MICRO)),python3 tests/frontends/micro/test_micro_dynamo.py)
 	$(if $(filter tforth,$(FRONTENDS)),python3 tests/frontends/tforth/test_tforth.py)
+	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_lua.py)
+	$(if $(filter lua,$(FRONTENDS)),python3 tests/frontends/lua/test_native.py)
 	$(if $(filter lisp,$(FRONTENDS)),python3 tests/frontends/lisp/test_lisp.py)
 	$(if $(and $(filter c,$(FRONTENDS)),$(filter vala,$(FRONTENDS))),python3 tests/frontends/lean/test_lean_output.py)
 	$(if $(filter miniperl,$(FRONTENDS)),python3 tests/frontends/miniperl/test_miniperl.py)

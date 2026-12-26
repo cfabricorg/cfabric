@@ -458,6 +458,10 @@ int cf_compile_holyc(const char *source) {
     return compile_jit(source, CF_LANG_HOLYC, 0);
 }
 
+int cf_compile_lua(const char *source) {
+    return compile_jit(source, CF_LANG_LUA, 0);
+}
+
 int cf_compile_ts(const char *ts_src) {
     return compile_jit(ts_src, CF_LANG_TS, 0);
 }

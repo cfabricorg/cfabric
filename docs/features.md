@@ -2,7 +2,7 @@
 
 **Version 1.6.0 · MIT licensed**
 
-CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus the first-class Fab, HolyC, Rust, Vala, V and Typed Forth frontends, the direct-IR micro frontends TypeScript, Lisp and Swift, and a family of legacy experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
+CFabric is a zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain. It compiles C99 (plus the first-class Fab, HolyC, Rust, Vala, V and Typed Forth frontends, the direct-IR frontends Lua, TypeScript, Lisp and Swift, and a family of legacy experimental micro-languages) through a flat 16-byte circuit-netlist IR into native machine code, WebAssembly, bare-metal images, JVM bytecode, GPU kernels, or synthesizable Verilog RTL.
 
 Its defining design choice is a **zero-`malloc` compiler**: the pipeline runs in linear passes over static tables, with optional heap-grown text buffers (`--grow-buffers`). Compilation is fast enough that CFabric deliberately has **no interpreter, no profiling tier, and no deoptimisation path** — it is "JIT-delivered AOT": one pass, one code quality, executed immediately.
 
@@ -11,7 +11,7 @@ Its defining design choice is a **zero-`malloc` compiler**: the pipeline runs in
 ## 1. Compiler Core
 
 ### Pipeline
-A 6-stage HLS-style pipeline: preprocessor/lexer → C99 type & HLS synthesiser → logic optimiser → dual-bank place-and-route → target bitstream → execute/link. Frontends other than C (Fab through C; Rust, Vala, V, TypeScript, Lisp, Swift and the legacy micro-languages) lower into the netlist.
+A 6-stage HLS-style pipeline: preprocessor/lexer → C99 type & HLS synthesiser → logic optimiser → dual-bank place-and-route → target bitstream → execute/link. Frontends other than C (Fab through C; Rust, Vala, V, Lua, TypeScript, Lisp, Swift and the legacy micro-languages) lower into the netlist.
 
 ### IR
 - Flat **16-byte `Node` netlist IR** with `uint16_t` wires.
@@ -54,11 +54,12 @@ Copy bypass, constant folding, unsigned power-of-two and odd-multiplier strength
 | **Python** (`.py`) | Experimental | Direct netlist IR frontend (zero C transpilation) backed by reusable CORE runtime groups (`cfrt_exc_*`, `cfrt_vec_*`, `cfrt_intern_*`, `cfrt_cell_*`/`cfrt_closure_*`/`cfrt_class_*`/`cfrt_obj_*`/`cfrt_dict_*`, `cfrt_so_*`, `cfrt_rng_*`, `cfrt_sha256_hex`/`cfrt_hex_encode`, `cfrt_re_*`, `cfrt_json_*`). Supports closures/`nonlocal`/`lambda`, default & keyword args, classes/inheritance/`super()`/`isinstance()`/dunders, `yield` generators on `cfrt_fiber_*`, lists/dicts/sets/tuple unpacking/comprehensions, strings/f-strings, IEEE-754 `f64` floats, `try`/`except`/`else`/`finally`/`raise`, `with` context managers, built-in `math`/`sys`/`time`/`random`/`os`/`string`/`hashlib`/`binascii`/`re`/`json`/`open()`, JIT + standalone `-o` executables, and `cfpkg --lang python` (`--py-pkg-graph`, `--py-test`, `import-pyproject`). Legacy MicroPython HLS remains via `--lang=micropython` and `.py` + `--verilog` (see [`python.md`](python.md)) |
 | **Vala** (`.vala`) | Experimental | Direct netlist frontend: typed inference, structs/classes, native ABI, `--verilog` |
 | **V** (`.v`) | Experimental | Direct netlist frontend: modules, cross-file C headers, joinable threads/`spawn`, collections/maps/moves/checked indexing, embedded-zero strings, sum-type reflection, narrowed generic inference, heap record array-field init, typedef pointers/pthreads, Darwin 64-bit inode ABI, JIT/objects, `--verilog` |
+| **Lua** (`.lua`) | Experimental | [Native Lua](../src/frontend/lua/README.md) emits specialized functions, unboxed numbers and fixed-size tables directly into the netlist. LuaJIT is optional for comparison tests. |
 | **TypeScript** (`.ts`) | Experimental | Direct netlist frontend: native functions, classes/closures/generators/async, `JSON.parse`/`JSON.stringify`, packed dense `number[]`/`boolean[]` arrays, `TS_TYPE_INT` speculative loop versioning, unboxed 64-bit masked `bigint`, 128-bit ARM64 NEON / x86-64 SSE2 loop vectorization, and `--parallel[=N]` multi-threading for pure numeric loops and binary self-recursion (see [`typescript-codegen.md`](typescript-codegen.md)) |
 | **Typed Forth** (`.tforth`) | Experimental | Stack-effect-checked, with unsafe/direct lowering options |
 | **Lisp** (`.lisp`) | Experimental | Compile-time reader/compiler; lowers directly to IR, with the `LOWERED` `cfrt_lisp_vm` / `cfrt_lisp_vm_capture` as fallback and oracle |
 | **Swift** (`.swift`) | Experimental | Int subset lowered directly to IR (`src/frontend/swift/`, S1/S2: switch, enums, optionals, structs, tuples, SCC RTL mutual recursion; see [`swift.md`](swift.md)) |
-| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, Lua, R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
+| **Micro-language family** | Experimental | Numeric/HLS subsets: Python, Go, JavaScript, Java, PHP, BASIC, Forth, Julia, MicroLua (`--lang=microlua`), R, Fortran, Pascal, C++, C#, Zig, Nim, MATLAB, Chapel, Odin, D, Ada, Mojo |
 | **Assembly** (`.s`) | Supported | In-process encoder for ARM64, x86-64 and RV64; standalone files and C inline `asm` |
 
 Micro-languages preserve explicit `i8`–`u64` widths, hardware attributes (`#[hw]`, `@hw`, `@hls`, `// @hls`), and opt-in fixed-point helpers (`cf_q8_8_mul`, `cf_q16_16_mul`, `cf_q15_sat_add`).

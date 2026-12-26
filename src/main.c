@@ -325,6 +325,12 @@ static void print_usage(void) {
         "  --gpu-kernel=<name>     Emit only that kernel function (skip host main)\n"
         "  -                      Read source from stdin (default C, --lang=ts for TypeScript)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
+#if CF_FRONTEND_LUA
+        "  --lang=lua             Compile Lua (.lua) directly to CFabric IR\n"
+#endif
+#if CF_LEGACY_MICRO
+        "  --lang=microlua        Use the legacy Lua subset with a main function\n"
+#endif
         "  --lang=wrenvm          Run full Wren on the embedded upstream VM (hosted baseline)\n"
         "  --lang=wren-native     Compile the closed-world dynamic Wren slice natively\n"
 #if CF_LEGACY_MICRO
@@ -1958,7 +1964,7 @@ static bool has_package_libs(void) {
 /* Lisp has no companion object, even on the LOWERED VM path. Opt in to the
  * smaller ELF64 writer with --density, keeping normal host links PIE. */
 static bool hosted_image_language(CfLanguage lang) {
-    if (lang == CF_LANG_C || lang == CF_LANG_RUST) return !has_package_libs();
+    if (lang == CF_LANG_C || lang == CF_LANG_RUST || lang == CF_LANG_LUA) return !has_package_libs();
     return lang == CF_LANG_LISP && (g_cf.cli_flags & CLI_DENSITY) &&
            !(g_cf.cli_flags & (CLI_PIC | CLI_GC_FUNCTIONS)) &&
            !g_cf.packages && !native_root_count() &&
@@ -2864,7 +2870,7 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         if (language == CF_LANG_V) can_overlap = false;
 #endif
         if (!c_source && language != CF_LANG_VALA && language != CF_LANG_V && language != CF_LANG_TS &&
-            language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
+            language != CF_LANG_LUA && language != CF_LANG_FAB && language != CF_LANG_TYPED_FORTH && language != CF_LANG_HOLYC &&
             language != CF_LANG_SWIFT && language != CF_LANG_ASM)
             continue;
         if (language == CF_LANG_VALA) {

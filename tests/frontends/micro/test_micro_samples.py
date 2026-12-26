@@ -54,7 +54,8 @@ def main():
         v_path = f"{bin_path}.v"
 
         # 1. Native binary compilation & stdout check
-        cmd = [CFABRIC]
+        compiler = [CFABRIC, "--lang=microlua"] if fname.endswith(".lua") else [CFABRIC]
+        cmd = compiler.copy()
         if fname.endswith(".vala"):
             cmd.append("--profile=libc")
         cmd.extend(["-o", bin_path, src])
@@ -68,7 +69,7 @@ def main():
             sys.exit(1)
 
         # 2. FPGA Verilog + Testbench emission
-        rv = run([CFABRIC, "--verilog", "--tb", "-o", v_path, src])
+        rv = run([*compiler, "--verilog", "--tb", "-o", v_path, src])
         if rv.returncode != 0 or not os.path.exists(v_path):
             print(f"FAIL verilog {fname}: {rv.stderr}")
             sys.exit(1)

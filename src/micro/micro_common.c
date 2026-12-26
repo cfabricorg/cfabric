@@ -209,7 +209,7 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         case CF_LANG_BASIC:   micro_basic_to_c(src, &out); break;
         case CF_LANG_FORTH:   micro_forth_to_c(src, &out); break;
         case CF_LANG_JULIA:   micro_julia_to_c(src, &out); break;
-        case CF_LANG_LUA:     micro_lua_to_c(src, &out); break;
+        case CF_LANG_MICROLUA: micro_lua_to_c(src, &out); break;
         case CF_LANG_R:       micro_r_to_c(src, &out); break;
         case CF_LANG_FORTRAN: micro_fortran_to_c(src, &out); break;
         case CF_LANG_PASCAL:  micro_pascal_to_c(src, &out); break;

@@ -45,7 +45,8 @@ typedef enum {
     CF_LANG_WRENVM,
     CF_LANG_WRENNATIVE,
     CF_LANG_MINIPERL,
-    CF_LANG_DYNAMO
+    CF_LANG_DYNAMO,
+    CF_LANG_MICROLUA
 } CfLanguage;
 
 CfLanguage cf_frontend_extension(const char *path);
@@ -58,6 +59,7 @@ bool cf_frontend_option_has_arg(const char *arg);
 CfFrontendOption cf_frontend_option(int argc, char **argv, int *index);
 void cf_frontend_help_topics(void);
 void cf_frontend_compile(CfLanguage language, const char *source, const char *path);
+void lua_compile_pipeline(const char *source, const char *path);
 void cf_assemble(const char *source, const char *path);
 #if CF_LEGACY_MICRO
 int cf_wrenvm_run(const char *path, const char *source);

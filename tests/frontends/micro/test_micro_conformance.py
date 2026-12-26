@@ -171,7 +171,8 @@ def main():
             with open(src_path, "w") as f:
                 f.write(src)
 
-            r1 = run([CFABRIC, "-o", bin_path, src_path])
+            compiler = [CFABRIC, "--lang=microlua"] if ext == ".lua" else [CFABRIC]
+            r1 = run([*compiler, "-o", bin_path, src_path])
             if r1.returncode != 0:
                 print(f"FAIL {name}: native compile failed: {r1.stderr}")
                 return 1
@@ -180,7 +181,7 @@ def main():
                 print(f"FAIL {name}: expected {expected!r}, got {r2.stdout.strip()!r} (rc={r2.returncode})")
                 return 1
 
-            r3 = run([CFABRIC, "--verilog", "--tb", "-o", v_path, src_path])
+            r3 = run([*compiler, "--verilog", "--tb", "-o", v_path, src_path])
             if r3.returncode != 0 or not os.path.exists(v_path):
                 print(f"FAIL {name}: verilog gen failed: {r3.stderr}")
                 return 1
