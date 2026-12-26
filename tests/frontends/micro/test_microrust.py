@@ -1025,6 +1025,14 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! scalar { () => { i32 } }
+        macro_rules! def {
+            (ty: $ty:ty;) => { fn value() -> $ty { 42 } }
+        }
+        def! { ty: scalar!(); }
+        fn main() -> i32 { value() - 42 }
+    """)
+    run_rs("""
         macro_rules! def {
             (default: $n:expr;) => { fn value() -> i32 { $n } }
         }

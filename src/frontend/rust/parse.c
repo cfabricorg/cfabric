@@ -5119,6 +5119,12 @@ static const char *macro_type_end(const char *arg, const char *end) {
             p = next;
         }
         const char *next = macro_space(p);
+        if (next < end && *next == '!') {
+            const char *open = macro_space(next + 1);
+            if (open >= end || !macro_close(*open)) return arg;
+            const char *close = macro_boundary(open + 1, macro_close(*open), false);
+            return close < end ? close + 1 : arg;
+        }
         if (next < end && *next == '<') p = next;
         else if (next < end && next[0] == ':' && next[1] == ':') p = macro_space(next + 2);
         else break;
