@@ -578,6 +578,29 @@ def check(tmp):
         print join(":", sort @parts), $a . $b;
     """)
     streams(spans, "a\0ba\0a", "321122!a\0a:a\0ba\0ba\0a", "")
+    # Appending may extend unused capacity, but a saved prefix must
+    # keep its own length and must be able to grow in another direction.
+    append = write(tmp, "append.pl", r"""
+        my $part = <STDIN>;
+        my $s;
+        my @saved;
+        my $i = 0;
+        while ($i < 3000) {
+            $s .= $part;
+            if ($i == 9 || $i == 101) { push @saved, $s; }
+            $i++;
+        }
+        my $old = $s;
+        $s .= $saved[0];
+        $saved[0] .= "other";
+        $saved[1] .= $saved[1];
+        chomp($s);
+        $s .= 7;
+        print $old, "|", $s, "|", join("|", @saved);
+    """)
+    part = "a\0b\n"
+    streams(append, part, part * 3000 + "|" + (part * 3010)[:-1] + "7|" +
+            part * 10 + "other|" + part * 204, "")
     # Check every byte lane, including adjacent equal endpoints and
     # embedded NULs. Repeated false hits must leave the tail searchable.
     offsets = write(tmp, "offsets.pl", r"""
@@ -659,6 +682,16 @@ def check(tmp):
         print $b->join(), " ", $a->join();
     """, "81 test:a-b")
     run("thread_empty", 'use threads; sub zero { return 0; } my $t=threads->create("zero"); print $t->join();', "0")
+    run("thread_append", r"""
+        use threads;
+        sub suffix { my ($s) = @_; $s .= "child"; return $s; }
+        my $s = "initial";
+        $s .= ":";
+        $s .= "x";
+        my $worker = threads->create("suffix", $s);
+        $s .= "parent";
+        print $worker->join(), " ", $s;
+    """, "initial:xchild initial:xparent")
     returned = write(tmp, "returned.pl", r"""
         use threads;
         sub combine { my ($s) = @_; return $s . $s; }

@@ -20,7 +20,7 @@ typedef struct {
     MplRegex *regexes;
     bool binary_io, file_tests, runtime_regex, command_lines, count_lines, count_pattern, count_files;
     bool arrays, hashes, shell, lines, dirs, argv, objects, in_sub, collect_lines;
-    bool format_lines, buffered;
+    bool format_lines, buffered, append;
     MplExpr *joined;
     MplExpr *entry_test, *borrowed_read;
     const char *entry_dir;
@@ -451,6 +451,10 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     case MPL_E_ASSIGN: {
         const char *dest = mpl_access(d, e->a, true), *src = mpl_value(d, e->b);
         if (MPL_IS(op, "=")) return mpl_fmt("(%s=%s)", dest, src);
+        if (MPL_IS(op, ".=")) {
+            d->append = true;
+            return mpl_fmt("append(&%s,%s)", dest, src);
+        }
         return mpl_fmt("update(&%s,%s,'%c')", dest, src, op.ptr[0]);
     }
     case MPL_E_UNARY:
@@ -1060,6 +1064,7 @@ static void mpl_dynamic_program(MplProgram *p) {
         !(g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP | CLI_DENSITY)))
         mpl_add(&code, "#define MPL_VECTOR_SEARCH 1\n");
     mpl_add(&code, mpl_values);
+    if (d.append) mpl_add(&code, mpl_append);
     if (d.objects) d.hashes = true;
     if (d.arrays || d.hashes) mpl_add(&code, mpl_arrays);
     if (d.hashes) mpl_add(&code, mpl_hashes);

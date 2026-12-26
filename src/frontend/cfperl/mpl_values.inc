@@ -194,7 +194,6 @@ static V change(V *p, V delta, int post) {
     return post ? old : *p;
 }
 static V update(V *p, V x, int op) {
-    if (op == '.') return *p = cat(*p, x);
     double a = number(*p), b = number(x);
     if (op == '+') return *p = numeric(a+b);
     if (op == '-') return *p = numeric(a-b);
@@ -214,6 +213,34 @@ static void output(FILE *out, V v) {
         Str *s = bytes(v);
         fwrite(s->ptr, 1, s->len, out);
     }
+}
+);
+
+/* Only the most recent append in this thread can extend the backing
+ * store. Publish a new view each time so saved prefixes keep their
+ * length, including when another thread is reading one. */
+static const char mpl_append[] = MPL_C(
+static MPL_TLS Str *append_tail;
+static MPL_TLS size_t append_cap;
+static V append(V *dest, V v) {
+    Str *x = bytes(*dest), *y = bytes(v);
+    if (x->len > (size_t)-1 - y->len) exit(1);
+    size_t n = x->len + y->len;
+    if (x == append_tail && n <= append_cap) {
+        memcpy((char *)x->ptr + x->len, y->ptr, y->len);
+        append_tail = (Str *)view(x->ptr, n);
+    } else {
+        size_t cap = n;
+        if (x == append_tail && x->len <= ((size_t)-1)/2 && x->len*2 > n)
+            cap = x->len*2;
+        Str *s = owned(cap);
+        memcpy(s+1, x->ptr, x->len);
+        memcpy((char *)(s+1) + x->len, y->ptr, y->len);
+        s->len = n;
+        append_tail = s;
+        append_cap = cap;
+    }
+    return *dest = (V)append_tail;
 }
 );
 

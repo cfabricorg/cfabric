@@ -101,6 +101,12 @@ other variables still refer to the full string. Calls to C APIs such as
 `fopen` and `getenv` use a reusable per-thread buffer to supply a trailing
 NUL. File names and environment variable names must be valid C strings.
 
+Consecutive `$s .= $part` operations in the dynamic runtime can reuse
+spare capacity in the latest append result on each thread. Earlier values
+keep their own byte lengths, so saving a prefix or passing it to a worker
+does not require copying the growing string. Appending to a saved prefix
+starts a separate buffer once the original has grown past it.
+
 In a loop such as `while (my $line = <STDIN>) { print $line; }`, CFPerl
 can borrow the input buffer for one iteration. If the body saves the line,
 calls a user subroutine or reads again, CFPerl keeps an independent copy.
