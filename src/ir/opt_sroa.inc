@@ -1135,6 +1135,40 @@ static void pass_cfg_peephole(IPCore *core) {
 #define SROA_MAX_BASES  64
 #define SROA_MAX_SLICES 64
 
+typedef struct {
+    int64_t off;
+    uint8_t width;
+    uint8_t mk;
+    uint8_t is_fp;
+    uint8_t is_f32;
+    uint8_t bad;
+    uint8_t promote;
+    uint16_t slot;
+    uint16_t hits;
+} SroaSlice;
+
+static int sroa_compare_base(const void *ap, const void *bp) {
+    int32_t a = *(const int32_t *)ap, b = *(const int32_t *)bp;
+    return (a > b) - (a < b);
+}
+
+static int sroa_compare_slice(const void *ap, const void *bp) {
+    const SroaSlice *a = *(SroaSlice *const *)ap, *b = *(SroaSlice *const *)bp;
+    return (a->off > b->off) - (a->off < b->off);
+}
+
+/* One-based indices, at most half full. The memory kind determines width. */
+static uint8_t *sroa_slice_slot(uint8_t *table, const SroaSlice *slices, int64_t off, uint8_t mk) {
+    unsigned mask = 2 * SROA_MAX_SLICES - 1;
+    unsigned i = ((uint32_t)off ^ ((uint32_t)off >> 7) ^ (mk * 31u)) & mask;
+    while (table[i]) {
+        const SroaSlice *s = &slices[table[i] - 1];
+        if (s->off == off && s->mk == mk) break;
+        i = (i + 1) & mask;
+    }
+    return &table[i];
+}
+
 /* Resolve `w` to a live OP_STACK_ADDR wire, looking through one OP_COPY.
  * The synthesizer materialises a stack base once and COPYs it per access, so
  * every `a[i]` reaches the memory op as STACK_ADDR -> COPY -> MEM_*; without
@@ -1195,15 +1229,7 @@ static bool pass_sroa(IPCore *core) {
     if (!has_stack_addr) return false;
 
     /* Sort bases ascending so each untainted base owns [bases[b], bases[b+1]). */
-    for (int i = 1; i < n_bases; i++) {
-        int32_t v = bases[i];
-        int j = i - 1;
-        while (j >= 0 && bases[j] > v) {
-            bases[j + 1] = bases[j];
-            j--;
-        }
-        bases[j + 1] = v;
-    }
+    if (n_bases > 1) qsort(bases, n_bases, sizeof(*bases), sroa_compare_base);
 
     /* OP_X86_ASM_STORE writes an inline-asm operand home straight to the
      * frame: it carries the offset in `imm` instead of taking a STACK_ADDR
@@ -1285,18 +1311,8 @@ static bool pass_sroa(IPCore *core) {
         }
     }
 
-    typedef struct {
-        int64_t off;
-        uint8_t width;
-        uint8_t mk;
-        uint8_t is_fp;
-        uint8_t is_f32;
-        uint8_t bad;
-        uint8_t promote;
-        uint16_t slot;
-        uint16_t hits;
-    } SroaSlice;
     SroaSlice slices[SROA_MAX_SLICES];
+    uint8_t slice_index[2 * SROA_MAX_SLICES] = {0};
     int n_slices = 0;
 
     for (uint32_t i = start; i < end; i++) {
@@ -1341,19 +1357,13 @@ static bool pass_sroa(IPCore *core) {
         }
         bool supported = (mk == MEM_I32 || mk == MEM_U32 || mk == MEM_I64 ||
                           mk == MEM_F32 || mk == MEM_F64);
-        int found = -1;
-        for (int s = 0; s < n_slices; s++) {
-            if (slices[s].off == abs_off && slices[s].width == width && slices[s].mk == mk) {
-                found = s;
-                break;
-            }
-        }
-        if (found >= 0) {
-            if (!supported) slices[found].bad = 1;
-            else slices[found].hits++;
+        uint8_t *entry = sroa_slice_slot(slice_index, slices, abs_off, mk);
+        if (*entry) {
+            slices[*entry - 1].hits++;
         } else {
             if (n_slices >= SROA_MAX_SLICES) return false;
             SroaSlice *sl = &slices[n_slices++];
+            *entry = (uint8_t)n_slices;
             sl->off     = abs_off;
             sl->width   = width;
             sl->mk      = mk;
@@ -1407,13 +1417,23 @@ static bool pass_sroa(IPCore *core) {
             }
         }
         if (matches == 1 && obj_tainted[owner]) slices[a].bad = 1;
-        for (int c = a + 1; c < n_slices; c++) {
-            if (slices[a].off < slices[c].off + slices[c].width &&
-                slices[c].off < slices[a].off + slices[a].width) {
-                slices[a].bad = 1;
-                slices[c].bad = 1;
-            }
-        }
+    }
+
+    /* Preserve discovery order for promotion ties. An interval overlapping
+     * any predecessor also overlaps the one reaching furthest right. */
+    SroaSlice *ordered[SROA_MAX_SLICES];
+    bool sorted = true;
+    for (int i = 0; i < n_slices; i++) {
+        ordered[i] = &slices[i];
+        if (i && slices[i - 1].off > slices[i].off) sorted = false;
+    }
+    if (!sorted) qsort(ordered, n_slices, sizeof(*ordered), sroa_compare_slice);
+    SroaSlice *furthest = ordered[0];
+    for (int i = 1; i < n_slices; i++) {
+        SroaSlice *cur = ordered[i];
+        int64_t end_off = furthest->off + furthest->width;
+        if (cur->off < end_off) cur->bad = furthest->bad = 1;
+        if (cur->off + cur->width > end_off) furthest = cur;
     }
 
     /* Promote hottest clean slices, but only into the half of the register pool
@@ -1483,12 +1503,8 @@ static bool pass_sroa(IPCore *core) {
             if (bw != WIRE_NONE) {
                 int64_t abs_off = (int64_t)g_cf.nodes[bw].imm + (int64_t)n.imm;
                 uint8_t mk = MEM_AUX_KIND(n.aux);
-                for (int s = 0; s < n_slices; s++) {
-                    if (slices[s].promote && slices[s].off == abs_off && slices[s].mk == mk) {
-                        match = s;
-                        break;
-                    }
-                }
+                uint8_t entry = *sroa_slice_slot(slice_index, slices, abs_off, mk);
+                if (entry && slices[entry - 1].promote) match = entry - 1;
             }
         }
         if (match >= 0) {
