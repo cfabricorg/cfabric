@@ -755,7 +755,7 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, S
 uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, SwVal receiver, SwVal value, int line);
 uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line);
-void sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *args, unsigned nargs, int line, uint16_t *flat);
+unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f, SwVal *args, unsigned nargs, int line, uint16_t *flat);
 uint16_t sw_actor_roundtrip(SwiftParser *p, uint32_t mbox_off, int method_id, const uint16_t *flat, unsigned nargs, int line);
 void sw_actor_send_method(SwiftParser *p, SwActor *ac, int method_id, uint16_t handle, const uint16_t *flat, unsigned nargs, uint16_t token, int line);
 SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line);
@@ -891,7 +891,6 @@ void sw_resolve_protocols(SwiftParser *p);
 void sw_collect_extensions(SwiftParser *p);
 void sw_extension_def(SwiftParser *p);
 void sw_class_def(SwiftParser *p);
-void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line);
 void sw_actor_def(SwiftParser *p);
 void sw_declare_generic_function(SwiftParser *p, SwToken name, int line);
 void sw_access_modifier(SwiftParser *p);

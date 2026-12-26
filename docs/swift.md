@@ -478,9 +478,10 @@ S2 additions:
 - actors (S5b/S5c/S5d, runtime-first on the Phase G actor layer): `actor Name {
   var field: Type; init(...) { ... }; func method(...) -> Int { ... } }`,
   flattened stored state that persists across messages, actor-isolated fields
-  accessed via `self` inside methods, `init` with optional Int parameters,
-  methods with Int parameters returning Int (or omitting the return), and
-  top-level construction/method calls. Each construction site gets its own
+  accessed via `self` inside methods, and top-level construction and calls.
+  Initializers and methods take `Int` parameters. On native macOS they also
+  accept file URLs, whose immutable path address and length travel together
+  through the mailbox. Methods return `Int` or omit the return. Each construction site gets its own
   hardware instance (up to four per actor declaration and eight total): actor
   values carry the instance id, aliases (`let b = a`) share that instance, and
   each instance has a dedicated mailbox and flattened state slots in the shared
@@ -852,7 +853,7 @@ use the shared return buffer are rejected for RTL pipeline kernels because
 concurrent FSMDs do not share external memory.
 
 Not in the subset: live index-preserving `ArraySlice` views, tuple elements,
-optional aggregate actor fields, actor fields or arrays/non-Int values in actor
+optional aggregate actor fields, array parameters or non-Int results in actor
 methods, rvalue field mutation, `inout` parameters on methods or aggregate
 fields, arrays in actor programs, array element compound assignment, string
 methods beyond the S7e set and Unicode strings, generic methods on actors,

@@ -235,6 +235,45 @@ print(missing == nil)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_actor_urls():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+actor Log {
+    let url: URL
+    let seed: Int
+    init(url: URL, seed: Int) {
+        self.url = url
+        self.seed = seed
+    }
+    func match(_ n: Int, _ other: URL, _ extra: Int) -> Int {
+        if self.url.path == other.path { return self.seed + n + extra }
+        return other.lastPathComponent.utf8.count
+    }
+}
+let base = URL(fileURLWithPath: "/tmp", isDirectory: true)
+let url = base.appendingPathComponent("log")
+let log = Log(url: url, seed: 39)
+let first = await log.match(1, url, 2)
+print(first)
+async let pending = log.match(1, base.appendingPathComponent("other"), 4)
+async let same = log.match(3, url, 4)
+print(await same)
+print(await pending)
+"""
+    expected = "42\n46\n5\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "actor-url"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad in (source.replace("url: url,", "url: 1,"), source.replace("1, url, 2", "1, 0, 2")):
+        r = compiler("--lang=swift", "-e", bad)
+        assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_file_urls():
     if sys.platform != "darwin":
         return
@@ -1930,6 +1969,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_value_arrays()
     check_file_handles()
+    check_actor_urls()
     check_file_urls()
     check_uuid_sets()
     check_string_sets()

@@ -977,17 +977,21 @@ uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line) {
 
 
 
-void sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
+unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                                   SwVal *args, unsigned nargs, int line,
                                   uint16_t *flat) {
     int expected = f ? f->nparams : 0;
     if ((int)nargs != expected)
         sw_die(line, "actor '%s' method expects %d arguments, got %u",
                ac->name, expected, nargs);
+    unsigned words = 0;
     for (unsigned i = 0; i < nargs; i++) {
-        SwVal a = sw_convert(p, args[i], SW_TYPE_INT, line);
-        flat[i] = sw_int_wire(p, a, "actor argument", line);
+        SwVal a = sw_convert(p, args[i], f->ptypes[i], line);
+        if (a.n != sw_type_nvals(p, f->ptypes[i]) || words + a.n > MAX_CALL_ARGS)
+            sw_die(line, "invalid actor argument width");
+        for (int j = 0; j < a.n; j++) flat[words++] = a.w[j];
     }
+    return words;
 }
 
 
@@ -1037,9 +1041,9 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
     SwFunc *init = ac->has_init ? &ac->init : NULL;
-    uint16_t flat[64];
-    sw_actor_prepare_args(p, ac, init, args, nargs, line, flat);
-    (void)sw_actor_roundtrip(p, mbox, 0, flat, nargs, line);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned words = sw_actor_prepare_args(p, ac, init, args, nargs, line, flat);
+    (void)sw_actor_roundtrip(p, mbox, 0, flat, words, line);
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = ac->type_id;
@@ -1059,13 +1063,13 @@ SwVal sw_actor_call_method(SwiftParser *p, SwActor *ac, SwFunc *m,
     SwVal args[64];
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, line);
-    uint16_t flat[64];
-    sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, line, flat);
     uint16_t handle = sw_actor_norm(receiver.w[0], 64, false);
     if (ac->ninstances == 0)
         sw_die(line, "actor '%s' has no constructed instances", ac->name);
     uint16_t token = sw_actor_next_token(p);
-    sw_actor_send_method(p, ac, mi + 1, handle, flat, nargs, token, line);
+    sw_actor_send_method(p, ac, mi + 1, handle, flat, words, token, line);
     uint16_t ret = sw_actor_await_token(p, token, line);
     SwVal out;
     memset(&out, 0, sizeof(out));

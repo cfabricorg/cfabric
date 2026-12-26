@@ -870,8 +870,8 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
     unsigned nargs = 0;
     sw_parse_call_args(p, args, &nargs, mline);
     SwFunc *m = &ac->methods[mi];
-    uint16_t flat[64];
-    sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
+    uint16_t flat[MAX_CALL_ARGS];
+    unsigned words = sw_actor_prepare_args(p, ac, m, args, nargs, mline, flat);
     if (p->lex.t.kind == SW_SYM) {
         const char *tail = p->lex.t.text;
         if (!strcmp(tail, ".") || !strcmp(tail, "+") || !strcmp(tail, "-") ||
@@ -895,7 +895,7 @@ void sw_async_let_stmt(SwiftParser *p, int line) {
     uint16_t token = sw_actor_next_token(p);
     sw_write_slot(p->pending_token_slot[sid], token);
     uint16_t handle = sw_actor_norm(sw_read_slot(rv->slots[0]), 64, false);
-    sw_actor_send_method(p, ac, mi + 1, handle, flat, nargs, token, mline);
+    sw_actor_send_method(p, ac, mi + 1, handle, flat, words, token, mline);
     (void)sw_accept_sym(p, ";");
     SwVar *v = &p->vars[p->var_count++];
     memset(v, 0, sizeof(*v));

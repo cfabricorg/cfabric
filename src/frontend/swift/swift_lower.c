@@ -1244,10 +1244,12 @@ void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
         memset(v, 0, sizeof(*v));
         snprintf(v->name, sizeof(v->name), "%s", f->pnames[i]);
         v->type = f->ptypes[i];
-        v->n = 1;
-        v->slots[0] = sw_new_slot(core);
-        uint16_t arg = sw_actor_recv_int(p, inst->mbox_off, line);
-        sw_write_slot(v->slots[0], arg);
+        v->n = sw_type_nvals(p, v->type);
+        for (int j = 0; j < v->n; j++) {
+            v->slots[j] = sw_new_slot(core);
+            uint16_t arg = sw_actor_recv_int(p, inst->mbox_off, line);
+            sw_write_slot(v->slots[j], arg);
+        }
     }
     if (f) sw_block(p);
     sw_write_slot(p->actor_ret_slot, sw_const(0));

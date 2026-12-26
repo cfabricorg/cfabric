@@ -2139,11 +2139,14 @@ void sw_class_def(SwiftParser *p) {
 
 
 
-void sw_actor_check_sig(SwActor *ac, const char *kind, SwFunc *f, int line) {
-    for (int i = 0; i < f->nparams; i++)
-        if (f->ptypes[i] != SW_TYPE_INT)
-            sw_die(line, "actor '%s' %s parameters must be Int in the S5b subset",
-                   ac->name, kind);
+static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, SwFunc *f, int line) {
+    for (int i = 0; i < f->nparams; i++) {
+        if (f->ptypes[i] == SW_TYPE_INT) continue;
+        /* Native actors share the immutable path arena with the caller. */
+        if (p->types[f->ptypes[i]].kind == SW_T_URL && !(g_cf.cli_flags & CLI_VERILOG))
+            continue;
+        sw_die(line, "actor '%s' %s parameters must be Int or native file URLs", ac->name, kind);
+    }
     if (f->ret_type != SW_TYPE_INT)
         sw_die(line, "actor '%s' %s return type must be Int in the S5b subset",
                ac->name, kind);
@@ -2234,7 +2237,7 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(iline, "actor init cannot declare a return type");
             ac->has_init = 1;
             sw_store_callable(&ac->init, "init", 0, params, ptypes, nparams, 0, flat);
-            sw_actor_check_sig(ac, "init", &ac->init, iline);
+            sw_actor_check_sig(p, ac, "init", &ac->init, iline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
             ac->init.body_pos = body.pos;
             ac->init.body_line = body.line;
@@ -2260,7 +2263,7 @@ void sw_actor_def(SwiftParser *p) {
             int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
             SwFunc *m = &ac->methods[ac->nmethods++];
             sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
-            sw_actor_check_sig(ac, "method", m, mline);
+            sw_actor_check_sig(p, ac, "method", m, mline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
             m->body_pos = body.pos;
             m->body_line = body.line;
