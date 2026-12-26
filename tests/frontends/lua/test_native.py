@@ -8,6 +8,52 @@ ROOT = Path(__file__).resolve().parents[3]
 CF = ROOT / "cfabric"
 ORACLE = shutil.which("luajit")
 CASES = {
+    "memo_ranges": ("""
+        local function tree(n)
+            if n < 60 then return n end
+            return tree(n-1) + tree(n-2)
+        end
+        print(tree(64), tree(61.5), tree(-1))
+    """, "762\t177.5\t-1\n"),
+    "memo_effects": ("""
+        local count = 0
+        local function visit(n)
+            count = count + 1
+            if n <= 1 then return 1 end
+            return visit(n-1) + visit(n-2)
+        end
+        print(visit(7), count)
+    """, "21\t41\n"),
+    "memo_isolation": ("""
+        local function a(n)
+            if n < 2 then return 1 end
+            return a(n-1) + a(n-2)
+        end
+        local function b(n)
+            if n < 2 then return 2 end
+            return b(n-1) + b(n-2)
+        end
+        print(a(10), b(10), a(10))
+    """, "89\t178\t89\n"),
+    "short_circuit": ("""
+        local count = 0
+        local function tick()
+            count = count + 1
+            return true
+        end
+        if false and tick() or nil and tick() or 0 and tick() then print(count) end
+        while count < 3 and tick() or false do end
+        repeat count = count - 1 until count == 0 or false and tick()
+        print(count)
+    """, "1\n0\n"),
+    "nested_table": ("""
+        local a = {1,2,3,4}
+        for j = 1,3 do
+            for i = 1,#a do a[i] = a[i] * 2 + i end
+            for i = 1,#a do i = 2 a[i] = a[i] + 1 end
+        end
+        print(a[1],a[2],a[3],a[4])
+    """, "15\t58\t45\t60\n"),
     "counter": ((ROOT / "examples/lua/counter.lua").read_text(), "2\t5\t5\n"),
     "captures": ("""
         offset = 2

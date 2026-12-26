@@ -110,6 +110,7 @@ static Local *lookup(Parser *p, CfStr s) {
                     return l;
                 if (p->core && !l->shared)
                     fail("inconsistent captured binding");
+                p->fn->effects = true;
                 l->shared = true;
                 return l;
             }
@@ -157,6 +158,7 @@ static Value call(Parser *p, int code, int id, Kind result, Value *args, int n, 
     return val(result, w);
 }
 static Value external(Parser *p, const char *s, Kind result, Value *args, int n) {
+    p->fn->effects = true;
     if (!p->core)
         return val(result, 0);
     bool va = !strcmp(s, "printf");
@@ -185,6 +187,7 @@ static Value external(Parser *p, const char *s, Kind result, Value *args, int n)
 }
 
 static void print_values(Parser *p, Value *a, int n, bool newline) {
+    p->fn->effects = true;
     if (!p->core)
         return;
     if (newline && (!n || (n == 1 && a[0].k == STR))) {

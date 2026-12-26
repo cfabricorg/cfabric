@@ -61,3 +61,19 @@ print(rotate(3))
 
 `--lang=luajit` is an alias for the native source frontend. LuaJIT bytecode,
 FFI and JIT control APIs are outside this subset.
+
+## Performance
+
+Conditions branch directly on short-circuit operands. Small straight-line
+inner loops over tables can be unrolled for up to 16 iterations. Assigning
+to the index disables the transformation.
+
+On native ARM64 and x86-64, a pure numeric function with one argument
+and multiple self-calls in a return expression can reuse results for
+integer arguments 1 through 63. A fresh 576-byte stack cache is shared
+only within one call tree. Captures, I/O, other function calls and table
+construction disable caching. Both caching and loop unrolling are disabled
+by `--density`, `-O0` and debug builds.
+
+Run `python3 bench/lua/compare.py results.csv` with Lua, luac and LuaJIT
+on PATH to measure fresh processes. Timings include process startup.

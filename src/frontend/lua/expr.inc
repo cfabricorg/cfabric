@@ -242,6 +242,7 @@ static Value application(Parser *p, CfStr s, bool statement) {
 
 /* Dense tables have fixed extent and never escape their stack frame. */
 static Value table(Parser *p) {
+    p->fn->effects = true;
     /* Assign the offset after lowering all elements. A call in an
      * initializer may itself allocate a temporary table. */
     Value a = val(ARRAY, node(p, OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, 0));
@@ -273,6 +274,8 @@ static uint16_t index_wire(Parser *p, Value a) {
         if (next.tok == ']') {
             p->c = next;
             lex(&p->c);
+            if (l->iteration)
+                return integer(p, l->iteration - 1).w;
             return node(p, OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, l->index);
         }
     }

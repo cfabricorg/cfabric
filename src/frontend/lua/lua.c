@@ -24,6 +24,7 @@ typedef struct {
     unsigned slot, len;
     bool shared, global;
     unsigned limit; /* Proven index interval [1, limit], if nonzero. */
+    unsigned iteration; /* One-based constant in a fully unrolled loop. */
     uint16_t index; /* Zero-based integer slot for this iteration. */
 } Local;
 typedef struct {
@@ -35,13 +36,16 @@ typedef struct {
     Definition *def;
     Kind types[ARGS], result;
     unsigned lengths[ARGS]; /* Array bounds are part of the specialization. */
-    unsigned id;
+    unsigned id, self_calls;
+    bool branching, effects, memo;
 } Instance;
 typedef struct {
     Cursor c;
     Instance *fn;
     IPCore *core; /* NULL while inferring */
     Local vars[VARIABLES];
+    Local cache, key;
+    unsigned scratch_end;
     int count, depth, blocks, break_to;
 } Parser;
 static struct {
@@ -82,6 +86,7 @@ static Value invoke(Parser *p, Definition *def, Value *args, int n);
 #include "ir.inc"
 
 #include "expr.inc"
+#include "memo.inc"
 #include "stmt.inc"
 
 /* Cache by concrete signature. Install before descending for recursion. */
@@ -103,8 +108,7 @@ static Value invoke(Parser *p, Definition *def, Value *args, int n) {
         if (p->core || i == FUNCTIONS || unit.depth >= 32)
             fail("function specialization limit reached");
         Instance *f = &unit.inst[unit.ninst++];
-        f->def = def;
-        f->id = i;
+        *f = (Instance){.def = def, .id = i};
         for (int j = 0; j < n; j++) {
             f->lengths[j] = args[j].len;
             f->types[j] = args[j].k;
@@ -116,6 +120,15 @@ static Value invoke(Parser *p, Definition *def, Value *args, int n) {
     Instance *f = &unit.inst[i];
     if (!f->result)
         fail("recursive function needs a base return before recursion");
+    if (!p->core) {
+        if (p->fn == f)
+            f->self_calls++;
+        else
+            p->fn->effects = true;
+    } else if (f->memo) {
+        Value actual[] = {args[0], memo_argument(p, f)};
+        return call(p, OP_CORE_CALL, i, NUM, actual, 2, false);
+    }
     return call(p, OP_CORE_CALL, i, f->result, args, n, false);
 }
 
@@ -129,6 +142,8 @@ static void lower(Instance *fn, IPCore *core) {
         bind(p, d->params[i], fn->types[i], fn->lengths[i]);
     if (core && !fn->id)
         allocate_captures(p);
+    if (core && fn->memo)
+        memo_enter(p);
     bool returns = block(p);
     if (fn->id) {
         need(p, END, "end");
@@ -151,14 +166,16 @@ void lua_compile_pipeline(const char *source, const char *path) {
     cf_micro_diag_set_source("Lua", path, source);
     cf_reset_ir();
     g_cf.str_used = 0;
-    memset(&unit, 0, sizeof unit);
+    /* Each appended entry is fully initialized. Avoid touching all 256
+     * definition and specialization records for a one-function script. */
+    unit.depth = unit.binding_count = unit.writes = 0;
     Cursor c = {.next = source, .line_start = source, .line = 1};
     if (*source == '#')
         while (*c.next && *c.next != '\n')
             c.next++;
     lex(&c);
     unit.ndefs = unit.ninst = 1;
-    unit.defs[0].body = c;
+    unit.defs[0] = (Definition){.body = c};
     unit.inst[0] = (Instance){.def = &unit.defs[0], .result = INT};
     lower(&unit.inst[0], NULL);
     int64_t parsed = cf_now_ns();
@@ -173,10 +190,11 @@ void lua_compile_pipeline(const char *source, const char *path) {
         core->is_defined = true;
         core->is_static = i != 0;
         core->ret_type = i ? abi(f->result) : (CType){.base = TY_I32};
-        core->num_params = f->def->count;
+        f->memo = memo_candidate(f);
+        core->num_params = f->def->count + f->memo;
         core->param_offset = cf_reserve_param_types(core->num_params);
-        for (int j = 0; j < f->def->count; j++)
-            g_cf.param_types[core->param_offset + j] = abi(f->types[j]);
+        for (int j = 0; j < core->num_params; j++)
+            g_cf.param_types[core->param_offset + j] = abi(j == f->def->count ? INT : f->types[j]);
     }
     g_cf.main_core_id = 0;
     for (int i = 0; i < unit.ninst; i++)

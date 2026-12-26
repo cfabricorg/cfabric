@@ -102,14 +102,48 @@ static void assignment(Parser *p, bool local) {
         write_local(p, l, values[i]);
     }
 }
+/* A condition consumes truthiness, never the value of an and/or chain.
+ * Branch directly and leave parentheses to the ordinary expression parser. */
+static void guard(Parser *p, int failed) {
+    int passed = -1;
+    for (;;) {
+        int next = -1;
+        Value v = truth(p, expr(p, 3));
+        while (take(p, AND)) {
+            if (next < 0)
+                next = label(p);
+            branch(p, OP_BRZ, v.w, next);
+            v = truth(p, expr(p, 3));
+        }
+        if (!take(p, OR)) {
+            if (next < 0) {
+                branch(p, OP_BRZ, v.w, failed);
+            } else {
+                if (passed < 0)
+                    passed = label(p);
+                branch(p, OP_BRNZ, v.w, passed);
+                mark(p, next);
+                jump(p, failed);
+            }
+            if (passed >= 0)
+                mark(p, passed);
+            return;
+        }
+        if (passed < 0)
+            passed = label(p);
+        branch(p, OP_BRNZ, v.w, passed);
+        if (next >= 0)
+            mark(p, next);
+    }
+}
+
 static bool conditional(Parser *p) {
     int done = label(p);
     bool returns = true;
     do {
-        Value cond = truth(p, expr(p, 1));
-        need(p, THEN, "then");
         int next = label(p);
-        branch(p, OP_BRZ, cond.w, next);
+        guard(p, next);
+        need(p, THEN, "then");
         bool arm = block(p);
         if (!arm) {
             returns = false;
@@ -133,6 +167,22 @@ static bool unmodified(CfStr s) {
             return false;
     return true;
 }
+/* Limit code growth to short, straight-line inner loops. Replaying a cursor
+ * preserves statement order, including loads after potentially aliasing stores. */
+static bool small_body(Cursor c, int trips) {
+    bool indexed = false;
+    for (int cost = 0; cost * trips <= 320; cost++, lex(&c)) {
+        switch (c.tok) {
+        case END: return indexed;
+        case '[': indexed = true; break;
+        case NAME: case NUMBER: case ']': case '=': case '+': case '-':
+        case '*': case '/': case ';': case ',': break;
+        default: return false;
+        }
+    }
+    return false;
+}
+
 static void loop(Parser *p, int t) {
     int prev = p->break_to, start = label(p), done = label(p);
     int count = p->count;
@@ -172,6 +222,23 @@ static void loop(Parser *p, int t) {
         double lo, hi = 0, inc;
         bool bounded = known_number(p, first, &lo) && lo == 1 && known_number(p, step, &inc) &&
                        inc == 1 && known_number(p, last, &hi) && hi >= 0 && hi <= INT32_MAX && (int)hi == hi;
+        if (bounded && hi > 0 && hi <= 16 && prev >= 0 && !item.len &&
+            !g_cf.cli_no_opt && !(g_cf.cli_flags & CLI_DENSITY) && !CF_DEBUG &&
+            unmodified(s) && small_body(p->c, (int)hi)) {
+            Cursor body = p->c;
+            Local *var = bind(p, s, NUM, 0);
+            for (int n = 1; n <= (int)hi; n++) {
+                p->c = body;
+                var->iteration = n;
+                var->limit = (unsigned)hi;
+                write_local(p, var, number(p, n));
+                block(p);
+                need(p, END, "end");
+            }
+            p->break_to = prev;
+            p->count = count;
+            return;
+        }
         Kind kind = bounded ? INT : NUM;
         Local counter = {.k = kind, .slot = slot(p, kind)};
         write_local(p, &counter, bounded ? integer(p, 0) : first);
@@ -210,9 +277,8 @@ static void loop(Parser *p, int t) {
         jump(p, start);
     } else if (t == WHILE) {
         mark(p, start);
-        Value cond = truth(p, expr(p, 1));
+        guard(p, done);
         need(p, DO, "do");
-        branch(p, OP_BRZ, cond.w, done);
         block(p);
         need(p, END, "end");
         jump(p, start);
@@ -220,8 +286,7 @@ static void loop(Parser *p, int t) {
         mark(p, start);
         block(p);
         need(p, UNTIL, "until");
-        Value cond = truth(p, expr(p, 1));
-        branch(p, OP_BRZ, cond.w, start);
+        guard(p, start);
     }
     mark(p, done);
     p->break_to = prev;
@@ -238,6 +303,8 @@ static void ret(Parser *p, Value v) {
             fail("inconsistent return types");
         p->fn->result = v.k;
     }
+    if (p->core && p->fn->memo)
+        memo_save(p, v);
     node(p, OP_RET, flags(v.k), 0, v.w, WIRE_NONE, 0);
 }
 static bool block(Parser *p) {
@@ -270,7 +337,11 @@ static bool block(Parser *p) {
                 fail("break outside loop");
             jump(p, p->break_to);
         } else if (take(p, RETURN)) {
+            unsigned before = p->fn->self_calls;
             Value v = terminator(p->c.tok) || p->c.tok == ';' ? constant(p, NIL, 0) : expr(p, 1);
+            /* Separate tail calls in distinct arms need no cache. */
+            if (p->fn->self_calls - before >= 2)
+                p->fn->branching = true;
             ret(p, v);
             returns = true;
             take(p, ';');
