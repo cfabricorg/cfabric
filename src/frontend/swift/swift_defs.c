@@ -1247,7 +1247,15 @@ static void sw_resolve_functions(SwiftParser *p) {
         unsigned nparams = 0;
         p->inout_allowed = 1;
         f->flat_arity = sw_signature(p, f->pnames, f->ptypes, &nparams, &f->ret_type,
-                                     sig.line, &f->nil_defaults, NULL);
+                                     sig.line, &f->nil_defaults, p->function_labels[i]);
+        for (unsigned j = 0; j < i; j++) {
+            SwFunc *other = &p->funcs[j];
+            if (strcmp(other->name, f->name) || other->nparams != (int)nparams) continue;
+            unsigned k = 0;
+            while (k < nparams && f->ptypes[k] == other->ptypes[k] &&
+                   !strcmp(p->function_labels[i][k], p->function_labels[j][k])) k++;
+            if (k == nparams) sw_die(sig.line, "duplicate function '%s'", f->name);
+        }
         f->nparams = (int)nparams;
         f->inout_mask = p->sig_inout_mask;
         f->has_result = p->sig_has_result;
@@ -2144,7 +2152,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* func */
     SwToken name = sw_function_name(p, owner);
-    if (sw_func(p, name.text) || sw_generic(p, name.text))
+    if ((!owner && sw_func(p, name.text)) || sw_generic(p, name.text))
         sw_die(line, "duplicate function '%s'", name.text);
     sw_next(&p->lex);
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<")) {
@@ -2160,6 +2168,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
     f->core = g_cf.core_count++;
     if (name.kind == SW_SYM) p->struct_scope->equality_core = f->core;
     p->function_signatures[p->func_count] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    p->function_param_pos[p->func_count] = p->lex.pos;
     p->function_scopes[p->func_count++] = p->struct_scope;
     sw_expect_sym(p, "(");
     while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
@@ -2262,13 +2271,20 @@ void sw_function(SwiftParser *p, const char *owner) {
         (void)sw_accept_sym(p, ";");
         return;
     }
-    SwFunc *f = sw_func(p, name.text);
+    /* Match each body by the position of its opening parameter list. */
+    SwFunc *f = NULL;
+    for (unsigned i = 0; i < p->func_count; i++)
+        if (p->function_param_pos[i] == p->lex.pos) { f = &p->funcs[i]; break; }
     if (!f) sw_die(line, "undeclared function '%s'", name.text);
     SwSave body = p->function_signatures[f - p->funcs];
     p->lex.pos = body.pos;
     p->lex.line = body.line;
     p->lex.t = body.t;
-    sw_emit_free_function_body(p, name.text, name.text, f->core, f->pnames, f->ptypes,
+    char core_name[64];
+    snprintf(core_name, sizeof(core_name), "%s", name.text);
+    if (sw_func(p, name.text) != f)
+        snprintf(core_name, sizeof(core_name), "sw_%u_%.32s", f->core, name.text);
+    sw_emit_free_function_body(p, name.text, core_name, f->core, f->pnames, f->ptypes,
                                f->nparams, f->ret_type, f->flat_arity, f->inout_mask,
                                f->has_result, line, NULL);
 }

@@ -433,6 +433,8 @@ typedef struct {
     SwStruct *struct_scope;
     SwFunc funcs[SW_MAX_FUNCS];
     SwSave function_signatures[SW_MAX_FUNCS];
+    int function_param_pos[SW_MAX_FUNCS];
+    char function_labels[SW_MAX_FUNCS][16][48];
     SwStruct *function_scopes[SW_MAX_FUNCS];
     unsigned func_count;
     SwGeneric generics[SW_MAX_GENERICS];

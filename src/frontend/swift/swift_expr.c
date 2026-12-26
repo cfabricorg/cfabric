@@ -263,15 +263,17 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
                                 SwVal *args, unsigned n, char labels[16][48], int line) {
     SwFunc *best = NULL;
     int score = 0, tied = 0, candidates = 0;
-    for (int i = 0; i < sd->nmethods; i++) {
-        SwFunc *m = &sd->methods[i];
+    int count = sd ? sd->nmethods : (int)p->func_count;
+    for (int i = 0; i < count; i++) {
+        SwFunc *m = sd ? &sd->methods[i] : &p->funcs[i];
         if (strcmp(first->name, m->name)) continue;
+        char (*expected)[48] = sd ? sd->method_labels[i] : p->function_labels[i];
         candidates++;
         if (n > (unsigned)m->nparams || n + m->nil_defaults < (unsigned)m->nparams) continue;
         int cost = m->nparams - (int)n;
         unsigned j = 0;
         for (; j < n; j++) {
-            if (strcmp(labels[j], sd->method_labels[i][j])) break;
+            if (strcmp(labels[j], expected[j])) break;
             int want = m->ptypes[j], have = args[j].type;
             if (want == have) continue;
             if (sw_is_optional(p, want) && (have == SW_TYPE_NIL || p->types[want].inner == have))
@@ -290,9 +292,20 @@ static SwFunc *sw_select_method(SwiftParser *p, SwStruct *sd, SwFunc *first,
         } else if (cost == score) tied = 1;
     }
     if (candidates == 1) return first;
+    if (!sd && (!best || tied))
+        sw_die(line, "%s overload for '%s'", tied ? "ambiguous" : "no matching", first->name);
     if (!best || tied) sw_die(line, "%s overload for '%s.%s'",
                                tied ? "ambiguous" : "no matching", sd->name, first->name);
     return best;
+}
+
+static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
+    SwVal args[16];
+    char labels[16][48];
+    unsigned n = 0;
+    sw_labeled_args(p, args, &n, line, labels);
+    if (strchr(f->name, '.')) f = sw_select_method(p, NULL, f, args, n, labels, line);
+    return sw_call(p, f, args, n, line);
 }
 
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
@@ -1889,12 +1902,7 @@ SwVal sw_primary(SwiftParser *p) {
                     char qualified[48];
                     sw_static_name(qualified, tok.text, &member);
                     SwFunc *method = sw_func(p, qualified);
-                    if (method) {
-                        SwVal args[64];
-                        unsigned nargs = 0;
-                        sw_parse_call_args(p, args, &nargs, member.line);
-                        return sw_call(p, method, args, nargs, member.line);
-                    }
+                    if (method) return sw_named_call(p, method, member.line);
                 }
                 if (!en) sw_die(line, "unknown static member '%s.%s'", tok.text, member.text);
                 int ci = sw_enum_case_index(p, en, member.text, member.line);
@@ -1996,10 +2004,7 @@ SwVal sw_primary(SwiftParser *p) {
             }
             if (!f) f = sw_func(p, tok.text);
             if (!f) sw_die(tok.line, "unknown function '%s'", tok.text);
-            SwVal args[64];
-            unsigned nargs = 0;
-            sw_parse_call_args(p, args, &nargs, tok.line);
-            return sw_call(p, f, args, nargs, tok.line);
+            return sw_named_call(p, f, tok.line);
         }
         SwVar *plain = sw_find_var(p, tok.text);
         if (!plain) {

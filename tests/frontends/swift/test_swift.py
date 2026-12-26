@@ -461,6 +461,30 @@ print(job ?? -1)
     assert r.returncode != 0 and "Never continuation" in r.stderr, r.stderr
 
 
+def check_static_overloads():
+    source = r"""enum Policy {
+    static func select(in n: Int) -> Int {
+        return select(in: n, extra: true)
+    }
+    static func select(in n: Int, extra: Bool) -> Int {
+        return extra ? n + 1 : n
+    }
+    static func select(in b: Bool) -> Int { return b ? 10 : 20 }
+    static func select(from n: Int) -> Int { return n * 2 }
+}
+print(Policy.select(in: 4))
+print(Policy.select(in: 4, extra: false))
+print(Policy.select(in: true))
+print(Policy.select(from: 4))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == '5\n4\n10\n8\n', (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "print(Policy.select(other: 2))")
+    assert r.returncode != 0 and "no matching overload" in r.stderr, r.stderr
+    duplicate = "enum E { static func f(_ a: Int) -> Int { return a } static func f(_ b: Int) -> Int { return b } }"
+    r = compiler("--lang=swift", "-e", duplicate)
+    assert r.returncode != 0 and "duplicate function" in r.stderr, r.stderr
+
 def check_double_arithmetic():
     source = """enum Policy {
     static let minimumShare = 0.3
@@ -1542,6 +1566,7 @@ def run_fast_tier(s2_cases):
     check_dictionary_layout()
     check_dictionaries()
     check_unicode_strings()
+    check_static_overloads()
     check_double_arithmetic()
     check_multiline_strings()
     check_json_encoder()
