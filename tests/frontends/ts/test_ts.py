@@ -4394,6 +4394,14 @@ alive 0
 
 
 def test_module_variables():
+    callbacks = """
+        type Identity = <T>(value: T) => T;
+        const id: Identity = <T>(value: T) => value;
+        const make = (n: number): ((x: number) => number) => (x) => x + n;
+        console.log(make(3)(4), id("hi"));
+    """
+    run("--parse-only", "--lang=ts", "-e", callbacks)
+    run("--lang=ts", "-e", callbacks, stdout="7 hi\n")
     run("--lang=ts", "-e", """
         type Block = readonly [id: number, tag?: string];
         type Path = [string, ...string[]];

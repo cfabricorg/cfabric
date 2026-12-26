@@ -200,10 +200,12 @@ static bool arrow_head(TsLexer lex) {
             /* A colon here may also belong to a surrounding ternary. */
             if (lex.token.kind == ':') {
                 advance(&lex);
-                unsigned braces = 0, angles = 0, brackets = 0;
+                unsigned braces = 0, angles = 0, brackets = 0, parens = 0;
                 while (lex.token.kind) {
                     int k = lex.token.kind;
-                    if (k == '{') braces++;
+                    if (k == '(') parens++;
+                    else if (parens) parens -= k == ')';
+                    else if (k == '{') braces++;
                     else if (braces) braces -= k == '}';
                     else if (k == '[') brackets++;
                     else if (k == ']' && brackets) brackets--;

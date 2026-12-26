@@ -153,12 +153,26 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
         p->depth--;
         return TS_TYPE_ANY;
     }
+    if (!native_spec && tok.kind == '<') {
+        enter(p);
+        bool syntax = p->syntax_only;
+        p->syntax_only = true;
+        syntax_parameters(p);
+        expect(p, TS_ARROW, "'=>' after generic function parameters");
+        parse_type(p, true, false, false);
+        p->syntax_only = syntax;
+        p->depth--;
+        return TS_TYPE_ANY;
+    }
     if (!native_spec && tok.kind == '(') {
         enter(p);
         TsLexer start = p->lex;
+        /* In a grouped function return type the following arrow belongs
+         * to the enclosing expression, not to the parameter list. */
+        bool grouped = peek_kind(p) == '(';
         skip_type_group(p, '(', ')');
         uint8_t result = TS_TYPE_ANY;
-        if (take(p, TS_ARROW)) {
+        if (!grouped && take(p, TS_ARROW)) {
             /* The callback's own signature is lowered at its declaration.
              * Its annotation may name interfaces declared later in the file. */
             bool syntax = p->syntax_only;
