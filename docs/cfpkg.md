@@ -183,7 +183,8 @@ Common build options:
 - `--lib` — select the library target
 - `-p, --package <name>` — select a workspace member
 - `--workspace` — select all workspace members
-- `--features <list>` / `--no-default-features` / `--all-features`
+- `-f, --features <list>` / `-n, --no-default-features` / `--all-features`
+  Combine the short options as `-nf <list>` to enable features without defaults.
 - `--cfabric <path>`
 
 ### Standalone libraries

@@ -772,6 +772,10 @@ fn main() -> i32 {
         assert res.returncode == 0, res.stderr
         assert res.stdout == "200\n", res.stdout
 
+        for flags in (["-nf", "extra"], ["-n", "-f", "extra"]):
+            res = run(["run", *flags], cwd=tmp)
+            assert res.returncode == 0 and res.stdout == "107\n", res.stderr
+
         res = run(["run", "--no-default-features", "--features", "extra"], cwd=tmp)
         assert res.returncode == 0, res.stderr
         assert res.stdout == "107\n", res.stdout

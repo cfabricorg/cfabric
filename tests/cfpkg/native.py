@@ -183,6 +183,11 @@ int main(void) {
 }
 """)
     run("run", expected=3)
+    run("r", "-f", "trace", expected=7)
+    run("r", "-n", "-f", "trace", expected=4)
+    run("r", "-nf", "trace", expected=4)
+    run("r", "-n", "--", "-nf", "trace")
+    assert "requires a value" in run("b", "-nf", expected=1).stderr
     run("run", "--no-default-features")
     run("run", "--all-features", expected=7)
     run("run", "--no-features=color-mode", expected=1)

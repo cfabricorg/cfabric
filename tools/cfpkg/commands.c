@@ -63,9 +63,10 @@ static const char *const build_help =
     "  --dry-run          Print pending cc commands without building\n"
     "  --explain          Show why cc actions need rebuilding\n"
     "  --compile-commands Write compile_commands.json for cc builds\n"
-    "  --features <list>  Enable comma- or space-separated features\n"
+    "  -f, --features <list>  Enable comma- or space-separated features\n"
     "  --no-features <list>  Disable named features (native cc)\n"
-    "  --no-default-features Disable the default feature set\n"
+    "  -n, --no-default-features Disable the default feature set\n"
+    "  -nf <list>                Combine -n and -f <list>\n"
     "  --all-features     Enable every feature\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n";
@@ -82,9 +83,10 @@ static const char *const run_help =
     "  --bin <name>       Run the named binary target\n"
     "  --lib              Select the library target (cannot be run)\n"
     "  --workspace        Select across all workspace members\n"
-    "  --features <list>  Enable comma- or space-separated features\n"
+    "  -f, --features <list>  Enable comma- or space-separated features\n"
     "  --no-features <list>  Disable named features (native cc)\n"
-    "  --no-default-features Disable the default feature set\n"
+    "  -n, --no-default-features Disable the default feature set\n"
+    "  -nf <list>                Combine -n and -f <list>\n"
     "  --all-features     Enable every feature\n"
     "  --cfabric <path>   Path to the cfabric executable\n"
     "  -h, --help         Show this help\n"
@@ -108,8 +110,9 @@ static const char *const check_help =
     "  --bin <name>            Check only the named binary target\n"
     "  --lib                   Check only the library target\n"
     "  --workspace             Check all workspace members\n"
-    "  --features <list>       Enable comma- or space-separated features\n"
-    "  --no-default-features   Disable the default feature set\n"
+    "  -f, --features <list>       Enable comma- or space-separated features\n"
+    "  -n, --no-default-features   Disable the default feature set\n"
+    "  -nf <list>                Combine -n and -f <list>\n"
     "  --no-features <list>    Disable named features (native cc)\n"
     "  --all-features          Enable every feature\n"
     "  --cfabric <path>        Path to the cfabric executable\n"
@@ -126,8 +129,9 @@ static const char *const test_help =
     "  --bin <name>            Test only the named binary target\n"
     "  --lib                   Test only the library target\n"
     "  --workspace             Test all workspace members\n"
-    "  --features <list>       Enable comma- or space-separated features\n"
-    "  --no-default-features   Disable the default feature set\n"
+    "  -f, --features <list>       Enable comma- or space-separated features\n"
+    "  -n, --no-default-features   Disable the default feature set\n"
+    "  -nf <list>                Combine -n and -f <list>\n"
     "  --no-features <list>    Disable named features (native cc)\n"
     "  --all-features          Enable every feature\n"
     "  --cfabric <path>        Path to the cfabric executable\n"
@@ -653,7 +657,7 @@ static int parse_build_options(int argc, char **argv, int run_mode,
             opts->root = arg + 7;
             continue;
         }
-        if (!strcmp(arg, "--no-default-features")) {
+        if (!strcmp(arg, "--no-default-features") || !strcmp(arg, "-n")) {
             opts->no_default_features = 1;
             continue;
         }
@@ -671,7 +675,8 @@ static int parse_build_options(int argc, char **argv, int run_mode,
             opts->feature_args[opts->feature_arg_count++] = arg + 11;
             continue;
         }
-        if (!strcmp(arg, "--features")) {
+        if (!strcmp(arg, "--features") || !strcmp(arg, "-f") || !strcmp(arg, "-nf")) {
+            if (!strcmp(arg, "-nf")) opts->no_default_features = 1;
             if (i + 1 >= argc)
                 return option_error(error, error_size,
                                     "--features requires a value");
@@ -5811,8 +5816,9 @@ static void tree_help(FILE *out) {
           "  -p, --package <name>      Show the named workspace member\n"
           "  --workspace               Show every workspace member\n"
           "  --depth <n>               Limit tree display depth\n"
-          "  --features <list>         Enable comma- or space-separated features\n"
-          "  --no-default-features     Disable the default feature set\n"
+          "  -f, --features <list>         Enable comma- or space-separated features\n"
+          "  -n, --no-default-features     Disable the default feature set\n"
+          "  -nf <list>                Combine -n and -f <list>\n"
           "  --all-features            Enable every feature\n"
           "  -h, --help                Show this help\n", out);
 }
@@ -5972,7 +5978,7 @@ int cfpkg_cmd_tree(int argc, char **argv) {
             max_depth = (int)value;
             continue;
         }
-        if (!strcmp(arg, "--no-default-features")) {
+        if (!strcmp(arg, "--no-default-features") || !strcmp(arg, "-n")) {
             opts.no_default_features = 1;
             continue;
         }
@@ -5980,7 +5986,8 @@ int cfpkg_cmd_tree(int argc, char **argv) {
             opts.all_features = 1;
             continue;
         }
-        if (!strcmp(arg, "--features")) {
+        if (!strcmp(arg, "--features") || !strcmp(arg, "-f") || !strcmp(arg, "-nf")) {
+            if (!strcmp(arg, "-nf")) opts.no_default_features = 1;
             if (i + 1 >= argc) {
                 errorf("--features requires a value");
                 return 2;
@@ -6882,8 +6889,9 @@ static void add_help(FILE *out) {
           "  --path <path>             Path to the local dependency package\n"
           "  --dev                     Add to [dev-dependencies]\n"
           "  --optional                Mark the dependency optional\n"
-          "  --no-default-features     Disable dependency default features\n"
-          "  --features <list>         Enable dependency features\n"
+          "  -n, --no-default-features     Disable dependency default features\n"
+          "  -nf <list>                Combine -n and -f <list>\n"
+          "  -f, --features <list>         Enable dependency features\n"
           "  --package <name>          Real package name for a renamed dependency\n"
           "  -h, --help                Show this help\n", out);
 }
@@ -7141,7 +7149,7 @@ int cfpkg_cmd_add(int argc, char **argv) {
             optional = 1;
             continue;
         }
-        if (!strcmp(arg, "--no-default-features")) {
+        if (!strcmp(arg, "--no-default-features") || !strcmp(arg, "-n")) {
             no_default = 1;
             continue;
         }
@@ -7157,7 +7165,8 @@ int cfpkg_cmd_add(int argc, char **argv) {
             package_real = arg + 10;
             continue;
         }
-        if (!strcmp(arg, "--features")) {
+        if (!strcmp(arg, "--features") || !strcmp(arg, "-f") || !strcmp(arg, "-nf")) {
+            if (!strcmp(arg, "-nf")) no_default = 1;
             if (i + 1 >= argc) {
                 errorf("--features requires a value");
                 return 2;
@@ -8080,8 +8089,9 @@ static void install_help(FILE *out) {
           "  --profile <name>        Profile to build (default: release)\n"
           "  -r, --release           Shorthand for --profile release\n"
           "  --target <name>         Build target (default: host)\n"
-          "  --features <list>       Enable comma- or space-separated features\n"
-          "  --no-default-features   Disable the default feature set\n"
+          "  -f, --features <list>       Enable comma- or space-separated features\n"
+          "  -n, --no-default-features   Disable the default feature set\n"
+          "  -nf <list>                Combine -n and -f <list>\n"
           "  --no-features <list>    Disable named features (native cc)\n"
           "  --all-features          Enable every feature\n"
           "  --cfabric <path>        Path to the cfabric executable\n"

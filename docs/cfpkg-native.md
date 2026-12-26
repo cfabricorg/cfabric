@@ -104,10 +104,13 @@ groups = ["term"]
 ```
 
 ```sh
-cfpkg build --features trace
-cfpkg run --no-default-features --features trace
+cfpkg build -f trace
+cfpkg run -nf trace
 cfpkg test --all-features --no-features terminal
 ```
+
+Use `-f` for `--features` and `-n` for `--no-default-features`.
+You can combine them as `-nf trace` or write `-n -f trace`.
 
 The first command builds both features. The second builds only tracing.
 The third skips the terminal source and library even though `full` includes

@@ -806,13 +806,15 @@ int cfpkg_native(int argc, char **argv, const char *command) {
         }
         if (same(s, "--release") || same(s, "-r"))
             profile_name = "release";
-        else if (same(s, "--no-default-features"))
+        else if (same(s, "--no-default-features") || same(s, "-n"))
             defaults = 0;
         else if (same(s, "--all-features"))
             all = 1;
-        else if (same(s, "--features") || same(s, "--no-features")) {
+        else if (same(s, "--features") || same(s, "--no-features") ||
+                 same(s, "-f") || same(s, "-nf")) {
+            if (same(s, "-nf")) defaults = 0;
             if (++i == argc || *argv[i] == '-') die("%s requires a value", s);
-            feature_args(same(s, "--features") ? &requested : &disabled, argv[i]);
+            feature_args(same(s, "--no-features") ? &disabled : &requested, argv[i]);
         } else if (!strncmp(s, "--features=", 11))
             feature_args(&requested, s + 11);
         else if (!strncmp(s, "--no-features=", 14))
