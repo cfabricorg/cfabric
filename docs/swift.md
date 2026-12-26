@@ -13,6 +13,15 @@ cfabric --lang=swift -e 'var i = 0; var s = 0; while i < 10 { s = s + i; i = i +
 cfabric --verilog --tb --lang=swift -e 'func fact(_ n: Int) -> Int { if n < 2 { return 1 }; return n * fact(n - 1) }; print(fact(10))'
 ```
 
+## Multiple Swift sources
+
+Pass consecutive Swift paths in declaration order, for example
+`./cfabric -o app Index.swift main.swift`. The driver reads up to 256 files
+(4 MiB combined) into one compilation unit. Types must precede their uses.
+Diagnostics identify the original path and line. Use `--` before program
+arguments that end in `.swift`. This mode shares a single visibility scope
+and entry point. It does not produce a Swift module for Apple tools.
+
 ## macOS frameworks and C calls
 
 The [dice example](../examples/swift/dice.swift) uses the same source with

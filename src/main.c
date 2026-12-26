@@ -3271,8 +3271,8 @@ static int run_cli(int argc, char **argv) {
     const char *out_path  = NULL;
     int prog_arg_start    = argc;
     char *link_inputs[256];
-    const char *vala_inputs[256];
-    int vala_input_count = 0;
+    const char *group_inputs[256];
+    int group_count = 0;
     char **native_inputs = NULL;
     int   native_count = 0;
     const char *dependency_target = NULL;
@@ -3340,22 +3340,25 @@ static int run_cli(int argc, char **argv) {
             continue;
         }
         if (input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE) &&
-            input_language(input_arg) == CF_LANG_VALA && a[0] != '-' &&
-            source_suffix(a, ".vala")) {
-            if (!vala_input_count) vala_inputs[vala_input_count++] = input_arg;
-            if (vala_input_count == 256) cf_die(0, "too many Vala inputs (max 256)");
-            vala_inputs[vala_input_count++] = a;
+            a[0] != '-' &&
+            ((input_language(input_arg) == CF_LANG_VALA && source_suffix(a, ".vala")) ||
+             (CF_FRONTEND_SWIFT && input_language(input_arg) == CF_LANG_SWIFT &&
+              source_suffix(a, ".swift")))) {
+            if (!group_count) group_inputs[group_count++] = input_arg;
+            if (group_count == 256) cf_die(0, "too many source inputs (max 256)");
+            group_inputs[group_count++] = a;
             continue;
         }
-        if (vala_input_count && !strcmp(a, "-o")) {
+        if (group_count && !strcmp(a, "-o")) {
             if (i + 1 >= argc) cf_die(0, "-o requires an output path");
             out_path = argv[++i];
             continue;
         }
         if (input_arg != NULL && !(g_cf.cli_flags & CLI_HOSTED_OBJ)) {
-            bool vala_separator = !(g_cf.cli_flags & CLI_INLINE_CODE) &&
-                input_language(input_arg) == CF_LANG_VALA && !strcmp(a, "--");
-            prog_arg_start = i + vala_separator;
+            bool group_separator = !(g_cf.cli_flags & CLI_INLINE_CODE) &&
+                (input_language(input_arg) == CF_LANG_VALA || input_language(input_arg) == CF_LANG_SWIFT) &&
+                !strcmp(a, "--");
+            prog_arg_start = i + group_separator;
             break;
         }
         /* A source path is never a frontend option. Preserve the program
@@ -4097,7 +4100,7 @@ static int run_cli(int argc, char **argv) {
         for (int r = 0; r < g_safe_root_count; r++) cf_safe_add_root(g_safe_roots[r]);
         if (input_arg && !(g_cf.cli_flags & CLI_INLINE_CODE)) cf_safe_add_input(input_arg);
         for (int i = 0; i < link_count; i++) cf_safe_add_input(link_inputs[i]);
-        for (int i = 0; i < vala_input_count; i++) cf_safe_add_input(vala_inputs[i]);
+        for (int i = 0; i < group_count; i++) cf_safe_add_input(group_inputs[i]);
         for (uint32_t i = 0; i < g_cf.inc_dir_count; i++) cf_safe_add_root(g_cf.inc_dirs[i]);
 #if CF_FRONTEND_VALA
         for (unsigned i = 0; i < vala_cli.vapidir_count; i++) cf_safe_add_root(vala_cli.vapidir[i]);
@@ -4206,7 +4209,7 @@ static int run_cli(int argc, char **argv) {
     if (parse_only) {
 #if CF_FRONTEND_TS
         bool inlined = (g_cf.cli_flags & CLI_INLINE_CODE) != 0;
-        if (!input_arg || link_mode || native_inputs || special_output || out_path || vala_input_count ||
+        if (!input_arg || link_mode || native_inputs || special_output || out_path || group_count ||
             (g_cf.cli_flags & (CLI_HOSTED | CLI_EMIT_ONLY)) || (inlined && prog_arg_start < argc))
             cf_die(0, "--parse-only expects TypeScript inputs without output or link options");
         /* Ordinarily everything after the first input goes to the program.
@@ -4245,7 +4248,7 @@ static int run_cli(int argc, char **argv) {
     bool checked_package_set = !checked_packages ||
         (checked_packages == 1 && !strcmp(checked_requests[0], "gio-2.0"));
     if ((g_cf.cli_flags & CLI_CHECKED_VIEWS) &&
-        (dependency_scan || link_mode || native_inputs || vala_input_count || special_output || !checked_package_set ||
+        (dependency_scan || link_mode || native_inputs || group_count || special_output || !checked_package_set ||
          g_cf.par_threads || g_cf.par_unroll || g_cf.target_os != HOST_OS ||
          (g_cf.target_arch != HOST_ARCH && !(g_cf.cli_flags & CLI_EMIT_ONLY)) ||
          (g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
@@ -4434,8 +4437,8 @@ static int run_cli(int argc, char **argv) {
                 cf_die(0, "debug output is the input source file");
             for (int i = 0; i < native_count; i++)
                 if (same_file(native_inputs[i], debug_path)) cf_die(0, "debug output is a link input");
-            for (int i = 0; i < vala_input_count; i++)
-                if (same_file(vala_inputs[i], debug_path)) cf_die(0, "debug output is a Vala input");
+            for (int i = 0; i < group_count; i++)
+                if (same_file(group_inputs[i], debug_path)) cf_die(0, "debug output is a source input");
         }
     }
     /* CF_OBJECT_JOBS also opts x86-64 into serial object-IR batching. */
@@ -4748,7 +4751,7 @@ static int run_cli(int argc, char **argv) {
     const char *source = input_arg;
     if (lang == CF_LANG_V && !(g_cf.cli_flags & CLI_INLINE_CODE)) {
         source = NULL; /* The V loader owns its files and accepts directories. */
-    } else if (!(g_cf.cli_flags & CLI_INLINE_CODE) && !vala_input_count) {
+    } else if (!(g_cf.cli_flags & CLI_INLINE_CODE) && !group_count) {
         source = cf_load_source(input_arg);
         if (!source) {
             fprintf(stderr, "%s\n", g_cf.last_err);
@@ -4806,15 +4809,24 @@ static int run_cli(int argc, char **argv) {
         atexit(v_cleanup_link_source_compiles);
     }
 #endif
-#if CF_FRONTEND_VALA
-    if (vala_input_count) {
+#if CF_FRONTEND_VALA || CF_FRONTEND_SWIFT
+    if (group_count) {
 #ifdef CF_HOSTED_POSIX
         if (out_path) {
-            for (int i = 0; i < vala_input_count; i++)
-                if (same_file(vala_inputs[i], out_path)) cf_die(0, "output '%s' is an input file", out_path);
+            for (int i = 0; i < group_count; i++)
+                if (same_file(group_inputs[i], out_path)) cf_die(0, "output '%s' is an input file", out_path);
         }
 #endif
-        vala_compile_files(vala_inputs, vala_input_count);
+#if CF_FRONTEND_SWIFT
+        if (lang == CF_LANG_SWIFT) {
+            swift_compile_files(group_inputs, group_count);
+        } else
+#endif
+#if CF_FRONTEND_VALA
+            vala_compile_files(group_inputs, group_count);
+#else
+            cf_die(0, "Vala frontend is disabled");
+#endif
     } else
 #endif
     {

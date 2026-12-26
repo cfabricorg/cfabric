@@ -29,6 +29,19 @@ def compiler(*args):
                           timeout=180)
 
 
+def check_swift_files():
+    with tempfile.TemporaryDirectory() as tmp:
+        library = Path(tmp) / "Index.swift"
+        main = Path(tmp) / "main.swift"
+        library.write_text("public enum Index { public static func get(_ n: Int) -> Int { return n - 1 } }")
+        main.write_text("print(Index.get(43))")
+        r = compiler(library, main)
+        assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+        main.write_text("// diagnostic location\nprint(missing)")
+        r = compiler(library, main)
+        assert r.returncode != 0 and f"{main}:2:" in r.stderr, r.stderr
+
+
 def check_maicore():
     source = """public struct Counter {
     public let value: Int
@@ -158,6 +171,7 @@ def check_c_calls():
 
 
 def run_fast_tier(s2_cases):
+    check_swift_files()
     check_maicore()
     check_conditions()
     check_c_calls()

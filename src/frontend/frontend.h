@@ -96,6 +96,7 @@ void typed_forth_compile_pipeline(const char *source, const char *path);
 void lisp_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_SWIFT
+void swift_compile_files(const char *const *paths, int count);
 void swift_compile_pipeline(const char *source, const char *path);
 #endif
 #if CF_FRONTEND_MINIPERL
