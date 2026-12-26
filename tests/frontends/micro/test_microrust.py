@@ -2342,6 +2342,17 @@ def test_const_impl():
     """, expect_fail=True)
     assert "requires an unsafe block" in err, err
     run_rs("""
+        fn main() -> i32 {
+            #[cfg(any())] const fn add(x: Missing) -> i32 { 0 }
+            let n = add(40);
+            const fn add(x: i32) -> i32 { x + 2 }
+            { fn add(x: i32) -> i32 { x + 1 } assert_eq!(add(40), 41); }
+            n - 42
+        }
+    """)
+    run_rs("fn main() -> i32 { let n = 0; fn f() -> i32 { n } f() }", expect_fail=True)
+    run_rs("fn main() -> i32 { { fn f() -> i32 { 0 } } f() }", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

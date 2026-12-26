@@ -781,6 +781,15 @@ typedef struct {
 
 static RsClosureAlias s_closures[64];
 static size_t s_closure_count = 0;
+static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, bool foreign,
+                                 const char *prefix, size_t prefix_len);
+
+typedef struct RsBlockFn {
+    RsTok name;
+    const char *symbol;
+    struct RsBlockFn *next;
+} RsBlockFn;
+static RsBlockFn *s_block_fns;
 static size_t s_closure_seq = 0;
 
 static void collect_captures_block(const RsBlock *blk, const RsParam *params, size_t pcount,
@@ -1181,6 +1190,21 @@ static RsExpr *finish_path_expr(RsParser *p, MgPath *path, RsSpan span) {
             RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
             e->u.var.name = name;
             e->u.var.len = len;
+            e->struct_id = -1;
+            return e;
+        }
+        for (RsBlockFn *fn = s_block_fns; fn; fn = fn->next) {
+            if (fn->name.text_len != len || memcmp(name, fn->name.text, len)) continue;
+            if (match(p, RS_TOK_LPAREN)) {
+                RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+                e->u.call.name = fn->symbol;
+                e->u.call.name_len = strlen(fn->symbol);
+                parse_call_args_list(p, &e->u.call.args);
+                return e;
+            }
+            RsExpr *e = rs_new_expr(&p->mod->arena, RS_EXPR_VAR, span);
+            e->u.var.name = fn->symbol;
+            e->u.var.len = strlen(fn->symbol);
             e->struct_id = -1;
             return e;
         }
@@ -2826,6 +2850,14 @@ static void skip_disabled_top_item(RsParser *p) {
 
 static void skip_disabled_statement(RsParser *p) {
     RsTokKind kind = cur(p)->kind;
+    RsLexer look = p->lex;
+    if (kind == RS_TOK_CONST) madv(&look);
+    if (mcur(&look)->kind == RS_TOK_FN || munsafe_fn(&look)) {
+        if (kind == RS_TOK_CONST) advance(p);
+        (void)munsafe_fn(&p->lex);
+        skip_disabled_top_item(p);
+        return;
+    }
     if (kind == RS_TOK_IF) {
         skip_parser_if_stmt(p);
         return;
@@ -2848,21 +2880,92 @@ static void skip_disabled_statement(RsParser *p) {
     skip_parser_until_semi(p);
 }
 
+/* Block items are visible before their declarations. Never walk into
+ * nested blocks, which have their own item namespace. */
+static void collect_block_fns(RsParser scan) {
+    RsBlockFn *outer = s_block_fns;
+    while (cur(&scan)->kind != RS_TOK_RBRACE && cur(&scan)->kind != RS_TOK_EOF) {
+        if (cur(&scan)->kind == RS_TOK_LBRACE) {
+            mskip_braces(&scan.lex);
+            continue;
+        }
+        if (cur(&scan)->kind == RS_TOK_HASH) {
+            int enabled = 1;
+            (void)parse_attrs(&scan, &enabled);
+            if (!enabled) skip_disabled_statement(&scan);
+            continue;
+        }
+        if (!match(&scan, RS_TOK_FN)) {
+            advance(&scan);
+            continue;
+        }
+        if (cur(&scan)->kind != RS_TOK_ID) continue;
+        RsTok name = *cur(&scan);
+        for (RsBlockFn *fn = s_block_fns; fn != outer; fn = fn->next)
+            if (fn->name.text_len == name.text_len && !memcmp(fn->name.text, name.text, name.text_len))
+                cf_micro_diag_error_at(name.span.line, name.span.col, "duplicate block function");
+        RsBlockFn *fn = rs_alloc(&scan.mod->arena, sizeof(*fn));
+        char *symbol = rs_alloc(&scan.mod->arena, 48);
+        snprintf(symbol, 48, "__rs_local_fn_%zu", ++s_closure_seq);
+        *fn = (RsBlockFn){name, symbol, s_block_fns};
+        s_block_fns = fn;
+        advance(&scan);
+    }
+}
+
+static void parse_block_fn(RsParser *p, RsAttr *attrs) {
+    RsParser header = *p;
+    (void)munsafe_fn(&header.lex);
+    expect(&header, RS_TOK_FN);
+    RsTok name = expect(&header, RS_TOK_ID);
+    RsBlockFn *binding = s_block_fns;
+    while (binding && binding->name.text != name.text) binding = binding->next;
+    if (!binding) cf_micro_diag_error_at(name.span.line, name.span.col, "missing block function binding");
+    size_t count = s_parse_local_count;
+    RsParseLocal locals[128];
+    memcpy(locals, s_parse_locals, count * sizeof(*locals));
+    s_parse_local_count = 0;
+    const char *self = s_impl_self_name;
+    const RsTypeParam *params = s_active_fn_tps;
+    size_t nparams = s_active_fn_tp_count;
+    s_impl_self_name = NULL;
+    s_active_fn_tps = NULL;
+    s_active_fn_tp_count = 0;
+    parse_fn_with_prefix(p, attrs, false, false, NULL, 0);
+    RsFn *fn = &p->mod->fns[p->mod->fn_count - 1];
+    fn->name = binding->symbol;
+    fn->name_len = strlen(binding->symbol);
+    s_active_fn_tps = params;
+    s_active_fn_tp_count = nparams;
+    s_impl_self_name = self;
+    memcpy(s_parse_locals, locals, count * sizeof(*locals));
+    s_parse_local_count = count;
+}
+
 static void parse_block(RsParser *p, RsBlock *blk) {
     size_t saved_locals = s_parse_local_count;
     expect(p, RS_TOK_LBRACE);
     memset(blk, 0, sizeof(*blk));
-
+    RsBlockFn *outer = s_block_fns;
+    collect_block_fns(*p);
     while (cur(p)->kind != RS_TOK_RBRACE && cur(p)->kind != RS_TOK_EOF) {
+        RsAttr *attrs = NULL;
         if (cur(p)->kind == RS_TOK_HASH) {
             int stmt_enabled = 1;
-            (void)parse_attrs(p, &stmt_enabled);
+            attrs = parse_attrs(p, &stmt_enabled);
             if (!stmt_enabled) {
                 skip_disabled_statement(p);
                 continue;
             }
         }
         RsTok tok = *cur(p);
+        RsLexer look = p->lex;
+        if (tok.kind == RS_TOK_CONST) madv(&look);
+        if (mcur(&look)->kind == RS_TOK_FN || munsafe_fn(&look)) {
+            if (tok.kind == RS_TOK_CONST) advance(p);
+            parse_block_fn(p, attrs);
+            continue;
+        }
         if (tok.kind == RS_TOK_CONST) {
             advance(p);
             RsTok name = expect(p, RS_TOK_ID);
@@ -3334,6 +3437,7 @@ static void parse_block(RsParser *p, RsBlock *blk) {
     }
 
     expect(p, RS_TOK_RBRACE);
+    s_block_fns = outer;
     s_parse_local_count = saved_locals;
 }
 
@@ -3904,8 +4008,6 @@ static void parse_enum(RsParser *p) {
     }
 }
 
-static void parse_fn_with_prefix(RsParser *p, RsAttr *attrs, bool is_public, bool foreign,
-                                 const char *prefix, size_t prefix_len);
 
 static void push_trait(RsModule *mod, RsTraitDef td) {
     if (mod->trait_count == mod->trait_cap) {
@@ -6339,6 +6441,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
 
 static void reset_parse_state(void) {
     s_closure_count = 0;
+    s_block_fns = NULL;
     s_closure_seq = 0;
     s_parse_local_count = 0;
     s_type_alias_count = 0;
