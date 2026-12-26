@@ -21,6 +21,8 @@ static void print_help(FILE *out) {
           "  run, r           Build and run the executable\n"
           "  check, c         Type-check the package without building an artifact\n"
           "  test, t          Build and run the package's tests\n"
+          "  task <name>      Run a native build task and its prerequisites\n"
+          "  tasks            List native build tasks\n"
           "  clean            Remove the package's target directory\n"
           "  tree             Show the dependency tree\n"
           "  metadata         Print package metadata as JSON\n"

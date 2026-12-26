@@ -39,10 +39,31 @@ exclude = ["src/skip.c"]
 name = "demo"
 sources = ["demo.c"]
 links = ["math"]
+
+[[rule]]
+inputs = ["version"]
+outputs = ["src/nested/generated.h"]
+command = "cp {input} {output}"
+
+[file."src/nested/add.c"]
+generated = ["src/nested/generated.h"]
+
+[task.test]
+depends = ["build"]
+command = "echo tested"
+
+[task.loop]
+depends = ["loop"]
 """)
+    Path("version").write_text("/* generated */")
+    assert "test" in run("tasks").stdout
+    assert "cycle" in run("task", "loop", expected=1).stderr
     run("build", "--dry-run")
     assert not Path("target").exists()
-    run("build", "-j4")
+    run("build", "-j4", "--compile-commands")
+    assert len(json.loads(Path("compile_commands.json").read_text())) == 2
+    assert Path("src/nested/generated.h").is_file()
+    assert run("test").stdout.strip() == "tested"
     assert not run("build", "--explain").stderr
     run("run", expected=42)
     Path("src/nested/value.h").write_text("#define VALUE 123\n")
