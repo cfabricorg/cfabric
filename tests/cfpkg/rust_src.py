@@ -42,7 +42,7 @@ fn main() -> i32 {
             "cfg-if": "#[macro_export] macro_rules! result { () => { 1 } }",
             "libc": "pub fn value() -> i32 { 40 }",
             "unwind": "extern crate libc; pub fn code() -> i32 { libc::value() + 1 }",
-            "std": "extern crate unwind; pub fn answer() -> i32 { unwind::code() + cfg_if::result!() }",
+            "std": "extern crate unwind as unw; pub fn answer() -> i32 { unw::code() + cfg_if::result!() }",
         }.items():
             directory = lib / name / "src"
             directory.mkdir(parents=True)

@@ -1200,10 +1200,17 @@ static void mg_scan_module(RsModule *mod, int module_id) {
                 }
                 if (mmatch(&lex, RS_TOK_AS)) {
                     RsTok alias = mexpect_tok(&lex, RS_TOK_ID, "crate alias");
-                    if (is_self && !mg_text_eq(alias.text, alias.text_len, "_"))
+                    int from = mg_module_crate(module_id);
+                    int dep = is_self ? from : mg_find_crate(cname.text, cname.text_len);
+                    if (dep >= 0 && !mg_text_eq(alias.text, alias.text_len, "_")) {
+                        if (dep != from && !(s_mg.crates[from].deps_mask & (1UL << dep)))
+                            cf_micro_diag_error_at(cname.span.line, cname.span.col,
+                                                   "crate '%.*s' is not a dependency",
+                                                   (int)cname.text_len, cname.text);
                         mg_add_decl(mod, module_id, alias.text, alias.text_len,
                                     RS_MG_ITEM_MODULE, vis, alias.span.line, alias.span.col,
-                                    mg_crate_root_module(mg_module_crate(module_id)));
+                                    mg_crate_root_module(dep));
+                    }
                 } else if (is_self) {
                     cf_micro_diag_error_at(cname.span.line, cname.span.col,
                                            "extern crate self requires an alias");
