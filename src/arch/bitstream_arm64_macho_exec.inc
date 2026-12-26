@@ -516,7 +516,7 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
 
     uint64_t got_size = (uint64_t)ngot * 8u;
     uint64_t dc_off = text_vmsize;
-    uint64_t dc_vmsize = MX_PAGE;
+    uint64_t dc_vmsize = mx_align(got_size ? got_size : 1, MX_PAGE);
 
     uint64_t data_off = dc_off + dc_vmsize;
     uint64_t tv_size = obj->sections[M_TLV].header.size;
