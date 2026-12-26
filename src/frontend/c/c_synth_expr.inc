@@ -2613,6 +2613,57 @@ static uint16_t emit_bool_or(uint16_t a, uint16_t b) {
     return emit_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, a, b, WIRE_NONE, 0);
 }
 
+/* Return the first of 16 lanes where (p[i], q[i]) equals a requested
+ * pair, or 16. Both input ranges must contain 16 readable bytes. */
+static ExprVal synth_first_pair16(uint32_t line) {
+    bool arm = g_cf.target_arch == ARCH_ARM64;
+    if ((!arm && g_cf.target_arch != ARCH_X64) || (g_cf.cli_flags & (CLI_VERILOG | CLI_GPU_RUN | CLI_GPU_DUMP)))
+        cf_die((int)line, "__builtin_cf_first_pair16 requires ARM64 or x86-64");
+    ExprVal p = synth_assign();
+    expect_tok(TOK_COMMA, "',' between input pointers");
+    ExprVal q = synth_assign();
+    if (!p.type.ptr_depth || !q.type.ptr_depth)
+        cf_die((int)line, "__builtin_cf_first_pair16 expects two pointers");
+    uint16_t bytes[8];
+    unsigned n = 0;
+    do {
+        expect_tok(TOK_COMMA, "',' before byte pair");
+        ExprVal x = synth_assign();
+        expect_tok(TOK_COMMA, "',' between bytes");
+        ExprVal y = synth_assign();
+        bytes[n++] = coerce_wire(x.wire, x.type, make_type(TY_U8));
+        bytes[n++] = coerce_wire(y.wire, y.type, make_type(TY_U8));
+    } while (n < 8 && peek_kind() == TOK_COMMA);
+    expect_tok(TOK_RPAREN, "')' after byte pairs");
+    uint8_t vec = FLAG_PURE | FLAG_FLOAT;
+    uint16_t left = emit_node(OP_VLOAD, vec, VEC_I8x16, p.wire, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t right = emit_node(OP_VLOAD, vec, VEC_I8x16, q.wire, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t mask = WIRE_NONE;
+    for (unsigned i = 0; i < n; i += 2) {
+        uint16_t a = emit_node(OP_VSPLAT, vec, VEC_I8x16, bytes[i], WIRE_NONE, WIRE_NONE, 0);
+        uint16_t b = emit_node(OP_VSPLAT, vec, VEC_I8x16, bytes[i+1], WIRE_NONE, WIRE_NONE, 0);
+        uint16_t hit;
+        if (arm) {
+            uint16_t x = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, left, a, WIRE_NONE, 0);
+            uint16_t y = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, right, b, WIRE_NONE, 0);
+            hit = emit_node(OP_VBIT, vec, 0, x, y, WIRE_NONE, 0);
+        } else {
+            uint16_t x = emit_node(OP_VBIT, vec, 2, left, a, WIRE_NONE, 0);
+            uint16_t y = emit_node(OP_VBIT, vec, 2, right, b, WIRE_NONE, 0);
+            uint16_t z = emit_node(OP_VBIT, vec, 1, x, y, WIRE_NONE, 0);
+            hit = emit_node(OP_VCMPEQZ, vec, VEC_I8x16, z, WIRE_NONE, WIRE_NONE, 0);
+        }
+        mask = i ? emit_node(OP_VBIT, vec, 1, mask, hit, WIRE_NONE, 0) : hit;
+    }
+    /* ARM64 returns a nibble per comparison. PMOVMSKB on x86-64 returns
+     * a bit per comparison, so add a sentinel for the no-match case. */
+    uint16_t bits = emit_node(OP_VANY, FLAG_PURE, VEC_I8x16, mask, WIRE_NONE, WIRE_NONE, arm ? 4 : 0);
+    if (!arm) bits = emit_node(OP_OR, FLAG_PURE, 0, bits, emit_const_int(65536), WIRE_NONE, 0);
+    uint16_t pos = emit_node(OP_CTZ, FLAG_PURE | FLAG_NONNEG, 0, bits, WIRE_NONE, WIRE_NONE, 0);
+    if (arm) pos = emit_node(OP_LSR_IMM, FLAG_PURE | FLAG_NONNEG, 2, pos, WIRE_NONE, WIRE_NONE, 0);
+    return (ExprVal){pos, cf_int_type(false)};
+}
+
 /* __builtin_{add,sub,mul}_overflow: store the wrapped result through the
  * destination pointer and yield whether the mathematical result fits its
  * type. */
@@ -2823,6 +2874,8 @@ static CF_NOINLINE ExprVal synth_call_by_name(CfStr name, uint32_t line, uint32_
         return synth_atomic_builtin(OP_ATOMIC_ST, ATOMIC_RMW_ADD, line);
 
     /* Hardware Math & Bare-Metal Built-in Intrinsics */
+    if (cf_str_eq(name, CF_STR_LIT("__builtin_cf_first_pair16")))
+        return synth_first_pair16(line);
     if (cf_str_eq(name, CF_STR_LIT("sqrt")) || cf_str_eq(name, CF_STR_LIT("sqrtf"))) {
         bool f32 = name.len == sizeof("sqrtf") - 1;
         CType ty = make_type(f32 ? TY_F32 : TY_F64);

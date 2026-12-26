@@ -54,6 +54,36 @@ def oracle(path, td, tag):
 def differential_cases():
     out = {}
 
+    out["byte_pair_lanes"] = r"""
+        #include <stdio.h>
+        static int first(unsigned char *p, unsigned char *q, int x, int y) {
+        #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
+            return __builtin_cf_first_pair16(p, q, x, y, 'a', 'b', 'c', 'd', 255, 0);
+        #else
+            for (int i = 0; i < 16; i++)
+                if ((p[i] == (unsigned char)x && q[i] == (unsigned char)y) ||
+                    (p[i] == 'a' && q[i] == 'b') || (p[i] == 'c' && q[i] == 'd') ||
+                    (p[i] == 255 && !q[i])) return i;
+            return 16;
+        #endif
+        }
+        int main(void) {
+            unsigned char data[20] = {0};
+            unsigned char *p = data+1, *q = data+4;
+            printf("%d ", first(p, q, 1, 2));
+            for (int i = 15; i >= 0; i--) {
+                p[i] = 255;
+                q[i] = 0;
+                printf("%d ", first(p, q, 1, 2));
+            }
+            p[0] = 'a'; q[0] = 'd';
+            p[1] = 'c'; q[1] = 'd';
+            p[2] = 'a'; q[2] = 'b';
+            printf("%d %d\n", first(p, q, 1, 2), first(p, q, 353, 100));
+            return 0;
+        }
+    """
+
     # Exercise the range sum and its fallbacks. An empty loop must not
     # touch p, and a visible counter keeps its starting value on that path.
     out["integer_range_updates"] = r"""

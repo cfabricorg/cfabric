@@ -4362,7 +4362,12 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_VCMPEQZ: {
             uint32_t vn = load_fp_op(n->in0, 0);
             uint32_t vd = dst_fp_reg(n, 0);
-            emit32(0x4E209800u | (vn << 5) | vd); /* cmeq vd.16b, vn.16b, #0 */
+            if (n->in1 == WIRE_NONE)
+                emit32(0x4E209800u | (vn << 5) | vd); /* cmeq vd.16b, vn.16b, #0 */
+            else {
+                uint32_t vm = load_fp_op(n->in1, 1);
+                emit32(0x6E208C00u | (vm << 16) | (vn << 5) | vd); /* cmeq vd.16b, vn.16b, vm.16b */
+            }
             store_fp_dst(n, vd);
             break;
         }
@@ -4412,8 +4417,15 @@ static void emit_one_core_arm64(IPCore *core) {
         case OP_VANY: {
             uint32_t vn = load_fp_op(n->in0, 0);
             uint32_t rd = dst_int_reg(n, 8);
-            emit32(0x6EB0A800u | (vn << 5) | 0u); /* umaxv s0, vn.4s */
-            emit32(0x1E260000u | (0u << 5) | rd); /* fmov wd, s0 */
+            if (n->imm == 4) {
+                /* Byte compares produce 00 or ff. The middle eight bits
+                 * of each halfword preserve four bits of each predicate. */
+                emit32(0x0F0C8400u | (vn << 5)); /* shrn v0.8b, vn.8h, #4 */
+                emit32(0x9E660000u | rd);        /* fmov xd, d0 */
+            } else {
+                emit32(0x6EB0A800u | (vn << 5) | 0u); /* umaxv s0, vn.4s */
+                emit32(0x1E260000u | (0u << 5) | rd); /* fmov wd, s0 */
+            }
             store_int_dst(n, rd);
             break;
         }
