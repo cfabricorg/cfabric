@@ -137,8 +137,14 @@ static void mx_patch_lo12(uint8_t *p, uint32_t val) {
     memcpy(p, &insn, 4);
 }
 
+static uint32_t mx_branch26(int64_t delta) {
+    if ((delta & 3) || delta < -134217728 || delta >= 134217728)
+        cf_die(0, "Mach-O ARM64 branch is unaligned or out of range");
+    return (uint32_t)(delta >> 2) & 0x03ffffffu;
+}
+
 static void mx_patch_bl(uint8_t *p, int64_t delta) {
-    uint32_t insn = 0x94000000u | ((uint32_t)(delta >> 2) & 0x03ffffffu);
+    uint32_t insn = 0x94000000u | mx_branch26(delta);
     memcpy(p, &insn, 4);
 }
 
@@ -1047,13 +1053,9 @@ static bool macho_link_image(MachObject *obj, const char *path, const char *iden
                     target = S + (uint64_t)addend;
                 }
                 int64_t delta = (int64_t)target - (int64_t)P;
-                if (delta & 3) {
-                    fprintf(stderr, "cfabric: unaligned Mach-O branch relocation\n");
-                    return false;
-                }
                 uint32_t insn;
                 memcpy(&insn, loc, 4);
-                insn = (insn & 0xfc000000u) | ((uint32_t)(delta >> 2) & 0x03ffffffu);
+                insn = (insn & 0xfc000000u) | mx_branch26(delta);
                 memcpy(loc, &insn, 4);
                 break;
             }
