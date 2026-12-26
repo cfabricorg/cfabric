@@ -2488,7 +2488,7 @@ int sw_native_decl(SwiftParser *p, int declare) {
     if (declare) {
         if (!strcmp(fn.name, "main") || sw_func(p, fn.name) || sw_generic(p, fn.name))
             sw_die(line, "duplicate function '%s'", fn.name);
-        if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions");
+        if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions (limit %d)", SW_MAX_FUNCS);
         fn.flat_arity = fn.nparams;
         p->funcs[p->func_count++] = fn;
     }
@@ -2523,7 +2523,7 @@ void sw_declare_function(SwiftParser *p, const char *owner) {
         sw_declare_generic_function(p, name, line);
         return;
     }
-    if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions");
+    if (p->func_count == SW_MAX_FUNCS) sw_die(line, "too many functions (limit %d)", SW_MAX_FUNCS);
     SwFunc *f = &p->funcs[p->func_count];
     memset(f, 0, sizeof(*f));
     snprintf(f->name, sizeof(f->name), "%s", name.text);

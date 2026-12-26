@@ -756,6 +756,13 @@ switch Job().state { case .active: print(42); default: print(0) }
         assert r.returncode > 0 and message in r.stderr, r.stderr
 
 
+def check_function_capacity():
+    methods = "".join(f"static func value{i}() -> Int {{ {i} }}\n" for i in range(600))
+    source = "enum Tools {\n" + methods + "}\nprint(Tools.value599())"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "599\n", (r.stdout, r.stderr)
+
+
 def check_type_capacity():
     # 25 distinct enums, structs and two optional layers per enum.
     models = "".join(f"enum State{i} {{ case active }}\n"
@@ -2287,6 +2294,7 @@ print(x != y)
 def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_defaults()
+    check_function_capacity()
     check_type_capacity()
     check_static_getters()
     check_task_locals()
