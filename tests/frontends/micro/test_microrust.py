@@ -1614,6 +1614,16 @@ def test_env_macro():
         assert "option_env! is not supported yet" in res.stderr
 
 
+def test_const_impl():
+    run_rs("""
+        struct Answer { n: i32 }
+        const trait Read { fn read(&self) -> i32; }
+        impl const Read for Answer { fn read(&self) -> i32 { self.n } }
+        const impl Answer { fn twice(&self) -> i32 { self.read() * 2 } }
+        fn main() -> i32 { let x = Answer { n: 21 }; x.twice() - 42 }
+    """)
+
+
 def test_cfg_skip_and_extern_crate():
     for trait, impl, fail in [("unsafe", "unsafe", False), ("unsafe", "", True),
                               ("", "unsafe", True)]:
@@ -2486,6 +2496,7 @@ def main():
     test_modules_and_use()
     test_cfg_and_test_mode()
     test_env_macro()
+    test_const_impl()
     test_cfg_skip_and_extern_crate()
     test_core_mem_ptr_marker_cmp()
     test_associated_types()

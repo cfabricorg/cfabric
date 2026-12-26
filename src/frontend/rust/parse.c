@@ -2693,6 +2693,7 @@ static void skip_disabled_top_item(RsParser *p) {
     mextern_prefix(&p->lex);
     (void)munsafe_fn(&p->lex);
     (void)munsafe_trait_or_impl(&p->lex);
+    mconst_trait_or_impl(&p->lex);
     RsTokKind kind = cur(p)->kind;
     if (kind == RS_TOK_MOD) {
         advance(p);
@@ -3877,6 +3878,7 @@ static void parse_impl(RsParser *p, bool is_unsafe) {
     RsTypeParam impl_tps[4];
     size_t impl_tp_count = parse_type_param_list(p, impl_tps);
     (void)impl_tp_count;
+    (void)match(p, RS_TOK_CONST);
     MgPath first_path;
     parse_qualified_name(p, &first_path);
     if (cur(p)->kind == RS_TOK_LT) {
@@ -4776,6 +4778,7 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             expect(p, RS_TOK_SEMI);
             continue;
         }
+        mconst_trait_or_impl(&p->lex);
         mextern_prefix(&p->lex);
         if (cur(p)->kind == RS_TOK_ID && cur(p)->text_len == 6 &&
             memcmp(cur(p)->text, "extern", 6) == 0) {
