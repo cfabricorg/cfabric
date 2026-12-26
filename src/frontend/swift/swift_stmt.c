@@ -1328,8 +1328,17 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
         return;
     }
     /* S12: force-unwrapped/field/subscript lvalue chains. */
+    int observed_path = 0;
+    if (p->has_observers && tok.kind == SW_ID) {
+        SwVar *root = sw_find_var(p, tok.text);
+        if (root && (sw_is_struct(p, root->type) || sw_is_class(p, root->type))) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            observed_path = look.t.kind == SW_SYM && !strcmp(look.t.text, ".");
+        }
+    }
     if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
-            !sw_find_var(p, tok.text) && sw_find_var(p, "self"))) {
+            observed_path || (!sw_find_var(p, tok.text) && sw_find_var(p, "self")))) {
         int saw_field = 0, saw_bang = 0;
         SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang);
         SwVar *rootv = sw_find_var(p, tok.text);

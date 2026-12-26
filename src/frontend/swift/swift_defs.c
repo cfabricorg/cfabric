@@ -405,6 +405,34 @@ static void sw_memberwise_init(SwiftParser *p, SwStruct *sd) {
     (void)sw_accept_sym(p, ";");
 }
 
+/* An observer is a hidden mutating method. Its receiver already contains
+ * the assigned value and its only explicit parameter is the old field. */
+static void sw_did_set(SwiftParser *p, SwStruct *sd, int fi, int declare) {
+    if (!sw_accept_sym(p, "{")) return;
+    int line = p->lex.t.line;
+    if (sd->fields[fi].is_let) sw_die(line, "didSet requires a var property");
+    sw_expect_word(p, "didSet");
+    char params[16][48] = {"oldValue"};
+    if (sw_accept_sym(p, "(")) {
+        if (p->lex.t.kind != SW_ID) sw_die(line, "expected old value parameter");
+        snprintf(params[0], sizeof(params[0]), "%s", p->lex.t.text);
+        sw_next(&p->lex);
+        sw_expect_sym(p, ")");
+    }
+    if (declare) {
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many observer functions");
+        sd->did_set[fi] = g_cf.core_count++;
+        p->has_observers = 1;
+        sw_skip_block(p);
+    } else {
+        SwFunc method = {.core = sd->did_set[fi], .is_mutating = 1};
+        snprintf(method.name, sizeof(method.name), "__didSet_%d", fi);
+        int types[16] = {sd->fields[fi].type};
+        sw_emit_value_callable(p, sd->name, sd->type_id, &method, params, types, 1, line, -1);
+    }
+    sw_expect_sym(p, "}");
+}
+
 void sw_struct_def(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* struct */
@@ -504,6 +532,7 @@ void sw_struct_def(SwiftParser *p) {
         snprintf(sd->fields[sd->nfields].name, sizeof(sd->fields[0].name), "%s", fname);
         sd->fields[sd->nfields].type = ftype;
         sd->fields[sd->nfields].is_let = is_let;
+        sw_did_set(p, sd, sd->nfields, 1);
         sd->nfields++;
         (void)sw_accept_sym(p, ";");
     }
@@ -1961,6 +1990,7 @@ void sw_struct_functions(SwiftParser *p) {
                !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
             sw_next(&p->lex);
     }
+    int field_index = 0;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
@@ -1990,6 +2020,7 @@ void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
             (void)sw_parse_type(p);
+            sw_did_set(p, sd, field_index++, 0);
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "func")) {
             int mline = p->lex.t.line;

@@ -313,6 +313,45 @@ print(Chat(index: 8).index)
         assert r.returncode != 0, invalid
 
 
+def check_observers():
+    r = compiler("--lang=swift", "-e", """struct Tracker {
+    var count: Int {
+        didSet {
+            changes += 1
+            delta = count - oldValue
+            if count < 0 { count = 0 }
+        }
+    }
+    var changes: Int
+    var delta: Int
+    mutating func bump() { count += 1 }
+}
+var a = Tracker(count: 2, changes: 0, delta: 0)
+print(a.changes)
+var b = a
+b.count = 8
+print(b.delta)
+b.bump()
+print(b.delta)
+b.count = -1
+print(b.count)
+print(b.changes)
+print(a.count)
+struct Log {
+    var entries: [Int] { didSet(previous) { oldCount = previous.count } }
+    var oldCount: Int
+}
+var log = Log(entries: [1,2], oldCount: 0)
+log.entries.append(3)
+print(log.oldCount)
+log.entries = [4]
+print(log.oldCount)
+""")
+    assert r.returncode == 0 and r.stdout == "0\n6\n1\n0\n3\n2\n2\n3\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "struct Bad { let x: Int { didSet { print(x) } } }")
+    assert r.returncode != 0 and "didSet requires a var" in r.stderr, r.stderr
+
+
 def check_structs():
     source = """struct Counter {
     var count: Int
@@ -677,6 +716,7 @@ def run_fast_tier(s2_cases):
     check_json_encoder()
     check_trimming()
     check_static_members()
+    check_observers()
     check_structs()
     check_effects()
     check_properties()

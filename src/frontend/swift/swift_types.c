@@ -913,6 +913,11 @@ SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi) {
     SwStruct *sd = &p->structs[p->types[v.type].ref];
     int type = sd->fields[fi].type, offset = sd->field_off[fi];
     SwVal out = {.type = type, .n = sw_type_nvals(p, type)};
+    if (sd->did_set[fi] && !(p->core == &g_cf.cores[sd->did_set[fi]] &&
+                             v.lv_var && !strcmp(v.lv_var->name, "self"))) {
+        out.observer_owner = v.type;
+        out.observer_field = fi;
+    }
     for (int j = 0; j < out.n; j++) out.w[j] = v.w[offset + j];
     if (v.lv_var) {
         out.lv_var = v.lv_var;
@@ -949,6 +954,29 @@ void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line) {
         sw_die(line, "assignment target is not an lvalue");
     if (value.n != lv.n)
         sw_die(line, "assigned value has the wrong shape");
+    if (lv.observer_owner) {
+        SwStruct *sd = &p->structs[p->types[lv.observer_owner].ref];
+        int fi = lv.observer_field, off = sd->field_off[fi], n = sd->total_nvals;
+        if (n + lv.n > MAX_CALL_ARGS) sw_die(line, "too many arguments for didSet");
+        uint16_t args[MAX_CALL_ARGS];
+        SwVal owner = {.type = sd->type_id, .n = n, .lv_var = lv.lv_var,
+                       .lv_off = lv.lv_off - off, .lv_mem = lv.lv_mem,
+                       .lv_base = lv.lv_base, .lv_byte_off = lv.lv_byte_off - 8 * off};
+        for (int i = 0; i < n; i++) {
+            if (i >= off && i < off + lv.n) args[i] = value.w[i - off];
+            else if (owner.lv_mem)
+                args[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), owner.lv_base,
+                                  WIRE_NONE, WIRE_NONE, owner.lv_byte_off + i * 8);
+            else args[i] = sw_read_slot(owner.lv_var->slots[owner.lv_off + i]);
+        }
+        for (int i = 0; i < lv.n; i++) args[n + i] = lv.w[i];
+        uint16_t buf = sw_call_raw(p, sd->did_set[fi], args, n + lv.n, line);
+        SwVal updated = {.type = owner.type, .n = n};
+        for (int i = 0; i < n; i++)
+            updated.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), buf, WIRE_NONE, WIRE_NONE, 8 * i);
+        sw_lv_store_wires(p, owner, updated, line);
+        return;
+    }
     if (lv.lv_mem) {
         uint8_t aux = sw_mem_aux_i64();
         for (int j = 0; j < lv.n; j++)

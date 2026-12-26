@@ -219,6 +219,7 @@ typedef struct {
         int line, optionals, array;
     } deferred[SW_MAX_FIELDS];
     int memberwise_init;
+    unsigned did_set[SW_MAX_FIELDS];
     int total_nvals;
     int field_off[SW_MAX_FIELDS];
     SwField fields[SW_MAX_FIELDS];
@@ -283,6 +284,7 @@ typedef struct {
     int lv_mem;             /* lvalue is indirect class/struct memory */
     uint16_t lv_base;       /* memory lvalue base pointer wire */
     int lv_byte_off;        /* byte offset from lv_base */
+    int observer_owner, observer_field;
     int integer_literal;
     int is_borrow;          /* '&variable' argument: storage is not copied */
 } SwVal;
@@ -486,6 +488,7 @@ typedef struct {
     int nest_depth;
     int cur_ret_type;
     int in_value_method;
+    int has_observers;
     int retbuf_ready;
     uint32_t retbuf_off;
     const char *path;
