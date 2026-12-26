@@ -2146,6 +2146,7 @@ static void pass_dce(uint32_t start, uint32_t end) {
 #include "opt_licm.inc"
 #include "opt_unroll.inc"
 #include "opt_sroa.inc"
+#include "opt_demand.inc"
 
 static void pass_sibling_tail_calls(IPCore *core, uint32_t cid) {
     if ((g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) ||
@@ -2431,7 +2432,7 @@ void cf_opt_netlist(void) {
      * wastes more time than these four counters cost. */
     enum { P_CAS, P_SROA, P_TAIL, P_IFC, P_IDIOM, P_DIV, P_DSP, P_DCE,
            P_INLINE, P_LICM, P_PEEL, P_HOIST, P_OUTLINE, P_CFG, P_NULL, P_RANGE,
-           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_COUNT };
+           P_SWT, P_BSINK, P_LSFWD, P_UNROLL, P_TAILCALL, P_CSCAN, P_PAIR, P_DEMAND, P_COUNT };
     static int64_t pass_ns[P_COUNT];
     static const char *pass_names[P_COUNT];
     bool trace = cf_safe_getenv("CF_OPT_TRACE") != NULL;
@@ -2463,6 +2464,7 @@ void cf_opt_netlist(void) {
     OPT_NAME(P_LSFWD, "loop_store_fwd"); OPT_NAME(P_UNROLL, "loop_unroll");
     OPT_NAME(P_TAILCALL, "sibling_tail"); OPT_NAME(P_CSCAN, "callsite_scan");
     OPT_NAME(P_PAIR, "pair_const_stores");
+    OPT_NAME(P_DEMAND, "demand");
 
     cf_opt_validate_parallel();
     cf_opt_validate_unrolled();
@@ -2627,6 +2629,8 @@ void cf_opt_netlist(void) {
         }
         if (!any_inlined) break;
     }
+
+    OPT_PASS(P_DEMAND, pass_demand());
 
     /* Prune statically-linked helpers unreachable from any root. A single
      * callsite-count pass keeps a helper that is called only by another dead
