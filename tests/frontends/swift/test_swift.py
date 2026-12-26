@@ -235,6 +235,36 @@ print(missing == nil)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_nested_actor_entries():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+actor Log {
+    func record<Value: Encodable>(_ kind: String, value: Value) -> Int {
+        let entry = Entry(kind: kind, value: value)
+        let data = try! JSONEncoder().encode(entry)
+        return data.count
+    }
+    struct Entry<Value: Encodable>: Encodable {
+        let kind: String
+        let value: Value
+    }
+}
+struct Entry { let n: Int }
+let log = Log()
+print(await log.record("test", value: 42))
+print(await log.record("log", value: "hi"))
+let outside: Log.Entry<Int> = Log.Entry(kind: "ok", value: 1)
+print(outside.value)
+print(Entry(n: 2).n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "26\n27\n1\n2\n", (r.stdout, r.stderr)
+    bad = source.replace("Log.Entry<Int>", "Log.Entry<Entry>")
+    r = compiler("--lang=swift", "-e", bad)
+    assert r.returncode > 0 and "does not conform to protocol 'Encodable'" in r.stderr, r.stderr
+
+
 def check_generic_actor_methods():
     identity = """actor Box {
     func get<T>(_ value: T) -> T { value }
@@ -279,7 +309,7 @@ print(await log.record("other", value: 7))
         assert r.returncode == 0, r.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
     for bad, replacement, error in (
-        ("Entry: Encodable", "Entry", "does not conform to Encodable"),
+        ("Entry: Encodable", "Entry", "does not conform to protocol 'Encodable'"),
         ("value: 42", "wrong: 42", "expected argument 'value'"),
     ):
         r = compiler("--lang=swift", "-e", source.replace(bad, replacement))
@@ -2079,6 +2109,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_value_arrays()
     check_file_handles()
+    check_nested_actor_entries()
     check_generic_actor_methods()
     check_actor_deinit()
     check_throwing_actor_init()

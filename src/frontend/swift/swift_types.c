@@ -22,6 +22,7 @@ const char *sw_scope_name(SwiftParser *p) {
     SwType scope = p->types[p->type_scope];
     if (scope.kind == SW_T_STRUCT) return p->structs[scope.ref].name;
     if (scope.kind == SW_T_ENUM) return p->enums[scope.ref].name;
+    if (scope.kind == SW_T_ACTOR) return p->actors[scope.ref].name;
     return NULL;
 }
 
@@ -32,7 +33,7 @@ static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
     int len = (int)strlen(scope);
     while (len > 0) {
         if (snprintf(out, 48, "%.*s.%s", len, scope, name) < 48 &&
-            (sw_struct_find(p, out) || sw_enum_find(p, out))) return 1;
+            (sw_struct_find(p, out) || sw_enum_find(p, out) || sw_gen_type_find(p, out))) return 1;
         while (len && scope[--len] != '.') {}
     }
     return 0;
@@ -42,12 +43,12 @@ static int sw_nested_name(SwiftParser *p, const char *name, char out[48]) {
 void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
     char nested[48];
     if (sw_nested_name(p, name, nested)) snprintf(name, cap, "%s", nested);
-    while ((sw_struct_find(p, name) || sw_enum_find(p, name)) &&
+    while ((sw_struct_find(p, name) || sw_enum_find(p, name) || sw_actor_find(p, name)) &&
            p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
         SwLexer look = p->lex;
         sw_next(&look);
         if (look.t.kind != SW_ID || snprintf(nested, sizeof(nested), "%s.%s", name, look.t.text) >= 48 ||
-            !(sw_struct_find(p, nested) || sw_enum_find(p, nested))) break;
+            !(sw_struct_find(p, nested) || sw_enum_find(p, nested) || sw_gen_type_find(p, nested))) break;
         snprintf(name, cap, "%s", nested);
         sw_next(&look);
         p->lex = look;

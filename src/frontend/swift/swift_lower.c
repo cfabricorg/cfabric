@@ -1228,6 +1228,8 @@ static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst
     unsigned saved_vars = p->var_count;
     int saved_ret = p->cur_ret_type;
     int saved_method = p->in_actor_method;
+    int outer = p->type_scope;
+    p->type_scope = ac->type_id;
     unsigned saved_ret_slot = p->actor_ret_slot;
     uint32_t saved_ret_label = p->actor_ret_label;
     p->var_count = 0;
@@ -1264,6 +1266,7 @@ static uint16_t sw_actor_body(SwiftParser *p, SwActor *ac, SwActorInstance *inst
     p->var_count = saved_vars;
     p->cur_ret_type = saved_ret;
     p->in_actor_method = saved_method;
+    p->type_scope = outer;
     p->actor_ret_slot = saved_ret_slot;
     p->actor_ret_label = saved_ret_label;
     return result;

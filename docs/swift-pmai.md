@@ -22,7 +22,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentDebugLog.swift:59` declares the generic struct `Entry<Value: Encodable>` inside an actor. |
+| MaiCore | 147 | `AgentDebugLog.swift:60` uses Foundation’s `Date` type for the nested entry’s timestamp. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 

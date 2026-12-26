@@ -1976,6 +1976,11 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return bound;
         }
+        if (!sw_find_var(p, tok.text)) {
+            if (p->static_owner && !strcmp(tok.text, "Self"))
+                sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
+            sw_qualify_type(p, tok.text, sizeof(tok.text));
+        }
         /* S8c: generic type construction and generic enum cases. */
         SwGenericType *gtype = sw_gen_type_find(p, tok.text);
         if (gtype && !sw_find_var(p, tok.text)) {
@@ -2014,11 +2019,6 @@ SwVal sw_primary(SwiftParser *p) {
                 sw_next(&p->lex);
                 return sw_enum_value(p, genen, ci, ln);
             }
-        }
-        if (!sw_find_var(p, tok.text)) {
-            if (p->static_owner && !strcmp(tok.text, "Self"))
-                sw_type_display(p, p->static_owner, tok.text, sizeof(tok.text));
-            sw_qualify_type(p, tok.text, sizeof(tok.text));
         }
         /* Type-qualified constants and functions, then enum cases. */
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".") &&

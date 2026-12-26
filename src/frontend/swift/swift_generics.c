@@ -73,6 +73,8 @@ int sw_find_param_assoc(SwiftParser *p, int ncon,
 
 int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     if (type_id < 0) return 0;
+    if (!strcmp(p->protocols[proto_idx].name, "Encodable"))
+        return sw_derivable_field(p, type_id, 1);
     SwType *ty = &p->types[type_id];
     int *protos = NULL;
     int nproto = 0;
@@ -361,6 +363,13 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
             off += fn;
         }
         sd->total_nvals = off;
+        sd->decl_line = gt->line;
+        for (int i = 0; i < sd->nproto; i++) {
+            const char *name = p->protocols[sd->protos[i]].name;
+            if (!strcmp(name, "Encodable") || !strcmp(name, "Codable")) sd->codable = 1;
+            if (!strcmp(name, "Equatable")) sd->equatable = 1;
+        }
+        if (sd->codable || sd->equatable) sw_derive_struct(p, sd);
         if (gt->nmethods > SW_MAX_METHODS)
             sw_die(line, "too many methods in generic type '%s'", gt->name);
         for (int i = 0; i < gt->nmethods; i++) {
@@ -589,9 +598,6 @@ void sw_generic_infer_types(SwiftParser *p, SwGeneric *g, SwVal *args,
         if (!bound[k])
             sw_die(line, "cannot infer generic type parameter '%s' for '%s'",
                    g->tnames[k], g->name);
-    for (int k = 0; k < g->ntypes; k++)
-        if ((g->encodable_mask & (1u << k)) && !sw_derivable_field(p, types[k], 1))
-            sw_die(line, "type does not conform to Encodable for '%s'", g->name);
     sw_check_generic_constraints(p, g->name, g->tnames, g->ntypes,
                                  g->nconstraints, g->constraints, types, line);
     sw_check_generic_equalities(p, g->name, g->neq, g->eq_lhs, g->eq_rhs,
@@ -891,6 +897,14 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_find(p, pn);
+        if (!pr && !strcmp(pn, "Encodable")) {
+            /* The first use may be a constraint before any conformances. */
+            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
+            int idx = p->protocol_count++;
+            pr = &p->protocols[idx];
+            strcpy(pr->name, pn);
+            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+        }
         if (!pr)
             sw_die(pline, "unknown protocol '%s' in generic constraint", pn);
         if (*ncon == SW_MAX_CONSTRAINTS)
@@ -922,15 +936,8 @@ void sw_parse_type_param_list(SwiftParser *p, SwGeneric *g,
         sw_next(&p->lex);
         int ncon = 0;
         int con[SW_MAX_CONSTRAINTS];
-        if (sw_accept_sym(p, ":")) {
-            if (g->owner_kind == SW_GENERIC_ACTOR && p->lex.t.kind == SW_ID &&
-                !strcmp(p->lex.t.text, "Encodable")) {
-                g->encodable_mask |= 1u << g->ntypes;
-                sw_next(&p->lex);
-            } else {
-                sw_parse_protocol_constraints(p, &ncon, con, tline);
-            }
-        }
+        if (sw_accept_sym(p, ":"))
+            sw_parse_protocol_constraints(p, &ncon, con, tline);
         if (g->ntypes == SW_MAX_GEN_PARAMS)
             sw_die(tline,
                    "generic functions support at most %d type parameters in the S8a subset",

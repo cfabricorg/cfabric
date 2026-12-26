@@ -105,7 +105,6 @@ typedef struct {
     int owner_index;
     int method_index;
     int is_mutating;
-    unsigned encodable_mask;
     unsigned actor_nil_defaults;
     char actor_labels[16][48];
     /* S8d: protocol constraints per type parameter. */
@@ -900,6 +899,7 @@ void sw_store_callable(SwFunc *f, const char *name, unsigned core, char params[1
 void sw_declare_generic_protocol_requirement( SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int method_index, int is_mutating, int line);
 int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *req, const char *mname, int line);
 void sw_protocol_def(SwiftParser *p);
+void sw_derive_struct(SwiftParser *p, SwStruct *sd);
 int sw_derivable_field(SwiftParser *p, int type, int coding);
 void sw_resolve_protocols(SwiftParser *p);
 void sw_collect_extensions(SwiftParser *p);

@@ -1395,7 +1395,7 @@ static void sw_resolve_encoder(SwiftParser *p, SwStruct *sd) {
     p->lex = saved;
 }
 
-static void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
+void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
     if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
     else if (sd->codable && sd->coding_keys) {
@@ -1703,7 +1703,7 @@ void sw_resolve_protocols(SwiftParser *p) {
         }
     }
     for (int i = 0; i < p->gen_type_count; i++)
-        sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, 0);
+        sw_expand_protocols(p, p->gen_types[i].protos, &p->gen_types[i].nproto, p->gen_types[i].kind == 1);
 }
 
 void sw_protocol_def(SwiftParser *p) {
@@ -2211,6 +2211,18 @@ void sw_actor_def(SwiftParser *p) {
         sw_access_modifier(p);
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "struct")) {
+            int sline = p->lex.t.line;
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_ID) sw_die(sline, "expected a struct name");
+            char nested[48];
+            sw_static_name(nested, sizeof(nested), ac->name, &p->lex.t);
+            sw_next(&p->lex);
+            if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "<"))
+                sw_die(sline, "only generic structs are supported inside actors");
+            sw_declare_generic_type(p, 1, nested, sline);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID &&
             (!strcmp(p->lex.t.text, "var") || !strcmp(p->lex.t.text, "let"))) {
             int fline = p->lex.t.line;
