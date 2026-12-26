@@ -117,7 +117,13 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
 
 
 
+static void sw_statement(SwiftParser *p, int implicit_return);
+
 void sw_block(SwiftParser *p) {
+    sw_function_block(p, 0);
+}
+
+void sw_function_block(SwiftParser *p, int has_result) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     sw_expect_sym(p, "{");
@@ -125,7 +131,8 @@ void sw_block(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(p->lex.t.line, "unterminated block");
-        sw_stmt(p);
+        sw_statement(p, has_result);
+        has_result = 0;
     }
     sw_expect_sym(p, "}");
     p->var_count = saved;
@@ -1146,6 +1153,10 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
 
 
 void sw_stmt(SwiftParser *p) {
+    sw_statement(p, 0);
+}
+
+static void sw_statement(SwiftParser *p, int implicit_return) {
     SwToken tok = p->lex.t;
     if (CF_DEBUG) cf_debug_location(NULL, tok.line);
     if (tok.kind == SW_SYM && !strcmp(tok.text, ";")) {
@@ -1702,7 +1713,9 @@ void sw_stmt(SwiftParser *p) {
         p->lex.line = save.line;
         p->lex.t = save.t;
     }
-    (void)sw_expr(p, 1);
+    SwVal value = sw_expr(p, 1);
     (void)sw_accept_sym(p, ";");
+    if (implicit_return && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))
+        sw_emit_return(p, 1, value, tok.line);
 }
 

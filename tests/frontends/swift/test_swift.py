@@ -176,6 +176,17 @@ print(b ?? -1)
 
 
 def check_properties():
+    r = compiler("--lang=swift", "-e", """enum Session {
+    static func label(_ name: String) -> String { name.lowercased() }
+}
+class Pair { func twice(_ n: Int) -> Int { n * 2 } }
+func add(_ x: Int) -> Int { x + 1 }
+func ignore() { Session.label("IGNORED") }
+ignore()
+print(Session.label("CHAT"))
+print(add(Pair().twice(20)))
+""")
+    assert r.returncode == 0 and r.stdout == "chat\n41\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", """func show(_ x: Int?) {
     if let x, x > 0 { print(x + 1) } else { print(0) }
     guard let x else { return }

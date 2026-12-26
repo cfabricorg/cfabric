@@ -81,6 +81,7 @@ typedef struct {
     char pnames[16][48];
     int ptypes[16];
     int ret_type;
+    int has_result;
     unsigned inout_mask;
     int body_pos;
     int body_line;
@@ -120,6 +121,7 @@ typedef struct {
     /* S8b: generic method template flag and index into p->generics. */
     int is_generic;
     int gen_index;
+    int has_result;
     int is_emitted;         /* S8c: generic-type instance method emitted */
     /* Bit i is set when parameter i is an `inout [Int]` borrow (S6d). */
     unsigned inout_mask;
@@ -449,6 +451,7 @@ typedef struct {
      * Only free functions allow `inout`; other declaration sites leave
      * inout_allowed clear and reject the keyword with a diagnostic. */
     unsigned sig_inout_mask;
+    int sig_has_result;
     int inout_allowed;
     /* S6f: count flop slots of the current function's inout [Int] parameters,
      * in parameter order, written back after the nominal return words. */
@@ -735,6 +738,7 @@ SwVal sw_short_circuit(SwiftParser *p, SwVal left, const char *op, int prec, int
 SwVal sw_expr(SwiftParser *p, int minprec);
 void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line);
 void sw_block(SwiftParser *p);
+void sw_function_block(SwiftParser *p, int has_result);
 void sw_array_copy_dynamic(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int line);
 int sw_array_const_count(uint16_t count, long long *out);
 void sw_array_copy_count(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t count, int capacity, int line);
@@ -795,7 +799,7 @@ void sw_access_modifier(SwiftParser *p);
 int sw_native_decl(SwiftParser *p, int declare);
 void sw_static_name(char *out, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
-void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int line);
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line);
 int sw_emit_generic_type_pending(SwiftParser *p);
 void sw_emit_generic_instance(SwiftParser *p, int idx);
 void sw_function(SwiftParser *p, const char *owner);

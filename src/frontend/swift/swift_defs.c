@@ -431,7 +431,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         sw_next(&p->lex);
     }
     int ret_type = 0;
-    if (sw_accept_sym(p, "->")) ret_type = sw_parse_type(p);
+    p->sig_has_result = sw_accept_sym(p, "->");
+    if (p->sig_has_result) ret_type = sw_parse_type(p);
     else if (effects) ret_type = sw_type_intern(p, SW_T_UNIT, 0, 0);
     if (effects) {
         if (sw_type_nvals(p, ret_type) >= SW_MAX_WIRES)
@@ -1168,7 +1169,7 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
                                        const char *core_name, unsigned core_id,
                                        char params[16][48], int ptypes[16],
                                        unsigned nparams, int ret_type, int flat,
-                                       unsigned inout_mask, int line) {
+                                       unsigned inout_mask, int has_result, int line) {
     if (sw_type_nvals(p, ret_type) > 1) sw_ensure_retbuf(p);
     IPCore *core = &g_cf.cores[core_id];
     cf_reset_core(core);
@@ -1223,7 +1224,7 @@ void sw_emit_free_function_body(SwiftParser *p, const char *func_name,
         }
         sw_copy_value_param(p, v, ptypes[i], line);
     }
-    sw_block(p);
+    sw_function_block(p, has_result);
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
     p->core = saved_core;
@@ -1275,7 +1276,7 @@ void sw_function(SwiftParser *p, const char *owner) {
     f->flat_arity = flat;
     f->inout_mask = p->sig_inout_mask;
     sw_emit_free_function_body(p, name.text, name.text, f->core, params, ptypes,
-                               nparams, ret_type, flat, f->inout_mask, line);
+                               nparams, ret_type, flat, f->inout_mask, p->sig_has_result, line);
 }
 
 
@@ -1342,7 +1343,7 @@ void sw_emit_default_callable(SwiftParser *p, SwProtocol *pr, SwFunc *f,
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
         sw_copy_value_param(p, v, ptypes[i], line);
     }
-    sw_block(p);
+    sw_function_block(p, f->has_result);
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
     p->core = saved_core;
@@ -1397,6 +1398,7 @@ void sw_extension_functions(SwiftParser *p) {
         unsigned nparams = 0;
         int ret_type = 0;
         (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+        req->has_result = p->sig_has_result;
         sw_check_callable_sig(req, ptypes, nparams, ret_type, mline);
         if (!req->has_default)
             sw_die(mline, "internal: missing default core for '%s.%s'",
@@ -1478,7 +1480,7 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         if (explicit_get) sw_expect_sym(p, "}");
         sw_expect_sym(p, "}");
     } else {
-        sw_block(p);
+        sw_function_block(p, f->has_result);
     }
     sw_emit_return(p, 0, (SwVal){0}, line);
     core->end_node = g_cf.node_count;
@@ -1567,6 +1569,7 @@ void sw_class_functions(SwiftParser *p) {
             int ret_type = 0;
             unsigned defaults;
             (void)sw_signature(p, params, ptypes, &nparams, &ret_type, mline, &defaults);
+            m->has_result = p->sig_has_result;
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             sw_emit_class_callable(p, cd, m, params, ptypes, nparams, mline, -1);
             (void)sw_accept_sym(p, ";");
@@ -1640,7 +1643,7 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     p->in_value_method = 1;
     p->in_mutating_method = f->is_mutating;
     p->mut_self_n = f->is_mutating ? self_n : 0;
-    sw_block(p);
+    sw_function_block(p, f->has_result);
     p->in_value_method = saved_val;
     sw_emit_return(p, 0, (SwVal){0}, line);
     p->in_mutating_method = saved_mut;
@@ -1712,6 +1715,7 @@ void sw_struct_functions(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            m->has_result = p->sig_has_result;
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             if (is_mutating != m->is_mutating)
                 sw_die(mline, "method '%s' mutating flag changed between passes", mname);
@@ -1796,6 +1800,7 @@ void sw_enum_functions(SwiftParser *p) {
             unsigned nparams = 0;
             int ret_type = 0;
             (void)sw_parse_signature(p, params, ptypes, &nparams, &ret_type, mline);
+            m->has_result = p->sig_has_result;
             sw_check_callable_sig(m, ptypes, nparams, ret_type, mline);
             if (is_mutating != m->is_mutating)
                 sw_die(mline, "method '%s' mutating flag changed between passes", mname);

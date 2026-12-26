@@ -1007,6 +1007,7 @@ void sw_declare_generic_method(SwiftParser *p, SwFunc *m,
         g->ptypes[i] = ptypes[i];
     }
     g->ret_type = ret_type;
+    g->has_result = p->sig_has_result;
     g->inout_mask = p->sig_inout_mask;
     SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
     g->body_pos = body.pos;
@@ -1122,6 +1123,7 @@ void sw_declare_generic_init_template(SwiftParser *p, SwGenericType *gt,
         g->ptypes[i] = ptypes[i];
     }
     g->ret_type = ret_type;
+    g->has_result = p->sig_has_result;
     g->inout_mask = p->sig_inout_mask;
     SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
     g->body_pos = body.pos;
@@ -1786,6 +1788,7 @@ void sw_declare_generic_protocol_requirement(
         g->ptypes[i] = ptypes[i];
     }
     g->ret_type = ret_type;
+    g->has_result = p->sig_has_result;
     g->inout_mask = p->sig_inout_mask;
     sw_store_callable(req, mname, 0, params, ptypes, nparams, ret_type, 0);
     req->is_generic = 1;
@@ -1843,6 +1846,7 @@ int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr,
         g->ptypes[i] = ptypes[i];
     }
     g->ret_type = ret_type;
+    g->has_result = p->sig_has_result;
     g->inout_mask = p->sig_inout_mask;
     if (!req->is_generic ||
         !sw_generic_templates_equal(&p->generics[req->gen_index], g))
@@ -1879,6 +1883,7 @@ void sw_declare_generic_function(SwiftParser *p, SwToken name, int line) {
     p->generic_decl = -1;
     g->nparams = (int)nparams;
     g->ret_type = ret_type;
+    g->has_result = p->sig_has_result;
     g->inout_mask = p->sig_inout_mask;
     for (int k = 0; k < g->ntypes; k++) {
         int used = 0;
@@ -2049,7 +2054,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
         snprintf(core_name, sizeof(core_name), "__generic_%s_%d", g->name, idx);
         sw_emit_free_function_body(p, g->name, core_name, f->core, g->pnames,
                                    f->ptypes, (unsigned)g->nparams, f->ret_type,
-                                   f->flat_arity, f->inout_mask, g->line);
+                                   f->flat_arity, f->inout_mask, g->has_result, g->line);
     } else if (g->owner_kind == 1) {
         SwStruct *sd = &p->structs[g->owner_index];
         sw_emit_value_callable(p, sd->name, sd->type_id, f, g->pnames,
