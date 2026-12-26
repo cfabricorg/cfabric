@@ -155,8 +155,9 @@ Markdown and GNU Info summarize the API. HTML also shows the source.
 
 ## Scope
 
-CFDoc and [the LSP](lsp.md) share metadata discovery, target language selection,
-C include directories and the isolated analysis worker. CFDoc reads saved files
+CFDoc and the LSP share metadata discovery, target language selection,
+[C include paths and buffer settings](lsp.md#c-header-search-paths-and-buffer-limits)
+and the isolated analysis worker. CFDoc reads saved files
 once per invocation. Neither tool runs package build scripts for discovery.
 
 By default CFDoc indexes files at each workspace package root, the `src/` and

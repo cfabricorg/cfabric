@@ -65,7 +65,8 @@ def check(enabled):
         (root / "cfabric.toml").write_text(
             '[package]\nname="demo"\nversion="0.1.0"\nlanguage="c"\n'
             'kind="bin"\ntoolchain="make"\n[[bin]]\nname="demo"\npath="main.c"\n'
-            '[profile.dev]\nflags=["-Isrc", "-I", "include dir"]\n')
+            '[profile.dev]\nflags=["-Isrc", "-I", "include dir"]\n'
+            '[profile.lsp]\nflags=["-Iextra"]\n')
         (root / "Makefile").write_text("all:\n\ttouch ran-build\n")
         before = frame("textDocument/documentSymbol", doc(uri), 0)
         init = frame("initialize", {"rootUri": root.as_uri()}, "init-🍨")
@@ -100,7 +101,7 @@ def check(enabled):
         assert responses["init-🍨"]["result"]["capabilities"]["textDocumentSync"]["change"] == 1
         project = responses[1]["result"]
         assert project["packages"][0]["targets"][0]["src_path"] == str(src)
-        assert project["packages"][0]["include_dirs"] == [str(root / "src"), str(headers)]
+        assert project["packages"][0]["include_dirs"] == [str(root / "src"), str(headers), str(root / "extra")]
         assert not (root / "ran-build").exists()
         assert src.read_text() == "invalid disk source\n"
         assert responses[5]["error"]["code"] == -32601
@@ -134,6 +135,40 @@ def check(enabled):
                                     capture_output=True, timeout=10)
             assert result.returncode == 17, result.stderr
         print("LSP protocol, package metadata, overlay diagnostics and C outline OK")
+
+
+def check_buffer_growth():
+    with tempfile.TemporaryDirectory(prefix="cf lsp buffers ") as tmp:
+        root = Path(tmp).resolve()
+        (root / "cfabric.toml").write_text('[workspace]\nmembers = ["dev", "lsp", "release"]\n')
+        # A marker at the end verifies that the worker read the entire header.
+        header = "/* padding */\n" * 2048 + "#define TAIL 42\n"
+        source = '#include "big.h"\nint helper(void) { return TAIL; }\n'
+        msgs = [frame("initialize", {"rootUri": root.as_uri()}, 1), frame("initialized"),
+                frame("cfabric/project", {}, 2)]
+        for profile in ("dev", "lsp", "release"):
+            pkg = root / profile
+            pkg.mkdir()
+            (pkg / "big.h").write_text(header)
+            (pkg / "main.c").write_text("int main(void) { return 0; }\n")
+            (pkg / "cfabric.toml").write_text(
+                f'[package]\nname="{profile}"\nversion="0.1.0"\nlanguage="c"\n'
+                f'[[bin]]\nname="{profile}"\npath="main.c"\n'
+                f'[profile.{profile}]\nflags=["--grow-buffers"]\n')
+            uri = (pkg / "helper.c").as_uri()
+            msgs += [open_doc(uri, "c", source), frame("textDocument/documentSymbol", doc(uri), profile)]
+        messages = run(msgs + [frame("shutdown", id=3), frame("exit")])
+        responses = {m["id"]: m["result"] for m in messages if "id" in m}
+        diagnostics = [m["params"]["diagnostics"] for m in messages
+                       if m.get("method") == "textDocument/publishDiagnostics"]
+        assert len(diagnostics) == 3 and diagnostics[:2] == [[], []], diagnostics
+        assert diagnostics[2] and "--grow-buffers" in diagnostics[2][0]["message"], diagnostics
+        for profile in ("dev", "lsp"):
+            assert [s["name"] for s in responses[profile]] == ["helper"], responses[profile]
+        assert responses["release"] == []
+        packages = responses[2]["packages"]
+        assert {p["name"] for p in packages if p.get("grow_buffers")} == {"dev", "lsp"}
+        print("C buffer growth follows the owning package's dev and LSP flags")
 
 
 def check_occurrences():
@@ -181,4 +216,5 @@ if __name__ == "__main__":
     enabled = set(sys.argv[1].split()) if len(sys.argv) > 1 else {"c", "ts"}
     check(enabled)
     if "c" in enabled:
+        check_buffer_growth()
         check_occurrences()

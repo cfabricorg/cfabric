@@ -125,7 +125,7 @@ static void occurrence(unsigned core, const char *name, const char *path, unsign
 }
 
 /* Use the closest enclosing package for headers and non-entry sources too. */
-static void add_project_includes(const Json *j, const char *path) {
+static void apply_project_options(const Json *j, const char *path) {
     size_t packages = json_get(j, 1, "packages");
     size_t owner = 0, longest = 0;
     for (size_t p = json_first(j, packages); p; p = json_next(j, packages, p)) {
@@ -138,6 +138,7 @@ static void add_project_includes(const Json *j, const char *path) {
         }
         free(manifest);
     }
+    g_cf.allow_buffer_growth = json_is(j, json_get(j, owner, "grow_buffers"), 't');
     size_t dirs = json_get(j, owner, "include_dirs");
     for (size_t i = json_first(j, dirs); i; i = json_next(j, dirs, i)) {
         char *dir = json_string(j, i);
@@ -156,7 +157,7 @@ bool cf_index_source(const CfProject *server, CfLanguage language, const char *p
         /* Never let compiler chatter corrupt the LSP transport. */
         if (dup2(STDERR_FILENO, STDOUT_FILENO) < 0 ||
             !freopen("/dev/null", "r", stdin)) _exit(1);
-        if (language == CF_LANG_C) add_project_includes(&server->project, path);
+        if (language == CF_LANG_C) apply_project_options(&server->project, path);
         int rc = cf_analyze_source(language, source, path, server->root, diagnostic, function, occurrence, &a);
         fflush(file);
         _exit(rc ? 1 : 0);

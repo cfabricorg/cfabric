@@ -59,31 +59,28 @@ or a package's configured external toolchain. Analysis enables the compiler's
 `--safe` read/tool/loading policy in its child process, allowing includes
 under the workspace and document directory. It does not emit or execute code.
 
-## C header search paths
+## C header search paths and buffer limits
 
-For headers outside the source directory, add include paths to `cfabric.toml`:
-
-```toml
-[profile.dev]
-flags = ["-Iinclude", "-Isrc/ir"]
-```
-
-The server uses the nearest enclosing package in the project metadata.
-Paths are relative to that package's directory. Both `-Idir` and separate
-`"-I", "dir"` arguments work. For Make projects, list the same directories
-here as in the Makefile. The server does not read Makefile variables.
-
-## C header search paths
-
-For headers outside the source directory, add include paths to `cfabric.toml`:
+The server reads `-I` and `--grow-buffers` from the nearest enclosing
+package in the project metadata. It reads `[profile.dev]` first, then
+adds settings from `[profile.lsp]`. For example, a project that builds
+with the system C compiler can use this `cfabric.toml` configuration.
 
 ```toml
 [profile.dev]
 flags = ["-Iinclude", "-Isrc/ir"]
+
+[profile.lsp]
+flags = ["--grow-buffers"]
 ```
 
-The server uses the nearest enclosing package in the project metadata.
-Paths are relative to that package's directory. Both `-Idir` and separate
+Use `--grow-buffers` when large headers or macro expansions exceed the
+preprocessor's static capacity. Putting it in `[profile.lsp]` enables heap
+growth for C analysis in the LSP and CFDoc without passing the flag to
+`cc` in a normal build. If `[profile.dev]` already includes the flag,
+no extra profile is needed. Other packages keep their own buffer settings.
+
+Paths are relative to the package directory. Both `-Idir` and separate
 `"-I", "dir"` arguments work. For Make projects, list the same directories
 here as in the Makefile. The server does not read Makefile variables.
 
@@ -192,9 +189,9 @@ inherit your shell's PATH.
   (UTF-16); otherwise the fallback is the opening brace line. Diagnostics currently report
   the first compiler error at line granularity; C header error locations
   have the same limitations as the CLI.
-- The package graph is discovered, not indexed. Compiler profile/target
-  flags, include paths beyond the source directory, build-script output,
-  unsaved included files and cross-TU analysis are not yet integrated.
+- The server uses the package graph for discovery. Apart from `-I` and
+  `--grow-buffers`, it ignores profile and target flags. Build-script
+  output, unsaved included files and cross-TU analysis are not yet integrated.
 - Go to definition and find references work for resolved C function bodies,
   direct calls and function addresses in the analyzed translation unit,
   including definitions in included headers. Use `:LspDefinition` /

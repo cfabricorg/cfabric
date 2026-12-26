@@ -7569,25 +7569,31 @@ static int metadata_emit_dependency(CmdText *out, const MetaPkg *pkg,
     return 0;
 }
 
-static int metadata_emit_includes(CmdText *out, const MetaPkg *pkg) {
-    const CfPkgProfile *dev = cfpkg_manifest_find_profile(pkg->manifest, "dev");
-    if (!dev) return 0;
-    int first = 1;
-    for (size_t i = 0; i < dev->flag_count; i++) {
-        const char *flag = dev->flags[i];
-        if (strncmp(flag, "-I", 2)) continue;
-        const char *dir = flag + 2;
-        if (!*dir && i + 1 < dev->flag_count) dir = dev->flags[++i];
-        if (!*dir) continue;
-        char *path = resolve_relative_path(pkg->root, dir);
-        if (!path) return -1;
-        int failed = cmd_text_append(out, first ? "\"include_dirs\": [" : ", ") != 0 ||
-                     json_quote(out, path) != 0;
-        free(path);
-        if (failed) return -1;
-        first = 0;
+/* The lsp profile supplements dev without passing CFabric flags to host cc. */
+static int metadata_emit_analysis_options(CmdText *out, const MetaPkg *pkg) {
+    const char *profiles[] = {"dev", "lsp", NULL};
+    int first = 1, grow_buffers = 0;
+    for (size_t p = 0; profiles[p]; p++) {
+        const CfPkgProfile *profile = cfpkg_manifest_find_profile(pkg->manifest, profiles[p]);
+        if (!profile) continue;
+        for (size_t i = 0; i < profile->flag_count; i++) {
+            const char *flag = profile->flags[i];
+            if (!strcmp(flag, "--grow-buffers")) grow_buffers = 1;
+            if (strncmp(flag, "-I", 2)) continue;
+            const char *dir = flag + 2;
+            if (!*dir && i + 1 < profile->flag_count) dir = profile->flags[++i];
+            if (!*dir) continue;
+            char *path = resolve_relative_path(pkg->root, dir);
+            if (!path) return -1;
+            int failed = cmd_text_append(out, first ? "\"include_dirs\": [" : ", ") != 0 ||
+                         json_quote(out, path) != 0;
+            free(path);
+            if (failed) return -1;
+            first = 0;
+        }
     }
-    return first ? 0 : cmd_text_append(out, "],\n      ");
+    if (!first && cmd_text_append(out, "],\n      ") != 0) return -1;
+    return grow_buffers ? cmd_text_append(out, "\"grow_buffers\": true,\n      ") : 0;
 }
 
 static int metadata_emit_package(CmdText *out, const MetaPkg *pkg,
@@ -7616,7 +7622,7 @@ static int metadata_emit_package(CmdText *out, const MetaPkg *pkg,
         json_quote(out, pkg->manifest_path) != 0 ||
         cmd_text_append(out, ",\n") != 0 ||
         json_indent(out, 3) != 0 ||
-        metadata_emit_includes(out, pkg) != 0 ||
+        metadata_emit_analysis_options(out, pkg) != 0 ||
         cmd_text_append(out, "\"targets\": [\n") != 0) {
         snprintf(error, error_size, "out of memory");
         return -1;
