@@ -66,6 +66,7 @@ typedef struct {
     int crate;
     RsMacroScope macros;
     RsLexer *pending;
+    bool retry_path;
     int parsed;
 } RsMgModule;
 
@@ -1162,7 +1163,13 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         if (tok.kind == RS_TOK_ID) {
             RsLexer next = lex;
             madv(&next);
+            bool qualified = false;
+            while (mmatch(&next, RS_TOK_COLONCOLON) && mcur(&next)->kind == RS_TOK_ID) {
+                qualified = true;
+                madv(&next);
+            }
             if (mcur(&next)->kind == RS_TOK_BANG) {
+                module->retry_path = qualified;
                 /* A use may reference a sibling declared later. Save the
                  * cursor so already collected items are never redefined. */
                 module->pending = rs_alloc(&mod->arena, sizeof(lex));
@@ -1501,9 +1508,13 @@ static void mg_resume_macros(RsModule *mod) {
                 if (use->module == id && !use->has_macro)
                     imported |= mg_import_macro(mod, use);
             }
-            if (imported) {
+            if (imported || module->retry_path) {
+                const char *before = module->source;
                 mg_scan_module(mod, id);
-                progress = true;
+                if (module->pending && !strcmp(before, module->source)) {
+                    module->retry_path = false;
+                    if (!blocked) blocked = module;
+                } else progress = true;
             } else if (!blocked) blocked = module;
         }
         if (progress) continue;
