@@ -2814,8 +2814,10 @@ static void fold_flop_consts(IPCore *core) {
 static void pass_fold_pure_consts(IPCore *core) {
     uint32_t start = core->start_node, end = core->end_node;
     /* Two rounds: branch folding can make a predecessor block dead, which
-     * changes flop meets on the next round (and vice versa). */
+     * changes flop meets on the next round (and vice versa).  Skip the
+     * second when the first changed nothing (common case). */
     for (int round = 0; round < 2; round++) {
+    int64_t folds_before = g_cf.stat_const_fold;
     fold_flop_consts(core);
     for (int iter = 0; iter < 2; iter++) {
         bool changed = false;
@@ -2968,6 +2970,7 @@ static void pass_fold_pure_consts(IPCore *core) {
         }
         if (!changed) break;
     }
+    if (g_cf.stat_const_fold == folds_before) break;
     }
 }
 

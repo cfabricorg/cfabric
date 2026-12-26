@@ -1421,6 +1421,42 @@ static void write_make_dependency(FILE *out, const char *path) {
 #ifdef CF_EMBED
 #include "embed/c_include.inc"
 #else
+/* Negative include-probe cache: a kernel TU probes ~5k candidate
+ * paths, most missing.  Remember misses (by full candidate path) for
+ * the life of the process; files do not appear mid-compile. */
+#define INC_MISS_BUCKETS 8192
+#define INC_MISS_ARENA (512u * 1024u)
+static uint32_t s_inc_miss[INC_MISS_BUCKETS];
+static char s_inc_miss_arena[INC_MISS_ARENA];
+static uint32_t s_inc_miss_used;
+static uint32_t inc_miss_hash(const char *s, size_t n) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 16777619u; }
+    return h;
+}
+static bool inc_miss_seen(const char *s, size_t n) {
+    uint32_t b = inc_miss_hash(s, n) & (INC_MISS_BUCKETS - 1);
+    for (uint32_t e = s_inc_miss[b]; e;) {
+        uint32_t base = e - 1, nxt, len;
+        memcpy(&nxt, s_inc_miss_arena + base, 4);
+        memcpy(&len, s_inc_miss_arena + base + 4, 4);
+        if (len == n && !memcmp(s_inc_miss_arena + base + 8, s, n)) return true;
+        e = nxt;
+    }
+    return false;
+}
+static void inc_miss_remember(const char *s, size_t n) {
+    uint32_t need = 8 + (uint32_t)n;
+    if (s_inc_miss_used + need > INC_MISS_ARENA) return;
+    uint32_t b = inc_miss_hash(s, n) & (INC_MISS_BUCKETS - 1);
+    uint32_t at = s_inc_miss_used;
+    *(uint32_t *)(s_inc_miss_arena + at) = s_inc_miss[b];
+    *(uint32_t *)(s_inc_miss_arena + at + 4) = (uint32_t)n;
+    memcpy(s_inc_miss_arena + at + 8, s, n);
+    s_inc_miss_used += need;
+    s_inc_miss[b] = at + 1;
+}
+
 static bool include_candidate(PpBuffer *path, CfStr dir, CfStr name, struct stat *st) {
     path->len = 0;
     pp_append(path, dir);
@@ -1428,8 +1464,10 @@ static bool include_candidate(PpBuffer *path, CfStr dir, CfStr name, struct stat
     pp_append(path, name);
     pp_reserve(path, 1);
     path->data[path->len] = '\0';
+    if (inc_miss_seen(path->data, path->len)) return false;
     if (!stat(path->data, st) && S_ISREG(st->st_mode))
         return cf_safe_read_allowed(path->data);
+    inc_miss_remember(path->data, path->len);
     return false;
 }
 

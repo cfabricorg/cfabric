@@ -3791,6 +3791,10 @@ int main(int argc, char **argv) {
 }
 
 static int run_cli(int argc, char **argv) {
+    /* Diagnostics are issued per warning (thousands per kernel TU);
+     * buffer stderr to avoid a write syscall per line.  Fatal errors
+     * still flush via exit(). */
+    setvbuf(stderr, NULL, _IOFBF, 65536);
     /* The CLI starts with zero-initialized static state. Avoid faulting in
      * unrelated pages just to clear empty definitions and paths. */
     g_cf.target_arch = HOST_ARCH;
