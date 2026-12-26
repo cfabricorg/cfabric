@@ -228,7 +228,9 @@ static void check_export(CfStr name, VToken function, const VFunction *signature
     if (!c_abi_type(result))
         cf_die(function.line, "V: unsupported C export result type '%s'", type_name(result));
     for (uint8_t i = 0; i < count; i++)
-        if (!c_abi_type(signature->params[i]))
+        /* Mutable parameters cross the C ABI as pointers (see the core
+         * signature built below), so record mut params are supported. */
+        if (!parameter_bit(signature->mutable_params, i) && !c_abi_type(signature->params[i]))
             cf_die(function.line, "V: unsupported C export parameter type '%s'", type_name(signature->params[i]));
 }
 
@@ -2037,7 +2039,14 @@ static void register_global(VParser *p, bool cinit, bool c_extern) {
             cf_die(name.line, "V: a global needs a type or an initializer");
         }
     }
-    if (p->declaring_records) return;
+    if (p->declaring_records) {
+        if (global.initial.type && !global.expression.token.kind && !global.initializer.kind) {
+            VLiteralGlobal *entry = V_RESERVE(literal_globals, literal_globals.count + 1, name.line,
+                                              "V: cannot allocate global variables");
+            entry[literal_globals.count++] = (VLiteralGlobal){global.module, name.text, global.initial};
+        }
+        return;
+    }
     if (find_global(global.module, name.text))
         cf_die(name.line, "V: duplicate global '%.*s'", CF_STR_FMT(name.text));
     VGlobal *data = V_RESERVE(globals, globals.count + 1, name.line, "V: cannot allocate global variables");

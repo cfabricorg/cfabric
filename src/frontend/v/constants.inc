@@ -164,6 +164,13 @@ static void register_field_default(VParser *p, VField *field) {
             p->lex = start;
         }
         VStaticValue initial = parse_static_value(p, field->name);
+        if (initial.runtime) {
+            /* Deferred (e.g. a const derived from a not-yet-registered
+             * imported global): evaluate the stored expression per
+             * construction instead of requiring a static value now. */
+            save_field_default(field, start);
+            return;
+        }
         if (initial.type != type && initial.type != field->type) {
             bool integer = initial.type == VT_INT || initial.type == VT_I32 || initial.type == VT_RUNE || initial.type == VT_U32;
             int64_t n = initial.value.integer;
@@ -958,6 +965,38 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
                                   .untyped_float = global->initial.untyped_float,
                                   .untyped_integer = global->initial.untyped_integer,
                                   .value = global->initial.value};
+        if (!global) {
+            /* The global may not be registered yet in this pass (files
+             * register in load order); literal initializers were cached
+             * during the declaring pass, so consult those. Prefer the
+             * current module, then an imported one, then any match. */
+            const VFile *scope = &p->program->files[p->file];
+            uint16_t self = current_module(p);
+            int best = -1;
+            for (size_t i = 0; i < literal_globals.count; i++) {
+                const VLiteralGlobal *entry = &literal_globals.data[i];
+                if (!cf_str_eq(entry->name, name.text)) continue;
+                int rank = 0;
+                if (qualifier.len) {
+                    int qm = v_find_import(scope, qualifier, false);
+                    if (qm < 0 || entry->module != (uint16_t)qm) continue;
+                    rank = 2;
+                } else if (entry->module == self) rank = 2;
+                else {
+                    for (size_t j = 0; j < scope->import_count; j++)
+                        if (scope->imports[j].module == entry->module) rank = 1;
+                }
+                if (rank > best) best = (int)i;
+                if (best == 2) break;
+            }
+            if (best >= 0) {
+                const VStaticValue *initial = &literal_globals.data[best].initial;
+                return (VStaticValue){.type = initial->type,
+                                      .untyped_float = initial->untyped_float,
+                                      .untyped_integer = initial->untyped_integer,
+                                      .value = initial->value};
+            }
+        }
     }
     VStaticValue function;
     VConstant *value = qualified ? &constants.data[qualified - constants.data]

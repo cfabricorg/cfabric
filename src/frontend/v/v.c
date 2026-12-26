@@ -55,7 +55,7 @@ enum {
     VT_I16 = TY_I16, VT_U16 = TY_U16, VT_I64 = TY_I64,
     VT_C_STRING = 16, VT_POINTER, VT_NIL, VT_ERROR, VT_I8, VT_NONE, VT_THREAD, VT_RUNE, VT_I32,
     VT_RECORD_BASE = 32, VT_ARRAY_VIEW = VT_RECORD_BASE + 1, VT_I128, VT_U128, VT_MESSAGE_ERROR,
-    VT_ALIAS_BASE = VT_RECORD_BASE + 1024,
+    VT_ALIAS_BASE = VT_RECORD_BASE + 2048,
     VT_CHANNEL_BASE = 4096, VT_RESULT_BASE = 8192, VT_POINTER_BASE = 16384, VT_CALLBACK_BASE = 32768,
     VT_ARRAY_BASE = UINT16_MAX + 1, VT_THREAD_BASE = 1u << 30,
 };
@@ -487,6 +487,10 @@ static CF_VEC(VStaticValue) array_constants;
 static CF_VEC(VStaticValue) static_array_items;
 static CF_VEC(VValue) array_items;
 static CF_VEC(VGlobal) globals;
+/* Literal initializers of globals, collected in the declaring pass so
+ * static folds resolve them regardless of pass-2 registration order. */
+typedef struct { uint16_t module; CfStr name; VStaticValue initial; } VLiteralGlobal;
+static CF_VEC(VLiteralGlobal) literal_globals;
 static CF_VEC(VCallback) callbacks;
 static CF_VEC(VResultType) results, threads;
 static CF_VEC(VChannelType) channels;
@@ -16514,8 +16518,25 @@ static VType foreign_type(VParser *p) {
         return VT_VOID;
     }
     VType type = parse_type(p);
+    /* An empty @[typedef] C struct used by value in a C signature names a
+     * typedef whose C type is pointer-sized (lwIP's udp_recv_fn is a
+     * function pointer): pass it as the typedef pointer. By-value struct
+     * typedefs (pthread_mutex_t fields) keep the record type elsewhere. */
+    if (record_type(type)) {
+        const VRecord *shape = record_of(type);
+        if (shape->module == V_C_NAMESPACE && shape->opaque_c && !shape->field_count) {
+            CfStr name = cf_str_cstr(shape->name + 2);
+            for (size_t i = 0; i < c_records.count; i++) {
+                if (!c_records.data[i].c_typedef || !cf_str_eq(c_records.data[i].name, name)) continue;
+                VType pointer = pointer_tag((VToken){name, V_NAME, at}, 1, true, VT_VOID);
+                pointer_types.data[pointer - VT_POINTER_BASE].c_typedef = true;
+                type = pointer;
+                break;
+            }
+        }
+    }
     if (type == VT_VOID || !c_abi_type(type))
-        cf_die(at, "V: unsupported C ABI type");
+        cf_die(at, "V: unsupported C ABI type '%s' (raw %u)", type_name(type), type);
     return type;
 }
 
@@ -16596,11 +16617,16 @@ static void register_foreign(VParser *p, bool c_extern, bool noreturn, CfStr c_n
             bool mutable = take(p, V_MUT);
             if (kind(p) == V_NAME && type_starts(peek(p)))
                 v_advance(&p->lex);
-            VType param = foreign_type(p);
+            VType param;
             if (mutable && !p->declaring_records) {
+                /* A mut record parameter passes by pointer, so wrap before
+                 * the ABI check (Vinix: fn C.event__trigger(mut event
+                 * eventstruct.Event, ...) u64. */
+                param = parse_type(p);
                 set_parameter_bit(&signature.mutable_params, signature.count);
                 param = typed_pointer_tag(param, 1, symbol.line);
-            }
+                if (!c_abi_type(param)) cf_die(line(p), "V: unsupported C ABI type");
+            } else param = foreign_type(p);
             params[signature.count++] = param;
         } while (more_parameters(p));
     }
