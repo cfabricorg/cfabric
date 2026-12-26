@@ -126,11 +126,7 @@ SwVal sw_class_construct(SwiftParser *p, SwClass *cd, int line) {
 
 static SwVal sw_make_uuid(SwiftParser *p, int line);
 
-static SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
-    int type = sd->fields[i].type;
-    SwToken *token = &sd->defaults[i];
-    if (token->kind == SW_EOF || (sd->memberwise_init && !(sd->parameter_defaults & (1u << i))))
-        sw_die(line, "missing field '%s' in '%s' initializer", sd->fields[i].name, sd->name);
+static SwVal sw_default_value(SwiftParser *p, int type, SwToken *token, int line) {
     if (sw_is_class(p, type)) {
         SwVal args[16];
         return sw_make_class(p, &p->classes[p->types[type].ref], args, 0, line);
@@ -143,6 +139,38 @@ static SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
         return sw_convert(p, (SwVal){.type = SW_TYPE_EMPTY_ARRAY, .n = 2,
                           .w = {sw_const(0), sw_const(0)}}, type, line);
     return (SwVal){.type = type, .n = 1, .w = {sw_const(token->value)}};
+}
+
+SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
+    if (sd->defaults[i].kind == SW_EOF)
+        sw_die(line, "missing field '%s' in '%s' initializer", sd->fields[i].name, sd->name);
+    return sw_default_value(p, sd->fields[i].type, &sd->defaults[i], line);
+}
+
+static SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int line) {
+    uint16_t args[MAX_CALL_ARGS];
+    unsigned n = 0;
+    for (int i = 0; i < sd->initializer.nparams; i++) {
+        int type = sd->initializer.types[i];
+        const char *name = sd->initializer.names[i];
+        SwVal value;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, name)) {
+            sw_next(&p->lex);
+            sw_expect_sym(p, ":");
+            value = sw_convert(p, sw_expr(p, 1), type, line);
+            if (!sw_accept_sym(p, ",") && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
+                sw_die(line, "expected comma between initializer arguments");
+        } else {
+            SwToken *token = &sd->initializer.defaults[i];
+            if (token->kind == SW_EOF) sw_die(line, "missing initializer argument '%s'", name);
+            value = sw_default_value(p, type, token, line);
+        }
+        if (value.n != sw_type_nvals(p, type) || n + value.n > MAX_CALL_ARGS)
+            sw_die(line, "initializer argument has the wrong shape");
+        for (int j = 0; j < value.n; j++) args[n++] = value.w[j];
+    }
+    sw_expect_sym(p, ")");
+    return sw_call_flat(p, sd->initializer.core, args, n, sd->type_id, NULL, 0, line);
 }
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
@@ -1700,6 +1728,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_struct_find(p, tok.text)) {
             SwStruct *sd = sw_struct_find(p, tok.text);
             sw_next(&p->lex);
+            if (sd->initializer.core) return sw_explicit_init(p, sd, line);
             SwVal init;
             memset(&init, 0, sizeof(init));
             init.type = sd->type_id;
@@ -1726,13 +1755,11 @@ SwVal sw_primary(SwiftParser *p) {
                             p->lex.t = save.t;
                         }
                     }
-                    if (sd->memberwise_init && idx < next_field)
-                        sw_die(line, "expected initializer labels in declaration order");
                     if (idx < 0) idx = next_field;
                     if (idx >= sd->nfields)
                         sw_die(p->lex.t.line, "too many arguments to '%s'", sd->name);
                     if (set[idx]) sw_die(line, "duplicate initializer argument '%s'", sd->fields[idx].name);
-                    if (!sd->memberwise_init && sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
+                    if (sd->fields[idx].is_let && sd->defaults[idx].kind != SW_EOF)
                         sw_die(line, "cannot override a constant field default");
                     next_field = idx + 1;
                     SwVal arg = sw_expr(p, 1);

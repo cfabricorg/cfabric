@@ -218,8 +218,14 @@ typedef struct {
         char name[48];
         int line, optionals, array;
     } deferred[SW_MAX_STRUCT_FIELDS];
-    int memberwise_init;
-    uint32_t parameter_defaults;
+    struct {
+        unsigned core;
+        SwSave signature, body;
+        int nparams, flat;
+        char names[SW_MAX_STRUCT_FIELDS][48];
+        int types[SW_MAX_STRUCT_FIELDS];
+        SwToken defaults[SW_MAX_STRUCT_FIELDS];
+    } initializer;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
     int total_nvals;
@@ -645,6 +651,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm, const int *arg
 void sw_instantiate_generic_type_method(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_kind, int owner_index, int method_index, SwFunc *m, int line);
 void sw_instantiate_generic_type_init(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_index, SwFunc *m, int line);
 int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt, const int *args, int nargs, int line);
+SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line);
 SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi);
 SwVal sw_read_var(SwiftParser *p, SwVar *v);
 void sw_write_var(SwiftParser *p, SwVar *v, SwVal value);
@@ -831,7 +838,7 @@ int sw_native_decl(SwiftParser *p, int declare);
 SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
 void sw_static_name(char *out, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
-void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line);
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwStruct *initializer);
 int sw_emit_generic_type_pending(SwiftParser *p);
 void sw_emit_generic_instance(SwiftParser *p, int idx);
 void sw_function(SwiftParser *p, const char *owner);

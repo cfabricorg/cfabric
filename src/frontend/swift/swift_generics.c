@@ -2054,7 +2054,7 @@ void sw_emit_generic_instance(SwiftParser *p, int idx) {
         snprintf(core_name, sizeof(core_name), "__generic_%s_%d", g->name, idx);
         sw_emit_free_function_body(p, g->name, core_name, f->core, g->pnames,
                                    f->ptypes, (unsigned)g->nparams, f->ret_type,
-                                   f->flat_arity, f->inout_mask, g->has_result, g->line);
+                                   f->flat_arity, f->inout_mask, g->has_result, g->line, NULL);
     } else if (g->owner_kind == 1) {
         SwStruct *sd = &p->structs[g->owner_index];
         sw_emit_value_callable(p, sd->name, sd->type_id, f, g->pnames,

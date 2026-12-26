@@ -313,6 +313,30 @@ print(Chat(index: 8).index)
         assert r.returncode != 0, invalid
 
 
+def check_explicit_initializers():
+    r = compiler("--lang=swift", "-e", """struct Chat {
+    var changes = 0
+    var names: [String] {
+        didSet { changes += 1 }
+    }
+    let id: Int
+    init(number: Int, names: [String]? = nil) {
+        self.id = number + 1
+        self.names = names ?? ["start"]
+    }
+}
+var a = Chat(number: 3)
+let b = Chat(number: 7, names: ["hi"])
+print(a.id)
+print(a.names)
+print(b.names)
+print(a.changes)
+a.names = []
+print(a.changes)
+""")
+    assert r.returncode == 0 and r.stdout == '4\n["start"]\n["hi"]\n0\n1\n', (r.stdout, r.stderr)
+
+
 def check_memberwise_defaults():
     if sys.platform != "darwin":
         return
@@ -347,7 +371,7 @@ print(a.active)
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "true\nNew chat\nChild\ntrue\n0\nfalse\n", (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", source.replace("Chat(agent: 1)", "Chat()"))
-    assert r.returncode != 0 and "missing field 'agent'" in r.stderr, r.stderr
+    assert r.returncode != 0 and "missing initializer argument 'agent'" in r.stderr, r.stderr
 
 
 def check_field_defaults():
@@ -480,8 +504,12 @@ print(Pair(a: 2, b: 3).b)
 """
     r = compiler("--lang=swift", "-e", source)
     assert r.returncode == 0 and r.stdout == "true\n3\n", (r.stdout, r.stderr)
-    for invalid in [source.replace("self.a = a", "self.a = b"),
-                    source.replace("self.b = b", "self.b = b + 1"),
+    computed = source.replace("self.a = a", "self.a = b").replace("self.b = b", "self.b = a + b")
+    r = compiler("--lang=swift", "-e", computed)
+    assert r.returncode == 0 and r.stdout == "true\n5\n", (r.stdout, r.stderr)
+    for invalid in [source.replace("self.a = a", "self.a = missing"),
+                    source.replace("self.b = b", "self.a = b"),
+                    source.replace("self.b = b", ""),
                     source.replace("a: 2, b: 3", "b: 3, a: 2")]:
         r = compiler("--lang=swift", "-e", invalid)
         assert r.returncode != 0, invalid
@@ -815,6 +843,7 @@ def run_fast_tier(s2_cases):
     check_json_encoder()
     check_trimming()
     check_static_members()
+    check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
     check_zip_predicates()
