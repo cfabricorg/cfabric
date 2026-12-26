@@ -99,6 +99,21 @@ static CfTsAny *cf_ts_new_view(const CfTsString *op, CfTsAny *args) {
 
 void *memmove(void *dst, const void *src, size_t length);
 
+/* Only expose recognized spellings. The suffix selects the byte order,
+ * and a zero width identifies the readIntLE(offset, byteLength) family. */
+static bool cf_ts_buffer_reader(const CfTsString *key) {
+    const char *names[] = {
+        "readInt8", "readUInt8", "readUint8",
+        "readInt16LE", "readUInt16LE", "readUint16LE", "readInt16BE", "readUInt16BE", "readUint16BE",
+        "readInt32LE", "readUInt32LE", "readUint32LE", "readInt32BE", "readUInt32BE", "readUint32BE",
+        "readIntLE", "readUIntLE", "readUintLE", "readIntBE", "readUIntBE", "readUintBE",
+        "readBigInt64LE", "readBigUInt64LE", "readBigUint64LE",
+        "readBigInt64BE", "readBigUInt64BE", "readBigUint64BE", 0
+    };
+    for (size_t i = 0; names[i]; i++) if (cf_ts_node_equal(key, names[i])) return true;
+    return false;
+}
+
 static CfTsAny *cf_ts_byte_method(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
     const CfTsString *op = method->as.string;
     CfTsAny *arg = cf_ts_argument(args, 0);
@@ -117,23 +132,41 @@ static CfTsAny *cf_ts_byte_method(CfTsAny *method, CfTsAny *self, CfTsAny *args)
         memmove((unsigned char *)(arg+1) + dest, bytes + start, count);
         return __cf_ts_any_from_number(count);
     }
-    size_t start = cf_ts_offset(arg, 0);
-    bool big = cf_ts_node_equal(op, "readBigUInt64BE");
-    size_t size = big ? 8 : cf_ts_node_equal(op, "readUInt32BE") ? 4 : cf_ts_offset(cf_ts_argument(args, 1), 0);
-    if (!size || size > 8 || start > length || size > length-start)
-        return cf_ts_type_error("Buffer read out of range");
+    bool big = op->text[4] == 'B';
+    bool sign = op->text[big ? 7 : 4] == 'I';
+    bool little = op->text[op->length-2] == 'L';
+    unsigned last = op->text[op->length-1];
+    unsigned digit = last == '8' ? last : op->text[op->length-3];
+    size_t size = big ? 8 : digit == '8' ? 1 : digit == '6' ? 2 : digit == '2' ? 4 : 0;
+    if (!size) {
+        CfTsAny *width = cf_ts_argument(args, 1);
+        if (width->tag != CF_TS_NUMBER || !(width->as.number >= 1 && width->as.number <= 6) ||
+            width->as.number != (int)width->as.number) return cf_ts_type_error("invalid Buffer read width");
+        size = (size_t)width->as.number;
+    }
+    size_t start = 0;
+    if (arg->tag != CF_TS_UNDEFINED) {
+        if (arg->tag != CF_TS_NUMBER || !(arg->as.number >= 0 && arg->as.number <= length) ||
+            arg->as.number != (size_t)arg->as.number) return cf_ts_type_error("invalid Buffer offset");
+        start = (size_t)arg->as.number;
+    }
+    if (size > length-start) return cf_ts_type_error("Buffer read out of range");
     uint64_t word = 0;
-    for (size_t i = 0; i < size; i++) word = (word << 8) | bytes[start+i];
+    for (size_t i = 0; i < size; i++) word = (word << 8) | bytes[start + (little ? size-1-i : i)];
+    bool negative = sign && (word & (1ULL << (size*8-1)));
     if (big) {
         CfTsBigInt *b = calloc(1, sizeof(CfTsBigInt) + 8);
         if (!b) abort();
         b->box.lifetime.refs = 1;
         b->box.tag = CF_TS_BIGINT;
+        b->negative = negative;
+        if (negative) word = 0ULL - word;
         b->words[0] = (uint32_t)word;
         b->words[1] = (uint32_t)(word >> 32);
         b->length = b->words[1] ? 2 : word ? 1 : 0;
         return &b->box;
     }
+    if (negative) word -= 1ULL << (size*8);
     return __cf_ts_any_from_number((double)(long long)word);
 }
 
@@ -141,8 +174,7 @@ static CfTsAny *cf_ts_byte_field(const CfTsAny *bytes, const CfTsString *key) {
     if (cf_ts_node_equal(key, "byteLength")) return __cf_ts_any_from_number(bytes->as.byte_length);
     if (cf_ts_node_equal(key, "byteOffset")) return __cf_ts_any_from_number(0);
     if (cf_ts_node_equal(key, "buffer")) return cf_ts_wrap_buffer((CfTsAny *)bytes);
-    if (cf_ts_node_equal(key, "readUInt32BE") || cf_ts_node_equal(key, "readUIntBE") ||
-        cf_ts_node_equal(key, "readBigUInt64BE") || cf_ts_node_equal(key, "copy")) {
+    if (cf_ts_buffer_reader(key) || cf_ts_node_equal(key, "copy")) {
         CfTsAny *op = __cf_ts_any_from_string((CfTsString *)key);
         CfTsAny *fn = __cf_ts_closure(cf_ts_byte_method, op);
         __cf_ts_any_release(op);

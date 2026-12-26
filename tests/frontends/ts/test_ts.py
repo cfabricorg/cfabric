@@ -3226,6 +3226,24 @@ def test_wrapped_modules():
             run(app, expected=1, error=error)
 
 
+def test_buffer_integers():
+    source = """const b=Buffer.from([255,254,1,128,0,0,0,128]);
+console.log(b.readInt8(), b.readUInt16LE(), b.readInt16BE(), b.readUInt32LE(), b.readIntLE(0,2));
+console.log(b.readInt32LE(), b.readUint32BE(1), b.readIntBE(0,6), b.readUIntLE(0,6));
+console.log([b.readBigInt64BE(), b.readBigInt64LE(), b.readBigUint64LE(), b.readBigUInt64BE()].join(" "));
+try { b.readInt32BE(5); } catch (e) { console.log("bounds"); }
+try { b.readUIntLE(0, 7); } catch (e) { console.log("width"); }
+"""
+    expected = """-1 65279 -2 2147614463 -257
+-2147352833 4261511168 -8564768768 2147614463
+-561300685979520 -9223372034707161345 9223372039002390271 18446182773023572096
+bounds
+width
+"""
+    for no_opt in (False, True):
+        run("--lang=ts", "-e", source, stdout=expected, no_opt=no_opt)
+
+
 def test_node_buffer():
     source = r'''
         import {Buffer as Bytes} from "node:buffer";
@@ -5336,6 +5354,7 @@ if __name__ == "__main__":
         test_native_strings_and_handles()
         test_mixed_link()
         test_library()
+        test_buffer_integers()
         test_node_buffer()
         test_child_process()
         test_packages()
