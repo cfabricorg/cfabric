@@ -618,7 +618,7 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
 
 /* A later declaration may supply a stored field's type. Keep its spelling
  * until layout, without inserting a provisional type into the type table. */
-static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
+int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name) {
     SwLexer look = p->lex;
     int bracketed = look.t.kind == SW_SYM && !strcmp(look.t.text, "[");
     int dict_key = -1;
@@ -634,12 +634,17 @@ static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
         if (token.kind != SW_ID) return sw_parse_type(p);
         sw_next(&look);
     }
+    if (p->generic_type_decl >= 0) {
+        SwGenericType *gt = &p->gen_types[p->generic_type_decl];
+        for (int i = 0; i < gt->ntypes; i++)
+            if (!strcmp(token.text, gt->tnames[i])) return sw_parse_type(p);
+    }
     int array = bracketed && dict_key < 0;
     if (sw_named_type(p, token.text) >= 0 ||
         sw_gen_type_find(p, token.text) || !strcmp(token.text, "ContinuousClock") ||
         !strcmp(token.text, "CheckedContinuation") || !strcmp(token.text, "Set"))
         return sw_parse_type(p);
-    if (strlen(token.text) >= sizeof(sd->deferred[i].name))
+    if (strlen(token.text) >= sizeof(deferred->name))
         sw_die(token.line, "type name is too long");
     if (bracketed) {
         if (look.t.kind != SW_SYM || strcmp(look.t.text, "]")) return sw_parse_type(p);
@@ -653,18 +658,30 @@ static int sw_stored_type(SwiftParser *p, SwStruct *sd, int i) {
         if (depth >= SW_MAX_WIRES) sw_die(token.line, "too many nested optionals");
         sw_next(&p->lex);
     }
-    if (sd->deferred[i].line) {
-        if (strcmp(sd->deferred[i].name, token.text) || sd->deferred[i].optionals != depth ||
-            sd->deferred[i].array != array || sd->deferred[i].dict_key != dict_key)
-            sw_die(token.line, "initializer type differs from field '%s'", sd->fields[i].name);
+    if (deferred->line) {
+        if (strcmp(deferred->name, token.text) || deferred->optionals != depth ||
+            deferred->array != array || deferred->dict_key != dict_key)
+            sw_die(token.line, "initializer type differs from field '%s'", name);
     } else {
-        strcpy(sd->deferred[i].name, token.text);
-        sd->deferred[i].line = token.line;
-        sd->deferred[i].optionals = depth;
-        sd->deferred[i].array = array;
-        sd->deferred[i].dict_key = dict_key;
+        strcpy(deferred->name, token.text);
+        deferred->line = token.line;
+        deferred->optionals = depth;
+        deferred->array = array;
+        deferred->dict_key = dict_key;
     }
     return -1;
+}
+
+int sw_resolve_stored_type(SwiftParser *p, const SwDeferredType *deferred) {
+    int type = sw_type_lookup(p, deferred->name, deferred->line);
+    if (sw_is_protocol(p, type) && p->protocols[p->types[type].ref].nassocs)
+        sw_die(deferred->line, "protocol with associated types cannot be stored");
+    if (deferred->array) type = sw_array_type(p, type, deferred->line);
+    if (deferred->dict_key >= 0)
+        type = sw_dict_type(p, deferred->dict_key, type, deferred->line);
+    for (int j = 0; j < deferred->optionals; j++)
+        type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    return type;
 }
 
 static int sw_default_constructible(SwiftParser *p, int type) {
@@ -681,14 +698,7 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     for (int i = 0; i < sd->nfields; i++) {
         int type = sd->fields[i].type;
         if (type < 0) {
-            type = sw_type_lookup(p, sd->deferred[i].name, sd->deferred[i].line);
-            if (sw_is_protocol(p, type) && p->protocols[p->types[type].ref].nassocs)
-                sw_die(sd->deferred[i].line, "protocol with associated types cannot be stored");
-            if (sd->deferred[i].array) type = sw_array_type(p, type, sd->deferred[i].line);
-            if (sd->deferred[i].dict_key >= 0)
-                type = sw_dict_type(p, sd->deferred[i].dict_key, type, sd->deferred[i].line);
-            for (int j = 0; j < sd->deferred[i].optionals; j++)
-                type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+            type = sw_resolve_stored_type(p, &sd->deferred[i]);
             sd->fields[i].type = type;
         }
         SwToken *def = &sd->defaults[i];
@@ -718,7 +728,7 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
 static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
     int annotated = sw_accept_sym(p, ":");
     if (parameter && !annotated) sw_die(p->lex.t.line, "expected initializer parameter type");
-    int type = parameter ? sw_parse_type(p) : annotated ? sw_stored_type(p, sd, i) : -1;
+    int type = parameter ? sw_parse_type(p) : annotated ? sw_stored_type(p, &sd->deferred[i], sd->fields[i].name) : -1;
     SwToken *dest = parameter ? &parameter->defaults[i] : &sd->defaults[i];
     if (!sw_accept_sym(p, "=")) {
         if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
@@ -757,7 +767,7 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         inferred = item->type;
         if (inferred < 0) sw_die(token.line, "unresolved static field default");
     } else if (token.kind == SW_ID) {
-        inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, sd, i);
+        inferred = parameter ? sw_parse_type(p) : sw_stored_type(p, &sd->deferred[i], sd->fields[i].name);
         if (parameter && !sw_default_constructible(p, inferred))
             sw_die(token.line, "constructor default requires a class, Date, UUID or JSONEncoder");
         if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");

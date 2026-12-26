@@ -235,6 +235,20 @@ print(missing == nil)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_generic_field_forward_references():
+    source = """struct Box<T> { let context: Context?; let value: T }
+struct Context { let id: Int }
+let a = Box(context: Context(id: 7), value: 42)
+let b = Box(context: nil, value: true)
+print(a.context!.id)
+print(b.context == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\ntrue\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.splitlines()[0])
+    assert r.returncode > 0 and "unknown type 'Context'" in r.stderr, r.stderr
+
+
 def check_nested_actor_entries():
     if sys.platform != "darwin":
         return
@@ -2163,6 +2177,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_value_arrays()
     check_file_handles()
+    check_generic_field_forward_references()
     check_nested_actor_entries()
     check_generic_actor_methods()
     check_actor_deinit()

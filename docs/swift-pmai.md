@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentDebugLog.swift:62` refers to `AgentEventContext?` before its declaration in a generic struct. |
+| MaiCore | 147 | `AgentExecutionScope.swift:16` declares a computed `static var directory: URL`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -79,8 +79,8 @@ also rejects extensions on a known actor.
    body still depends on `FileManager` and other Foundation types.
    The probe uses the original `record<Value: Encodable>` signature and
    nested `Entry` fields with a fixed fractional `Date`, a reduced method
-   body and a one-field context model. It compares three complete JSON
-   records with Apple Swift after parsing them to ignore key order.
+   body and a one-field context model declared after the actor. It
+   compares three complete JSON records with Apple Swift after parsing them to ignore key order.
    CFabric can open an existing log, seek to the end and write encoded
    bytes with a stored default `JSONEncoder`. The logger also configures
    date encoding and key ordering, which still need support. The package imports C modules including

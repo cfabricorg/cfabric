@@ -87,6 +87,8 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
+    for (int i = 0; i < p.gen_type_count; i++)
+        sw_resolve_generic_fields(&p, &p.gen_types[i]);
     sw_collect_extensions(&p);
     for (int i = 0; i < p.protocol_count; i++) {
         SwProtocol *pr = &p.protocols[i];

@@ -152,8 +152,14 @@ typedef struct {
 
 typedef struct {
     char name[48];
+    int line, optionals, array, dict_key;
+} SwDeferredType;
+
+typedef struct {
+    char name[48];
     int ftype;
     int is_let;
+    SwDeferredType deferred;
 } SwGenField;
 
 
@@ -240,10 +246,7 @@ typedef struct {
     int equatable, codable, decl_line;
     unsigned equality_core;
     int pending_layout, laying_out;
-    struct {
-        char name[48];
-        int line, optionals, array, dict_key;
-    } deferred[SW_MAX_STRUCT_FIELDS];
+    SwDeferredType deferred[SW_MAX_STRUCT_FIELDS];
     SwInitializer *initializers;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     unsigned char private_set[SW_MAX_STRUCT_FIELDS];
@@ -697,6 +700,9 @@ int sw_accept_sym(SwiftParser *p, const char *text);
 void sw_reject_generic_suffix(SwiftParser *p, const char *what, int line);
 int sw_tuple_type(SwiftParser *p, const int *types, int n, int line);
 int sw_parse_type(SwiftParser *p);
+int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name);
+int sw_resolve_stored_type(SwiftParser *p, const SwDeferredType *deferred);
+void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt);
 int sw_find_alias_type(SwiftParser *p, int type_id, const char *name);
 int sw_find_param_assoc(SwiftParser *p, int ncon, const int *constraints, const char *aname, int *out_proto, int *out_assoc);
 int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx);

@@ -115,7 +115,6 @@ def compare_record(sources, tmp):
     entry = source[entry_start:entry_end]
     main = tmp / "main.swift"
     main.write_text("""import Foundation
-public struct AgentEventContext: Encodable, Sendable { let id: Int }
 public actor AgentDebugLog {
 """ + source[start:end] + """
     let entry = Entry(timestamp: Date(timeIntervalSince1970: 1700000000.25), kind: kind, context: context,
@@ -126,6 +125,7 @@ public actor AgentDebugLog {
   }
 """ + entry + """
 }
+public struct AgentEventContext: Encodable, Sendable { let id: Int }
 struct Payload: Encodable { let n: Int }
 let log = AgentDebugLog()
 await log.record("number", value: 42)

@@ -276,10 +276,20 @@ void sw_instantiate_generic_type_init(SwiftParser *p, int tpl,
 
 
 
+void sw_resolve_generic_fields(SwiftParser *p, SwGenericType *gt) {
+    for (int i = 0; i < gt->nfields; i++) {
+        SwGenField *field = &gt->fields[i];
+        if (field->ftype < 0)
+            field->ftype = sw_resolve_stored_type(p, &field->deferred);
+    }
+}
+
 /* S8c: monomorphize a generic struct/enum/class declaration for one type
  * argument vector, reusing existing concrete type/method paths. */
 int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
                                        const int *args, int nargs, int line) {
+    /* A signature may request a specialization during declaration collection. */
+    sw_resolve_generic_fields(p, gt);
     if (nargs != gt->ntypes)
         sw_die(line, "generic type '%s' expects %d type arguments, got %d",
                gt->name, gt->ntypes, nargs);
@@ -1358,7 +1368,7 @@ void sw_parse_generic_type_body(SwiftParser *p, SwGenericType *gt) {
             if (gt->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in generic type '%s'", gt->name);
             sw_expect_sym(p, ":");
-            int ftype = sw_parse_type(p);
+            int ftype = sw_stored_type(p, &gt->fields[gt->nfields].deferred, fname);
             if (gt->kind == 3 && p->lex.t.kind == SW_SYM &&
                 !strcmp(p->lex.t.text, "="))
                 sw_die(fline,
