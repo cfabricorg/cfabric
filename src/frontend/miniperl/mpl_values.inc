@@ -310,7 +310,10 @@ static V run_command(V cmd, int capture) {
     return (V)s;
 }
 );
-/* Only include the pattern compiler for scalar regex operands. A call site
+/* Expand the compact alphabet in place from the final row backwards. The
+ * runtime cache already reserves 256 columns, so the scan needs one load
+ * per byte with no increase in memory. Keep constant patterns compact.
+ * Only include the pattern compiler for scalar regex operands. A call site
  * retains one compiled pattern, independent of the number of input lines. */
 static const char mpl_runtime_regex[] =
     "#include <stdbool.h>\n"
@@ -334,6 +337,13 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold) {
             fprintf(stderr, "invalid regex: %s\n", err);
             exit(2);
         }
+        CfReDfa *d = &cache->d;
+        unsigned char row[256];
+        for (unsigned i = d->count; i > 0; i--) {
+            unsigned base = (i-1)*d->width;
+            for (unsigned c = 0; c < 256; c++) row[c] = d->next[base+d->classes[c]];
+            memcpy(d->next + (i-1)*256, row, 256);
+        }
     }
 }
 static int match_text(Pattern *cache, const char *subject) {
@@ -353,7 +363,7 @@ static int match_text(Pattern *cache, const char *subject) {
         unsigned c = *s;
         if (state >= 128 && (!d->end || !c || (c == 10 && !s[1]))) return 1;
         if (!c) break;
-        state = d->next[(state & 127) * d->width + d->classes[c]];
+        state = d->next[((state & 127) << 8) + c];
         s++;
     }
     return 0;
