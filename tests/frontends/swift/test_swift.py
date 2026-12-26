@@ -223,6 +223,23 @@ for byte in payload { print(byte) }
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
+def check_trimming():
+    if sys.platform != "darwin":
+        return
+    r = compiler("--lang=swift", "-e", r"""import Foundation
+func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+print(clean("").count)
+print(clean(" \n\t\r").count)
+print(clean(" \nNew chat\t "))
+print(" \na\n ".trimmingCharacters(in: .whitespaces).count)
+print("\n a \r".trimmingCharacters(in: .newlines).count)
+var s = "  hello  "
+s = s.trimmingCharacters(in: .whitespaces)
+print(s)
+""")
+    assert r.returncode == 0 and r.stdout == "0\n0\nNew chat\n3\n3\nhello\n", (r.stdout, r.stderr)
+
+
 def check_static_members():
     r = compiler("--lang=swift", "-e", """struct Chat {
     static func title(_ text: String) -> String { text.isEmpty ? placeholderTitle : text }
@@ -591,6 +608,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_dictionaries()
     check_json_encoder()
+    check_trimming()
     check_static_members()
     check_structs()
     check_effects()

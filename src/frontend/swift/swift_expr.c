@@ -1928,6 +1928,24 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_string_contains(p, v, needle, line);
                 continue;
             }
+            if (p->imports_foundation && !strcmp(field, "trimmingCharacters")) {
+                sw_expect_sym(p, "(");
+                if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
+                    sw_die(line, "expected in: for trimmingCharacters");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                sw_expect_sym(p, ".");
+                if (p->lex.t.kind != SW_ID) sw_die(line, "expected a character set");
+                const char *set = p->lex.t.text;
+                int both = !strcmp(set, "whitespacesAndNewlines");
+                int spaces = both || !strcmp(set, "whitespaces");
+                int newlines = both || !strcmp(set, "newlines");
+                if (!spaces && !newlines) sw_die(line, "unsupported character set '%s'", set);
+                sw_next(&p->lex);
+                sw_expect_sym(p, ")");
+                v = sw_string_trim(p, v, spaces, newlines, line);
+                continue;
+            }
             if (!strcmp(field, "uppercased") || !strcmp(field, "lowercased")) {
                 if (!is_call)
                     sw_die(line, "String method '%s' must be called", field);

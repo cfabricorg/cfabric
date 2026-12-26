@@ -729,6 +729,7 @@ SwVal sw_string_compare(SwiftParser *p, SwVal a, SwVal b, const char *op, int li
 uint16_t sw_array_equal_wire(SwiftParser *p, SwVal a, SwVal b, int line);
 SwVal sw_string_has_affix(SwiftParser *p, SwVal s, SwVal affix, int suffix, int line);
 SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle, int line);
+SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line);
 SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line);
 SwVal sw_string_replace(SwiftParser *p, SwVal s, SwVal from, SwVal to, int line);
 int sw_parse_generic_type_args(SwiftParser *p, SwGenericType *gt, int line);

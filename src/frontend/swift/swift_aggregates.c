@@ -911,6 +911,44 @@ SwVal sw_string_contains(SwiftParser *p, SwVal s, SwVal needle,
 
 
 /* S7e: ASCII case conversion (a-z / A-Z only). */
+/* Foundation CharacterSet restricted to the ASCII string representation.
+ * Keep a half-open interval so empty and all-whitespace strings never load
+ * before the start or after the end. */
+SwVal sw_string_trim(SwiftParser *p, SwVal s, int spaces, int newlines, int line) {
+    unsigned lo = sw_new_slot(p->core), hi = sw_new_slot(p->core);
+    sw_write_slot(lo, sw_const(0));
+    sw_write_slot(hi, s.w[1]);
+    for (int back = 0; back < 2; back++) {
+        uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t left = sw_read_slot(lo), right = sw_read_slot(hi);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, left, right, WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+        uint16_t index = back ? sw_node(OP_SUB, FLAG_PURE, 0, right, sw_const(1), WIRE_NONE, 0) : left;
+        uint16_t addr = sw_array_elem_addr(p, s.w[0], index, line);
+        uint16_t ch = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        uint16_t min = sw_const(spaces ? 9 : 10), max = sw_const(newlines ? 13 : 9);
+        uint16_t ge = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, ch, min, WIRE_NONE, 0);
+        uint16_t le = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LE, ch, max, WIRE_NONE, 0);
+        uint16_t trim = sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, ge, le, WIRE_NONE, 0);
+        if (spaces) {
+            uint16_t space = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ch, sw_const(32), WIRE_NONE, 0);
+            trim = sw_node(OP_OR, FLAG_PURE | FLAG_BOOL, 0, trim, space, WIRE_NONE, 0);
+        }
+        sw_node(OP_BRZ, 0, 0, trim, WIRE_NONE, WIRE_NONE, done);
+        if (back) sw_write_slot(hi, index);
+        else sw_write_slot(lo, sw_node(OP_ADD, FLAG_PURE, 0, left, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    }
+    uint16_t start = sw_read_slot(lo);
+    SwVal out = {.type = SW_TYPE_STRING, .n = 2};
+    out.w[0] = sw_glob_addr(sw_string_alloc_site(p, SW_MAX_STRING, "trimmed string", line));
+    out.w[1] = sw_node(OP_SUB, FLAG_PURE, 0, sw_read_slot(hi), start, WIRE_NONE, 0);
+    sw_array_copy_dynamic(p, out.w[0], sw_array_elem_addr(p, s.w[0], start, line), out.w[1], line);
+    return out;
+}
+
 SwVal sw_string_case(SwiftParser *p, SwVal s, int upper, int line) {
     if (s.n != 2) sw_die(line, "malformed String value");
     uint32_t off = sw_string_alloc_site(p, SW_MAX_STRING,
