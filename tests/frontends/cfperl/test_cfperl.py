@@ -738,6 +738,12 @@ def check(tmp):
     for pattern in ("^ *#(if|else)", " *#(if|else)", "(if|else)$"):
         hits = [line for line in dense.splitlines(True) if re.search(pattern, line)]
         streams(collect, dense, "|".join(["first", "second", *hits]), "", args=[pattern])
+    # A mismatch may restart, preserve a partial prefix or land in
+    # an accepting state that still needs a final LF or EOF.
+    retry = "abaXabab\nababa\nabaaaaab\nabaa\0aba\nabax\nabaa\nxaaba"
+    for pattern in ("ab[ax]b", "a[ab]a$", "a(ba|ab)$", "a+b[ab]", "a[ab]+a$"):
+        hits = [line for line in retry.splitlines(True) if re.search(pattern, line)]
+        streams(collect, retry, "|".join(["first", "second", *hits]), "", args=[pattern])
     collect_constant = write(tmp, "collect_constant.pl", r"""
         my @hits;
         while (<STDIN>) { if (/ok/) { push @hits, $_; } }

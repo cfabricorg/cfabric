@@ -430,6 +430,21 @@ static inline bool cf_re_test_span(const CfReDfa *d, const unsigned char *p,
         if (!p) return false;
     }
     unsigned state = d->initial;
+    /* A failed partial match can put an unanchored DFA back in its
+     * initial state. No prefix survives there. Find the next start
+     * with a bounded byte search, just as at the start of the span. */
+    if (!d->anchored && d->first_byte && d->min_len >= 3) {
+        do {
+            do {
+                state = d->next[((state & 127) << 8) + *p++];
+                if (state >= 128 && (!d->end || p == end ||
+                    (final_lf && p+1 == end && *p == 10))) return true;
+            } while (p < end && state != 1);
+            if ((size_t)(end-p) < d->min_len) break;
+            p = memchr(p, d->first_byte, end-p-d->min_len+1);
+        } while (p);
+        return false;
+    }
     if (!d->end) {
         while (p < end && state && state < 128)
             state = d->next[(state << 8) + *p++];
