@@ -677,6 +677,8 @@ S2 additions:
   such as `[String: any Provider]` can refer to a protocol declared later.
   Empty dictionary defaults on classes and actors also allow later
   declarations of key and value types. Hashability is checked after lookup.
+  Native actors construct struct defaults such as `var policy = Policy()` once
+  per instance. The initializer must accept zero arguments.
   Mutable actor fields with an optional value array or tuple type start
   at `nil` and can refer to later model declarations.
   The dispatcher boxes conforming value types in its own field arena.

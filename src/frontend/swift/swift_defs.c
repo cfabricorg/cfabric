@@ -2532,6 +2532,13 @@ static int sw_defer_reference_field(SwiftParser *p, SwSave *site, int actor) {
     return 1;
 }
 
+static void sw_actor_shared_storage(SwiftParser *p, SwActor *ac, int fi) {
+    char name[64];
+    snprintf(name, sizeof(name), "__swift_actor_shared_%d_%d", ac->type_id, fi);
+    ac->shared_off[fi] = sw_global_alloc(p, name, 8 * SW_MAX_ACTOR_INSTANCES, 8, (CType){.base = TY_I64});
+    ac->nonisolated[fi] = 1;
+}
+
 static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, SwSave *sites, int n) {
     p->type_scope = owner;
     for (int i = 0; i < n; i++) {
@@ -2539,6 +2546,19 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         p->lex.pos = sites[i].pos;
         p->lex.line = sites[i].line;
         p->lex.t = sites[i].t;
+        if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
+            SwActor *ac = &p->actors[p->types[owner].ref];
+            int type = sw_named_type(p, p->lex.t.text);
+            if (sw_is_actor(p, type)) {
+                if (!fields[i].is_let) sw_die(sites[i].line, "child actor handles require let");
+                sw_actor_shared_storage(p, ac, i);
+                ac->child_line[i] = sites[i].line;
+            } else if (!sw_is_struct(p, type)) {
+                sw_die(sites[i].line, "expected a child actor or struct type '%s'", p->lex.t.text);
+            }
+            fields[i].type = type;
+            continue;
+        }
         int type = sw_parse_type(p);
         if (sw_is_optional(p, type)) {
             if (sw_optional_aggregate_leaf(p, type) >= 0)
@@ -2814,8 +2834,8 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
 
 
 
-/* An immutable child handle can name an actor declared in a later file. */
-static int sw_actor_child_initializer(SwLexer look) {
+/* Defer zero-argument constructors until all type names are known. */
+static int sw_actor_empty_constructor(SwLexer look) {
     if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
         sw_next(&look);
         if (look.t.kind != SW_ID) return 0;
@@ -2831,11 +2851,11 @@ static int sw_actor_child_initializer(SwLexer look) {
 }
 
 /* The caller publishes an immutable reference per handle before sending init. */
-static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line, int child) {
+static int sw_actor_constructor_field(SwiftParser *p, SwActor *ac, int line, int constructor) {
     if (g_cf.cli_flags & CLI_VERILOG) sw_die(line, "shared actor fields require a native target");
     int fi = ac->nfields;
     int type;
-    if (child) {
+    if (constructor) {
         SwToken annotation = {0};
         if (sw_accept_sym(p, ":")) {
             annotation = p->lex.t;
@@ -2844,10 +2864,7 @@ static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line, int chil
         sw_expect_sym(p, "=");
         if (annotation.kind && strcmp(annotation.text, p->lex.t.text))
             sw_die(line, "actor field initializer type mismatch");
-        if (strlen(p->lex.t.text) >= sizeof(ac->child_name[fi]))
-            sw_die(line, "child actor name too long");
-        strcpy(ac->child_name[fi], p->lex.t.text);
-        ac->child_line[fi] = line;
+        ac->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         type = SW_TYPE_INVALID; /* resolved before instance discovery */
     } else {
         type = sw_accept_sym(p, ":") ? sw_parse_type(p) : -1;
@@ -2862,10 +2879,7 @@ static int sw_actor_shared_field(SwiftParser *p, SwActor *ac, int line, int chil
     sw_next(&p->lex);
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
-    char name[64];
-    snprintf(name, sizeof(name), "__swift_actor_shared_%d_%d", ac->type_id, fi);
-    ac->shared_off[fi] = sw_global_alloc(p, name, 8 * SW_MAX_ACTOR_INSTANCES, 8, (CType){.base = TY_I64});
-    ac->nonisolated[fi] = 1;
+    if (!constructor) sw_actor_shared_storage(p, ac, fi);
     ac->has_default[fi] = 1;
     return type;
 }
@@ -2980,10 +2994,9 @@ void sw_actor_def(SwiftParser *p) {
                 sw_die(fline, "too many fields in actor '%s'", ac->name);
             if (sw_actor_field_index(ac, fname) >= 0 || sw_actor_method_index(ac, fname) >= 0)
                 sw_die(fline, "duplicate field '%s'", fname);
-            int child = !shared && is_let && sw_actor_child_initializer(p->lex);
-            shared |= child;
-            int ftype = shared ? sw_actor_shared_field(p, ac, fline, child)
-                               : sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
+            int constructor = !shared && sw_actor_empty_constructor(p->lex);
+            int ftype = shared || constructor ? sw_actor_constructor_field(p, ac, fline, constructor)
+                                              : sw_reference_field_type(p, NULL, ac, ac->nfields, fline);
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
                 if (is_let) sw_die(fline, "computed property requires var");
                 if (setter != SW_SET_DEFAULT) sw_die(fline, "read-only property has no setter");

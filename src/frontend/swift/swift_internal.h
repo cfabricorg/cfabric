@@ -434,7 +434,6 @@ typedef struct {
     SwSave deinit_body;
     unsigned char nonisolated[SW_MAX_ACTOR_FIELDS];
     uint32_t shared_off[SW_MAX_ACTOR_FIELDS];
-    char child_name[SW_MAX_ACTOR_FIELDS][48];
     int child_line[SW_MAX_ACTOR_FIELDS];
     int nnested;
     SwSave nested[SW_MAX_FIELDS];

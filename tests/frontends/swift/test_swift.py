@@ -767,6 +767,32 @@ print(await c.read())
     assert r.returncode != 0 and "requires an explicit init" in r.stderr, r.stderr
 
 
+def check_actor_struct_defaults():
+    source = """actor Runtime {
+    var internetAccess = InternetAccessPolicy()
+    func disable() { self.internetAccess.available = false }
+    func online() -> Bool { internetAccess.available }
+}
+struct InternetAccessPolicy {
+    var airplane: Bool
+    var available: Bool
+    init(airplane: Bool = false, available: Bool = true) {
+        self.airplane = airplane
+        self.available = available
+    }
+}
+let a = Runtime()
+let b = Runtime()
+print(await a.online())
+await a.disable()
+print(await a.online(), await b.online())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\nfalse true\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("available: Bool = true", "available: Bool"))
+    assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3707,6 +3733,7 @@ def run_fast_tier(s2_cases):
     check_set_mutations()
     check_wide_actor()
     check_optional_actor_caches()
+    check_actor_struct_defaults()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

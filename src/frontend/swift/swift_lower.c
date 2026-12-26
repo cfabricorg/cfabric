@@ -1096,13 +1096,11 @@ static void sw_actor_resolve_children(SwiftParser *p, SwActor *ac, int *state) {
     for (int i = 0; i < ac->nfields; i++) {
         int line = ac->child_line[i];
         if (!line) continue;
-        SwActor *child = sw_actor_find(p, ac->child_name[i]);
-        if (!child) sw_die(line, "expected a child actor type '%s'", ac->child_name[i]);
+        SwActor *child = &p->actors[p->types[ac->fields[i].type].ref];
         if (state[child - p->actors] == 1) sw_die(line, "recursive actor field initialization");
         if (child->has_init && (child->init.default_mask != (1u << child->init.nparams) - 1 ||
             p->types[child->init.ret_type].kind == SW_T_EFFECT_RESULT))
             sw_die(line, "child actor '%s' requires a nonthrowing zero-argument init", child->name);
-        ac->fields[i].type = child->type_id;
         sw_actor_resolve_children(p, child, state);
     }
     state[index] = 2;
@@ -1355,6 +1353,24 @@ static void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *ins
     if (!method_id) {
         for (int i = 0; i < ac->nfields; i++) {
             if (!ac->has_default[i] || ac->nonisolated[i]) continue;
+            if (ac->deferred_fields[i].t.kind == SW_ID) {
+                SwSave site = ac->deferred_fields[i];
+                SwLexer saved = p->lex;
+                int scope = p->type_scope, actor = p->in_actor_method;
+                p->type_scope = ac->type_id;
+                p->in_actor_method = 1;
+                p->lex.pos = site.pos;
+                p->lex.line = site.line;
+                p->lex.t = site.t;
+                SwVal value = sw_primary(p);
+                if (value.type != ac->fields[i].type || value.n != inst->state[i].n)
+                    sw_die(site.line, "actor field initializer type mismatch");
+                sw_write_var(p, &inst->state[i], value);
+                p->lex = saved;
+                p->type_scope = scope;
+                p->in_actor_method = actor;
+                continue;
+            }
             if (p->types[ac->fields[i].type].kind == SW_T_SET ||
                 p->types[ac->fields[i].type].kind == SW_T_VALUE_ARRAY ||
                 p->types[ac->fields[i].type].kind == SW_T_DICT)
