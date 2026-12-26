@@ -128,6 +128,41 @@ static void register_field_default(VParser *p, VField *field) {
     }
     if (!literal || static_infix(kind(p))) {
         p->lex = start;
+        /* A default that simply names a value (a global, own or imported,
+         * qualified or not — Vinix: `data_end u64 = page_size` with
+         * memory's global) is evaluated per construction, not compile
+         * time: defer the stored expression instead of dying as an
+         * unknown constant. Resolution happens when the default is
+         * evaluated, after every module's declarations are registered;
+         * calls and casts keep the static path below. */
+        if (!negative && !positive && kind(p) == V_NAME) {
+            VToken head = token(p);
+            VLexer look = p->lex;
+            v_advance(&look);
+            bool defer = false;
+            if (look.token.kind == '.') {
+                VLexer after = look;
+                v_advance(&after);
+                if (after.token.kind == V_NAME) {
+                    VLexer tail = after;
+                    v_advance(&tail);
+                    if (tail.token.kind != '(' && tail.token.kind != '{') {
+                        p->lex = after;
+                        v_advance(&p->lex);
+                        defer = true;
+                    }
+                }
+            } else if (look.token.kind != '(' && look.token.kind != '{') {
+                v_advance(&p->lex);
+                defer = true;
+            }
+            if (defer) {
+                skip_initializer_suffix(p, head.line);
+                save_field_default(field, start);
+                return;
+            }
+            p->lex = start;
+        }
         VStaticValue initial = parse_static_value(p, field->name);
         if (initial.type != type && initial.type != field->type) {
             bool integer = initial.type == VT_INT || initial.type == VT_I32 || initial.type == VT_RUNE || initial.type == VT_U32;
@@ -901,6 +936,28 @@ static VStaticValue static_constant_reference(VParser *p, VToken name, bool defe
     if (p->scanning_static) {
         if (take(p, '(')) skip_constant_args(p);
         return (VStaticValue){0};
+    }
+    if (!qualified) {
+        /* A literal-initialized global folds like a constant in static
+         * contexts (Vinix: `const chunk_size = page_size` where
+         * memory.page_size is a __global initialized to u64(0x1000) in
+         * the arch file selected for this build). */
+        const VGlobal *global = NULL;
+        if (qualifier.len) {
+            int module = v_find_import(&p->program->files[p->file], qualifier, false);
+            if (module >= 0 && !accessible_constant(p, (uint16_t)module, name))
+                global = find_global((uint16_t)module, name.text);
+        } else {
+            int module = v_find_import(&p->program->files[p->file], name.text, true);
+            if (module < 0 && !find_constant(current_module(p), name.text))
+                global = visible_global(p, name.text);
+        }
+        if (global && global->initial.type && !global->initializer.kind &&
+            !global->expression.token.kind && !global->c_initializer.kind && !global->c_extern)
+            return (VStaticValue){.type = global->initial.type,
+                                  .untyped_float = global->initial.untyped_float,
+                                  .untyped_integer = global->initial.untyped_integer,
+                                  .value = global->initial.value};
     }
     VStaticValue function;
     VConstant *value = qualified ? &constants.data[qualified - constants.data]

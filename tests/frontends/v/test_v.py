@@ -7120,6 +7120,22 @@ def test_c_extern_globals_and_renames():
         "fn main() { p := C.point{x: 3, y: 4} println(p.x + p.y) }\n"
     )
     assert run(CFABRIC, "--lang=v", "-e", src).stdout == "7\n"
+    # A field default naming an imported global is evaluated per
+    # construction, and a const derived from a literal-initialized
+    # global folds to its initializer value.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "mem").mkdir()
+        (root / "mem" / "mem.v").write_text(
+            "module mem\npub __global (\n\tpage_size = u64(4096)\n)\n"
+        )
+        (root / "main.v").write_text(
+            "module main\nimport mem\n"
+            "const chunk = page_size / 2\n"
+            "struct S { mut: data_end u64 = page_size }\n"
+            "fn main() { s := S{} println(s.data_end) println(chunk) }\n"
+        )
+        assert run(CFABRIC, root).stdout == "4096\n2048\n"
 
 
 def test_c_global_initializers():
