@@ -228,25 +228,29 @@ static int sw_init_matches(SwLexer lex, SwInitializer *init) {
     return lex.t.kind == SW_SYM && !strcmp(lex.t.text, ")");
 }
 
-SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int delegating, int line) {
+SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
+    int ref = p->types[owner].ref;
+    int is_enum = sw_is_enum(p, owner);
+    SwInitializer *list = is_enum ? p->enums[ref].initializers : p->structs[ref].initializers;
+    const char *owner_name = is_enum ? p->enums[ref].name : p->structs[ref].name;
     uint16_t args[MAX_CALL_ARGS];
     unsigned n = 0;
-    SwInitializer *init = sd->initializers;
+    SwInitializer *init = list;
     if (init->next) {
         init = NULL;
-        for (SwInitializer *candidate = sd->initializers; candidate; candidate = candidate->next) {
+        for (SwInitializer *candidate = list; candidate; candidate = candidate->next) {
             if (!sw_init_matches(p->lex, candidate)) continue;
-            if (init) sw_die(line, "ambiguous initializer for '%s'", sd->name);
+            if (init) sw_die(line, "ambiguous initializer for '%s'", owner_name);
             init = candidate;
         }
-        if (!init) sw_die(line, "no matching initializer for '%s'", sd->name);
+        if (!init) sw_die(line, "no matching initializer for '%s'", owner_name);
     }
     if (delegating) {
-        SwInitializer *caller = sd->initializers;
+        SwInitializer *caller = list;
         while (caller && &g_cf.cores[caller->core] != p->core) caller = caller->next;
         if (!caller) sw_die(line, "self.init outside a struct initializer");
         for (SwInitializer *target = init; target; target = target->delegate)
-            if (target == caller) sw_die(line, "cyclic initializer delegation in '%s'", sd->name);
+            if (target == caller) sw_die(line, "cyclic initializer delegation in '%s'", owner_name);
         caller->delegate = init;
     }
     for (int i = 0; i < init->nparams; i++) {
@@ -267,7 +271,7 @@ SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int delegating, int line) {
         for (int j = 0; j < value.n; j++) args[n++] = value.w[j];
     }
     sw_expect_sym(p, ")");
-    return sw_call_flat(p, init->core, args, n, sd->type_id, NULL, 0, line);
+    return sw_call_flat(p, init->core, args, n, owner, NULL, 0, line);
 }
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
@@ -2119,8 +2123,17 @@ SwVal sw_primary(SwiftParser *p) {
             }
         }
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
-            SwEnum *raw = sw_enum_find(p, tok.text);
-            if (raw && raw->string_raw) return sw_raw_enum_init(p, raw, line);
+            SwEnum *en = sw_enum_find(p, tok.text);
+            if (en && en->initializers) {
+                SwLexer args = p->lex;
+                sw_next(&args);
+                for (SwInitializer *init = en->initializers; init; init = init->next) {
+                    if (en->string_raw && !sw_init_matches(args, init)) continue;
+                    p->lex = args;
+                    return sw_explicit_init(p, en->type_id, 0, line);
+                }
+            }
+            if (en && en->string_raw) return sw_raw_enum_init(p, en, line);
         }
         /* Actor initializer: Counter(1) */
         SwActor *ctor_actor = sw_actor_find(p, tok.text);
@@ -2137,7 +2150,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             if (sd->option_set && sw_accept_sym(p, ")"))
                 return sw_option_value(p, sd->type_id, sw_const(0), line);
-            if (sd->initializers) return sw_explicit_init(p, sd, 0, line);
+            if (sd->initializers) return sw_explicit_init(p, sd->type_id, 0, line);
             SwVal init;
             memset(&init, 0, sizeof(init));
             init.type = sd->type_id;

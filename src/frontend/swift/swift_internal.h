@@ -302,6 +302,7 @@ typedef struct {
     SwSave encoder_body;
     char encoder_name[48];
     unsigned json_core;
+    SwInitializer *initializers;
     SwEnumCase cases[SW_MAX_ENUM_CASES];
     int nmethods;
     SwFunc methods[SW_MAX_METHODS];
@@ -728,7 +729,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm, const int *arg
 void sw_instantiate_generic_type_method(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_kind, int owner_index, int method_index, SwFunc *m, int line);
 void sw_instantiate_generic_type_init(SwiftParser *p, int tpl, const SwGenMethod *gm, const int *args, int nargs, int owner_index, SwFunc *m, int line);
 int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt, const int *args, int nargs, int line);
-SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int delegating, int line);
+SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line);
 SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line);
 SwVal sw_struct_field(SwiftParser *p, SwVal v, int fi);
 SwVal sw_read_var(SwiftParser *p, SwVar *v);
@@ -942,7 +943,7 @@ int sw_static_strings(SwiftParser *p, int owner, SwToken *items);
 SwStaticLet *sw_static_let(SwiftParser *p, int owner, const char *name);
 void sw_static_name(char *out, size_t capacity, const char *owner, const SwToken *member);
 void sw_declare_function(SwiftParser *p, const char *owner);
-void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwStruct *initializer);
+void sw_emit_free_function_body(SwiftParser *p, const char *func_name, const char *core_name, unsigned core_id, char params[16][48], int ptypes[16], unsigned nparams, int ret_type, int flat, unsigned inout_mask, int has_result, int line, SwInitializer *initializer);
 int sw_emit_generic_type_pending(SwiftParser *p);
 void sw_emit_generic_instance(SwiftParser *p, int idx);
 void sw_function(SwiftParser *p, const char *owner);

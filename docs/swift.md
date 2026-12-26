@@ -260,6 +260,10 @@ uses the same short-circuit loop.
 
 Concrete enums can derive `Equatable` when their associated values support
 equality. Only the active case’s payload participates in comparison.
+Nonthrowing, nonfailable enum initializers support labels, defaults, local
+bindings and exhaustive `if`/`else` chains. Each path must finish with
+`self = value`. A `guard` failure must also explicitly `return` after
+assigning `self`.
 
 String-backed enums support implicit and explicit case values, `rawValue`
 and failable `init(rawValue:)`. A nested `enum CodingKeys: String, CodingKey`

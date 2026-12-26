@@ -812,6 +812,47 @@ print(tokens == [Token.text("two"), Token.number(2)])
     assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
 
 
+def check_enum_initializers():
+    source = """enum Value: Equatable {
+    case integer(Int)
+    case nothing
+    case text(String)
+    init(_ n: Int, add: Int = 2) {
+        let v = n + add
+        if v > 0 { self = .integer(v) }
+        else if v == 0 { self = .text("zero") }
+        else { self = .nothing }
+    }
+    init(json: Int?) {
+        guard let value = json else {
+            self = .nothing
+            return
+        }
+        self = .integer(value)
+    }
+}
+print(Value(3) == .integer(5), Value(0, add: 0) == .text("zero"), Value(-3) == .nothing)
+print(Value(json: nil) == .nothing, Value(json: 7) == .integer(7))
+enum Key: String {
+    case name
+    init(_ n: Int) { self = .name }
+}
+print(Key(2).rawValue, Key(rawValue: "name") != nil)
+"""
+    expected = "true true true\ntrue true\nname true\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "enum-init"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for invalid in [source.replace("return", ""), source.replace("self = .text(\"zero\")", ""),
+                    source.replace("init(json: Int?)", "init(_ n: Int, add: Int)")]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode > 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_recursive_equality():
     source = """enum Tree: Equatable {
     case leaf(Int)
@@ -2599,6 +2640,7 @@ print(x != y)
 def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
+    check_enum_initializers()
     check_recursive_equality()
     check_enum_defaults()
     check_struct_capacity()

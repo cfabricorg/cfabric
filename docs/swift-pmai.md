@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:125` declares the enum initializer `JSONValue.init(json: Any)`. |
+| MaiCore | 147 | `AgentModels.swift:241` declares `JSONValue.jsonObject` with the unsupported return type `Any`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -62,7 +62,9 @@ also rejects extensions on a known actor.
    declarations from `AgentModels.swift` and compares recursive equality
    and a recursive sum with Apple Swift. A second comparison includes the
    original `encode(to:)` method and checks the resulting JSON for all seven
-   cases. The full enum still needs enum initializers, `Any`,
+   cases. The declaration pass now records both enum initializers before
+   failing on the `jsonObject` getter. Initializer signatures and bodies
+   are checked later. The full enum still needs throwing initializers, `Any`,
    `JSONSerialization`, and single-value decoding with `JSONDecoder`.
    The initializer in `PluginRegistry.swift` also uses default arguments. The probe compares the
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
