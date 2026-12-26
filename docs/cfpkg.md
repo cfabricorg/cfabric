@@ -457,6 +457,10 @@ install into a temporary staging directory and uninstall from it. Pass
 four parallel jobs for cc builds. The release archive remains in place.
 This runs the project's own commands with your normal permissions.
 
+From the CFabric checkout, `make dist` runs `./cfpkg dist`. Use
+`make distcheck` to verify the extracted release with parallel builds and
+the cfpkg test suites.
+
 ### `cfpkg package`
 
 - Creates `target/package/<name>-<version>.tar` by default.

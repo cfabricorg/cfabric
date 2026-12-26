@@ -247,6 +247,13 @@ all: $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfdoc
 
 lib: $(LIB_TARGET)
 
+.PHONY: dist distcheck
+dist: $(CFPKG_TARGET)
+	./$(CFPKG_TARGET) dist
+
+distcheck: $(CFPKG_TARGET)
+	./$(CFPKG_TARGET) distcheck -j --test
+
 # Distinct files give each loader instance private compiler scratch.
 # Replace by rename so a running host can keep using its existing mappings.
 SESSION_WORKERS := $(foreach i,1 2 3,build/workers/$(i)/$(LIB_TARGET))
