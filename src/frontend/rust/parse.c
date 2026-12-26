@@ -5432,6 +5432,7 @@ void rs_set_crate_graph_path(const char *path) {
 }
 
 static void parse_module_tree(RsModule *mod, int module_id);
+static int probe_module = -1;
 
 static void parse_top_items_until(RsParser *p, RsTokKind stop) {
     while (cur(p)->kind != stop && cur(p)->kind != RS_TOK_EOF) {
@@ -6747,6 +6748,7 @@ static void reset_parse_state(void) {
 
 static void parse_module_tree(RsModule *mod, int module_id) {
     if (module_id < 0 || module_id >= s_mg.module_count) return;
+    if (probe_module >= 0 && module_id != probe_module) return;
     RsMgModule *module = s_mg.modules[module_id];
     if (module->parsed) return;
     module->parsed = 1;
@@ -6853,6 +6855,24 @@ static void prepare_test_mode(RsModule *mod) {
     }
 }
 
+/* Diagnostic only. Scan and resolve the complete graph, then parse a
+ * single module without treating unparsed code as a checked program. */
+static int find_probe_module(const char *path) {
+    const char *next = strstr(path, "::");
+    size_t n = next ? (size_t)(next - path) : strlen(path);
+    int crate = mg_text_eq(path, n, "crate") ? s_mg.root_crate : mg_find_crate(path, n);
+    if (crate < 0) return -1;
+    int id = mg_crate_root_module(crate);
+    while (id >= 0 && next) {
+        path = next + 2;
+        next = strstr(path, "::");
+        n = next ? (size_t)(next - path) : strlen(path);
+        if (!n) return -1;
+        id = mg_find_child_module(id, path, n);
+    }
+    return id;
+}
+
 static void parse_program_common(const char *source, const char *path,
                                  RsModule *mod) {
     reset_parse_state();
@@ -6866,6 +6886,15 @@ static void parse_program_common(const char *source, const char *path,
     if (!s_mg.crates[s_mg.root_crate].no_core &&
         (core < 0 || !s_mg.crates[core].no_core))
         register_prelude_enums(mod, root_source ? root_source : "");
+    probe_module = -1;
+    const char *probe = cf_safe_getenv("CFABRIC_RUST_PROBE");
+    if (probe && *probe) {
+        probe_module = find_probe_module(probe);
+        if (probe_module < 0)
+            cf_micro_diag_error_at(1, 1, "unknown Rust probe module '%s'", probe);
+        parse_module_tree(mod, probe_module);
+        cf_micro_diag_error_at(1, 1, "parsed '%s' only; full check and code generation disabled", probe);
+    }
     for (int i = 0; i < s_mg.crate_count; i++)
         parse_module_tree(mod, s_mg.crates[s_mg.order[i]].root_module);
     for (size_t i = 0; i < mod->struct_count; i++) {

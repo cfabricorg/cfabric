@@ -241,6 +241,15 @@ yet compile the full upstream Rust 1.95 library.
 To exercise an unmodified upstream module in isolation, run
 `python3 tests/cfpkg/rust_src.py /absolute/path/to/library` from this repository.
 
+For parser diagnostics with an external source tree, set
+`CFABRIC_RUST_PROBE=crate::query cfpkg check` to parse only the package's
+`query` module. Use `crate` for its root or a dependency path such as
+`core::num::bignum`. The compiler still scans the graph and resolves imports.
+Definitions from other modules can be unavailable during this isolated
+parse. A probe always exits with a nonzero status, even when parsing
+succeeds. It neither checks the entire program nor emits an object.
+Unset the variable for normal builds.
+
 ### Rust packages requiring the standard library
 
 CFabric is the default compiler. For a Rust package with a matching

@@ -647,6 +647,18 @@ def test_rust_source_sysroot():
             "pub fn answer() -> i32 { alloc::bump() + 1 }\n")
         result = run(["run"], root, env)
         assert result.returncode == 0, result
+        core.write_text('pub fn base() -> i32 { format_args!("{}", 42) }')
+        write_project(root, simple_manifest(),
+                      "mod focus { fn value() -> i32 { 42 } } fn main() {}")
+        probe = dict(env, CFABRIC_RUST_PROBE="crate::focus")
+        result = run(["check"], root, probe)
+        assert result.returncode and "parsed 'crate::focus' only" in result.stderr, result
+        result = run(["check"], root, dict(env, CFABRIC_RUST_PROBE="crate::missing"))
+        assert result.returncode and "unknown Rust probe module" in result.stderr, result
+        result = run(["check"], root, env)
+        assert result.returncode and "format_args!" in result.stderr, result
+        write_project(root, simple_manifest(),
+                      "use std::answer;\nfn main() -> i32 { answer() - 42 }\n")
         core.write_text("pub fn base() -> i32 { 41 }\n")
         result = run(["run"], root, env)
         assert result.returncode == 1 and "Compiling" in result.stderr, result
