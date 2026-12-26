@@ -429,11 +429,11 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
 
 /* A constructor default is evaluated for each omitted argument. Record
  * its name here so a class declared later can be resolved during layout. */
-static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, int parameter) {
+static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare, SwInitializer *parameter) {
     int annotated = sw_accept_sym(p, ":");
     if (parameter && !annotated) sw_die(p->lex.t.line, "expected initializer parameter type");
     int type = parameter ? sw_parse_type(p) : annotated ? sw_stored_type(p, sd, i) : -1;
-    SwToken *dest = parameter ? &sd->initializer.defaults[i] : &sd->defaults[i];
+    SwToken *dest = parameter ? &parameter->defaults[i] : &sd->defaults[i];
     if (!sw_accept_sym(p, "=")) {
         if (!annotated) sw_die(p->lex.t.line, "expected a field type or initializer");
         return type;
@@ -487,36 +487,45 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
 
 /* Resolve initializer signatures once field layouts and static constants
  * are known. A parameter need not share a name or type with a stored field. */
-static void sw_resolve_initializer(SwiftParser *p, SwStruct *sd) {
+static void sw_resolve_initializer(SwiftParser *p, SwStruct *sd, SwInitializer *init) {
     SwLexer saved = p->lex;
     SwStruct *outer = p->struct_scope;
     p->struct_scope = sd;
-    SwSave sig = sd->initializer.signature;
+    SwSave sig = init->signature;
     p->lex.pos = sig.pos;
     p->lex.line = sig.line;
     p->lex.t = sig.t;
     sw_expect_sym(p, "(");
     while (!sw_accept_sym(p, ")")) {
-        int i = sd->initializer.nparams;
+        int i = init->nparams;
         if (i == SW_MAX_STRUCT_FIELDS) sw_die(sig.line, "too many initializer parameters");
         if (p->lex.t.kind != SW_ID) sw_die(p->lex.t.line, "expected initializer parameter name");
-        for (int j = 0; j < i; j++)
-            if (!strcmp(sd->initializer.names[j], p->lex.t.text))
-                sw_die(p->lex.t.line, "duplicate initializer parameter");
-        snprintf(sd->initializer.names[i], 48, "%s", p->lex.t.text);
+        snprintf(init->labels[i], 48, "%s", p->lex.t.text);
         sw_next(&p->lex);
-        int type = sw_struct_field_type(p, sd, i, 1, 1);
-        sd->initializer.types[i] = type;
-        sd->initializer.nparams++;
-        sd->initializer.flat += sw_type_nvals(p, type);
-        if (sd->initializer.flat > MAX_CALL_ARGS)
+        const char *local = p->lex.t.kind == SW_ID ? p->lex.t.text : init->labels[i];
+        for (int j = 0; j < i; j++)
+            if (!strcmp(init->names[j], local))
+                sw_die(p->lex.t.line, "duplicate initializer parameter");
+        snprintf(init->names[i], 48, "%s", local);
+        if (p->lex.t.kind == SW_ID) sw_next(&p->lex);
+        int type = sw_struct_field_type(p, sd, i, 1, init);
+        init->types[i] = type;
+        init->nparams++;
+        init->flat += sw_type_nvals(p, type);
+        if (init->flat > MAX_CALL_ARGS)
             sw_die(sig.line, "too many flattened initializer parameters");
         if (!sw_accept_sym(p, ",")) {
             sw_expect_sym(p, ")");
             break;
         }
     }
-    sd->initializer.body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    for (SwInitializer *other = sd->initializers; other != init; other = other->next) {
+        if (other->nparams != init->nparams) continue;
+        int j = 0;
+        while (j < init->nparams && !strcmp(other->labels[j], init->labels[j])) j++;
+        if (j == init->nparams) sw_die(sig.line, "duplicate struct initializer labels");
+    }
+    init->body = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
     p->lex = saved;
     p->struct_scope = outer;
 }
@@ -630,11 +639,16 @@ void sw_struct_def(SwiftParser *p) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
-            if (sd->initializer.core) sw_die(line, "duplicate struct initializer");
+            if (p->initializer_count == SW_MAX_STRUCTS)
+                sw_die(p->lex.t.line, "too many struct initializers");
+            SwInitializer **tail = &sd->initializers;
+            while (*tail) tail = &(*tail)->next;
+            SwInitializer *init = &p->initializers[p->initializer_count++];
+            *tail = init;
             if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many struct initializers");
-            sd->initializer.core = g_cf.core_count++;
+            init->core = g_cf.core_count++;
             sw_next(&p->lex);
-            sd->initializer.signature = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+            init->signature = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
             while (p->lex.t.kind != SW_EOF && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")))
                 sw_next(&p->lex);
             sw_skip_block(p);
@@ -957,7 +971,8 @@ void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->struct_count; i++) {
         SwStruct *sd = &p->structs[i];
         if (sd->pending_layout) sw_layout_struct(p, sd);
-        if (sd->initializer.core) sw_resolve_initializer(p, sd);
+        for (SwInitializer *init = sd->initializers; init; init = init->next)
+            sw_resolve_initializer(p, sd, init);
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1);
         for (int j = 0; j < sd->nproto; j++) {
             const char *name = p->protocols[sd->protos[j]].name;
@@ -2184,6 +2199,7 @@ void sw_struct_functions(SwiftParser *p) {
             sw_next(&p->lex);
     }
     int field_index = 0;
+    SwInitializer *init = sd->initializers;
     p->struct_scope = sd;
     sw_expect_sym(p, "{");
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
@@ -2200,15 +2216,17 @@ void sw_struct_functions(SwiftParser *p) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated struct '%s'", sd->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
-            SwSave body = sd->initializer.body;
+            if (!init) sw_die(p->lex.t.line, "missing initializer signature");
+            SwSave body = init->body;
             p->lex.pos = body.pos;
             p->lex.line = body.line;
             p->lex.t = body.t;
             char name[96];
-            snprintf(name, sizeof(name), "%s__init", sd->name);
-            sw_emit_free_function_body(p, name, name, sd->initializer.core,
-                sd->initializer.names, sd->initializer.types, sd->initializer.nparams,
-                sd->type_id, sd->initializer.flat, 0, 0, body.line, sd);
+            snprintf(name, sizeof(name), "%s__init_%u", sd->name, init->core);
+            sw_emit_free_function_body(p, name, name, init->core,
+                init->names, init->types, init->nparams,
+                sd->type_id, init->flat, 0, 0, body.line, sd);
+            init = init->next;
             (void)sw_accept_sym(p, ";");
             continue;
         }

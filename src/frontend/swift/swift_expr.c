@@ -147,21 +147,67 @@ SwVal sw_struct_default(SwiftParser *p, SwStruct *sd, int i, int line) {
     return sw_default_value(p, sd->fields[i].type, &sd->defaults[i], line);
 }
 
+static int sw_init_argument(SwLexer *lex, const char *label) {
+    if (lex->t.kind == SW_SYM && !strcmp(lex->t.text, ")")) return 0;
+    if (lex->t.kind == SW_ID) {
+        SwLexer look = *lex;
+        sw_next(&look);
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+            if (strcmp(lex->t.text, label)) return 0;
+            sw_next(&look);
+            *lex = look;
+            return 1;
+        }
+    }
+    return !strcmp(label, "_");
+}
+
+/* Match labels before emitting argument expressions. Nested calls and
+ * collection literals can contain commas of their own. */
+static int sw_init_matches(SwLexer lex, SwInitializer *init) {
+    for (int i = 0; i < init->nparams; i++) {
+        if (!sw_init_argument(&lex, init->labels[i])) {
+            if (init->defaults[i].kind == SW_EOF) return 0;
+            continue;
+        }
+        int depth = 0;
+        while (lex.t.kind != SW_EOF) {
+            if (lex.t.kind == SW_SYM) {
+                const char *s = lex.t.text;
+                if (!depth && (!strcmp(s, ",") || !strcmp(s, ")"))) break;
+                if (!strcmp(s, "(") || !strcmp(s, "[") || !strcmp(s, "{")) depth++;
+                if (!strcmp(s, ")") || !strcmp(s, "]") || !strcmp(s, "}")) depth--;
+            }
+            sw_next(&lex);
+        }
+        if (lex.t.kind == SW_SYM && !strcmp(lex.t.text, ",")) sw_next(&lex);
+    }
+    return lex.t.kind == SW_SYM && !strcmp(lex.t.text, ")");
+}
+
 static SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int line) {
     uint16_t args[MAX_CALL_ARGS];
     unsigned n = 0;
-    for (int i = 0; i < sd->initializer.nparams; i++) {
-        int type = sd->initializer.types[i];
-        const char *name = sd->initializer.names[i];
+    SwInitializer *init = sd->initializers;
+    if (init->next) {
+        init = NULL;
+        for (SwInitializer *candidate = sd->initializers; candidate; candidate = candidate->next) {
+            if (!sw_init_matches(p->lex, candidate)) continue;
+            if (init) sw_die(line, "ambiguous initializer for '%s'", sd->name);
+            init = candidate;
+        }
+        if (!init) sw_die(line, "no matching initializer for '%s'", sd->name);
+    }
+    for (int i = 0; i < init->nparams; i++) {
+        int type = init->types[i];
+        const char *name = init->labels[i];
         SwVal value;
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, name)) {
-            sw_next(&p->lex);
-            sw_expect_sym(p, ":");
+        if (sw_init_argument(&p->lex, name)) {
             value = sw_convert(p, sw_expr(p, 1), type, line);
             if (!sw_accept_sym(p, ",") && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
                 sw_die(line, "expected comma between initializer arguments");
         } else {
-            SwToken *token = &sd->initializer.defaults[i];
+            SwToken *token = &init->defaults[i];
             if (token->kind == SW_EOF) sw_die(line, "missing initializer argument '%s'", name);
             value = sw_default_value(p, type, token, line);
         }
@@ -170,7 +216,7 @@ static SwVal sw_explicit_init(SwiftParser *p, SwStruct *sd, int line) {
         for (int j = 0; j < value.n; j++) args[n++] = value.w[j];
     }
     sw_expect_sym(p, ")");
-    return sw_call_flat(p, sd->initializer.core, args, n, sd->type_id, NULL, 0, line);
+    return sw_call_flat(p, init->core, args, n, sd->type_id, NULL, 0, line);
 }
 
 SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
@@ -1792,7 +1838,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_struct_find(p, tok.text)) {
             SwStruct *sd = sw_struct_find(p, tok.text);
             sw_next(&p->lex);
-            if (sd->initializer.core) return sw_explicit_init(p, sd, line);
+            if (sd->initializers) return sw_explicit_init(p, sd, line);
             SwVal init;
             memset(&init, 0, sizeof(init));
             init.type = sd->type_id;

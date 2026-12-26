@@ -113,7 +113,10 @@ a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
 and Boolean literals, static constants, `nil`, `[]`, `UUID()` and no-argument
 class construction. Omitted constructor arguments create fresh instances.
-Initializer overloading and arbitrary statements in initializers are unsupported.
+Struct initializers can overload by argument labels, including `_` and
+separate external and local names. Calls must select a unique signature
+after accounting for omitted defaults. Type-only overloads and arbitrary
+statements in initializers are unsupported.
 
 A stored `var` can have a `didSet` observer. Direct assignments and compound
 updates pass the pre-write field value as `oldValue` or the explicit observer

@@ -442,6 +442,29 @@ print(a.active)
         assert r.returncode != 0, field
 
 
+def check_initializer_labels():
+    r = compiler("--lang=swift", "-e", """struct Entry {
+    let count: Int
+    init(from names: Set<String>) { self.count = names.count }
+    init(from number: Int, extra: Int) { self.count = number + extra }
+    init(_ number: Int) { self.count = number }
+    init(base: Int = 2, times n: Int) { self.count = base * n }
+}
+print(Entry(from: ["read", "run", "run"]).count)
+print(Entry(from: 4, extra: 5).count)
+print(Entry(6).count)
+print(Entry(times: 4).count)
+""")
+    assert r.returncode == 0 and r.stdout == "2\n9\n6\n8\n", (r.stdout, r.stderr)
+    for source, error in (
+        ("struct A { var n: Int; init(x: Int) { self.n = 1 }; init(x y: Int) { self.n = 1 } }", "duplicate struct initializer labels"),
+        ("struct A { var n: Int; init(x: Int) { self.n = 1 }; init(y: Int) { self.n = 1 } }; let a = A(z: 1)", "no matching initializer"),
+        ("struct A { var n: Int; init(x: Int = 0) { self.n = 1 }; init(y: Int = 1) { self.n = 1 } }; let a = A()", "ambiguous initializer"),
+    ):
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode != 0 and error in r.stderr, (source, r.stderr)
+
+
 def check_nested_structs():
     source = """struct Chat {
     struct Listing {
@@ -970,6 +993,7 @@ def run_fast_tier(s2_cases):
     check_explicit_initializers()
     check_memberwise_defaults()
     check_field_defaults()
+    check_initializer_labels()
     check_nested_structs()
     check_coding_keys()
     check_string_enums()

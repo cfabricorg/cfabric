@@ -205,6 +205,17 @@ typedef struct {
     int alias_types[SW_MAX_TYPEALIASES];
 } SwGenericType;
 
+typedef struct SwInitializer {
+    struct SwInitializer *next;
+    unsigned core;
+    SwSave signature, body;
+    int nparams, flat;
+    char labels[SW_MAX_STRUCT_FIELDS][48];
+    char names[SW_MAX_STRUCT_FIELDS][48];
+    int types[SW_MAX_STRUCT_FIELDS];
+    SwToken defaults[SW_MAX_STRUCT_FIELDS];
+} SwInitializer;
+
 
 typedef struct {
     char name[48];
@@ -218,14 +229,7 @@ typedef struct {
         char name[48];
         int line, optionals, array;
     } deferred[SW_MAX_STRUCT_FIELDS];
-    struct {
-        unsigned core;
-        SwSave signature, body;
-        int nparams, flat;
-        char names[SW_MAX_STRUCT_FIELDS][48];
-        int types[SW_MAX_STRUCT_FIELDS];
-        SwToken defaults[SW_MAX_STRUCT_FIELDS];
-    } initializer;
+    SwInitializer *initializers;
     unsigned did_set[SW_MAX_STRUCT_FIELDS];
     int coding_keys, key_index[SW_MAX_STRUCT_FIELDS];
     SwToken defaults[SW_MAX_STRUCT_FIELDS];
@@ -445,6 +449,8 @@ typedef struct {
     SwType types[SW_MAX_TYPES];
     int struct_count;
     SwStruct structs[SW_MAX_STRUCTS];
+    SwInitializer initializers[SW_MAX_STRUCTS];
+    int initializer_count;
     int enum_count;
     SwEnum enums[SW_MAX_ENUMS];
     int class_count;
