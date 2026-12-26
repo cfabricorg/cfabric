@@ -2,8 +2,33 @@
 int getgroups(int count, unsigned int *groups);
 static CfTsAny *cf_ts_process, *cf_ts_global_object, *cf_ts_microtasks;
 
+static bool cf_ts_exiting;
+
+static double cf_ts_emit_exit(void) {
+    CfTsAny *code = cf_ts_node_get(cf_ts_process, "exitCode");
+    if (!cf_ts_exiting) {
+        cf_ts_exiting = true;
+        CfTsAny *status = code ? __cf_ts_any_retain(code) : __cf_ts_any_from_number(0);
+        cf_ts_pipe_event(cf_ts_process, "exit", status);
+        __cf_ts_any_release(status);
+        code = cf_ts_node_get(cf_ts_process, "exitCode");
+        cf_ts_exiting = false;
+    }
+    return code ? __cf_ts_number(code) : 0;
+}
+
 static CfTsAny *cf_ts_process_method(CfTsAny *method, CfTsAny *self, CfTsAny *args) {
     CfTsString *op = method->as.string;
+    if (cf_ts_node_equal(op, "exit")) {
+        CfTsAny *code = cf_ts_argument(args, 0);
+        if (code->tag != CF_TS_UNDEFINED)
+            cf_ts_node_field(cf_ts_process, "exitCode", __cf_ts_any_retain(code));
+        /* Explicit exit runs synchronous listeners without draining jobs. */
+        double status = cf_ts_emit_exit();
+        if (!(status >= -2147483648.0 && status <= 2147483647.0) || status != (int)status)
+            return cf_ts_type_error("invalid exit code");
+        exit((int)status);
+    }
     if (cf_ts_node_equal(op, "cwd")) return cf_ts_box_owned_string(cf_ts_path_cwd());
     if (cf_ts_node_equal(op, "getuid")) return __cf_ts_any_from_number(getuid());
     if (cf_ts_node_equal(op, "getgid")) return __cf_ts_any_from_number(getgid());
@@ -77,6 +102,7 @@ void __cf_ts_process_init(long long argc, char **argv, CfTsString *platform) {
         __cf_ts_any_release(value);
     }
     cf_ts_node_field(process, "env", env);
+    cf_ts_builtin_method(process, "exit", cf_ts_process_method);
     cf_ts_builtin_method(process, "cwd", cf_ts_process_method);
     cf_ts_builtin_method(process, "getuid", cf_ts_process_method);
     cf_ts_builtin_method(process, "getgid", cf_ts_process_method);
@@ -103,12 +129,7 @@ static void cf_ts_drain_jobs(void) {
 double __cf_ts_process_exit(void) {
     cf_ts_drain_jobs();
     if (!cf_ts_process) return 0;
-    CfTsAny *code = cf_ts_node_get(cf_ts_process, "exitCode");
-    CfTsAny *status = code ? __cf_ts_any_retain(code) : __cf_ts_any_from_number(0);
-    cf_ts_pipe_event(cf_ts_process, "exit", status);
-    __cf_ts_any_release(status);
-    code = cf_ts_node_get(cf_ts_process, "exitCode");
-    double result = code ? __cf_ts_number(code) : 0;
+    double result = cf_ts_emit_exit();
     __cf_ts_any_release(cf_ts_global_object);
     cf_ts_global_object = cf_ts_process = 0;
     return result;

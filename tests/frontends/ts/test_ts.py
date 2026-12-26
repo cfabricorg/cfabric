@@ -3620,6 +3620,14 @@ def test_deno_cli():
 
 def test_process_args():
     run("--lang=ts", "-e", """
+        process.on("exit", (code) => console.log(code, process.exitCode));
+        queueMicrotask(() => console.log("late"));
+        process.exit(3);
+        console.log("unreachable");
+    """, stdout="3 3\n", expected=3)
+    run("--lang=ts", "-e", "process.exitCode = 4; process.exit()", expected=4)
+    run("--lang=ts", "-e", 'process.on("exit", () => process.exit(5)); process.exit(2)', expected=5)
+    run("--lang=ts", "-e", """
         function read(env: NodeJS.ProcessEnv, key: string): any { return env[key]; }
         console.log(read({NODE_ENV: "test"}, "NODE_ENV"), read({}, "missing"));
     """, stdout="test undefined\n")
