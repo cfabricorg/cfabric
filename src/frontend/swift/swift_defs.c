@@ -490,6 +490,7 @@ void sw_enum_def(SwiftParser *p) {
     SwEnum *en = &p->enums[p->enum_count];
     memset(en, 0, sizeof(*en));
     en->decl_line = line;
+    en->pending_layout = 1;
     snprintf(en->name, sizeof(en->name), "%s", ename);
     en->type_id = sw_type_intern(p, SW_T_ENUM, p->enum_count, 0);
     p->enum_count++;
@@ -635,22 +636,13 @@ static void sw_enum_members(SwiftParser *p, SwEnum *en, int line, int extension)
                             p->lex.t = save.t;
                         }
                     }
-                    int ft = sw_parse_type(p);
                     int fi = ec->nfields++;
                     snprintf(ec->field_names[fi], sizeof(ec->field_names[fi]), "%s", label);
-                    ec->field_types[fi] = ft;
-                    ec->field_off[fi] = ec->total_nvals;
-                    ec->total_nvals += sw_type_nvals(p, ft);
-                    if (ec->total_nvals > SW_MAX_WIRES - 1)
-                        sw_die(cline, "enum payload exceeds the wire limit");
+                    ec->field_types[fi] = sw_stored_type(p, &ec->deferred[fi], cname);
                     if (!sw_accept_sym(p, ",")) break;
                 }
                 sw_expect_sym(p, ")");
-                if (ec->nfields > 0) {
-                    en->has_payload = 1;
-                    if (ec->total_nvals > en->payload_nvals)
-                        en->payload_nvals = ec->total_nvals;
-                }
+                if (ec->nfields > 0) en->has_payload = en->pending_layout = 1;
             }
             en->ncases++;
             if (!sw_accept_sym(p, ",")) break;
@@ -770,6 +762,31 @@ static void sw_resolve_enum_default(SwiftParser *p, int type, SwToken *token) {
     token->value = en->cases[ci].value;
 }
 
+/* Associated values can contain structs whose fields are declared in a
+ * later file. Only inline fields contribute to recursive layout. */
+void sw_layout_enum(SwiftParser *p, SwEnum *en) {
+    if (en->laying_out) sw_die(en->decl_line, "recursive value layout for '%s'", en->name);
+    int outer = p->type_scope;
+    p->type_scope = en->type_id;
+    en->laying_out = 1;
+    en->payload_nvals = 0;
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        ec->total_nvals = 0;
+        for (int j = 0; j < ec->nfields; j++) {
+            if (ec->field_types[j] < 0)
+                ec->field_types[j] = sw_resolve_stored_type(p, &ec->deferred[j]);
+            ec->field_off[j] = ec->total_nvals;
+            ec->total_nvals += sw_type_nvals(p, ec->field_types[j]);
+            if (ec->total_nvals >= SW_MAX_WIRES)
+                sw_die(en->decl_line, "enum payload exceeds the wire limit");
+        }
+        if (ec->total_nvals > en->payload_nvals) en->payload_nvals = ec->total_nvals;
+    }
+    en->pending_layout = en->laying_out = 0;
+    p->type_scope = outer;
+}
+
 void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
     if (sd->laying_out) sw_die(sd->decl_line, "recursive value layout for '%s'", sd->name);
     int outer = p->type_scope;
@@ -787,10 +804,7 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
         if (def->kind == SW_ID && strcmp(def->text, "nil") && strcmp(def->text, "true") &&
             strcmp(def->text, "false") && !sw_default_constructible(p, type))
             sw_die(def->line, "constructor default requires a class, Date, UUID or JSONEncoder");
-        int leaf = type;
-        while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
-        if (p->types[leaf].kind == SW_T_VALUE_ARRAY)
-            (void)sw_type_nvals(p, p->types[leaf].inner);
+        /* Array and dictionary fields store only a base and count. */
         sd->field_off[i] = sd->total_nvals;
         sd->total_nvals += sw_type_nvals(p, type);
         if (sd->total_nvals > SW_MAX_WIRES)
@@ -1913,6 +1927,8 @@ void sw_resolve_protocols(SwiftParser *p) {
             if (!strcmp(name, "Equatable") || sd->hashable) sd->equatable = 1;
         }
     }
+    for (int i = 0; i < p->enum_count; i++)
+        if (p->enums[i].pending_layout) sw_layout_enum(p, &p->enums[i]);
     for (int i = 0; i < p->type_count; i++)
         if (p->pending_dict_line[i] && sw_type_nvals(p, p->types[i].inner) >= SW_MAX_WIRES)
             sw_die(p->pending_dict_line[i], "unsupported dictionary value type");

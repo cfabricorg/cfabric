@@ -259,6 +259,10 @@ until the first difference or the shorter input ends. The predicate can be
 any supported single Boolean expression. `zip(a, b).allSatisfy { $0 < $1 }`
 uses the same short-circuit loop.
 
+Enum payloads can refer to concrete types declared in later files.
+Arrays and dictionaries can break cycles between structs and enums.
+Recursive inline storage is rejected.
+
 Concrete enums can derive `Equatable` when their associated values support
 equality. Only the active case’s payload participates in comparison.
 Nonthrowing, nonfailable enum initializers support labels, defaults, local

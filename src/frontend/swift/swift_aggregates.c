@@ -1456,7 +1456,8 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
      * needed only after declarations, when forward references resolve. */
     int leaf = value;
     while (sw_is_optional(p, leaf)) leaf = p->types[leaf].inner;
-    if (sw_is_struct(p, leaf) && p->structs[p->types[leaf].ref].pending_layout) {
+    if ((sw_is_struct(p, leaf) && p->structs[p->types[leaf].ref].pending_layout) ||
+        (sw_is_enum(p, leaf) && p->enums[p->types[leaf].ref].pending_layout)) {
         if (!p->pending_dict_line[type]) p->pending_dict_line[type] = line;
     } else if (sw_type_nvals(p, value) >= SW_MAX_WIRES) {
         sw_die(line, "unsupported dictionary value type");

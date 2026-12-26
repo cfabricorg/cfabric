@@ -812,6 +812,40 @@ print(tokens == [Token.text("two"), Token.number(2)])
     assert r.returncode != 0 and "printing recursive enum" in r.stderr, r.stderr
 
 
+def check_enum_layout():
+    with tempfile.TemporaryDirectory() as tmp:
+        model = Path(tmp) / "Models.swift"
+        tooling = Path(tmp) / "Tooling.swift"
+        main = Path(tmp) / "main.swift"
+        model.write_text("""struct ToolResult {
+    let content: [ContentPart]
+    let importance: Importance
+}
+enum ContentPart {
+    case result(ToolResult)
+    case rating(Importance)
+    case text(String)
+}
+""")
+        tooling.write_text("enum Importance: String { case normal, important }")
+        main.write_text("""let result = ToolResult(content: [.text("ok")], importance: .important)
+let part = ContentPart.result(result)
+switch part {
+case .result(let value): print(value.content.count, value.importance.rawValue)
+default: print(0)
+}
+""")
+        for inputs in [(model, tooling), (tooling, model)]:
+            r = compiler(*inputs, main)
+            assert r.returncode == 0 and r.stdout == "1 important\n", (r.stdout, r.stderr)
+        r = compiler(model, main)
+        assert r.returncode > 0 and "unknown type 'Importance'" in r.stderr, r.stderr
+        for invalid in ["enum A { case next(A) }",
+                        "enum A { case next(B) }\nstruct B { let value: A }"]:
+            r = compiler("--lang=swift", "-e", invalid)
+            assert r.returncode > 0 and "recursive value layout" in r.stderr, r.stderr
+
+
 def check_enum_capacity():
     source = "".join(f"enum E{i}: String {{ case value{i} }}\n" for i in range(256))
     r = compiler("--lang=swift", "-e", source + "print(E0.value0.rawValue, E255.value255.rawValue)")
@@ -2711,6 +2745,7 @@ def run_fast_tier(s2_cases):
     check_swift_files()
     check_enum_arrays()
     check_enum_initializers()
+    check_enum_layout()
     check_enum_capacity()
     check_package_access()
     check_json_any()

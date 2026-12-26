@@ -123,6 +123,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_PROTOCOL) return 2;
     if (t->kind == SW_T_ENUM) {
         SwEnum *en = &p->enums[t->ref];
+        if (en->pending_layout) sw_layout_enum(p, en);
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) return 2;

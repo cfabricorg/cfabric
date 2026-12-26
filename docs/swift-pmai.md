@@ -20,7 +20,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `AgentModels.swift:415` references `ToolResultImportance` before its declaration in `Tooling.swift`. |
+| MaiCore | 147 | `AgentModels.swift:1135` uses an `inout AgentRunLimits` parameter in `AgentRunInterruption.extend(_:)`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -33,7 +33,7 @@ In isolation, only `ListIndex.swift` compiled in MaiCore. The other five
 accepted files across the package were four Windows implementations and an
 AVFoundation implementation with their bodies excluded by conditional
 compilation. Of the 119 MaiCLI files, 110 stopped at imports. These are first
-errors only. For example, 16 MaiCore files refer to `AgentRuntime` in an
+errors only. For example, 17 MaiCore files refer to `AgentRuntime` in an
 extension without its declaration present. The type is an actor in
 `AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
 also rejects extensions on a known actor.
@@ -66,6 +66,10 @@ also rejects extensions on a known actor.
    the `Any` return type of `jsonObject`. Initializer signatures and bodies
    are checked later. The full enum still needs throwing initializers,
    `JSONSerialization`, and single-value decoding with `JSONDecoder`.
+   Delayed enum payload layout lets `ContentPart.toolResult` refer to
+   `ToolResult` before `ToolResultImportance` is declared in `Tooling.swift`.
+   The array of `ContentPart` inside `ToolResult` has a fixed two-word
+   representation, so this cycle needs no inline recursive storage.
    The initializer in `PluginRegistry.swift` also uses default arguments. The probe compares the
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
    declarations from `AgentModels.swift` against Apple Swift. It checks

@@ -286,6 +286,7 @@ typedef struct {
     char field_names[SW_MAX_FIELDS][32];
     int field_types[SW_MAX_FIELDS];
     int field_off[SW_MAX_FIELDS];
+    SwDeferredType deferred[SW_MAX_FIELDS];
     int total_nvals;
     char raw[SW_MAX_STRING + 1];
     int raw_len;
@@ -297,7 +298,7 @@ typedef struct {
     int type_id;
     int ncases;
     int has_payload;
-    int payload_nvals;
+    int payload_nvals, pending_layout, laying_out;
     int string_raw, coding_key, codable, equatable, decl_line;
     int emitting_print;
     SwSave encoder_body;
@@ -676,6 +677,7 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap);
 const char *sw_scope_name(SwiftParser *p);
 int sw_named_type(SwiftParser *p, const char *name);
 void sw_layout_struct(SwiftParser *p, SwStruct *sd);
+void sw_layout_enum(SwiftParser *p, SwEnum *en);
 int sw_type_lookup(SwiftParser *p, const char *name, int line);
 int sw_type_nvals(SwiftParser *p, int type);
 int sw_is_struct(SwiftParser *p, int type);
