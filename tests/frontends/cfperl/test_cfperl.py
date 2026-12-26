@@ -78,11 +78,66 @@ def check_modules(tmp):
     script('use lib "lib"; use Test::Cycle;', error="circular require")
     script('use $name;', error="use expects a module name")
 
-    path = write(entry, "native.pl", 'use lib "lib"; use Test::Order; print Test::Order::number();')
+    write(lib / "Test", "Math.pm", """
+        package Test::Math;
+        use Exporter 'import';
+        our @EXPORT = qw(add);
+        our @EXPORT_OK = ("mul", "twice");
+        sub add { return $_[0] + $_[1]; }
+        sub mul { return $_[0] * $_[1]; }
+        sub twice { return mul($_[0], 2); }
+        sub private_fn { return 0; }
+        1;
+    """)
+    write(lib / "Test", "Legacy.pm", """
+        package Test::Legacy;
+        require Exporter;
+        our @ISA = qw(Exporter);
+        our @EXPORT = ('add');
+        sub add { return 99; }
+        1;
+    """)
+    write(lib / "Test", "Client.pm", """
+        package Test::Client;
+        use Exporter qw(import);
+        use Test::Math qw(mul);
+        our @EXPORT_OK = qw(product);
+        sub product { return mul(6, 7); }
+        1;
+    """)
+    write(lib / "Test", "Missing.pm", """
+        package Test::Missing;
+        use Exporter 'import';
+        our @EXPORT = qw(not_defined);
+        1;
+    """)
+    script('use lib "lib"; use Test::Math; print add(12, 30);', "42")
+    script('use lib "lib"; use Test::Math (); print Test::Math::add(20, 22);', "42")
+    script('use lib "lib"; use Test::Math qw(add mul); print add(2, mul(5, 8));', "42")
+    script('use lib "lib"; use Test::Math "mul"; use Test::Math qw(mul); print mul(6, 7);', "42")
+    script('use lib "lib"; use Test::Math ("mul", "twice"); print twice(mul(7, 3));', "42")
+    script('use lib "lib"; package One; use Test::Math; package Two; use Test::Legacy; '
+           'print One::add(1, 2), " ", add();', "3 99")
+    script('use lib "lib"; use threads; use Test::Math qw(mul); '
+           'my $worker = threads->create("mul", 6, 7); print $worker->join();', "42")
+    for source in ('use Test::Math (); print add(1,2);', 'use Test::Math; print mul(1,2);',
+                   'use Test::Math qw(mul); print add(1,2);', 'require Test::Math; print add(1,2);',
+                   'package One; use Test::Math; package Two; print add(1,2);'):
+        script('use lib "lib"; ' + source, error="unknown function")
+    script('use lib "lib"; use Test::Math qw(private_fn);', error="is not exported")
+    script('use lib "lib"; use Test::Math qw(:all);', error="simple subroutine exports")
+    script('use lib "lib"; use Test::Math $name;', error="literal string")
+    script('use lib "lib"; use Test::Missing;', error="undefined export")
+    script('use lib "lib"; use Test::Math; use Test::Legacy;', error="conflicting import")
+    script('use lib "lib"; sub add { return 1; } use Test::Math;', error="conflicting import")
+    script('use lib "lib"; use Test::Math; sub add { return 1; }', error="conflicts with import")
+
+    path = write(entry, "native.pl", 'use lib "lib"; use Test::Order; use Test::Client qw(product); '
+                 'print Test::Order::number(), " ", product();')
     exe = root / "native"
     subprocess.run([CFABRIC, "--exe", "-o", exe, path], cwd=root, check=True, timeout=10)
     lib.rename(root / "removed")
-    assert subprocess.check_output([exe], cwd=root, text=True, timeout=10) == "lib order 7"
+    assert subprocess.check_output([exe], cwd=root, text=True, timeout=10) == "lib order 7 42"
     count += 1
     return count
 

@@ -1324,10 +1324,18 @@ typedef struct MplLib {
     char dir[];
 } MplLib;
 
+typedef struct MplExports {
+    struct MplExports *next;
+    CfStr package;
+    MplExpr *defaults, *optional;
+    bool enabled;
+} MplExports;
+
 typedef struct {
     MplModule *files[MPL_MAX_FUNCS];
     unsigned count;
     MplLib *libs;
+    MplExports *exports;
 } MplModules;
 
 /* Only accept literal arguments to compile-time directives. In particular,
@@ -1372,6 +1380,99 @@ static void mpl_use_lib(MplLex *lex, MplModules *modules) {
         lib->dir[dir.len] = '/'; /* cf_module_path_join takes an importer path */
         lib->next = modules->libs;
         modules->libs = lib;
+    }
+}
+
+/* Import bindings are compiler metadata. Both spellings call the same
+ * generated function, including when a worker is started by name. */
+static unsigned mpl_import_id(const MplProgram *p, CfStr package, CfStr name) {
+    for (unsigned i = 0; i < p->nimports; i++) {
+        const MplImport *alias = &p->imports[i];
+        if (cf_str_eq(package, alias->package) && cf_str_eq(name, p->subs[alias->sub].name))
+            return alias->sub;
+    }
+    return p->nsubs;
+}
+
+unsigned mpl_sub_id(const MplProgram *p, CfStr package, CfStr name) {
+    for (unsigned i = 0; i < p->nsubs; i++)
+        if (cf_str_eq(package, p->subs[i].package) && cf_str_eq(name, p->subs[i].name))
+            return i;
+    return mpl_import_id(p, package, name);
+}
+
+static MplExports *mpl_exports(MplModules *modules, CfStr package) {
+    for (MplExports *e = modules->exports; e; e = e->next)
+        if (cf_str_eq(package, e->package)) return e;
+    MplExports *e = mpl_alloc(sizeof(*e));
+    e->package = package;
+    e->next = modules->exports;
+    modules->exports = e;
+    return e;
+}
+
+static CfStr mpl_export_name(MplExpr *word) {
+    CfStr name = word->text;
+    if (name.len && name.ptr[0] == '&') name = cf_str(name.ptr + 1, name.len - 1);
+    if (!name.len || isdigit((unsigned char)name.ptr[0]))
+        mpl_die(word->line, "expected an exported subroutine name");
+    for (size_t i = 0; i < name.len; i++)
+        if (!isalnum((unsigned char)name.ptr[i]) && name.ptr[i] != '_')
+            mpl_die(word->line, "only simple subroutine exports are supported");
+    return name;
+}
+
+static bool mpl_export_decl(MplLex *lex, MplModules *modules) {
+    MplLex look = *lex;
+    bool our = mpl_is_kw(&look, "our");
+    if (our) mpl_next(&look);
+    if (look.t.kind != MPL_T_ID ||
+        (!MPL_IS(look.t.text, "@EXPORT") && !MPL_IS(look.t.text, "@EXPORT_OK"))) return false;
+    MplExports *exports = mpl_exports(modules, lex->package);
+    bool optional = MPL_IS(look.t.text, "@EXPORT_OK");
+    *lex = look;
+    mpl_next(lex);
+    if (our && mpl_accept_sym(lex, ";")) return true;
+    mpl_expect_sym(lex, "=");
+    MplExpr *names = mpl_literals(lex);
+    for (unsigned i = 0; i < names->nargs; i++)
+        names->args[i]->text = mpl_export_name(names->args[i]);
+    if (optional) exports->optional = names;
+    else exports->defaults = names;
+    return true;
+}
+
+static bool mpl_exports_name(MplExpr *list, CfStr name) {
+    for (unsigned i = 0; list && i < list->nargs; i++)
+        if (cf_str_eq(name, list->args[i]->text)) return true;
+    return false;
+}
+
+static void mpl_import(MplProgram *out, MplModules *modules, CfStr caller,
+                       MplTok module, MplExpr *requested) {
+    if (requested && !requested->nargs) return; /* use Foo (); */
+    if (mpl_sub_id(out, module.text, CF_STR_LIT("import")) < out->nsubs)
+        mpl_die(module.line, "custom import methods are unsupported");
+    MplExports *exports = mpl_exports(modules, module.text);
+    if (!exports->enabled) {
+        if (requested) mpl_die(module.line, "'%.*s' does not use Exporter", CF_STR_FMT(module.text));
+        return;
+    }
+    MplExpr *names = requested ? requested : exports->defaults;
+    for (unsigned i = 0; names && i < names->nargs; i++) {
+        CfStr name = mpl_export_name(names->args[i]);
+        if (requested && !mpl_exports_name(exports->defaults, name) &&
+            !mpl_exports_name(exports->optional, name))
+            mpl_die(module.line, "'%.*s' is not exported by '%.*s'", CF_STR_FMT(name), CF_STR_FMT(module.text));
+        unsigned id = mpl_sub_id(out, module.text, name);
+        if (id == out->nsubs)
+            mpl_die(module.line, "undefined export '%.*s::%.*s'", CF_STR_FMT(module.text), CF_STR_FMT(name));
+        unsigned previous = mpl_sub_id(out, caller, name);
+        if (previous == id) continue;
+        if (previous != out->nsubs)
+            mpl_die(module.line, "conflicting import '%.*s' in '%.*s'", CF_STR_FMT(name), CF_STR_FMT(caller));
+        out->imports = mpl_grow(out->imports, out->nimports, sizeof(*out->imports));
+        out->imports[out->nimports++] = (MplImport){caller, id};
     }
 }
 
@@ -1475,15 +1576,19 @@ static void mpl_directive(MplLex *lex, MplProgram *out, MplModules *modules,
         lex->dynamic = out->threads = true;
         return;
     }
-    bool no_import = use && mpl_accept_sym(lex, "(");
-    if (no_import) mpl_expect_sym(lex, ")");
-    mpl_expect_sym(lex, ";");
-    MplModule *target = mpl_load_module(lex, out, modules, unit, depth, token);
-    if (use && !no_import) {
-        for (unsigned i = 0; i < out->nsubs; i++)
-            if (cf_str_eq(out->subs[i].package, token.text) && MPL_IS(out->subs[i].name, "import"))
-                mpl_die(token.line, "custom import methods are unsupported");
+    MplExpr *requested = NULL;
+    if (use && !mpl_is_sym(lex, ";")) requested = mpl_literals(lex);
+    else mpl_expect_sym(lex, ";");
+    if (named && MPL_IS(token.text, "Exporter")) {
+        if (requested && requested->nargs) {
+            if (requested->nargs != 1 || !MPL_IS(requested->args[0]->text, "import"))
+                mpl_die(token.line, "Exporter supports only 'import'");
+            mpl_exports(modules, lex->package)->enabled = true;
+        }
+        return;
     }
+    MplModule *target = mpl_load_module(lex, out, modules, unit, depth, token);
+    if (use) mpl_import(out, modules, lex->package, token, requested);
     MplModule *m = modules->files[unit];
     m->loads = mpl_grow(m->loads, m->nloads, sizeof(*m->loads));
     m->loads[m->nloads++] = (MplLoad){target, m->ntop, use};
@@ -1519,6 +1624,7 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
             mpl_directive(&lex, out, modules, unit, depth);
             continue;
         }
+        if (lex.objects && mpl_export_decl(&lex, modules)) continue;
         if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "package")) {
             mpl_next(&lex);
             if (lex.t.kind != MPL_T_ID || strchr("$@%", lex.t.text.ptr[0]))
@@ -1536,14 +1642,22 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
                 mpl_push_stmt(&m->top, &m->ntop, s);
                 continue;
             }
+            if (s->e && s->e->kind == MPL_E_LIST && s->e->nargs == 1) s->e = s->e->args[0];
             if (!s->e || s->e->kind != MPL_E_STR || out->nbases >= MPL_MAX_FUNCS)
                 mpl_die(s->line, "expected one literal parent package in @ISA");
+            if (MPL_IS(s->e->text, "Exporter")) {
+                mpl_exports(modules, lex.package)->enabled = true;
+                continue;
+            }
             out->bases[out->nbases].name = lex.package;
             out->bases[out->nbases++].parent = s->e->text;
         } else if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "extern")) mpl_parse_extern(&lex);
         else if (mpl_is_kw(&lex, "sub")) {
             mpl_parse_sub(&lex, out);
-            out->subs[out->nsubs - 1].unit = unit;
+            MplSub *sub = &out->subs[out->nsubs - 1];
+            if (mpl_import_id(out, sub->package, sub->name) != out->nsubs)
+                mpl_die(sub->line, "subroutine conflicts with import '%.*s'", CF_STR_FMT(sub->name));
+            sub->unit = unit;
         } else mpl_parse_stmt_into(&lex, &m->top, &m->ntop);
         for (unsigned i = first; i < m->ntop; i++) {
             m->top[i]->unit = unit;

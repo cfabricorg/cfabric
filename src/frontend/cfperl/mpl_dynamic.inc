@@ -278,11 +278,7 @@ static const char *mpl_thread_create(MplDynamic *d, MplExpr *e) {
     if (!e->nargs || e->args[0]->kind != MPL_E_STR)
         mpl_die(e->line, "threads->create expects a literal subroutine name");
     CfStr name = e->args[0]->text;
-    unsigned id = 0;
-    for (; id < g_unit.prog->nsubs; id++) {
-        MplSub *sub = &g_unit.prog->subs[id];
-        if (cf_str_eq(name, sub->name) && cf_str_eq(d->package, sub->package)) break;
-    }
+    unsigned id = mpl_sub_id(g_unit.prog, d->package, name);
     if (id == g_unit.prog->nsubs) mpl_die(e->line, "unknown thread subroutine '%.*s'", CF_STR_FMT(name));
     unsigned k = d->serial++, n = e->nargs - 1;
     const char *tail = "0";
@@ -410,11 +406,8 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
         name = cf_str(f.ptr+j, f.len-j);
         break;
     }
-    for (unsigned i = 0; i < g_unit.prog->nsubs; i++) {
-        MplSub *sub = &g_unit.prog->subs[i];
-        if (cf_str_eq(name, sub->name) && cf_str_eq(package, sub->package))
-            return mpl_invoke(d, e, i);
-    }
+    unsigned id = mpl_sub_id(g_unit.prog, package, name);
+    if (id < g_unit.prog->nsubs) return mpl_invoke(d, e, id);
     mpl_die(e->line, "unknown function or wrong arguments for '%.*s'", CF_STR_FMT(f));
 }
 

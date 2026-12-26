@@ -116,6 +116,11 @@ typedef struct {
 } MplSub;
 
 typedef struct {
+    CfStr package;
+    unsigned sub;
+} MplImport;
+
+typedef struct {
     MplExtern *externs;
     StructDef *records;
     unsigned nrecords;
@@ -123,6 +128,8 @@ typedef struct {
     unsigned nbases;
     MplSub subs[MPL_MAX_FUNCS];
     unsigned nsubs;
+    MplImport *imports;
+    unsigned nimports;
     MplStmt **top;
     unsigned ntop;
     bool dynamic, threads;
@@ -141,6 +148,7 @@ static inline MplExtern *mpl_external(MplExtern *head, CfStr name) {
 }
 
 void mpl_parse(CfStr source, const char *path, MplProgram *out);
+unsigned mpl_sub_id(const MplProgram *p, CfStr package, CfStr name);
 void *mpl_alloc(size_t bytes);
 void mpl_release(void);
 

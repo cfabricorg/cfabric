@@ -216,7 +216,7 @@ both CFabric and stock Perl.
 
 ### Local modules
 
-A top-level `require Local::Log;` looks for `Local/Log.pm` in the directories
+A top-level `use Local::Log;` or `require Local::Log;` looks for `Local/Log.pm` in the directories
 added by `use lib`, then beside the entry script. For example,
 `use lib qw(lib vendor);` searches `lib` before `vendor`. Later directives
 prepend their directories. Paths must be literal and relative paths start
@@ -227,6 +227,9 @@ For example, put this in `lib/Local/Log.pm`.
 
 ```perl
 package Local::Log;
+use Exporter 'import';
+our @EXPORT_OK = qw(important);
+
 sub important {
     my ($line) = @_;
     return $line =~ /^(error|warn):/i;
@@ -234,24 +237,32 @@ sub important {
 1;
 ```
 
-The entry script can call the function by its qualified name.
+The entry script can import `important` into its own package.
 
 ```perl
 use lib 'lib';
-use Local::Log ();
+use Local::Log qw(important);
 while (<STDIN>) {
-    print $_ if Local::Log::important($_);
+    print $_ if important($_);
 }
 ```
 
-CFPerl resolves dependencies at compile time and embeds each module
-initializer once in the executable. A top-level `use Local::Log;` or
-`use Local::Log ();` initializes the module before the caller's ordinary
-statements. The empty list explicitly suppresses imports. A top-level
-`require` initializes the module at that statement if needed.
+| Directive | Initialization | Names available in the caller |
+|---|---|---|
+| `use Local::Log;` | Before the caller's ordinary statements | Default functions in `@EXPORT` |
+| `use Local::Log qw(important);` | Before the caller's ordinary statements | Only the requested functions from `@EXPORT` or `@EXPORT_OK` |
+| `use Local::Log ();` | Before the caller's ordinary statements | Qualified calls such as `Local::Log::important($_)` |
+| `require Local::Log;` | At this statement | Qualified calls |
 
-End each module with `1;`. Circular dependencies, custom import methods,
-dynamic require, runtime `@INC` changes and CPAN loading are unsupported.
+End each module with `1;`. CFPerl loads the source at compile time and
+emits the initializer once. The executable needs no module files at
+runtime. Imported calls use the same compiled functions as qualified
+calls. Missing exports and conflicting imports are compile-time errors.
+
+The static `Exporter` subset accepts literal function lists and the older
+`our @ISA = qw(Exporter);` form. Export tags, variable exports, custom
+import methods, circular dependencies, dynamic require, runtime `@INC`
+changes and CPAN loading are unsupported.
 
 ### Calling C
 
