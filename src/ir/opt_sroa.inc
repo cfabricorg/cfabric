@@ -1151,25 +1151,6 @@ static uint32_t sroa_base_wire(const Node *nodes, uint32_t start, uint32_t end, 
     return WIRE_NONE;
 }
 
-/* True when no use of `w` is anything other than a direct-frame memory base
- * (in0 of a MEM_LD / MEM_ST carrying an immediate offset).  Only then is
- * copying the base out harmless -- i.e. the address never really escapes.
- * A copy with no uses at all is dead and equally harmless. */
-static bool sroa_wire_only_mem_base(const Node *nodes, uint32_t start, uint32_t end, uint16_t w) {
-    for (uint32_t i = start; i < end; i++) {
-        const Node *n = &nodes[i];
-        if (n->flags & FLAG_DEAD) continue;
-        uint16_t ops[3] = { n->in0, n->in1, n->in2 };
-        for (int k = 0; k < 3; k++) {
-            if (ops[k] != w) continue;
-            if (k != 0) return false;
-            if (n->op != OP_MEM_LD && n->op != OP_MEM_ST) return false;
-            if (n->in1 != WIRE_NONE || n->imm < 0) return false;
-        }
-    }
-    return true;
-}
-
 static bool pass_sroa(IPCore *core) {
     const bool sroa_dbg = cf_safe_getenv("CF_SROA_DEBUG") != NULL;
 #define SROA_LOG(...) do { if (sroa_dbg) { fprintf(stderr, "[sroa %s] ", core->name); \
@@ -1279,7 +1260,8 @@ static bool pass_sroa(IPCore *core) {
         else if (match > 1) { base_obj[b] = first; base_ambig[b] = 1; }
     }
 
-    /* Any non-direct use of an OP_STACK_ADDR taints that stack base offset. */
+    /* Inspect each use once, looking through one COPY. A second COPY
+     * escapes just like any other indirect use of the first one. */
     for (uint32_t i = start; i < end; i++) {
         const Node *n = &g_cf.nodes[i];
         if (n->flags & FLAG_DEAD) continue;
@@ -1287,25 +1269,18 @@ static bool pass_sroa(IPCore *core) {
         for (int k = 0; k < 3; k++) {
             uint16_t w = ops[k];
             if (w == WIRE_NONE || w < start || w >= end) continue;
-            const Node *wn = &g_cf.nodes[w];
-            if ((wn->flags & FLAG_DEAD) || wn->op != OP_STACK_ADDR) continue;
-            bool ok;
-            if (n->op == OP_COPY && k == 0) {
-                /* base -> COPY: legal when the copy only ever feeds a base. */
-                ok = sroa_wire_only_mem_base(g_cf.nodes, start, end, (uint16_t)i);
-            } else {
-                ok = (n->op == OP_MEM_LD || n->op == OP_MEM_ST) &&
-                     k == 0 && w != n->in1 && w != n->in2 &&
-                     n->in1 == WIRE_NONE && n->imm >= 0;
-            }
-            if (!ok) {
-                if (sroa_dbg)
-                    SROA_LOG("taint base(off=%d) via w%u op=%s k=%d in1=%d in2=%d imm=%d\n",
-                             (int)wn->imm, i, cf_op_name(n->op), k, (int)n->in1,
-                             (int)n->in2, (int)n->imm);
-                for (int b = 0; b < n_bases; b++) {
-                    if (bases[b] == wn->imm) { base_tainted[b] = 1; break; }
-                }
+            if (k == 0 && (n->op == OP_MEM_LD || n->op == OP_MEM_ST) &&
+                n->in1 == WIRE_NONE && n->imm >= 0) continue;
+            if (k == 0 && n->op == OP_COPY && g_cf.nodes[w].op == OP_STACK_ADDR) continue;
+            uint32_t base = sroa_base_wire(g_cf.nodes, start, end, w);
+            if (base == WIRE_NONE) continue;
+            const Node *wn = &g_cf.nodes[base];
+            if (sroa_dbg)
+                SROA_LOG("taint base(off=%d) via w%u op=%s k=%d in1=%d in2=%d imm=%d\n",
+                         (int)wn->imm, i, cf_op_name(n->op), k, (int)n->in1,
+                         (int)n->in2, (int)n->imm);
+            for (int b = 0; b < n_bases; b++) {
+                if (bases[b] == wn->imm) { base_tainted[b] = 1; break; }
             }
         }
     }
