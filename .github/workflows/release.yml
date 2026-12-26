@@ -44,9 +44,9 @@ jobs:
           cp cfabric cfpkg VERSION LICENSE README.md "dist/$pkg/"
           cp include/cfabric.h "dist/$pkg/"
           if [ -f libcfabric.dylib ]; then
-            cp libcfabric.dylib "dist/$pkg/"
+            cp -P libcfabric.dylib libcfabric.[0-9]*.dylib "dist/$pkg/"
           else
-            cp libcfabric.so "dist/$pkg/"
+            cp -P libcfabric.so libcfabric.so.[0-9]* "dist/$pkg/"
           fi
           tar -C dist -czf "$pkg.tar.gz" "$pkg"
           if command -v sha256sum >/dev/null 2>&1; then
