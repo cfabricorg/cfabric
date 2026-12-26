@@ -4394,6 +4394,13 @@ alive 0
 
 
 def test_module_variables():
+    run("--lang=ts", "-e", """
+        type Block = readonly [id: number, tag?: string];
+        type Path = [string, ...string[]];
+        const block: Block = [42];
+        const path: Path = ["a","b"];
+        console.log(block[0], path.join("/"));
+    """, stdout="42 a/b\n")
     src = """
         let label!: string;
         function read() {

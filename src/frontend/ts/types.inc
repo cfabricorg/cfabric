@@ -177,7 +177,17 @@ static uint8_t type_atom(TsParser *p, bool allow_void, bool native_spec, bool al
     if (!native_spec && take(p, '[')) {
         enter(p);
         while (p->lex.token.kind != ']') {
+            bool rest = take(p, TS_SPREAD);
+            bool named = false;
+            if (p->lex.token.kind == TS_NAME) {
+                TsLexer saved = p->lex;
+                advance(&p->lex);
+                if (!rest) take(p, '?');
+                named = take(p, ':');
+                if (!named) p->lex = saved;
+            }
             parse_type(p, false, false, false);
+            if (!named && !rest) take(p, '?');
             if (!take(p, ',')) break;
         }
         expect(p, ']', "']' after tuple type");
