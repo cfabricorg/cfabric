@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 import subprocess
 import tempfile
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPILER = ROOT / "cfabric"
@@ -35,6 +36,42 @@ def compare(sources, tmp):
     print(f"ListIndex.resolve matched swiftc on {len(result.splitlines())} cases", flush=True)
 
 
+def compare_fragments(sources, tmp):
+    # Exercise complete declarations from files whose remaining types or
+    # task-group methods are still outside the frontend subset.
+    chat, boundary, _ = (sources / "AgentChat.swift").read_text().partition("public struct AgentChatFork")
+    if not boundary:
+        raise SystemExit("Cannot locate the end of the ChatSession excerpt")
+    signal, boundary, _ = (sources / "AgentChangeSignal.swift").read_text().partition("public func wait(")
+    if not boundary:
+        raise SystemExit("Cannot locate the start of AgentChangeSignal.wait")
+    main = tmp / "main.swift"
+    main.write_text(chat + "\n" + signal + """}
+let id = UUID()
+print(id.uuidString)
+print(ChatSession.legacyID(for: id))
+print(ChatSession.newID())
+print(ChatSession.newID())
+let signal = AgentChangeSignal()
+print(signal.revision)
+signal.notify()
+print(signal.revision)
+signal.notify()
+print(signal.revision)
+""")
+    for compiler in ("swiftc", COMPILER):
+        exe = tmp / ("fragments-" + Path(compiler).name)
+        flags = ["-module-cache-path", tmp / "cache"] if compiler == "swiftc" else []
+        subprocess.run([compiler, *flags, "-o", exe, main], check=True, timeout=120)
+        lines = subprocess.check_output([exe], text=True, timeout=10).splitlines()
+        original, legacy, first, second, *revisions = lines
+        if (legacy != str(UUID(original)) or first == second or
+                any(str(UUID(value)) != value for value in (first, second)) or
+                revisions != ["0", "1", "2"]):
+            raise SystemExit(f"{compiler} failed the MaiCore excerpt check: {lines!r}")
+    print("ChatSession and AgentChangeSignal.notify excerpts passed with both compilers", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path, nargs="?", default=ROOT.parent / "pmai")
@@ -44,6 +81,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
         compare(sources, tmp)
+        compare_fragments(sources, tmp)
         if args.scan:
             files = sorted(sources.rglob("*.swift"))
             errors = Counter()
