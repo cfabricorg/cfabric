@@ -65,6 +65,7 @@ typedef struct {
     int parent;
     int crate;
     RsMacroScope macros;
+    RsLexer *pending;
     int parsed;
 } RsMgModule;
 
@@ -888,12 +889,13 @@ static bool mg_import_macro(RsModule *mod, RsMgUse *use) {
 
 static void mg_scan_module(RsModule *mod, int module_id) {
     RsMgModule *module = s_mg.modules[module_id];
-    if (module->parent >= 0)
+    if (!module->pending && module->parent >= 0)
         module->macros = s_mg.modules[module->parent]->macros;
     module->macros.module = module_id;
     if (module->path && module->source)
         cf_micro_diag_set_source("rust", module->path, module->source);
-    module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
+    if (!module->pending)
+        module->source = expand_macro_rules(module->source, &mod->arena, &module->macros);
     const char *prev_path = s_mg_diag_path;
     const char *prev_source = s_mg_diag_source;
     if (module->path && module->source) {
@@ -902,7 +904,11 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         cf_micro_diag_set_source("rust", module->path, module->source);
     }
     RsLexer lex;
-    rs_lex_init(&lex, module->source);
+    if (module->pending) {
+        lex = *module->pending;
+        module->pending = NULL;
+        mg_expand_suffix(mod, module, &lex);
+    } else rs_lex_init(&lex, module->source);
     size_t include_work = 0, include_count = 0;
     while (mcur(&lex)->kind != RS_TOK_EOF) {
         RsTok path = {0};
@@ -1152,6 +1158,17 @@ static void mg_scan_module(RsModule *mod, int module_id) {
             }
             cf_micro_diag_error_at(tok.span.line, tok.span.col,
                                    "unsupported macro declaration at module scope");
+        }
+        if (tok.kind == RS_TOK_ID) {
+            RsLexer next = lex;
+            madv(&next);
+            if (mcur(&next)->kind == RS_TOK_BANG) {
+                /* A use may reference a sibling declared later. Save the
+                 * cursor so already collected items are never redefined. */
+                module->pending = rs_alloc(&mod->arena, sizeof(lex));
+                *module->pending = lex;
+                break;
+            }
         }
         cf_micro_diag_error_at(tok.span.line, tok.span.col,
                                "unexpected token %s at module scope",
@@ -1471,6 +1488,36 @@ static int mg_topo_crates(void) {
     return 1;
 }
 
+static void mg_resume_macros(RsModule *mod) {
+    for (;;) {
+        bool progress = false;
+        RsMgModule *blocked = NULL;
+        for (int id = 0; id < s_mg.module_count; id++) {
+            RsMgModule *module = s_mg.modules[id];
+            if (!module->pending) continue;
+            bool imported = false;
+            for (int i = 0; i < s_mg.use_count; i++) {
+                RsMgUse *use = &s_mg.uses[i];
+                if (use->module == id && !use->has_macro)
+                    imported |= mg_import_macro(mod, use);
+            }
+            if (imported) {
+                mg_scan_module(mod, id);
+                progress = true;
+            } else if (!blocked) blocked = module;
+        }
+        if (progress) continue;
+        if (blocked) {
+            RsTok name = *mcur(blocked->pending);
+            cf_micro_diag_set_source("rust", blocked->path, blocked->source);
+            cf_micro_diag_error_at(name.span.line, name.span.col,
+                                   "cannot expand item macro '%.*s!'",
+                                   (int)name.text_len, name.text);
+        }
+        return;
+    }
+}
+
 static void mg_finish_graph_scan(RsModule *mod) {
     int ok = mg_topo_crates();
     if (!ok)
@@ -1497,6 +1544,7 @@ static void mg_build_single(RsModule *mod, const char *source,
     s_mg.root_module = root;
     s_mg.order[0] = 0;
     mg_scan_module(mod, root);
+    mg_resume_macros(mod);
     mg_finish_graph_scan(mod);
 }
 
@@ -1660,4 +1708,5 @@ static void mg_build_graph(RsModule *mod, const char *graph_path,
     mg_finish_graph_scan(mod);
     for (int i = 0; i < crate_lines; i++)
         mg_scan_module(mod, s_mg.crates[s_mg.order[i]].root_module);
+    mg_resume_macros(mod);
 }
