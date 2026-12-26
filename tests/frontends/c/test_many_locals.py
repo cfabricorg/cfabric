@@ -133,7 +133,7 @@ def main():
 
     # Local variables still have a fixed per-function limit.
     with tempfile.TemporaryDirectory() as td:
-        count = 600
+        count = 4097  # One past MAX_LOCALS in cfabric_ir.h
         out = ["int main(void) {"]
         for i in range(count):
             out.append("    long w%d = %d;" % (i, i))
