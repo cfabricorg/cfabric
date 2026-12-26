@@ -314,6 +314,7 @@ static const char *mono_instantiate(RsModule *mod, int tpl_idx,
     inst.name = mangled;
     inst.name_len = mlen;
     inst.param_count = tpl->param_count;
+    memcpy(inst.substitutions, tp_types, tpl->type_param_count * sizeof(*tp_types));
     inst.is_unsafe = tpl->is_unsafe;
     inst.attrs = tpl->attrs;
     inst.span = tpl->span;
@@ -473,6 +474,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
         break;
     case RS_EXPR_CALL: {
         for (size_t i = 0; i < e->u.call.args.count; i++) mono_expr(ctx, e->u.call.args.items[i]);
+        if (e->u.call.trait_name) break;
         int fidx = find_fn_idx(ctx->mod, e->u.call.name, e->u.call.name_len);
         if (fidx >= 0 && ctx->mod->fns[fidx].type_param_count > 0) {
             const RsFn *tpl = &ctx->mod->fns[fidx];
@@ -547,6 +549,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.name = mangled;
                     inst.name_len = mlen;
                     inst.param_count = tpl->param_count;
+                    memcpy(inst.substitutions, tp_types, tpl->type_param_count * sizeof(*tp_types));
                     inst.is_unsafe = tpl->is_unsafe;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;
@@ -808,6 +811,7 @@ static void mono_expr(RsMonoCtx *ctx, RsExpr *e) {
                     inst.name = mangled;
                     inst.name_len = flen;
                     inst.param_count = tpl->param_count;
+                    memcpy(inst.substitutions, tp_types, tpl->type_param_count * sizeof(*tp_types));
                     inst.is_unsafe = tpl->is_unsafe;
                     inst.attrs = tpl->attrs;
                     inst.span = tpl->span;

@@ -134,6 +134,53 @@ static bool desugar_op_call(RsCheckCtx *ctx, RsExpr *e, const RsFn *fn,
     return true;
 }
 
+static void resolve_trait_call(RsCheckCtx *ctx, RsExpr *e) {
+    RsModule *mod = ctx->mod;
+    int tid = rs_find_trait(mod, e->u.call.trait_name, e->u.call.trait_len);
+    const RsTraitDef *td = tid >= 0 ? &mod->traits[tid] : NULL;
+    const RsTraitMethodSig *method = NULL;
+    if (td && td->generic) {
+        for (size_t i = 0; i < td->method_count; i++) {
+            const RsTraitMethodSig *sig = &td->methods[i];
+            if (sig->name_len == e->u.call.name_len &&
+                !memcmp(sig->name, e->u.call.name, sig->name_len)) method = sig;
+        }
+    }
+    if (!method || !method->has_receiver || !e->u.call.args.count)
+        cf_micro_diag_error_at(e->span.line, e->span.col, "expected generic trait method with receiver");
+    RsTypeKind arg = e->u.call.trait_arg;
+    if (e->u.call.trait_param && ctx->fn)
+        arg = ctx->fn->substitutions[e->u.call.trait_param - 1];
+    if (arg < RS_TY_BOOL || arg > RS_TY_F128)
+        cf_micro_diag_error_at(e->span.line, e->span.col, "expected scalar trait argument");
+    const RsExpr *recv = e->u.call.args.items[0];
+    const char *name = rs_type_name(recv->type);
+    size_t len = strlen(name);
+    if (recv->type == RS_TY_STRUCT && (size_t)recv->struct_id < mod->struct_count) {
+        name = mod->structs[recv->struct_id].name;
+        len = mod->structs[recv->struct_id].name_len;
+    } else if (recv->type == RS_TY_ENUM && (size_t)recv->struct_id < mod->enum_count) {
+        name = mod->enums[recv->struct_id].name;
+        len = mod->enums[recv->struct_id].name_len;
+    }
+    for (size_t i = 0; i < mod->trait_impl_count; i++) {
+        const RsTraitImpl *ti = &mod->trait_impls[i];
+        if (ti->negative || ti->argument != arg || ti->trait_len != td->name_len ||
+            memcmp(ti->trait_name, td->name, td->name_len) || ti->type_len != len ||
+            memcmp(ti->type_name, name, len)) continue;
+        size_t size = strlen(ti->method_prefix) + 2 + method->name_len;
+        char *symbol = rs_alloc(&mod->arena, size + 1);
+        snprintf(symbol, size + 1, "%s__%.*s", ti->method_prefix, (int)method->name_len, method->name);
+        e->u.call.name = symbol;
+        e->u.call.name_len = size;
+        e->u.call.trait_name = NULL;
+        return;
+    }
+    cf_micro_diag_error_at(e->span.line, e->span.col,
+                           "no implementation of %.*s<%s> for %.*s",
+                           (int)td->name_len, td->name, rs_type_name(arg), (int)len, name);
+}
+
 static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -268,6 +315,7 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
         for (size_t i = 0; i < e->u.call.args.count; i++) {
             check_expr(ctx, e->u.call.args.items[i]);
         }
+        if (e->u.call.trait_name) resolve_trait_call(ctx, e);
         const RsFn *fn = find_fn(ctx->mod, e->u.call.name, e->u.call.name_len);
         if (fn) {
             if (e->u.call.args.count != fn->param_count) {

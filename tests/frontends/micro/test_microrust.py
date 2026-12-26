@@ -2308,7 +2308,31 @@ def test_const_impl():
         fn main() -> i32 { Convert::<i32>::convert(42) }
         trait Convert<T> { fn convert(self) -> T; }
     """, expect_fail=True)
-    assert "generic trait dispatch" in err, err
+    assert "no implementation of Convert<i32>" in err, err
+    run_rs("""
+        trait Convert<T> { fn convert(self) -> T; }
+        impl Convert<i32> for i32 { fn convert(self) -> i32 { self + 1 } }
+        impl Convert<u32> for i32 { fn convert(self) -> u32 { (self as u32) + 2u32 } }
+        fn choose<T>(n: i32, hint: T) -> T { Convert::<T>::convert(n) }
+        fn main() -> i32 {
+            assert_eq!(Convert::<i32>::convert(40i32), 41);
+            assert_eq!(Convert::<u32>::convert(40i32), 42u32);
+            assert_eq!(choose(40, 0i32), 41);
+            assert_eq!(choose(40, 0u32), 42u32);
+            0
+        }
+    """)
+    run_rs("""
+        trait Cast<T> { unsafe fn cast(self) -> T; }
+        impl Cast<i32> for f64 { unsafe fn cast(self) -> i32 { self as i32 } }
+        fn main() -> i32 { unsafe { return Cast::<i32>::cast(42.5f64) - 42; } }
+    """)
+    err = run_rs("""
+        trait Cast<T> { unsafe fn cast(self) -> T; }
+        impl Cast<i32> for f64 { unsafe fn cast(self) -> i32 { self as i32 } }
+        fn main() -> i32 { Cast::<i32>::cast(42.5f64) }
+    """, expect_fail=True)
+    assert "requires an unsafe block" in err, err
     run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }

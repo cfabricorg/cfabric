@@ -1392,9 +1392,29 @@ static RsExpr *finish_turbofish_path(RsParser *p, MgPath *base, RsSpan span) {
         RsMgResolved item;
         char err[192] = {0};
         if (mg_lookup_path(s_parse_module_id, base->segs, base->lens, base->count,
-                           &item, err, sizeof(err)) > 0 && item.kind == RS_MG_ITEM_TRAIT)
-            cf_micro_diag_error_at(span.line, span.col,
-                                   "generic trait dispatch for '%s' is not supported", raw);
+                           &item, err, sizeof(err)) > 0 && item.kind == RS_MG_ITEM_TRAIT) {
+            RsExpr *call = rs_new_expr(&p->mod->arena, RS_EXPR_CALL, span);
+            call->u.call.trait_name = item.mangled;
+            call->u.call.trait_len = item.mlen;
+            expect(p, RS_TOK_LT);
+            for (size_t i = 0; i < s_active_fn_tp_count; i++) {
+                const RsTypeParam *tp = &s_active_fn_tps[i];
+                if (!tp->is_const && tp->len == cur(p)->text_len &&
+                    !memcmp(tp->name, cur(p)->text, tp->len)) {
+                    call->u.call.trait_param = (unsigned)i + 1;
+                    break;
+                }
+            }
+            call->u.call.trait_arg = parse_type(p, NULL);
+            expect(p, RS_TOK_GT);
+            expect(p, RS_TOK_COLONCOLON);
+            RsTok method = expect(p, RS_TOK_ID);
+            call->u.call.name = method.text;
+            call->u.call.name_len = method.text_len;
+            expect(p, RS_TOK_LPAREN);
+            parse_call_args_list(p, &call->u.call.args);
+            return call;
+        }
         cf_micro_diag_error_at(span.line, span.col,
                                "'%s' is not a generic struct or enum", raw);
     }

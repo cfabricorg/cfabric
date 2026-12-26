@@ -295,7 +295,15 @@ struct RsExpr {
         struct { RsUnaryOp op; RsExpr *operand; } unary;
         struct { RsBinaryOp op; RsExpr *lhs; RsExpr *rhs; } binary;
         struct { RsExpr *expr; RsTypeKind target; int target_struct_id; } cast;
-        struct { const char *name; size_t name_len; RsExprList args; } call;
+        struct {
+            const char *name;
+            size_t name_len;
+            RsExprList args;
+            const char *trait_name;
+            size_t trait_len;
+            RsTypeKind trait_arg;
+            unsigned trait_param; /* one-based index in the enclosing function */
+        } call;
         struct { const char *fmt; size_t fmt_len; RsExprList args; bool no_newline; } println;
         struct { RsExpr *cond; RsBlock then_blk; RsBlock else_blk; bool has_else; } if_expr;
         struct {
@@ -508,6 +516,7 @@ typedef struct RsFn {
     bool is_should_panic;
     const char *test_name;    /* readable module/crate display path */
     size_t test_name_len;
+    RsTypeKind substitutions[4];
 } RsFn;
 
 typedef struct {
