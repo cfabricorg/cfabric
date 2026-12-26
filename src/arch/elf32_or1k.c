@@ -120,113 +120,7 @@ static int sym_add(uint32_t name, uint16_t shndx, uint32_t value, uint32_t size,
     return (int)s_sym_count++;
 }
 
-/* --- Global layout records -------------------------------------------------- */
-typedef struct {
-    uint32_t data_off, size, value;
-    uint16_t shndx;
-    int      sym;
-} Grec;
-
-typedef struct {
-    uint32_t offset;
-    uint8_t  kind;
-    uint32_t id;
-    int64_t  addend;
-} Drel;
-
-static Buf  s_data;
-static uint16_t s_sec_data, s_sec_bss;
-static uint32_t s_bss_len;
-static Grec *s_grecs;
-static uint32_t s_grec_count, s_grec_cap;
-static Drel *s_drels;
-static uint32_t s_drel_count, s_drel_cap;
-
-static int *s_core_sym;
-static int *s_global_sym;
-static int *s_extern_sym;
-
-static char s_cur_name[CF_IDENT_SIZE + 2];
-
-static void core_symbol_name(uint32_t id, char *out, size_t cap) {
-    const IPCore *core = &g_cf.cores[id];
-    if (core->is_static && !core->is_asm) snprintf(out, cap, "cf.static.fn.%u", id);
-    else snprintf(out, cap, "%s", core->name);
-}
-
-static void global_symbol_name(const GlobalVar *var, char *out, size_t cap) {
-    if (var->is_static) snprintf(out, cap, "cf.static.data.%u", (unsigned)(var - g_cf.globals));
-    else snprintf(out, cap, "%s", var->name);
-}
-
-static void extern_symbol_name(const ExternFn *sym, char *out, size_t cap) {
-    const char *spelling = sym->name;
-    if (sym->asm_label) spelling = g_cf.str_pool + sym->asm_label - 1;
-    snprintf(out, cap, "%s", spelling);
-}
-
-static int extern_sym(uint32_t id) {
-    if (s_extern_sym[id] >= 0) return s_extern_sym[id];
-    const ExternFn *ef = &g_cf.externs[id];
-    extern_symbol_name(ef, s_cur_name, sizeof(s_cur_name));
-    uint32_t name = str_intern(&s_strtab, s_cur_name);
-    int sym = sym_add(name, SHN_UNDEF, 0, 0, ef->weak ? STB_WEAK_ : STB_GLOBAL_,
-                      ef->is_var ? STT_OBJECT : STT_FUNC, 0);
-    s_extern_sym[id] = sym;
-    return sym;
-}
-
-/* --- Global data / bss streaming -------------------------------------------- */
-static void g_begin(void *ctx, const GlobalVar *var, bool initialized) {
-    (void)ctx;
-    uint32_t align = var->alignment ? var->alignment : cf_type_align(var->type);
-    if (align < 1) align = 1;
-    if (s_grec_count == s_grec_cap) {
-        uint32_t cap = s_grec_cap ? s_grec_cap * 2 : 128;
-        Grec *p = realloc(s_grecs, (size_t)cap * sizeof(*p));
-        if (!p) cf_die(0, "ELF32 object: out of memory");
-        s_grecs = p;
-        s_grec_cap = cap;
-    }
-    Grec *rec = &s_grecs[s_grec_count++];
-    memset(rec, 0, sizeof(*rec));
-    rec->data_off = var->data_off;
-    rec->size     = var->byte_size;
-    rec->sym      = -1;
-    if (initialized) {
-        buf_pad(&s_data, align);
-        rec->shndx = s_sec_data;
-        rec->value = s_data.len;
-    } else {
-        s_bss_len = (s_bss_len + align - 1) & ~(align - 1);
-        rec->shndx = s_sec_bss;
-        rec->value = s_bss_len;
-        s_bss_len += var->byte_size;
-    }
-}
-
-static void g_zeros(void *ctx, uint32_t count) { (void)ctx; buf_zeros(&s_data, count); }
-
-static void g_bytes(void *ctx, const uint8_t *bytes, uint32_t count) {
-    (void)ctx;
-    buf_bytes(&s_data, bytes, count);
-}
-
-static void g_pointer(void *ctx, const GlobalInit *init) {
-    (void)ctx;
-    if (s_drel_count == s_drel_cap) {
-        uint32_t cap = s_drel_cap ? s_drel_cap * 2 : 128;
-        Drel *p = realloc(s_drels, (size_t)cap * sizeof(*p));
-        if (!p) cf_die(0, "ELF32 object: out of memory");
-        s_drels = p;
-        s_drel_cap = cap;
-    }
-    s_drels[s_drel_count++] = (Drel){s_data.len, init->sym_kind, init->sym_id, init->val};
-    buf_zeros(&s_data, cf_mem_width(init->mem_kind));
-}
-
-static void g_end(void *ctx, const GlobalVar *var) { (void)ctx; (void)var; }
-static void g_static_bss(void *ctx, uint32_t size) { (void)ctx; s_bss_len = size; }
+#include "elf32_globals.inc"
 
 /* --- Relocation builders ---------------------------------------------------- */
 static Elf32Rel *s_data_rels;
@@ -244,26 +138,9 @@ static void rel_add(Elf32Rel **list, uint32_t *count, uint32_t *cap,
     (*list)[(*count)++] = (Elf32Rel){offset, ((uint32_t)sym << 8) | type};
 }
 
-static Grec *grec_at(uint32_t off) {
-    Grec *best = NULL;
-    for (uint32_t i = 0; i < s_grec_count; i++) {
-        Grec *r = &s_grecs[i];
-        if (off >= r->data_off && off - r->data_off < r->size) {
-            if (!best || r->data_off > best->data_off) best = r;
-        }
-    }
-    return best;
-}
-
-static int core_symbol(uint32_t id) { return s_core_sym[id]; }
 #include "dwarf_elf32.inc"
 typedef Elf32Rel Elf32TextRel;
 #include "elf32_sections.inc"
-
-static int global_symbol(uint32_t id) {
-    id = cf_global_definition(id);
-    return s_global_sym[id];
-}
 
 /* --- Big-endian ELF serialisation ------------------------------------------ */
 
@@ -306,22 +183,7 @@ static void data_set32(uint32_t off, uint32_t v) {
 
 /* --- Writer ---------------------------------------------------------------- */
 bool cf_elf32_or1k_write(FILE *out) {
-    dwarf32_prepare_writer();
-    uint32_t core_count = g_cf.core_count;
-    uint32_t global_count = g_cf.global_count;
-    uint32_t extern_count = g_cf.extern_count;
-
-    s_core_sym   = malloc((core_count ? core_count : 1) * sizeof(int));
-    s_global_sym = malloc((global_count ? global_count : 1) * sizeof(int));
-    s_extern_sym = malloc((extern_count ? extern_count : 1) * sizeof(int));
-    if (!s_core_sym || !s_global_sym || !s_extern_sym) cf_die(0, "ELF32 object: out of memory");
-    for (uint32_t i = 0; i < core_count; i++) s_core_sym[i] = -1;
-    for (uint32_t i = 0; i < global_count; i++) s_global_sym[i] = -1;
-    for (uint32_t i = 0; i < extern_count; i++) s_extern_sym[i] = -1;
-
-    /* Symbol index 0 is the reserved null symbol. */
-    sym_add(0, 0, 0, 0, STB_LOCAL_, 0, 0);
-
+    elf32_prepare_writer();
     Buf shstr = {0};
     uint32_t nfunc;
     FSec *fsec = elf32_text_sections(&shstr, &nfunc);
@@ -350,41 +212,7 @@ bool cf_elf32_or1k_write(FILE *out) {
     int sec_sym_bss = sym_add(str_intern(&s_strtab, ".bss"), sec_bss, 0, 0,
                               STB_LOCAL_, STT_SECTION_, 0);
 
-    /* 4. Symbols, all locals before any global. */
-    for (int pass = 0; pass < 2; pass++) {
-        for (uint32_t i = 0; i < nfunc; i++) {
-            IPCore *core = &g_cf.cores[fsec[i].core];
-            bool local = core->is_static || core->is_asm;
-            if ((pass == 0) != local) continue;
-            core_symbol_name(fsec[i].core, s_cur_name, sizeof(s_cur_name));
-            uint32_t name = str_intern(&s_strtab, s_cur_name);
-            uint8_t bind = core->weak ? STB_WEAK_ : (local ? STB_LOCAL_ : STB_GLOBAL_);
-            s_core_sym[fsec[i].core] = sym_add(name, (uint16_t)(sec_func0 + i), 0, fsec[i].size,
-                                          bind, STT_FUNC, (uint8_t)core->visibility);
-        }
-        for (uint32_t i = 0; i < global_count; i++) {
-            GlobalVar *var = &g_cf.globals[i];
-            if (var->replacement) continue;
-            bool local = var->is_static;
-            if ((pass == 0) != local) continue;
-            Grec *rec = NULL;
-            for (uint32_t r = 0; r < s_grec_count; r++)
-                if (s_grecs[r].data_off == var->data_off && s_grecs[r].size == var->byte_size)
-                    rec = &s_grecs[r];
-            if (!rec) continue;
-            if (var->thread_local)
-                cf_die(0, "OR1K ELF32 object: thread-local '%s' is not implemented yet", var->name);
-            global_symbol_name(var, s_cur_name, sizeof(s_cur_name));
-            uint32_t name = str_intern(&s_strtab, s_cur_name);
-            uint8_t bind = var->weak ? STB_WEAK_ : (local ? STB_LOCAL_ : STB_GLOBAL_);
-            s_global_sym[i] = sym_add(name, rec->shndx, rec->value, var->byte_size, bind,
-                                     STT_OBJECT, (uint8_t)var->visibility);
-            rec->sym = s_global_sym[i];
-        }
-    }
-    uint32_t first_global = 0;
-    for (uint32_t i = 0; i < s_sym_count; i++)
-        if ((s_syms[i].info >> 4) != STB_LOCAL_) { first_global = i; break; }
+    uint32_t first_global = elf32_emit_symbols(fsec, nfunc, sec_func0, "OR1K");
 
     /* 5. Text relocations.  HI16/LO16 pairs are two REL records against the
      * same symbol; the addend is already in the instruction. */

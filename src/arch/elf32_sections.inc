@@ -93,3 +93,67 @@ static void elf32_free_sections(FSec *sections, uint32_t n, Buf *strings,
         free(debug);
     }
 }
+
+/* The same translation unit can be serialized twice with --debug-file.
+ * Retain capacity, never the companion's section contents or symbols. */
+static void elf32_prepare_writer(void) {
+    s_sym_count = s_grec_count = s_drel_count = s_data_rel_count = 0;
+    s_strtab.len = s_data.len = s_bss_len = 0;
+    free(s_core_sym);
+    free(s_global_rec);
+    free(s_extern_sym);
+    uint32_t core_count = g_cf.core_count;
+    uint32_t global_count = g_cf.global_count;
+    uint32_t extern_count = g_cf.extern_count;
+
+    s_core_sym   = malloc((core_count ? core_count : 1) * sizeof(int));
+    s_global_rec = malloc((global_count ? global_count : 1) * sizeof(int));
+    s_extern_sym = malloc((extern_count ? extern_count : 1) * sizeof(int));
+    if (!s_core_sym || !s_global_rec || !s_extern_sym) cf_die(0, "ELF32 object: out of memory");
+    for (uint32_t i = 0; i < core_count; i++) s_core_sym[i] = -1;
+    for (uint32_t i = 0; i < global_count; i++) s_global_rec[i] = -1;
+    for (uint32_t i = 0; i < extern_count; i++) s_extern_sym[i] = -1;
+
+    /* Symbol index 0 is reserved by the ELF spec and must be the null
+     * symbol.  Without this stub the section symbols start at index 0, and
+     * GNU ld resolves any relocation against index 0 to the null symbol:
+     * --gc-sections then sees no reference at all, collects .rodata, and
+     * every string literal resolves to address 0. */
+    sym_add(0, 0, 0, 0, STB_LOCAL_, 0, 0);
+}
+
+static uint32_t elf32_emit_symbols(const FSec *fsec, uint32_t nfunc, uint16_t sec_func0,
+                                   const char *arch) {
+    /* ELF requires local symbols before global symbols. */
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < nfunc; i++) {
+            IPCore *core = &g_cf.cores[fsec[i].core];
+            bool local = core->is_static || core->is_asm;
+            if ((pass == 0) != local) continue;
+            core_symbol_name(fsec[i].core, s_cur_name, sizeof(s_cur_name));
+            uint32_t name = str_intern(&s_strtab, s_cur_name);
+            uint8_t bind = core->weak ? STB_WEAK_ : (local ? STB_LOCAL_ : STB_GLOBAL_);
+            s_core_sym[fsec[i].core] = sym_add(name, (uint16_t)(sec_func0 + i), 0, fsec[i].size,
+                                              bind, STT_FUNC, (uint8_t)core->visibility);
+        }
+        for (uint32_t i = 0; i < g_cf.global_count; i++) {
+            GlobalVar *var = &g_cf.globals[i];
+            if (var->replacement) continue;
+            bool local = var->is_static;
+            if ((pass == 0) != local) continue;
+            if (s_global_rec[i] < 0) continue;
+            Grec *rec = &s_grecs[s_global_rec[i]];
+            if (var->thread_local)
+                cf_die(0, "%s ELF32 object: thread-local '%s' is not implemented yet", arch, var->name);
+            global_symbol_name(var, s_cur_name, sizeof(s_cur_name));
+            uint32_t name = str_intern(&s_strtab, s_cur_name);
+            uint8_t bind = var->weak ? STB_WEAK_ : (local ? STB_LOCAL_ : STB_GLOBAL_);
+            rec->sym = sym_add(name, rec->shndx, rec->value, var->byte_size, bind,
+                               STT_OBJECT, (uint8_t)var->visibility);
+        }
+    }
+    uint32_t first_global = 0;
+    for (uint32_t i = 0; i < s_sym_count; i++)
+        if ((s_syms[i].info >> 4) != STB_LOCAL_) { first_global = i; break; }
+    return first_global;
+}

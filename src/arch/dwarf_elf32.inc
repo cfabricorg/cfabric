@@ -10,16 +10,6 @@ typedef struct {
     Buf data;
 } Debug32;
 
-/* The same translation unit can be serialized twice with --debug-file.
- * Retain capacity, never the companion's section contents or symbols. */
-static void dwarf32_prepare_writer(void) {
-    s_sym_count = s_grec_count = s_drel_count = s_data_rel_count = 0;
-    s_strtab.len = s_data.len = s_bss_len = 0;
-    free(s_core_sym);
-    free(s_global_sym);
-    free(s_extern_sym);
-}
-
 static bool dwarf32_rela(void) {
     return g_cf.target_arch == ARCH_PPC32 || g_cf.target_arch == ARCH_RV32;
 }
