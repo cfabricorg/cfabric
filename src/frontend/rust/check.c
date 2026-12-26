@@ -12095,12 +12095,29 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                                         check_field_pattern(ctx, sf, pf->value, subject_mut);
                                     }
                                 } else if (pat->lo->u.path.is_call) {
-                                    for (size_t ai = 0; ai < pat->lo->u.path.args.count &&
-                                                         ai < psd->field_count; ai++) {
-                                        RsExpr *el = pat->lo->u.path.args.items[ai];
+                                    const RsExprList *args = &pat->lo->u.path.args;
+                                    size_t first = ctx->sym_count;
+                                    bool rest = false;
+                                    for (size_t ai = 0; ai < args->count; ai++) {
+                                        RsExpr *el = args->items[ai];
+                                        if (el->kind == RS_EXPR_RANGE && !el->u.range_expr.lo &&
+                                            !el->u.range_expr.hi)
+                                            rest = true;
+                                        if (el->kind == RS_EXPR_VAR &&
+                                            !rs_name_eq(el->u.var.name, el->u.var.len, "_")) {
+                                            const RsSym *old = find_sym(ctx, el->u.var.name, el->u.var.len);
+                                            if (old && old >= ctx->syms + first)
+                                                cf_micro_diag_error_at(el->span.line, el->span.col,
+                                                                       "duplicate enum field binding");
+                                        }
+                                        if (ai >= psd->field_count) continue;
                                         const RsStructField *sf = &psd->fields[ai];
                                         check_field_pattern(ctx, sf, el, subject_mut);
                                     }
+                                    if (rest ? args->count - 1 > psd->field_count
+                                             : args->count != psd->field_count)
+                                        cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                                                               "wrong number of enum fields");
                                 }
                             } else if (ev->has_payload && pat->lo->u.path.is_call &&
                                        pat->lo->u.path.args.count == 1 &&

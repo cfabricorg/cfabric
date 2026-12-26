@@ -3444,6 +3444,23 @@ def test_const_impl():
     """)
     run_rs("fn main() -> i32 { if let Some(n) = 1 { return n; } 0 }", expect_fail=True)
     run_rs("""
+        type Lit = i32;
+        enum Gate { Input, And(Lit, Lit), Xor(Lit, Lit) }
+        fn evaluate(g: Gate) -> i32 {
+            match g {
+                Gate::Input => 0,
+                Gate::And(a, b) => a + b,
+                Gate::Xor(_, b) => b,
+            }
+        }
+        fn main() -> i32 {
+            assert_eq!(evaluate(Gate::And(40, 2)), 42);
+            assert_eq!(evaluate(Gate::Xor(5, 6)), 6);
+            0
+        }
+    """)
+    run_rs("enum E { V(i32,i32) } fn main() { let x = E::V(1); }", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }
