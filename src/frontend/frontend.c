@@ -30,6 +30,7 @@ static const Language languages[] = {
     [CF_LANG_BASIC]   = {"microbasic",  {".bas"}, {"bas", "basic"}},
     [CF_LANG_FORTH]   = {"microforth",  {".fs", ".fth", ".4th"}, {"forth"}},
     [CF_LANG_JULIA]   = {"microjulia",  {".jl"}, {"jl", "julia"}},
+    [CF_LANG_RUBY]    = {"ruby",        {".rb"}, {"rb"}},
     [CF_LANG_LUA]     = {"lua",         {".lua"}, {"luajit"}},
     [CF_LANG_MICROLUA] = {"microlua",   {0}, {0}},
     [CF_LANG_R]       = {"micror",      {".r"}, {"r"}},
@@ -149,6 +150,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_FAB: return CF_FRONTEND_FAB;
     case CF_LANG_VALA: return CF_FRONTEND_VALA;
     case CF_LANG_V: return CF_FRONTEND_V;
+    case CF_LANG_RUBY: return CF_FRONTEND_RUBY;
     case CF_LANG_LUA: return CF_FRONTEND_LUA;
     case CF_LANG_TS: return CF_FRONTEND_TS;
     case CF_LANG_TYPED_FORTH: return CF_FRONTEND_TYPED_FORTH;
@@ -194,6 +196,7 @@ CfLanguage cf_frontend_detect(const char *path) {
     if (!CF_FRONTEND_TS && CF_FRONTEND_V) return CF_LANG_V;
     if (!CF_FRONTEND_TS && CF_FRONTEND_HOLYC) return CF_LANG_HOLYC;
     if (!CF_FRONTEND_TS && CF_FRONTEND_LUA) return CF_LANG_LUA;
+    if (!CF_FRONTEND_TS && CF_FRONTEND_RUBY) return CF_LANG_RUBY;
     return CF_LANG_TS;
 }
 
@@ -251,6 +254,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
         g_cf.no_opt = saved;
         return;
     }
+#endif
+#if CF_FRONTEND_RUBY
+    case CF_LANG_RUBY: ruby_compile_pipeline(source, path); return;
 #endif
 #if CF_FRONTEND_LUA
     case CF_LANG_LUA: lua_compile_pipeline(source, path); return;

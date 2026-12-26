@@ -458,6 +458,10 @@ int cf_compile_holyc(const char *source) {
     return compile_jit(source, CF_LANG_HOLYC, 0);
 }
 
+int cf_compile_ruby(const char *source) {
+    return compile_jit(source, CF_LANG_RUBY, 0);
+}
+
 int cf_compile_lua(const char *source) {
     return compile_jit(source, CF_LANG_LUA, 0);
 }

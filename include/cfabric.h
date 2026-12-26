@@ -93,6 +93,7 @@ int cf_compile_typed_forth_unsafe(const char *source);
 /* Trusted input only. HolyC #exe blocks run native code during compilation. */
 int cf_compile_holyc(const char *source);
 int cf_compile_lua(const char *source);
+int cf_compile_ruby(const char *source);
 int cf_compile_ts(const char *ts_src);
 int cf_compile_vala(const char *vala_src);
 typedef enum {

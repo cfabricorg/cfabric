@@ -13,6 +13,7 @@ CFPKG_LANG("microphp", ".php", "php", NULL, NULL, NULL, "<?php\nfunction digit_s
 CFPKG_LANG("microbasic", ".bas", "bas", "basic", NULL, NULL, "SUB MAIN()\n    PRINT 42\n    RETURN 0\nEND SUB\n", NULL)
 CFPKG_LANG("microforth", ".fs", "forth", NULL, NULL, NULL, ": MAIN 42 . ;\n", NULL)
 CFPKG_LANG("microjulia", ".jl", "jl", "julia", NULL, NULL, "function main()\n    println(42)\n    return 0\nend\n", NULL)
+CFPKG_LANG("ruby", ".rb", "rb", NULL, NULL, NULL, "puts 42\n", NULL)
 CFPKG_LANG("lua", ".lua", "luajit", NULL, NULL, NULL, "print(42)\n", NULL)
 CFPKG_LANG("microlua", ".lua", NULL, NULL, NULL, NULL, "function main()\n    print(42)\n    return 0\nend\n", NULL)
 CFPKG_LANG("micror", ".r", "r", NULL, NULL, NULL, "mean_square <- function(n) {\n    total <- 0\n    for (i in 1:n) {\n        total <- total + i * i\n    }\n    return(total / n)\n}\n\nmain <- function() {\n    result <- mean_square(7)\n    print(result)\n    return(0)\n}\n", NULL)

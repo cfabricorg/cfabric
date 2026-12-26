@@ -16,6 +16,9 @@
 #ifndef CF_FRONTEND_V
 #define CF_FRONTEND_V 1
 #endif
+#ifndef CF_FRONTEND_RUBY
+#define CF_FRONTEND_RUBY 1
+#endif
 #ifndef CF_FRONTEND_LUA
 #define CF_FRONTEND_LUA 1
 #endif
