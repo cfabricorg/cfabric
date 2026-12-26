@@ -3436,6 +3436,14 @@ def test_const_impl():
         fn main() {}
     """, expect_fail=True)
     run_rs("""
+        fn main() -> i32 {
+            let item = Option::<i32>::Some(42);
+            if let Some(n) = item { return n - 42; }
+            1
+        }
+    """)
+    run_rs("fn main() -> i32 { if let Some(n) = 1 { return n; } 0 }", expect_fail=True)
+    run_rs("""
         use later::Category;
         fn classify() -> Category { Category::Normal }
         mod later { pub enum Category { Infinite, Normal } }

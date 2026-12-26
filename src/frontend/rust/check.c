@@ -11991,6 +11991,10 @@ static void check_expr(RsCheckCtx *ctx, RsExpr *e) {
                         int peid = rs_find_enum(ctx->mod, pat->lo->u.path.type_name,
                                                 pat->lo->u.path.type_len);
                         if (peid >= 0) {
+                            RsTypeKind subject = e->u.match_expr.subject->type;
+                            if (subject >= RS_TY_BOOL && subject <= RS_TY_F128)
+                                cf_micro_diag_error_at(pat->lo->span.line, pat->lo->span.col,
+                                                       "expected enum subject for variant pattern");
                             check_pattern_value_mut(ctx, RS_TY_ENUM, peid, pat->lo, subject_mut);
                             pat_done = true;
                         }
