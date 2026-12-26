@@ -993,6 +993,14 @@ def test_tier12_13_drop_labels_macros():
 def test_decl_macros():
     run_rs("""
         macro_rules! def {
+            ($x:ident) => (def!($x, 42););
+            ($x:ident, $v:expr) => (fn $x() -> i32 { $v });
+        }
+        def! { answer }
+        fn main() -> i32 { answer() - 42 }
+    """)
+    run_rs("""
+        macro_rules! def {
             ($name:ident, #[$attr:meta]) => ( #[$attr] fn $name() -> i32 { 42 } );
         }
         def! { answer, #[allow(dead_code, unused)] }
