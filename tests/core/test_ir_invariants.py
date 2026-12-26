@@ -89,6 +89,11 @@ def main():
                 for (int i = 0; i < n; i++) s += v;
                 return s;
             }
+            unsigned mask(unsigned n, unsigned x, unsigned y) {
+                unsigned s = 7;
+                for (unsigned i = 0; i < n; i++) s -= x ^ y;
+                return s;
+            }
             unsigned long long series(unsigned long long start, unsigned long long stop) {
                 unsigned long long s = 7;
                 for (unsigned long long i = start; i < stop; i++) s += i;
@@ -103,9 +108,9 @@ def main():
         for arch in ("arm64", "x64", "rv64"):
             cmd = [CFABRIC, "--arch=" + arch, "--emit-only", "--netlist", "-e", source]
             ir = subprocess.run(cmd, check=True, capture_output=True, text=True).stderr
-            for name in ("sum", "series", "observed"):
+            for name in ("sum", "mask", "series", "observed"):
                 body = ir.split("=== IP Core: " + name + " ", 1)[1].split("=== IP Core:", 1)[0]
-                assert ("MUL " in body or "DSP_MADD " in body) == (name != "observed"), body
+                assert any(op in body for op in ("MUL ", "DSP_MADD ", "DSP_MSUB ")) == (name != "observed"), body
             checked = subprocess.run(cmd[:1] + ["--overflow-checks"] + cmd[1:], check=True,
                                      capture_output=True, text=True).stderr
             body = checked.split("=== IP Core: sum ", 1)[1].split("=== IP Core:", 1)[0]

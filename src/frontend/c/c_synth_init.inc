@@ -1020,27 +1020,41 @@ static bool try_synth_range_sum(uint32_t start, uint32_t end, LocalVar *iv,
     if (!sum_register(acc) || acc == iv || acc == bound) return false;
 
     bool series = false;
-    if (t[2].kind == TOK_IDENT) {
+    if (end - start == 6 && (t[3].kind == TOK_ARROW || t[3].kind == TOK_DOT)) {
+        if (t[2].kind != TOK_IDENT) return false;
         int rhs = cf_synth_find_local(tok_name(t + 2));
         if (rhs < 0) return false;
         LocalVar *term = &s_locals[rhs];
-        if (end - start == 4) {
-            if (!sum_register(term) || term == acc) return false;
-            series = term == iv;
-        } else {
-            CType type = term->type;
-            if (t[4].kind != TOK_IDENT || type.volatile_quals || type.atomic_level || type.is_array ||
-                term->global_idx >= 0) return false;
-            if (t[3].kind == TOK_ARROW && type.ptr_depth == 1) type = cf_deref_type(type);
-            else if (t[3].kind != TOK_DOT) return false;
-            if (!ty_is_struct(type)) return false;
-            const StructDef *record = type_record(type);
-            RecordMember member = find_field(record, tok_name(t + 4));
-            if (!member.field || member.field != &record->fields[member.index] ||
-                member.field->bit_size || !sum_integer_type(member.field->type)) return false;
+        CType type = term->type;
+        if (t[4].kind != TOK_IDENT || type.volatile_quals || type.atomic_level || type.is_array ||
+            term->global_idx >= 0) return false;
+        if (t[3].kind == TOK_ARROW && type.ptr_depth == 1) type = cf_deref_type(type);
+        else if (t[3].kind != TOK_DOT) return false;
+        if (!ty_is_struct(type)) return false;
+        const StructDef *record = type_record(type);
+        RecordMember member = find_field(record, tok_name(t + 4));
+        if (!member.field || member.field != &record->fields[member.index] ||
+            member.field->bit_size || !sum_integer_type(member.field->type)) return false;
+    } else {
+        /* Only side-effect-free integer operands. Let synth_expr handle
+         * promotions and wrapping before widening the repeated term. */
+        if (end - start == 6) {
+            switch (t[3].kind) {
+            case TOK_PLUS: case TOK_MINUS: case TOK_STAR:
+            case TOK_AMP: case TOK_PIPE: case TOK_CARET: break;
+            default: return false;
+            }
         }
-    } else if (end - start != 4 || t[2].kind != TOK_INT || !sum_integer_type(int_literal_type(t + 2))) {
-        return false;
+        for (uint32_t k = 2; k < end - start - 1; k += 2) {
+            if (t[k].kind == TOK_INT && sum_integer_type(int_literal_type(t + k))) continue;
+            if (t[k].kind != TOK_IDENT) return false;
+            int rhs = cf_synth_find_local(tok_name(t + k));
+            if (rhs < 0 || !sum_register(&s_locals[rhs]) || &s_locals[rhs] == acc) return false;
+            if (&s_locals[rhs] == iv) {
+                if (end - start != 4) return false;
+                series = true;
+            }
+        }
     }
 
     /* Keep all loads in the nonempty arm. A zero-trip loop can have a null
@@ -1052,16 +1066,13 @@ static bool try_synth_range_sum(uint32_t start, uint32_t end, LocalVar *iv,
     uint16_t enter = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, ty_is_unsigned(iv->type) ? CC_LO : CC_LT,
                                first, last, WIRE_NONE, 0);
     emit_cond_branch(OP_BRZ, enter, done);
-    uint16_t count = emit_node(OP_SUB, FLAG_PURE, 0, last, first, WIRE_NONE, 0);
-    uint16_t delta;
-    if (series) {
-        delta = cf_ir_integer_series(first, count);
-    } else {
+    uint16_t term = WIRE_NONE;
+    if (!series) {
         cf_token_pos = start + 2;
         ExprVal rhs = synth_expr();
-        uint16_t term = coerce_wire(rhs.wire, rhs.type, wide);
-        delta = emit_node(OP_MUL, FLAG_PURE, 0, count, term, WIRE_NONE, 0);
+        term = coerce_wire(rhs.wire, rhs.type, wide);
     }
+    uint16_t delta = cf_ir_integer_range_delta(first, last, term);
     uint8_t op = t[1].kind == TOK_PLUSEQ ? OP_ADD : OP_SUB;
     uint16_t result = emit_node(op, FLAG_PURE, 0, read_flop(acc->slot), delta, WIRE_NONE, 0);
     write_flop(acc->slot, coerce_wire(result, wide, acc->type));

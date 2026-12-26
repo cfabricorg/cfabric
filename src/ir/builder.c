@@ -59,6 +59,13 @@ uint16_t cf_ir_integer_series(uint16_t first, uint16_t count) {
     return cf_ir_append(OP_ADD, FLAG_PURE, 0, base, triangle, WIRE_NONE, 0);
 }
 
+uint16_t cf_ir_integer_range_delta(uint16_t first, uint16_t stop, uint16_t term) {
+    if (g_cf.node_count > MAX_NODES - 2u) cf_die(0, "netlist node limit exceeded");
+    uint16_t count = cf_ir_append(OP_SUB, FLAG_PURE, 0, stop, first, WIRE_NONE, 0);
+    if (term == WIRE_NONE) return cf_ir_integer_series(first, count);
+    return cf_ir_append(OP_MUL, FLAG_PURE, 0, count, term, WIRE_NONE, 0);
+}
+
 /* Replace double += counter over [first, stop) only when every partial
  * sum is exact. Unsigned guards also reject negative endpoints. The
  * largest series is 2^53 - 2^26, leaving 2^26 for an integral seed.
@@ -80,8 +87,7 @@ uint16_t cf_ir_f64_series(uint16_t first, uint16_t stop, uint16_t seed, uint32_t
     uint16_t whole = cf_ir_append(OP_FFLOOR, fp, 0, seed, WIRE_NONE, WIRE_NONE, 0);
     uint16_t exact = cf_ir_append(OP_FCMP, FLAG_PURE | FLAG_BOOL, CC_EQ, whole, seed, WIRE_NONE, 0);
     cf_ir_append(OP_BRZ, 0, 0, exact, WIRE_NONE, WIRE_NONE, scalar);
-    uint16_t count = cf_ir_append(OP_SUB, FLAG_PURE, 0, stop, first, WIRE_NONE, 0);
-    uint16_t delta = cf_ir_integer_series(first, count);
+    uint16_t delta = cf_ir_integer_range_delta(first, stop, WIRE_NONE);
     uint16_t value = cf_ir_append(OP_ITOF, fp, 0, delta, WIRE_NONE, WIRE_NONE, 0);
     return cf_ir_append(OP_FADD, fp, 0, seed, value, WIRE_NONE, 0);
 }

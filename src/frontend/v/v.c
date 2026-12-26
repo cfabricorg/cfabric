@@ -15468,8 +15468,7 @@ static bool fold_range_update(VParser *p, VLexer body, uint32_t begin, uint16_t 
     }
 
     g_cf.node_count = update;
-    uint16_t count = op(p, OP_SUB, last.wire, first.wire);
-    uint16_t delta = series ? cf_ir_integer_series(first.wire, count) : op(p, OP_MUL, count, arithmetic.in1);
+    uint16_t delta = cf_ir_integer_range_delta(first.wire, last.wire, series ? WIRE_NONE : arithmetic.in1);
     uint16_t result = op(p, arithmetic.op, arithmetic.in0, delta);
     write_slot(p, acc, normalize_register(p, (VValue){.type = type, .wire = result}));
     return true;

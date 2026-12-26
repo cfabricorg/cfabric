@@ -81,6 +81,17 @@ def differential_cases():
             for (unsigned i = 0; i < n; i++) s -= amount;
             return s;
         }
+        N U product(int n, unsigned x, unsigned y) {
+            U s = 7;
+            for (int i = 0; i < n; i++) s += x * y;
+            return s;
+        }
+        N U dependent(int n, U x) {
+            U s = 1;
+            for (int i = 0; i < n; i++) s -= x ^ i;
+            for (int i = 0; i < n; i++) s += x + s;
+            return s;
+        }
         N int counted(int n) {
             int s = 0;
             for (int i = 2; i < n; i++) s += 11;
@@ -112,6 +123,7 @@ def differential_cases():
             printf("%llu %llu %llu\n", column(&p, -7, 12), column(0, 5, 5), column(0, 7, 5));
             printf("%llu %llu %llu %llu\n", series(-10, 5), series(8, 8), series(4, 17), series(-5, 7));
             printf("%llu %llu %u\n", wide(~0ULL - 16, ~0ULL), wide(2, 15), repeated(7, 11, 0xfffffff1U));
+            printf("%llu %llu %llu\n", product(9, 0xffffffffU, 3), product(-2, 3, 5), dependent(6, 3));
             printf("%d %d %d %d %d\n", counted(10), changing(7), alias(7), observed(5, &p), ordered(10, 0.1) < 1.0);
             return 0;
         }
