@@ -1256,9 +1256,7 @@ void sw_actor_emit_case(SwiftParser *p, SwActor *ac, SwActorInstance *inst,
         }
     }
     if (f) sw_block(p);
-    sw_write_slot(p->actor_ret_slot, sw_const(0));
-    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
-            (int32_t)p->actor_ret_label);
+    sw_emit_return(p, 0, (SwVal){0}, line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
             (int32_t)p->actor_ret_label);
     uint16_t result = sw_read_slot(p->actor_ret_slot);

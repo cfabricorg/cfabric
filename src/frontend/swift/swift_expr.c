@@ -1044,7 +1044,14 @@ SwVal sw_actor_construct(SwiftParser *p, SwActor *ac, int line) {
     SwFunc *init = ac->has_init ? &ac->init : NULL;
     uint16_t flat[MAX_CALL_ARGS];
     unsigned words = sw_actor_prepare_args(p, ac, init, args, nargs, line, flat);
-    (void)sw_actor_roundtrip(p, mbox, 0, flat, words, line);
+    uint16_t status = sw_actor_roundtrip(p, mbox, 0, flat, words, line);
+    if (init && p->types[init->ret_type].kind == SW_T_EFFECT_RESULT) {
+        /* The caller owns the instance ID. Only the success tag crosses
+         * the reply mailbox, so a failed init never exposes the handle. */
+        int type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, ac->type_id);
+        SwVal result = {.type = type, .n = 2, .w = {status, sw_const(id)}};
+        return sw_effect_result(p, result, p->try_mode, line);
+    }
     SwVal out;
     memset(&out, 0, sizeof(out));
     out.type = ac->type_id;

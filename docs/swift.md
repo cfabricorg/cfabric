@@ -481,7 +481,10 @@ S2 additions:
   accessed via `self` inside methods, and top-level construction and calls.
   Initializers and methods take `Int` parameters. On native macOS they also
   accept file URLs, whose immutable path address and length travel together
-  through the mailbox. Methods return `Int` or omit the return. Each construction site gets its own
+  through the mailbox. Synchronous throwing initializers support `try`,
+  `try?` and `try!`. The dispatcher replies with a success flag so an
+  initializer that throws never returns a usable actor handle.
+  Methods return `Int` or omit the return. Each construction site gets its own
   hardware instance (up to four per actor declaration and eight total): actor
   values carry the instance id, aliases (`let b = a`) share that instance, and
   each instance has a dedicated mailbox and flattened state slots in the shared

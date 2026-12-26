@@ -235,6 +235,44 @@ print(missing == nil)
         assert r.returncode > 0 and "swift:" in r.stderr, (bad, r.stderr)
 
 
+def check_throwing_actor_init():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+actor Log {
+    let url: URL
+    let handle: FileHandle
+    init(url: URL, fail: Int) throws {
+        if fail == 1 { throw CancellationError() }
+        self.url = url
+        self.handle = try FileHandle(forWritingTo: url)
+        if fail == 2 { return }
+    }
+    func length() -> Int { return self.url.path.utf8.count }
+}
+let url = URL(fileURLWithPath: "/dev/null")
+let failed = try? Log(url: url, fail: 1)
+print(failed == nil)
+let good = try Log(url: url, fail: 2)
+print(await good.length())
+let other = try! Log(url: url, fail: 0)
+print(await other.length())
+let missing = try? Log(url: URL(fileURLWithPath: "/dev/null/missing"), fail: 0)
+print(missing == nil)
+"""
+    expected = "true\n9\n9\ntrue\n"
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == expected, (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "throwing-actor"
+        r = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert r.returncode == 0, r.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == expected
+    for bad, error in (("try? ", "requires try"), ("throws ", "nonthrowing function")):
+        r = compiler("--lang=swift", "-e", source.replace(bad, ""))
+        assert r.returncode > 0 and error in r.stderr, r.stderr
+
+
 def check_actor_urls():
     if sys.platform != "darwin":
         return
@@ -1969,6 +2007,7 @@ def run_fast_tier(s2_cases):
     check_protocol_inheritance()
     check_value_arrays()
     check_file_handles()
+    check_throwing_actor_init()
     check_actor_urls()
     check_file_urls()
     check_uuid_sets()

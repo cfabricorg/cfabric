@@ -2147,7 +2147,7 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
             continue;
         sw_die(line, "actor '%s' %s parameters must be Int or native file URLs", ac->name, kind);
     }
-    if (f->ret_type != SW_TYPE_INT)
+    if (f != &ac->init && f->ret_type != SW_TYPE_INT)
         sw_die(line, "actor '%s' %s return type must be Int in the S5b subset",
                ac->name, kind);
 }
@@ -2232,11 +2232,14 @@ void sw_actor_def(SwiftParser *p) {
             int ptypes[16];
             unsigned nparams = 0;
             int ret_type = 0;
-            int flat = sw_parse_signature(p, params, ptypes, &nparams, &ret_type, iline);
-            if (ret_type != SW_TYPE_INT)
+            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, iline, NULL, NULL, 1);
+            if (p->sig_has_result)
                 sw_die(iline, "actor init cannot declare a return type");
+            if (p->types[ret_type].kind == SW_T_EFFECT_RESULT &&
+                (p->types[ret_type].ref & SW_ASYNC))
+                sw_die(iline, "async actor initializers are unsupported");
             ac->has_init = 1;
-            sw_store_callable(&ac->init, "init", 0, params, ptypes, nparams, 0, flat);
+            sw_store_callable(&ac->init, "init", 0, params, ptypes, nparams, ret_type, flat);
             sw_actor_check_sig(p, ac, "init", &ac->init, iline);
             SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
             ac->init.body_pos = body.pos;

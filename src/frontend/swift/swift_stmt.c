@@ -39,10 +39,14 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         return;
     }
     if (p->in_actor_method) {
-        SwVal v;
-        memset(&v, 0, sizeof(v));
-        if (has_value) {
-            v = sw_convert(p, value, p->cur_ret_type, line);
+        if (p->types[p->cur_ret_type].kind == SW_T_EFFECT_RESULT) {
+            /* Bare return and fallthrough succeed. sw_cancel supplies the
+             * failure tag for a throw or a failed propagating call. */
+            if (has_value && value.type != p->cur_ret_type)
+                sw_die(line, "actor init cannot return a value");
+            sw_write_slot(p->actor_ret_slot, has_value ? value.w[0] : sw_const(1));
+        } else if (has_value) {
+            SwVal v = sw_convert(p, value, p->cur_ret_type, line);
             if (v.n != 1) sw_die(line, "actor method return must be scalar");
             sw_write_slot(p->actor_ret_slot, v.w[0]);
         } else {
