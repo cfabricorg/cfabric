@@ -140,6 +140,24 @@ static int compare(V a, V b) {
     int order = memcmp(x->ptr, y->ptr, x->len < y->len ? x->len : y->len);
     return order ? order : (x->len > y->len) - (x->len < y->len);
 }
+) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+/* Both streams contain n readable bytes. Return the first candidate
+ * or n, leaving fewer than 16 untested positions to the caller. */
+static size_t probe_pair(const char *p, const char *q, size_t n, unsigned a, unsigned b) {
+    size_t off = 0;
+    while (n-off >= 64) {
+        unsigned i = __builtin_cf_first_pair64(p+off, q+off, a, b);
+        if (i < 64) return off+i;
+        off += 64;
+    }
+    while (n-off >= 16) {
+        unsigned i = __builtin_cf_first_pair16(p+off, q+off, a, b);
+        if (i < 16) return off+i;
+        off += 16;
+    }
+    return n;
+}
+) "#endif\n" MPL_C(
 /* Test the first and last byte of a bounded needle in parallel.
  * Fall back for a short tail or repeated endpoint collisions. */
 static const char *find_bytes(const char *p, size_t n, const char *text, size_t len) {
@@ -152,8 +170,9 @@ static const char *find_bytes(const char *p, size_t n, const char *text, size_t 
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
         unsigned a = (unsigned char)text[0], b = (unsigned char)text[len-1];
         while ((size_t)(end-p) >= len+15) {
-            unsigned i = __builtin_cf_first_pair16(p, p+len-1, a, b);
-            if (i == 16) { p += 16; continue; }
+            size_t span = end-p-len+1;
+            size_t i = probe_pair(p, p+len-1, span, a, b);
+            if (i == span) { p += span & ~(size_t)15; break; }
             if (len == 2 || !memcmp(p+i, text, len)) return p+i;
             p += i+1;
             if (++misses == 4) break;
@@ -846,6 +865,11 @@ static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end
     const unsigned char *a = plan->head, *b = plan->tail;
     unsigned a0 = a[0], b0 = b[0], a1 = a[1], b1 = b[1], a2 = a[2], b2 = b[2];
     if (plan->branches == 3) {
+        while ((size_t)(end-p) >= 64+off) {
+            unsigned i = __builtin_cf_first_pair64(p, p+off, a0, b0, a1, b1, a2, b2);
+            if (i < 64) return p+i;
+            p += 64;
+        }
         while ((size_t)(end-p) >= 16+off) {
             unsigned i = __builtin_cf_first_pair16(p, p+off, a0, b0, a1, b1, a2, b2);
             if (i < 16) return p+i;
@@ -853,6 +877,11 @@ static const char *skip_prefixes(CfReShift *plan, const char *p, const char *end
         }
     } else {
         unsigned a3 = a[3], b3 = b[3];
+        while ((size_t)(end-p) >= 64+off) {
+            unsigned i = __builtin_cf_first_pair64(p, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
+            if (i < 64) return p+i;
+            p += 64;
+        }
         while ((size_t)(end-p) >= 16+off) {
             unsigned i = __builtin_cf_first_pair16(p, p+off, a0, b0, a1, b1, a2, b2, a3, b3);
             if (i < 16) return p+i;
@@ -882,6 +911,11 @@ static const char *find_pair(CfReShift *plan, const char *p, const char *end) {
     uint64_t a = plan->first[0], b = plan->second[0];
     uint64_t c = plan->first[1], d = plan->second[1];
 ) "#ifdef MPL_VECTOR_SEARCH\n" MPL_C(
+    while (end-p >= 65) {
+        unsigned i = __builtin_cf_first_pair64(p, p+1, a, b, c, d);
+        if (i < 64) return p+i;
+        p += 64;
+    }
     while (end-p >= 17) {
         unsigned i = __builtin_cf_first_pair16(p, p+1, a, b, c, d);
         if (i < 16) return p+i;

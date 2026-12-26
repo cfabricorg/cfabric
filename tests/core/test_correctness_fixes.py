@@ -57,7 +57,15 @@ def differential_cases():
     out["loop_pair_broadcasts"] = r"""
         #include <stdio.h>
         static int scan(const unsigned char *p, int n, int a, int b, int c, int d) {
-            for (int i = 0; i + 17 <= n; i += 16) {
+            int i = 0;
+        #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
+            while (i + 65 <= n) {
+                int j = __builtin_cf_first_pair64(p+i, p+i+1, a, b, c, d, 255, 0, 'x', 'y');
+                if (j < 64) return i+j;
+                i += 64;
+            }
+        #endif
+            for (; i + 17 <= n; i += 16) {
         #if defined(__CFABRIC__) && (defined(__aarch64__) || defined(__x86_64__))
                 int j = __builtin_cf_first_pair16(p+i, p+i+1, a, b, c, d, 255, 0, 'x', 'y');
                 if (j < 16) return i+j;
@@ -75,6 +83,7 @@ def differential_cases():
         int main(void) {
             unsigned char buf[129] = {0};
             int keys[8] = {1, 2, 3, 4, 255, 0, 'x', 'y'};
+            printf("%d ", scan(buf, 129, 1, 2, 3, 4));
             for (int i = 0; i < 128; i++) {
                 int k = (i / 8) % 4;
                 buf[i] = keys[2*k];
