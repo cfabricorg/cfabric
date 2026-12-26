@@ -452,6 +452,14 @@ print(re.compile("^ab$").search("abc"))
 print(re.compile("^ab$").search("ab"))
 print(re.compile("ab$").search("aab"))
 print(re.compile("a*bc").search("zzbc"))
+print(re.compile("id=\\d+").search("log: nothing to report"))
+print(re.compile("id=\\d+").search("unrelated line: id=x id=7"))
+print(re.compile("a?").search(""))
+print(re.compile("^id=\\d+").search("xid=7"))
+print(re.compile("aab").search("aaaab"))
+print(re.compile("a+b").search("aaab"))
+print(re.compile("a[bc]").search("ac"))
+print(re.compile("id").search("i"))
 print(re.search("(error|warning):", "a warning:"))
 # The compiled candidate at a control-flow join can differ from the live one.
 if 0:
@@ -514,7 +522,8 @@ def run_case(name, code, tmpdir):
     if name in ("re_json_with_kwargs", "boolean_regex"):
         expected = ('True\nFalse\n6\n4\n"hi"\ncfabric\n2026\n7\n9\nwith ok\n'
                     if name == "re_json_with_kwargs" else
-                    'True\nFalse\nTrue\nFalse\nFalse\nTrue\nFalse\nTrue\nTrue\nTrue\n2\n'
+                    'True\nFalse\nTrue\nFalse\nFalse\nTrue\nFalse\nTrue\nTrue\nTrue\n'
+                    'False\nTrue\nTrue\nFalse\nTrue\nTrue\nTrue\nFalse\n2\n'
                     'True\nTrue\nFalse\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\n')
         if name == "boolean_regex":
             obj = exe + ".o"

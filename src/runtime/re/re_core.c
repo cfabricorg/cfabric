@@ -248,14 +248,21 @@ long long cfrt_re_search(const char *pattern, const char *text) {
 }
 
 /* The Python frontend emits an initial state, strict-end flag, width
- * minus one, a byte class map, then the compact transition matrix.
+ * minus one, optional start bytes, class map and compact transition matrix.
  * A loop or branch may have rebound the candidate compiled pattern. */
 uint64_t cfrt_re_test(const unsigned char *table, const unsigned char *text,
                       const char *expected, const char *pattern) {
     if (pattern != expected) return cfrt_re_search(pattern, (const char *)text) >= 0;
     if (!text) return 0;
     unsigned s = table[0], width = table[2] + 1;
-    const unsigned char *map = table + 3;
+    /* A zero start byte disables seeking for nullable patterns, anchors
+     * and multiple possible starts. CORE has no libc dependency. */
+    unsigned first = table[3], second = table[4];
+    if (first) {
+        while (*text && (*text != first || (second && text[1] != second))) text++;
+        if (!*text) return 0;
+    }
+    const unsigned char *map = table + 5;
     const unsigned char *step = map + 256;
     if (!table[1]) {
         while (s && s < 128 && *text) s = step[s * width + map[*text++]];
