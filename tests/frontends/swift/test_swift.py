@@ -45,6 +45,8 @@ def check_swift_files():
 
 
 def check_dictionaries():
+    r = compiler("--lang=swift", "-e", 'var d = ["a": "x"]; print(d); print(d.values); d.removeAll(); print(d)')
+    assert r.returncode == 0 and r.stdout == '["a": "x"]\n["x"]\n[:]\n', (r.stdout, r.stderr)
     r = compiler("--lang=swift", "-e", """var a: [Int: Int] = [:]
 print(a.isEmpty)
 a[1] = 4

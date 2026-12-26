@@ -744,8 +744,14 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_die(line, "print of an actor is not in the S5b subset");
     if (t->kind == SW_T_RANGE)
         sw_die(line, "print of a range is not in the S6c subset");
-    if (t->kind == SW_T_ARRAY) {
+    if (t->kind == SW_T_ARRAY || t->kind == SW_T_DICT || t->kind == SW_T_VALUES) {
         sw_print_text(p, "[");
+        if (t->kind == SW_T_DICT) {
+            uint32_t nonempty = cf_new_label(line);
+            sw_node(OP_BRNZ, 0, 0, value.w[1], WIRE_NONE, WIRE_NONE, nonempty);
+            sw_print_text(p, ":");
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, nonempty);
+        }
         unsigned i_slot = sw_new_slot(p->core);
         sw_write_slot(i_slot, sw_const(0));
         uint32_t loop = cf_new_label(line);
@@ -769,10 +775,24 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_print_text(p, ", ");
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)after_sep);
-        uint16_t addr = sw_array_elem_addr(p, value.w[0], i, line);
-        uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
-                                WIRE_NONE, WIRE_NONE, 0);
-        sw_emit_printf(p, "", "%lld", word);
+        int key_words = t->kind == SW_T_ARRAY ? 0 : sw_type_nvals(p, t->ref);
+        int elem = t->kind == SW_T_ARRAY ? SW_TYPE_INT : t->inner;
+        int stride = key_words + sw_type_nvals(p, elem);
+        uint16_t index = stride == 1 ? i :
+            sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(stride), WIRE_NONE, 0);
+        uint16_t addr = sw_array_elem_addr(p, value.w[0], index, line);
+        for (int part = t->kind == SW_T_DICT ? 0 : 1; part < 2; part++) {
+            int type_id = part ? elem : t->ref;
+            int offset = part ? key_words : 0;
+            SwVal item = {.type = type_id, .n = sw_type_nvals(p, type_id)};
+            for (int j = 0; j < item.n; j++)
+                item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
+                                    WIRE_NONE, WIRE_NONE, (offset + j) * 8);
+            if (sw_is_string(p, type_id)) sw_emit_putchar(p, sw_const('"'));
+            sw_print_value(p, type_id, item, line);
+            if (sw_is_string(p, type_id)) sw_emit_putchar(p, sw_const('"'));
+            if (!part) sw_print_text(p, ": ");
+        }
         sw_write_slot(i_slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1),
                                       WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loop);
@@ -872,6 +892,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
         return;
     }
+    if (t->kind != SW_T_ENUM) sw_die(line, "cannot print this Swift type");
     /* Payload-free and payload enums print the case name and its values. */
     SwEnum *en = &p->enums[t->ref];
     uint32_t done = cf_new_label(line);
