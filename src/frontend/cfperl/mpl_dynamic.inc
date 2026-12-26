@@ -924,7 +924,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
                     else if (sigil == '%')
                         mpl_add(out, mpl_fmt("for(V j=%u;j<a__.len;j+=2)"
                                             "(*bucket(&%s,at(&a__,j),1))->value=at(&a__,j+1);\n", j, name));
-                    else mpl_add(out, mpl_fmt("for(V j=%u;j<a__.len;j++)push(&%s,at(&a__,j));\n", j, name));
+                    else mpl_add(out, mpl_fmt("for(V j=%u;j<a__.len;j++)push(&%s,a__.items[j]);\n", j, name));
                     continue;
                 }
                 if (s->nnames == 1) mpl_initialize(d, s->text, e);
@@ -943,7 +943,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             const char *stream = mpl_dyn_stream(s->handle);
             if (mpl_is_list(e)) {
                 unsigned k = d->serial++;
-                mpl_add(out, mpl_fmt("{Array *p%u=%s;for(V i=0;i<p%u->len;i++)output(%s,at(p%u,i));}\n",
+                mpl_add(out, mpl_fmt("{Array *p%u=%s;for(V i=0;i<p%u->len;i++)output(%s,p%u->items[i]);}\n",
                                      k, mpl_items(d, e), k, stream, k));
             } else mpl_add(out, mpl_fmt("output(%s,%s);\n", stream, e ? mpl_value(d, e) : "v__"));
             if (MPL_IS(s->text, "say")) mpl_add(out, mpl_fmt("fputc(10,%s);\n", stream));
@@ -985,7 +985,9 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_FOR: {
             unsigned k = d->serial++;
             const char *items = mpl_items(d, e);
-            mpl_add(out, mpl_fmt("{Array *p%u=%s;for(V i%u=0;i%u<p%u->len;i%u++){V %s=at(p%u,i%u);\n",
+            /* The loop guard proves this load is in bounds. Reload both
+             * length and storage each iteration since the body may resize it. */
+            mpl_add(out, mpl_fmt("{Array *p%u=%s;for(V i%u=0;i%u<p%u->len;i%u++){V %s=p%u->items[i%u];\n",
                                  k, items, k, k, k, k, mpl_name(d, s->text, '$'), k, k));
             mpl_statements(d, s->body, s->nbody, false);
             mpl_add(out, "}}\n");

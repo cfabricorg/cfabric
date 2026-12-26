@@ -1153,6 +1153,16 @@ def check(tmp):
             count += 1
 
     streams(examples / "shell.pl", "", "direct\nCaptured: captured\n", "")
+    resizing = write(tmp, "resizing.pl", r"""
+        my @items = (1, 2, 3, 4);
+        for my $item (@items) {
+            print $item;
+            if ($item == 1) { push @items, 5, 6; }
+            if ($item == 5) { pop @items; }
+        }
+        print ":", @items;
+    """)
+    streams(resizing, "", "12345:12345", "")
     numbers = write(tmp, "dynamic_numbers.pl", r"""
         my %h = (n => 0);
         my @a = ("abc", "def");
