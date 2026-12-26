@@ -66,18 +66,17 @@ static char *mpl_quoted(CfStr s) {
     return buf;
 }
 
-static void mpl_literal_match(MplCode *code, CfReLiteral lit, bool span) {
+static bool mpl_literal_bytes(CfReLiteral *lit, CfStr pattern) {
+    char *scratch = memchr(pattern.ptr, '\\', pattern.len) ? mpl_alloc(pattern.len) : NULL;
+    return cf_re_literal_bytes(lit, pattern.ptr, pattern.len, scratch);
+}
+
+static void mpl_literal_match(MplCode *code, CfReLiteral lit) {
     const char *value = mpl_quoted(cf_str(lit.text, lit.len));
     if (!lit.anchored && !lit.end) {
-        if (span) mpl_add(code, mpl_fmt("return memmem(p,end-p,%s,%zu)!=0;}\n", value, lit.len));
-        else mpl_add(code, mpl_fmt("return strstr(p,%s)!=0;}\n", value));
-    } else if (!span && lit.anchored) {
-        mpl_add(code, mpl_fmt("if(strncmp(p,%s,%zu))return 0;", value, lit.len));
-        if (lit.end)
-            mpl_add(code, mpl_fmt("p+=%zu;return !*p || (*p==10 && !p[1]);}\n", lit.len));
-        else mpl_add(code, "return 1;}\n");
+        mpl_add(code, mpl_fmt("return memmem(p,end-p,%s,%zu)!=0;}\n", value, lit.len));
     } else {
-        mpl_add(code, span ? "size_t n=end-p;" : "size_t n=strlen(p);");
+        mpl_add(code, "size_t n=end-p;");
         if (lit.end) mpl_add(code, "if(n && p[n-1]==10)n--;");
         mpl_add(code, mpl_fmt("return n%s%zu && !memcmp(%s,%s,%zu);}\n",
                              lit.anchored && lit.end ? "==" : ">=", lit.len,
@@ -88,7 +87,7 @@ static void mpl_literal_match(MplCode *code, CfReLiteral lit, bool span) {
 /* Unanchored searches always restart, so they cannot reach state zero.
  * Precompute row offsets for hot scans. Every live offset is below
  * 128 * 256, leaving bit 15 for terminal acceptance. */
-static void mpl_offset_match(MplCode *code, const CfReDfa *re, bool span) {
+static void mpl_offset_match(MplCode *code, const CfReDfa *re) {
     unsigned n = re->width * re->count;
     char *rows = mpl_alloc(6*n+1), *p = rows;
     for (unsigned i = 0; i < n; i++) {
@@ -96,18 +95,18 @@ static void mpl_offset_match(MplCode *code, const CfReDfa *re, bool span) {
         p += sprintf(p, "%u,", s >= 128 ? 32768 : s * re->width);
     }
     mpl_add(code, mpl_fmt("static const unsigned short step[%u]={%s};"
-                          "unsigned s=%u;while(s<32768 && %s){"
+                          "unsigned s=%u;while(s<32768 && p<end){"
                           "s=step[s+map[(unsigned char)*p]];p++;}return s>=32768;}\n",
-                          n, rows, re->width, span ? "p<end" : "*p"));
+                          n, rows, re->width));
 }
 
-static void mpl_shift_and(MplCode *code, const CfReShift *shift, bool span) {
+static void mpl_shift_and(MplCode *code, const CfReShift *shift) {
     char *table = mpl_alloc(256*12+1), *at = table;
     for (unsigned c = 0; c < 256; c++) at += sprintf(at, "%uu,", shift->mask[c]);
     mpl_add(code, mpl_fmt("static const unsigned mask[256]={%s};unsigned s=0;"
-                          "while(%s){s=((s<<1)|%uu)&mask[(unsigned char)*p];"
+                          "while(p<end){s=((s<<1)|%uu)&mask[(unsigned char)*p];"
                           "if(s&%uu)return 1;p++;}return 0;}\n",
-                          table, span ? "p<end" : "*p", shift->starts, shift->ends));
+                          table, shift->starts, shift->ends));
 }
 
 /* Generate one matcher per pattern, flag set and subject representation. */
@@ -119,51 +118,48 @@ static unsigned mpl_regex(MplDynamic *d, MplExpr *e, bool span) {
     *m = (MplRegex){d->regexes, e->text, fold, span, d->serial++};
     d->regexes = m;
     MplCode *code = &d->globals;
-    mpl_add(code, mpl_fmt("static int %s%u(const char *p%s){",
-                          span ? "span" : "match", m->id, span ? ",const char *end" : ""));
+    if (span) mpl_add(code, mpl_fmt("static int span%u(const char *p,const char *end){", m->id));
+    else mpl_add(code, mpl_fmt("static int match%u(V v){Str *subject=bytes(v);"
+                                "const char *p=subject->ptr,*end=p+subject->len;", m->id));
     CfReLiteral lit;
-    if (!fold && cf_re_literal_bytes(&lit, e->text.ptr, e->text.len, mpl_alloc(e->text.len+1))) {
-        mpl_literal_match(code, lit, span);
+    if (!fold && mpl_literal_bytes(&lit, e->text)) {
+        mpl_literal_match(code, lit);
         return m->id;
     }
     CfReDfa re;
     CfReShift shift;
     bool compact = (g_cf.cli_flags & CLI_DENSITY) != 0;
-    const char *error = cf_re_compile_plan(&re, e->text.ptr, e->text.len, fold, 0, compact ? NULL : &shift);
+    const char *error = cf_re_compile_plan(&re, e->text.ptr, e->text.len, fold, CF_RE_BYTES, compact ? NULL : &shift);
     if (error) mpl_die(e->line, "invalid regex: %s", error);
     if (!re.end && re.initial >= 128) {
         mpl_add(code, "return 1;}\n");
         return m->id;
     }
-    if (span && re.min_len) mpl_add(code, mpl_fmt("if(end-p<%u)return 0;", re.min_len));
+    if (re.min_len) mpl_add(code, mpl_fmt("if(end-p<%u)return 0;", re.min_len));
     if (re.first_byte) {
         if (re.anchored)
             mpl_add(code, mpl_fmt("if((unsigned char)*p!=%u)return 0;", re.first_byte));
-        else if (span)
+        else
             mpl_add(code, mpl_fmt("p=memchr(p,%u,end-p-%u);if(!p)return 0;", re.first_byte, re.min_len-1));
-        else mpl_add(code, mpl_fmt("p=strchr(p,%u);if(!p)return 0;", re.first_byte));
     }
     bool search = !re.anchored && !re.end && !compact;
     if (search && shift.starts) {
-        mpl_shift_and(code, &shift, span);
+        mpl_shift_and(code, &shift);
         return m->id;
     }
     mpl_add(code, mpl_fmt("const unsigned char *map=(const unsigned char *)%s;",
                           mpl_quoted(cf_str((const char *)re.classes, 256))));
     if (search && re.width * re.count <= 4096) {
-        mpl_offset_match(code, &re, span);
+        mpl_offset_match(code, &re);
         return m->id;
     }
     mpl_add(code, mpl_fmt("unsigned s=%u;"
                           "const unsigned char *step=(const unsigned char *)%s;"
-                          "while(s){unsigned c=%s;",
-                          re.initial,
-                          mpl_quoted(cf_str((const char *)re.next, re.width * re.count)),
-                          span ? "p==end?0:(unsigned char)*p" : "(unsigned char)*p"));
-    if (re.end) mpl_add(code, mpl_fmt("if(s>=128 && (!c || (c==10 && %s)))return 1;",
-                                      span ? "p+1==end" : "!p[1]"));
+                          "while(s){", re.initial,
+                          mpl_quoted(cf_str((const char *)re.next, re.width * re.count))));
+    if (re.end) mpl_add(code, "if(s>=128 && (p==end || (p+1==end && *p==10)))return 1;");
     else mpl_add(code, "if(s>=128)return 1;");
-    mpl_add(code, mpl_fmt("if(!c)return 0;s=step[(s&127)*%u+map[c]];p++;}return 0;}\n", re.width));
+    mpl_add(code, mpl_fmt("if(p==end)return 0;s=step[(s&127)*%u+map[(unsigned char)*p++]];}return 0;}\n", re.width));
     return m->id;
 }
 
@@ -378,7 +374,7 @@ static const char *mpl_dynamic_call(MplDynamic *d, MplExpr *e) {
             return mpl_fmt("run_command(%s,%d)", mpl_value(d, a), MPL_IS(f, "qx"));
         }
         if (MPL_IS(f, "scalar")) return mpl_value(d, a);
-        if (MPL_IS(f, "length")) return mpl_fmt("integer(byte_length(%s))", mpl_value(d, a));
+        if (MPL_IS(f, "length")) return mpl_fmt("integer(bytes(%s)->len)", mpl_value(d, a));
         if (MPL_IS(f, "defined")) return mpl_fmt("integer((%s)!=0)", mpl_value(d, a));
         if (MPL_IS(f, "int")) return mpl_fmt("integer((V)number(%s))", mpl_value(d, a));
     }
@@ -401,7 +397,11 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
     switch (e->kind) {
     case MPL_E_NUM: return mpl_fmt("integer(%lldLL)", (long long)e->num);
     case MPL_E_REAL: return mpl_fmt("numeric(%.*s)", CF_STR_FMT(op));
-    case MPL_E_STR: return mpl_fmt("string(%s)", mpl_quoted(op));
+    case MPL_E_STR: {
+        unsigned id = d->serial++;
+        mpl_add(&d->globals, mpl_fmt("static const Str lit%u={%s,%zu};\n", id, mpl_quoted(op), op.len));
+        return mpl_fmt("((V)&lit%u)", id);
+    }
     case MPL_E_VAR:
         if (MPL_IS(op, "undef")) return "0";
         if (op.ptr[0] == '%') return mpl_fmt("integer(%s.len)", mpl_name(d, op, '%'));
@@ -424,9 +424,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
                                       mpl_value(d, e->b), subject, !!(e->num & MPL_RE_FOLD));
             return *negate ? mpl_fmt("integer(!truth(%s))", hit) : hit;
         }
-        if (e->num & MPL_RE_DFA)
-            return mpl_fmt("integer(%smatch%u(text(%s)))", negate, mpl_regex(d, e, false), subject);
-        return mpl_fmt("integer(%s(strstr(text(%s),%s)!=0))", negate, subject, mpl_quoted(op));
+        return mpl_fmt("integer(%smatch%u(%s))", negate, mpl_regex(d, e, false), subject);
     }
     case MPL_E_METHOD: return mpl_method(d, e);
     case MPL_E_FIELD: return mpl_access(d, e, false);
@@ -471,7 +469,7 @@ static const char *mpl_value(MplDynamic *d, MplExpr *e) {
         const char *a = mpl_value(d, e->a), *b = mpl_value(d, e->b);
         if (MPL_IS(op, ".")) return mpl_fmt("cat(%s,%s)", a, b);
         if (MPL_IS(op, "eq") || MPL_IS(op, "ne"))
-            return mpl_fmt("integer(strcmp(text(%s),text(%s))%s0)", a, b, MPL_IS(op, "eq") ? "==" : "!=");
+            return mpl_fmt("integer(%sequal(bytes(%s),bytes(%s)))", MPL_IS(op, "eq") ? "" : "!", a, b);
         if (MPL_IS(op, "&&") || MPL_IS(op, "||")) {
             char *tmp = mpl_fmt("temp%u", d->serial++);
             mpl_add(&d->body, mpl_fmt("V %s;\n", tmp));
@@ -568,13 +566,12 @@ static unsigned mpl_count_span(MplDynamic *d, MplExpr *match) {
     MplRegex *previous = d->regexes;
     unsigned id = mpl_regex(d, match, true);
     if (previous == d->regexes) return id;
-    mpl_add(&d->globals, mpl_fmt("static V scan%u(void *ctx,const char *p,const char *end,int invert){"
-                                  "int zeros=memchr(p,0,end-p)!=0;", id));
+    mpl_add(&d->globals, mpl_fmt("static V scan%u(void *ctx,const char *p,const char *end,int invert){", id));
     CfReLiteral lit;
     if (!(match->num & MPL_RE_FOLD) &&
-        cf_re_literal_bytes(&lit, match->text.ptr, match->text.len, mpl_alloc(match->text.len+1)) &&
+        mpl_literal_bytes(&lit, match->text) &&
         !lit.anchored && !lit.end && lit.len)
-        mpl_add(&d->globals, mpl_fmt("if(!zeros && !invert)return count_literal(p,end,%s,%zu);",
+        mpl_add(&d->globals, mpl_fmt("if(!invert)return count_literal(p,end,%s,%zu);",
                                       mpl_quoted(cf_str(lit.text, lit.len)), lit.len));
     mpl_add(&d->globals, mpl_fmt(mpl_count_constant, id));
     return id;
@@ -677,7 +674,7 @@ static unsigned mpl_count_file(MplDynamic *d, MplStmt **stmts, unsigned count, b
 
     d->count_files = true;
     const char *fd = mpl_fmt("fd%u", d->serial++);
-    mpl_add(&d->body, mpl_fmt("int %s=open(text(%s),O_RDONLY);\n", fd, mpl_value(d, open->e)));
+    mpl_add(&d->body, mpl_fmt("int %s=open(cstr(%s),O_RDONLY);\n", fd, mpl_value(d, open->e)));
     mpl_add(&d->body, mpl_fmt("if(%s<0){output(stderr,%s);release();exit(255);}\n",
                                fd, mpl_value(d, open->error)));
     if (init) {
@@ -784,7 +781,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
         case MPL_S_OPENDIR: {
             d->dirs = true;
             const char *fp = mpl_dyn_stream(s->handle);
-            mpl_add(out, mpl_fmt("Directory %s={0};%s.root=text(%s);%s.stream=%s(%s.root);\n",
+            mpl_add(out, mpl_fmt("Directory %s={0};%s.root=bytes(%s);%s.stream=%s(cstr((V)%s.root));\n",
                                  fp, fp, mpl_value(d, e), fp, mpl_inode64() ? "opendir$INODE64" : "opendir", fp));
             mpl_add(out, mpl_fmt("if(!%s.stream){output(stderr,%s);release();exit(1);}\n",
                                  fp, mpl_value(d, s->error)));
@@ -804,7 +801,7 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
             const char *mode = MPL_IS(s->text, "<") ? "r" : MPL_IS(s->text, ">") ? "w" :
                                MPL_IS(s->text, ">>") ? "a" : NULL;
             if (!mode) mpl_die(s->line, "unsupported open mode");
-            mpl_add(out, mpl_fmt("FILE *%s=fopen(text(%s),\"%s\");\n", fp, mpl_value(d, e), mode));
+            mpl_add(out, mpl_fmt("FILE *%s=fopen(cstr(%s),\"%s\");\n", fp, mpl_value(d, e), mode));
             mpl_add(out, mpl_fmt("if(!%s){output(stderr,%s);release();exit(255);}\n",
                                  fp, mpl_value(d, s->error)));
             break;
@@ -820,24 +817,25 @@ static void mpl_statements(MplDynamic *d, MplStmt **stmts, unsigned count, bool 
 static void mpl_dispatchers(MplCode *code, MplDynamic *d, MplProgram *p) {
     for (unsigned k = 0; k < d->nmethods; k++) {
         CfStr name = d->methods[k];
-        mpl_add(code, mpl_fmt("static V method%u(V n,V *args){char *pkg=class_name(args[0]);"
+        mpl_add(code, mpl_fmt("static V method%u(V n,V *args){V pkg=class_name(args[0]);"
                               "for(int i=0;i<=%u;i++){\n", k, p->nbases));
         for (unsigned i = 0; i < p->nsubs; i++) {
             MplSub *sub = &p->subs[i];
             if (cf_str_eq(name, sub->name))
-                mpl_add(code, mpl_fmt("if(!strcmp(pkg,%s))return sub%u(n,args);\n",
-                                      mpl_quoted(sub->package), i));
+                mpl_add(code, mpl_fmt("if(named(pkg,%s,%zu))return sub%u(n,args);\n",
+                                      mpl_quoted(sub->package), sub->package.len, i));
         }
         if (MPL_IS(name, "isa"))
-            mpl_add(code, "if(n==2&&!strcmp(pkg,text(args[1])))return integer(1);\n");
+            mpl_add(code, "if(n==2&&equal(bytes(pkg),bytes(args[1])))return integer(1);\n");
         for (unsigned i = 0; i < p->nbases; i++) {
-            mpl_add(code, mpl_fmt("if(!strcmp(pkg,%s)){pkg=%s;continue;}\n",
-                                  mpl_quoted(p->bases[i].name), mpl_quoted(p->bases[i].parent)));
+            mpl_add(code, mpl_fmt("if(named(pkg,%s,%zu)){pkg=view(%s,%zu);continue;}\n",
+                                  mpl_quoted(p->bases[i].name), p->bases[i].name.len,
+                                  mpl_quoted(p->bases[i].parent), p->bases[i].parent.len));
         }
         mpl_add(code, "break;}\n");
         if (MPL_IS(name, "isa")) mpl_add(code, "return integer(0);}\n");
         else mpl_add(code, mpl_fmt("fprintf(stderr,\"Unknown method %%s for %%s\\n\",%s,"
-                                   "class_name(args[0]));exit(255);return 0;}\n", mpl_quoted(name)));
+                                   "cstr(class_name(args[0])));exit(255);return 0;}\n", mpl_quoted(name)));
     }
 }
 
@@ -883,9 +881,9 @@ static void mpl_dynamic_program(MplProgram *p) {
         unsigned offset = mpl_dir_layout(0, &symbol);
         mpl_add(&code, mpl_fmt("extern void *%s(const char *); extern int closedir(void *);"
                               "extern char *%s(void *);"
-                              "typedef struct {void *stream;const char *root,*name;} Directory;"
+                              "typedef struct {void *stream;Str *root;const char *name;size_t name_len;} Directory;"
                               "static V read_name(Directory *dir){char *p=%s(dir->stream);"
-                              "if(!p)return 0;dir->name=p+%u;return string(dir->name);}\n",
+                              "if(!p)return 0;dir->name=p+%u;dir->name_len=strlen(dir->name);return copy_bytes(dir->name,dir->name_len);}\n",
                               mpl_inode64() ? "opendir$INODE64" : "opendir", symbol, symbol, offset));
     }
     if (d.binary_io) mpl_add(&code, mpl_binary_io);
@@ -909,7 +907,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (subs.len) mpl_add(&code, subs.data);
     if (d.argv)
         mpl_add(&code, "int main(int argc,char **argv){Array a_ARGV={0};"
-                       "for(int i=1;i<argc;i++)push(&a_ARGV,string(argv[i]));\n");
+                       "for(int i=1;i<argc;i++)push(&a_ARGV,view(argv[i],strlen(argv[i])));\n");
     else mpl_add(&code, "int main(void){\n");
     if (d.body.len) mpl_add(&code, d.body.data);
     mpl_add(&code, "release();return 0;}\n");

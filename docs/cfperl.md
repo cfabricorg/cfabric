@@ -89,11 +89,17 @@ Use trusted command strings. [shell.pl](../examples/cfperl/shell.pl)
 works under stock Perl too. [pipe.pl](../examples/cfperl/pipe.pl)
 uses native `popen`, `fgetc` and `pclose` to process one byte at a time.
 
-For binary input, `read($fh, $buf, $n)` stores up to `$n` bytes. `length`
-and scalar `unpack` retain embedded zeroes in these buffers. The supported
-templates are `C`, `n` and `N` for one byte or big-endian 16/32-bit values,
-optionally preceded by a byte skip such as `x4N`. Other string operations
-remain NUL-terminated. Read environment variables with `$ENV{NAME}`.
+For binary input, `read($fh, $buf, $n)` stores up to `$n` bytes. The supported
+`unpack` templates are `C`, `n` and `N` for one byte or big-endian 16/32-bit values,
+optionally preceded by a byte skip such as `x4N`. Read environment variables
+with `$ENV{NAME}`.
+
+The hosted dynamic runtime represents strings as a pointer and a byte
+length. Embedded NULs survive comparisons, hash lookups, `index`, regex
+matches, concatenation, `join` and output. `chomp` can shorten a view while
+other variables still refer to the full string. Calls to C APIs such as
+`fopen` and `getenv` use a reusable per-thread buffer to supply a trailing
+NUL. File names and environment variable names must be valid C strings.
 
 ### Regular expressions
 
@@ -105,7 +111,7 @@ while (<STDIN>) {
 }
 ```
 
-Literal searches use `strstr` or `memmem`. Anchored literals such as `/^warn:/`,
+The dynamic runtime uses `memmem` for literal searches. Anchored literals such as `/^warn:/`,
 `/\.c$/` and `/^OK$/` use direct comparisons. On hosted builds with the C
 frontend, CFPerl compiles more complex patterns to byte-based deterministic
 automata. The compiler computes minimum match lengths and checks for a
@@ -187,7 +193,8 @@ the loop has other effects.
 When a read-only `open`, the count loop and `close` form one sequence,
 CFPerl can read blocks directly from the file descriptor. It also recognizes
 the binary-file guard in `grep.pl` and checks the first 8192 bytes of the
-same input buffer. A handle already used for other reads keeps its stdio
+same input buffer. A NUL after that probe is ordinary data and does not
+truncate a line. A handle already used for other reads keeps its stdio
 buffer and position.
 
 For unanchored literal counts, CFPerl checks the first and last bytes at
@@ -195,8 +202,8 @@ eight possible offsets at once and verifies each candidate with a full
 string comparison. Short fixed alternatives such as `(return|break|continue)[ ;]`
 can use one 32-bit Shift-And mask per byte value. Each worker caches the
 masks for its current scalar pattern. A newline resets matching. Patterns
-that can consume a newline, inverted matches and blocks containing NULs
-use the record-by-record matcher.
+that can consume a newline and inverted matches use the record-by-record
+matcher.
 
 Run `python3 bench/benchmark_cfperl_grep.py` to compare native CFPerl,
 stock Perl, ripgrep, grep and git grep. The benchmark copies tracked files

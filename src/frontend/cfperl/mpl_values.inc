@@ -1,5 +1,5 @@
 /* C source compiled by CFabric for programs with dynamic values. Small
- * integers are immediate. Zero means undef. Aligned pointers name owned text.
+ * integers are immediate. Zero means undef. Aligned pointers name immutable byte spans.
  * A pointer tagged with bit 1 holds a reference to a hash object.
  * The program owns a pool so values survive collection growth and getline. */
 #define MPL_C(...) #__VA_ARGS__ "\n"
@@ -7,11 +7,15 @@ static const char mpl_values[] =
     "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
     MPL_C(
 typedef intptr_t V;
+typedef struct { const char *ptr; size_t len; } Str;
 typedef struct Page { struct Page *prev; size_t left; } Page;
 static MPL_TLS Page *pages;
 static MPL_TLS char *line_buf;
 static MPL_TLS size_t line_cap;
+static MPL_TLS char *scratch;
+static MPL_TLS size_t scratch_cap;
 static void *take(size_t n) {
+    if (n > (size_t)-1 - sizeof(Page) - 7) exit(1);
     n = (n + 7) & ~(size_t)7;
     if (!pages || pages->left < n) {
         size_t size = n < 4096 ? 4096 : n;
@@ -30,6 +34,8 @@ static void release(void) {
     free(line_buf);
     line_buf = 0;
     line_cap = 0;
+    scratch = 0;
+    scratch_cap = 0;
     while (pages) {
         Page *prev = pages->prev;
         free(pages);
@@ -37,55 +43,94 @@ static void release(void) {
     }
 }
 static V integer(V n) { return (V)(((uintptr_t)n << 1) | 1); }
-static V string(const char *s) {
-    size_t n = strlen(s) + 1;
-    return (V)memcpy(take(n), s, n);
+/* A view borrows stable storage. Owned bytes follow their descriptor.
+ * Only interfaces that require C strings use the per-thread scratch buffer. */
+static Str *owned(size_t n) {
+    if (n > (size_t)-1 - sizeof(Str)) exit(1);
+    Str *s = take(sizeof(Str) + n);
+    s->ptr = (char *)(s + 1);
+    s->len = n;
+    return s;
 }
-static char *text(V v) {
-    if (!v) return "";
-    if ((v & 3) == 2) return "HASH";
-    if (!(v & 1)) return (char *)v;
-    char *buf = take(32);
-    snprintf(buf, 32, "%lld", (long long)(v >> 1));
-    return buf;
+static V view(const char *p, size_t n) {
+    Str *s = take(sizeof(Str));
+    s->ptr = p;
+    s->len = n;
+    return (V)s;
+}
+static V copy_bytes(const char *p, size_t n) {
+    Str *s = owned(n);
+    if (n) memcpy(s+1, p, n);
+    return (V)s;
+}
+static V string(const char *s) { return copy_bytes(s, strlen(s)); }
+static Str *bytes(V v) {
+    static Str empty = {"", 0}, hash = {"HASH", 4};
+    if (!v) return &empty;
+    if ((v & 3) == 2) return &hash;
+    if (!(v & 1)) return (Str *)v;
+    Str *s = owned(32);
+    s->len = snprintf((char *)(s+1), 32, "%lld", (long long)(v >> 1));
+    return s;
+}
+/* Consumed immediately by a single C call. Do not retain across calls. */
+static const char *cstr(V v) {
+    Str *s = bytes(v);
+    if (s->len >= scratch_cap) {
+        if (!scratch_cap) scratch_cap = 256;
+        while (s->len >= scratch_cap) {
+            if (scratch_cap > (size_t)-1 / 2) exit(1);
+            scratch_cap *= 2;
+        }
+        scratch = take(scratch_cap);
+    }
+    memcpy(scratch, s->ptr, s->len);
+    scratch[s->len] = 0;
+    return scratch;
 }
 static V environment(V name) {
-    const char *s = getenv(text(name));
+    const char *s = getenv(cstr(name));
     return s ? string(s) : 0;
-}
-static size_t byte_length(V v) {
-    if ((v & 7) == 4) return ((uint32_t *)v)[-1];
-    return strlen(text(v));
 }
 static double number(V v) {
     if (v & 1) return v >> 1;
     if (!v) return 0;
     if ((v & 3) == 2) return v;
-    return strtod((char *)v, 0);
+    return strtod(cstr(v), 0);
 }
 static V numeric(double x) {
     if (x >= -1073741824 && x <= 1073741823 && x == (int)x) return integer((int)x);
-    char *buf = take(48);
-    snprintf(buf, 48, "%.15g", x);
-    return (V)buf;
+    Str *s = owned(48);
+    s->len = snprintf((char *)(s+1), 48, "%.15g", x);
+    return (V)s;
 }
 static int truth(V v) {
     if (!v || v == 1) return 0;
     if (v & 3) return 1;
-    char *s = (char *)v;
-    return *s && !(s[0] == '0' && !s[1]);
+    Str *s = (Str *)v;
+    return s->len && !(s->len == 1 && s->ptr[0] == '0');
+}
+static int equal(Str *a, Str *b) {
+    return a == b || (a->len == b->len && !memcmp(a->ptr, b->ptr, a->len));
+}
+static int compare(V a, V b) {
+    Str *x = bytes(a), *y = bytes(b);
+    int order = memcmp(x->ptr, y->ptr, x->len < y->len ? x->len : y->len);
+    return order ? order : (x->len > y->len) - (x->len < y->len);
 }
 static V find_text(V haystack, V needle) {
-    const char *s = text(haystack);
-    const char *p = strstr(s, text(needle));
-    return integer(p ? p-s : -1);
+    Str *s = bytes(haystack), *t = bytes(needle);
+    if (!t->len) return integer(0);
+    const char *p = memmem(s->ptr, s->len, t->ptr, t->len);
+    return integer(p ? p-s->ptr : -1);
 }
 static V cat(V a, V b) {
-    char *x = text(a), *y = text(b);
-    size_t n = strlen(x), m = strlen(y);
-    char *s = take(n + m + 1);
-    memcpy(s, x, n);
-    memcpy(s + n, y, m + 1);
+    Str *x = bytes(a), *y = bytes(b);
+    if (x->len > (size_t)-1 - y->len) exit(1);
+    Str *s = owned(x->len + y->len);
+    char *p = (char *)(s+1);
+    memcpy(p, x->ptr, x->len);
+    memcpy(p+x->len, y->ptr, y->len);
     return (V)s;
 }
 static V change(V *p, V delta, int post) {
@@ -103,16 +148,17 @@ static V update(V *p, V x, int op) {
     return *p = numeric(a/b);
 }
 static V trim(V *v) {
-    char *s = text(*v);
-    size_t n = strlen(s);
-    if (!n || s[n-1] != '\n') return integer(0);
-    *v = string(s);
-    ((char *)*v)[n-1] = 0;
+    Str *s = bytes(*v);
+    if (!s->len || s->ptr[s->len-1] != 10) return integer(0);
+    *v = view(s->ptr, s->len-1);
     return integer(1);
 }
 static void output(FILE *out, V v) {
     if (v & 1) fprintf(out, "%lld", (long long)(v >> 1));
-    else if (v) fputs(text(v), out);
+    else if (v) {
+        Str *s = bytes(v);
+        fwrite(s->ptr, 1, s->len, out);
+    }
 }
 );
 
@@ -168,26 +214,41 @@ static V unshift(Array *a, V x) {
     return integer(a->len);
 }
 static V join(V sep, Array *a) {
-    char *delim = text(sep);
-    size_t d = strlen(delim), n = 1;
-    for (V i = 0; i < a->len; i++) n += strlen(text(a->items[i])) + d;
-    char *buf = take(n), *end = buf;
+    Str *delim = bytes(sep);
+    size_t n = 0;
     for (V i = 0; i < a->len; i++) {
-        if (i) { memcpy(end, delim, d); end += d; }
-        char *part = text(a->items[i]);
-        size_t len = strlen(part);
-        memcpy(end, part, len);
-        end += len;
+        V v = a->items[i];
+        /* Reserve room for snprintf's longest signed decimal and its NUL.
+         * The next piece overwrites that NUL. Keep the input array intact. */
+        size_t len = (v & 1) ? 21 : bytes(v)->len;
+        if (i) {
+            if (n > (size_t)-1 - delim->len) exit(1);
+            n += delim->len;
+        }
+        if (n > (size_t)-1 - len) exit(1);
+        n += len;
     }
-    *end = 0;
-    return (V)buf;
+    Str *s = owned(n);
+    char *end = (char *)(s+1);
+    for (V i = 0; i < a->len; i++) {
+        if (i && delim->len) { memcpy(end, delim->ptr, delim->len); end += delim->len; }
+        if (a->items[i] & 1) {
+            end += snprintf(end, 21, "%lld", (long long)(a->items[i] >> 1));
+            continue;
+        }
+        Str *part = bytes(a->items[i]);
+        memcpy(end, part->ptr, part->len);
+        end += part->len;
+    }
+    s->len = end - (char *)(s+1);
+    return (V)s;
 }
 static Array *sorted(Array *a) {
     Array *r = take(sizeof(Array));
     for (V i = 0; i < a->len; i++) {
         V v = a->items[i], j = i;
         push(r, v);
-        while (j && strcmp(text(r->items[j-1]), text(v)) > 0) {
+        while (j && compare(r->items[j-1], v) > 0) {
             r->items[j] = r->items[j-1];
             j--;
         }
@@ -198,12 +259,12 @@ static Array *sorted(Array *a) {
 );
 
 static const char mpl_hashes[] = MPL_C(
-typedef struct Entry { char *key; V value; unsigned hash; struct Entry *next; } Entry;
+typedef struct Entry { Str *key; V value; unsigned hash; struct Entry *next; } Entry;
 typedef struct { Entry **bins; unsigned cap; unsigned len; } Map;
 static Entry **bucket(Map *m, V key, int add) {
-    char *s = text(key);
+    Str *s = bytes(key);
     unsigned h = 2166136261u;
-    for (unsigned char *p = (unsigned char *)s; *p; p++) h = (h ^ *p) * 16777619u;
+    for (size_t i = 0; i < s->len; i++) h = (h ^ (unsigned char)s->ptr[i]) * 16777619u;
     if (!m->cap || (add && m->len >= m->cap)) {
         unsigned cap = m->cap ? 2*m->cap : 8;
         Entry **bins = take(sizeof(Entry *) * cap);
@@ -221,7 +282,7 @@ static Entry **bucket(Map *m, V key, int add) {
         m->bins = bins;
     }
     Entry **p = &m->bins[h & (m->cap-1)];
-    while (*p && strcmp((*p)->key, s)) p = &(*p)->next;
+    while (*p && !equal((*p)->key, s)) p = &(*p)->next;
     if (!*p && add) {
         Entry *e = take(sizeof(Entry));
         e->hash = h;
@@ -276,30 +337,30 @@ static V ref_name(V v) {
     V pkg = object(v)->package;
     return pkg ? pkg : string("HASH");
 }
-static char *class_name(V v) {
-    if ((v & 3) == 2) return text(object(v)->package);
-    return text(v);
+static int named(V v, const char *p, size_t n) {
+    Str *s = bytes(v);
+    return s->len == n && !memcmp(s->ptr, p, n);
+}
+static V class_name(V v) {
+    return (v & 3) == 2 ? object(v)->package : v;
 }
 );
 
-/* read() buffers have an explicit length before the bytes. Arena payloads
- * start on eight-byte boundaries, leaving bit 2 to identify these strings. */
 static const char mpl_binary_io[] = MPL_C(
 static V read_bytes(FILE *fp, V *dest, V count) {
     double size = number(count);
     if (!(size >= 0 && size <= 1073741823)) exit(2);
     size_t n = (size_t)size;
-    uint32_t *len = take(n + 5);
-    char *buf = (char *)(len + 1);
-    size_t got = fread(buf, 1, n, fp);
-    buf[got] = 0;
-    *len = got;
-    *dest = (V)buf;
+    Str *s = owned(n);
+    size_t got = fread(s+1, 1, n, fp);
+    s->len = got;
+    *dest = (V)s;
     return ferror(fp) ? 0 : integer(got);
 }
 static V unpack_uint(V data, size_t offset, unsigned width) {
-    const unsigned char *p = (const unsigned char *)text(data);
-    size_t len = byte_length(data);
+    Str *s = bytes(data);
+    const unsigned char *p = (const unsigned char *)s->ptr;
+    size_t len = s->len;
     if (offset > len || width > len-offset) return 0;
     uint32_t value = 0;
     for (unsigned i = 0; i < width; i++) value = (value << 8) | p[offset+i];
@@ -311,7 +372,7 @@ static const char mpl_lines[] = MPL_C(
 static V read_line(FILE *fp) {
     V n = getline(&line_buf, &line_cap, fp);
     if (n < 0) return 0;
-    return (V)memcpy(take(n+1), line_buf, n+1);
+    return copy_bytes(line_buf, n);
 }
 );
 
@@ -322,27 +383,27 @@ static MPL_TLS V status;
 static V run_command(V cmd, int capture) {
     if (!capture) {
         fflush(stdout);
-        status = integer(system(text(cmd)));
+        status = integer(system(cstr(cmd)));
         return status;
     }
-    FILE *p = popen(text(cmd), "r");
+    FILE *p = popen(cstr(cmd), "r");
     if (!p) { status = integer(-1); return 0; }
     size_t n = 0, cap = 256;
     char *s = take(cap);
     for (;;) {
-        if (n + 1 == cap) {
+        if (n == cap) {
+            if (cap > (size_t)-1 / 2) exit(1);
             cap *= 2;
             char *next = take(cap);
             memcpy(next, s, n);
             s = next;
         }
-        size_t got = fread(s + n, 1, cap - n - 1, p);
+        size_t got = fread(s + n, 1, cap - n, p);
         if (!got) break;
         n += got;
     }
-    s[n] = 0;
     status = integer(pclose(p));
-    return (V)s;
+    return view(s, n);
 }
 );
 /* Expand the compact alphabet in place from the final row backwards. The
@@ -361,16 +422,18 @@ typedef struct {
     int literal;
 } Pattern;
 static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shift) {
-    const char *p = text(pattern);
-    if (cache->pattern && !strcmp(text(cache->pattern), p)) return;
-    cache->pattern = string(p);
-    p = text(cache->pattern);
-    size_t len = strlen(p);
+    Str *pat = bytes(pattern);
+    if (cache->pattern && equal((Str *)cache->pattern, pat)) return;
+    cache->pattern = (V)pat;
+    const char *p = pat->ptr;
+    size_t len = pat->len;
     /* A literal does not need the transition table. */
-    char *scratch = len < sizeof(cache->d.next) ? (char *)cache->d.next : take(len+1);
-    cache->literal = !fold && cf_re_literal_bytes(&cache->lit, p, len, scratch);
+    char *decoded = (char *)cache->d.next;
+    if (len > sizeof(cache->d.next))
+        decoded = !fold && memchr(p, '\\', len) ? take(len) : 0;
+    cache->literal = !fold && cf_re_literal_bytes(&cache->lit, p, len, decoded);
     if (!cache->literal) {
-        const char *err = cf_re_compile_plan(&cache->d, p, len, fold, 0, shift);
+        const char *err = cf_re_compile_plan(&cache->d, p, len, fold, CF_RE_BYTES, shift);
         if (err) {
             fprintf(stderr, "invalid regex: %s\n", err);
             exit(2);
@@ -378,36 +441,22 @@ static void prepare_pattern(Pattern *cache, V pattern, int fold, CfReShift *shif
         cf_re_expand(&cache->d);
     }
 }
-static int match_text(Pattern *cache, const char *subject) {
-    if (cache->literal) {
-        CfReLiteral *lit = &cache->lit;
-        if (!lit->anchored && !lit->end) return strstr(subject, lit->text) != 0;
-        if (!lit->end) return !strncmp(subject, lit->text, lit->len);
-        size_t n = strlen(subject);
-        if (n && subject[n-1] == 10) n--;
-        if (n < lit->len || (lit->anchored && n != lit->len)) return 0;
-        return !strncmp(subject+(n-lit->len), lit->text, lit->len);
-    }
-    const unsigned char *s = (const unsigned char *)subject;
-    CfReDfa *d = &cache->d;
-    if (d->first_byte && *s != d->first_byte) {
-        if (d->anchored) return 0;
-        s = (const unsigned char *)strchr(subject, d->first_byte);
-        if (!s) return 0;
-    }
-    unsigned state = d->initial;
-    while (state) {
-        unsigned c = *s;
-        if (state >= 128 && (!d->end || !c || (c == 10 && !s[1]))) return 1;
-        if (!c) break;
-        state = d->next[((state & 127) << 8) + c];
-        s++;
-    }
-    return 0;
+static int match_span(Pattern *cache, const char *p, const char *end) {
+    if (!cache->literal)
+        return cf_re_test_span(&cache->d, (const unsigned char *)p, (const unsigned char *)end, true);
+    CfReLiteral *lit = &cache->lit;
+    if (lit->end && end > p && end[-1] == 10) end--;
+    size_t n = end-p;
+    if (n < lit->len) return 0;
+    if (lit->anchored)
+        return (!lit->end || n == lit->len) && !memcmp(p, lit->text, lit->len);
+    if (lit->end) return !memcmp(end-lit->len, lit->text, lit->len);
+    return !lit->len || memmem(p, n, lit->text, lit->len) != 0;
 }
 static V search_pattern(Pattern *cache, V pattern, V subject, int fold) {
     prepare_pattern(cache, pattern, fold, 0);
-    return integer(match_text(cache, text(subject)));
+    Str *s = bytes(subject);
+    return integer(match_span(cache, s->ptr, s->ptr+s->len));
 }
 );
 
@@ -482,12 +531,12 @@ static V count_literal(const char *p, const char *end, const char *text, size_t 
 }
 static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char *,const char *,int),
                        void *ctx, int invert, V *counter) {
-    if (line_cap < 65537) {
-        line_cap = 65537;
+    if (line_cap < 65536) {
+        line_cap = 65536;
         line_buf = realloc(line_buf, line_cap);
         if (!line_buf) exit(1);
     }
-    size_t cap = line_cap-1, used = 0;
+    size_t cap = line_cap, used = 0;
     char *buf = line_buf;
     V hits = 0;
     for (;;) {
@@ -514,9 +563,9 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
         if (used == cap) {
             if (cap > ((size_t)-1)/2) exit(1);
             cap *= 2;
-            char *next = realloc(buf, cap+1);
+            char *next = realloc(buf, cap);
             if (!next) exit(1);
-            line_cap = cap+1;
+            line_cap = cap;
             line_buf = next;
             buf = next;
         }
@@ -528,15 +577,12 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
 }
 );
 
-/* Retain the final LF for both Perl anchors and explicit LF. Embedded
- * NULs stop matching, but the next record still begins after the LF. */
+/* Retain the final LF for both Perl anchors and explicit LF. */
 #define MPL_COUNT_RECORDS(test) MPL_C( \
     V hits = 0; \
     while (p < end) { \
         const char *nl = memchr(p, 10, end-p); \
         const char *next = nl ? nl+1 : end; \
-        const char *stop = zeros ? memchr(p, 0, next-p) : 0; \
-        if (!stop) stop = next; \
         int hit; \
     ) test MPL_C( \
         if (hit != invert) hits++; \
@@ -545,7 +591,7 @@ static int count_lines(FILE *fp, int fd, int probe, V (*scan)(void *,const char 
     return hits; \
 })
 
-static const char mpl_count_constant[] = MPL_COUNT_RECORDS("hit=span%u(p,stop);");
+static const char mpl_count_constant[] = MPL_COUNT_RECORDS("hit=span%u(p,next);");
 
 static const char mpl_count_pattern[] = MPL_C(
 typedef struct { Pattern re; CfReShift shift; } CountPattern;
@@ -579,26 +625,12 @@ static V count_pattern(void *ctx, const char *p, const char *end, int invert) {
         q->ready = 1;
     }
     CfReLiteral *lit = &cache->lit;
-    int zeros = memchr(p, 0, end-p) != 0;
-    if (!zeros && !invert && cache->literal && lit->len && !lit->anchored && !lit->end)
+    if (!invert && cache->literal && lit->len && !lit->anchored && !lit->end)
         return count_literal(p, end, lit->text, lit->len);
-    /* LF must reset the state. Explicit LF and NUL require record bounds. */
-    if (!zeros && !invert && !cache->literal && shift->starts && !shift->mask[10])
+    /* LF must reset the state. Explicit LF requires record bounds. */
+    if (!invert && !cache->literal && shift->starts && !shift->mask[10])
         return count_shift(p, end, shift->mask, shift->starts, shift->ends);
-) MPL_COUNT_RECORDS(MPL_C(
-        if (cache->literal) {
-            if (stop > p && stop[-1] == 10) stop--;
-            size_t n = stop-p;
-            if (n < lit->len) hit = 0;
-            else if (lit->anchored)
-                hit = (!lit->end || n == lit->len) && !memcmp(p, lit->text, lit->len);
-            else if (lit->end) hit = !memcmp(stop-lit->len, lit->text, lit->len);
-            else hit = !lit->len || memmem(p, n, lit->text, lit->len) != 0;
-        } else {
-            hit = cf_re_test_span(&cache->d, (const unsigned char *)p,
-                                 (const unsigned char *)stop, true);
-        }
-));
+) MPL_COUNT_RECORDS("hit=match_span(cache,p,next);");
 #undef MPL_COUNT_RECORDS
 
 /* Each worker owns a value arena, regex caches and a line buffer. Calls copy
@@ -655,9 +687,12 @@ static V join_job(V id) {
     *slot = job->next;
     V result = job->result;
     if ((result & 3) == 2) { fprintf(stderr,"threads require scalar results\n"); exit(2); }
-    if (result && !(result & 1)) result = string((char *)result);
     if (MPL_NO_FREE) return result;
     Page *page = job->owned;
+    if (result && !(result & 1)) {
+        Str *s = (Str *)result;
+        result = copy_bytes(s->ptr, s->len);
+    }
     while (page) {
         Page *prev = page->prev;
         free(page);
@@ -688,7 +723,7 @@ static V mode_test(int test) {
 }
 static V file_test(V path, int test) {
     struct stat st;
-    const char *p = text(path);
+    const char *p = cstr(path);
     last_mode = 0;
     if (test == 'B') {
         FILE *fp = fopen(p, "rb");
@@ -709,11 +744,12 @@ static V file_test(V path, int test) {
  * preserve lstat's non-following result for subsequent -d _ or -f _. */
 static const char mpl_entry_link[] = MPL_C(
 static V entry_link(Directory *dir, V path) {
-    const char *root = dir->root, *p = text(path);
-    size_t n = strlen(root);
-    if (!strncmp(p, root, n) && p[n] == '/') p += n+1;
-    else if (n != 1 || root[0] != '.') return file_test(path, 'l');
-    if (strcmp(p, dir->name)) return file_test(path, 'l');
+    Str *root = dir->root, *file = bytes(path);
+    size_t n = root->len, start = 0;
+    if (file->len > n && !memcmp(file->ptr, root->ptr, n) && file->ptr[n] == '/') start = n+1;
+    else if (n != 1 || root->ptr[0] != '.') return file_test(path, 'l');
+    if (file->len-start != dir->name_len || memcmp(file->ptr+start, dir->name, dir->name_len))
+        return file_test(path, 'l');
     unsigned type = (unsigned char)dir->name[-1];
     if (type == 4) last_mode = S_IFDIR;
     else if (type == 8) last_mode = S_IFREG;
@@ -726,7 +762,7 @@ static V entry_link(Directory *dir, V path) {
 static const char mpl_command_lines[] = MPL_C(
 static Array *command_lines(V command) {
     Array *a = take(sizeof(Array));
-    FILE *p = popen(text(command), "r");
+    FILE *p = popen(cstr(command), "r");
     if (!p) { status = integer(-1); return a; }
     V line;
     while ((line = read_line(p)) != 0) push(a, line);

@@ -17,7 +17,7 @@ typedef struct {
     bool anchored, end;
 } CfReLiteral;
 
-/* Optional scratch space (len+1 bytes) allows decoding escaped literals.
+/* Optional scratch space (len bytes) allows decoding escaped literals.
  * Leave explicit newlines to the DFA, which knows whether to consume LF
  * or accept immediately before it. */
 static inline bool cf_re_literal_bytes(CfReLiteral *out, const char *p, size_t len, char *scratch) {
@@ -37,11 +37,10 @@ static inline bool cf_re_literal_bytes(CfReLiteral *out, const char *p, size_t l
                      (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return false;
             if (!decoded) memcpy(scratch, p, n);
             decoded = true;
-        } else if (strchr("\n.^$*+?()[]{}|", c)) return false;
+        } else if (c && strchr("\n.^$*+?()[]{}|", c)) return false;
         if (decoded) scratch[n] = c;
         n++;
     }
-    if (decoded) scratch[n] = 0;
     *out = (CfReLiteral){decoded ? scratch : p, n, anchored, end};
     return true;
 }
@@ -57,11 +56,12 @@ typedef struct {
     uint8_t classes[256], next[128 * 256];
 } CfReDfa;
 
-/* Counted strings include NUL in their alphabet. Their dot excludes CR
- * as well as LF, and Swift treats VT and FF as newlines too. */
+/* Counted subjects include NUL in their alphabet. JS and Swift also
+ * exclude CR from dot, and Swift treats VT and FF as newlines too.
+ * CF_RE_BYTES accepts embedded NUL in the pattern as well. */
 enum {
     CF_RE_JS = 1, CF_RE_SWIFT = 2,
-    CF_RE_START = 4, CF_RE_END = 8
+    CF_RE_START = 4, CF_RE_END = 8, CF_RE_BYTES = 16
 };
 
 typedef struct {
@@ -98,8 +98,8 @@ static inline int cf_re_byte(CfReParser *r, bool set[256]) {
     if (c == 'n') return '\n';
     if (c == 't') return '\t';
     if (c == 'r') return '\r';
-    if (strchr("dDwWsS", c)) {
-        for (int i = !(r->options & (CF_RE_JS | CF_RE_SWIFT)); i < 256; i++) {
+    if (c && strchr("dDwWsS", c)) {
+        for (int i = !(r->options & (CF_RE_JS | CF_RE_SWIFT | CF_RE_BYTES)); i < 256; i++) {
             bool digit = i >= '0' && i <= '9';
             bool hit = (c | 32) == 'd' ? digit :
                        (c | 32) == 'w' ? digit || cf_re_ascii_letter(i) || i == '_' :
@@ -154,7 +154,7 @@ static inline CfReSequence cf_re_position(CfReParser *r) {
         int c = cf_re_byte(r, set);
         if (c >= 0) set[c] = true;
     }
-    for (unsigned i = !(r->options & (CF_RE_JS | CF_RE_SWIFT)); i < 256; i++) {
+    for (unsigned i = !(r->options & (CF_RE_JS | CF_RE_SWIFT | CF_RE_BYTES)); i < 256; i++) {
         bool hit = set[i] || (r->fold && cf_re_ascii_letter(i) && set[i ^ 32]);
         if (hit != invert) r->bytes[i] |= bit;
     }
@@ -176,10 +176,10 @@ static inline CfReSequence cf_re_choices(CfReParser *r, unsigned depth, bool anc
                 if (r->p == r->end) { r->error = "unclosed group"; break; }
                 r->p++;
             } else {
-                if (strchr("^$*+?{}", *r->p)) { r->error = "unexpected anchor or quantifier"; break; }
+                if (*r->p && strchr("^$*+?{}", *r->p)) { r->error = "unexpected anchor or quantifier"; break; }
                 a = cf_re_position(r);
             }
-            if (r->p < r->end && strchr("*+?", *r->p)) {
+            if (r->p < r->end && *r->p && strchr("*+?", *r->p)) {
                 int q = *r->p++;
                 if (q != '?') cf_re_link(r, a.last, a.first);
                 if (q != '+') a.min_len = 0;
@@ -217,7 +217,7 @@ static inline void cf_re_pack_shift(CfReShift *out, const CfReParser *r, CfReSeq
             if (!bit) return;
             uint64_t next = r->follow[__builtin_ctzll(atom)];
             if (next && (next <= atom || (next & (next-1)) || (seq.last & atom))) return;
-            for (unsigned c = 1; c < 256; c++)
+            for (unsigned c = 0; c < 256; c++)
                 if (r->bytes[c] & atom) out->mask[c] |= bit;
             if (!next) ends |= bit;
             atom = next;
@@ -235,7 +235,7 @@ static inline const char *cf_re_compile_plan(CfReDfa *d, const char *pattern, si
                                              bool fold, unsigned options, CfReShift *shift) {
     const unsigned char *p = (const unsigned char *)pattern;
     CfReParser r = {.p = p, .end = p + len, .fold = fold, .options = options};
-    if (memchr(p, 0, len)) return "embedded NUL";
+    if (!(options & CF_RE_BYTES) && memchr(p, 0, len)) return "embedded NUL";
     bool anchored = len && *p == '^', end = false;
     if (anchored) r.p++;
     if (r.p < r.end && r.end[-1] == '$') {

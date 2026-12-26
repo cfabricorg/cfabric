@@ -395,7 +395,7 @@ def check(tmp):
     search = Path(tmp) / "grep"
     r = compiler("--exe", "-o", search, examples / "grep.pl")
     assert r.returncode == 0, r
-    r = compiler("--size-report", "--emit-only", examples / "grep.pl")
+    r = compiler("--size-report", "--emit-only", examples / "grep.pl", no_opt=True)  # Helpers can be inlined.
     for helper in ("entry_link", "read_block", "count_literal", "count_shift"):
         assert r.returncode == 0 and helper in r.stderr + r.stdout, (helper, r)
     count += 1
@@ -428,7 +428,7 @@ def check(tmp):
     count += 1
 
     # The binary probe covers exactly the first 8192 bytes. Later NULs
-    # terminate matching only for the current record. Do not lose the
+    # are ordinary input bytes, including in printed records. Do not lose the
     # prefix when a long record crosses multiple read blocks.
     corpus = Path(tmp) / "probe"
     corpus.mkdir()
@@ -441,7 +441,7 @@ def check(tmp):
     for cmd in (search, retained):
         r = subprocess.run([cmd, "--no-ignore", "-c", "(abc|def)", "."], cwd=corpus,
                            text=True, capture_output=True, timeout=10)
-        assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["long:2", "text:2"], r
+        assert r.returncode == 0 and sorted(r.stdout.splitlines()) == ["long:2", "text:3"], r
         count += 1
     for path in ("empty", "binary"):
         r = subprocess.run([search, "-c", "(", path], cwd=corpus, text=True, capture_output=True, timeout=10)
@@ -471,6 +471,49 @@ def check(tmp):
         print " short" unless defined(unpack("x5n",$buf));
         close $fh;
     ''', "6 6 66051 65280 short")
+
+    # Dynamic values compare, sort, hash and print the whole byte span.
+    spans = write(tmp, "spans.pl", r"""
+        my $a;
+        my $b;
+        read(STDIN, $a, 3);
+        read(STDIN, $b, 3);
+        my %h;
+        $h{$a} = 11;
+        $h{$b} = 22;
+        my @parts = ($a, $b);
+        print length($a), index($a, "b"), $h{$a}, $h{$b};
+        print "!" if $a ne $b && $a =~ /^a.b$/ && $a =~ /$a/ && $b !~ /$a/;
+        print join(":", sort @parts), $a . $b;
+    """)
+    streams(spans, "a\0ba\0a", "321122!a\0a:a\0ba\0ba\0a", "")
+    # Decode a literal too long for the DFA scratch space. An embedded NUL
+    # must also work in a nonliteral scalar pattern and a Shift-And mask.
+    binary_pattern = write(tmp, "binary_pattern.pl", r"""
+        my $pattern = <STDIN>;
+        chomp($pattern);
+        my @hits;
+        while (my $s = <STDIN>) { if ($s =~ /$pattern/) { push @hits, $s; } }
+        print join("", @hits);
+    """)
+    prefix = "x" * 33000 + "\0"
+    streams(binary_pattern, prefix + "\\.\n" + prefix + "!\n" + prefix + ".", prefix + ".", "")
+    for pat in ("a\0[bc]", "(a\0b|a\0c)"):
+        streams(binary_pattern, pat + "\na\0b\na\0d\nabc\na\0c", "a\0b\na\0c", "")
+
+    # A chomped view can share backing storage without changing an alias.
+    # Passing it to an OS API must terminate at its new length.
+    paths = write(tmp, "view_path.pl", r"""
+        my $name = <STDIN>;
+        my $copy = $name;
+        chomp($name);
+        open INPUT, "<", $name or die "open";
+        my $line = <INPUT>;
+        close INPUT;
+        print $copy, $line;
+    """)
+    filename = write(tmp, "path with spaces", "a\0b\n")
+    streams(paths, filename + "\n", filename + "\na\0b\n", "")
 
     # Native threads run ordinary named subs, including non-search work.
     run("thread_values", r"""
@@ -593,7 +636,7 @@ def check(tmp):
         while (my $s = <STDIN>) { if ($s =~ /a\.b/) { $n++; } }
         print $n;
     """)
-    streams(literal_count, "a.ba.b\nx\0a.b\na.b\0x\na.\nb\na.b", "3", "")
+    streams(literal_count, "a.ba.b\nx\0a.b\na.b\0x\na.\nb\na.b", "4", "")
     streams(literal_count, "a.ba.b\n" + "x" * 65528 + "a.b\na.b", "3", "")
     constant_count = write(tmp, "constant_count.pl", r"""
         my $n = 1;
