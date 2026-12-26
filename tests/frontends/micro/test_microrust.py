@@ -992,6 +992,16 @@ def test_tier12_13_drop_labels_macros():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! def {
+            ($($name:ident: add($v:expr);)*) => (
+                $( fn $name() -> i32 { $v } )*
+            );
+        }
+        def! { a: add(10); b: add(32); }
+        macro_rules! sum { ($($v:ident),+) => { 0 $( + $v() )+ }; }
+        fn main() -> i32 { sum!(a, b) - 42 }
+    """)
+    run_rs("""
         macro_rules! op {
             (minus, $n:expr) => { 40 - $n };
             (plus, $n:expr) => { 40 + $n };
