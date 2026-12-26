@@ -69,11 +69,20 @@ Markdown, GNU Info, JSON and the terminal browser, or the
 
 ## Package tool (`cfpkg`)
 
-CFabric includes `cfpkg`, a standalone zero-dependency C99 package/build tool for
-cfabric packages (Rust and Python frontends):
+Build CFabric itself with the standalone C99 package tool and a host compiler.
 
 ```sh
-make cfpkg
+cc -std=c99 -O2 tools/cfpkg/*.c -o cfpkg
+./cfpkg build -j
+./cfpkg run -- --version
+```
+
+The [native C guide](docs/cfpkg-native.md) covers generated files, tasks,
+cross-compilation and installation. The rebuilt tools are in
+`target/host/dev/bin`. Use that directory for CFabric package commands.
+
+```sh
+export PATH="$PWD/target/host/dev/bin:$PATH"
 ./cfpkg new demo && cd demo
 ../cfpkg new --lang python py_demo
 ../cfpkg run

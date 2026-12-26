@@ -8,7 +8,7 @@ dependency inspection, source archives, and binary installation.
 Build it standalone:
 
 ```sh
-make cfpkg
+cc -std=c99 -O2 tools/cfpkg/*.c -o cfpkg
 ./cfpkg --version
 ```
 
@@ -130,6 +130,9 @@ Key rules:
 
 ## Native libraries with pkg-config
 
+For the system compiler, see [native C builds](cfpkg-native.md). The following
+section covers the default CFabric compiler.
+
 List system libraries in the package that uses them. For example, a C
 executable can request both zlib and SQLite with the following manifest.
 
@@ -226,15 +229,16 @@ binary named by the manifest, and `cfpkg clean` cleans the toolchain output.
 CFabric-specific build options such as `--release`, `--check`, tests, and
 `cfpkg install` are not supported by these external toolchains.
 
-The repository root uses `toolchain = "make"`, so the full compiler can be
-built with:
+### Native C projects
+
+The repository root uses `toolchain = "cc"`. See the [native C guide](cfpkg-native.md)
+for parallel builds, source groups, incremental compilation, generated files,
+tasks, probes, cross-toolchains and staged installation.
 
 ```sh
-make cfpkg
-./cfpkg build
+./cfpkg build -j --compile-commands
 ./cfpkg run -- --version
-./cfpkg build --bin cfdoc
-./cfpkg run --bin cfdoc -- --help
+./cfpkg task docs
 ```
 
 ### Dependency features

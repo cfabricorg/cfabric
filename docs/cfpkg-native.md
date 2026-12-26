@@ -1,0 +1,204 @@
+# Native C builds with cfpkg
+
+Use `toolchain = "cc"` to compile a C project with the system compiler.
+The build graph runs directly in cfpkg. The default CFabric provider and the
+adapters for Make, CMake, Meson and configure remain available.
+
+## Build CFabric from a checkout
+
+On macOS or Linux, start with a C99 compiler, an archiver, a POSIX shell and
+sed. Run these commands at the repository root.
+
+```sh
+cc -std=c99 -O2 tools/cfpkg/*.c -o cfpkg
+./cfpkg build -j --compile-commands
+./cfpkg run -- --version
+./cfpkg tasks
+./cfpkg task docs
+./cfpkg test -j4
+```
+
+The [root manifest](../cfabric.toml) and [compiler settings](../tools/cfpkg/compiler.toml)
+build `cfabric`, `cfpkg`, `cfdoc`, and static and shared versions of libcfabric.
+Binaries go in `target/host/dev/bin` and libraries in `target/host/dev/lib`.
+The docs task writes `target/host/dev/docs/index.html`. The test task needs
+Python 3 and runs the cfpkg suites. The Makefile still provides the full
+compiler test matrix, benchmarks, demos and specialized build variants.
+
+## Declare targets
+
+```toml
+[package]
+name = "demo"
+version = "1.0.0"
+language = "c"
+toolchain = "cc"
+
+[build]
+includes = ["include"]
+flags = ["-std=c99", "-Wall"]
+
+[lib]
+name = "math"
+type = ["static", "shared"]
+sources = ["src/**/*.c"]
+exclude = ["src/main.c"]
+
+[[bin]]
+name = "demo"
+path = "src/main.c"
+links = ["math"]
+
+[file."src/main.c"]
+flags = ["-Wextra"]
+
+[profile.release]
+flags = ["-O3", "-DNDEBUG"]
+
+[profile.asan]
+flags = ["-g", "-fsanitize=address"]
+ldflags = ["-fsanitize=address"]
+```
+
+- `sources` accepts package-relative paths, shell globs and recursive `**/`.
+  Spell generated sources out explicitly because globbing precedes generation.
+  With no sources or groups, the target uses `path`, defaulting to
+  `src/main.c` or `src/lib.c`. Set `path` to identify the entry point for metadata.
+- Share source lists using `[group.core]` with `sources` and `exclude`, then
+  add `groups = ["core"]` to each consumer. Identical compile commands share
+  objects. Use `[[lib]]` for several libraries. The default type is static.
+- `links` names local libraries. Executables prefer a static archive and fall
+  back to a shared library in the sibling lib directory. `libs` names system
+  libraries, such as `["m"]`. Put linker options in `ldflags`.
+- `[package]`, `[build]` and individual targets accept
+  `pkg-config = ["zlib >= 1.2"]`. The cc provider queries the external
+  `pkg-config` executable, overridable with `PKG_CONFIG`. It passes the
+  resulting flags as compiler and linker arguments. CFabric's own provider
+  uses its built-in reader instead.
+- Native cc builds work within one project. Use local targets and source
+  groups for this graph. Workspace selection, package path dependencies,
+  watch mode and Cargo features belong to the CFabric provider.
+
+## Build and inspect
+
+| Command | Effect |
+| --- | --- |
+| `cfpkg build -j8` | Run up to eight jobs. Bare `-j` uses the CPU count. |
+| `cfpkg build --bin demo` | Build only demo and its prerequisites. |
+| `cfpkg build --lib` | Build the library targets. |
+| `cfpkg check` | Compile objects and skip final linking. |
+| `cfpkg run --bin demo -- one two` | Build and run with two arguments. |
+| `cfpkg build --release` | Select `[profile.release]`. Use `--profile asan` for a custom profile. |
+| `cfpkg build --dry-run` | Print pending commands without creating outputs. Package flag discovery still runs. |
+| `cfpkg build --explain` | Report missing files, changed inputs or commands, and rebuilt prerequisites. |
+| `cfpkg build --compile-commands` | Write the selected compile actions to `compile_commands.json` in the project root. |
+| `cfpkg clean` | Remove the selected `target/<target>/<profile>` directory. Generated files elsewhere remain. |
+
+The scheduler checks the selected graph for missing inputs and cycles before
+launching jobs. A failed job prevents new launches. Already running jobs finish.
+The cache tracks arguments, executable identity and file metadata including
+nanosecond modification times. Compiler `-MMD` files track user headers.
+Use `clean` after changing implicit compiler inputs such as a system SDK.
+
+## Generate files and run tasks
+
+```toml
+[[rule]]
+name = "version-header"
+inputs = ["VERSION"]
+tracks = ["tools/version.sh"]
+outputs = ["target/generated/version.h"]
+command = "sh tools/version.sh {input} > {output}"
+
+[file."src/main.c"]
+generated = ["target/generated/version.h"]
+
+[task.test]
+depends = ["build"]
+command = "{out}/bin/demo --self-test"
+
+[task.verify]
+depends = ["test", "version-header"]
+```
+
+Add `target/generated` to `build.includes` if the source includes
+`"version.h"`. Set `build.generated` for prerequisites of every object.
+Inputs matching another rule's output create edges automatically.
+Use `tracks` for extra files that affect a command without appearing in
+`{inputs}`. A rule must produce every declared output.
+
+Manifest commands execute under `/bin/sh -ec` from the package root. Build
+only trusted projects. The placeholders `{input}`, `{output}`, `{inputs}` and
+`{outputs}` expand to shell-quoted paths. `{out}` is the current profile
+directory. Tasks without outputs run once per invocation when selected.
+Use `cfpkg tasks` to list them, `cfpkg task verify` to run a task and
+`cfpkg test` as shorthand for the test task. Dependencies can name tasks,
+rules, binaries, `build`, `lib`, `static:math` or `shared:math`.
+
+## Configure the compiler
+
+Place `include = ["settings.toml"]` before the first table to load a
+fragment. Paths are relative to the project root. Tables merge recursively
+and arrays append in file order. Duplicate scalar keys, nested includes
+and package declarations in fragments are rejected.
+
+```toml
+[vars]
+TRACE = "0"
+
+[build]
+defines = ["TRACE=${TRACE}"]
+
+[platform.linux]
+libs = ["dl"]
+shared-ldflags = ["-Wl,-Bsymbolic"]
+
+[arch.x86_64]
+flags = ["-msse2"]
+
+[toolchain.linux-arm64]
+cc = "aarch64-linux-gnu-gcc"
+ar = "aarch64-linux-gnu-ar"
+os = "linux"
+arch = "aarch64"
+
+[probe.HAVE_COS]
+headers = ["math.h"]
+function = "cos"
+libs = ["m"]
+```
+
+Try `TRACE=1 cfpkg build --target linux-arm64` with that toolchain installed.
+Environment values override declared string defaults and are available to
+shell recipes. Rebuild generated outputs explicitly if a recipe relies on
+environment values outside its declared inputs. Use `CC`, `AR`, `CPPFLAGS`,
+`CFLAGS` and `LDFLAGS` for command-line overrides. Compile settings accumulate
+from build, platform, architecture, toolchain, profile and target, with file
+flags last. Supply matching link flags when the compiler driver needs them.
+
+Probes compile and link a temporary program without executing it. Each
+probe defines its name as 1 on success or 0 on failure. Omit `function`
+to check headers or libraries alone. Dry runs skip probes.
+
+## Install and uninstall
+
+```toml
+[install]
+prefix = "/usr/local"
+bins = ["demo"]
+libs = ["math"]
+headers = ["include/*.h"]
+pkg-config = true
+description = "Demo math library"
+```
+
+```sh
+cfpkg install --release --prefix /usr --destdir stage
+cfpkg uninstall --prefix /usr --destdir stage
+```
+
+The command-line settings override `PREFIX` and `DESTDIR`. Without explicit
+lists, all declared binaries and library formats are installed. Headers use
+their basename in `include/`. The optional `lib/pkgconfig/<package>.pc`
+contains the final prefix without the staging root. Uninstall checks the
+receipt in `share/cfpkg/` and refuses to remove modified files.
