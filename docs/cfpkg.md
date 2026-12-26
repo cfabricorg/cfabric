@@ -163,6 +163,7 @@ to installed packages take effect. External toolchains manage their own flags.
 | `cfpkg build [options]` | Build binaries or a standalone library |
 | `cfpkg run [options] [-- args...]` | Build and run a binary |
 | `cfpkg check [options]` | Type-check targets without emitting artifacts |
+| [`cfpkg fmt [options] [paths...]`](#formatting) | Format source files or check their formatting |
 | `cfpkg test [options]` | Run `#[test]` functions across targets |
 | `cfpkg clean` | Remove the workspace/package `target/` directory |
 | `cfpkg tree [options]` | Print the resolved dependency tree |
@@ -284,6 +285,97 @@ tasks, probes, cross-toolchains and staged installation.
 ./cfpkg run -- --version
 ./cfpkg task docs
 ```
+
+### Formatting
+
+Format a single file with no project configuration. The first command previews
+the result, the second writes it, and the third checks it without writing.
+
+```sh
+cfpkg fmt --no-config --style radare2 --stdout file.c
+cfpkg fmt --no-config --style radare2 --indent tabs file.c
+cfpkg fmt --no-config --style radare2 --check file.c
+cfpkg fmt --no-config --lang c --indent 2 - < file.c
+```
+
+By default, `cfpkg fmt` updates changed files in place using a temporary file
+and rename. `--check` lists files needing changes and exits 1 if any differ.
+Use `--stdout` with a single file or `--lang LANGUAGE -` with stdin.
+`--list-languages` lists the registered languages and file extensions.
+`--lang` overrides detection for explicit files and filters directory scans.
+
+With no paths, formatting starts at the project root. With one path, configuration
+discovery starts there. With multiple paths or stdin it starts in the current
+directory. The nearest directory containing `cfpkg-fmt.toml` or `cfabric.toml`
+wins, with the standalone file taking priority in the same directory.
+`--config PATH` chooses a file explicitly. `--no-config` bypasses discovery and
+requires explicit input. Directory scans skip symlinks, hidden entries and
+common dependency and build directories. Exclusion globs with a slash match
+project-relative paths. Other globs match individual names. Explicit files
+bypass the exclusions.
+
+Both TOML files use the same sections. Use `indent = "tabs"` for hard tabs or
+`indent = 4` for four spaces. A language section overrides the global setting,
+and `--indent tabs` or `--indent N` overrides both. Space counts range from 1
+to 16. The alternative `indent-width` takes 0 for tabs.
+
+```toml
+[fmt]
+indent = 4
+exclude = ["generated", "src/tables/*.c"]
+
+[fmt.c]
+style = "radare2"
+indent = "tabs"
+space-before-calls = true
+space-before-definitions = false
+space-before-prototypes = false
+space-before-controls = true
+indent-cases = false
+space-before-ternary = false
+space-after-ternary = true
+column-limit = 140
+
+[fmt.ts]
+indent = 2
+space-after-comma = true
+```
+
+The built-in C formatter classifies tokens before laying out code. The
+`radare2` preset (alias `r2`) formats `int f(int x)`, `f (x)`, and `x? a: b`
+and aligns case labels with their switch. `--style` selects a C preset
+(`default` or `radare2`) before individual rule overrides. No external
+formatter is required. C rules can also be set in the following groups.
+
+| Area | Additional options |
+| :--- | :--- |
+| Layout | `braces-on-new-line`, `indent-labels`, `spaces-in-initializers`, `continuation-indent` and `condition-indent` (0–8 levels). A column limit of 0 disables wrapping. |
+| Declarations | `space-before-pointer`, `space-after-pointer`, `space-around-member-declarators`, `space-before-attributed-prototypes` |
+| Expressions | `space-after-casts`, `space-after-sign-before-parens`, `space-after-multiply-before-parens`, `preserve-header-expressions` |
+| Macros | `format-macro-bodies`, `preserve-macro-calls`. Spliced definitions, stringification and token pasting are preserved. |
+
+Other frontends use conservative lexical formatting. They preserve line
+boundaries and support `trim-trailing-whitespace`, `space-after-comma` and
+`space-around-assignment` per language. Indentation uses brace depth or
+existing nesting levels. Fixed-column Dynamo and Fortran keep their leading
+columns. Some embedded text forms cause the formatter to preserve the file
+apart from its final newline.
+
+For language-specific parsing and layout, configure a formatter command and
+run `cfpkg fmt --external` in a trusted project.
+
+```toml
+[fmt.rust]
+command = ["rustfmt", "--emit", "stdout"]
+
+[fmt.go]
+command = ["gofmt"]
+```
+
+Each command receives one file on stdin and returns formatted source on
+stdout. Arguments are passed directly without shell expansion. The command
+controls its own indentation. A failed command, binary output or empty output
+for a nonempty file leaves that file unchanged.
 
 ### Inspect package features
 
