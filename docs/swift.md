@@ -762,7 +762,7 @@ S2 additions:
   and class initializers) and to protocol requirements and default
   implementations: each parameter receives a private bounded copy at entry
   and returns travel through the aggregate return buffer and are copied into
-  per-call-site storage. Actor methods remain Int-only; string tuples and
+  per-call-site storage. String tuples and
   optionals remain diagnosed, while stored fields and protocol properties are
   added by S10a/S10b below.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
@@ -900,7 +900,9 @@ S2 additions:
   (`let (a, b) = ...`) and assignment destructuring to existing variables
   (`(a, b) = pair(...)`, `(a, b) = (b, a)`, nested patterns, `_` wildcards).
   The right-hand side is evaluated before any destination slot is written, so
-  swaps work.
+  swaps work. Tuple elements may have labels in types and literals.
+  A result declared as `(red: Int, green: Int, blue: Int)` can return three
+  positional values. Both `.red` and `.0` access the first element.
 - function signatures are collected before bodies, so a function can be
   called before its definition and mutually recursive functions work natively
   (for example `even`/`odd`). Self-recursive and mutually recursive functions

@@ -1291,6 +1291,27 @@ print(Paths.directory.path)
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
 
 
+def check_tuple_labels():
+    source = """struct Tint {
+    let n: Int
+    var rgb: (red: Int, green: Int, blue: Int) { (n, n + 1, n + 2) }
+}
+var color = Tint(n: 40).rgb
+print(color.red, color.1, color.blue)
+color.0 = 7
+color.green = 8
+print(color)
+let pair = (x: 2, y: 3)
+print(pair.y, pair.0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "40 41 42\n(red: 7, green: 8, blue: 42)\n3 2\n", (r.stdout, r.stderr)
+    for invalid in ("let v = (x: 1, x: 2)", "let v: (x: Int, y: Int) = (a: 1, b: 2)",
+                    "let a = (x: 1, y: 2); let b = (1, 2); print(b.x)"):
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "swift:" in r.stderr, r.stderr
+
+
 def check_callback_defaults():
     if sys.platform != "darwin":
         return
@@ -3093,6 +3114,7 @@ def run_fast_tier(s2_cases):
     check_function_capacity()
     check_type_capacity()
     check_static_getters()
+    check_tuple_labels()
     check_callback_defaults()
     check_task_handles()
     check_task_locals()

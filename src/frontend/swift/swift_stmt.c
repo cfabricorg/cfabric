@@ -1118,9 +1118,7 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
         sw_next(&p->lex);
         if (sw_is_struct(p, v.type)) {
             SwStruct *sd = &p->structs[p->types[v.type].ref];
-            int fi = -1;
-            for (int i = 0; i < sd->nfields; i++)
-                if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
+            int fi = sw_struct_field_index(sd, field);
             if (fi < 0)
                 sw_die(line, "struct '%s' has no field '%s'", sd->name, field);
             if (sd->private_set[fi] && p->type_scope != sd->type_id)
@@ -1591,9 +1589,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         cur_type = ac->fields[fi].type;
                     } else if (sw_is_struct(p, cur_type)) {
                         SwStruct *sd = &p->structs[p->types[cur_type].ref];
-                        int fi = -1;
-                        for (int j = 0; j < sd->nfields; j++)
-                            if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
+                        int fi = sw_struct_field_index(sd, path[i]);
                         if (fi < 0)
                             sw_die(path_line, "struct '%s' has no field '%s'",
                                    sd->name, path[i]);
@@ -1634,9 +1630,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                         }
                     } else if (sw_is_struct(p, cur_type)) {
                         SwStruct *sd = &p->structs[p->types[cur_type].ref];
-                        int fi = -1;
-                        for (int j = 0; j < sd->nfields; j++)
-                            if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
+                        int fi = sw_struct_field_index(sd, path[i]);
                         if (fi < 0)
                             sw_die(path_line, "struct '%s' has no field '%s'",
                                    sd->name, path[i]);
@@ -1671,9 +1665,7 @@ static void sw_statement(SwiftParser *p, int implicit_return) {
                 if (!sw_is_struct(p, cur_type))
                     sw_die(path_line, "field assignment on a non-aggregate value");
                 SwStruct *sd = &p->structs[p->types[cur_type].ref];
-                int fi = -1;
-                for (int j = 0; j < sd->nfields; j++)
-                    if (!strcmp(sd->fields[j].name, path[i])) { fi = j; break; }
+                int fi = sw_struct_field_index(sd, path[i]);
                 if (fi < 0)
                     sw_die(path_line, "struct '%s' has no field '%s'", sd->name, path[i]);
                 if (sd->private_set[fi] && p->type_scope != sd->type_id)

@@ -859,7 +859,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line) {
         }
         for (int i = 0; i < sd->nfields; i++) {
             if (i > 0) sw_print_text(p, ", ");
-            if (!sd->is_tuple) {
+            if (!sd->is_tuple || sw_is_id_start(sd->fields[i].name[0])) {
                 char label[96];
                 snprintf(label, sizeof(label), "%s: ", sd->fields[i].name);
                 sw_print_text(p, label);

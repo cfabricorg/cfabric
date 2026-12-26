@@ -517,6 +517,19 @@ SwVal sw_convert(SwiftParser *p, SwVal v, int want, int line) {
     if (v.type == SW_TYPE_INVALID)
         sw_die(line, "invalid initializer");
     if (v.type == want) return v;
+    if (wt->kind == SW_T_STRUCT && sw_is_struct(p, v.type)) {
+        SwStruct *from = &p->structs[p->types[v.type].ref], *to = &p->structs[wt->ref];
+        if (from->is_tuple && to->is_tuple && from->nfields == to->nfields) {
+            for (int i = 0; i < to->nfields; i++) {
+                const char *a = from->fields[i].name, *b = to->fields[i].name;
+                if (from->fields[i].type != to->fields[i].type ||
+                    (sw_is_id_start(a[0]) && sw_is_id_start(b[0]) && strcmp(a, b)))
+                    sw_die(line, "tuple element type or label mismatch");
+            }
+            v.type = want;
+            return v;
+        }
+    }
     if (wt->kind == SW_T_ANY) {
         if (!sw_any_payload(p, v.type) || v.n != sw_type_nvals(p, v.type))
             sw_die(line, "unsupported conversion to Any");
@@ -702,7 +715,33 @@ int sw_accept_sym(SwiftParser *p, const char *text) {
 
 
 
-int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
+int sw_struct_field_index(const SwStruct *sd, const char *name) {
+    for (int i = 0; i < sd->nfields; i++) {
+        if (!strcmp(sd->fields[i].name, name)) return i;
+        if (sd->is_tuple && name[0] >= '0' && name[0] <= '9') {
+            char position[16];
+            snprintf(position, sizeof(position), "%d", i);
+            if (!strcmp(position, name)) return i;
+        }
+    }
+    return -1;
+}
+
+void sw_tuple_label(SwiftParser *p, char labels[][48], int index) {
+    snprintf(labels[index], 48, "%d", index);
+    if (p->lex.t.kind != SW_ID) return;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ":")) return;
+    if (strlen(p->lex.t.text) >= 48) sw_die(p->lex.t.line, "tuple label too long");
+    for (int i = 0; i < index; i++)
+        if (!strcmp(labels[i], p->lex.t.text)) sw_die(p->lex.t.line, "duplicate tuple label");
+    strcpy(labels[index], p->lex.t.text);
+    p->lex = look;
+    sw_next(&p->lex);
+}
+
+int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line) {
     if (n < 1 || n > SW_MAX_FIELDS)
         sw_die(line, "tuple arity out of range");
     for (int i = 0; i < n; i++) {
@@ -716,7 +755,7 @@ int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
         if (!sd->is_tuple || sd->nfields != n) continue;
         int same = 1;
         for (int j = 0; j < n; j++)
-            if (sd->fields[j].type != types[j]) { same = 0; break; }
+            if (sd->fields[j].type != types[j] || strcmp(sd->fields[j].name, labels[j])) { same = 0; break; }
         if (same) return sd->type_id;
     }
     if (p->struct_count == SW_MAX_STRUCTS)
@@ -729,7 +768,7 @@ int sw_tuple_type(SwiftParser *p, const int *types, int n, int line) {
     sd->type_id = sw_type_intern(p, SW_T_STRUCT, idx, 0);
     int off = 0;
     for (int i = 0; i < n; i++) {
-        snprintf(sd->fields[i].name, sizeof(sd->fields[0].name), "%d", i);
+        snprintf(sd->fields[i].name, sizeof(sd->fields[i].name), "%s", labels[i]);
         sd->fields[i].type = types[i];
         sd->field_off[i] = off;
         off += sw_type_nvals(p, types[i]);
@@ -796,14 +835,18 @@ int sw_parse_base_type(SwiftParser *p) {
     } else if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
         sw_next(&p->lex);
         int parts[SW_MAX_FIELDS];
+        char labels[SW_MAX_FIELDS][48];
         int n = 0;
         if (!sw_accept_sym(p, ")")) {
             do {
                 if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
+                sw_tuple_label(p, labels, n);
                 parts[n++] = sw_parse_type(p);
             } while (sw_accept_sym(p, ","));
             sw_expect_sym(p, ")");
         }
+        if (n == 1 && sw_is_id_start(labels[0][0]))
+            sw_die(line, "a labeled tuple needs multiple elements");
         int async = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async");
         if (async) sw_next(&p->lex);
         int throwing = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws");
@@ -830,7 +873,7 @@ int sw_parse_base_type(SwiftParser *p) {
                     if (sw_is_param(p, parts[i]))
                         sw_die(line, "tuple with a generic type parameter is not in the S8a subset");
             }
-            t = sw_tuple_type(p, parts, n, line);
+            t = sw_tuple_type(p, parts, labels, n, line);
         }
     } else {
         if (p->lex.t.kind != SW_ID)

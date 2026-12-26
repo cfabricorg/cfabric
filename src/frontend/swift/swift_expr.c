@@ -1865,6 +1865,8 @@ SwVal sw_primary(SwiftParser *p) {
         return sw_array_literal(p, -1);
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
         sw_next(&p->lex);
+        char labels[SW_MAX_FIELDS][48];
+        sw_tuple_label(p, labels, 0);
         SwVal first = sw_expr(p, 1);
         if (sw_accept_sym(p, ",")) {
             SwVal parts[SW_MAX_FIELDS];
@@ -1873,6 +1875,7 @@ SwVal sw_primary(SwiftParser *p) {
             for (;;) {
                 if (n == SW_MAX_FIELDS) sw_die(line, "tuple has too many elements");
                 if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")) break;
+                sw_tuple_label(p, labels, n);
                 parts[n++] = sw_expr(p, 1);
                 if (!sw_accept_sym(p, ",")) break;
             }
@@ -1883,7 +1886,7 @@ SwVal sw_primary(SwiftParser *p) {
                     sw_die(line, "cannot infer a tuple element type from 'nil'");
                 tps[i] = parts[i].type;
             }
-            int tt = sw_tuple_type(p, tps, n, line);
+            int tt = sw_tuple_type(p, tps, labels, n, line);
             SwStruct *sd = &p->structs[p->types[tt].ref];
             SwVal out;
             memset(&out, 0, sizeof(out));
@@ -1899,6 +1902,7 @@ SwVal sw_primary(SwiftParser *p) {
             }
             return out;
         }
+        if (labels[0][0] != '0') sw_die(line, "a labeled tuple needs multiple elements");
         sw_expect_sym(p, ")");
         return first;
     }
@@ -2904,9 +2908,7 @@ SwVal sw_postfix(SwiftParser *p) {
         if (!sw_is_struct(p, v.type))
             sw_die(line, "member access on a non-struct value");
         SwStruct *sd = &p->structs[p->types[v.type].ref];
-        int fi = -1;
-        for (int i = 0; i < sd->nfields; i++)
-            if (!strcmp(sd->fields[i].name, field)) { fi = i; break; }
+        int fi = sw_struct_field_index(sd, field);
         if (fi >= 0 && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))) {
             v = sw_struct_field(p, v, fi);
             continue;
