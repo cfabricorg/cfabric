@@ -585,8 +585,10 @@ static bool needs_native_link(int argc, char **argv, bool *compile_only, bool *l
 static const char *g_rust_crate_graph = NULL;
 static const char *g_rust_cfg_specs[64];
 static size_t g_rust_cfg_count = 0;
-static int g_rust_test_mode = 0;
 #endif
+static int g_rust_test_mode = 0;
+static int g_py_test_mode = 0;
+static int g_py_hybrid_mode = 0;
 static int g_py_build_ext = 0;
 static const char *g_py_ext_export = NULL;
 static const char *g_safe_roots[64];
@@ -595,8 +597,6 @@ static bool g_grow_buffers_explicit = false;
 
 #if CF_FRONTEND_PYTHON
 static const char *g_py_pkg_graph = NULL;
-static int g_py_test_mode = 0;
-static int g_py_hybrid_mode = 0;
 static int g_py_jit_threshold = 10;
 static int g_py_jit_all = 0;
 static int g_py_jit_stats = 0;
@@ -673,6 +673,7 @@ static int64_t cfabric_py_jit_compile_cb(const char *src, const char *fn_name,
 
 #if CF_FRONTEND_PYTHON || CF_FRONTEND_C || CF_FRONTEND_VALA || CF_FRONTEND_TS || \
     CF_FRONTEND_TYPED_FORTH || CF_FRONTEND_RUST || CF_FRONTEND_V || CF_FRONTEND_FAB || CF_FRONTEND_HOLYC
+#define CF_HAS_PY_EXT_BUILDER 1
 /* ---- Python extension module builder (--py-build-ext) ---------------------
  * Emits a standalone Stable-ABI CPython extension from any CFabric frontend
  * that lowers functions to plain scalar C-ABI cores. The wrapper shim is
@@ -2109,6 +2110,26 @@ static int internal_host_link_objects(int kind, void *const *objects, int count,
     }
 }
 
+static uint32_t core_runtime_groups_for_lang(CfLanguage lang) {
+    if (lang == CF_LANG_TS) return 1u << CF_RT_GROUP_TS;
+#if CF_FRONTEND_PYTHON
+    if (lang == CF_LANG_PYTHON) {
+        extern uint32_t g_cf_py_core_groups;
+        return g_cf_py_core_groups;
+    }
+#endif
+#if CF_LEGACY_MICRO
+    if (lang == CF_LANG_WRENNATIVE) {
+        extern uint32_t g_cf_wren_core_groups;
+        return g_cf_wren_core_groups ? g_cf_wren_core_groups
+            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
+               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
+               (1u << CF_RT_GROUP_IC) | (1u << CF_RT_GROUP_WREN));
+    }
+#endif
+    return 0;
+}
+
 /* Select the CORE source for a frontend-owned runtime group. TypeScript and
  * Wren-native link their runtime groups explicitly; C programs still scan
  * their source for cfrt_* capability mentions. */
@@ -2120,18 +2141,9 @@ static char *core_runtime_text(const char *input, const char *source_text, CfLan
 #endif
         return cf_rt_core_groups_text(g);
     }
-    if (lang == CF_LANG_PYTHON) {
-        extern uint32_t g_cf_py_core_groups;
-        if (!g_cf_py_core_groups) return NULL;
-        return cf_rt_core_groups_text(g_cf_py_core_groups);
-    }
-    if (lang == CF_LANG_WRENNATIVE) {
-        extern uint32_t g_cf_wren_core_groups;
-        uint32_t groups = g_cf_wren_core_groups ? g_cf_wren_core_groups
-            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
-               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
-               (1u << CF_RT_GROUP_IC) | (1u << CF_RT_GROUP_WREN));
-        return cf_rt_core_groups_text(groups);
+    if (lang == CF_LANG_PYTHON || lang == CF_LANG_WRENNATIVE) {
+        uint32_t groups = core_runtime_groups_for_lang(lang);
+        return groups ? cf_rt_core_groups_text(groups) : NULL;
     }
     const char *source = source_text;
     if (!source && !(g_cf.cli_flags & CLI_INLINE_CODE)) source = cf_load_source(input);
@@ -2158,22 +2170,6 @@ static char *core_runtime_symbols_text(uint32_t groups, bool all_externs) {
     char *unit = nnames ? cf_rt_core_symbols_groups_text(groups, names, nnames) : NULL;
     free(names);
     return unit;
-}
-
-static uint32_t core_runtime_groups_for_lang(CfLanguage lang) {
-    if (lang == CF_LANG_TS) return 1u << CF_RT_GROUP_TS;
-    if (lang == CF_LANG_PYTHON) {
-        extern uint32_t g_cf_py_core_groups;
-        return g_cf_py_core_groups;
-    }
-    if (lang == CF_LANG_WRENNATIVE) {
-        extern uint32_t g_cf_wren_core_groups;
-        return g_cf_wren_core_groups ? g_cf_wren_core_groups
-            : ((1u << CF_RT_GROUP_GC) | (1u << CF_RT_GROUP_FIBER) |
-               (1u << CF_RT_GROUP_MAP) | (1u << CF_RT_GROUP_STR) |
-               (1u << CF_RT_GROUP_IC) | (1u << CF_RT_GROUP_WREN));
-    }
-    return 0;
 }
 
 static int capture_core_object(const char *input, const char *source_text,
@@ -4689,7 +4685,11 @@ static int run_cli(int argc, char **argv) {
     }
 
     if (g_py_build_ext) {
+#ifdef CF_HAS_PY_EXT_BUILDER
         return cfabric_py_build_ext(input_arg, out_path, input_language(input_arg));
+#else
+        cf_die(0, "--build-py-ext requires a frontend with scalar exports");
+#endif
     }
 #if CF_FRONTEND_PYTHON
     if (g_py_hybrid_mode) {
