@@ -28,7 +28,7 @@ typedef struct {
 } CoffReloc;
 
 typedef struct {
-    const char *name;
+    char name[24];
     uint8_t *data;
     uint32_t size, characteristics, symbol;
     uint32_t raw_offset, reloc_offset;
@@ -126,9 +126,12 @@ static uint32_t add_section(CoffObject *obj, const char *name, uint8_t *data,
         cf_die(0, "too many COFF sections");
     uint32_t id = obj->section_count++;
     CoffSection *section = &obj->sections[id];
-    *section = (CoffSection){.name = name, .data = data, .size = size,
-                             .characteristics = characteristics};
-    section->symbol = add_symbol(obj, name, 0, (uint16_t)(id + 1), 0, 3, 1);
+    *section = (CoffSection){.data = data, .size = size, .characteristics = characteristics};
+    if (characteristics & COFF_COMDAT)
+        snprintf(section->name, sizeof(section->name), "%s$%u", name, id);
+    else
+        snprintf(section->name, sizeof(section->name), "%s", name);
+    section->symbol = add_symbol(obj, section->name, 0, (uint16_t)(id + 1), 0, 3, 1);
     return id;
 }
 
@@ -219,7 +222,13 @@ static void write_object(CoffObject *obj, const char *path) {
     for (uint32_t i = 0; i < obj->section_count; i++) {
         const CoffSection *section = &obj->sections[i];
         uint8_t bytes[40] = {0};
-        memcpy(bytes, section->name, strlen(section->name));
+        if (strlen(section->name) <= 8) {
+            memcpy(bytes, section->name, strlen(section->name));
+        } else {
+            uint32_t name = string_table_offset(section->name);
+            if (name > 9999999) cf_die(0, "COFF section name offset too large");
+            snprintf((char *)bytes, 9, "/%u", name);
+        }
         put32(bytes + 16, section->size);
         put32(bytes + 20, section->raw_offset);
         put32(bytes + 24, section->reloc_offset);
@@ -271,6 +280,12 @@ static void write_object(CoffObject *obj, const char *path) {
     if (fclose(out) || !ok) cf_die(0, "cannot finish '%s'", path);
 }
 
+static int compare_functions(const void *a, const void *b) {
+    uint32_t x = g_cf.cores[*(const uint32_t *)a].jit_offset;
+    uint32_t y = g_cf.cores[*(const uint32_t *)b].jit_offset;
+    return (x > y) - (x < y);
+}
+
 int cf_coff_x64_write(const char *path) {
     string_table_reset();
     bool split = (g_cf.cli_flags & CLI_GC_FUNCTIONS) && g_cf.core_count &&
@@ -303,7 +318,11 @@ int cf_coff_x64_write(const char *path) {
     if (!defined) cf_die(0, "cannot allocate COFF function index");
     uint32_t ndefined = 0;
     for (uint32_t id = 0; id < g_cf.core_count; id++)
-        if (g_cf.cores[id].is_defined) defined[ndefined++] = id;
+        if (g_cf.cores[id].is_defined && g_cf.cores[id].jit_offset != UINT32_MAX) {
+            if (g_cf.cores[id].jit_offset > text_size) cf_die(0, "COFF function outside text");
+            defined[ndefined++] = id;
+        }
+    qsort(defined, ndefined, sizeof(*defined), compare_functions);
     if (split && ndefined) obj.sections[COFF_TEXT].size = g_cf.cores[defined[0]].jit_offset;
     for (uint32_t i = 0; i < ndefined; i++) {
         uint32_t id = defined[i];
@@ -328,6 +347,8 @@ int cf_coff_x64_write(const char *path) {
         uint32_t section = COFF_DATA, offset = var->data_off;
         if (split && var->byte_size) {
             uint32_t align = var->alignment ? var->alignment : cf_type_align(var->type);
+            if (offset > data_size || var->byte_size > data_size - offset)
+                cf_die(0, "COFF global outside data");
             section = add_section(&obj, ".data", data + offset, var->byte_size,
                                   data_flags | coff_alignment(align) | COFF_COMDAT);
             globals[global_count++] = (CoffRange){offset, var->byte_size, section};
