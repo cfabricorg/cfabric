@@ -4516,16 +4516,16 @@ int main(int argc, char **argv) {
         }
         if (file_linker)
             return file_linker((const char *const *)link_inputs, link_count, out_path, shared);
-        if (cf_target_windows() && g_cf.target_arch == ARCH_ARM64 &&
-            !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-            !(g_cf.par_threads > 0 && !g_cf.par_unroll))
-            return cf_arm64_link_pe_files((const char *const *)link_inputs, link_count,
-                                          out_path, shared);
-        if (cf_target_windows() && g_cf.target_arch == ARCH_X86 &&
-            !(g_cf.cli_flags & CLI_GC_FUNCTIONS) &&
-            !(g_cf.par_threads > 0 && !g_cf.par_unroll))
-            return cf_x86_link_pe_files((const char *const *)link_inputs, link_count,
-                                        out_path, shared);
+        if (cf_target_windows() && g_cf.target_arch != ARCH_X64) {
+            if (g_cf.par_threads > 0 && !g_cf.par_unroll)
+                cf_die(0, "parallel Windows links require x86-64");
+            if (g_cf.target_arch == ARCH_ARM64)
+                return cf_arm64_link_pe_files((const char *const *)link_inputs, link_count,
+                                              out_path, shared);
+            if (g_cf.target_arch == ARCH_X86)
+                return cf_x86_link_pe_files((const char *const *)link_inputs, link_count,
+                                            out_path, shared);
+        }
         return run_link(link_inputs, link_count, argc, argv,
                         prog_arg_start < argc ? prog_arg_start : argc, out_path, shared);
     }
