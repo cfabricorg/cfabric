@@ -3678,6 +3678,12 @@ static const CfRtCapEntry s_caps[CF_RT_CAP_COUNT] = {
         .summary = "Regex: search returning offset or -1 (CORE)", .verilog_ok = false,
         .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RE,
     },
+    [CF_RT_CAP_RE_TEST] = {
+        .name = "cfrt_re_test", .ret_base = TY_U64,
+        .param_base = { TY_VOID, TY_VOID, TY_VOID, TY_VOID }, .param_ptr = { 1, 1, 1, 1 }, .nparams = 4,
+        .summary = "Regex: boolean test with a precomputed byte DFA (CORE)", .verilog_ok = false,
+        .kind = CF_RT_KIND_CORE, .group = CF_RT_GROUP_RE,
+    },
     [CF_RT_CAP_JSON_QUOTE] = {
         .name = "cfrt_json_quote", .ret_base = TY_VOID, .ret_ptr = 1,
         .param_base = { TY_VOID }, .param_ptr = { 1 }, .nparams = 1,

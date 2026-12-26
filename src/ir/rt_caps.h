@@ -247,6 +247,7 @@ typedef enum {
     CF_RT_CAP_SHA256_HEX,
     CF_RT_CAP_RE_MATCH,      /* reusable compact regex matcher */
     CF_RT_CAP_RE_SEARCH,
+    CF_RT_CAP_RE_TEST,
     CF_RT_CAP_JSON_QUOTE,    /* reusable JSON helpers */
     CF_RT_CAP_JSON_GET_STR,
     CF_RT_CAP_JSON_GET_I64,

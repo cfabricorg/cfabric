@@ -437,6 +437,42 @@ print(min(7, 3))
 print(max(7, 3))
 print(sum([1, 2, 3, 4, 5]))
 """),
+    ("boolean_regex", r"""
+import re
+pattern = re.compile("(error|warning):\\s+\\w+")
+def scan():
+    print(pattern.search("line 10 warning: done"))
+    print(pattern.search("line 10 info: done"))
+scan()
+print(re.match("id=\\d+$", "id=32"))
+print(re.match("id=\\d+$", "xid=32"))
+print(re.match("id=\\d+$", "id=32\n"))
+print(re.match("a*", ""))
+print(re.compile("^ab$").search("abc"))
+print(re.compile("^ab$").search("ab"))
+print(re.compile("ab$").search("aab"))
+print(re.compile("a*bc").search("zzbc"))
+print(re.search("(error|warning):", "a warning:"))
+# The compiled candidate at a control-flow join can differ from the live one.
+if 0:
+    pattern = re.compile("info")
+print(pattern.search("error: code"))
+for k in range(2):
+    print(pattern.search("error: code"))
+    pattern = re.compile("info")
+p = "b" + "c"
+rx = re.compile(p)
+print(re.match(p, "abc"))
+print(rx.search("abc"))
+# CORE-specific syntax, including escaped literals and counted repeats.
+print(re.compile("a|b").search("b"))
+print(re.compile("[\\d]").search("d"))
+print(re.compile("\\D").search("x"))
+print(re.compile("a{2,3}").search("aa"))
+print(re.compile("a{2,3}").search("a"))
+print(re.match("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnop",
+               "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnop"))
+"""),
     ("re_json_with_kwargs", r"""
 import re
 import json
@@ -475,8 +511,18 @@ def run_case(name, code, tmpdir):
 
     ref = subprocess.run([PYTHON, src], capture_output=True, text=True)
     jit = subprocess.run([CFABRIC, src], capture_output=True, text=True)
-    if name == "re_json_with_kwargs":
-        expected = 'True\nFalse\n6\n4\n"hi"\ncfabric\n2026\n7\n9\nwith ok\n'
+    if name in ("re_json_with_kwargs", "boolean_regex"):
+        expected = ('True\nFalse\n6\n4\n"hi"\ncfabric\n2026\n7\n9\nwith ok\n'
+                    if name == "re_json_with_kwargs" else
+                    'True\nFalse\nTrue\nFalse\nFalse\nTrue\nFalse\nTrue\nTrue\nTrue\n2\n'
+                    'True\nTrue\nFalse\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\n')
+        if name == "boolean_regex":
+            obj = exe + ".o"
+            subprocess.run([CFABRIC, "-c", "-o", obj, src], check=True)
+            with open(obj, "rb") as f:
+                symbols = f.read()
+            for fn in (b"cfrt_re_test", b"cfrt_re_match", b"cfrt_re_search"):
+                assert fn in symbols, f"missing regex path {fn!r}"
         if jit.returncode != 0 or jit.stdout != expected:
             print(f"FAIL [jit] {name}: expected={expected!r} got=({jit.returncode},{jit.stdout!r})")
             return False

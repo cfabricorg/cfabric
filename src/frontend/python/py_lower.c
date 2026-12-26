@@ -2,6 +2,7 @@
 #include "cfabric_ir.h"
 #include "cf_str.h"
 #include "frontend/diag.h"
+#include "frontend/re_dfa.h"
 #include "ir/rt_caps.h"
 #include <math.h>
 
@@ -298,11 +299,19 @@ typedef struct {
     uint32_t global_off; /* data arena offset storing CfObjClass* */
 } PyClassEntry;
 
+typedef struct PyRegex {
+    struct PyRegex *next;
+    const PyExpr *literal;
+    uint32_t source, table;
+    bool match;
+} PyRegex;
+
 typedef struct {
     PyModule *mod;
     char *name;
     uint32_t global_off;
     PyValKind kind;
+    PyRegex *regex;
 } PyGlobalEntry;
 
 typedef struct {
@@ -311,6 +320,7 @@ typedef struct {
     PyValKind kind;
     bool is_cell;          /* local slot holds CfObjCell* */
     int env_capture_idx;   /* >= 0 if loaded from closure __env slot */
+    PyRegex *regex;
 } PyLocal;
 
 typedef struct {
@@ -335,6 +345,7 @@ typedef struct {
     size_t class_cap;
     PyGlobalEntry globals[128];
     size_t global_count;
+    PyRegex *regexes;
     PyLocal locals[256];
     size_t local_count;
     PyLoopCtx loops[32];
@@ -960,6 +971,7 @@ static PyLocal *get_or_add_local(Lower *l, const char *name, PyValKind kind) {
     loc->kind = kind;
     loc->is_cell = false;
     loc->env_capture_idx = -1;
+    loc->regex = NULL;
     return loc;
 }
 
@@ -975,6 +987,7 @@ static uint16_t read_local_val(Lower *l, PyLocal *loc) {
 }
 
 static void write_local_val(Lower *l, PyLocal *loc, uint16_t val) {
+    loc->regex = NULL;
     if (loc->is_cell) {
         uint16_t cell = emit_node(OP_FFLOP_RD, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
         (void)call_ext_2(l, "cfrt_cell_set", cell, val);
@@ -984,6 +997,82 @@ static void write_local_val(Lower *l, PyLocal *loc, uint16_t val) {
         uint16_t w = emit_node(OP_FFLOP_WR, fl, 0, val, WIRE_NONE, WIRE_NONE, (int32_t)loc->slot);
         if (loc->kind == PYV_FLOAT) cf_ir_set_node_bits(w, 64, false);
     }
+}
+
+/* CORE has a smaller grammar than the byte DFA. In particular it only
+ * splits alternatives inside groups, treats backslashes literally inside
+ * classes, and copies a group's continuation into a 256-byte buffer. */
+static bool core_regex_subset(const char *p, size_t n) {
+    if (n > 253 || memchr(p, 0, n)) return false;
+    unsigned depth = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '\\') {
+            if (++i == n || strchr("DSWnrt", p[i])) return false;
+        } else if (p[i] == '[') {
+            if (++i < n && p[i] == '^') i++;
+            if (i == n || p[i] == ']') return false;
+            while (i < n && p[i] != ']') {
+                if (p[i++] == '\\') return false;
+            }
+        } else if (p[i] == '(') {
+            if (p[i+1] == '?') return false;
+            depth++;
+        } else if (p[i] == ')') {
+            if (!depth || (i+1 < n && strchr("*+?", p[i+1]))) return false;
+            depth--;
+        } else if (p[i] == '|' && !depth) return false;
+    }
+    return true; /* cf_re_compile validates the remaining syntax. */
+}
+
+static PyRegex *regex_plan(Lower *l, const PyExpr *literal, bool match) {
+    if (literal->kind != PY_EXPR_STR || literal->int_val) return NULL;
+    const char *p = literal->str_val;
+    size_t n = literal->str_len;
+    if (!core_regex_subset(p, n)) return NULL;
+    for (PyRegex *r = l->regexes; r; r = r->next)
+        if (r->match == match && !strcmp(r->literal->str_val, p)) return r;
+    char anchored[256];
+    if (match && *p != '^') {
+        anchored[0] = '^';
+        memcpy(anchored + 1, p, n);
+        n++;
+        p = anchored;
+    }
+    CfReDfa d;
+    if (cf_re_compile(&d, p, n, false)) return NULL;
+    PyRegex *r = malloc(sizeof(*r));
+    if (!r) cf_micro_diag_error_at(literal->line, literal->col, "python: out of memory");
+    /* Byte encoding shared with cfrt_re_test. No alignment or endian requirements. */
+    uint32_t rows = d.count * d.width;
+    uint32_t off = cf_reserve_literal(3 + 256 + rows);
+    uint8_t *table = (uint8_t *)g_cf.str_pool + off;
+    table[0] = d.initial;
+    table[1] = d.end;
+    table[2] = d.width - 1;
+    memcpy(table + 3, d.classes, 256);
+    memcpy(table + 3 + 256, d.next, rows);
+    *r = (PyRegex){l->regexes, literal, cf_store_literal(literal->str_val, literal->str_len + 1), off, match};
+    l->regexes = r;
+    return r;
+}
+
+static PyRegex *compiled_regex(Lower *l, const PyModule *m, const PyExpr *call) {
+    if (!call || call->kind != PY_EXPR_CALL || call->arg_count != 1 ||
+        call->a->kind != PY_EXPR_ATTR || strcmp(call->a->name, "compile") ||
+        call->a->a->kind != PY_EXPR_IDENT || !is_mod_alias_for(m, call->a->a->name, "re"))
+        return NULL;
+    return regex_plan(l, call->args[0], false);
+}
+
+static uint16_t regex_address(uint32_t offset) {
+    return emit_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)offset);
+}
+
+static PyVal regex_test(Lower *l, PyRegex *r, uint16_t pattern, uint16_t subject) {
+    uint16_t expected = regex_address(r->source);
+    uint16_t args[] = {regex_address(r->table), subject, expected, r->match ? expected : pattern};
+    return (PyVal){call_ext_n(l, "cfrt_re_test", 4, args), PYV_BOOL};
 }
 
 static PyFnEntry *find_method_entry(const Lower *l, int class_idx, const char *name) {
@@ -2645,13 +2734,19 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
         }
         if (e->a->kind == PY_EXPR_ATTR && e->a->a && e->a->a->kind == PY_EXPR_IDENT &&
             is_mod_alias_for(l->mod, e->a->a->name, "re")) {
-            if (!strcmp(e->a->name, "compile") && e->arg_count >= 1)
+            if (!strcmp(e->a->name, "compile") && e->arg_count >= 1) {
+                PyRegex *r = compiled_regex(l, l->mod, e);
+                if (r) return (PyVal){regex_address(r->source), PYV_STR};
                 return lower_expr(l, e->args[0]);
+            }
             if (e->arg_count == 2) {
-                if (!strcmp(e->a->name, "match"))
+                if (!strcmp(e->a->name, "match")) {
+                    PyRegex *r = regex_plan(l, e->args[0], true);
+                    if (r) return regex_test(l, r, WIRE_NONE, lower_expr(l, e->args[1]).wire);
                     return (PyVal){call_ext_2(l, "cfrt_re_match",
                                               lower_expr(l, e->args[0]).wire,
                                               lower_expr(l, e->args[1]).wire), PYV_BOOL};
+                }
                 if (!strcmp(e->a->name, "search"))
                     return (PyVal){call_ext_2(l, "cfrt_re_search",
                                               lower_expr(l, e->args[0]).wire,
@@ -2803,7 +2898,16 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
                                               lower_expr(l, e->args[0]).wire,
                                               lower_expr(l, e->args[1]).wire), PYV_STR};
                 if (!strcmp(mn, "search") && e->arg_count == 1) {
-                    uint16_t idx = call_ext_2(l, "cfrt_re_search", recv.wire, lower_expr(l, e->args[0]).wire);
+                    const PyExpr *base = e->a->a;
+                    PyRegex *r = compiled_regex(l, l->mod, base);
+                    if (base->kind == PY_EXPR_IDENT) {
+                        PyLocal *loc = find_local(l, base->name);
+                        PyGlobalEntry *gl = find_global(l, l->mod, base->name);
+                        r = loc ? loc->regex : gl ? gl->regex : NULL;
+                    }
+                    uint16_t subject = lower_expr(l, e->args[0]).wire;
+                    if (r) return regex_test(l, r, recv.wire, subject);
+                    uint16_t idx = call_ext_2(l, "cfrt_re_search", recv.wire, subject);
                     return (PyVal){emit_cmp_op(PY_TOK_GE, idx, emit_i64(0)), PYV_BOOL};
                 }
             }
@@ -2977,6 +3081,7 @@ static void lower_stmt(Lower *l, const PyStmt *s) {
         }
         PyLocal *loc = get_or_add_local(l, s->name, v.kind);
         write_local_val(l, loc, v.wire);
+        loc->regex = compiled_regex(l, l->mod, s->expr);
         if (!l->cur_fn && l->mod && v.kind != PYV_FLOAT) {
             PyGlobalEntry *gl = find_global(l, l->mod, s->name);
             if (gl) {
@@ -3417,7 +3522,8 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                              !strcmp(s->expr->a->a->name, "re") &&
                              !strcmp(s->expr->a->name, "compile")) gk = PYV_STR;
                 }
-                (void)get_or_add_global(&l, m, s->name, gk);
+                PyGlobalEntry *gl = get_or_add_global(&l, m, s->name, gk);
+                if (gl) gl->regex = compiled_regex(&l, m, s->expr);
             } else if (s->kind == PY_STMT_CLASS) {
                 if (l.class_count == l.class_cap) {
                     l.class_cap = l.class_cap ? l.class_cap * 2 : 16;
@@ -3686,7 +3792,7 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
                         pat = (PyVal){emit_str_addr(clean, clen), PYV_STR};
                         free(clean);
                     } else {
-                        pat = lower_expr(&l, st->expr->args[0]);
+                        pat = lower_expr(&l, st->expr);
                     }
                     PyGlobalEntry *gl = find_global(&l, m, st->name);
                     if (gl) {
@@ -3785,5 +3891,10 @@ void py_lower_program(PyProgram *prog, const char *path, int64_t start_ns) {
 
     free(l.fns);
     free(l.classes);
+    while (l.regexes) {
+        PyRegex *next = l.regexes->next;
+        free(l.regexes);
+        l.regexes = next;
+    }
     cf_codegen(start_ns, parsed, cf_now_ns());
 }
