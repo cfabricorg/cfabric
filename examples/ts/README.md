@@ -560,7 +560,7 @@ tsc --strict --noEmit --module esnext --moduleResolution bundler \
 ## Upstream compatibility tests
 
 Run `make test-ts` for the local frontend suite. To compare real programs
-under both the JIT and standalone native execution, pass one or both local
+under both the JIT and standalone native execution, pass one or more local
 source directories to the upstream runner.
 
 ```sh
@@ -585,3 +585,8 @@ Use `--macho ../macho-ts` with checkout `ecb6092` and its Node type
 declarations installed. The runner replaces the Vitest and assert imports
 with a synchronous adapter and executes the original parser checks against
 the bundled binary fixture. The fixture is read as data.
+
+Use `--which ../node_modules/which` with `which@2.0.2` and its dependency
+`isexe@2.0.0` installed. On macOS, the runner compares the original CLI's
+exit status, stdout and stderr with Node for ten cases, including PATH
+lookup, option handling, missing commands and mixed success and failure.

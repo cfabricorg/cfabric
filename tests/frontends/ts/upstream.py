@@ -180,12 +180,33 @@ def macho(work, repo):
     print("macho-ts passed the upstream binary fixture test")
 
 
+def which(work, package):
+    source = package / "bin/node-which"
+    exe = work / "node-which"
+    run(COMPILER, "--lang=ts", "--exe", "-o", exe, source, cwd=work)
+    missing = work / "not-installed"
+    cases = [(), ("sh",), ("/bin/sh",), ("-s", "sh"), ("-a", "sh"),
+             ("--", "sh"), ("-z",), (missing,), (missing, "sh"), ("sh", missing)]
+    for args in cases:
+        def invoke(*command):
+            result = subprocess.run([*command, *args], cwd=work, timeout=30, capture_output=True)
+            return result.returncode, result.stdout, result.stderr
+
+        expected = invoke("node", source)
+        for command in [(COMPILER, "--lang=ts", source), (exe,)]:
+            actual = invoke(*command)
+            if actual != expected:
+                raise RuntimeError(f"{command} {args} expected {expected!r}, got {actual!r}")
+    print(f"which passed {len(cases)} CLI cases")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--utfmt", type=Path, help="utfmt checkout with ts/main.ts")
     parser.add_argument("--stable", type=Path, help="fast-json-stable-stringify 2.1.0 package")
     parser.add_argument("--env-replace", type=Path, help="@pnpm/config.env-replace 1.1.0 package")
     parser.add_argument("--macho", type=Path, help="macho-ts checkout with Node type declarations")
+    parser.add_argument("--which", type=Path, help="which 2.0.2 with isexe installed")
     args = parser.parse_args()
     if not any(vars(args).values()):
         parser.error("select at least one upstream checkout")
@@ -199,6 +220,8 @@ def main():
             env_replace(work, args.env_replace.resolve())
         if args.macho:
             macho(work, args.macho.resolve())
+        if args.which:
+            which(work, args.which.resolve())
 
 
 if __name__ == "__main__":
