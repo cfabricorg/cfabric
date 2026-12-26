@@ -16,6 +16,9 @@ cfabric-x64
 libcfabric.dylib
 libcfabric-x64.dylib
 libcfabric.so
+/libcfabric.so.[0-9]*
+/libcfabric.[0-9]*.dylib
+/libcfabric-x64.[0-9]*.dylib
 examples/c/*.bin
 examples/c/*.elf
 examples/c/*.ppm

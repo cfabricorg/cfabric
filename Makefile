@@ -188,24 +188,35 @@ CFPKG_HEADERS   := tools/cfpkg/native.h tools/cfpkg/graph.h \
                    tools/cfpkg/import_requirements.h src/lsp/json.h
 CFPKG_SELFTEST  := build/cfpkg_selftest
 
+# Keep the loader ABI independent of the release patch and minor version.
+# Match [lib].soversion in cfabric.toml.
+LIB_SOVERSION := 1
+LIB_VERSION := $(firstword $(subst +, ,$(subst -, ,$(CFABRIC_VERSION))))
 ifeq ($(UNAME_S),Darwin)
+    LIB_REAL       := libcfabric.$(LIB_VERSION).dylib
+    LIB_ABI        := libcfabric.$(LIB_SOVERSION).dylib
+    DYLIB_VERSIONS := -compatibility_version $(LIB_SOVERSION) -current_version $(LIB_VERSION)
     LIB_TARGET     := libcfabric.dylib
     LDFLAGS        :=
-    LIB_LDFLAGS    := -dynamiclib -install_name @rpath/libcfabric.dylib
+    LIB_LDFLAGS    := -dynamiclib -install_name @rpath/$(LIB_ABI) $(DYLIB_VERSIONS)
     # On Apple Silicon, also support building an x86-64 slice testable under Rosetta 2
     X64_CFLAGS     := $(CFLAGS) -arch x86_64
     X64_CLI_OBJS   := $(call wren_obj_path_x64,$(CLI_SRCS))
     X64_LIB_OBJS   := $(call wren_obj_path_x64,$(LIB_SRCS))
     X64_TARGET     := cfabric-x64
     X64_LIB_TARGET := libcfabric-x64.dylib
+    X64_LIB_REAL   := libcfabric-x64.$(LIB_VERSION).dylib
+    X64_LIB_ABI    := libcfabric-x64.$(LIB_SOVERSION).dylib
 else
     LIB_TARGET     := libcfabric.so
+    LIB_REAL       := $(LIB_TARGET).$(LIB_VERSION)
+    LIB_ABI        := $(LIB_TARGET).$(LIB_SOVERSION)
     CFLAGS         += -fPIC -D_GNU_SOURCE
     # Keep libm/libdl as NEEDED even though the compiler itself only reaches
     # them through dlsym: with GNU ld's default --as-needed they were dropped,
     # so a gcc-built cfabric could not resolve sin/cos/... at JIT time.
     LDFLAGS        := -Wl,--no-as-needed -ldl -lm
-    LIB_LDFLAGS    := -shared -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
+    LIB_LDFLAGS    := -shared -Wl,-soname,$(LIB_ABI) -Wl,-Bsymbolic -Wl,--no-as-needed -ldl -lm
 endif
 
 .PHONY: all lib x64 clean test test-rust test-gpu test-par test-portable test-c-testsuite test-compiler-test-suite test-vala test-v test-v-upstream test-ts test-tforth test-py-ext test-checked check asan size fuzz install uninstall test-jvm test-llvm test-jvm-diff bench-jvm test-fifo test-sched test-fpga-hls test-lisp test-lean test-miniperl test-holyc test-holyc-upstream test-swift test-swift-rtl test-swift-synth test-swift-all test-micro-q2 test-dynamo test-micro-malformed test-rtl-budgets test-cfpkg \
@@ -318,7 +329,13 @@ build/doc/view.inc: src/doc/reader.js src/doc/view.js
 $(TARGET): $(CLI_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(CLI_OBJS) $(LDFLAGS)
 
-$(LIB_TARGET): $(LIB_OBJS)
+$(LIB_TARGET): $(LIB_ABI)
+	ln -sfn $(LIB_ABI) $@
+
+$(LIB_ABI): $(LIB_REAL)
+	ln -sfn $(LIB_REAL) $@
+
+$(LIB_REAL): $(LIB_OBJS) VERSION Makefile
 	$(CC) $(CFLAGS) $(LIB_LDFLAGS) -o $@ $(LIB_OBJS)
 
 ifeq ($(UNAME_S),Darwin)
@@ -342,8 +359,14 @@ endif
 $(X64_TARGET): $(X64_CLI_OBJS)
 	$(CC) $(X64_CFLAGS) -o $@ $(X64_CLI_OBJS) $(LDFLAGS)
 
-$(X64_LIB_TARGET): $(X64_LIB_OBJS)
-	$(CC) $(X64_CFLAGS) -dynamiclib -install_name @rpath/$(X64_LIB_TARGET) -o $@ $(X64_LIB_OBJS)
+$(X64_LIB_TARGET): $(X64_LIB_ABI)
+	ln -sfn $(X64_LIB_ABI) $@
+
+$(X64_LIB_ABI): $(X64_LIB_REAL)
+	ln -sfn $(X64_LIB_REAL) $@
+
+$(X64_LIB_REAL): $(X64_LIB_OBJS) VERSION Makefile
+	$(CC) $(X64_CFLAGS) -dynamiclib -install_name @rpath/$(X64_LIB_ABI) $(DYLIB_VERSIONS) -o $@ $(X64_LIB_OBJS)
 
 x64: $(X64_TARGET) $(X64_LIB_TARGET)
 else
@@ -1383,6 +1406,7 @@ demo-juggler-ham: tigr_cocoa
 
 clean:
 	rm -rf build build_x64 $(TARGET) $(LIB_TARGET) $(CFPKG_TARGET) cfdoc cfabric-x64 libcfabric-x64.dylib \
+	       $(LIB_REAL) $(LIB_ABI) $(X64_LIB_REAL) $(X64_LIB_ABI) \
 	       tigr_sdl tigr_cocoa doom_mac \
 	       tigr_demo.ppm juggler.ppm prog.wasm doom_frame.ppm cf_hosted_surface.tmp
 
@@ -1461,7 +1485,9 @@ install: all install-cfdoc
 	$(INSTALL) -m 644 include/cfabric.h $(DESTDIR)$(PREFIX)/include/cfabric.h
 	$(INSTALL) -m 644 include/cfabric-ts.h $(DESTDIR)$(PREFIX)/include/cfabric-ts.h
 	$(INSTALL) -m 644 include/cfabric-native.d.ts $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts
-	$(INSTALL) -m 644 $(LIB_TARGET) $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET)
+	$(INSTALL) -m 644 $(LIB_REAL) $(DESTDIR)$(PREFIX)/lib/$(LIB_REAL)
+	ln -sfn $(LIB_REAL) $(DESTDIR)$(PREFIX)/lib/$(LIB_ABI)
+	ln -sfn $(LIB_ABI) $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET)
 ifneq ($(TS_RUNTIME),)
 endif
 	@printf 'prefix=%s\nexec_prefix=$${prefix}\nlibdir=$${exec_prefix}/lib\nincludedir=$${prefix}/include\n\nName: cfabric\nDescription: CFabric C99 compiler and embeddable micro-JIT\nVersion: %s\nLibs: -L$${libdir} -lcfabric\nCflags: -I$${includedir}\n' \
@@ -1475,4 +1501,6 @@ uninstall:
 	      $(DESTDIR)$(PREFIX)/include/cfabric-ts.h \
 	      $(DESTDIR)$(PREFIX)/include/cfabric-native.d.ts \
 	      $(DESTDIR)$(PREFIX)/lib/$(LIB_TARGET) \
+	      $(DESTDIR)$(PREFIX)/lib/$(LIB_ABI) \
+	      $(DESTDIR)$(PREFIX)/lib/$(LIB_REAL) \
 	      $(DESTDIR)$(PREFIX)/lib/pkgconfig/cfabric.pc
