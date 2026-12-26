@@ -425,7 +425,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
     if (self.lv_off < 0 || self.lv_off + self_n > SW_MAX_WIRES)
         sw_die(line, "mutating method receiver is out of bounds");
     uint16_t buf = sw_call_raw(p, m->core, flat, nf, line);
-    uint8_t aux = sw_mem_aux_i64();
+    uint8_t aux = MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT;
     for (int j = 0; j < self_n; j++) {
         uint16_t updated = sw_node(OP_MEM_LD, FLAG_PURE, aux, buf, WIRE_NONE,
                                    WIRE_NONE, j * 8);

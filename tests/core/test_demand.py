@@ -85,7 +85,29 @@ int main(void) {
 """, "5 21 13\n")
 
 
+PAIR = """struct Pair { var x: Int; var y: Int }
+func write(_ pair: inout Pair, _ n: Int) -> Int {
+    pair.x = n * 13
+    pair.y = n * 17
+    return n * 19
+}
+var first = Pair(x: 0, y: 0)
+write(&first, 2)
+print(first.x)
+"""
+
+
+def test_outputs():
+    before, after = compare(PAIR, "26\n", "swift")
+    assert before.count("MUL ") == 3 and after.count("MUL ") == 1, (before, after)
+    assert after.count("MEM_LD ") == 1
+    assert after.count("MEM_ST ") < before.count("MEM_ST ")
+    _, dead = compare(PAIR.replace("print(first.x)", "print(7)"), "7\n", "swift")
+    assert "core=write" not in dead
+
+
 if __name__ == "__main__":
     test_slots()
     test_calls()
+    test_outputs()
     print("Demand tests passed")

@@ -2094,7 +2094,9 @@ static void pass_dce(uint32_t start, uint32_t end) {
             s_dce_wr_next[i]  = s_dce_wr_head[n->imm];
             s_dce_wr_head[n->imm] = i;
         }
-        if (is_side_effect_root(n->op) || cf_mem_is_volatile(n)) {
+        bool result_read = n->op == OP_MEM_LD && (n->aux & MEM_AUX_RESULT) &&
+                           !(n->aux & MEM_AUX_VOLATILE);
+        if (is_side_effect_root(n->op) || (cf_mem_is_volatile(n) && !result_read)) {
             n->flags |= FLAG_LIVE;
             s_dce_stack[sp++] = i;
         }
@@ -2762,6 +2764,7 @@ const CfScratch cf_scratch_opt[] = {
     CF_SCRATCH_ENTRY(s_dce_wr_next),
     CF_SCRATCH_ENTRY(s_dce_stack),
     CF_SCRATCH_ENTRY(s_demand),
+    CF_SCRATCH_ENTRY(s_call_outputs),
     CF_SCRATCH_ENTRY(g_cf_node_heat),
     CF_SCRATCH_ENTRY(s_inl_buf),
     CF_SCRATCH_ENTRY(s_caller_map),

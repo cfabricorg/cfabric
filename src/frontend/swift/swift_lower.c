@@ -204,7 +204,7 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
     if (nret > 1 || nborrow > 0) {
         r.n = nret;
         sw_ensure_retbuf(p);
-        uint8_t aux = sw_mem_aux_i64();
+        uint8_t aux = MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT;
         for (int i = 0; i < nret; i++)
             r.w[i] = sw_node(OP_MEM_LD, FLAG_PURE, aux, call, WIRE_NONE,
                              WIRE_NONE, (int32_t)(i * 8));

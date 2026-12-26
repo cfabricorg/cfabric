@@ -72,10 +72,22 @@ static bool demand_slots(IPCore *core, uint64_t *incoming) {
 
 typedef struct {
     uint64_t incoming[CF_PARAM_WORDS];
-    bool local, removable, result_used;
+    uint64_t outputs;
+    bool local, removable;
 } CoreDemand;
 
 static CF_SCRATCH(CoreDemand, s_demand, MAX_CORES);
+static CF_SCRATCH(uint64_t, s_call_outputs, MAX_NODES);
+
+/* An unrecognized use (including exporting the buffer pointer) demands
+ * every word. Only explicit result transfers participate, never arbitrary
+ * writes through a pointer that might have aliases. */
+static uint64_t demand_word(const Node *n) {
+    if (n->aux != (MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT) ||
+        n->in1 != WIRE_NONE || (unsigned)n->imm >= 64 * 8 || (n->imm & 7))
+        return UINT64_MAX;
+    return UINT64_C(1) << (n->imm / 8);
+}
 
 /* Only a closed set of direct callers can establish that a result is dead. */
 static bool demand_local(uint32_t c) {
@@ -98,6 +110,7 @@ static bool demand_removable(const IPCore *core) {
         if (n->flags & FLAG_DEAD) continue;
         unsigned op = n->op;
         if (op == OP_RET) returned = true;
+        else if (op == OP_MEM_ST && demand_word(n) != UINT64_MAX) continue;
         else if (op == OP_LABEL || is_opt_branch(op)) continue;
         else if (op == OP_FFLOP_RD || op == OP_FFLOP_WR || op == OP_GLOB_ADDR ||
                    op == OP_STR_ADDR || op == OP_NOP || op == OP_CLZ) continue;
@@ -172,6 +185,7 @@ static void pass_demand(void) {
             d->removable = d->local && demand_removable(f);
         }
         if (!whole) break;
+        memset(s_call_outputs, 0, sizeof(*s_call_outputs) * g_cf.node_count);
         memset(s_dsp_uses, 0, sizeof(*s_dsp_uses) * g_cf.node_count);
         for (uint32_t c = 0; c < g_cf.core_count; c++) {
             const IPCore *f = &g_cf.cores[c];
@@ -180,15 +194,18 @@ static void pass_demand(void) {
                 const Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
                 if ((n->op == OP_CORE_TAIL || (n->op == OP_CORE_CALL && n->in2 != WIRE_NONE)) &&
-                    (uint32_t)n->imm < g_cf.core_count) s_demand[n->imm].result_used = true;
+                    (uint32_t)n->imm < g_cf.core_count) s_demand[n->imm].outputs = UINT64_MAX;
                 uint16_t inputs[] = {n->in0, n->in1, n->in2};
                 for (unsigned j = 0; j < 3; j++) {
                     uint16_t w = inputs[j];
                     if (w == WIRE_NONE) continue;
                     if (s_dsp_uses[w] < 2) s_dsp_uses[w]++;
                     const Node *src = &g_cf.nodes[w];
-                    if (src->op == OP_CORE_CALL && (uint32_t)src->imm < g_cf.core_count)
-                        s_demand[src->imm].result_used = true;
+                    if (src->op == OP_CORE_CALL && (uint32_t)src->imm < g_cf.core_count) {
+                        uint64_t mask = j == 0 && n->op == OP_MEM_LD ? demand_word(n) : UINT64_MAX;
+                        s_call_outputs[w] |= mask;
+                        s_demand[src->imm].outputs |= mask;
+                    }
                 }
             }
         }
@@ -200,7 +217,12 @@ static void pass_demand(void) {
                 Node *n = &g_cf.nodes[i];
                 if (n->flags & FLAG_DEAD) continue;
                 if (n->op == OP_CORE_CALL) dirty |= demand_call(f->start_node, i);
-                if (n->op == OP_RET && s_demand[c].local && !s_demand[c].result_used &&
+                if (n->op == OP_MEM_ST && s_demand[c].local && demand_word(n) != UINT64_MAX &&
+                    !(s_demand[c].outputs & demand_word(n))) {
+                    demand_drop(n);
+                    dirty = true;
+                }
+                if (n->op == OP_RET && s_demand[c].local && !s_demand[c].outputs &&
                     !n->aux && !(n->flags & FLAG_FLOAT))
                     dirty |= demand_zero(n->in0);
             }

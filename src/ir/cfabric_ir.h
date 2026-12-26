@@ -529,6 +529,10 @@ static inline uint8_t cf_mem_width(uint8_t kind) {
 #define MEM_AUX_KIND(aux)     ((aux) & 0x0F)
 #define MEM_AUX_SCALE(aux)    (((aux) >> 4) & 0x03)
 #define MEM_AUX_VOLATILE      0x40u
+/* Private transient result tuple. A callee writes aligned words and returns
+ * the base. Callers must consume them immediately through the call wire.
+ * Ordered like volatile memory, but unused result lanes can be discarded. */
+#define MEM_AUX_RESULT        0x80u
 
 /* Netlist Opcodes */
 enum NetOp {
@@ -727,7 +731,7 @@ static inline bool cf_op_is_inline_asm(uint8_t op) {
 enum PtrauthOperation { PTRAUTH_SIGN, PTRAUTH_AUTH, PTRAUTH_STRIP, PTRAUTH_SIGN_GENERIC };
 
 static inline bool cf_mem_is_volatile(const Node *node) {
-    return (node->op == OP_MEM_LD || node->op == OP_MEM_ST) && (node->aux & MEM_AUX_VOLATILE);
+    return (node->op == OP_MEM_LD || node->op == OP_MEM_ST) && (node->aux & (MEM_AUX_VOLATILE | MEM_AUX_RESULT));
 }
 
 /* ============================================================================

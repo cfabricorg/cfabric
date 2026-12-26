@@ -23,7 +23,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             for (int i = 0; i < ret_n; i++) v.w[i] = sw_const(0);
         }
         sw_ensure_retbuf(p);
-        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT);
         for (int i = 0; i < self_n; i++) {
             uint16_t base = sw_retbuf_addr(p);
             sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
@@ -91,7 +91,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
             v.n = nret;
             for (int i = 0; i < nret; i++) v.w[i] = sw_const(0);
         }
-        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_VOLATILE);
+        uint8_t aux = (uint8_t)(MEM_AUX(MEM_I64, 0) | MEM_AUX_RESULT);
         for (int i = 0; i < nret; i++) {
             uint16_t base = sw_retbuf_addr(p);
             sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE, v.w[i], (int32_t)(i * 8));
