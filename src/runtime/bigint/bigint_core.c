@@ -324,6 +324,8 @@ static CfBigInt *bi_floor(const CfBigInt *a, const CfBigInt *b, int mod) {
 
 long long cfrt_bigint_op(long long op, long long x, long long y) {
     if (op == 'B') return bi_real(x) ? bi_unpack(x)->real != 0.0 : x != 0;
+    if (op == 'P' && !bi_real(y) && (bi_handle(y) ? bi_unpack(y)->negative : y < 0))
+        return cfrt_bigint_box_float(pow(cfrt_bigint_float(x), cfrt_bigint_float(y)));
     if (op == 'T') return bi_real(x);
     if (op == 'I') return bi_real(x) ? cfrt_bigint_from_float(bi_unpack(x)->real) : x;
     if (bi_real(x) || bi_real(y)) {

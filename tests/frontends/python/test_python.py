@@ -12,6 +12,26 @@ CFPKG = os.path.join(ROOT, "cfpkg")
 PYTHON = sys.executable
 
 CASES = [
+    ("bi_power", """
+def power(n):
+    return 2 ** n
+n = -3
+print(power(n), pow(2, n), 2 ** n, 2 ** -n, power(n) + 1)
+print(isinstance(power(n), float), isinstance(power(-n), int))
+n = -80
+print(3 ** -n, pow(3,-n), int(3 ** -n) == 3 ** 80)
+x = 2
+x **= n
+print(x == 2 ** -80, x > 0)
+try:
+    print(0 ** n)
+except ZeroDivisionError:
+    print("zero")
+try:
+    print(x << 2)
+except TypeError:
+    print("type")
+"""),
     ("bi_aug_ratio", """
 a = 2 ** 80
 a /= 2

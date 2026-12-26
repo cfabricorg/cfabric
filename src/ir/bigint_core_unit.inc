@@ -724,6 +724,8 @@
 "\n"
 "long long cfrt_bigint_op(long long op, long long x, long long y) {\n"
 "    if (op == 'B') return bi_real(x) ? bi_unpack(x)->real != 0.0 : x != 0;\n"
+"    if (op == 'P' && !bi_real(y) && (bi_handle(y) ? bi_unpack(y)->negative : y < 0))\n"
+"        return cfrt_bigint_box_float(pow(cfrt_bigint_float(x), cfrt_bigint_float(y)));\n"
 "    if (op == 'T') return bi_real(x);\n"
 "    if (op == 'I') return bi_real(x) ? cfrt_bigint_from_float(bi_unpack(x)->real) : x;\n"
 "    if (bi_real(x) || bi_real(y)) {\n"

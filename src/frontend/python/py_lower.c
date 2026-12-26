@@ -1296,12 +1296,23 @@ static uint16_t integer_ratio(Lower *l, uint16_t a, uint16_t b) {
     return value;
 }
 
+static void require_bitwise_integers(Lower *l, uint16_t a, uint16_t b) {
+    uint16_t fa = call_ext_3(l, "cfrt_bigint_op", emit_i64('T'), a, emit_i64(0));
+    uint16_t fb = call_ext_3(l, "cfrt_bigint_op", emit_i64('T'), b, emit_i64(0));
+    uint32_t ok = cf_new_label(0);
+    uint16_t invalid = emit_node(OP_OR, FLAG_PURE, 0, fa, fb, WIRE_NONE, 0);
+    emit_node(OP_BRZ, 0, 0, invalid, WIRE_NONE, WIRE_NONE, ok);
+    python_error(l, "TypeError", "bitwise operations require integer operands");
+    emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+}
+
 static uint16_t integer_fallback(Lower *l, uint16_t slow, int code, uint16_t a, uint16_t b,
                                  uint16_t result, int comparison) {
     unsigned slot = new_slot(l->core);
     uint32_t done = cf_new_label(0);
     emit_node(OP_FFLOP_WR, 0, 0, result, WIRE_NONE, WIRE_NONE, slot);
     emit_node(OP_BRZ, 0, 0, slow, WIRE_NONE, WIRE_NONE, done);
+    if (code == '&' || code == '|' || code == '^') require_bitwise_integers(l, a, b);
     uint16_t wide = call_ext_3(l, "cfrt_bigint_op", emit_i64(code), a, b);
     if (comparison) wide = emit_cmp_op(comparison, wide, emit_i64(0));
     emit_node(OP_FFLOP_WR, 0, 0, wide, WIRE_NONE, WIRE_NONE, slot);
@@ -1329,17 +1340,23 @@ static uint16_t integer_op(Lower *l, int op, uint16_t a, uint16_t b, const PyExp
     case PY_TOK_CARET: code = '^'; native = OP_XOR; break;
     default: return emit_bin_op_rhs(op, a, b, rhs);
     }
+    if (code == 'L' || code == 'R') require_bitwise_integers(l, a, b);
     if (!native && !(rhs && rhs->kind == PY_EXPR_INT && rhs->int_val > 0)) {
         bool division = code == '/' || code == '%';
         uint16_t valid = division ? numeric_truth(l, (PyVal){b, PYV_INT}) : b;
         if (!division) {
             uint16_t sign = call_ext_3(l, "cfrt_bigint_op", emit_i64('C'), b, emit_i64(0));
             valid = emit_cmp_op(PY_TOK_GE, sign, emit_i64(0));
+            if (code == 'P') {
+                uint16_t nonzero = numeric_truth(l, (PyVal){a, PYV_INT});
+                valid = emit_node(OP_OR, FLAG_PURE, 0, valid, nonzero, WIRE_NONE, 0);
+            }
         }
         uint32_t ok = cf_new_label(0);
         emit_node(OP_BRNZ, 0, 0, valid, WIRE_NONE, WIRE_NONE, ok);
         if (division) python_error(l, "ZeroDivisionError", "integer division or modulo by zero");
-        else python_error(l, "ValueError", code == 'P' ? "negative integer exponent requires float" : "negative shift count");
+        else if (code == 'P') python_error(l, "ZeroDivisionError", "zero cannot be raised to a negative power");
+        else python_error(l, "ValueError", "negative shift count");
         emit_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
     }
     if (!native) return call_ext_3(l, "cfrt_bigint_op", emit_i64(code), a, b);
@@ -1942,8 +1959,6 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             return (PyVal){call_ext_2(l, "cfrt_so_concat", a.wire, b.wire), PYV_STR};
         if (a.kind == PYV_STR && b.kind == PYV_INT && e->op == PY_TOK_STAR)
             return (PyVal){call_ext_2(l, "cfrt_so_repeat", a.wire, b.wire), PYV_STR};
-        if (e->op == PY_TOK_DBLSTAR && e->b->kind == PY_EXPR_UNARY && e->b->op == PY_TOK_MINUS)
-            return (PyVal){call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b)), PYV_FLOAT};
         if (l->bigint && e->op == PY_TOK_SLASH && a.kind == PYV_INT && b.kind == PYV_INT)
             return (PyVal){integer_ratio(l, a.wire, b.wire), PYV_FLOAT};
         if (e->op == PY_TOK_SLASH || a.kind == PYV_FLOAT || b.kind == PYV_FLOAT) {
@@ -2152,8 +2167,6 @@ static PyVal lower_expr(Lower *l, const PyExpr *e) {
             if (!strcmp(name, "pow") && e->arg_count == 2) {
                 PyVal a = lower_expr(l, e->args[0]);
                 PyVal b = lower_expr(l, e->args[1]);
-                if (e->args[1]->kind == PY_EXPR_UNARY && e->args[1]->op == PY_TOK_MINUS)
-                    return (PyVal){call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b)), PYV_FLOAT};
                 if (l->bigint && a.kind == PYV_INT && b.kind == PYV_INT)
                     return (PyVal){integer_op(l, PY_TOK_DBLSTAR, a.wire, b.wire, NULL), PYV_INT};
                 uint16_t res = call_libm_2(l, "pow", ensure_f64(l, a), ensure_f64(l, b));

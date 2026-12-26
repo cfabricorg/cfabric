@@ -49,9 +49,10 @@ Promoted values live until normal program shutdown. Long loops producing
 many large results can therefore consume substantial memory. The handle
 representation is internal to the program. Native exports, CPython extension
 and hybrid scalar entry points, and Verilog retain fixed-width integers.
-Dynamic negative exponents require a floating-point operand. Operations
-that use raw machine words, including dictionary keys and external library
-arguments, do not implement general arbitrary-precision semantics.
+Integer powers use the exponent's runtime sign. A negative exponent yields
+a float, while a nonnegative exponent keeps the result exact. Equal promoted
+integers share a handle for dictionary lookups. External library arguments
+still require the declared machine type.
 
 ## Supported Language Features
 
