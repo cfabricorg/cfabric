@@ -1531,6 +1531,16 @@ def test_env_macro():
 
 
 def test_cfg_skip_and_extern_crate():
+    for trait, impl, fail in [("unsafe", "unsafe", False), ("unsafe", "", True),
+                              ("", "unsafe", True)]:
+        result = run_rs(f"""
+            {trait} trait Marker {{}}
+            struct Entry {{ n: i32 }}
+            {impl} impl Marker for Entry {{}}
+            fn main() -> i32 {{ 0 }}
+        """, expect_fail=fail)
+        if fail:
+            assert "unsafe impl" in result, result
     run_rs("""
         mod ffi {
             unsafe extern "C" { pub(crate) safe fn abs(x: i32) -> i32; }

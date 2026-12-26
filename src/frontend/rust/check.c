@@ -1609,6 +1609,10 @@ void rs_check_module(RsModule *mod) {
                                    (int)ti->trait_len, ti->trait_name);
         }
         const RsTraitDef *td = &mod->traits[tid];
+        if (td->is_unsafe != ti->is_unsafe)
+            cf_micro_diag_error_at(ti->span.line, ti->span.col,
+                                   td->is_unsafe ? "trait requires unsafe impl"
+                                                 : "unexpected unsafe impl for safe trait");
         for (size_t m = 0; m < td->method_count; m++) {
             const RsTraitMethodSig *sig = &td->methods[m];
             char mangled[192];

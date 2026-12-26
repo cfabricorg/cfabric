@@ -80,6 +80,7 @@ typedef struct {
     RsParser body_start;
     int module_id;
     bool active;
+    bool is_unsafe;
 } RsGenericImplTpl;
 
 static RsGenericImplTpl s_generic_impls[64];
@@ -2655,6 +2656,7 @@ static void skip_parser_if_stmt(RsParser *p) {
 static void skip_disabled_top_item(RsParser *p) {
     mextern_prefix(&p->lex);
     (void)munsafe_fn(&p->lex);
+    (void)munsafe_trait_or_impl(&p->lex);
     RsTokKind kind = cur(p)->kind;
     if (kind == RS_TOK_MOD) {
         advance(p);
@@ -3732,7 +3734,7 @@ static void push_trait_impl(RsModule *mod, RsTraitImpl ti) {
     mod->trait_impls[mod->trait_impl_count++] = ti;
 }
 
-static void parse_trait(RsParser *p) {
+static void parse_trait(RsParser *p, bool is_unsafe) {
     RsTok ttok = expect(p, RS_TOK_TRAIT);
     RsTok name = expect(p, RS_TOK_ID);
     expect(p, RS_TOK_LBRACE);
@@ -3801,6 +3803,7 @@ static void parse_trait(RsParser *p) {
     memset(&td, 0, sizeof(td));
     td.name = mg_mangle_decl(p->mod, s_parse_module_id, name.text, name.text_len,
                              &td.name_len);
+    td.is_unsafe = is_unsafe;
     td.method_count = count;
     td.span = ttok.span;
     if (count > 0) {
@@ -3832,7 +3835,7 @@ static void parse_qualified_name(RsParser *p, MgPath *path) {
     }
 }
 
-static void parse_impl(RsParser *p) {
+static void parse_impl(RsParser *p, bool is_unsafe) {
     RsTok itok = expect(p, RS_TOK_IMPL);
     RsTypeParam impl_tps[4];
     size_t impl_tp_count = parse_type_param_list(p, impl_tps);
@@ -4013,6 +4016,7 @@ static void parse_impl(RsParser *p) {
                         p->mod->structs[gsid].type_param_count == impl_tp_count) {
                         RsGenericImplTpl *tpl = &s_generic_impls[s_generic_impl_count++];
                         tpl->struct_id = gsid;
+                        tpl->is_unsafe = is_unsafe;
                         tpl->trait_name = trait_name;
                         tpl->trait_len = trait_len;
                         memcpy(tpl->tps, impl_tps, impl_tp_count * sizeof(RsTypeParam));
@@ -4069,8 +4073,11 @@ static void parse_impl(RsParser *p) {
                                    raw_target);
         }
     }
+    if (is_unsafe && !is_trait_impl)
+        cf_micro_diag_error_at(itok.span.line, itok.span.col, "unsafe inherent impl");
     if (is_trait_impl) {
         push_trait_impl(p->mod, (RsTraitImpl){
+            .is_unsafe = is_unsafe,
             .trait_name = trait_name,
             .trait_len = trait_len,
             .type_name = tname_ptr,
@@ -4227,6 +4234,7 @@ static void instantiate_generic_impls(RsModule *mod, int tpl_sid,
         ip.mod = mod;
         if (tpl->trait_name && tpl->trait_len > 0) {
             push_trait_impl(mod, (RsTraitImpl){
+                .is_unsafe = tpl->is_unsafe,
                 .trait_name = tpl->trait_name,
                 .trait_len = tpl->trait_len,
                 .type_name = inst_name,
@@ -4865,12 +4873,13 @@ static void parse_top_items_until(RsParser *p, RsTokKind stop) {
             parse_enum(p);
             continue;
         }
+        bool unsafe_item = munsafe_trait_or_impl(&p->lex);
         if (cur(p)->kind == RS_TOK_TRAIT) {
-            parse_trait(p);
+            parse_trait(p, unsafe_item);
             continue;
         }
         if (cur(p)->kind == RS_TOK_IMPL) {
-            parse_impl(p);
+            parse_impl(p, unsafe_item);
             continue;
         }
         if (cur(p)->kind == RS_TOK_EOF || cur(p)->kind == stop) {

@@ -384,6 +384,17 @@ static bool mforeign_safe(RsLexer *lex) {
     return safe;
 }
 
+static bool munsafe_trait_or_impl(RsLexer *lex) {
+    if (mcur(lex)->kind != RS_TOK_ID ||
+        !mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return false;
+    RsLexer next = *lex;
+    madv(&next);
+    if (mcur(&next)->kind != RS_TOK_TRAIT && mcur(&next)->kind != RS_TOK_IMPL)
+        return false;
+    *lex = next;
+    return true;
+}
+
 static bool munsafe_fn(RsLexer *lex) {
     if (mcur(lex)->kind != RS_TOK_ID ||
         !mg_text_eq(mcur(lex)->text, mcur(lex)->text_len, "unsafe")) return false;
@@ -743,6 +754,7 @@ static void mg_scan_module(RsModule *mod, int module_id) {
         unsigned vis = mparse_visibility(&lex, module_id);
         mextern_prefix(&lex);
         (void)munsafe_fn(&lex);
+        (void)munsafe_trait_or_impl(&lex);
         RsTok tok = *mcur(&lex);
         if (!attr_enabled) {
             mskip_disabled_item(&lex, tok.kind);

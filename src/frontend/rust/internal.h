@@ -592,6 +592,7 @@ typedef struct {
     RsTraitMethodSig *methods;
     size_t method_count;
     RsSpan span;
+    bool is_unsafe;
 } RsTraitDef;
 
 typedef struct {
@@ -600,6 +601,7 @@ typedef struct {
     const char *type_name;
     size_t type_len;
     RsSpan span;
+    bool is_unsafe;
 } RsTraitImpl;
 
 typedef struct {
