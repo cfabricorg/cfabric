@@ -1329,7 +1329,7 @@ static VValue coerce(VParser *p, VType type, VValue value, int at, bool explicit
         value.type = type;
         return value;
     }
-    if (enum_type(type) && integer_width(value.type) &&
+    if (enum_type(type) && integer_width(value.type) && !value.untyped_integer &&
         !(enum_type(value.type) && enum_identity(type) != enum_identity(value.type))) {
         value.type = type;
         return value;
@@ -9778,6 +9778,11 @@ static VAddressPath address_path(VParser *p, bool indexed_fields, bool mutable_a
         }
         if (take(p, '[')) {
             VType type = path.base.type;
+            if (underlying(type) == VT_STRING) {
+                path.base = string_index_address(p, path.base, at);
+                path.field = (VField){.type = VT_BYTE, .mutable = true};
+                continue;
+            }
             if (pointer_type(pointer_before) && !array_type(type) && !map_type(type)) {
                 /* &ptr_field[i]: typed-pointer indexing, not a field. */
                 const VPointerType *pt = &pointer_types.data[underlying(pointer_before) - VT_POINTER_BASE];
