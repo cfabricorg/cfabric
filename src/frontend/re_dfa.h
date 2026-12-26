@@ -217,15 +217,18 @@ static inline const char *cf_re_compile(CfReDfa *d, const char *pattern, size_t 
     uint64_t start = seq.first | (seq.min_len ? 0 : accept);
     uint64_t states[128] = {0, start}, columns[256];
     d->width = 0;
-    unsigned first = 0;
+    unsigned first = 0, starts = 0;
     for (unsigned c = 0; c < 256; c++) {
-        if (r.bytes[c] & seq.first) first = first ? 256 : c;
+        if (r.bytes[c] & seq.first) {
+            first = c;
+            starts++;
+        }
         unsigned k = 0;
         while (k < d->width && columns[k] != r.bytes[c]) k++;
         if (k == d->width) columns[d->width++] = r.bytes[c];
         d->classes[c] = k;
     }
-    if (seq.min_len && first < 256) d->first_byte = first;
+    if (seq.min_len && starts == 1) d->first_byte = first;
     d->initial = seq.min_len ? 1 : 129;
     d->count = 2;
     memset(d->next, 0, d->width);
