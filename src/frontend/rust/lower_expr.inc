@@ -3173,7 +3173,7 @@ static Value vec_method(Lower *l, const RsExpr *e, Value a,
         Wire alloc9 = op2(OP_ADD, total9, num(1));
         Wire buf9 = call(l, true, runtime_alloc_fn("malloc", 1, true),
                          scalar(RS_TY_PTR), &alloc9, 1);
-        store(scalar(RS_TY_U8), op2(OP_ADD, buf9, total9), -1, num(0));
+        store(scalar(RS_TY_U8), op2(OP_ADD, buf9, total9), 0, num(0));
         Binding pos9 = temporary(l, scalar(RS_TY_USIZE));
         set(l, pos9, value(scalar(RS_TY_USIZE), num(0)));
         set(l, idx9, value(scalar(RS_TY_USIZE), num(0)));
