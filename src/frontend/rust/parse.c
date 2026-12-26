@@ -5389,7 +5389,14 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
     char *out = NULL;
     size_t olen = 0, ocap = 0;
     const char *cur_src = src;
-    for (int pass = 0; pass < 4; pass++) {
+    /* Recursive list macros can require a pass per element. Bound both
+     * nesting and total expansion work instead of returning partial text. */
+    size_t expanded_bytes = 0;
+    for (unsigned pass = 0; ; pass++) {
+        if (pass > 128 || expanded_bytes > 64u * 1024u * 1024u) {
+            free(out);
+            cf_micro_diag_error_at(1, 1, "Rust macro expansion limit exceeded");
+        }
         olen = 0;
         if (out) out[0] = '\0';
         bool did_expand = false;
@@ -5577,6 +5584,7 @@ static const char *expand_macro_rules(const char *src, RsArena *arena, RsMacroSc
         p++;
     }
     if (!out) break;
+    expanded_bytes += olen;
     char *next_src = (char *)rs_alloc(arena, olen + 1);
     memcpy(next_src, out, olen + 1);
     cur_src = next_src;

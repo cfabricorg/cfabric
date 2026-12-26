@@ -1022,6 +1022,18 @@ def test_slice_rest():
 
 def test_decl_macros():
     run_rs("""
+        macro_rules! sum {
+            () => { 0 };
+            ($x:expr, $($rest:tt)*) => { $x + sum!($($rest)*) };
+        }
+        fn main() -> i32 { sum!(1, 2, 3, 4, 5, 6, 21,) - 42 }
+    """)
+    err = run_rs("""
+        macro_rules! again { () => { again!() }; }
+        fn main() -> i32 { again!() }
+    """, expect_fail=True)
+    assert "macro expansion limit" in err, err
+    run_rs("""
         macro_rules! def {
             ($name:ident($($body:tt)*);) => { fn $name() -> i32 { $($body)* } };
         }
