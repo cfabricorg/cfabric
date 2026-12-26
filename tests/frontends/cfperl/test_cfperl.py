@@ -63,6 +63,27 @@ def check_modules(tmp):
     script('use lib $path;', error="literal string")
     script('use lib "$base/lib";', error="literal string")
     script('use lib "";', error="invalid library path")
+
+    write(lib / "Test", "Order.pm", 'package Test::Order; print "order "; use Test::Pick (); '
+          'sub number { return Test::Pick::id(); } 1;')
+    write(lib / "Test", "Late.pm", 'package Test::Late; print "late "; 1;')
+    write(lib / "Test", "Custom.pm", 'package Test::Custom; sub import { print "imported"; } 1;')
+    write(lib / "Test", "Cycle.pm", 'package Test::Cycle; use Test::Cycle; 1;')
+    script('use lib "lib"; print "main "; require Test::Late; use Test::Order; '
+           'use Test::Pick; print Test::Order::number();', "lib order main late 7")
+    script('use lib "lib"; print "main "; require Test::Pick; use Test::Pick ();', "lib main ")
+    script('use lib "lib"; use Test::Pick; use lib "other"; use Test::Pick;', "lib ")
+    script('use lib "lib"; use Test::Custom (); print "loaded";', "loaded")
+    script('use lib "lib"; use Test::Custom;', error="custom import")
+    script('use lib "lib"; use Test::Cycle;', error="circular require")
+    script('use $name;', error="use expects a module name")
+
+    path = write(entry, "native.pl", 'use lib "lib"; use Test::Order; print Test::Order::number();')
+    exe = root / "native"
+    subprocess.run([CFABRIC, "--exe", "-o", exe, path], cwd=root, check=True, timeout=10)
+    lib.rename(root / "removed")
+    assert subprocess.check_output([exe], cwd=root, text=True, timeout=10) == "lib order 7"
+    count += 1
     return count
 
 

@@ -1301,12 +1301,23 @@ static void mpl_parse_extern(MplLex *lex) {
     mpl_expect_sym(lex, ";");
 }
 
-/* Modules are linked into the same program. Keep their source alive for
- * borrowed AST slices, and insert initializers at the first require site. */
+/* Keep each unit's statements separate until all use/require sites are
+ * known. A later use can run before a textually earlier require. */
+typedef struct MplModule MplModule;
 typedef struct {
+    MplModule *target;
+    unsigned at;
+    bool early;
+} MplLoad;
+
+struct MplModule {
     const char *path;
-    bool loading;
-} MplModule;
+    CfStr name;
+    MplStmt **top;
+    MplLoad *loads;
+    unsigned ntop, nloads;
+    bool loading, emitted;
+};
 
 typedef struct MplLib {
     struct MplLib *next;
@@ -1314,7 +1325,7 @@ typedef struct MplLib {
 } MplLib;
 
 typedef struct {
-    MplModule files[MPL_MAX_FUNCS];
+    MplModule *files[MPL_MAX_FUNCS];
     unsigned count;
     MplLib *libs;
 } MplModules;
@@ -1375,7 +1386,7 @@ static char *mpl_module_path(MplModules *modules, unsigned unit, bool named, con
         free(path);
         path = NULL;
     }
-    if (!path) path = cf_module_resolve(modules->files[named ? 0 : unit].path, file);
+    if (!path) path = cf_module_resolve(modules->files[named ? 0 : unit]->path, file);
     if (!path) mpl_die(line, "cannot resolve module path");
     cf_safe_check_read(path, "CFPerl module", line);
     /* A named import and a quoted path can refer to the same module. */
@@ -1390,13 +1401,19 @@ static char *mpl_module_path(MplModules *modules, unsigned unit, bool named, con
 
 static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, unsigned unit, unsigned depth);
 
-static void mpl_require(MplLex *lex, MplProgram *out, MplModules *modules, unsigned unit, unsigned depth) {
-    int line = lex->t.line;
-    mpl_next(lex);
-    CfStr name = lex->t.text;
-    bool named = lex->t.kind == MPL_T_ID && !strchr("$@%", name.ptr[0]);
-    if (!named && (lex->t.kind != MPL_T_STR || lex->t.interpolate || !name.len || memchr(name.ptr, 0, name.len)))
-        mpl_die(line, "require expects a module name or constant file path");
+static MplModule *mpl_load_module(MplLex *lex, MplProgram *out, MplModules *modules,
+                                  unsigned unit, unsigned depth, MplTok token) {
+    int line = token.line;
+    CfStr name = token.text;
+    bool named = token.kind == MPL_T_ID;
+    if (named) {
+        for (unsigned i = 1; i < modules->count; i++) {
+            MplModule *m = modules->files[i];
+            if (!cf_str_eq(m->name, name)) continue;
+            if (m->loading) mpl_die(line, "circular require of '%s'", m->path);
+            return m;
+        }
+    }
     char *file = mpl_alloc(name.len + 4);
     size_t n = 0;
     for (size_t i = 0; i < name.len; i++) {
@@ -1406,13 +1423,13 @@ static void mpl_require(MplLex *lex, MplProgram *out, MplModules *modules, unsig
         } else file[n++] = name.ptr[i];
     }
     if (named) memcpy(file + n, ".pm", 4);
-    mpl_next(lex);
-    mpl_expect_sym(lex, ";");
     char *key = mpl_module_path(modules, unit, named, file, line);
     for (unsigned i = 0; i < modules->count; i++) {
-        if (strcmp(modules->files[i].path, key)) continue;
-        if (modules->files[i].loading) mpl_die(line, "circular require of '%s'", key);
-        return;
+        MplModule *m = modules->files[i];
+        if (strcmp(m->path, key)) continue;
+        if (m->loading) mpl_die(line, "circular require of '%s'", key);
+        if (named && !m->name.len) m->name = name;
+        return m;
     }
     if (depth >= 32 || modules->count >= MPL_MAX_FUNCS) mpl_die(line, "module limit exceeded");
     cf_safe_check_read(key, "CFPerl module", line);
@@ -1428,34 +1445,78 @@ static void mpl_require(MplLex *lex, MplProgram *out, MplModules *modules, unsig
     fclose(fp);
     if (got != (size_t)size || memchr(data, 0, got)) mpl_die(line, "invalid module '%s'", key);
     unsigned id = modules->count++;
-    modules->files[id] = (MplModule){key, true};
+    MplModule *m = modules->files[id] = mpl_alloc(sizeof(*m));
+    m->path = key;
+    if (named) m->name = name;
+    m->loading = true;
     mpl_parse_file(cf_str(data, got), out, modules, id, depth + 1);
-    modules->files[id].loading = false;
-    cf_micro_diag_set_source("cfperl", modules->files[unit].path, lex->start);
+    m->loading = false;
+    cf_micro_diag_set_source("cfperl", modules->files[unit]->path, lex->start);
+    return m;
+}
+
+static void mpl_directive(MplLex *lex, MplProgram *out, MplModules *modules,
+                          unsigned unit, unsigned depth) {
+    bool use = MPL_IS(lex->t.text, "use");
+    mpl_next(lex);
+    MplTok token = lex->t;
+    bool named = token.kind == MPL_T_ID && !strchr("$@%", token.text.ptr[0]);
+    if (use && !named) mpl_die(token.line, "use expects a module name");
+    if (use && MPL_IS(token.text, "lib")) {
+        mpl_use_lib(lex, modules);
+        return;
+    }
+    if (!named && (token.kind != MPL_T_STR || token.interpolate || !token.text.len ||
+                   memchr(token.text.ptr, 0, token.text.len)))
+        mpl_die(token.line, "require expects a module name or constant file path");
+    mpl_next(lex);
+    if (use && MPL_IS(token.text, "threads")) {
+        mpl_expect_sym(lex, ";");
+        lex->dynamic = out->threads = true;
+        return;
+    }
+    bool no_import = use && mpl_accept_sym(lex, "(");
+    if (no_import) mpl_expect_sym(lex, ")");
+    mpl_expect_sym(lex, ";");
+    MplModule *target = mpl_load_module(lex, out, modules, unit, depth, token);
+    if (use && !no_import) {
+        for (unsigned i = 0; i < out->nsubs; i++)
+            if (cf_str_eq(out->subs[i].package, token.text) && MPL_IS(out->subs[i].name, "import"))
+                mpl_die(token.line, "custom import methods are unsupported");
+    }
+    MplModule *m = modules->files[unit];
+    m->loads = mpl_grow(m->loads, m->nloads, sizeof(*m->loads));
+    m->loads[m->nloads++] = (MplLoad){target, m->ntop, use};
     lex->dynamic = lex->objects = true;
 }
 
+/* Static equivalent of loading a unit once. Initialize its use dependencies
+ * before its first statement and its requires at the original call sites. */
+static void mpl_emit_module(MplModule *m, MplProgram *out) {
+    if (m->emitted) return;
+    m->emitted = true;
+    for (unsigned i = 0; i < m->nloads; i++)
+        if (m->loads[i].early) mpl_emit_module(m->loads[i].target, out);
+    unsigned pos = 0;
+    for (unsigned i = 0; i < m->nloads; i++) {
+        MplLoad *load = &m->loads[i];
+        if (load->early) continue;
+        while (pos < load->at) mpl_push_stmt(&out->top, &out->ntop, m->top[pos++]);
+        mpl_emit_module(load->target, out);
+    }
+    while (pos < m->ntop) mpl_push_stmt(&out->top, &out->ntop, m->top[pos++]);
+}
+
 static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, unsigned unit, unsigned depth) {
-    cf_micro_diag_set_source("cfperl", modules->files[unit].path, source.ptr);
+    MplModule *m = modules->files[unit];
+    cf_micro_diag_set_source("cfperl", m->path, source.ptr);
     MplLex lex = {.start = source.ptr, .next = source.ptr, .end = source.ptr + source.len, .line = 1};
     lex.package = CF_STR_LIT("main");
     mpl_next(&lex);
     while (lex.t.kind != MPL_T_EOF) {
-        unsigned first = out->ntop;
-        if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "use")) {
-            mpl_next(&lex);
-            if (MPL_IS(lex.t.text, "lib")) {
-                mpl_use_lib(&lex, modules);
-                continue;
-            }
-            if (!MPL_IS(lex.t.text, "threads")) mpl_die(lex.t.line, "unsupported use directive");
-            mpl_next(&lex);
-            mpl_expect_sym(&lex, ";");
-            lex.dynamic = out->threads = true;
-            continue;
-        }
-        if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "require")) {
-            mpl_require(&lex, out, modules, unit, depth);
+        unsigned first = m->ntop;
+        if (lex.t.kind == MPL_T_ID && (MPL_IS(lex.t.text, "use") || MPL_IS(lex.t.text, "require"))) {
+            mpl_directive(&lex, out, modules, unit, depth);
             continue;
         }
         if (lex.t.kind == MPL_T_ID && MPL_IS(lex.t.text, "package")) {
@@ -1472,7 +1533,7 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
             if (!MPL_IS(s->text, "@ISA")) {
                 s->unit = unit;
                 s->package = lex.package;
-                mpl_push_stmt(&out->top, &out->ntop, s);
+                mpl_push_stmt(&m->top, &m->ntop, s);
                 continue;
             }
             if (!s->e || s->e->kind != MPL_E_STR || out->nbases >= MPL_MAX_FUNCS)
@@ -1483,19 +1544,19 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
         else if (mpl_is_kw(&lex, "sub")) {
             mpl_parse_sub(&lex, out);
             out->subs[out->nsubs - 1].unit = unit;
-        } else mpl_parse_stmt_into(&lex, &out->top, &out->ntop);
-        for (unsigned i = first; i < out->ntop; i++) {
-            out->top[i]->unit = unit;
-            out->top[i]->package = lex.package;
+        } else mpl_parse_stmt_into(&lex, &m->top, &m->ntop);
+        for (unsigned i = first; i < m->ntop; i++) {
+            m->top[i]->unit = unit;
+            m->top[i]->package = lex.package;
         }
     }
     if (unit) {
         if (lex.externs) mpl_die(lex.line, "extern declarations in modules are unsupported");
-        MplStmt *last = out->ntop ? out->top[out->ntop - 1] : NULL;
-        if (!last || last->unit != unit || last->kind != MPL_S_EXPR ||
+        MplStmt *last = m->ntop ? m->top[m->ntop - 1] : NULL;
+        if (!last || (m->nloads && m->loads[m->nloads-1].at == m->ntop) || last->kind != MPL_S_EXPR ||
             last->e->kind != MPL_E_NUM || !last->e->num)
             mpl_die(lex.line, "required module must end with 1;");
-        out->ntop--;
+        m->ntop--;
         return;
     }
     out->externs = lex.externs;
@@ -1510,6 +1571,12 @@ static void mpl_parse_file(CfStr source, MplProgram *out, MplModules *modules, u
 void mpl_parse(CfStr source, const char *path, MplProgram *out) {
     mpl_release();
     *out = (MplProgram){0};
-    MplModules modules = {.files = {{path ? path : ".", true}}, .count = 1};
+    MplModule entry = {.path = path ? path : ".", .loading = true};
+    MplModules modules = {.files = {&entry}, .count = 1};
     mpl_parse_file(source, out, &modules, 0, 0);
+    if (entry.nloads) mpl_emit_module(&entry, out);
+    else {
+        out->top = entry.top;
+        out->ntop = entry.ntop;
+    }
 }
