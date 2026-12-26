@@ -163,13 +163,15 @@ void render_html(FILE *out, Module *modules, const char *title, bool custom) {
           "content='width=device-width,initial-scale=1'><title>",
           out);
     escape(out, title);
-    fputs(" · CFDoc</title><style>"
+    fputs("</title><style>"
 #include "style.inc"
           "</style>",
           out);
     if (custom) fputs("<link rel='stylesheet' href='custom.css'>", out);
     fputs("<body><nav aria-label='API navigation'><div class='tools'><a class='brand' "
-          "href='#top'>CFDoc</a><input type='search' aria-label='Filter "
+          "href='#top'>", out);
+    escape(out, title);
+    fputs("</a><input type='search' aria-label='Filter "
           "modules and symbols' placeholder='Search names and paths'></div><div "
           "id='browse'><small>Files</small>",
           out);

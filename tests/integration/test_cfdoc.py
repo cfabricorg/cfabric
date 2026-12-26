@@ -139,6 +139,7 @@ export const enum Flag { Read = 1, Write = 1 << 1, }
     assert (out / "custom.css").read_bytes() == theme.read_bytes()
     html = (out / "index.html").read_text()
     assert "<em>field</em> <strong>ComparisonKind.Equal</strong>" in html
+    assert "<title>polyglot</title>" in html and "href='#top'>polyglot</a>" in html
     assert "custom.css" in html and "&lt;script&gt; &amp; hello" in html
     assert set(re.findall("href='#([^']+)'", html)) <= set(re.findall("id='([^']+)'", html))
     run("--deps", "--format", "markdown", "-o", out, app)
@@ -198,6 +199,7 @@ with tempfile.TemporaryDirectory() as tmp:
     from cfdoc_pack import pack
     pack((project / "raw/index.html").read_text(), project / "packed")
     page = (project / "packed/index.html").read_text()
+    assert "<title>sample</title>" in page and "href='#top'>sample</a>" in page
     assert "excluded" not in page and "static int inner" not in page
     assert "data-names='inner'" in page
     assert "data-names='struct:Bounds field:Bounds.lo field:Bounds.hi enum:State field:State.READY field:State.DONE union:Value field:Value.integer field:Value.real struct:Handle get_handle'" in page
@@ -231,5 +233,14 @@ assert.deepEqual([...referenceLines('# Point\nx = Point()', 'Point', 0, true)],
 const uses = 'int x;\np.x = 1;\np->x++;\nreturn make(p);\ncallback = make;\nPoint p = {.x = 1};';
 assert.deepEqual([...referenceLines(uses, 'x', 0, false, true)].map(hit => hit.number), [2, 3, 6]);
 assert.deepEqual([...referenceLines(uses, 'make', 0, false)].map(hit => hit.number), [4, 5]);
+assert.equal(functionBody(sample, 2, 'make', false), sample.slice(sample.indexOf('{\n')));
+const methods = 'class C { one() {} two(x = {a: 1}): {v: string} { return {v: "}"}; } }';
+assert.equal(functionBody(methods, 1, 'two', false), '{ return {v: "}"}; }');
+assert.equal(functionBody('void f();\nvoid g() {}', 1, 'f', false), null);
+assert.equal(functionBody('void f()\n{ /* } */ if (ok) { go(); } // }\n}', 1, 'f', false),
+             '{ /* } */ if (ok) { go(); } // }\n}');
+assert.equal(functionBody('def f(x: int):\n    if x:\n        go()\n\ndef g(): pass', 1, 'f', true),
+             '    if x:\n        go()');
+assert.equal(functionBody('    def f(self): return 1', 1, 'f', true), 'return 1');
 """, text=True, check=True)
-    print("CFDoc reference matching OK")
+    print("CFDoc reference matching and inline bodies OK")

@@ -1,5 +1,6 @@
 // Highlight text nodes only. Source text and comments never become HTML.
 const tokens = /\/\/.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|\b\d+(?:\.\d+)?\b/g;
+const pythonTokens = /#.*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*/g;
 const keywords = new Set(('abstract async await break case catch class const constructor continue declare def default do else enum export extends extern false for from function get if implements import in interface let namespace new null override private protected public readonly return set static struct super switch this throw true try type typedef undefined union var virtual while').split(' '));
 const primitives = new Set('any bigint bool boolean char double float int long never number object short signed size_t string unknown unsigned void'.split(' '));
 
@@ -68,7 +69,7 @@ function sourceText(section) {
 
 function* referenceLines(text, name, declaration, python, field = false) {
     if (!text.includes(name)) return;
-    const pattern = python ? /#.*|"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*/g : tokens;
+    const pattern = python ? pythonTokens : tokens;
     let start = 0, number = 1, last = 0;
     for (const match of text.matchAll(pattern)) {
         if (match[0] !== name) continue;
@@ -96,23 +97,76 @@ function sourceActions(source) {
     return actions;
 }
 
-function references(symbol, declaration, controls) {
+// Start at the indexed declaration, even when several methods share a line.
+// Ignore delimiters in literals, comments and default arguments.
+function functionBody(text, line, name, python) {
+    let start = 0;
+    for (let n = 1; n < line; n++) {
+        start = text.indexOf('\n', start) + 1;
+        if (!start) return null;
+    }
+    const source = text.slice(start);
+    const pattern = new RegExp((python ? pythonTokens : tokens).source + '|\\S', 'g');
+    let found = false, params = false, depth = 0, body = -1, previous = '';
+    for (const match of source.matchAll(pattern)) {
+        const word = match[0];
+        if (!found) {
+            found = word === name;
+            continue;
+        }
+        if (body >= 0) {
+            if (word === '{') depth++;
+            if (word === '}') {
+                depth--;
+                if (!depth) return source.slice(body, match.index + 1);
+            }
+            continue;
+        }
+        if (word.startsWith('//') || word.startsWith('/*') || word.startsWith('#')) continue;
+        if (!depth) {
+            if (word === ';' || word === '}' || (params && word === 'function')) return null;
+            if (params && python && word === ':') {
+                const lines = source.slice(match.index + 1).split('\n');
+                if (lines[0].trim() && !lines[0].trimStart().startsWith('#')) return lines[0].trim();
+                const indent = source.search(/\S/);
+                let end = 1;
+                while (end < lines.length && (!lines[end].trim() || lines[end].search(/\S/) > indent)) end++;
+                return lines.slice(1, end).join('\n').trimEnd() || null;
+            }
+            if (params && word === '{' && previous !== ':') body = match.index;
+            if (word === '(') params = true;
+        }
+        if ('([{'.includes(word)) depth++;
+        if (')]}'.includes(word)) depth--;
+        previous = word;
+    }
+    return null;
+}
+
+function inlinePanel(controls, title, symbol, render) {
+    const panel = document.createElement('div');
+    panel.className = 'inline-panel';
+    panel.hidden = true;
+    const toggle = label('button', title);
+    toggle.className = 'panel-toggle';
+    toggle.setAttribute('aria-label', title + ' for ' + symbol.name);
+    toggle.setAttribute('aria-expanded', 'false');
+    controls.append(toggle);
+    toggle.onclick = () => {
+        panel.hidden = !panel.hidden;
+        toggle.setAttribute('aria-expanded', String(!panel.hidden));
+        if (!panel.hidden && !panel.childElementCount) render(panel, toggle);
+    };
+    return panel;
+}
+
+function symbolPanels(symbol, declaration, controls) {
+    const panels = document.createDocumentFragment();
+    const origin = declaration.querySelector('a').hash.slice(1).split('L');
     const member = memberKinds.has(symbol.kind);
     const name = member ? symbol.name.split('.').pop() : symbol.name;
     const field = symbol.kind === 'field' || symbol.kind === 'property';
-    const panel = document.createElement('div');
-    panel.className = 'references';
-    panel.hidden = true;
-    const toggle = label('button', 'References');
-    toggle.className = 'reference-toggle';
-    toggle.setAttribute('aria-label', 'References to ' + symbol.name);
-    toggle.setAttribute('aria-expanded', 'false');
-    controls.append(toggle);
-    const origin = declaration.querySelector('a').hash.slice(1).split('L');
-    toggle.onclick = async () => {
-        panel.hidden = !panel.hidden;
-        toggle.setAttribute('aria-expanded', String(!panel.hidden));
-        if (panel.hidden || panel.childElementCount) return;
+    panels.append(inlinePanel(controls, 'Refs', symbol, async (panel, toggle) => {
         const status = label('p', 'Finding references…');
         panel.append(status);
         const hits = [];
@@ -130,7 +184,7 @@ function references(symbol, declaration, controls) {
             for (const hit of referenceLines(sourceText(section), name, skip, file.name.endsWith('.py'), field))
                 hits.push({...hit, file});
         }
-        toggle.textContent = 'References (' + hits.length + ')';
+        toggle.textContent = 'Refs (' + hits.length + ')';
         status.textContent = 'Source lines matching this name. Unrelated symbols with the same name may appear.';
         const more = label('button', 'Show more');
         let offset = 0;
@@ -148,8 +202,22 @@ function references(symbol, declaration, controls) {
         }
         more.onclick = page;
         page();
-    };
-    return panel;
+    }));
+    if (symbol.kind === 'function' || symbol.kind === 'method') {
+        panels.append(inlinePanel(controls, 'Body', symbol, panel => {
+            const section = declaration.closest('section');
+            const body = functionBody(sourceText(section), Number(origin[1]), name, symbol.context.endsWith('.py'));
+            if (body === null) {
+                panel.append(label('p', 'No body found at this declaration.'));
+                return;
+            }
+            const code = label('code', body);
+            code.className = 'function-body';
+            highlight(code, symbol.id);
+            panel.append(code);
+        }));
+    }
+    return panels;
 }
 
 function readClass(file, type, target) {
@@ -240,7 +308,7 @@ function readClass(file, type, target) {
             row.append(anchor, signature, sourceActions(source));
             const comment = article.querySelector('p');
             if (comment) row.append(comment.cloneNode(true));
-            row.append(references(s, article, source.parentNode));
+            row.append(symbolPanels(s, article, source.parentNode));
             rows.push({row, category, entry: s, text: (sig + ' ' + (comment?.textContent || '')).toLowerCase()});
             block.append(row);
         }
@@ -262,7 +330,7 @@ function readClass(file, type, target) {
         if (members.length && bar.getBoundingClientRect().top <= 0) body.scrollIntoView();
     }
     search.oninput = () => select(focus);
-    reader.replaceChildren(heading, references(type, declaration, controls));
+    reader.replaceChildren(heading, symbolPanels(type, declaration, controls));
     if (members.length) reader.append(bar, body);
     else if (type.kind !== 'enum') reader.append(label('p', 'No members indexed for this declaration. Open the source to inspect it.'));
     reader.hidden = false;

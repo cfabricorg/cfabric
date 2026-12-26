@@ -36,7 +36,7 @@ untracked local experiments stay out. The index represents the working copy.
 
 Expand **Source code** or follow a line number. Click or tap an underlined
 identifier to preview its declaration, browse documentation, jump to the
-definition line, open the file, or expand **References**. Press Escape to
+definition line, open the file, or expand **Refs**. Press Escape to
 return to the listing. Indexed imports and includes link to files. When
 several declarations match a name, choose one by owner and path.
 
@@ -58,7 +58,12 @@ C struct and union fields retain the declaration, including array sizes,
 bit widths and function pointer parameters. Comments beside a field appear
 under its signature. An opaque declaration has no body to index.
 
-Open **References** on a type, function or individual member to see matching
+Choose **Body** beside **Refs** on a function or method to read its
+implementation inline. The viewer uses braces or Python indentation to
+find the body. For prototypes or complex syntax, use the source link to
+inspect the original file.
+
+Open **Refs** on a type, function or individual member to see matching
 lines across indexed files, including function bodies. Function results include
 calls and uses as callbacks. Field and property results look for member access
 such as `point.x`, `point->x` and `Point::x`, including C initializers like
