@@ -270,6 +270,16 @@ CASES = [
      '  std::cout << u.substr(1) << " " << u.find("ell") << " " << u.compare("hello") << std::endl;\n'
      '  return (s.size() == 12 && u == "hello") ? 0 : 1; }\n',
      "hello\n", "hello world! 13 h world 0\nello 1 0\n", 0),
+    ("templates",
+     '#include <iostream>\n'
+     'template <typename T> struct Box { T v; T get() { return v; } };\n'
+     'template <typename T> T twice(T x) { return x + x; }\n'
+     'int main() {\n'
+     '  Box<int> b; b.v = 21;\n'
+     '  Box<double> d; d.v = 1.5;\n'
+     '  std::cout << b.get() << " " << d.v << " " << twice<int>(5) << " " << twice(2.5) << std::endl;\n'
+     '  return (b.get() == 21 && twice<int>(5) == 10) ? 0 : 1; }\n',
+     "", "21 1.5 10 5\n", 0),
     ("new-struct",
      '#include <iostream>\n'
      'struct Node { int v; Node(int x) : v(x) {} int get() { return v; } };\n'
@@ -308,9 +318,6 @@ FAIL_CASES = [
      'struct S { private: int x; public: int get() { return x; } };\n'
      'int main() { S s; return s.x; }\n',
      "is private in 'S'"),
-    ("template",
-     'template <typename T> T id(T v) { return v; }\nint main() { return id(1); }\n',
-     "templates are not supported yet"),
     ("exceptions",
      'int main() { try { return 1; } catch (...) { return 2; } }\n',
      "exceptions"),

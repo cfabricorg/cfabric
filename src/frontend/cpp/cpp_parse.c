@@ -62,6 +62,8 @@ static const CppTok *tok_at(int offset) {
 static const CppTok *cur(void) { return tok_at(0); }
 static void advance(void) { if (cur()->kind != TOP_EOF) tok_pos++; }
 static bool accept_gt(void);
+static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
+                               CppExpr **texprs, int *ntpl_out);
 static bool accept(int kind) {
     if (cur()->kind == kind) { advance(); return true; }
     return false;
@@ -91,6 +93,7 @@ CppType cpp_type_scalar(uint16_t base) {
     t.base = base;
     t.struct_id = -1;
     t.member_class = -1;
+    t.template_param = -1;
     return t;
 }
 
@@ -377,7 +380,7 @@ static CppTypedef *typedef_find_scoped(const char *name) {
 static int struct_find_in_ns(int ns, const char *name, int depth) {
     if (depth > 8 || ns < 0) return -1;
     for (int i = 0; i < P->nstruct; i++)
-        if (P->structs[i].ns_id == ns && !strcmp(P->structs[i].name, name)) return i;
+        if (!P->structs[i].is_tpl_prototype && P->structs[i].ns_id == ns && !strcmp(P->structs[i].name, name)) return i;
     for (int i = 0; i < P->nnamespace; i++) {
         if (P->namespaces[i].parent == ns && P->namespaces[i].is_inline) {
             int r = struct_find_in_ns(i, name, depth + 1);
@@ -659,29 +662,64 @@ static CppExpr *parse_primary(void) {
             }
             tok_pos = save;
         }
-        /* template-id qualified name: Root<Elem>::member */
+        /* template-id: Root<args>::member (member pointer) or Root<args>(...) call */
         if (tok_at(1)->kind == TOP_LT) {
             int save_t = tok_pos;
             advance();
-            advance(); /* '<' */
-            bool ok_t = false;
-            CppType elem_t = parse_type_name(&ok_t);
-            if (ok_t && accept_gt() && cur()->kind == TOP_COLONCOLON) {
-                advance(); /* '::' */
-                if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
-                CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
-                snprintf(te->name, sizeof(te->name), "%s::%s", name, cur()->text);
-                te->type = elem_t;
-                te->extra = 1;
-                advance();
-                while (cur()->kind == TOP_COLONCOLON) {
+            CppType targs[16];
+            int64_t tvals[16];
+            uint8_t isval[16];
+            CppExpr *texprs[16];
+            int ntargs = 0;
+            if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
+                if (cur()->kind == TOP_COLONCOLON) {
                     advance();
                     if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
-                    strncat(te->name, "::", sizeof(te->name) - strlen(te->name) - 1);
-                    strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
+                    CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
+                    snprintf(te->name, sizeof(te->name), "%s::%s", name, cur()->text);
+                    if (ntargs > 0 && !isval[0]) te->type = targs[0];
+                    te->extra = 1;
+                    te->ntpl = ntargs;
+                    if (ntargs > 0) {
+                        te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
+                        te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
+                        te->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)ntargs);
+                        te->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)ntargs);
+                        for (int ai = 0; ai < ntargs; ai++) {
+                            te->tpl_args[ai] = targs[ai];
+                            te->tpl_vals[ai] = tvals[ai];
+                            te->tpl_is_value[ai] = isval[ai];
+                            te->tpl_exprs[ai] = texprs[ai];
+                        }
+                    }
                     advance();
+                    while (cur()->kind == TOP_COLONCOLON) {
+                        advance();
+                        if (cur()->kind != TOP_IDENT) cpp_die(line, "expected name after '::'");
+                        strncat(te->name, "::", sizeof(te->name) - strlen(te->name) - 1);
+                        strncat(te->name, cur()->text, sizeof(te->name) - strlen(te->name) - 1);
+                        advance();
+                    }
+                    return te;
                 }
-                return te;
+                if (cur()->kind == TOP_LPAREN) {
+                    CppExpr *te = new_expr(CE_IDENT, line);
+                    snprintf(te->name, sizeof(te->name), "%s", name);
+                    te->ntpl = ntargs;
+                    if (ntargs > 0) {
+                        te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
+                        te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
+                        te->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)ntargs);
+                        te->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)ntargs);
+                        for (int ai = 0; ai < ntargs; ai++) {
+                            te->tpl_args[ai] = targs[ai];
+                            te->tpl_vals[ai] = tvals[ai];
+                            te->tpl_is_value[ai] = isval[ai];
+                            te->tpl_exprs[ai] = texprs[ai];
+                        }
+                    }
+                    return te;
+                }
             }
             tok_pos = save_t;
         }
@@ -1066,6 +1104,7 @@ static CppStruct *struct_new(const char *name, bool is_union) {
     s->is_union = is_union;
     s->ns_id = P->parse_cur_ns;
     s->dtor_fn = -1;
+    s->tpl_template = -1;
     s->align = 1;
     s->ir_id = (int)g_cf.struct_count++;
     if (s->ir_id >= MAX_STRUCTS) cpp_die(0, "too many structs");
@@ -1140,6 +1179,44 @@ static void elem_key(const CppType *t, char *out, size_t cap) {
 }
 
 static int make_reviter_struct(CppType elem);
+static int make_vector_struct(CppType elem);
+
+int cpp_make_vector_struct_for(CppType elem) { return make_vector_struct(elem); }
+int cpp_make_reviter_struct_for(CppType elem) { return make_reviter_struct(elem); }
+
+static int tpl_active_count;
+static char tpl_active_names[16][128];
+
+int cpp_find_class_template(const char *qname) {
+    const char *last = qname;
+    for (const char *q = qname; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    int want_ns = -2;
+    if (last != qname) {
+        char prefix[192];
+        size_t plen = (size_t)(last - qname) - 2;
+        if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+        memcpy(prefix, qname, plen);
+        prefix[plen] = '\0';
+        want_ns = cpp_ns_resolve(P, prefix, P->parse_cur_ns);
+    }
+    for (int i = 0; i < P->ntemplate; i++) {
+        CppTemplate *t = &P->templates[i];
+        if (!t->is_class || strcmp(t->name, last)) continue;
+        if (want_ns >= 0 && t->ns_id != want_ns) continue;
+        return i;
+    }
+    return -1;
+}
+
+int cpp_find_function_template(const char *plain_name) {
+    for (int i = 0; i < P->ntemplate; i++) {
+        CppTemplate *t = &P->templates[i];
+        if (!t->is_class && !strcmp(t->name, plain_name)) return i;
+    }
+    return -1;
+}
+
 static int make_vector_struct(CppType elem) {
     char key[256];
     elem_key(&elem, key, sizeof(key));
@@ -1400,6 +1477,10 @@ static int make_array_struct(CppType elem, CppExpr *size_expr, int64_t const_n) 
     register_struct_ir(s);
     (void)make_reviter_struct(elem);
     return id;
+}
+
+int cpp_make_array_struct_for(CppType elem, int64_t n) {
+    return make_array_struct(elem, NULL, n);
 }
 
 /* Parse `<Elem, N>` after a consumed `array` name, plus optional
@@ -1712,6 +1793,7 @@ static void parse_aggregate_members(CppStruct *s) {
             continue;
         }
         SpecFlags flags;
+        memset(&flags, 0, sizeof(flags));
         bool defined = false;
         CppType base = parse_decl_type(&flags, &defined);
         if (cur()->kind == TOP_SEMI) { advance(); continue; }
@@ -1975,6 +2057,51 @@ static void parse_aggregate_members(CppStruct *s) {
     register_struct_ir(s);
 }
 
+/* Parse `<arg, ...>` (cursor at '<') into type/value argument arrays.
+ * Consumes through the closing '>' (one RSHIFT may be split). */
+static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
+                               CppExpr **texprs, int *ntpl_out) {
+    advance(); /* '<' */
+    int n = 0;
+    if (accept_gt()) {
+        *ntpl_out = 0;
+        return true;
+    }
+    for (;;) {
+        if (n >= 16) return false;
+        int save = tok_pos;
+        tpl_arg_depth++;
+        bool ok = false;
+        CppType tt = parse_type_name(&ok);
+        bool type_ok = ok && (cur()->kind == TOP_COMMA || cur()->kind == TOP_GT ||
+                              cur()->kind == TOP_RSHIFT);
+        tpl_arg_depth--;
+        if (type_ok) {
+            targs[n] = tt;
+            isval[n] = 0;
+            tvals[n] = 0;
+            texprs[n] = NULL;
+            n++;
+        } else {
+            tok_pos = save;
+            tpl_arg_depth++;
+            CppExpr *ve = parse_assign_expr();
+            tpl_arg_depth--;
+            texprs[n] = ve;
+            isval[n] = 1;
+            targs[n] = cpp_type_scalar(TY_I64);
+            tvals[n] = 0;
+            n++;
+        }
+        if (accept(TOP_COMMA)) continue;
+        if (accept_gt()) break;
+        return false;
+    }
+    *ntpl_out = n;
+    return true;
+}
+
+
 /* Parse a declaration specifier sequence. Handles scalar keywords, typedef
  * names, std:: names, struct/union/class/enum. Sets *defined_something when
  * an inline aggregate definition was consumed. */
@@ -2009,6 +2136,20 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             continue;
         }
         if (!strcmp(w, "friend")) cpp_die(cur()->line, "'friend' is not supported yet");
+        if (tpl_active_count > 0 && cur()->kind == TOP_IDENT) {
+            bool matched_param = false;
+            for (int pi = 0; pi < tpl_active_count; pi++) {
+                if (tpl_active_names[pi][0] && !strcmp(w, tpl_active_names[pi])) {
+                    t.template_param = pi;
+                    advance();
+                    seen = true;
+                    have_type = true;
+                    matched_param = true;
+                    break;
+                }
+            }
+            if (matched_param) continue;
+        }
         if (is_type_start_word(w) && strcmp(w, "typename")) {
             /* handled below for aggregates/enums; scalars here */
             if (!strcmp(w, "void")) { t.base = TY_VOID; advance(); seen = true; have_type = true; continue; }
@@ -2189,6 +2330,46 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             t.base = 0xFFFE;
             seen = true;
             continue;
+        }
+        if (!have_type && (tok_at(1)->kind == TOP_LT || tok_at(1)->kind == TOP_COLONCOLON)) {
+            int save_tid = tok_pos;
+            char qq[256] = "";
+            bool saw_lt = false;
+            while (cur()->kind == TOP_IDENT) {
+                if (qq[0]) strncat(qq, "::", sizeof(qq) - strlen(qq) - 1);
+                strncat(qq, cur()->text, sizeof(qq) - strlen(qq) - 1);
+                advance();
+                if (cur()->kind == TOP_LT) { saw_lt = true; break; }
+                if (cur()->kind != TOP_COLONCOLON) break;
+                advance();
+            }
+            if (saw_lt) {
+                CppType targs[16];
+                int64_t tvals[16];
+                uint8_t isval[16];
+                CppExpr *texprs[16];
+                int ntargs = 0;
+                if (parse_tpl_arg_list(targs, tvals, isval, texprs, &ntargs)) {
+                    int tidx = cpp_find_class_template(qq);
+                    if (tidx >= 0) {
+                        for (int ai = 0; ai < ntargs; ai++) {
+                            if (isval[ai]) {
+                                int64_t vv;
+                                if (!eval_const(texprs[ai], &vv))
+                                    cpp_die(cur()->line, "template argument is not a compile-time constant here");
+                                tvals[ai] = vv;
+                            }
+                        }
+                        int sid2 = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        t = cpp_type_scalar(TY_VOID);
+                        t.struct_id = sid2;
+                        seen = true;
+                        have_type = true;
+                        continue;
+                    }
+                }
+            }
+            tok_pos = save_tid;
         }
         if (!have_type && tok_at(1)->kind == TOP_COLONCOLON) {
             /* qualified type name: ns::...::Type */
@@ -3174,6 +3355,7 @@ static CppFunction *fn_register(void) {
     fn->core = -1;
     fn->extern_id = -1;
     fn->this_struct = -1;
+    fn->tpl_template = -1;
     fn->ret = cpp_type_scalar(TY_VOID);
     return fn;
 }
@@ -3464,8 +3646,139 @@ static void parse_tu_items(bool in_block) {
     while (cur()->kind != TOP_EOF && (!in_block || cur()->kind != TOP_RBRACE)) {
         int line = cur()->line;
         if (accept(TOP_SEMI)) continue;
-        if (is_ident("template"))
-            cpp_die(line, "templates are not supported yet (later phase)");
+        if (is_ident("template")) {
+            advance();
+            expect(TOP_LT, "'<' after 'template'");
+            CppTemplate tmpl;
+            memset(&tmpl, 0, sizeof(tmpl));
+            tmpl.proto_struct = -1;
+            int saved_tpl_count = tpl_active_count;
+            char saved_tpl_names[16][128];
+            memcpy(saved_tpl_names, tpl_active_names, sizeof(saved_tpl_names));
+            tpl_active_count = 0;
+            if (!accept_gt()) {
+                for (;;) {
+                    if (tmpl.nparams >= CPP_MAX_TPL_PARAMS)
+                        cpp_die(line, "too many template parameters");
+                    int pi = tmpl.nparams;
+                    memset(&tmpl.param_defaults[pi], 0, sizeof(CppType));
+                    tmpl.param_defaults[pi] = cpp_type_scalar(TY_VOID);
+                    if (accept_ident("typename") || accept_ident("class")) {
+                        tmpl.param_is_value[pi] = 0;
+                    } else if (is_ident("template")) {
+                        cpp_die(line, "template template parameters are not supported yet");
+                    } else {
+                        SpecFlags pfl;
+                        memset(&pfl, 0, sizeof(pfl));
+                        bool pdef = false;
+                        tmpl.param_defaults[pi] = parse_decl_type(&pfl, &pdef);
+                        tmpl.param_is_value[pi] = 1;
+                    }
+                    if (cur()->kind == TOP_IDENT && !is_type_start_word(cur()->text)) {
+                        snprintf(tmpl.param_names[pi], sizeof(tmpl.param_names[0]),
+                                 "%s", cur()->text);
+                        advance();
+                    }
+                    snprintf(tpl_active_names[tpl_active_count],
+                             sizeof(tpl_active_names[0]), "%s", tmpl.param_names[pi]);
+                    tpl_active_count++;
+                    tmpl.nparams++;
+                    if (accept(TOP_ASSIGN)) {
+                        if (tmpl.param_is_value[pi]) {
+                            tmpl.param_value_exprs[pi] = parse_assign_expr();
+                        } else {
+                            bool okd = false;
+                            tmpl.param_defaults[pi] = parse_type_name(&okd);
+                            if (!okd) cpp_die(line, "expected default template argument type");
+                            while (accept(TOP_STAR)) tmpl.param_defaults[pi].ptr++;
+                        }
+                        tmpl.has_param_default[pi] = true;
+                    }
+                    if (accept(TOP_COMMA)) continue;
+                    if (accept_gt()) break;
+                    cpp_die(line, "expected ',' or '>' in template parameter list");
+                }
+            }
+            if (tmpl.nparams == 0)
+                cpp_die(line, "explicit template specializations are not supported yet");
+            if (is_ident("class") || is_ident("struct") || is_ident("union")) {
+                SpecFlags fl;
+                memset(&fl, 0, sizeof(fl));
+                bool def2 = false;
+                CppType ct = parse_decl_type(&fl, &def2);
+                if (accept(TOP_SEMI)) {
+                    /* definition consumed */
+                } else {
+                    cpp_die(line, "declarators after a template class definition are not supported yet");
+                }
+                if (ct.struct_id < 0)
+                    cpp_die(line, "expected class template definition");
+                P->structs[ct.struct_id].is_tpl_prototype = true;
+                tmpl.is_class = true;
+                tmpl.proto_struct = ct.struct_id;
+                snprintf(tmpl.name, sizeof(tmpl.name), "%s", P->structs[ct.struct_id].name);
+                tmpl.ns_id = P->structs[ct.struct_id].ns_id;
+            } else {
+                SpecFlags fl;
+                memset(&fl, 0, sizeof(fl));
+                bool def2 = false;
+                CppType ret = parse_decl_type(&fl, &def2);
+                Declarator d;
+                parse_declarator(&d, true);
+                if (!d.is_function)
+                    cpp_die(line, "template variables are not supported yet");
+                if (strchr(d.name, '<'))
+                    cpp_die(line, "explicit template specializations are not supported yet");
+                char qns[128], shortname[128];
+                split_qualified(d.name, qns, sizeof(qns), shortname, sizeof(shortname));
+                if (qns[0] && struct_find_qname(qns) >= 0)
+                    cpp_die(line, "member function templates are not supported yet");
+                CppStmt *body = NULL;
+                bool has_body = false;
+                if (accept(TOP_ASSIGN)) {
+                    advance();
+                    expect(TOP_SEMI, "';' after template function declaration");
+                } else if (cur()->kind == TOP_SEMI) {
+                    advance();
+                } else if (cur()->kind == TOP_LBRACE) {
+                    body = parse_stmt();
+                    has_body = true;
+                } else {
+                    cpp_die(line, "expected template function body or ';'");
+                }
+                CppFunction *pf = &tmpl.proto_fn;
+                memset(pf, 0, sizeof(*pf));
+                pf->core = -1;
+                pf->extern_id = -1;
+                pf->this_struct = -1;
+                pf->is_tpl_prototype = true;
+                snprintf(pf->name, sizeof(pf->name), "%s", shortname);
+                if (qns[0]) snprintf(pf->ns, sizeof(pf->ns), "%s", qns);
+                else snprintf(pf->ns, sizeof(pf->ns), "%s", cur_ns);
+                pf->ns_id = qns[0] ? cpp_ns_resolve(P, qns, P->parse_cur_ns) : P->parse_cur_ns;
+                if (pf->ns_id < 0) pf->ns_id = P->parse_cur_ns;
+                pf->ret = ret;
+                pf->ret.ptr += d.type.ptr;
+                pf->ret.is_ref = d.type.is_ref;
+                pf->ret.ref_kind = d.type.ref_kind;
+                pf->nparams = d.nparams;
+                pf->variadic = d.variadic;
+                for (int i = 0; i < d.nparams; i++) pf->params[i] = d.params[i];
+                pf->body = body;
+                pf->defined = has_body;
+                tmpl.is_class = false;
+                snprintf(tmpl.name, sizeof(tmpl.name), "%s", shortname);
+                tmpl.ns_id = pf->ns_id;
+            }
+            tpl_active_count = saved_tpl_count;
+            memcpy(tpl_active_names, saved_tpl_names, sizeof(saved_tpl_names));
+            if (P->ntemplate == P->template_cap) {
+                P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+            }
+            P->templates[P->ntemplate++] = tmpl;
+            continue;
+        }
         if (is_ident("namespace") || (is_ident("inline") && peek_is_namespace())) {
             bool is_inline = accept_ident("inline");
             advance(); /* namespace */

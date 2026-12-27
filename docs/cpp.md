@@ -76,11 +76,15 @@ harness compares combined stdout+stderr).
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
-25% of files): shard `0000` passes 176/192, `0001` 88/93, `0002` 9/9;
-`0005` passes 9/52, `0004` 2/23. Remaining 0001 failures: `goto` (2) and
-user templates (2). Shards `0009`–`0011` are entirely OpenMP-marked
-and skipped by the runner. `std::array<T, N>` and reverse iterators
-are also builtin synthetic types alongside `std::vector<T>`.
+25% of files): shard `0000` passes 180/192, `0001` 92/93, `0002` 9/9;
+`0005` passes 9/52, `0004` 2/23, `0023` 20/719, `0018` 2/822 (the large
+STL shards are the long tail). Shards `0009`–`0011` are entirely
+OpenMP-marked and skipped by the runner. `std::array<T, N>`, reverse
+iterators, and user function/class templates (monomorphized by AST
+cloning with explicit and deduced arguments) are supported;
+explicit/member template specializations are not yet. `std::array`
+and reverse iterators are builtin synthetic types alongside
+`std::vector<T>`.
 
 ## Measurement
 

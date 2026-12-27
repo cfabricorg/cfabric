@@ -33,6 +33,7 @@ typedef struct CppType {
     uint8_t is_auto;      /* deduced from the initializer at lowering */
     int32_t struct_id;    /* own-struct index or -1 */
     int32_t member_class; /* class for member pointers, else -1 */
+    int32_t template_param; /* >=0: template parameter index placeholder */
     uint8_t is_member_ptr;/* 0 none, 1 data member, 2 member function */
     int32_t dims[CPP_MAX_DIMS];
     uint8_t ndims;
@@ -71,6 +72,11 @@ typedef struct CppStruct {
     bool is_vector;       /* builtin std::vector<vec_elem> */
     bool is_array;        /* builtin std::array<elem, N> (single field) */
     bool is_reviter;      /* builtin reverse-iterator wrapper { T *ptr; } */
+    bool is_tpl_prototype; /* parsed template definition (not concrete) */
+    int tpl_template;      /* template index if this is a concrete instantiation */
+    int ntpl_args;
+    CppType tpl_args[8];
+    int64_t tpl_vals[8];
     bool is_string;       /* builtin std::string (data/size/capacity) */
     CppType vec_elem;
     int ns_id;            /* declaring namespace node */
@@ -124,6 +130,11 @@ struct CppExpr {
     CppExpr *a, *b, *c;
     CppExpr **args;
     int nargs;
+    CppExpr **tpl_exprs;  /* explicit template value arguments (exprs) */
+    CppType *tpl_args;    /* explicit template arguments (types) */
+    int64_t *tpl_vals;    /* explicit template arguments (values) */
+    uint8_t *tpl_is_value;
+    int ntpl;
     int64_t extra;        /* array length for new[] */
 };
 
@@ -183,6 +194,11 @@ typedef struct CppFunction {
     char ns[128];
     bool is_method;
     bool is_ctor;
+    bool is_tpl_prototype; /* parsed template definition (not concrete) */
+    int tpl_template;      /* template index if concrete instantiation */
+    int ntpl_args;
+    CppType tpl_args[8];
+    int64_t tpl_vals[8];
     int this_struct;      /* struct index for methods/ctors, else -1 */
     int ns_id;            /* declaring namespace node */
     uint8_t access;       /* enum CppAccess for members */
@@ -224,6 +240,21 @@ typedef struct CppTypedef {
     int ns_id;
 } CppTypedef;
 
+#define CPP_MAX_TPL_PARAMS 16
+typedef struct CppTemplate {
+    bool is_class;
+    char name[128];
+    int ns_id;
+    char param_names[CPP_MAX_TPL_PARAMS][128];
+    int param_is_value[CPP_MAX_TPL_PARAMS]; /* 1 = non-type (integral) */
+    CppType param_defaults[CPP_MAX_TPL_PARAMS];
+    bool has_param_default[CPP_MAX_TPL_PARAMS];
+    CppExpr *param_value_exprs[CPP_MAX_TPL_PARAMS];
+    int nparams;
+    int proto_struct;     /* class templates: prototype struct index */
+    CppFunction proto_fn; /* function templates: prototype signature+body */
+} CppTemplate;
+
 typedef struct CppTU {
     CppFunction *fns;
     int nfn, fn_cap;
@@ -241,6 +272,8 @@ typedef struct CppTU {
     int parse_cur_ns;     /* node id during parsing (for scoped lookup) */
     CppUsing *usings;
     int nusing, using_cap;
+    CppTemplate *templates;
+    int ntemplate, template_cap;
 } CppTU;
 
 /* arena */
@@ -290,6 +323,14 @@ void cpp_ns_path(CppTU *tu, int ns_id, char *out, size_t cap, bool for_mangle);
 int cpp_ns_parent(CppTU *tu, int ns_id);
 void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap);
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap);
+
+int cpp_make_vector_struct_for(CppType elem);
+int cpp_make_reviter_struct_for(CppType elem);
+int cpp_make_array_struct_for(CppType elem, int64_t n);
+int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs);
+int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs);
+int cpp_find_class_template(const char *qname);
+int cpp_find_function_template(const char *plain_name);
 
 /* lowering (cpp_lower.c) */
 void cpp_lower_tu(CppTU *tu, const char *path);
