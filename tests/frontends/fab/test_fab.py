@@ -63,7 +63,39 @@ even_sum(n: i32) -> i32 =
     print("  [PASS] libcfabric cf_compile_fab() + cf_get_fn()")
 
 
-def test_range_dot():
+def test_indexed_sum():
+    code = """
+sum(x: i64) -> i64 = x + 1
+
+main() -> i32:
+    n := 5
+    taps: i64 = sum(i in 3, j in 3, i * 3 + j)
+    squares: f32 = sum(i in n, i * i)
+    empty: f64 = sum(i in 0, 1)
+    ordinary: i64 = sum(41)
+    if taps != 36 or squares != 30 or empty != 0 or ordinary != 42:
+        return 1
+    return 0
+"""
+    run = subprocess.run([CFABRIC, "--lang=fab", "-e", code],
+                         capture_output=True, text=True, timeout=15)
+    assert run.returncode == 0, run.stderr
+    for expr, diagnostic in [
+        ("sum(i in n, i in 2, i)", "shadows"),
+        ("sum(n in 1, n)", "shadows"),
+        ("sum(i in missing, i)", "extent"),
+        ("sum(i in 2, )", "expected sum expression"),
+        ("sum(i in 2, s)", "own destination"),
+        ("sum(i in 2, i) + 1", "entire initializer"),
+    ]:
+        invalid = f"f(n: i64) -> i64:\n    s: i64 = {expr}\n    return s\n"
+        run = subprocess.run([CFABRIC, "--lang=fab", "--emit-only", "-e", invalid],
+                             capture_output=True, text=True, timeout=15)
+        assert run.returncode != 0 and diagnostic in run.stderr, (expr, run.stderr)
+    print("  [PASS] .fab indexed sum, scope and diagnostics")
+
+
+def test_range_dot(indexed=False):
     # Fab emits a parenthesized upper bound. It should still reach the
     # counted-loop vectorizer, including its scalar tail.
     code = """
@@ -71,6 +103,12 @@ dot(a: *f32, b: *f32, n: i32) -> f32:
     s: f32 = 0.0
     for i in 0..n:
         s += a[i] * b[i]
+    return s
+"""
+    if indexed:
+        code = """
+dot(a: *f32, b: *f32, n: i32) -> f32:
+    s: f32 = sum(i in n, a[i] * b[i])
     return s
 """
     if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
@@ -565,6 +603,8 @@ if __name__ == "__main__":
     test_cli()
     test_libcfabric()
     test_range_dot()
+    test_range_dot(indexed=True)
+    test_indexed_sum()
     test_natural_types()
     test_half_open_ranges()
     test_loops()

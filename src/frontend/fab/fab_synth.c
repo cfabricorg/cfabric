@@ -672,6 +672,67 @@ static void emit_pipeline_or_expr(FabParser *p, bool returns) {
     sb_append(p, ";\n", 2);
 }
 
+/* A typed initializer supplies the accumulator type. Recognize the binder
+ * rather than reserving "sum", so ordinary calls still use emit_ident. */
+static bool sum_axis(FabParser *p) {
+    return p->pos + 1 < p->count && at(p, FAB_IDENT) && ident_is(&p->toks[p->pos + 1], "in");
+}
+
+static void emit_indexed_sum(FabParser *p, const FabTok *acc, const char *type) {
+    if (strcmp(type, "float") && strcmp(type, "double") &&
+        strcmp(type, "int32_t") && strcmp(type, "int64_t"))
+        cf_die((int)acc->line, "fab: sum requires an f32, f64, i32 or i64 accumulator");
+    advance(p); /* sum */
+    advance(p); /* ( */
+    /* The destination comes into scope only after the sum. Do not expose
+     * the generated running total to the source expression. */
+    for (uint32_t i = p->pos; i < p->count && p->toks[i].kind != FAB_NEWLINE; i++) {
+        const FabTok *t = &p->toks[i];
+        if (t->kind == FAB_IDENT && t->len == acc->len && !memcmp(t->ptr, acc->ptr, t->len) &&
+            p->toks[i-1].kind != FAB_DOT)
+            cf_die((int)t->line, "fab: sum cannot reference its own destination");
+    }
+    sb_append(p, "0;\n", 3);
+    int scope = p->binding_count;
+    do {
+        const FabTok *index = advance(p);
+        advance(p); /* in */
+        if (local_value(p, index).type[0])
+            cf_die((int)index->line, "fab: sum index shadows an existing binding");
+        const FabTok *extent = peek(p);
+        if (at(p, FAB_IDENT)) {
+            FabValue dim = local_value(p, extent);
+            if (strcmp(dim.type, "int32_t") && strcmp(dim.type, "int64_t"))
+                cf_die((int)extent->line, "fab: sum extent must be an i32 or i64 binding");
+        } else if (!at(p, FAB_INT) || extent->ival < 0) {
+            cf_die((int)extent->line, "fab: expected a nonnegative literal or signed dimension after 'in'");
+        }
+        sb_append(p, "for (int64_t ", 13);
+        sb_append(p, index->ptr, index->len);
+        sb_append(p, " = 0; ", 6);
+        sb_append(p, index->ptr, index->len);
+        sb_append(p, " < ", 3);
+        if (at(p, FAB_INT)) sb_printf(p, "%lld", (long long)extent->ival);
+        else sb_append(p, extent->ptr, extent->len);
+        advance(p);
+        sb_printf(p, "; %.*s++) {\n", (int)index->len, index->ptr);
+        bind_local(p, index, "int64_t");
+        expect(p, FAB_COMMA, "',' after sum extent");
+    } while (sum_axis(p));
+    if (expr_end(peek(p)->kind)) cf_die((int)peek(p)->line, "fab: expected sum expression");
+    sb_append(p, acc->ptr, acc->len);
+    sb_append(p, " += ", 4);
+    emit_expr(p, NULL);
+    expect(p, FAB_RPAREN, "')' after sum expression");
+    if (!at(p, FAB_NEWLINE) && !at(p, FAB_DEDENT) && !at(p, FAB_EOF))
+        cf_die((int)peek(p)->line, "fab: indexed sum must be the entire initializer");
+    sb_append(p, ";\n", 2);
+    while (p->binding_count > scope) {
+        sb_append(p, "}\n", 2);
+        p->binding_count--;
+    }
+}
+
 static void parse_block(FabParser *p) {
     expect(p, FAB_INDENT, "indented block");
     int binding_start = p->binding_count;
@@ -972,7 +1033,11 @@ static void parse_block(FabParser *p) {
             expect(p, FAB_EQ, "'='");
             bind_local(p, name, vtype);
             sb_printf(p, "%s %.*s = ", vtype, (int)name->len, name->ptr);
-            if (strncmp(vtype, "_fab_list_", 10) == 0 && at(p, FAB_LBRACK)) {
+            if (at_ident(p, "sum") && p->pos + 3 < p->count &&
+                p->toks[p->pos + 1].kind == FAB_LPAREN &&
+                p->toks[p->pos + 2].kind == FAB_IDENT && ident_is(&p->toks[p->pos + 3], "in")) {
+                emit_indexed_sum(p, name, vtype);
+            } else if (strncmp(vtype, "_fab_list_", 10) == 0 && at(p, FAB_LBRACK)) {
                 advance(p);
                 int id = p->tmp_id++;
                 const char *elem_t = "int64_t";

@@ -119,7 +119,32 @@ This document describes the syntax implemented in the [Fab lexer](../src/fronten
 
 ---
 
-## 7. Lists & `|` Pipelines
+## 7. Indexed sums, lists and pipelines
+
+A typed local can sum an expression over one or more dimensions.
+
+```fab
+dot(a: *f32, b: *f32, n: i64) -> f32:
+    value: f32 = sum(i in n, a[i] * b[i])
+    return value
+
+tap(x: *f32, w: *f32, stride: i64) -> f32:
+    value: f32 = sum(i in 3, j in 3, x[i * stride + j] * w[i * 3 + j])
+    return value
+```
+
+Each index ranges over `0..<extent` and is local to the sum. The leftmost
+index is outermost. An extent is a nonnegative integer literal or an i32/i64
+binding. A nonpositive extent gives zero. Indices must be fresh. The destination
+cannot appear inside its own initializer. Use the complete initializer with
+an explicit f32, f64, i32 or i64 accumulator. Ordinary calls to functions
+named `sum` and pipeline sums retain their meanings.
+
+This form lowers to counted loops with a zero-initialized accumulator and
+`+=` on each term. It inherits the compiler's ordinary loop optimizations,
+including possible floating-point reassociation and FMA. It does not check
+raw pointer lengths. Use separate input validation for externally supplied
+buffers.
 - **List literals:** `nums: [int] = [1, 2, 3, 4]` (`nums.len`, `nums.data[i]`)
 - **Range & list pipelines (`keep where`, `map`, `sum`, `count`):**
   ```fab
