@@ -1,0 +1,2174 @@
+/* C++ lowering: CppTU AST -> netlist IR (direct, per docs/cpp.md). */
+#include "cpp.h"
+#include "frontend/diag.h"
+
+#include <stdarg.h>
+
+#define CPP_MAX_VARS 8192
+#define CPP_MAX_TYPE_DEPTH 32
+
+typedef struct {
+    char name[192];
+    CppType type;
+    uint32_t off;         /* stack offset (locals) */
+    uint32_t goff;        /* data offset (globals) */
+    bool is_global;
+    bool const_known;
+    int64_t const_value;
+} CppVar;
+
+typedef struct {
+    uint16_t wire;        /* value wire (rvalue) */
+    uint16_t addr;        /* address wire (lvalue) */
+    CppType type;
+    bool lvalue;
+} CppValue;
+
+static CppTU *TU;
+static IPCore *core;
+static CppVar vars[CPP_MAX_VARS];
+static int nvars;
+static int scope_base[128];
+static int nscopes;
+static CppType cur_ret;
+static bool cur_ret_is_ref;
+static bool cur_is_main;
+static int noemit;
+static int static_counter;
+
+static uint16_t node(uint8_t op, uint8_t flags, uint8_t aux,
+                     uint16_t l, uint16_t r, int32_t imm) {
+    if (noemit > 0) return WIRE_NONE;
+    if (g_cf.node_count >= MAX_NODES) cpp_die(0, "cpp: netlist node limit exceeded");
+    return cf_ir_append(op, flags, aux, l, r, WIRE_NONE, imm);
+}
+
+static uint16_t node3(uint8_t op, uint8_t flags, uint8_t aux,
+                      uint16_t l, uint16_t r, uint16_t in2, int32_t imm) {
+    if (noemit > 0) return WIRE_NONE;
+    uint16_t id = node(op, flags, aux, l, r, imm);
+    g_cf.nodes[id].in2 = in2;
+    return id;
+}
+
+static uint16_t const_int(int64_t v) {
+    if (noemit > 0) return WIRE_NONE;
+    return node(OP_CONST, FLAG_PURE | (v >= 0 ? FLAG_NONNEG : 0), 0,
+                WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const(v));
+}
+
+static uint16_t const_f64(double v) {
+    if (noemit > 0) return WIRE_NONE;
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    return node(OP_CONST, FLAG_PURE | FLAG_FLOAT, 0,
+                WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const((int64_t)bits));
+}
+
+static uint16_t const_f32(float v) {
+    if (noemit > 0) return WIRE_NONE;
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof(bits));
+    uint16_t w = node(OP_CONST, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0,
+                      WIRE_NONE, WIRE_NONE, (int32_t)cf_add_const((int64_t)(int32_t)bits));
+    return w;
+}
+
+static uint16_t str_addr(const char *bytes, size_t len) {
+    if (noemit > 0) return WIRE_NONE;
+    return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                (int32_t)cf_store_literal(bytes, len + 1));
+}
+
+static uint8_t mem_kind_for(const CppType *t) {
+    if (t->ptr > 0 || t->is_ref || t->ndims > 0)
+        return cf_ptr_size() == 4 ? MEM_U32 : MEM_I64;
+    switch (t->base) {
+    case TY_BOOL: return MEM_U8;
+    case TY_I8: return MEM_I8;
+    case TY_U8: return MEM_U8;
+    case TY_I16: return MEM_I16;
+    case TY_U16: return MEM_U16;
+    case TY_I32: return MEM_I32;
+    case TY_U32: return MEM_U32;
+    case TY_F32: return MEM_F32;
+    case TY_F64: return MEM_F64;
+    default: return MEM_I64;
+    }
+}
+
+static bool type_is_float(const CppType *t) {
+    return t->ptr == 0 && t->ndims == 0 && !t->is_ref &&
+           (t->base == TY_F32 || t->base == TY_F64);
+}
+
+static bool type_is_integral(const CppType *t) {
+    if (t->ptr > 0 || t->is_ref || t->ndims > 0) return true;
+    switch (t->base) {
+    case TY_BOOL: case TY_I8: case TY_U8: case TY_I16: case TY_U16:
+    case TY_I32: case TY_U32: case TY_I64: case TY_U64:
+        return true;
+    default: return false;
+    }
+}
+
+static bool type_is_unsigned(const CppType *t) {
+    return t->ptr > 0 || t->ndims > 0 || t->base == TY_U8 || t->base == TY_U16 ||
+           t->base == TY_U32 || t->base == TY_U64 || t->base == TY_BOOL;
+}
+
+static uint16_t load_at(uint16_t addr, const CppType *t, int32_t off) {
+    uint8_t flags = FLAG_PURE | (type_is_float(t) ? FLAG_FLOAT : 0) |
+                    (t->base == TY_F32 && type_is_float(t) ? FLAG_F32 : 0);
+    return node(OP_MEM_LD, flags, MEM_AUX(mem_kind_for(t), 0), addr, WIRE_NONE, off);
+}
+
+static void store_at(uint16_t addr, const CppType *t, int32_t off, uint16_t val) {
+    node3(OP_MEM_ST, 0, MEM_AUX(mem_kind_for(t), 0), addr, WIRE_NONE, val, off);
+}
+
+static uint32_t stack_alloc(uint32_t size, uint32_t align) {
+    if (align == 0) align = 1;
+    uint32_t off = (core->local_mem_bytes + align - 1) & ~(align - 1);
+    core->local_mem_bytes = off + size;
+    return off;
+}
+
+static uint16_t stack_addr(uint32_t off) {
+    return node(OP_STACK_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)off);
+}
+
+static uint16_t glob_addr(uint32_t off) {
+    return node(OP_GLOB_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)off);
+}
+
+static uint16_t add_off(uint16_t addr, int32_t off) {
+    if (off == 0 || noemit > 0) return addr;
+    uint16_t c = const_int(off);
+    return node(OP_ADD, FLAG_PURE, 0, addr, c, 0);
+}
+
+static uint16_t alloc_slot(const CppType *t) {
+    uint8_t flags = type_is_float(t) ? FLAG_FLOAT : 0;
+    if (t->base == TY_F32 && type_is_float(t)) flags |= FLAG_F32;
+    uint16_t slot = cf_add_core_slot(core, (FlopSlot){
+        .is_fp = flags != 0, .is_f32 = (flags & FLAG_F32) != 0});
+    cf_flop_count(core, flags & FLAG_FLOAT);
+    return slot;
+}
+
+static CppValue make_value(uint16_t wire, CppType type) {
+    CppValue v;
+    memset(&v, 0, sizeof(v));
+    v.wire = wire;
+    v.type = type;
+    return v;
+}
+
+static CppValue make_lvalue(uint16_t addr, CppType type) {
+    CppValue v;
+    memset(&v, 0, sizeof(v));
+    v.addr = addr;
+    v.type = type;
+    v.lvalue = true;
+    return v;
+}
+
+/* element type after one subscript / decay */
+static CppType elem_type(const CppType *t) {
+    CppType e = *t;
+    e.is_ref = 0;
+    if (e.ndims > 0) {
+        e.ndims--;
+        for (int i = 0; i < CPP_MAX_DIMS - 1; i++) e.dims[i] = t->dims[i + 1];
+        e.dims[CPP_MAX_DIMS - 1] = 0;
+        if (e.ndims == 0) {
+            /* scalar element */
+        }
+    } else if (e.ptr > 0) {
+        e.ptr--;
+    }
+    return e;
+}
+
+static CppType decay_type(const CppType *t) {
+    CppType e = *t;
+    e.is_ref = 0;
+    if (e.ndims > 0) {
+        e.ndims = 0;
+        e.ptr = t->ptr + 1;
+    }
+    return e;
+}
+
+static CType abi_type(const CppType *t) {
+    CType c;
+    memset(&c, 0, sizeof(c));
+    if (t->struct_id >= 0 && t->struct_id < TU->nstruct && t->ptr == 0 && t->ndims == 0)
+        c.base = (uint16_t)(TY_STRUCT_BASE + TU->structs[t->struct_id].ir_id);
+    else
+        c.base = t->base;
+    c.ptr_depth = (uint16_t)(t->ptr + t->ndims > 0 ? t->ptr + 1 : t->ptr);
+    c.is_array = t->ndims > 0;
+    return c;
+}
+
+static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to, int line) {
+    if (w == WIRE_NONE || noemit > 0) return w;
+    bool from_float = type_is_float(from);
+    bool to_float = type_is_float(to);
+    bool to_ptr = to->ptr > 0 || to->is_ref || to->ndims > 0;
+    bool from_ptr = from->ptr > 0 || from->is_ref || from->ndims > 0;
+    if (to->base == TY_BOOL && to->ptr == 0 && to->ndims == 0 && !to->is_ref) {
+        if (from_float) {
+            uint16_t z = from->base == TY_F32 ? const_f32(0.0f) : const_f64(0.0);
+            uint8_t fl = FLAG_PURE | FLAG_FLOAT | FLAG_BOOL |
+                         (from->base == TY_F32 ? FLAG_F32 : 0);
+            return node(OP_FCMP, fl, CC_NE, w, z, 0);
+        }
+        return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, w, const_int(0), 0);
+    }
+    if (to_float) {
+        if (from_float) {
+            if (from->base == TY_F32 && to->base == TY_F64)
+                return node(OP_F32_TO_F64, FLAG_PURE | FLAG_FLOAT, 0, w, WIRE_NONE, 0);
+            if (from->base == TY_F64 && to->base == TY_F32)
+                return node(OP_F64_TO_F32, FLAG_PURE | FLAG_FLOAT | FLAG_F32, 0, w, WIRE_NONE, 0);
+            return w;
+        }
+        uint8_t op = type_is_unsigned(from) && !from_ptr ? OP_UTOF : OP_ITOF;
+        uint8_t fl = FLAG_PURE | FLAG_FLOAT | (to->base == TY_F32 ? FLAG_F32 : 0);
+        return node(op, fl, 0, w, WIRE_NONE, 0);
+    }
+    if (from_float) {
+        uint8_t op = to->base == TY_U64 || to->base == TY_U32 || to->base == TY_U16 ||
+                     to->base == TY_U8 ? OP_FTOU : OP_FTOI;
+        uint16_t r = node(op, FLAG_PURE, 0, w, WIRE_NONE, 0);
+        return convert_wire(r, &(CppType){.base = TY_I64, .struct_id = -1}, to, line);
+    }
+    if (to_ptr || from_ptr) return w;
+    if (to->base == from->base) return w;
+    /* integer width adjustment */
+    switch (to->base) {
+    case TY_I8: return node(OP_SXTB, FLAG_PURE, 0, w, WIRE_NONE, 0);
+    case TY_U8: return node(OP_UXTB, FLAG_PURE, 0, w, WIRE_NONE, 0);
+    case TY_I16: return node(OP_SXTH, FLAG_PURE, 0, w, WIRE_NONE, 0);
+    case TY_U16: return node(OP_UXTH, FLAG_PURE, 0, w, WIRE_NONE, 0);
+    case TY_I32: return node(OP_SXTW, FLAG_PURE, 0, w, WIRE_NONE, 0);
+    case TY_U32: {
+        uint16_t m = const_int((int64_t)0xffffffffLL);
+        return node(OP_AND, FLAG_PURE, 0, w, m, 0);
+    }
+    default: return w;
+    }
+}
+
+/* forward */
+static CppValue lower_expr(CppExpr *e);
+static CppValue lower_lvalue(CppExpr *e);
+static uint16_t truth_wire(CppValue v, int line);
+
+static uint16_t rvalue_of(CppValue v) {
+    if (v.lvalue) {
+        CppType t = v.type;
+        if (t.ndims > 0 && v.addr == WIRE_NONE) return WIRE_NONE;
+        /* array decays; structs are copied by callers that care */
+        CppType dt = decay_type(&t);
+        if (t.ndims > 0 || t.struct_id >= 0)
+            return v.addr; /* decayed pointer / struct address */
+        return load_at(v.addr, &dt, 0);
+    }
+    return v.wire;
+}
+
+static uint16_t truth_wire(CppValue v, int line) {
+    (void)line;
+    if (v.lvalue) {
+        if (v.type.ndims > 0 || v.type.ptr > 0) {
+            uint16_t w = v.lvalue ? v.addr : v.wire;
+            if (v.type.ndims == 0 && v.type.struct_id < 0)
+                w = rvalue_of(v);
+            return node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, w, const_int(0), 0);
+        }
+        v = make_value(rvalue_of(v), v.type);
+    }
+    CppType t = v.type;
+    CppType boolt = cpp_type_scalar(TY_BOOL);
+    return convert_wire(v.wire, &t, &boolt, v.lvalue ? 0 : 0);
+}
+
+/* variable table */
+static CppVar *var_push(const char *name, CppType type) {
+    if (nvars >= CPP_MAX_VARS) cpp_die(0, "cpp: too many variables");
+    CppVar *v = &vars[nvars++];
+    memset(v, 0, sizeof(*v));
+    snprintf(v->name, sizeof(v->name), "%s", name);
+    v->type = type;
+    return v;
+}
+
+static void scope_push(void) {
+    if (nscopes >= 128) cpp_die(0, "cpp: scope nesting too deep");
+    scope_base[nscopes++] = nvars;
+}
+
+static void scope_pop(void) {
+    if (nscopes <= 0) return;
+    nvars = scope_base[--nscopes];
+}
+
+static CppVar *var_lookup(const char *name) {
+    for (int i = nvars - 1; i >= 0; i--)
+        if (!strcmp(vars[i].name, name)) return &vars[i];
+    /* plain name may match a namespaced global */
+    if (!strstr(name, "::")) {
+        for (int i = nvars - 1; i >= 0; i--) {
+            const char *sep = strstr(vars[i].name, "::");
+            if (sep && !strcmp(sep + 2, name)) return &vars[i];
+        }
+    }
+    return NULL;
+}
+
+static bool const_eval_local(CppExpr *e, int64_t *out) {
+    /* TU consts first (handled by caller fallback), then local const vars */
+    if (!e) return false;
+    if (e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) {
+        bool found;
+        *out = cpp_const_lookup(TU, e->name, &found);
+        if (found) return true;
+        CppVar *v = var_lookup(e->name);
+        if (v && v->const_known) {
+            *out = v->const_value;
+            return true;
+        }
+        /* global const with a constant initializer */
+        for (int i = 0; i < TU->nglobal; i++) {
+            CppGlobal *g = &TU->globals[i];
+            char full[384];
+            if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
+            else snprintf(full, sizeof(full), "%s", g->name);
+            if (!strcmp(full, e->name) || !strcmp(g->name, e->name)) {
+                extern bool cpp_const_eval_expr(CppExpr *, int64_t *);
+                return cpp_const_eval_expr(g->init, out);
+            }
+        }
+        return false;
+    }
+    if (e->kind == CE_INT || e->kind == CE_CHAR) {
+        *out = e->ival;
+        return true;
+    }
+    if (e->kind == CE_UN) {
+        int64_t a;
+        if (!const_eval_local(e->a, &a)) return false;
+        switch (e->op) {
+        case TOP_MINUS: *out = -a; return true;
+        case TOP_PLUS: *out = a; return true;
+        case TOP_BANG: *out = !a; return true;
+        case TOP_TILDE: *out = ~a; return true;
+        default: return false;
+        }
+    }
+    if (e->kind == CE_CAST) return const_eval_local(e->a, out);
+    if (e->kind == CE_BIN && e->op != TOP_COMMA) {
+        int64_t a, b;
+        if (!const_eval_local(e->a, &a) || !const_eval_local(e->b, &b)) return false;
+        switch (e->op) {
+        case TOP_PLUS: *out = a + b; break;
+        case TOP_MINUS: *out = a - b; break;
+        case TOP_STAR: *out = a * b; break;
+        case TOP_SLASH: *out = b ? a / b : 0; break;
+        case TOP_PERCENT: *out = b ? a % b : 0; break;
+        case TOP_LSHIFT: *out = a << b; break;
+        case TOP_RSHIFT: *out = a >> b; break;
+        case TOP_AMP: *out = a & b; break;
+        case TOP_PIPE: *out = a | b; break;
+        case TOP_CARET: *out = a ^ b; break;
+        case TOP_EQ: *out = a == b; break;
+        case TOP_NE: *out = a != b; break;
+        case TOP_LT: *out = a < b; break;
+        case TOP_GT: *out = a > b; break;
+        case TOP_LE: *out = a <= b; break;
+        case TOP_GE: *out = a >= b; break;
+        case TOP_LAND: *out = a && b; break;
+        case TOP_LOR: *out = a || b; break;
+        default: return false;
+        }
+        return true;
+    }
+    if (e->kind == CE_TERN) {
+        int64_t c;
+        if (!const_eval_local(e->a, &c)) return false;
+        return const_eval_local(c ? e->b : e->c, out);
+    }
+    return false;
+}
+
+bool cpp_const_eval_expr(CppExpr *e, int64_t *out) {
+    return const_eval_local(e, out);
+}
+
+static void resolve_type_dims(CppType *t, CppExpr **size_exprs, int nsize, int line) {
+    for (int i = 0; i < t->ndims && i < nsize; i++) {
+        if (t->dims[i] >= 0) continue;
+        int64_t v;
+        if (size_exprs && size_exprs[i] && const_eval_local(size_exprs[i], &v))
+            t->dims[i] = (int32_t)v;
+        else if (t->dims[i] < 0)
+            cpp_die(line, "array size is not a compile-time constant (variable-length arrays are not supported yet)");
+    }
+}
+
+/* extern symbols */
+static int extern_find(const char *name) {
+    for (int i = 0; i < (int)g_cf.extern_count; i++)
+        if (!strcmp(g_cf.externs[i].name, name)) return i;
+    return -1;
+}
+
+typedef struct {
+    const char *name;
+    uint16_t ret;
+    uint8_t ret_ptr;
+    int fixed;
+    bool variadic;
+} KnownExtern;
+
+static const KnownExtern known_externs[] = {
+    {"printf", TY_I32, 0, 1, true}, {"fprintf", TY_I32, 0, 2, true},
+    {"sprintf", TY_I32, 0, 2, true}, {"snprintf", TY_I32, 0, 3, true},
+    {"scanf", TY_I32, 0, 1, true}, {"sscanf", TY_I32, 0, 2, true},
+    {"fscanf", TY_I32, 0, 2, true}, {"puts", TY_I32, 0, 1, false},
+    {"putchar", TY_I32, 0, 1, false}, {"getchar", TY_I32, 0, 0, false},
+    {"malloc", TY_VOID, 1, 1, false}, {"calloc", TY_VOID, 1, 2, false},
+    {"realloc", TY_VOID, 1, 2, false}, {"free", TY_VOID, 0, 1, false},
+    {"exit", TY_VOID, 0, 1, false}, {"abort", TY_VOID, 0, 0, false},
+    {"abs", TY_I32, 0, 1, false}, {"labs", TY_I64, 0, 1, false},
+    {"atof", TY_F64, 0, 1, false}, {"atoi", TY_I32, 0, 1, false},
+    {"atol", TY_I64, 0, 1, false}, {"atoll", TY_I64, 0, 1, false},
+    {"strtol", TY_I64, 0, 3, false}, {"strtoul", TY_U64, 0, 3, false},
+    {"strtoll", TY_I64, 0, 3, false}, {"strtoull", TY_U64, 0, 3, false},
+    {"strtod", TY_F64, 0, 2, false},
+    {"strlen", TY_U64, 0, 1, false}, {"strcpy", TY_I8, 1, 2, false},
+    {"strncpy", TY_I8, 1, 3, false}, {"strcat", TY_I8, 1, 2, false},
+    {"strcmp", TY_I32, 0, 2, false}, {"strncmp", TY_I32, 0, 3, false},
+    {"strstr", TY_I8, 1, 2, false}, {"strchr", TY_I8, 1, 2, false},
+    {"memcpy", TY_VOID, 1, 3, false}, {"memmove", TY_VOID, 1, 3, false},
+    {"memset", TY_VOID, 1, 3, false}, {"memcmp", TY_I32, 0, 3, false},
+    {"fopen", TY_VOID, 1, 2, false}, {"fclose", TY_I32, 0, 1, false},
+    {"fread", TY_U64, 0, 4, false}, {"fwrite", TY_U64, 0, 4, false},
+    {"fgets", TY_I8, 1, 3, false}, {"fputs", TY_I32, 0, 2, false},
+    {"fgetc", TY_I32, 0, 1, false}, {"getc", TY_I32, 0, 1, false},
+    {"putc", TY_I32, 0, 2, false}, {"fputc", TY_I32, 0, 2, false},
+    {"feof", TY_I32, 0, 1, false}, {"ferror", TY_I32, 0, 1, false},
+    {"fflush", TY_I32, 0, 1, false}, {"perror", TY_VOID, 0, 1, false},
+    {"remove", TY_I32, 0, 1, false}, {"rename", TY_I32, 0, 2, false},
+    {"sqrt", TY_F64, 0, 1, false}, {"pow", TY_F64, 0, 2, false},
+    {"fabs", TY_F64, 0, 1, false}, {"floor", TY_F64, 0, 1, false},
+    {"ceil", TY_F64, 0, 1, false}, {"fmod", TY_F64, 0, 2, false},
+    {"sin", TY_F64, 0, 1, false}, {"cos", TY_F64, 0, 1, false},
+    {"tan", TY_F64, 0, 1, false}, {"exp", TY_F64, 0, 1, false},
+    {"log", TY_F64, 0, 1, false}, {"log10", TY_F64, 0, 1, false},
+    {"time", TY_I64, 0, 1, false}, {"clock", TY_I64, 0, 0, false},
+    {"rand", TY_I32, 0, 0, false}, {"srand", TY_VOID, 0, 1, false},
+    {"qsort", TY_VOID, 0, 4, false}, {"bsearch", TY_VOID, 1, 5, false},
+    {"getenv", TY_I8, 1, 1, false}, {"system", TY_I32, 0, 1, false},
+    {"isalpha", TY_I32, 0, 1, false}, {"isdigit", TY_I32, 0, 1, false},
+    {"isspace", TY_I32, 0, 1, false}, {"isupper", TY_I32, 0, 1, false},
+    {"islower", TY_I32, 0, 1, false}, {"toupper", TY_I32, 0, 1, false},
+    {"tolower", TY_I32, 0, 1, false},
+    {NULL, 0, 0, 0, false}
+};
+
+static const KnownExtern *known_find(const char *name) {
+    for (int i = 0; known_externs[i].name; i++)
+        if (!strcmp(known_externs[i].name, name)) return &known_externs[i];
+    return NULL;
+}
+
+/* emit OP_ARGs + call. args[i] carry their CppType for gp/fp classification. */
+static uint16_t emit_call(uint8_t op, int async_id, const CppType *ret_type,
+                          uint16_t *arg_wires, const CppType *arg_types,
+                          int nargs, int fixed, bool variadic, int line) {
+    (void)line;
+    uint8_t gp = 0, fp = 0;
+    for (int i = 0; i < nargs; i++) {
+        uint8_t flags = 0;
+        uint8_t reg;
+        if (type_is_float(&arg_types[i])) {
+            flags = FLAG_FLOAT | (arg_types[i].base == TY_F32 ? FLAG_F32 : 0);
+            reg = fp++;
+        } else {
+            reg = gp++;
+        }
+        uint16_t a = node(OP_ARG, flags, reg, arg_wires[i], WIRE_NONE,
+                          (int32_t)cpp_type_size(&arg_types[i]));
+        g_cf.nodes[a].next = (uint16_t)(variadic && i >= fixed ? i - fixed : UINT16_MAX);
+    }
+    uint8_t rflags = type_is_float(ret_type) ? FLAG_FLOAT : 0;
+    if (ret_type->base == TY_F32 && type_is_float(ret_type)) rflags |= FLAG_F32;
+    uint16_t call = node(op, rflags, (uint8_t)nargs, WIRE_NONE, WIRE_NONE, async_id);
+    g_cf.nodes[call].next = (uint16_t)(variadic ? nargs - fixed : 0);
+    if (core) core->has_calls = true;
+    return call;
+}
+
+static uint16_t emit_extern_call(const char *name, uint16_t *arg_wires,
+                                 const CppType *arg_types, int nargs, int line) {
+    const KnownExtern *spec = known_find(name);
+    int fixed = spec ? spec->fixed : 0;
+    bool variadic = spec ? spec->variadic : false;
+    CppType ret = cpp_type_scalar(spec ? spec->ret : TY_I64);
+    ret.ptr = spec ? spec->ret_ptr : 0;
+    int id = extern_find(name);
+    if (id < 0) {
+        if (g_cf.extern_count >= MAX_EXTERNS) cpp_die(line, "cpp: too many extern symbols");
+        id = (int)g_cf.extern_count++;
+        ExternFn *ex = &g_cf.externs[id];
+        memset(ex, 0, sizeof(*ex));
+        snprintf(ex->name, sizeof(ex->name), "%s", name);
+        CType rc;
+        memset(&rc, 0, sizeof(rc));
+        rc.base = ret.base;
+        rc.ptr_depth = ret.ptr;
+        ex->ret_type = rc;
+        int nfixed = spec ? spec->fixed : nargs;
+        ex->num_params = (uint8_t)(nfixed > CPP_MAX_PARAMS ? CPP_MAX_PARAMS : nfixed);
+        ex->is_variadic = variadic;
+        ex->param_offset = cf_reserve_param_types(ex->num_params > 0 ? ex->num_params : 1);
+        for (int i = 0; i < ex->num_params && i < nargs; i++) {
+            CType c = abi_type(&arg_types[i]);
+            g_cf.param_types[ex->param_offset + i] = c;
+        }
+    } else {
+        ExternFn *ex = &g_cf.externs[id];
+        if (!ex->is_variadic && nargs > ex->num_params) {
+            ex->is_variadic = true;
+            fixed = ex->num_params;
+            variadic = true;
+        }
+        if (g_cf.externs[id].is_variadic) variadic = true;
+        ret = cpp_type_scalar(ex->ret_type.base);
+        ret.ptr = ex->ret_type.ptr_depth;
+    }
+    if (nargs < fixed) cpp_die(line, "too few arguments to '%s'", name);
+    if (!variadic && nargs != (int)g_cf.externs[id].num_params && spec == NULL && nargs > 0) {
+        /* unknown callee with a different arity: widen to variadic */
+        g_cf.externs[id].is_variadic = true;
+        variadic = true;
+        fixed = g_cf.externs[id].num_params;
+    }
+    return emit_call(OP_EXTERN_CALL, id, &ret, arg_wires, arg_types, nargs, fixed, variadic, line);
+}
+
+/* ---- helpers shared by expr/stmt lowering ---- */
+static uint16_t scale_index(uint16_t w, uint32_t elem_size) {
+    if (elem_size <= 1 || noemit > 0) return w;
+    if ((elem_size & (elem_size - 1)) == 0) {
+        int shift = 0;
+        while ((1u << shift) < elem_size) shift++;
+        return node(OP_SHL_IMM, FLAG_PURE, (uint8_t)shift, w, WIRE_NONE, 0);
+    }
+    return node(OP_MUL, FLAG_PURE, 0, w, const_int((int64_t)elem_size), 0);
+}
+
+static const char *last_component(const char *name) {
+    const char *last = name;
+    for (const char *p = name; *p; p++)
+        if (p[0] == ':' && p[1] == ':') last = p + 2;
+    return last;
+}
+
+static void zero_fill(uint16_t addr, uint32_t size, int line) {
+    (void)line;
+    uint32_t off = 0;
+    while (off < size) {
+        uint32_t chunk = size - off >= 8 ? 8 : size - off;
+        uint8_t kind = chunk == 8 ? MEM_I64 : chunk == 4 ? MEM_U32 : chunk == 2 ? MEM_U16 : MEM_U8;
+        node3(OP_MEM_ST, 0, MEM_AUX(kind, 0), addr, WIRE_NONE, const_int(0), (int32_t)off);
+        off += chunk;
+    }
+}
+
+static CppValue lower_expr(CppExpr *e);
+
+/* initializer stores into established storage at addr */
+static void store_init(uint16_t addr, const CppType *type, CppExpr *init, int line) {
+    if (!init) return;
+    if (init->kind == CE_INITLIST) {
+        if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
+            CppStruct *s = &TU->structs[type->struct_id];
+            for (int i = 0; i < s->nfields; i++) {
+                CppField *f = &s->fields[i];
+                if (i < init->nargs)
+                    store_init(add_off(addr, (int32_t)f->offset), &f->type, init->args[i], line);
+            }
+            return;
+        }
+        if (type->ndims > 0) {
+            CppType sub = elem_type(type);
+            uint32_t sub_size = cpp_type_size(&sub);
+            int idx = 0;
+            for (int i = 0; i < init->nargs; i++) {
+                CppExpr *arg = init->args[i];
+                if (arg->kind == CE_INITLIST && (sub.ndims > 0 || sub.struct_id >= 0)) {
+                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, arg, line);
+                    idx++;
+                } else if (sub.ndims == 0 && sub.struct_id < 0) {
+                    /* brace-elided scalars */
+                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, arg, line);
+                    idx++;
+                } else {
+                    store_init(add_off(addr, (int32_t)((uint32_t)idx * sub_size)), &sub, arg, line);
+                    idx++;
+                }
+            }
+            return;
+        }
+        if (init->nargs >= 1)
+            store_init(addr, type, init->args[0], line);
+        return;
+    }
+    if (type->ndims > 0) {
+        if (init->kind == CE_STR && type->base == TY_I8) {
+            uint32_t total = cpp_type_size(type);
+            uint32_t bytes = (uint32_t)init->slen + 1;
+            if (bytes > total) bytes = total;
+            uint16_t src = str_addr(init->name, init->slen);
+            node(OP_MEM_BLOCK, 0, 0, addr, src, (int32_t)bytes);
+            return;
+        }
+        CppType sub = elem_type(type);
+        store_init(addr, &sub, init, line);
+        return;
+    }
+    if (type->struct_id >= 0)
+        cpp_die(line, "struct initializer must be braced");
+    CppValue v = lower_expr(init);
+    uint16_t w = rvalue_of(v);
+    w = convert_wire(w, &v.type, type, line);
+    store_at(addr, type, 0, w);
+}
+
+/* global storage + const initializer recording */
+static void global_init_recurse(const CppType *type, CppExpr *init, uint32_t off, int line) {
+    uint8_t kind = mem_kind_for(type);
+    if (!init) {
+        if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
+            CppStruct *s = &TU->structs[type->struct_id];
+            for (int i = 0; i < s->nfields; i++)
+                global_init_recurse(&s->fields[i].type, NULL, off + s->fields[i].offset, line);
+            return;
+        }
+        if (type->ndims > 0) {
+            CppType sub = elem_type(type);
+            uint32_t n = 1;
+            for (int i = 0; i < type->ndims; i++) n *= type->dims[i] > 0 ? (uint32_t)type->dims[i] : 0;
+            for (uint32_t i = 0; i < n; i++)
+                global_init_recurse(&sub, NULL, off + i * cpp_type_size(&sub), line);
+            return;
+        }
+        cf_record_global_initializer((GlobalInit){off, kind, INIT_VALUE, 0, 0, 0});
+        return;
+    }
+    if (init->kind == CE_INITLIST) {
+        if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {
+            CppStruct *s = &TU->structs[type->struct_id];
+            for (int i = 0; i < s->nfields; i++) {
+                CppExpr *sub = i < init->nargs ? init->args[i] : NULL;
+                global_init_recurse(&s->fields[i].type, sub, off + s->fields[i].offset, line);
+            }
+            return;
+        }
+        if (type->ndims > 0) {
+            CppType sub = elem_type(type);
+            uint32_t sub_size = cpp_type_size(&sub);
+            int idx = 0;
+            for (int i = 0; i < init->nargs; i++) {
+                /* flattened scalars and nested lists share idx over sub-elements when the
+                 * argument is a list for a sub-array/struct, else one scalar element */
+                if (init->args[i]->kind == CE_INITLIST && (sub.ndims > 0 || sub.struct_id >= 0)) {
+                    global_init_recurse(&sub, init->args[i], off + (uint32_t)idx * sub_size, line);
+                    idx++;
+                } else {
+                    global_init_recurse(&sub, init->args[i], off + (uint32_t)idx * sub_size, line);
+                    idx++;
+                }
+            }
+            /* zero the rest */
+            uint32_t total = 1;
+            for (int i = 0; i < type->ndims; i++) total *= type->dims[i] > 0 ? (uint32_t)type->dims[i] : 0;
+            for (uint32_t i = (uint32_t)idx; i < total; i++)
+                global_init_recurse(&sub, NULL, off + i * sub_size, line);
+            return;
+        }
+        if (init->nargs >= 1) {
+            global_init_recurse(type, init->args[0], off, line);
+            return;
+        }
+        cf_record_global_initializer((GlobalInit){off, kind, INIT_VALUE, 0, 0, 0});
+        return;
+    }
+    if (type->ndims > 0 && init->kind == CE_STR && type->base == TY_I8) {
+        uint32_t total = cpp_type_size(type);
+        uint32_t bytes = (uint32_t)init->slen + 1;
+        if (bytes > total) bytes = total;
+        for (uint32_t i = 0; i < bytes; i++) {
+            int64_t b = i < init->slen ? (unsigned char)init->name[i] : 0;
+            cf_record_global_initializer((GlobalInit){off + i, MEM_U8, INIT_VALUE, 0, b, 0});
+        }
+        for (uint32_t i = bytes; i < total; i++)
+            cf_record_global_initializer((GlobalInit){off + i, MEM_U8, INIT_VALUE, 0, 0, 0});
+        return;
+    }
+    if (type->struct_id >= 0)
+        cpp_die(line, "struct global initializer must be braced");
+    if (type_is_float(type)) {
+        double dv;
+        if (init->kind == CE_FLOAT) dv = init->fval;
+        else {
+            int64_t iv;
+            if (!cpp_const_eval_expr(init, &iv))
+                cpp_die(line, "global initializer is not constant");
+            dv = (double)iv;
+        }
+        if (type->base == TY_F32) {
+            float fv = (float)dv;
+            uint32_t bits;
+            memcpy(&bits, &fv, sizeof(bits));
+            cf_record_global_initializer((GlobalInit){off, MEM_F32, INIT_VALUE, 0, (int64_t)bits, 0});
+        } else {
+            uint64_t bits;
+            memcpy(&bits, &dv, sizeof(bits));
+            cf_record_global_initializer((GlobalInit){off, MEM_F64, INIT_VALUE, 0, (int64_t)bits, 0});
+        }
+        return;
+    }
+    int64_t v;
+    if (init->kind == CE_STR) {
+        /* pointer-to-string global: not recorded in v1 */
+        cpp_die(line, "string-pointer global initializers are not supported yet");
+    }
+    if (!cpp_const_eval_expr(init, &v))
+        cpp_die(line, "global initializer is not constant (non-constant global initializers are not supported yet)");
+    cf_record_global_initializer((GlobalInit){off, kind, INIT_VALUE, 0, v, 0});
+}
+
+static uint32_t alloc_global_storage(const char *mangled, const CppType *type,
+                                     CppExpr *init, int line) {
+    uint32_t size = cpp_type_size(type);
+    uint32_t align = cpp_type_align(type);
+    if (size == 0) size = 8;
+    uint32_t off = (g_cf.data_used + align - 1) & ~(align - 1);
+    if (off + size > DATA_ARENA_SIZE) cpp_die(line, "cpp: global storage limit exceeded");
+    if (g_cf.global_count >= MAX_GLOBALS) cpp_die(line, "cpp: too many globals");
+    GlobalVar *gv = &g_cf.globals[g_cf.global_count++];
+    memset(gv, 0, sizeof(*gv));
+    snprintf(gv->name, sizeof(gv->name), "%s", mangled);
+    gv->type = abi_type(type);
+    if (type->ndims > 0) {
+        gv->type.base = type->base;
+        gv->type.ptr_depth = 1;
+        gv->type.is_array = 1;
+    }
+    gv->data_off = off;
+    gv->byte_size = size;
+    gv->alignment = align;
+    gv->has_init = 1;
+    gv->is_static = true;
+    g_cf.data_used = off + size;
+    global_init_recurse(type, init, off, line);
+    return off;
+}
+
+/* binary operator on already-lowered rvalues */
+static uint16_t binop_wire(int op, uint16_t lw, const CppType *lt,
+                           uint16_t rw, const CppType *rt,
+                           CppType *result_type, int line) {
+    CppType res = *lt;
+    bool lptr = lt->ptr > 0 || lt->ndims > 0;
+    bool rptr = rt->ptr > 0 || rt->ndims > 0;
+    if (op == TOP_PLUS || op == TOP_MINUS) {
+        if (lptr && !rptr) {
+            CppType et = elem_type(lt);
+            uint32_t esz = cpp_type_size(&et);
+            uint16_t scaled = scale_index(rw, esz);
+            uint16_t w = node(op == TOP_PLUS ? OP_ADD : OP_SUB, FLAG_PURE, 0, lw, scaled, 0);
+            *result_type = decay_type(lt);
+            return w;
+        }
+        if (rptr && !lptr && op == TOP_PLUS) {
+            CppType et = elem_type(rt);
+            uint16_t scaled = scale_index(lw, cpp_type_size(&et));
+            *result_type = decay_type(rt);
+            return node(OP_ADD, FLAG_PURE, 0, scaled, rw, 0);
+        }
+        if (lptr && rptr && op == TOP_MINUS) {
+            CppType et = elem_type(lt);
+            uint32_t esz = cpp_type_size(&et);
+            uint16_t diff = node(OP_SUB, FLAG_PURE, 0, lw, rw, 0);
+            if (esz > 1)
+                diff = node(OP_SDIV, FLAG_PURE, 0, diff, const_int((int64_t)esz), 0);
+            *result_type = cpp_type_scalar(TY_I64);
+            return diff;
+        }
+    }
+    bool any_float = type_is_float(lt) || type_is_float(rt);
+    if (op == TOP_EQ || op == TOP_NE || op == TOP_LT || op == TOP_GT ||
+        op == TOP_LE || op == TOP_GE) {
+        uint8_t icc = CC_EQ, ucc = CC_EQ;
+        switch (op) {
+        case TOP_EQ: icc = CC_EQ; ucc = CC_EQ; break;
+        case TOP_NE: icc = CC_NE; ucc = CC_NE; break;
+        case TOP_LT: icc = CC_LT; ucc = CC_LO; break;
+        case TOP_GT: icc = CC_GT; ucc = CC_HI; break;
+        case TOP_LE: icc = CC_LE; ucc = CC_LS; break;
+        case TOP_GE: icc = CC_GE; ucc = CC_HS; break;
+        }
+        *result_type = cpp_type_scalar(TY_BOOL);
+        if (any_float) {
+            CppType ft = cpp_type_scalar(TY_F64);
+            uint16_t a = convert_wire(lw, lt, &ft, line);
+            uint16_t b = convert_wire(rw, rt, &ft, line);
+            return node(OP_FCMP, FLAG_PURE | FLAG_FLOAT | FLAG_BOOL, icc, a, b, 0);
+        }
+        bool uns = type_is_unsigned(lt) || type_is_unsigned(rt) || lptr || rptr;
+        return node(OP_CMP, FLAG_PURE | FLAG_BOOL, uns ? ucc : icc, lw, rw, 0);
+    }
+    if (any_float && !lptr && !rptr) {
+        bool f32 = lt->base == TY_F32 && rt->base == TY_F32;
+        CppType ft = cpp_type_scalar(f32 ? TY_F32 : TY_F64);
+        uint16_t a = convert_wire(lw, lt, &ft, line);
+        uint16_t b = convert_wire(rw, rt, &ft, line);
+        uint8_t fl = FLAG_PURE | FLAG_FLOAT | (f32 ? FLAG_F32 : 0);
+        uint8_t fop = op == TOP_PLUS ? OP_FADD : op == TOP_MINUS ? OP_FSUB :
+                      op == TOP_STAR ? OP_FMUL : OP_FDIV;
+        if (op != TOP_PLUS && op != TOP_MINUS && op != TOP_STAR && op != TOP_SLASH)
+            cpp_die(line, "unsupported floating-point operator");
+        *result_type = ft;
+        return node(fop, fl, 0, a, b, 0);
+    }
+    if (lptr || rptr)
+        cpp_die(line, "pointer arithmetic requires + or - with an integer");
+    if (lt->struct_id >= 0 || rt->struct_id >= 0)
+        cpp_die(line, "arithmetic on structs is not supported yet");
+    bool uns = type_is_unsigned(lt) || type_is_unsigned(rt);
+    uint8_t iop;
+    switch (op) {
+    case TOP_PLUS: iop = OP_ADD; break;
+    case TOP_MINUS: iop = OP_SUB; break;
+    case TOP_STAR: iop = OP_MUL; break;
+    case TOP_SLASH: iop = uns ? OP_UDIV : OP_SDIV; break;
+    case TOP_PERCENT: iop = uns ? OP_UMOD : OP_SMOD; break;
+    case TOP_AMP: iop = OP_AND; break;
+    case TOP_PIPE: iop = OP_OR; break;
+    case TOP_CARET: iop = OP_XOR; break;
+    case TOP_LSHIFT: iop = OP_SHL; break;
+    case TOP_RSHIFT: iop = uns ? OP_LSR : OP_ASR; break;
+    default: cpp_die(line, "unsupported binary operator"); iop = OP_NOP; break;
+    }
+    /* result type: wider of the two (simplified usual arithmetic conversions) */
+    res = *lt;
+    if (lt->base == TY_I64 || lt->base == TY_U64 || rt->base == TY_I64 || rt->base == TY_U64)
+        res.base = (lt->base == TY_U64 || rt->base == TY_U64) ? TY_U64 : TY_I64;
+    else if (lt->base == TY_I32 || rt->base == TY_I32 ||
+             lt->base == TY_U32 || rt->base == TY_U32)
+        res.base = (lt->base == TY_U32 || rt->base == TY_U32) ? TY_U32 : TY_I32;
+    res.ptr = 0;
+    res.ndims = 0;
+    res.is_ref = 0;
+    *result_type = res;
+    return node(iop, FLAG_PURE, 0, lw, rw, 0);
+}
+
+static void emit_label(uint32_t label) {
+    node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, (int32_t)label);
+}
+
+static void emit_jump(uint32_t label) {
+    node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, (int32_t)label);
+}
+
+/* ---- lvalues ---- */
+static CppValue lower_lvalue(CppExpr *e) {
+    switch (e->kind) {
+    case CE_IDENT:
+    case CE_SCOPE_IDENT: {
+        CppVar *v = var_lookup(e->name);
+        if (v) {
+            CppType t = v->type;
+            uint16_t addr = v->is_global ? glob_addr(v->goff) : stack_addr(v->off);
+            if (t.is_ref) {
+                /* the reference slot holds the referent's address */
+                CppType pt = t;
+                pt.is_ref = 0;
+                pt.ptr++;
+                CppType lt = t;
+                lt.is_ref = 0;
+                lt.ndims = t.ndims;
+                return make_lvalue(load_at(addr, &pt, 0), lt);
+            }
+            return make_lvalue(addr, t);
+        }
+        bool found;
+        cpp_const_lookup(TU, e->name, &found);
+        if (found) cpp_die(e->line, "'%s' is a constant, not assignable", e->name);
+        cpp_die(e->line, "undeclared identifier '%s'", e->name);
+    }
+    case CE_INDEX: {
+        CppValue base = lower_expr(e->a);
+        uint16_t base_addr;
+        CppType base_type = base.type;
+        if (base.lvalue && base.type.ndims > 0) {
+            base_addr = base.addr;
+        } else if (e->a->kind == CE_STR) {
+            base_addr = base.wire;
+            base_type = e->a->type;
+        } else {
+            if (!(base_type.ptr > 0 || base_type.ndims > 0))
+                cpp_die(e->line, "subscripted value is not an array or pointer");
+            base_addr = rvalue_of(base);
+            if (base.lvalue && base.type.ndims > 0) base_addr = base.addr;
+        }
+        CppType etype = elem_type(&base_type);
+        CppValue idx = lower_expr(e->b);
+        uint16_t iw = rvalue_of(idx);
+        CppType i64t = cpp_type_scalar(TY_I64);
+        iw = convert_wire(iw, &idx.type, &i64t, e->line);
+        uint16_t scaled = scale_index(iw, cpp_type_size(&etype));
+        uint16_t addr = node(OP_ADD, FLAG_PURE, 0, base_addr, scaled, 0);
+        return make_lvalue(addr, etype);
+    }
+    case CE_UN:
+        if (e->op == TOP_STAR) {
+            CppValue p = lower_expr(e->a);
+            if (!(p.type.ptr > 0 || p.type.ndims > 0))
+                cpp_die(e->line, "cannot dereference a non-pointer");
+            CppType et = elem_type(&p.type);
+            return make_lvalue(rvalue_of(p), et);
+        }
+        break;
+    case CE_MEMBER: {
+        bool arrow = e->name[0] == '-';
+        CppField *field = NULL;
+        CppStruct *strct = NULL;
+        uint16_t base_addr;
+        CppType base_type;
+        if (arrow) {
+            CppValue pv = lower_expr(e->a);
+            if (!(pv.type.ptr > 0))
+                cpp_die(e->line, "'->' on a non-pointer");
+            base_type = elem_type(&pv.type);
+            base_addr = rvalue_of(pv);
+        } else {
+            CppValue bv = lower_lvalue(e->a);
+            base_type = bv.type;
+            base_addr = bv.addr;
+            if (base_type.is_ref) base_type.is_ref = 0;
+        }
+        if (base_type.struct_id < 0)
+            cpp_die(e->line, "member access on a non-struct value");
+        strct = &TU->structs[base_type.struct_id];
+        const char *mname = e->name + (arrow ? 2 : 1);
+        for (int i = 0; i < strct->nfields; i++)
+            if (!strcmp(strct->fields[i].name, mname)) field = &strct->fields[i];
+        if (!field) cpp_die(e->line, "struct '%s' has no member '%s'", strct->name, mname);
+        return make_lvalue(add_off(base_addr, (int32_t)field->offset), field->type);
+    }
+    case CE_CAST:
+        if (e->type.is_ref) {
+            CppValue lv = lower_lvalue(e->a);
+            CppType t = e->type;
+            t.is_ref = 0;
+            lv.type = t;
+            return lv;
+        }
+        break;
+    case CE_TERN:
+        cpp_die(e->line, "conditional expressions as lvalues are not supported yet");
+    default:
+        break;
+    }
+    cpp_die(e->line, "expression is not assignable");
+    return make_value(WIRE_NONE, cpp_type_scalar(TY_VOID));
+}
+
+/* extern for an undefined (declared-only) user function, by mangled name */
+static int extern_for_function(CppFunction *fn) {
+    int id = extern_find(fn->mangled);
+    if (id >= 0) return id;
+    if (g_cf.extern_count >= MAX_EXTERNS) cpp_die(0, "cpp: too many extern symbols");
+    id = (int)g_cf.extern_count++;
+    ExternFn *ex = &g_cf.externs[id];
+    memset(ex, 0, sizeof(*ex));
+    snprintf(ex->name, sizeof(ex->name), "%s", fn->mangled);
+    CType rc;
+    memset(&rc, 0, sizeof(rc));
+    if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0)
+        cpp_die(0, "functions returning structs by value are not supported yet");
+    rc.base = fn->ret.base;
+    rc.ptr_depth = (uint16_t)(fn->ret.ptr + (fn->ret.is_ref ? 1 : 0));
+    ex->ret_type = rc;
+    ex->num_params = (uint8_t)fn->nparams;
+    ex->is_variadic = fn->variadic;
+    ex->param_offset = cf_reserve_param_types(fn->nparams > 0 ? fn->nparams : 1);
+    for (int i = 0; i < fn->nparams; i++) {
+        CppType pt = fn->params[i].type;
+        if (pt.is_ref) { pt.is_ref = 0; pt.ptr++; }
+        else if (pt.ndims > 0) { pt.ndims = 0; pt.ptr++; }
+        g_cf.param_types[ex->param_offset + i] = abi_type(&pt);
+    }
+    return id;
+}
+
+static int arg_type_score(const CppType *param, const CppType *arg) {
+    CppType ap = decay_type(arg);
+    CppType pp = *param;
+    if (pp.ndims > 0) { pp.ndims = 0; pp.ptr++; }
+    if (pp.is_ref) pp.is_ref = 0;
+    if (pp.struct_id == ap.struct_id && pp.struct_id >= 0 && pp.ptr == ap.ptr) return 0;
+    if (pp.base == ap.base && pp.ptr == ap.ptr) return 0;
+    if (pp.ptr > 0 && ap.ptr > 0) return 2;
+    if (type_is_integral(&pp) && type_is_integral(&ap) && pp.ptr == 0 && ap.ptr == 0) return 1;
+    if (type_is_float(&pp) && (type_is_float(&ap) || type_is_integral(&ap))) return 1;
+    if (pp.base == TY_BOOL && type_is_integral(&ap)) return 1;
+    return 100;
+}
+
+/* iostream chains */
+static bool stream_last(const char *name, const char *want) {
+    return !strcmp(last_component(name), want);
+}
+
+static const char *io_format_for(const CppType *t, bool is_input, CppType *promoted);
+
+static void print_operand(CppExpr *e) {
+    if ((e->kind == CE_IDENT || e->kind == CE_SCOPE_IDENT) && stream_last(e->name, "endl")) {
+        uint16_t fmt = str_addr("\n", 1);
+        uint16_t aws[1] = {fmt};
+        CppType ats[1];
+        ats[0] = cpp_type_scalar(TY_I8);
+        ats[0].ptr = 1;
+        emit_extern_call("printf", aws, ats, 1, e->line);
+        return;
+    }
+    CppValue v = lower_expr(e);
+    CppType t = decay_type(&v.type);
+    uint16_t w = rvalue_of(v);
+    if (e->kind == CE_STR) t = e->type;
+    CppType promoted;
+    const char *fmt = io_format_for(&t, false, &promoted);
+    if (!fmt) cpp_die(e->line, "stream output of this type is not supported yet");
+    uint16_t fw = convert_wire(w, &t, &promoted, e->line);
+    /* a string literal prints through %s with the pointer itself */
+    if (promoted.ptr > 0 && promoted.base == TY_I8) fw = w;
+    uint16_t fmtw = str_addr(fmt, strlen(fmt));
+    uint16_t aws[2] = {fmtw, fw};
+    CppType ats[2];
+    ats[0] = cpp_type_scalar(TY_I8);
+    ats[0].ptr = 1;
+    ats[1] = promoted;
+    emit_extern_call("printf", aws, ats, 2, e->line);
+}
+
+static const char *io_format_for(const CppType *t, bool is_input, CppType *promoted) {
+    (void)is_input;
+    if (t->struct_id >= 0 && t->ptr == 0) return NULL;
+    if (t->ptr > 0) {
+        if (t->base == TY_I8 || t->base == TY_U8) {
+            *promoted = *t;
+            return "%s";
+        }
+        if (t->base == TY_VOID) {
+            *promoted = *t;
+            return "%p";
+        }
+        *promoted = *t;
+        return "%p";
+    }
+    switch (t->base) {
+    case TY_BOOL:
+        *promoted = cpp_type_scalar(TY_I32);
+        return "%d";
+    case TY_I8: case TY_I16: case TY_I32:
+        *promoted = cpp_type_scalar(TY_I32);
+        return "%d";
+    case TY_I64:
+        *promoted = *t;
+        return "%lld";
+    case TY_U8: case TY_U16: case TY_U32:
+        *promoted = cpp_type_scalar(TY_U32);
+        return "%u";
+    case TY_U64:
+        *promoted = *t;
+        return "%llu";
+    case TY_F32: case TY_F64:
+        *promoted = cpp_type_scalar(TY_F64);
+        return "%g";
+    default:
+        return NULL;
+    }
+}
+
+static void scan_operand(CppExpr *e) {
+    CppValue lv = lower_lvalue(e);
+    CppType t = lv.type;
+    CppType promoted;
+    const char *fmt;
+    uint16_t arg;
+    if (t.ptr > 0 && t.base == TY_I8) {
+        /* char* target: scanf needs the pointer value */
+        fmt = "%s";
+        promoted = t;
+        arg = load_at(lv.addr, &t, 0);
+        uint16_t fmtw = str_addr(fmt, 2);
+        uint16_t aws[2] = {fmtw, arg};
+        CppType ats[2];
+        ats[0] = cpp_type_scalar(TY_I8);
+        ats[0].ptr = 1;
+        ats[1] = promoted;
+        emit_extern_call("scanf", aws, ats, 2, e->line);
+        return;
+    }
+    if (t.ndims > 0 && t.base == TY_I8) {
+        fmt = "%s";
+        arg = lv.addr;
+    } else if (t.base == TY_I8 || t.base == TY_U8) {
+        /* char extraction reads one character (cin >> c semantics) */
+        fmt = "%c";
+        arg = lv.addr;
+    } else {
+        fmt = io_format_for(&t, true, &promoted);
+        if (!fmt) cpp_die(e->line, "stream input of this type is not supported yet");
+        if (t.base == TY_F32) fmt = "%f";
+        arg = lv.addr;
+    }
+    uint16_t fmtw = str_addr(fmt, strlen(fmt));
+    uint16_t aws[2] = {fmtw, arg};
+    CppType ats[2];
+    ats[0] = cpp_type_scalar(TY_I8);
+    ats[0].ptr = 1;
+    ats[1] = cpp_type_scalar(TY_I8);
+    ats[1].ptr = 1;
+    emit_extern_call("scanf", aws, ats, 2, e->line);
+}
+
+static bool lower_io_chain(CppExpr *e) {
+    if (e->kind != CE_BIN || (e->op != TOP_LSHIFT && e->op != TOP_RSHIFT)) return false;
+    bool out = e->op == TOP_LSHIFT;
+    /* walk to the stream head */
+    CppExpr *head = e;
+    while (head->kind == CE_BIN && head->op == e->op) head = head->a;
+    if (head->kind != CE_IDENT && head->kind != CE_SCOPE_IDENT) return false;
+    const char *lname = last_component(head->name);
+    bool is_out_stream = !strcmp(lname, "cout") || !strcmp(lname, "cerr") || !strcmp(lname, "clog");
+    bool is_in_stream = !strcmp(lname, "cin");
+    if (out && !is_out_stream) return false;
+    if (!out && !is_in_stream) return false;
+    /* emit left-to-right */
+    CppExpr *chain[128];
+    int n = 0;
+    CppExpr *c = e;
+    while (c->kind == CE_BIN && c->op == e->op) {
+        if (n >= 128) cpp_die(e->line, "iostream chain too long");
+        chain[n++] = c->b;
+        c = c->a;
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        if (out) print_operand(chain[i]);
+        else scan_operand(chain[i]);
+    }
+    return true;
+}
+
+static CppValue lower_call(CppExpr *e) {
+    CppExpr *callee = e->a;
+    if (callee->kind == CE_MEMBER)
+        cpp_die(e->line, "member-function calls are not supported yet (class support is a later phase)");
+    if (callee->kind != CE_IDENT && callee->kind != CE_SCOPE_IDENT) {
+        /* function pointers etc */
+        CppValue cv = lower_expr(callee);
+        (void)cv;
+        cpp_die(e->line, "calling a function pointer or computed callee is not supported yet");
+    }
+    const char *full = callee->name;
+    const char *plain = last_component(full);
+    if (!strcmp(plain, "assert") && e->nargs == 1) {
+        CppValue cond = lower_expr(e->args[0]);
+        uint16_t tw = truth_wire(cond, e->line);
+        uint32_t ok = cf_new_label(e->line);
+        node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)ok);
+        emit_extern_call("abort", NULL, NULL, 0, e->line);
+        node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+        emit_label(ok);
+        return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    /* argument types first (noemit pass for overload resolution) */
+    CppType argt[128];
+    for (int i = 0; i < e->nargs; i++) {
+        noemit++;
+        CppValue v = lower_expr(e->args[i]);
+        noemit--;
+        argt[i] = v.type;
+        if (v.lvalue) argt[i] = v.type;
+    }
+    /* user function candidates */
+    CppFunction *best = NULL;
+    int best_score = 1 << 28;
+    for (int i = 0; i < TU->nfn; i++) {
+        CppFunction *fn = &TU->fns[i];
+        if (strcmp(fn->name, plain)) continue;
+        /* namespace match: qualified call must match fn ns, plain call matches
+         * any ns (using-directives are flattened at parse time) */
+        if (strstr(full, "::") && strcmp(full, fn->ns[0] ? fn->ns : "")) {
+            char fname[512];
+            if (fn->ns[0]) snprintf(fname, sizeof(fname), "%s::%s", fn->ns, fn->name);
+            else snprintf(fname, sizeof(fname), "%s", fn->name);
+            if (strcmp(fname, full)) continue;
+        }
+        int min_args = fn->nparams;
+        while (min_args > 0 && fn->params[min_args - 1].deflt) min_args--;
+        if (!fn->variadic && (e->nargs < min_args || e->nargs > fn->nparams)) continue;
+        int score = 0;
+        for (int a = 0; a < e->nargs && a < fn->nparams; a++)
+            score += arg_type_score(&fn->params[a].type, &argt[a]);
+        if (score < best_score) {
+            best_score = score;
+            best = fn;
+        }
+    }
+    if (best) {
+        CppFunction *fn = best;
+        uint16_t wires[128];
+        CppType types[128];
+        int nw = 0;
+        for (int i = 0; i < fn->nparams; i++) {
+            CppParam *p = &fn->params[i];
+            if (i < e->nargs) {
+                if (p->type.is_ref) {
+                    CppValue lv = lower_lvalue(e->args[i]);
+                    wires[nw] = lv.addr;
+                    types[nw] = p->type;
+                    types[nw].is_ref = 0;
+                    types[nw].ptr++;
+                    nw++;
+                } else if (p->type.struct_id >= 0 && p->type.ptr == 0 && p->type.ndims == 0) {
+                    cpp_die(e->line, "passing structs by value is not supported yet");
+                } else if (p->type.ndims > 0) {
+                    CppValue lv = lower_lvalue(e->args[i]);
+                    wires[nw] = lv.addr;
+                    types[nw] = decay_type(&p->type);
+                    nw++;
+                } else {
+                    CppValue v = lower_expr(e->args[i]);
+                    uint16_t w = rvalue_of(v);
+                    CppType pt = p->type;
+                    if (pt.ptr == 0 && pt.ndims == 0)
+                        w = convert_wire(w, &v.type, &pt, e->line);
+                    wires[nw] = w;
+                    types[nw] = pt;
+                    nw++;
+                }
+            } else if (p->deflt) {
+                CppValue v = lower_expr(p->deflt);
+                CppType pt = p->type;
+                wires[nw] = convert_wire(rvalue_of(v), &v.type, &pt, e->line);
+                types[nw] = pt;
+                nw++;
+            } else {
+                wires[nw] = const_int(0);
+                types[nw] = p->type;
+                nw++;
+            }
+        }
+        /* extra args for variadic user functions */
+        for (int i = fn->nparams; i < e->nargs; i++) {
+            CppValue v = lower_expr(e->args[i]);
+            wires[nw] = rvalue_of(v);
+            types[nw] = v.type;
+            nw++;
+        }
+        CppType ret = fn->ret;
+        uint16_t w;
+        if (fn->defined && fn->core >= 0) {
+            CppType rt = ret;
+            if (ret.is_ref) { rt.is_ref = 0; rt.ptr++; }
+            w = emit_call(OP_CORE_CALL, fn->core, &rt, wires, types, nw, nw, false, e->line);
+        } else {
+            int ext = extern_for_function(fn);
+            CppType rt = ret;
+            w = emit_call(OP_EXTERN_CALL, ext, &rt, wires, types, nw, fn->nparams, fn->variadic, e->line);
+        }
+        if (ret.struct_id >= 0 && ret.ptr == 0 && ret.ndims == 0)
+            cpp_die(e->line, "functions returning structs by value are not supported yet");
+        if (ret.is_ref) {
+            CppType lt = ret;
+            lt.is_ref = 0;
+            if (ret.ptr > 0) lt.ptr--;
+            return make_lvalue(w, lt);
+        }
+        if (ret.base == TY_BOOL && ret.ptr == 0)
+            w = convert_wire(w, &ret, &ret, e->line);
+        return make_value(w, ret);
+    }
+    /* extern (C library) fallthrough */
+    {
+        uint16_t wires[128];
+        CppType types[128];
+        for (int i = 0; i < e->nargs; i++) {
+            CppValue v = lower_expr(e->args[i]);
+            CppType t = decay_type(&v.type);
+            if (v.type.struct_id >= 0 && !v.lvalue)
+                cpp_die(e->line, "passing structs to C functions is not supported yet");
+            wires[i] = rvalue_of(v);
+            /* varargs promotion for known printf-family */
+            const KnownExtern *spec = known_find(plain);
+            if (spec && spec->variadic && i >= spec->fixed) {
+                CppType prom = t;
+                if (t.base == TY_F32 && type_is_float(&t)) prom = cpp_type_scalar(TY_F64);
+                else if (t.ptr == 0 && t.base != TY_I64 && t.base != TY_U64 && t.base != TY_F64)
+                    prom = cpp_type_scalar(type_is_unsigned(&t) ? TY_U32 : TY_I32);
+                wires[i] = convert_wire(wires[i], &t, &prom, e->line);
+                t = prom;
+            }
+            types[i] = t;
+        }
+        uint16_t w = emit_extern_call(plain, wires, types, e->nargs, e->line);
+        const KnownExtern *spec = known_find(plain);
+        CppType ret = cpp_type_scalar(spec ? spec->ret : TY_I64);
+        ret.ptr = spec ? spec->ret_ptr : 0;
+        return make_value(w, ret);
+    }
+}
+
+static CppValue lower_incdec(CppExpr *e, bool prefix) {
+    CppValue lv = lower_lvalue(e->a);
+    CppType t = lv.type;
+    uint16_t old = load_at(lv.addr, &t, 0);
+    uint16_t delta;
+    if (t.ptr > 0 || t.ndims > 0) {
+        CppType et = elem_type(&t);
+        delta = const_int((int64_t)cpp_type_size(&et));
+    } else delta = const_int(1);
+    uint16_t nv = node(prefix || true ? (e->op == TOP_INC ? OP_ADD : OP_SUB) : OP_ADD,
+                       FLAG_PURE, 0, old, delta, 0);
+    if (t.ptr > 0 || t.ndims > 0)
+        nv = node(e->op == TOP_INC ? OP_ADD : OP_SUB, FLAG_PURE, 0, old, delta, 0);
+    uint16_t stored = convert_wire(nv, &t, &t, e->line);
+    store_at(lv.addr, &t, 0, stored);
+    if (prefix) return make_value(stored, t);
+    return make_value(old, t);
+}
+
+static CppValue lower_expr(CppExpr *e) {
+    if (!e) return make_value(const_int(0), cpp_type_scalar(TY_I64));
+    switch (e->kind) {
+    case CE_INT:
+        return make_value(const_int(e->ival), e->type);
+    case CE_FLOAT:
+        if (e->type.base == TY_F32)
+            return make_value(const_f32((float)e->fval), e->type);
+        return make_value(const_f64(e->fval), e->type);
+    case CE_CHAR:
+        return make_value(const_int(e->ival), e->type);
+    case CE_STR:
+        return make_value(str_addr(e->name, e->slen), e->type);
+    case CE_IDENT:
+    case CE_SCOPE_IDENT: {
+        CppVar *v = var_lookup(e->name);
+        if (v) {
+            CppValue lv = lower_lvalue(e);
+            if (lv.type.ndims > 0) {
+                CppType dt = decay_type(&lv.type);
+                return make_value(lv.addr, dt);
+            }
+            if (lv.type.struct_id >= 0 && lv.type.ptr == 0)
+                return make_value(lv.addr, lv.type);
+            uint16_t w = load_at(lv.addr, &lv.type, 0);
+            return make_value(w, lv.type);
+        }
+        bool found;
+        int64_t cv = cpp_const_lookup(TU, e->name, &found);
+        if (found) return make_value(const_int(cv), cpp_type_scalar(TY_I32));
+        /* std:: names that degrade to C library functions in value position */
+        cpp_die(e->line, "undeclared identifier '%s'", e->name);
+    }
+    case CE_BIN: {
+        if ((e->op == TOP_LSHIFT || e->op == TOP_RSHIFT) && lower_io_chain(e))
+            return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        if (e->op == TOP_LAND || e->op == TOP_LOR) {
+            bool land = e->op == TOP_LAND;
+            CppType bt = cpp_type_scalar(TY_BOOL);
+            uint16_t slot = alloc_slot(&bt);
+            node(OP_FFLOP_WR, 0, 0, const_int(land ? 0 : 1), WIRE_NONE, (int32_t)slot);
+            CppValue l = lower_expr(e->a);
+            uint16_t lw = truth_wire(l, e->line);
+            uint32_t rhs_label = cf_new_label(e->line);
+            uint32_t end_label = cf_new_label(e->line);
+            if (land) {
+                node(OP_BRNZ, 0, 0, lw, WIRE_NONE, (int32_t)rhs_label);
+                emit_jump(end_label);
+            } else {
+                node(OP_BRZ, 0, 0, lw, WIRE_NONE, (int32_t)rhs_label);
+                emit_jump(end_label);
+            }
+            emit_label(rhs_label);
+            CppValue r = lower_expr(e->b);
+            uint16_t rw = truth_wire(r, e->line);
+            node(OP_FFLOP_WR, 0, 0, rw, WIRE_NONE, (int32_t)slot);
+            emit_jump(end_label);
+            emit_label(end_label);
+            uint16_t w = node(OP_FFLOP_RD, FLAG_PURE | FLAG_BOOL | FLAG_NONNEG, 0,
+                              WIRE_NONE, WIRE_NONE, (int32_t)slot);
+            return make_value(w, bt);
+        }
+        if (e->op == TOP_COMMA) {
+            (void)lower_expr(e->a);
+            return lower_expr(e->b);
+        }
+        CppValue l = lower_expr(e->a);
+        CppValue r = lower_expr(e->b);
+        if ((l.type.struct_id >= 0 && l.type.ptr == 0) ||
+            (r.type.struct_id >= 0 && r.type.ptr == 0))
+            cpp_die(e->line, "arithmetic on structs is not supported yet (operator overloading is a later phase)");
+        CppType lt = l.lvalue ? decay_type(&l.type) : l.type;
+        CppType rt = r.lvalue ? decay_type(&r.type) : r.type;
+        uint16_t lw = rvalue_of(l);
+        uint16_t rw = rvalue_of(r);
+        CppType rest;
+        if (noemit > 0) {
+            /* still compute a plausible result type without nodes */
+            CppType t = lt;
+            if (e->op == TOP_EQ || e->op == TOP_NE || e->op == TOP_LT || e->op == TOP_GT ||
+                e->op == TOP_LE || e->op == TOP_GE || e->op == TOP_LAND || e->op == TOP_LOR)
+                t = cpp_type_scalar(TY_BOOL);
+            else if (lt.ptr > 0) t = decay_type(&lt);
+            else if (type_is_float(&lt) || type_is_float(&rt)) t = cpp_type_scalar(TY_F64);
+            return make_value(WIRE_NONE, t);
+        }
+        uint16_t w = binop_wire(e->op, lw, &lt, rw, &rt, &rest, e->line);
+        return make_value(w, rest);
+    }
+    case CE_UN: {
+        switch (e->op) {
+        case TOP_INC: case TOP_DEC:
+            return lower_incdec(e, true);
+        case TOP_MINUS: case TOP_PLUS: {
+            CppValue v = lower_expr(e->a);
+            uint16_t w = rvalue_of(v);
+            if (e->op == TOP_PLUS) return make_value(w, v.type);
+            if (type_is_float(&v.type)) {
+                uint8_t fl = FLAG_PURE | FLAG_FLOAT | (v.type.base == TY_F32 ? FLAG_F32 : 0);
+                return make_value(node(OP_FNEG, fl, 0, w, WIRE_NONE, 0), v.type);
+            }
+            return make_value(node(OP_NEG, FLAG_PURE, 0, w, WIRE_NONE, 0), v.type);
+        }
+        case TOP_BANG: {
+            CppValue v = lower_expr(e->a);
+            uint16_t w = truth_wire(v, e->line);
+            CppType bt = cpp_type_scalar(TY_BOOL);
+            uint16_t z = const_int(0);
+            return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, w, z, 0), bt);
+        }
+        case TOP_TILDE: {
+            CppValue v = lower_expr(e->a);
+            return make_value(node(OP_BITNOT, FLAG_PURE, 0, rvalue_of(v), WIRE_NONE, 0), v.type);
+        }
+        case TOP_STAR: {
+            CppValue lv = lower_lvalue(e);
+            if (lv.type.ndims > 0) return make_value(lv.addr, decay_type(&lv.type));
+            if (lv.type.struct_id >= 0 && lv.type.ptr == 0) return make_value(lv.addr, lv.type);
+            return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
+        }
+        case TOP_AMP: {
+            if (e->a->kind == CE_UN && e->a->op == TOP_STAR) {
+                CppValue v = lower_expr(e->a->a);
+                CppType t = v.type;
+                t.ptr++;
+                return make_value(rvalue_of(v), t);
+            }
+            CppValue lv = lower_lvalue(e->a);
+            CppType t = lv.type;
+            t.is_ref = 0;
+            t.ptr++;
+            t.ndims = 0;
+            if (lv.type.ndims > 0) t.ndims = 0;
+            return make_value(lv.addr, t);
+        }
+        default:
+            cpp_die(e->line, "unsupported unary operator");
+        }
+    }
+    case CE_POST:
+        return lower_incdec(e, false);
+    case CE_ASSIGN: {
+        CppValue lv = lower_lvalue(e->a);
+        CppType lt = lv.type;
+        if (e->op == TOP_ASSIGN) {
+            if (e->b->kind == CE_INITLIST && lt.struct_id >= 0) {
+                store_init(lv.addr, &lt, e->b, e->line);
+                return make_value(lv.addr, lt);
+            }
+            CppValue rv = lower_expr(e->b);
+            if (lt.struct_id >= 0 && lt.ptr == 0) {
+                if (!rv.lvalue && rv.type.struct_id < 0)
+                    cpp_die(e->line, "cannot assign a non-struct value to a struct");
+                uint16_t src = rv.lvalue ? rv.addr : rv.wire;
+                if (noemit == 0)
+                    node(OP_MEM_BLOCK, 0, 0, lv.addr, src, (int32_t)cpp_type_size(&lt));
+                return make_value(lv.addr, lt);
+            }
+            uint16_t rw = rvalue_of(rv);
+            if (lt.ndims > 0) {
+                /* array assignment is ill-formed in C++ (except via init);
+                 * tolerate char-array = string only through init contexts */
+                cpp_die(e->line, "array assignment is not supported");
+            }
+            uint16_t w = convert_wire(rw, &rv.type, &lt, e->line);
+            store_at(lv.addr, &lt, 0, w);
+            return make_value(w, lt);
+        }
+        /* compound assignment */
+        int bop;
+        switch (e->op) {
+        case TOP_PLUSEQ: bop = TOP_PLUS; break;
+        case TOP_MINUSEQ: bop = TOP_MINUS; break;
+        case TOP_STAREQ: bop = TOP_STAR; break;
+        case TOP_SLASHEQ: bop = TOP_SLASH; break;
+        case TOP_PERCENTEQ: bop = TOP_PERCENT; break;
+        case TOP_AMPEQ: bop = TOP_AMP; break;
+        case TOP_PIPEEQ: bop = TOP_PIPE; break;
+        case TOP_CARETEQ: bop = TOP_CARET; break;
+        case TOP_LSHIFTEQ: bop = TOP_LSHIFT; break;
+        case TOP_RSHIFTEQ: bop = TOP_RSHIFT; break;
+        default: cpp_die(e->line, "unsupported compound assignment"); bop = TOP_PLUS; break;
+        }
+        uint16_t old = load_at(lv.addr, &lt, 0);
+        CppValue rv = lower_expr(e->b);
+        uint16_t rw = rvalue_of(rv);
+        CppType rt = rv.type;
+        CppType rest;
+        uint16_t w = binop_wire(bop, old, &lt, rw, &rt, &rest, e->line);
+        w = convert_wire(w, &rest, &lt, e->line);
+        store_at(lv.addr, &lt, 0, w);
+        return make_value(w, lt);
+    }
+    case CE_TERN: {
+        CppValue cond = lower_expr(e->a);
+        uint16_t cw = truth_wire(cond, e->line);
+        /* result type from the then-branch (noemit probe) */
+        noemit++;
+        CppValue probe = lower_expr(e->b);
+        noemit--;
+        CppType rt = decay_type(&probe.type);
+        uint16_t slot = alloc_slot(&rt);
+        uint32_t else_label = cf_new_label(e->line);
+        uint32_t end_label = cf_new_label(e->line);
+        node(OP_BRZ, 0, 0, cw, WIRE_NONE, (int32_t)else_label);
+        CppValue tv = lower_expr(e->b);
+        node(OP_FFLOP_WR, 0, 0, convert_wire(rvalue_of(tv), &tv.type, &rt, e->line),
+             WIRE_NONE, (int32_t)slot);
+        emit_jump(end_label);
+        emit_label(else_label);
+        CppValue ev = lower_expr(e->c);
+        node(OP_FFLOP_WR, 0, 0, convert_wire(rvalue_of(ev), &ev.type, &rt, e->line),
+             WIRE_NONE, (int32_t)slot);
+        emit_label(end_label);
+        uint8_t fl = FLAG_PURE | (type_is_float(&rt) ? FLAG_FLOAT : 0) |
+                     (type_is_float(&rt) && rt.base == TY_F32 ? FLAG_F32 : 0);
+        return make_value(node(OP_FFLOP_RD, fl, 0, WIRE_NONE, WIRE_NONE, (int32_t)slot), rt);
+    }
+    case CE_CALL:
+        return lower_call(e);
+    case CE_INDEX:
+    case CE_MEMBER: {
+        CppValue lv = lower_lvalue(e);
+        if (lv.type.ndims > 0) return make_value(lv.addr, decay_type(&lv.type));
+        if (lv.type.struct_id >= 0 && lv.type.ptr == 0) return make_value(lv.addr, lv.type);
+        return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
+    }
+    case CE_CAST: {
+        if (e->type.is_ref) {
+            CppValue lv = lower_lvalue(e);
+            return lv;
+        }
+        if (e->a && e->a->kind == CE_INITLIST) {
+            if (e->a->nargs == 1 && e->type.struct_id < 0 && e->type.ndims == 0) {
+                CppValue v = lower_expr(e->a->args[0]);
+                CppType t = e->type;
+                return make_value(convert_wire(rvalue_of(v), &v.type, &t, e->line), t);
+            }
+            cpp_die(e->line, "aggregate functional cast is not supported yet");
+        }
+        /* string literal examined for char-pointer casts */
+        CppValue v = lower_expr(e->a);
+        CppType t = e->type;
+        if (t.ndims > 0) {
+            /* array cast target (e.g. in sizeof) — decayed form used here */
+            t = decay_type(&t);
+        }
+        return make_value(convert_wire(rvalue_of(v), &v.type, &t, e->line), t);
+    }
+    case CE_SIZEOF: {
+        uint32_t sz;
+        if (!e->a) {
+            CppType t = e->type;
+            if (t.ndims > 0) {
+                for (int i = 0; i < t.ndims; i++)
+                    if (t.dims[i] < 0) t.dims[i] = 1;
+            }
+            sz = cpp_type_size(&t);
+        } else if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT ||
+                   e->a->kind == CE_INDEX || e->a->kind == CE_MEMBER ||
+                   (e->a->kind == CE_UN && e->a->op == TOP_STAR)) {
+            noemit++;
+            CppValue lv = lower_lvalue(e->a);
+            noemit--;
+            CppType t = lv.type;
+            if (t.ndims > 0) {
+                for (int i = 0; i < t.ndims; i++)
+                    if (t.dims[i] < 0) t.dims[i] = 1;
+            }
+            sz = cpp_type_size(&t);
+        } else {
+            noemit++;
+            CppValue v = lower_expr(e->a);
+            noemit--;
+            sz = cpp_type_size(&v.type);
+        }
+        return make_value(const_int((int64_t)sz), cpp_type_scalar(TY_U64));
+    }
+    case CE_NEW: {
+        CppType et = e->type;
+        uint32_t esz = cpp_type_size(&et);
+        uint16_t countw = const_int(1);
+        if (e->b) {
+            CppValue cv = lower_expr(e->b);
+            CppType u64 = cpp_type_scalar(TY_U64);
+            countw = convert_wire(rvalue_of(cv), &cv.type, &u64, e->line);
+        }
+        uint16_t total = node(OP_MUL, FLAG_PURE, 0, countw, const_int((int64_t)esz), 0);
+        uint16_t aws[2] = {const_int(1), total};
+        CppType ats[2] = {cpp_type_scalar(TY_U64), cpp_type_scalar(TY_U64)};
+        uint16_t addr = emit_extern_call("calloc", aws, ats, 2, e->line);
+        if (e->a) {
+            if (et.ndims > 0 || e->b) {
+                int64_t zv;
+                if (cpp_const_eval_expr(e->a, &zv) && zv == 0) {
+                    /* value-init: calloc already zeroes */
+                } else {
+                    cpp_die(e->line, "array new with a scalar initializer is not supported yet");
+                }
+            } else if (et.struct_id >= 0) {
+                store_init(addr, &et, e->a, e->line);
+            } else if (e->a->kind == CE_INITLIST) {
+                store_init(addr, &et, e->a, e->line);
+            } else {
+                CppValue iv = lower_expr(e->a);
+                store_at(addr, &et, 0, convert_wire(rvalue_of(iv), &iv.type, &et, e->line));
+            }
+        }
+        CppType pt = et;
+        pt.ptr++;
+        if (e->b) pt.ndims = 0;
+        return make_value(addr, pt);
+    }
+    case CE_DELETE: {
+        CppValue v = lower_expr(e->a);
+        uint16_t aws[1] = {rvalue_of(v)};
+        CppType ats[1];
+        ats[0] = cpp_type_scalar(TY_VOID);
+        ats[0].ptr = 1;
+        emit_extern_call("free", aws, ats, 1, e->line);
+        return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+    }
+    case CE_INITLIST:
+        cpp_die(e->line, "initializer list in this context is not supported yet");
+    case CE_THIS:
+        cpp_die(e->line, "'this' is not supported yet (member functions are a later phase)");
+    default:
+        cpp_die(e->line, "unsupported expression");
+    }
+    return make_value(WIRE_NONE, cpp_type_scalar(TY_VOID));
+}
+
+/* ---- statements ---- */
+static int nbreak_stack, ncontinue_stack;
+static uint32_t break_labels[64];
+static uint32_t continue_labels[64];
+
+static void lower_stmt(CppStmt *s);
+
+static void lower_one_decl(CppDeclarator *cd, int line) {
+    CppType type = cd->type;
+    if (cd->is_static) {
+        char mangled[256];
+        snprintf(mangled, sizeof(mangled), "__cf_cpp_slocal_%d_%s", static_counter++, cd->name);
+        uint32_t off = alloc_global_storage(mangled, &type, cd->init, line);
+        CppVar *v = var_push(cd->name, type);
+        v->is_global = true;
+        v->goff = off;
+        int64_t cv;
+        if (cd->init && cpp_const_eval_expr(cd->init, &cv) && type.ndims == 0 && type.ptr == 0) {
+            v->const_known = true;
+            v->const_value = cv;
+        }
+        return;
+    }
+    if (type.is_auto) {
+        if (!cd->init) cpp_die(line, "'auto' variable requires an initializer");
+        CppValue iv = lower_expr(cd->init);
+        if (iv.type.struct_id >= 0 && iv.type.ptr == 0)
+            cpp_die(line, "'auto' deduction of a struct value is not supported yet");
+        type = decay_type(&iv.type);
+        type.is_auto = 0;
+        uint32_t sz = cpp_type_size(&type);
+        uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&type));
+        uint16_t w = convert_wire(rvalue_of(iv), &iv.type, &type, line);
+        CppVar *v = var_push(cd->name, type);
+        v->off = off;
+        store_at(stack_addr(off), &type, 0, w);
+        return;
+    }
+    if (type.is_ref) {
+        if (!cd->init) cpp_die(line, "reference '%s' requires an initializer", cd->name);
+        CppValue lv = lower_lvalue(cd->init);
+        uint32_t off = stack_alloc(8, 8);
+        CppVar *v = var_push(cd->name, type);
+        v->off = off;
+        CppType pt = type;
+        pt.is_ref = 0;
+        pt.ptr++;
+        store_at(stack_addr(off), &pt, 0, lv.addr);
+        return;
+    }
+    /* array dimension deduction from initializer */
+    if (type.ndims > 0 && type.dims[0] < 0) {
+        if (cd->init && cd->init->kind == CE_INITLIST) type.dims[0] = cd->init->nargs;
+        else if (cd->init && cd->init->kind == CE_STR) type.dims[0] = (int32_t)cd->init->slen + 1;
+    }
+    resolve_type_dims(&type, cd->size_exprs, type.ndims, line);
+    if (type.ndims > 0) {
+        uint32_t sz = cpp_type_size(&type);
+        uint32_t off = stack_alloc(sz, cpp_type_align(&type));
+        CppVar *v = var_push(cd->name, type);
+        v->off = off;
+        if (cd->init) {
+            uint16_t addr = stack_addr(off);
+            zero_fill(addr, sz, line);
+            store_init(addr, &type, cd->init, line);
+        }
+        return;
+    }
+    if (type.struct_id >= 0) {
+        uint32_t sz = cpp_type_size(&type);
+        uint32_t off = stack_alloc(sz, cpp_type_align(&type));
+        CppVar *v = var_push(cd->name, type);
+        v->off = off;
+        if (cd->init) {
+            uint16_t addr = stack_addr(off);
+            CppExpr *init = cd->init;
+            if (init->kind == CE_CAST && init->a && init->a->kind == CE_INITLIST)
+                init = init->a;
+            zero_fill(addr, sz, line);
+            store_init(addr, &type, init, line);
+        }
+        return;
+    }
+    /* scalar */
+    {
+        int64_t cv = 0;
+        bool cknown = cd->init && cpp_const_eval_expr(cd->init, &cv) &&
+                      type_is_integral(&type) && type.ptr == 0;
+        uint32_t sz = cpp_type_size(&type);
+        if (sz == 0) cpp_die(line, "variable '%s' has void type", cd->name);
+        uint32_t off = stack_alloc(sz, cpp_type_align(&type));
+        CppVar *v = var_push(cd->name, type);
+        v->off = off;
+        if (cknown) {
+            v->const_known = true;
+            v->const_value = cv;
+        }
+        if (cd->init) {
+            CppValue iv = lower_expr(cd->init);
+            uint16_t w = convert_wire(rvalue_of(iv), &iv.type, &type, line);
+            store_at(stack_addr(off), &type, 0, w);
+        }
+    }
+}
+
+static void lower_stmt(CppStmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+    case CS_EMPTY:
+        return;
+    case CS_BLOCK:
+        scope_push();
+        for (int i = 0; i < s->nbody; i++) lower_stmt(s->body[i]);
+        scope_pop();
+        return;
+    case CS_DECL:
+        for (int i = 0; i < s->ndecls; i++) lower_one_decl(&s->decls[i], s->line);
+        return;
+    case CS_EXPR:
+        (void)lower_expr(s->expr);
+        return;
+    case CS_IF: {
+        uint32_t else_label = cf_new_label(s->line);
+        uint32_t end_label = cf_new_label(s->line);
+        CppValue cond = lower_expr(s->expr);
+        uint16_t tw = truth_wire(cond, s->line);
+        node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)else_label);
+        lower_stmt(s->s1);
+        emit_jump(end_label);
+        emit_label(else_label);
+        if (s->s2) lower_stmt(s->s2);
+        emit_label(end_label);
+        return;
+    }
+    case CS_WHILE: {
+        uint32_t loop_label = cf_new_label(s->line);
+        uint32_t end_label = cf_new_label(s->line);
+        emit_label(loop_label);
+        CppValue cond = lower_expr(s->expr);
+        uint16_t tw = truth_wire(cond, s->line);
+        node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)end_label);
+        if (nbreak_stack >= 64) cpp_die(s->line, "loop nesting too deep");
+        break_labels[nbreak_stack++] = end_label;
+        continue_labels[ncontinue_stack++] = loop_label;
+        lower_stmt(s->s1);
+        nbreak_stack--;
+        ncontinue_stack--;
+        emit_jump(loop_label);
+        emit_label(end_label);
+        return;
+    }
+    case CS_DO: {
+        uint32_t body_label = cf_new_label(s->line);
+        uint32_t cond_label = cf_new_label(s->line);
+        uint32_t end_label = cf_new_label(s->line);
+        emit_label(body_label);
+        break_labels[nbreak_stack++] = end_label;
+        continue_labels[ncontinue_stack++] = cond_label;
+        lower_stmt(s->s1);
+        nbreak_stack--;
+        ncontinue_stack--;
+        emit_label(cond_label);
+        CppValue cond = lower_expr(s->expr);
+        uint16_t tw = truth_wire(cond, s->line);
+        node(OP_BRNZ, 0, 0, tw, WIRE_NONE, (int32_t)body_label);
+        emit_label(end_label);
+        return;
+    }
+    case CS_FOR: {
+        scope_push();
+        if (s->s3) lower_stmt(s->s3);
+        else if (s->expr2) (void)lower_expr(s->expr2);
+        uint32_t loop_label = cf_new_label(s->line);
+        uint32_t step_label = cf_new_label(s->line);
+        uint32_t end_label = cf_new_label(s->line);
+        emit_label(loop_label);
+        if (s->expr) {
+            CppValue cond = lower_expr(s->expr);
+            uint16_t tw = truth_wire(cond, s->line);
+            node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)end_label);
+        }
+        break_labels[nbreak_stack++] = end_label;
+        continue_labels[ncontinue_stack++] = step_label;
+        lower_stmt(s->s1);
+        nbreak_stack--;
+        ncontinue_stack--;
+        emit_label(step_label);
+        if (s->s2) (void)lower_expr(s->s2->expr);
+        emit_jump(loop_label);
+        emit_label(end_label);
+        scope_pop();
+        return;
+    }
+    case CS_SWITCH: {
+        if (!s->s1 || s->s1->kind != CS_BLOCK)
+            cpp_die(s->line, "switch body must be a block");
+        CppValue val = lower_expr(s->expr);
+        uint16_t vw = rvalue_of(val);
+        CppType vt = decay_type(&val.type);
+        uint16_t slot = alloc_slot(&vt);
+        node(OP_FFLOP_WR, 0, 0, vw, WIRE_NONE, (int32_t)slot);
+        uint32_t end_label = cf_new_label(s->line);
+        /* assign labels to direct-child cases */
+        uint32_t case_labels[256];
+        int ncase_children = s->s1->nbody;
+        if (ncase_children > 256) cpp_die(s->line, "switch body too large");
+        memset(case_labels, 0, sizeof(case_labels));
+        uint32_t default_label = 0;
+        for (int i = 0; i < ncase_children; i++) {
+            CppStmt *child = s->s1->body[i];
+            if (child->kind != CS_CASE) continue;
+            case_labels[i] = cf_new_label(child->line);
+            if (child->case_is_default) default_label = case_labels[i];
+        }
+        uint16_t tmp = node(OP_FFLOP_RD, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, (int32_t)slot);
+        for (int i = 0; i < ncase_children; i++) {
+            CppStmt *child = s->s1->body[i];
+            if (child->kind != CS_CASE || child->case_is_default) continue;
+            uint16_t cmp = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, tmp,
+                                const_int(child->case_value), 0);
+            node(OP_BRNZ, 0, 0, cmp, WIRE_NONE, (int32_t)case_labels[i]);
+        }
+        emit_jump(default_label ? default_label : end_label);
+        break_labels[nbreak_stack++] = end_label;
+        scope_push();
+        for (int i = 0; i < ncase_children; i++) {
+            CppStmt *child = s->s1->body[i];
+            if (child->kind == CS_CASE) {
+                emit_label(case_labels[i]);
+                continue;
+            }
+            lower_stmt(child);
+        }
+        scope_pop();
+        nbreak_stack--;
+        emit_label(end_label);
+        return;
+    }
+    case CS_CASE:
+        cpp_die(s->line, "'case'/'default' outside a switch body");
+        return;
+    case CS_BREAK:
+        if (nbreak_stack <= 0) cpp_die(s->line, "'break' outside a loop or switch");
+        emit_jump(break_labels[nbreak_stack - 1]);
+        return;
+    case CS_CONTINUE:
+        if (ncontinue_stack <= 0) cpp_die(s->line, "'continue' outside a loop");
+        emit_jump(continue_labels[ncontinue_stack - 1]);
+        return;
+    case CS_RETURN: {
+        if (cur_ret_is_ref) {
+            if (!s->expr) cpp_die(s->line, "reference-returning function must return a value");
+            CppValue lv = lower_lvalue(s->expr);
+            node(OP_RET, 0, 0, lv.addr, WIRE_NONE, 0);
+            return;
+        }
+        bool ret_void = cur_ret.base == TY_VOID && cur_ret.ptr == 0;
+        if (!s->expr) {
+            if (ret_void)
+                node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+            else
+                node(OP_RET, 0, 0, const_int(0), WIRE_NONE, 0);
+            return;
+        }
+        if (cur_ret.struct_id >= 0 && cur_ret.ptr == 0)
+            cpp_die(s->line, "returning structs by value is not supported yet");
+        CppValue v = lower_expr(s->expr);
+        if (ret_void) {
+            node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+            return;
+        }
+        uint16_t w = convert_wire(rvalue_of(v), &v.type, &cur_ret, s->line);
+        node(OP_RET, 0, 0, w, WIRE_NONE, 0);
+        return;
+    }
+    case CS_LABEL:
+        return;
+    default:
+        cpp_die(s->line, "unsupported statement");
+    }
+}
+
+/* ---- TU lowering ---- */
+static void push_global_vars(void) {
+    for (int i = 0; i < TU->nglobal; i++) {
+        CppGlobal *g = &TU->globals[i];
+        char full[384];
+        if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
+        else snprintf(full, sizeof(full), "%s", g->name);
+        if (strcmp(full, g->name)) {
+            CppVar *v = var_push(full, g->type);
+            v->is_global = true;
+            v->goff = g->off;
+        }
+        CppVar *v = var_push(g->name, g->type);
+        v->is_global = true;
+        v->goff = g->off;
+        int64_t cv;
+        if (g->init && g->type.ptr == 0 && g->type.ndims == 0 && g->type.struct_id < 0 &&
+            cpp_const_eval_expr(g->init, &cv)) {
+            v->const_known = true;
+            v->const_value = cv;
+        }
+    }
+}
+
+static void register_function_core(CppFunction *fn) {
+    if (fn->core >= 0) return;
+    if (g_cf.core_count >= MAX_CORES) cpp_die(0, "cpp: too many functions");
+    int id = (int)g_cf.core_count++;
+    fn->core = id;
+    IPCore *c = &g_cf.cores[id];
+    cf_reset_core(c);
+    snprintf(c->name, sizeof(c->name), "%s", fn->mangled);
+    c->is_defined = fn->defined;
+    c->is_variadic = fn->variadic;
+    bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
+    if (is_main) {
+        if (g_cf.main_core_id >= 0 && g_cf.main_core_id != id)
+            cpp_die(0, "cpp: multiple definitions of 'main'");
+        g_cf.main_core_id = id;
+        c->ret_type = (CType){.base = TY_I32};
+    } else if (fn->ret.struct_id >= 0 && fn->ret.ptr == 0 && fn->ret.ndims == 0) {
+        cpp_die(0, "cpp: functions returning structs by value are not supported yet");
+    } else {
+        CppType rt = fn->ret;
+        if (rt.is_ref) { rt.is_ref = 0; rt.ptr++; }
+        c->ret_type = abi_type(&rt);
+    }
+    c->num_params = (uint8_t)fn->nparams;
+    c->param_offset = cf_reserve_param_types(fn->nparams > 0 ? fn->nparams : 1);
+    for (int i = 0; i < fn->nparams; i++) {
+        CppType pt = fn->params[i].type;
+        if (pt.is_ref) { pt.is_ref = 0; pt.ptr++; }
+        else if (pt.ndims > 0) { pt.ndims = 0; pt.ptr++; }
+        else if (pt.struct_id >= 0 && pt.ptr == 0 && fn->defined) {
+            cpp_die(0, "cpp: passing structs by value is not supported yet");
+        }
+        g_cf.param_types[c->param_offset + i] = abi_type(&pt);
+    }
+}
+
+static void lower_function(CppFunction *fn) {
+    IPCore *c = &g_cf.cores[fn->core];
+    core = c;
+    bool is_main = !strcmp(fn->name, "main") && fn->ns[0] == '\0';
+    cur_ret = is_main ? cpp_type_scalar(TY_I32) : fn->ret;
+    cur_ret_is_ref = fn->ret.is_ref && !is_main;
+    cur_is_main = is_main;
+    (void)cur_is_main;
+    c->start_node = g_cf.node_count;
+    nvars = 0;
+    nscopes = 0;
+    nbreak_stack = 0;
+    ncontinue_stack = 0;
+    push_global_vars();
+    scope_push();
+    /* parameter flops first: slot index == parameter index */
+    uint16_t param_slots[CPP_MAX_PARAMS];
+    for (int i = 0; i < fn->nparams; i++) {
+        CppType pt = fn->params[i].type;
+        CppType slot_type = pt;
+        if (pt.is_ref || pt.ndims > 0) {
+            slot_type = cpp_type_scalar(TY_I64);
+            slot_type.ptr = 1;
+        }
+        param_slots[i] = alloc_slot(&slot_type);
+    }
+    for (int i = 0; i < fn->nparams; i++) {
+        CppParam *p = &fn->params[i];
+        if (!p->name[0]) continue;
+        uint8_t fl = FLAG_PURE | (type_is_float(&p->type) ? FLAG_FLOAT : 0) |
+                     (type_is_float(&p->type) && p->type.base == TY_F32 ? FLAG_F32 : 0);
+        uint16_t w = node(OP_FFLOP_RD, fl, 0, WIRE_NONE, WIRE_NONE, (int32_t)param_slots[i]);
+        CppType vt = p->type;
+        uint32_t sz;
+        uint32_t off;
+        if (vt.is_ref) {
+            sz = cf_ptr_size();
+            off = stack_alloc(sz, 8);
+            CppVar *v = var_push(p->name, vt);
+            v->off = off;
+            CppType pt = vt;
+            pt.is_ref = 0;
+            pt.ptr++;
+            store_at(stack_addr(off), &pt, 0, w);
+        } else if (vt.ndims > 0) {
+            CppType dt = decay_type(&vt);
+            sz = cf_ptr_size();
+            off = stack_alloc(sz, 8);
+            CppVar *v = var_push(p->name, dt);
+            v->off = off;
+            store_at(stack_addr(off), &dt, 0, w);
+        } else {
+            sz = cpp_type_size(&vt);
+            if (sz == 0) sz = 8;
+            off = stack_alloc(sz, cpp_type_align(&vt));
+            /* convert from the incoming flop (I64/float) to the param type */
+            CppType incoming = cpp_type_scalar(p->type.base == TY_F32 || p->type.base == TY_F64
+                                                   ? p->type.base : TY_I64);
+            if (vt.ptr > 0) incoming.ptr = vt.ptr;
+            w = convert_wire(w, &incoming, &vt, 0);
+            CppVar *v = var_push(p->name, vt);
+            v->off = off;
+            store_at(stack_addr(off), &vt, 0, w);
+        }
+    }
+    lower_stmt(fn->body);
+    /* fallthrough return */
+    if (cur_ret_is_ref) {
+        /* reference falls off the end: UB in C++; return zero pointer */
+        node(OP_RET, 0, 0, const_int(0), WIRE_NONE, 0);
+    } else if (!(cur_ret.base == TY_VOID && cur_ret.ptr == 0)) {
+        node(OP_RET, 0, 0, const_int(0), WIRE_NONE, 0);
+    } else {
+        node(OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, 0);
+    }
+    c->end_node = g_cf.node_count;
+    scope_pop();
+}
+
+void cpp_lower_tu(CppTU *tu, const char *path) {
+    (void)path;
+    TU = tu;
+    /* globals: resolve sizes, allocate storage, record initializers */
+    for (int i = 0; i < tu->nglobal; i++) {
+        CppGlobal *g = &tu->globals[i];
+        CppType *type = &g->type;
+        if (type->ndims > 0 && type->dims[0] < 0) {
+            if (g->init && g->init->kind == CE_INITLIST) type->dims[0] = g->init->nargs;
+            else if (g->init && g->init->kind == CE_STR) type->dims[0] = (int32_t)g->init->slen + 1;
+        }
+        if (type->ndims > 0) {
+            for (int d = 0; d < type->ndims; d++) {
+                if (type->dims[d] < 0) {
+                    int64_t v;
+                    if (g->size_exprs[d] && cpp_const_eval_expr(g->size_exprs[d], &v))
+                        type->dims[d] = (int32_t)v;
+                }
+            }
+        }
+        if (type->is_auto) {
+            if (!g->init || !cpp_const_eval_expr(g->init, &(int64_t){0}))
+                cpp_die(0, "global 'auto' deduction requires a constant initializer");
+            type->base = TY_I64;
+            type->is_auto = 0;
+        }
+        char mangled[256];
+        cpp_mangle_global(g, mangled, sizeof(mangled));
+        snprintf(g->mangled, sizeof(g->mangled), "%s", mangled);
+        g->size = cpp_type_size(type);
+        g->off = alloc_global_storage(mangled, type, g->init, 0);
+    }
+    for (int i = 0; i < tu->nfn; i++)
+        register_function_core(&tu->fns[i]);
+    for (int i = 0; i < tu->nfn; i++)
+        if (tu->fns[i].defined)
+            lower_function(&tu->fns[i]);
+}
+
+void cpp_compile_pipeline(const char *source, const char *path) {
+    int64_t start = cf_now_ns();
+    cf_reset_ir();
+    g_cf.str_used = 0;
+    if (path) g_cf.diagnostic_file = path;
+    cf_micro_diag_set_source("cpp", path, source);
+    cpp_arena_reset();
+    cpp_lex_init(source);
+    CppTU tu;
+    cpp_parse_tu(path, &tu);
+    int64_t parsed = cf_now_ns();
+    cpp_lower_tu(&tu, path);
+    cf_micro_diag_clear_source();
+    cf_codegen(start, parsed, cf_now_ns());
+}
+
+
+
+

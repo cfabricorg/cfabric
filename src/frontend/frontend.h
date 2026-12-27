@@ -121,6 +121,9 @@ void python_set_jit_mode(int enabled);
 #if CF_FRONTEND_HOLYC
 void holyc_compile_pipeline(const char *source, const char *path);
 #endif
+#if CF_FRONTEND_CPP
+void cpp_compile_pipeline(const char *source, const char *path);
+#endif
 #if CF_LEGACY_MICRO
 void micro_compile(CfLanguage language, const char *source, const char *path);
 #endif

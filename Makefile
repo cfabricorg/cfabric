@@ -9,15 +9,15 @@ CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CF_RT_HTTP ?= 1
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl
+FRONTENDS ?= c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp
 override FRONTENDS := $(patsubst miniperl,cfperl,$(FRONTENDS))
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp)
 endif
-ifneq ($(filter-out c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
@@ -40,6 +40,7 @@ FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_CFPERL=$(if $(filter cfperl,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_RUST=$(if $(filter rust,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_PYTHON=$(if $(filter python,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_CPP=$(if $(filter cpp,$(FRONTENDS)),1,0) \
                   -DCF_LEGACY_MICRO=$(if $(filter 1,$(LEGACY_MICRO)),1,0) \
                   -DCF_FRONTEND_CHECKED_C=$(if $(filter 1,$(CHECKED_C)),1,0)
 # ts_json.c is the input of tools/gen_ts_json_unit.py: JSON reaches programs as

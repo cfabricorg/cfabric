@@ -37,7 +37,7 @@ static const Language languages[] = {
     [CF_LANG_R]       = {"micror",      {".r"}, {"r"}},
     [CF_LANG_FORTRAN] = {"microfortran",{".f90", ".f"}, {"f90", "fortran"}},
     [CF_LANG_PASCAL]  = {"micropascal", {".pas"}, {"pas", "pascal"}},
-    [CF_LANG_CPP]     = {"microcpp",    {".cpp", ".cc", ".cxx"}, {"cpp", "c++"}},
+    [CF_LANG_CPP]     = {"cpp",         {".cpp", ".cc", ".cxx"}, {"c++", "microcpp"}},
     [CF_LANG_CSHARP]  = {"microcsharp", {".cs"}, {"cs", "csharp"}},
     [CF_LANG_ZIG]     = {"microzig",    {".zig"}, {"zig"}},
     [CF_LANG_NIM]     = {"micronim",    {".nim"}, {"nim"}},
@@ -162,6 +162,7 @@ bool cf_frontend_enabled(CfLanguage language) {
     case CF_LANG_CFPERL: return CF_FRONTEND_CFPERL;
     case CF_LANG_RUST: return CF_FRONTEND_RUST;
     case CF_LANG_PYTHON: return CF_FRONTEND_PYTHON || CF_LEGACY_MICRO;
+    case CF_LANG_CPP: return CF_FRONTEND_CPP || CF_LEGACY_MICRO;
     default: return CF_LEGACY_MICRO && (unsigned)language < LANGUAGE_COUNT;
     }
 }
@@ -291,6 +292,9 @@ void cf_frontend_compile(CfLanguage language, const char *source, const char *pa
     case CF_LANG_MICROPYTHON:
         micro_compile(CF_LANG_PYTHON, source, path);
         return;
+#endif
+#if CF_FRONTEND_CPP
+    case CF_LANG_CPP: cpp_compile_pipeline(source, path); return;
 #endif
     default:
 #if CF_LEGACY_MICRO
