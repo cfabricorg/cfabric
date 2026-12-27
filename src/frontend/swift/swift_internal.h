@@ -1138,7 +1138,7 @@ void sw_switch(SwiftParser *p);
 void sw_async_let_stmt(SwiftParser *p, int line);
 void sw_for(SwiftParser *p);
 int sw_assignment_ahead(const SwLexer *lex, int direct);
-SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang);
+SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang, uint32_t *missing);
 int sw_initializer_assignment(SwiftParser *p);
 void sw_stmt(SwiftParser *p);
 void sw_parse_protocol_constraints(SwiftParser *p, int *ncon, int constraints[SW_MAX_CONSTRAINTS], int line);

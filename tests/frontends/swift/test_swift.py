@@ -7626,6 +7626,24 @@ print(p.child!.x)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_assignment():
+    source = r"""struct Goal { var status: Int }
+struct Chat { var goal: Goal? }
+func update() -> Int { print(42); return 5 }
+var chat = Chat(goal: nil)
+chat.goal?.status = update()
+chat.goal = Goal(status: 1)
+chat.goal?.status += update()
+print(chat.goal!.status)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42\n6\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10950,6 +10968,7 @@ def run_fast_tier(s2_cases):
     check_contains_where()
     check_collection_clear()
     check_field_initializer()
+    check_optional_assignment()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

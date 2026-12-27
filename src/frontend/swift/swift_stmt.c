@@ -1452,7 +1452,7 @@ int sw_assignment_ahead(const SwLexer *lex, int direct) {
             sw_next(&tmp);
             continue;
         }
-        if (tmp.t.kind == SW_SYM && !strcmp(tmp.t.text, "!")) {
+        if (tmp.t.kind == SW_SYM && (!strcmp(tmp.t.text, "!") || !strcmp(tmp.t.text, "?"))) {
             saw_bang = 1;
             sw_next(&tmp);
             continue;
@@ -1485,7 +1485,7 @@ int sw_assignment_ahead(const SwLexer *lex, int direct) {
 
 /* Parse a field/force-unwrap lvalue chain, returning the loaded current value
  * plus its slot or indirect-memory destination descriptor. */
-SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
+SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang, uint32_t *missing) {
     if (p->lex.t.kind != SW_ID)
         sw_die(p->lex.t.line, "expected a variable in assignment");
     SwToken name = p->lex.t;
@@ -1504,11 +1504,18 @@ SwVal sw_parse_place_base(SwiftParser *p, int *saw_field, int *saw_bang) {
         sw_next(&p->lex);
     }
     for (;;) {
-        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "!")) {
+        if (p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, "!") || !strcmp(p->lex.t.text, "?"))) {
+            int conditional = p->lex.t.text[0] == '?';
             int line = p->lex.t.line;
             sw_next(&p->lex);
             if (!sw_is_optional(p, v.type))
                 sw_die(line, "postfix '!' requires an optional value");
+            if (conditional) {
+                if (strcmp(p->lex.t.text, ".") && strcmp(p->lex.t.text, "["))
+                    sw_die(line, "expected member or subscript after '?'");
+                if (*missing == UINT32_MAX) *missing = cf_new_label(line);
+                sw_node(OP_BRZ, 0, 0, v.w[0], WIRE_NONE, WIRE_NONE, *missing);
+            }
             int inner = p->types[v.type].inner;
             int n = sw_type_nvals(p, inner);
             if (v.n != 1 + n)
@@ -1836,7 +1843,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
     if (tok.kind == SW_ID && sw_assignment_ahead(&p->lex,
             observed_path || (!sw_find_var(p, tok.text) && sw_find_var(p, "self")))) {
         int saw_field = 0, saw_bang = 0;
-        SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang);
+        uint32_t missing = UINT32_MAX;
+        SwVal lv = sw_parse_place_base(p, &saw_field, &saw_bang, &missing);
+        SwCleanup scope;
+        if (missing != UINT32_MAX) sw_cleanup_begin(p, &scope);
         SwVar *rootv = sw_find_var(p, tok.text);
         if (p->in_value_method && !p->in_mutating_method && rootv && !strcmp(rootv->name, "self") &&
             (sw_is_struct(p, rootv->type) || sw_is_enum(p, rootv->type)))
@@ -1852,7 +1862,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             sw_expect_sym(p, "]");
             if (lv.type >= 0 && p->types[lv.type].kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, ".")) {
                 sw_assign_element_field(p, lv, index, line);
-                return;
+                goto assigned;
             }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
                 sw_next(&p->lex);
@@ -1862,7 +1872,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                     sw_dict_access(p, lv, index, &value, line);
                 else
                     sw_array_assign_lvalue(p, lv, index, value, line);
-                return;
+                goto assigned;
             }
             if (p->lex.t.kind == SW_SYM &&
                 (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
@@ -1883,7 +1893,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                     if (cd->field_off[i] * 8 == lv.lv_byte_off && cd->fields[i].type == lv.type)
                         sw_initialized_field(p, i);
             }
-            return;
+            goto assigned;
         }
         if (p->lex.t.kind == SW_SYM &&
             (!strcmp(p->lex.t.text, "&+=") || !strcmp(p->lex.t.text, "&-=") ||
@@ -1897,7 +1907,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             SwVal rhs = sw_convert(p, sw_expr(p, 1), lv.type, tok.line);
             sw_lv_store_value(p, lv, sw_binary(p, lv, op, rhs, tok.line), tok.line);
             (void)sw_accept_sym(p, ";");
-            return;
+            goto assigned;
         }
         if (p->lex.t.kind == SW_SYM &&
             (!strcmp(p->lex.t.text, "+=") || !strcmp(p->lex.t.text, "-=") ||
@@ -1912,7 +1922,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             (void)sw_accept_sym(p, ";");
             if (!strcmp(op, "+=") && lv.type >= 0 && p->types[lv.type].kind == SW_T_VALUE_ARRAY) {
                 sw_lv_store_value(p, lv, sw_binary(p, lv, "+", rhs, line), line);
-                return;
+                goto assigned;
             }
             if (sw_is_string(p, lv.type)) {
                 if (strcmp(op, "+=") != 0)
@@ -1923,7 +1933,7 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 if (add.n != 2) sw_die(line, "malformed String value");
                 SwVal sum = sw_string_concat(p, lv, add, line);
                 sw_lv_store_value(p, lv, sum, line);
-                return;
+                goto assigned;
             }
             if (lv.type == SW_TYPE_INT || (lv.type >= 0 && p->types[lv.type].kind == SW_T_INT64)) {
                 uint16_t a = sw_int_wire(p, lv, op, line);
@@ -1942,11 +1952,17 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
                 else
                     result.w[0] = sw_node(OP_SDIV, FLAG_PURE, 0, a, b, WIRE_NONE, 0);
                 sw_lv_store_value(p, lv, result, line);
-                return;
+                goto assigned;
             }
             sw_die(line, "compound assignment requires an Int or String lvalue");
         }
         sw_die(tok.line, "expected assignment after lvalue");
+assigned:
+        if (missing != UINT32_MAX) {
+            sw_cleanup_end(p, &scope, tok.line);
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, missing);
+        }
+        return;
     }
     /* Assignment (possibly to a nested/tuple field) or expression statement. */
     if (tok.kind == SW_ID) {
