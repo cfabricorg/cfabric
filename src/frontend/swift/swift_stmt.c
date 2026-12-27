@@ -2697,6 +2697,11 @@ assigned:
                 }
             }
             SwVar *v = sw_var(p, name.text, name.line);
+            if (path_n == 1 && v->type >= 0 && p->types[v->type].kind == SW_T_NOTIFICATION_CONTENT) {
+                sw_notification_set(p, sw_read_var(p, v), path[0], path_line);
+                (void)sw_accept_sym(p, ";");
+                return;
+            }
             int expected = v->type;
             for (int i = 0; i < path_n; i++) {
                 if (sw_is_struct(p, expected)) {

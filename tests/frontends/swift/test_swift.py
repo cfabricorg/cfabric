@@ -1444,6 +1444,11 @@ center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifi
 center.removeDeliveredNotifications(withIdentifiers: [])
 @_extern(c) func removed() -> Int
 print(removed())
+let content = UNMutableNotificationContent()
+content.title = "Hi"
+content.threadIdentifier = "test"
+content.userInfo = ["due": 2.5, "alert": "alarm"]
+content.sound = .default
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);

@@ -542,19 +542,23 @@ SwVal sw_json_format_result(SwiftParser *p, SwVal out, uint16_t options, int lin
     return out;
 }
 
-static SwVal json_serialized_data(SwiftParser *p, SwVal input, int options, int line) {
-    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
-        sw_die(line, "JSONSerialization requires native macOS");
+static uint16_t sw_box_foundation_value(SwiftParser *p, SwVal input, int line) {
     if (!p->json_object_core) {
         if (g_cf.core_count == MAX_CORES) sw_die(line, "too many JSON functions");
         p->json_object_core = g_cf.core_count++;
     }
     input = sw_convert(p, input, sw_type_intern(p, SW_T_ANY, 0, 0), line);
+    return sw_call_raw(p, p->json_object_core, input.w, 3, line);
+}
+
+static SwVal json_serialized_data(SwiftParser *p, SwVal input, int options, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "JSONSerialization requires native macOS");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     unsigned result = sw_new_slot(p->core);
     sw_write_slot(result, sw_const(0));
     uint32_t done = cf_new_label(line);
-    uint16_t obj = sw_call_raw(p, p->json_object_core, input.w, 3, line);
+    uint16_t obj = sw_box_foundation_value(p, input, line);
     json_require(obj, done);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSJSONSerialization");
     if (!(options & 4))

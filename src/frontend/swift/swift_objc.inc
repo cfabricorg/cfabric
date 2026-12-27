@@ -35,6 +35,16 @@ static SwVal sw_nsstring_length(SwiftParser *p, SwVal value, int line) {
     return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {length}};
 }
 
+static void sw_load_notifications(SwiftParser *p, int line) {
+    /* Both JIT and standalone executables initially load only Foundation. */
+    const char path[] = "/System/Library/Frameworks/UserNotifications.framework";
+    uint16_t str = sw_nsstring_object(p, sw_string_value(p, path, sizeof(path) - 1, line), line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSBundle");
+    uint16_t bundle = sw_objc_send(p, "NSBundle", "bundleWithPath:", cls, &str, 1);
+    sw_objc_send(p, NULL, "release", str, NULL, 0);
+    sw_objc_send(p, NULL, "load", bundle, NULL, 0);
+}
+
 /* These factory methods return process-wide objects. Only the temporary
  * Foundation references used to load the framework need a local pool. */
 uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
@@ -44,15 +54,7 @@ uint16_t sw_system_singleton(SwiftParser *p, SwTKind kind, int line) {
     const char *name = manager ? "NSFileManager" : session ? "NSURLSession" : center ? "UNUserNotificationCenter" : "NSUserDefaults";
     const char *selector = manager ? "defaultManager" : session ? "sharedSession" : center ? "currentNotificationCenter" : "standardUserDefaults";
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    if (center) {
-        /* Both JIT and standalone executables initially load only Foundation. */
-        const char path[] = "/System/Library/Frameworks/UserNotifications.framework";
-        uint16_t str = sw_nsstring_object(p, sw_string_value(p, path, sizeof(path) - 1, line), line);
-        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSBundle");
-        uint16_t bundle = sw_objc_send(p, "NSBundle", "bundleWithPath:", cls, &str, 1);
-        sw_objc_send(p, NULL, "release", str, NULL, 0);
-        sw_objc_send(p, NULL, "load", bundle, NULL, 0);
-    }
+    if (center) sw_load_notifications(p, line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", name);
     uint16_t ref = sw_objc_send(p, name, selector,
                                 cls, NULL, 0);
@@ -224,6 +226,34 @@ static SwVal sw_notification_list(SwiftParser *p, uint16_t center, int delivered
 }
 
 static uint16_t sw_string_array_object(SwiftParser *p, SwVal value, int line);
+
+static uint16_t sw_box_foundation_value(SwiftParser *p, SwVal input, int line);
+
+void sw_notification_set(SwiftParser *p, SwVal target, const char *name, int line) {
+    if (!strcmp(name, "sound")) {
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "default");
+        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "UNNotificationSound");
+        uint16_t obj = sw_objc_send(p, "UNNotificationSound", "defaultSound", cls, NULL, 0);
+        sw_objc_send(p, NULL, "setSound:", target.w[0], &obj, 1);
+    } else if (!strcmp(name, "userInfo")) {
+        int type = sw_dict_type(p, SW_TYPE_STRING, sw_type_intern(p, SW_T_ANY, 0, 0), line);
+        SwVal value = sw_convert(p, sw_typed_expr(p, type), type, line);
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t obj = sw_box_foundation_value(p, value, line);
+        sw_require_objc(obj, line);
+        sw_objc_send(p, NULL, "setUserInfo:", target.w[0], &obj, 1);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    } else {
+        const char *sel = !strcmp(name, "title") ? "setTitle:" :
+                          !strcmp(name, "threadIdentifier") ? "setThreadIdentifier:" : NULL;
+        if (!sel) sw_die(line, "unsupported notification property '%s'", name);
+        SwVal text = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        uint16_t obj = sw_nsstring_object(p, text, line);
+        sw_objc_send(p, NULL, sel, target.w[0], &obj, 1);
+        sw_objc_reference(p, obj, 0);
+    }
+}
 
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
     if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") || !strcmp(field, "set")))
@@ -1246,8 +1276,10 @@ static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
         sw_die(line, "Foundation constructor requires native macOS");
     sw_expect_sym(p, "(");
     sw_expect_sym(p, ")");
+    if (kind == SW_T_NOTIFICATION_CONTENT) sw_load_notifications(p, line);
     SwVal result = {.type = sw_type_intern(p, kind, 0, 0), .n = 1,
                     .w = {sw_objc_new(p, kind == SW_T_DATE_FORMATTER ? "NSDateFormatter" :
+                                             kind == SW_T_NOTIFICATION_CONTENT ? "UNMutableNotificationContent" :
                                              kind == SW_T_PROCESS ? "NSTask" : "NSPipe")}};
     sw_owned_result(p, result, line);
     return result;

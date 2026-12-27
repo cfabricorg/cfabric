@@ -3783,6 +3783,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_owned_result(p, result, line);
             return result;
         }
+        if (p->imports_notifications && !strcmp(tok.text, "UNMutableNotificationContent") && !sw_find_var(p, tok.text))
+            return sw_foundation_new(p, SW_T_NOTIFICATION_CONTENT, line);
         if (p->imports_foundation && !strcmp(tok.text, "DateFormatter") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_DATE_FORMATTER, line);
         if (p->imports_foundation && !strcmp(tok.text, "Calendar") && !sw_find_var(p, tok.text)) {
