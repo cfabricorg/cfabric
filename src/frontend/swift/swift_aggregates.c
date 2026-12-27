@@ -1774,9 +1774,12 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         if (!sw_is_struct(p, elem)) sw_die(line, "collection key path requires a struct");
         SwStruct *sd = &p->structs[p->types[elem].ref];
         int fi = sw_struct_field_index(sd, p->lex.t.text);
-        if (fi < 0) sw_die(line, "unknown collection key path");
-        value = sw_struct_field(p, item, fi);
+        int mi = fi < 0 ? sw_struct_method_index(sd, p->lex.t.text) : -1;
         sw_next(&p->lex);
+        if (fi >= 0) value = sw_struct_field(p, item, fi);
+        else if (mi >= 0 && sd->methods[mi].is_getter)
+            value = sw_value_call_method(p, elem, sd->name, &sd->methods[mi], item, line);
+        else sw_die(line, "unknown collection key path");
     } else {
         if (op == SW_REDUCE) {
             SwVal acc = {.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
