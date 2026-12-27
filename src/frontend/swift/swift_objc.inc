@@ -503,6 +503,46 @@ static SwVal sw_foundation_range(SwiftParser *p, SwVal text, int line) {
                    .w = {found, sw_read_slot(bounds[0]), sw_read_slot(bounds[1])}};
 }
 
+/* A nil test only needs match existence. NSRange offsets refer to
+ * UTF-16 code units, whereas Swift String.Index here holds a byte offset. */
+static SwVal sw_regex_has_match(SwiftParser *p, SwVal regex, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "in");
+    SwVal input = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "range");
+    sw_expect_word(p, "NSRange");
+    sw_expect_sym(p, "(");
+    SwVal start = sw_expr(p, 6);
+    if (start.type < 0 || p->types[start.type].kind != SW_T_STRING_INDEX) sw_die(line, "expected String.Index");
+    sw_expect_sym(p, "...");
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "in");
+    SwVal source = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    sw_expect_sym(p, ")");
+    int equal = sw_accept_sym(p, "==");
+    if (!equal) sw_expect_sym(p, "!=");
+    sw_expect_word(p, "nil");
+    uint32_t ok = cf_new_label(line);
+    uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, start.w[0], source.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, ok);
+    sw_node(OP_BREAKPOINT, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
+    uint16_t limit = sw_nsstring_length(p, source, line).w[0];
+    source.w[1] = start.w[0];
+    uint16_t location = sw_nsstring_length(p, source, line).w[0];
+    uint16_t length = sw_node(OP_SUB, FLAG_PURE, 0, limit, location, WIRE_NONE, 0);
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t text = sw_nsstring_object(p, input, line);
+    uint16_t args[] = {text, sw_const(0), location, length};
+    uint16_t match = sw_objc_send(p, NULL, "firstMatchInString:options:range:", regex.w[0], args, 4);
+    sw_objc_send(p, NULL, "release", text, NULL, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    uint16_t result = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, equal ? CC_EQ : CC_NE, match, sw_const(0), WIRE_NONE, 0);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {result}};
+}
+
 static SwVal sw_string_all_satisfy(SwiftParser *p, SwVal value, int line) {
     sw_expect_sym(p, "(");
     sw_expect_sym(p, "\\");

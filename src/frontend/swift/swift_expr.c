@@ -5337,7 +5337,8 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_NS_REGEX) {
-            if (!strcmp(field, "numberOfCaptureGroups"))
+            if (!strcmp(field, "firstMatch")) v = sw_regex_has_match(p, v, line);
+            else if (!strcmp(field, "numberOfCaptureGroups"))
                 v = (SwVal){.type = SW_TYPE_INT, .n = 1,
                             .w = {sw_objc_send(p, NULL, field, v.w[0], NULL, 0)}};
             else if (!strcmp(field, "pattern"))

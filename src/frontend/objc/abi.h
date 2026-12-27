@@ -71,6 +71,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"standardUserDefaults", "NSUserDefaults", '@', "", false},
         {"escapedPatternForString:", "NSRegularExpression", '@', "@", false},
         /* NSRange is two consecutive NSUInteger arguments on Darwin LP64. */
+        {"firstMatchInString:options:range:", NULL, '@', "@QQQ", false},
         {"numberOfMatchesInString:options:range:", NULL, 'Q', "@QQQ", false},
         {"initWithPattern:options:error:", NULL, '@', "@Q*", false},
         {"pattern", NULL, '@', "", false},
