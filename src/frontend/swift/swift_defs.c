@@ -14,11 +14,7 @@ SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) 
     int localized = p->imports_foundation && !strcmp(name, "LocalizedError");
     int error = !strcmp(name, "Error");
     if (pr || (!error && !localized && strcmp(name, "Identifiable"))) return pr;
-    if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
-    int idx = p->protocol_count++;
-    pr = &p->protocols[idx];
-    strcpy(pr->name, name);
-    pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+    pr = sw_new_protocol(p, name, line);
     pr->decl_line = line;
     if (error) return pr;
     if (localized) {
@@ -37,7 +33,7 @@ SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line) 
     strcpy(pr->assoc_names[pr->nassocs++], "ID");
     SwProtoProp *id = &pr->props[pr->nprops++];
     strcpy(id->name, "id");
-    id->type = sw_type_intern(p, SW_T_ASSOC, idx, 0);
+    id->type = sw_type_intern(p, SW_T_ASSOC, (int)(pr - p->protocols), 0);
     return pr;
 }
 
@@ -85,11 +81,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
                 sw_die(pline, "class inheritance is not in the subset");
             /* Reserve a stable index for a protocol declared later in this
              * compilation unit. Missing definitions fail before validation. */
-            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
-            int idx = p->protocol_count++;
-            pr = &p->protocols[idx];
-            strcpy(pr->name, pname);
-            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+            pr = sw_new_protocol(p, pname, pline);
             if (!derived && strcmp(pname, "Sendable") && strcmp(pname, "Error")) pr->unresolved_line = pline;
         }
         int pi = (int)(pr - p->protocols);
@@ -2582,11 +2574,7 @@ void sw_protocol_def(SwiftParser *p) {
         sw_actor_find(p, pname))
         sw_die(line, "duplicate type '%s'", pname);
     if (!pr) {
-        if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
-        int id = p->protocol_count++;
-        pr = &p->protocols[id];
-        strcpy(pr->name, pname);
-        pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, id, 0);
+        pr = sw_new_protocol(p, pname, line);
     }
     int idx = (int)(pr - p->protocols);
     pr->unresolved_line = 0;

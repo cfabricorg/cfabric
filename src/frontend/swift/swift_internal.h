@@ -576,7 +576,7 @@ typedef struct {
     int class_count;
     SwClass *classes;
     int protocol_count, collecting_declarations;
-    SwProtocol protocols[SW_MAX_PROTOCOLS];
+    SwProtocol *protocols;
     int actor_count;
     SwActor *actors;
     int actor_dispatch_core;
@@ -830,6 +830,7 @@ int sw_actor_field_index(SwActor *ac, const char *name);
 int sw_actor_method_index(SwActor *ac, const char *name);
 int sw_actor_total_instances(SwiftParser *p);
 SwActorInstance *sw_actor_first_instance(SwiftParser *p);
+SwProtocol *sw_new_protocol(SwiftParser *p, const char *name, int line);
 SwProtocol *sw_protocol_requirement(SwiftParser *p, const char *name, int line);
 SwProtocol *sw_protocol_find(SwiftParser *p, const char *name);
 int sw_protocol_method_index(SwProtocol *pr, const char *name);

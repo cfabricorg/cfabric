@@ -2632,6 +2632,15 @@ def check_class_capacity():
     r = compiler("--lang=swift", "-e", source + "class Extra {}")
     assert r.returncode != 0 and "too many classes" in r.stderr, r.stderr
 
+def check_protocol_capacity():
+    source = "".join(f"protocol P{i} {{}}\n" for i in range(63))
+    source += "protocol Last: P62 { func answer() -> Int }\n"
+    r = compiler("--lang=swift", "-e", source +
+                 "struct T: Last { func answer() -> Int { return 42 } } let t: Last = T(); print(t.answer())")
+    assert r.returncode == 0 and r.stdout == "42\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "protocol Extra {}")
+    assert r.returncode != 0 and "too many protocols" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5682,6 +5691,7 @@ def run_fast_tier(s2_cases):
     check_scalar_whitespace()
     check_async_stream()
     check_class_capacity()
+    check_protocol_capacity()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -4,6 +4,17 @@
 
 /* --- types --------------------------------------------------------------- */
 
+SwProtocol *sw_new_protocol(SwiftParser *p, const char *name, int line) {
+    if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
+    int idx = p->protocol_count++;
+    SwProtocol *pr = &p->protocols[idx];
+    if (strlen(name) >= sizeof(pr->name)) sw_die(line, "protocol name too long");
+    memset(pr, 0, sizeof(*pr));
+    strcpy(pr->name, name);
+    pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+    return pr;
+}
+
 int sw_type_intern(SwiftParser *p, SwTKind kind, int ref, int inner) {
     for (int i = 0; i < p->type_count; i++)
         if (p->types[i].kind == kind && p->types[i].ref == ref &&
@@ -1207,12 +1218,7 @@ int sw_parse_type(SwiftParser *p) {
          * follows a stored property that uses it. */
         if (p->collecting_declarations && p->lex.t.kind == SW_ID &&
             sw_named_type(p, p->lex.t.text) < 0) {
-            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(line, "too many protocols");
-            int idx = p->protocol_count++;
-            SwProtocol *pr = &p->protocols[idx];
-            if (strlen(p->lex.t.text) >= sizeof(pr->name)) sw_die(line, "protocol name too long");
-            strcpy(pr->name, p->lex.t.text);
-            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
+            SwProtocol *pr = sw_new_protocol(p, p->lex.t.text, line);
             pr->unresolved_line = line;
         }
     }

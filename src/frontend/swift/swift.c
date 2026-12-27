@@ -7,16 +7,18 @@ void swift_compile_pipeline(const char *source, const char *path) {
     /* The fixed tables are several MiB. Keep them off the host stack and
      * reset them for each compilation, as with the shared IR state. */
     static SwiftParser p;
-    /* Struct, enum, class and actor records contain large method tables. Clear each record at
+    /* Type records contain large method tables. Clear each record at
      * allocation so small programs touch only the pages they use. */
     static SwStruct structs[SW_MAX_STRUCTS];
     static SwEnum enums[SW_MAX_ENUMS];
+    static SwProtocol protocols[SW_MAX_PROTOCOLS];
     static SwClass classes[SW_MAX_CLASSES];
     static SwActor actors[SW_MAX_ACTORS];
     static SwInitializer initializers[SW_MAX_STRUCTS];
     memset(&p, 0, sizeof(p));
     p.structs = structs;
     p.enums = enums;
+    p.protocols = protocols;
     p.classes = classes;
     p.actors = actors;
     p.initializers = initializers;

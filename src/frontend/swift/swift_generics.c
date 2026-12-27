@@ -985,13 +985,9 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
         if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error"))) {
             /* The first use may be a constraint before any conformances. */
-            if (p->protocol_count == SW_MAX_PROTOCOLS) sw_die(pline, "too many protocols");
-            int idx = p->protocol_count++;
-            pr = &p->protocols[idx];
-            strcpy(pr->name, pn);
+            pr = sw_new_protocol(p, pn, pline);
             if (!strcmp(pn, "Collection"))
                 strcpy(pr->assoc_names[pr->nassocs++], "Element");
-            pr->type_id = sw_type_intern(p, SW_T_PROTOCOL, idx, 0);
         }
         if (!pr)
             sw_die(pline, "unknown protocol '%s' in generic constraint", pn);
