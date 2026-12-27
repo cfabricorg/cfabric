@@ -112,14 +112,21 @@ def test_ptx():
         for path in paths:
             if shutil.which("ptxas"):
                 subprocess.run(["ptxas", "-arch=sm_80", path, "-o", path.with_suffix(".cubin")], check=True)
-    run = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
-                          "--gpu-run", "--gpu-blocks=2", "--gpu-threads=64",
-                          "-e", cases["live"][0]], capture_output=True, text=True, timeout=60)
-    if "libcuda.so not available" in run.stderr or "no usable CUDA device" in run.stderr:
-        print("Skipping live PTX test (CUDA unavailable)")
-    else:
-        # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
-        assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
+        probe = Path(temp) / "device_probe"
+        subprocess.run(["cc", "-std=c99", "-I", CF.parent / "include",
+                        Path(__file__).with_name("cuda_device_probe.c"),
+                        "-L", CF.parent, "-lcfabric", "-ldl", "-Wl,-rpath," + str(CF.parent),
+                        "-o", probe], check=True)
+        run = subprocess.run([CF, "--gpu=cuda", "-I" + str(CF.parent / "include"),
+                              "--gpu-run", "--gpu-blocks=2", "--gpu-threads=64",
+                              "-e", cases["live"][0]], capture_output=True, text=True, timeout=60)
+        if "libcuda.so not available" in run.stderr or "no usable CUDA device" in run.stderr:
+            print("Skipping live PTX test (CUDA unavailable)")
+        else:
+            # Thread zero reads the second warp's sum, 33 + ... + 64, plus grid size.
+            assert run.returncode == 0 and run.stdout.strip() == "result=1554", (run.stdout, run.stderr)
+            subprocess.run([probe, Path(temp) / "scale.ptx", Path(temp) / "mma_f16.ptx",
+                            Path(temp) / "mma_bf16.ptx"], check=True, timeout=60)
     print("PTX kernels passed:", len(paths), "(assembled)" if shutil.which("ptxas") else "(ptxas unavailable)")
 
 
