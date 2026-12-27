@@ -1897,7 +1897,15 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     p->initializing_value = &p->vars[p->var_count - 1];
     p->initialized_fields = p->possible_fields = 0;
     for (int i = 0; i < sd->nfields; i++) {
-        if (sd->defaults[i].kind == SW_EOF) continue;
+        if (sd->defaults[i].kind == SW_EOF) {
+            /* The zeroed storage already represents nil for a mutable
+             * optional. A let still needs an explicit assignment. */
+            if (!sd->fields[i].is_let && sw_is_optional(p, sd->fields[i].type)) {
+                p->initialized_fields |= UINT64_C(1) << i;
+                p->possible_fields |= UINT64_C(1) << i;
+            }
+            continue;
+        }
         sw_init_store(p, sd, i, sw_struct_default(p, sd, i, line), line);
     }
     while (!sw_accept_sym(p, "}")) {
