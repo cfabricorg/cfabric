@@ -3310,6 +3310,18 @@ print(Constants.bytes, Constants.offset, Constants.remainder)
         r = compiler("--lang=swift", "-e", source.replace("64 * 1024 * 1024", expr))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_dict_arrays():
+    source = r"""var row = ["word": 2]
+var rows: [[String: Int]] = []
+rows.append(row)
+row["word"] = 9
+rows.append(row)
+print(rows[0]["word"] ?? 0, rows[1]["word"] ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 9\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6397,6 +6409,7 @@ def run_fast_tier(s2_cases):
     check_static_enum()
     check_protocol_arity()
     check_static_math()
+    check_dict_arrays()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
