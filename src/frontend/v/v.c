@@ -2141,7 +2141,7 @@ static int specialize_interface_method(VParser *p, uint16_t module, CfStr name, 
 typedef enum {
     V_RECORD_CLONE, V_RECORD_TRANSFER, V_RECORD_SHARE, V_RECORD_EQUAL,
     V_RECORD_DISPLAY, V_RECORD_STR, V_SCALAR_STR, V_RECORD_TYPE_NAME, V_MAP_SET, V_MAP_INDEX,
-    V_INTERFACE_CAST, V_ERROR_CAST, V_SPAWN_DROP,
+    V_INTERFACE_CAST, V_ERROR_CAST, V_ERROR_MSG, V_ERROR_CODE, V_SPAWN_DROP,
 } VRecordOperation;
 
 static uint16_t record_helper(VType type, VRecordOperation operation, int at);
@@ -2169,6 +2169,12 @@ static int implementation_method(VParser *p, VType receiver, uint16_t module, co
     }
     const VCallback *signature = callback_of(method->type);
     if (id < 0) {
+        if (!method->mutable && signature->count == 1 && !signature->variadic && embeds_error(receiver)) {
+            if (signature->result == VT_STRING && cf_str_eq(method->name, CF_STR_LIT("msg")))
+                return record_helper(VT_RECORD_BASE, V_ERROR_MSG, line(p));
+            if (signature->result == VT_INT && cf_str_eq(method->name, CF_STR_LIT("code")))
+                return record_helper(VT_RECORD_BASE, V_ERROR_CODE, line(p));
+        }
         if (method->mutable || !cf_str_eq(method->name, CF_STR_LIT("str")) ||
             signature->count != 1 || signature->result != VT_STRING || signature->variadic) return -1;
         if (record_type(receiver)) return record_helper(receiver, V_RECORD_STR, line(p));
@@ -4695,6 +4701,10 @@ static uint16_t record_helper(VType type, VRecordOperation operation, int at) {
     core->ret_type = abi_type(predicate ? VT_BOOL : operation == V_MAP_INDEX ? VT_INT : VT_VOID);
     core->num_params = predicate || operation == V_MAP_INDEX ? 2 : 3;
     if (operation == V_SPAWN_DROP) core->num_params = 1;
+    if (operation == V_ERROR_MSG || operation == V_ERROR_CODE) {
+        core->ret_type = abi_type(operation == V_ERROR_MSG ? VT_STRING : VT_INT);
+        core->num_params = 1;
+    }
     if (operation == V_RECORD_TYPE_NAME || operation == V_RECORD_STR || operation == V_SCALAR_STR) {
         core->ret_type = abi_type(VT_STRING);
         core->num_params = 1;
@@ -12550,6 +12560,9 @@ static void lower_record_helper(VParser *p, VRecordHelper helper) {
     if (helper.operation == V_SPAWN_DROP) {
         lower_spawn_drop(p, a);
         emit(p, OP_RET, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, 0);
+    } else if (helper.operation == V_ERROR_MSG || helper.operation == V_ERROR_CODE) {
+        VValue result = helper.operation == V_ERROR_MSG ? string_constant(p, "") : constant(p, VT_INT, 0);
+        emit(p, OP_RET, 0, 0, result.wire, WIRE_NONE, WIRE_NONE, 0);
     } else if (helper.operation == V_INTERFACE_CAST || helper.operation == V_ERROR_CAST) {
         bool error = helper.operation == V_ERROR_CAST;
         VValue source = read_slot(p, error ? VT_ERROR : VT_POINTER, typed_slot(p, VT_POINTER));
@@ -13200,6 +13213,11 @@ static VValue expression(VParser *p, int min_prec) {
                 continue;
             }
             if (tok.kind == V_EQ || tok.kind == V_NE) {
+                if (underlying(lhs.type) == VT_ERROR && underlying(rhs.type) == VT_ERROR) {
+                    lhs = error_equality(p, lhs, rhs);
+                    if (tok.kind == V_NE) lhs = compare(p, CC_EQ, lhs, constant(p, VT_BOOL, 0));
+                    continue;
+                }
                 /* A C literal compared to a byte contributes its first byte.
                  * Stored pointers still use ordinary address comparisons. */
                 if (lhs.type == VT_C_STRING && integer_width(rhs.type) == 8 && g_cf.nodes[lhs.wire].op == OP_STR_ADDR)
@@ -15940,7 +15958,7 @@ static bool block(VParser *p, VJoin *join) {
         }
         if (join && lower_untyped_enum_branch(p, join)) {
             yielded = true;
-        } else if (join && takes_value(p)) {
+        } else if (join && !(join->discard && (kind(p) == V_MATCH || kind(p) == V_IF)) && takes_value(p)) {
             int at = line(p);
             bool call_statement = false;
             if (kind(p) == V_NAME) {
@@ -16206,6 +16224,29 @@ static bool if_control(VParser *p, VJoin *join) {
     return terminates;
 }
 
+/* An exported function can return a private concrete error. A pattern
+ * may identify that tag without exposing the type for construction. */
+static VType error_pattern_type(VParser *p) {
+    if (kind(p) == V_NAME && peek(p) == '.') {
+        int module = v_find_import(&p->program->files[p->file], token(p).text, false);
+        if (module >= 0) {
+            VLexer path = p->lex;
+            v_advance(&path);
+            v_advance(&path);
+            VRecord *record = find_record(module, path.token.text);
+            if (record && !record->public) {
+                layout_record(p, record);
+                if (embeds_error(record->type)) {
+                    p->lex = path;
+                    v_advance(&p->lex);
+                    return record->type;
+                }
+            }
+        }
+    }
+    return parse_type(p);
+}
+
 static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local, bool mutable) {
     const VRecord *sum = sum_type(subject.type) ? record_of(subject.type) : NULL;
     bool error = underlying(subject.type) == VT_ERROR;
@@ -16228,7 +16269,7 @@ static bool match_variants(VParser *p, VJoin *join, VValue subject, VToken local
         do {
             int at = line(p);
             CfStr spelling = variant_spelling(p, token(p));
-            type = parse_type(p);
+            type = error ? error_pattern_type(p) : parse_type(p);
             if (count == V_MAX_SUM_VARIANTS) cf_die(at, "V: too many patterns in match arm");
             patterns[count] = type;
             inner[count] = -1;
@@ -19803,6 +19844,18 @@ static void layout_interface(VParser *p, VRecord *record) {
                 p->lex = start;
                 parent = parse_type(p);
             }
+            if (parent == VT_ERROR) {
+                /* IError has a dedicated representation. Expose its two
+                 * methods through the normal interface dispatch slots. */
+                VType self = VT_POINTER;
+                for (unsigned i = 0; i < 2; i++) {
+                    VType callback = callback_tag(i ? VT_INT : VT_STRING, &self, 1, (VParameterMask){0}, false, name.line);
+                    add_interface_member(record, (VField){.name = i ? CF_STR_LIT("code") : CF_STR_LIT("msg"),
+                        .type = callback, .embedded = true}, name.line);
+                }
+                take(p, ';');
+                continue;
+            }
             if (!interface_type(parent)) cf_die(name.line, "V: an embedded interface must name an interface type");
             VRecord *embedded = record_of(parent);
             layout_record(p, embedded);
@@ -19810,6 +19863,17 @@ static void layout_interface(VParser *p, VRecord *record) {
             record->parents.data[record->parents.count++] = parent;
             for (uint32_t i = 0; i < embedded->field_count; i++) {
                 VField method = embedded->fields[i];
+                if (!method.interface_field) {
+                    VCallback sig = *callback_of(method.type);
+                    bool changed = false;
+                    for (unsigned j = 1; j < sig.count; j++) {
+                        if (sig.params[j] != parent) continue;
+                        sig.params[j] = record->type;
+                        changed = true;
+                    }
+                    if (changed) method.type = callback_tag(sig.result, sig.params, sig.count, sig.mutable_params,
+                                                            sig.variadic, name.line);
+                }
                 method.embedded = true;
                 add_interface_member(record, method, name.line);
             }

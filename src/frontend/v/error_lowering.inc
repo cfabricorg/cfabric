@@ -106,6 +106,12 @@ static bool scalar_error_type(VType type) {
 static VValue pack_record_error(VParser *p, VValue value, int at) {
     VType tag = interface_tag(value.type);
     VType target = single_pointer_target(value.type);
+    if (tag == VT_MESSAGE_ERROR) {
+        const VRecord *record = record_of(tag);
+        VValue message = load_field(p, value, &record->fields[0]);
+        VValue code = load_field(p, value, &record->fields[1]);
+        return message_error(p, message, code, at);
+    }
     if (scalar_error_type(target)) tag = target;
     if (!record_type(tag) && !scalar_error_type(tag)) return (VValue){0};
     VField embedded = {0};
@@ -184,4 +190,24 @@ static VValue error_tag(VParser *p, VValue error) {
     write_slot(p, tag, load_field(p, error, &sum_tag_field));
     mark(p, done);
     return read_slot(p, VT_INT, tag);
+}
+
+/* Literal errors store their text inline, dynamic errors carry a pointer.
+ * Compare the logical MessageError fields across both representations. */
+static VValue error_equality(VParser *p, VValue a, VValue b) {
+    uint16_t result = typed_slot(p, VT_BOOL);
+    uint32_t done = label(p);
+    VValue same = compare(p, CC_EQ, a, b);
+    write_slot(p, result, same);
+    branch(p, OP_BRNZ, same.wire, done);
+    VValue message = constant(p, VT_INT, VT_ERROR);
+    branch(p, OP_BRZ, compare(p, CC_EQ, error_tag(p, a), message).wire, done);
+    branch(p, OP_BRZ, compare(p, CC_EQ, error_tag(p, b), message).wire, done);
+    VValue codes = compare(p, CC_EQ, load_field(p, a, &error_code_field), load_field(p, b, &error_code_field));
+    branch(p, OP_BRZ, codes.wire, done);
+    VValue left = error_value(p, a, true);
+    VValue right = error_value(p, b, true);
+    write_slot(p, result, compare(p, CC_EQ, left, right));
+    mark(p, done);
+    return read_slot(p, VT_BOOL, result);
 }
