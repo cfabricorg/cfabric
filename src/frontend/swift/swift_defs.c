@@ -1841,6 +1841,28 @@ int sw_initializer_assignment(SwiftParser *p) {
     int i = sw_struct_field_index(sd, look.t.text);
     if (i < 0) return 0;
     sw_next(&look);
+    int type = sd->fields[i].type;
+    if (look.t.kind == SW_SYM && !strcmp(look.t.text, "[") &&
+        (p->types[type].kind == SW_T_DICT || p->types[type].kind == SW_T_VALUE_ARRAY) &&
+        (explicit_self || !sw_find_var(p, sd->fields[i].name))) {
+        if (sd->fields[i].is_let) sw_die(line, "cannot mutate constant field '%s'", sd->fields[i].name);
+        if (!(p->initialized_fields & (UINT64_C(1) << i)))
+            sw_die(line, "field '%s' read before initialization", sd->fields[i].name);
+        p->lex = look;
+        sw_next(&p->lex);
+        SwVal key = sw_expr(p, 1);
+        sw_expect_sym(p, "]");
+        sw_expect_sym(p, "=");
+        SwVal value = sw_typed_expr(p, p->types[type].inner);
+        /* Alias just this initialized field. Stored-property observers
+         * become active only after initialization completes. */
+        SwVar field = {.type = type, .is_var = 1, .n = 2};
+        for (int j = 0; j < 2; j++) field.slots[j] = self->slots[sd->field_off[i] + j];
+        SwVal dest = sw_read_var(p, &field);
+        if (p->types[type].kind == SW_T_DICT) sw_dict_access(p, dest, key, &value, line);
+        else sw_array_assign_lvalue(p, dest, key, value, line);
+        return 1;
+    }
     int add = look.t.kind == SW_SYM && !strcmp(look.t.text, "+=");
     if (!add && (look.t.kind != SW_SYM || strcmp(look.t.text, "="))) return 0;
     SwVar *local = explicit_self ? NULL : sw_find_var(p, sd->fields[i].name);

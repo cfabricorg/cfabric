@@ -9145,6 +9145,29 @@ print(counts["y"] ?? 0)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_init_subscript():
+    source = r"""struct History {
+    var counts: [String:Int]
+    var names: [String]
+    init(_ n: Int) {
+        counts = [:]
+        counts["a"] = n
+        names = ["initial"]
+        self.names[0] = "ok"
+    }
+}
+let h = History(4)
+print(h.counts["a"] ?? 0)
+print(h.names[0])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4\nok\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12557,6 +12580,7 @@ def run_fast_tier(s2_cases):
     check_deferred_var()
     check_compact_returns()
     check_group_counts()
+    check_init_subscript()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
