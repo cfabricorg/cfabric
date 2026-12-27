@@ -186,8 +186,9 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     sw_parse_call_args(p, args, &nargs, line);
     if (nargs != 1)
         sw_die(line, "'contains' expects 1 argument, got %u", nargs);
-    SwVal needle = sw_convert(p, args[0], SW_TYPE_INT, line);
-    uint16_t want = sw_int_wire(p, needle, "array contains", line);
+    int elem = p->types[v.type].kind == SW_T_VALUE_ARRAY ? p->types[v.type].inner : SW_TYPE_INT;
+    SwVal needle = sw_convert(p, args[0], elem, line);
+    int width = sw_type_nvals(p, elem);
 
     unsigned idx_slot = sw_new_slot(p->core);
     unsigned found_slot = sw_new_slot(p->core);
@@ -205,11 +206,12 @@ SwVal sw_array_contains(SwiftParser *p, SwVal v, int line) {
     sw_node(OP_BRNZ, 0, 0, more, WIRE_NONE, WIRE_NONE, (int32_t)body);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)done);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)body);
-    uint16_t addr = sw_array_elem_addr(p, v.w[0], idx, line);
-    uint16_t word = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr,
-                            WIRE_NONE, WIRE_NONE, 0);
-    uint16_t eq = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, word, want,
-                          WIRE_NONE, 0);
+    uint16_t pos = width == 1 ? idx : sw_node(OP_MUL, FLAG_PURE, 0, idx, sw_const(width), WIRE_NONE, 0);
+    uint16_t addr = sw_array_elem_addr(p, v.w[0], pos, line);
+    SwVal candidate = {.type = elem, .n = width};
+    for (int j = 0; j < width; j++)
+        candidate.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 8*j);
+    uint16_t eq = sw_equal_value_wire(p, elem, candidate, needle, line);
     sw_node(OP_BRNZ, 0, 0, eq, WIRE_NONE, WIRE_NONE, (int32_t)hit);
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);

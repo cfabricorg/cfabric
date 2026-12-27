@@ -3043,7 +3043,7 @@ def check_url_protocol():
     source = r"""import Foundation
 final class LocalProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool {
-        (request.url?.scheme ?? "") == "http"
+        ["http", "https"].contains(request.url?.scheme?.lowercased() ?? "")
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {}
@@ -3052,9 +3052,10 @@ final class LocalProtocol: URLProtocol {
 let request = URLRequest(url: URL(fileURLWithPath: "/tmp/example"))
 print(LocalProtocol.canInit(with: request))
 print(LocalProtocol.canonicalRequest(for: request).url?.path ?? "")
+print(["http", "file"].contains(request.url?.scheme ?? ""))
 """
     r = compiler("--lang=swift", "-e", source)
-    assert r.returncode == 0 and r.stdout == "false\n/tmp/example\n", (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout == "false\n/tmp/example\ntrue\n", (r.stdout, r.stderr)
     invalid = source.replace("with request:", "from request:")
     r = compiler("--lang=swift", "-e", invalid)
     assert r.returncode != 0 and "with" in r.stderr, r.stderr
