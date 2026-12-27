@@ -526,6 +526,13 @@ typedef struct {
     char function_labels[SW_MAX_FUNCS][16][48];
     int function_scopes[SW_MAX_FUNCS];
     unsigned func_count;
+    int protocol_static_count;
+    struct {
+        int protocol, isolated;
+        SwSave site;
+        char name[48];
+    } protocol_statics[SW_MAX_FUNCS];
+    unsigned char pending_protocol_static[SW_MAX_FUNCS];
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
     SwSave pending_noop[SW_MAX_TYPES];
     unsigned predicate_core[2];
@@ -834,6 +841,8 @@ void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line);
 void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line);
 SwVar *sw_find_var(SwiftParser *p, const char *name);
 SwVar *sw_var(SwiftParser *p, const char *name, int line);
+SwFunc *sw_protocol_static(SwiftParser *p, int owner, const SwToken *member);
+int sw_emit_protocol_statics(SwiftParser *p);
 SwFunc *sw_func(SwiftParser *p, const char *name);
 SwGeneric *sw_generic(SwiftParser *p, const char *name);
 SwStruct *sw_struct_find(SwiftParser *p, const char *name);

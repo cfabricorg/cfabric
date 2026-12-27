@@ -2877,6 +2877,8 @@ SwVal sw_primary(SwiftParser *p) {
         /* Type-qualified constants and functions, then enum cases. */
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".") &&
             !sw_find_var(p, tok.text)) {
+            if (!strcmp(tok.text, "Self") && p->static_owner && sw_scope_name(p))
+                snprintf(tok.text, sizeof(tok.text), "%s", sw_scope_name(p));
             SwEnum *en = sw_enum_find(p, tok.text);
             SwStruct *sd = sw_struct_find(p, tok.text);
             SwClass *cd = sw_class_find(p, tok.text);
@@ -2908,6 +2910,8 @@ SwVal sw_primary(SwiftParser *p) {
                     if (method) return sw_named_call(p, method, member.line);
                     SwGeneric *generic = sw_generic(p, qualified);
                     if (generic) return sw_generic_call(p, generic, member.line);
+                    method = sw_protocol_static(p, owner, &member);
+                    if (method) return sw_named_call(p, method, member.line);
                 }
                 if (!en) sw_die(line, "unknown static member '%s.%s'", tok.text, member.text);
                 if (en->case_iterable && !strcmp(member.text, "allCases"))
@@ -3041,6 +3045,8 @@ SwVal sw_primary(SwiftParser *p) {
             }
             SwGeneric *g = NULL;
             SwFunc *f = sw_static_callable(p, &tok, &g);
+            if (!f && !g && p->static_owner)
+                f = sw_protocol_static(p, p->static_owner, &tok);
             if (!f && !g) g = sw_generic(p, tok.text);
             if (g) return sw_generic_call(p, g, tok.line);
             if (!f) f = sw_func(p, tok.text);

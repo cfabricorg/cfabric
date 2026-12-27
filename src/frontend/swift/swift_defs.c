@@ -2533,11 +2533,11 @@ static void sw_resolve_struct_methods(SwiftParser *p, SwStruct *sd) {
     p->lex = saved;
 }
 
-static void sw_resolve_functions(SwiftParser *p) {
+static void sw_resolve_functions(SwiftParser *p, unsigned first) {
     SwLexer saved = p->lex;
     int outer = p->type_scope;
     int inout = p->inout_allowed;
-    for (unsigned i = 0; i < p->func_count; i++) {
+    for (unsigned i = first; i < p->func_count; i++) {
         SwSave sig = p->function_signatures[i];
         if (!sig.line) continue; /* Imported functions already have signatures. */
         p->type_scope = p->function_scopes[i];
@@ -2850,7 +2850,7 @@ void sw_resolve_protocols(SwiftParser *p) {
                 .mem_kind = MEM_I64, .sym_kind = INIT_VALUE, .val = item->literal.value});
     }
     sw_resolve_extensions(p);
-    sw_resolve_functions(p);
+    sw_resolve_functions(p, 0);
     SwLexer saved = p->lex;
     int outer = p->type_scope;
     for (int ei = 0; ei < p->enum_count; ei++) {
@@ -3222,6 +3222,88 @@ static void sw_builtin_members(SwiftParser *p, const char *owner_name, int owner
     }
 }
 
+/* Keep the signature in source form until a concrete conformer supplies Self. */
+static int sw_protocol_static_site(SwiftParser *p, SwProtocol *pr, int isolated, int declare) {
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "static")) return 0;
+    sw_next(&p->lex);
+    SwSave site = {p->lex.pos, p->lex.line, p->lex.t};
+    if (site.t.kind != SW_ID || strcmp(site.t.text, "func"))
+        sw_die(site.line, "expected static func in protocol extension");
+    if (declare) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        int i = p->protocol_static_count;
+        if (i == SW_MAX_FUNCS) sw_die(site.line, "too many static protocol methods");
+        if (look.t.kind != SW_ID || strlen(look.t.text) >= sizeof(p->protocol_statics[i].name))
+            sw_die(site.line, "expected a static protocol method name");
+        strcpy(p->protocol_statics[i].name, look.t.text);
+        sw_next(&look);
+        if (look.t.kind != SW_SYM || strcmp(look.t.text, "("))
+            sw_die(site.line, "expected parameter list for static protocol method");
+        p->protocol_statics[i].protocol = (int)(pr - p->protocols);
+        p->protocol_statics[i].isolated = isolated || pr->main_actor;
+        p->protocol_statics[i].site = site;
+        p->protocol_static_count++;
+    }
+    sw_skip_definition(p);
+    return 1;
+}
+
+SwFunc *sw_protocol_static(SwiftParser *p, int owner, const SwToken *member) {
+    if (!sw_is_struct(p, owner) && !sw_is_enum(p, owner)) return NULL;
+    int match = -1;
+    for (int i = 0; i < p->protocol_static_count; i++) {
+        if (strcmp(member->text, p->protocol_statics[i].name) ||
+            !sw_type_conforms(p, owner, p->protocol_statics[i].protocol)) continue;
+        if (match >= 0) sw_die(member->line, "ambiguous static protocol method '%s'", member->text);
+        match = i;
+    }
+    if (match < 0) return NULL;
+    SwLexer saved = p->lex;
+    int outer = p->type_scope;
+    SwSave site = p->protocol_statics[match].site;
+    p->lex.pos = site.pos;
+    p->lex.line = site.line;
+    p->lex.t = site.t;
+    p->type_scope = owner;
+    unsigned index = p->func_count;
+    sw_declare_function(p, sw_scope_name(p));
+    sw_resolve_functions(p, index);
+    p->funcs[index].main_actor = p->protocol_statics[match].isolated;
+    p->pending_protocol_static[index] = 1;
+    p->type_scope = outer;
+    p->lex = saved;
+    return &p->funcs[index];
+}
+
+int sw_emit_protocol_statics(SwiftParser *p) {
+    int progress = 0;
+    SwLexer saved = p->lex;
+    int scope = p->type_scope, owner = p->static_owner, isolated = p->in_main_actor;
+    for (unsigned i = 0; i < p->func_count; i++) {
+        if (!p->pending_protocol_static[i]) continue;
+        p->pending_protocol_static[i] = 0;
+        progress = 1;
+        SwFunc *f = &p->funcs[i];
+        SwSave body = p->function_signatures[i];
+        p->lex.pos = body.pos;
+        p->lex.line = body.line;
+        p->lex.t = body.t;
+        p->type_scope = p->static_owner = p->function_scopes[i];
+        p->in_main_actor = f->main_actor;
+        char name[64];
+        snprintf(name, sizeof(name), "sw_protocol_static_%u", f->core);
+        sw_emit_free_function_body(p, f->name, name, f->core, f->pnames, f->ptypes,
+                                   f->nparams, f->ret_type, f->flat_arity, f->inout_mask,
+                                   f->has_result, body.line, NULL);
+    }
+    p->type_scope = scope;
+    p->static_owner = owner;
+    p->in_main_actor = isolated;
+    p->lex = saved;
+    return progress;
+}
+
 static void sw_declare_extension(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_next(&p->lex);                       /* extension */
@@ -3289,6 +3371,7 @@ static void sw_declare_extension(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         int isolated = sw_protocol_method_attribute(p);
+        if (sw_protocol_static_site(p, pr, isolated, 1)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))
@@ -4992,6 +5075,7 @@ void sw_extension_functions(SwiftParser *p) {
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         sw_access_modifier(p);
         int isolated = sw_protocol_method_attribute(p);
+        if (sw_protocol_static_site(p, pr, isolated, 0)) continue;
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated extension of '%s'", pr->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "mutating"))

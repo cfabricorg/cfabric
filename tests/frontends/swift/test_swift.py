@@ -3711,6 +3711,30 @@ case .failure(let issue): print(issue.text)
     r = compiler("--lang=swift", "-e", "let bad: Result<Int, String> = .success(1)")
     assert r.returncode != 0 and "must conform to Error" in r.stderr, r.stderr
 
+def check_protocol_static():
+    source = r"""protocol Timed { var time: Int { get } }
+extension Timed {
+    static func precedes(_ lhs: Self, _ rhs: Self) -> Bool { lhs.time > rhs.time }
+    static func records(of items: [Self]) -> [Self] { items }
+    static func ordered(_ a: Self, _ b: Self) -> Bool { Self.precedes(a,b) }
+}
+protocol Refined: Timed {}
+struct Chat: Refined { let time: Int }
+struct Other: Timed { let id: String; let time: Int }
+let a = Chat(time: 1)
+let b = Chat(time: 4)
+print(Chat.precedes(a,b), Chat.precedes(b,a))
+let items = Other.records(of: [Other(id: "x", time: 6), Other(id: "y", time: 7)])
+print(Other.ordered(items[1],items[0]), items[0].id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "false true\ntrue x\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6820,6 +6844,7 @@ def run_fast_tier(s2_cases):
     check_uuid_ext()
     check_struct_ext()
     check_swift_result()
+    check_protocol_static()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
