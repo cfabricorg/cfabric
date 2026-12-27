@@ -4235,7 +4235,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
                 memcpy(&word5, buf5 + w5, 8);
                 cf_record_global_initializer((GlobalInit){
                     off5 + (uint32_t)w5, MEM_I64, INIT_VALUE, 0,
-                    (int64_t)word5});
+                    (int64_t)word5, 0});
             }
             free(buf5);
             l.static_offs[i] = off5 + 1;
@@ -4264,7 +4264,7 @@ void rs_lower_module(RsModule *mod, const char *path) {
         }
         cf_record_global_initializer((GlobalInit){
             off, k == RS_TY_F32 ? MEM_F32 : MEM_I64, INIT_VALUE, 0,
-            (int64_t)ival});
+            (int64_t)ival, 0});
         l.static_offs[i] = off + 1;
     }
     for (size_t i = 0; i < mod->struct_count; i++) l.drops[i] = -1;

@@ -9682,7 +9682,7 @@ typedef struct {
 } VAddressPath;
 
 static VValue checked_option(VParser *p, VValue value, int at, bool fallback, bool discard);
-static bool reference_cast_type_exists(const VParser *p);
+static bool reference_cast_type_exists(VParser *p);
 static VValue parse_function_args(VParser *p, int id, const VValue *receiver);
 static VValue parse_call(VParser *p, VToken name, uint16_t module);
 
@@ -11461,7 +11461,7 @@ static VValue postfix(VParser *p, VValue value, uint32_t first_operand, bool rec
 /* True when the NAME[.NAME] at the cursor names a declared type (a cast
  * `&Type(x)` / `&mod.Type(x)`), as opposed to a qualified function call
  * `&mod.fn().field` whose address is being taken. */
-static bool reference_cast_type_exists(const VParser *p) {
+static bool reference_cast_type_exists(VParser *p) {
     VLexer lex = p->lex;
     if (lex.token.kind != V_NAME) return false;
     VToken first = lex.token;
@@ -19473,7 +19473,7 @@ static void initialize_scalar_storage(VType type, uint32_t offset, VScalar value
     }
     if (bits) {
         memcpy(g_cf.data_arena + offset, &bits, cf_type_size(abi_type(type)));
-        cf_record_global_initializer((GlobalInit){offset, field_memory(type), INIT_VALUE, 0, (int64_t)bits});
+        cf_record_global_initializer((GlobalInit){offset, field_memory(type), INIT_VALUE, 0, (int64_t)bits, 0});
     }
 }
 

@@ -536,7 +536,7 @@ void vala_mutex_call(VParser *p, uint16_t mutex, const char *symbol) {
 
 void vala_initialize_global(uint32_t offset, VConstant constant) {
     cf_record_global_initializer((GlobalInit){offset, mem_kind(constant.type),
-        constant.string_literal ? INIT_STRING : INIT_VALUE, 0, constant.bits});
+        constant.string_literal ? INIT_STRING : INIT_VALUE, 0, constant.bits, 0});
 }
 
 void vala_copy(VParser *p, uint16_t dest, uint16_t source, uint32_t size, uint32_t alignment) {

@@ -322,7 +322,7 @@ uint32_t vala_global_storage(VParser *p, const char *name, uint32_t size, bool i
     snprintf(global->name, sizeof(global->name), "__cf_vala_%s_%u", name, g_cf.global_count);
     g_cf.data_used += size;
     if (!initialized)
-        cf_record_global_initializer((GlobalInit){offset, pointer_memory(), INIT_VALUE, 0, 0});
+        cf_record_global_initializer((GlobalInit){offset, pointer_memory(), INIT_VALUE, 0, 0, 0});
     return offset;
 }
 
@@ -341,7 +341,7 @@ static uint16_t type_test_table(VParser *p, uint16_t id) {
         record->type_test_table = offset + 1;
         for (uint16_t type = 0; type < p->unit->record_count; type++) {
             if (vala_record_is_a(p, type, id))
-                cf_record_global_initializer((GlobalInit){offset + type, MEM_U8, INIT_VALUE, 0, 1});
+                cf_record_global_initializer((GlobalInit){offset + type, MEM_U8, INIT_VALUE, 0, 1, 0});
         }
     }
     return vala_node(p, OP_GLOB_ADDR, FLAG_PURE, 0, V_NONE, V_NONE, V_NONE, record->type_test_table - 1);
@@ -398,12 +398,12 @@ uint16_t vala_class_table(VParser *p, uint16_t id) {
     if (!record->dispatch_table) {
         uint32_t offset = vala_global_storage(p, "class", (record->virtual_count + 2) * cf_ptr_size(), true);
         record->dispatch_table = offset + 1;
-        cf_record_global_initializer((GlobalInit){offset, pointer_memory(), INIT_CORE, record->release_core, 0});
-        cf_record_global_initializer((GlobalInit){offset + cf_ptr_size(), pointer_memory(), INIT_VALUE, 0, id});
+        cf_record_global_initializer((GlobalInit){offset, pointer_memory(), INIT_CORE, record->release_core, 0, 0});
+        cf_record_global_initializer((GlobalInit){offset + cf_ptr_size(), pointer_memory(), INIT_VALUE, 0, id, 0});
         for (uint16_t slot = 1; slot <= record->virtual_count; slot++) {
             const VFunction *method = virtual_implementation(p, id, slot);
             uint32_t entry = offset + (slot + 1) * cf_ptr_size();
-            cf_record_global_initializer((GlobalInit){entry, pointer_memory(), INIT_CORE, method->core, 0});
+            cf_record_global_initializer((GlobalInit){entry, pointer_memory(), INIT_CORE, method->core, 0, 0});
         }
     }
     return vala_node(p, OP_GLOB_ADDR, FLAG_PURE, 0, V_NONE, V_NONE, V_NONE, record->dispatch_table - 1);
@@ -430,7 +430,7 @@ uint16_t vala_virtual_target(VParser *p, const VFunction *function, uint16_t rec
                 continue;
             uint16_t target = vala_interface_implementation(p, id, method)->core;
             uint32_t entry = offset + id * cf_ptr_size();
-            cf_record_global_initializer((GlobalInit){entry, pointer_memory(), INIT_CORE, target, 0});
+            cf_record_global_initializer((GlobalInit){entry, pointer_memory(), INIT_CORE, target, 0, 0});
         }
     }
     uint16_t type = vala_load_pointer(p, table, cf_ptr_size());

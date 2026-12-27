@@ -9,9 +9,9 @@ static VValue static_error(VParser *p, VType tag, int32_t code, const char *text
     uint8_t *data = g_cf.data_arena + offset;
     memcpy(data, &tag, sizeof(tag));
     memcpy(data + error_code_field.offset, &code, sizeof(code));
-    cf_record_global_initializer((GlobalInit){offset, MEM_I32, INIT_VALUE, 0, tag});
+    cf_record_global_initializer((GlobalInit){offset, MEM_I32, INIT_VALUE, 0, tag, 0});
     if (code) cf_record_global_initializer((GlobalInit){offset + error_code_field.offset,
-                                                        MEM_I32, INIT_VALUE, 0, code});
+                                                        MEM_I32, INIT_VALUE, 0, code, 0});
     if (text) {
         memcpy(data + V_ERROR_HEADER, text, size);
         for (uint32_t i = 0; i < size;) {
@@ -19,7 +19,7 @@ static VValue static_error(VParser *p, VType tag, int32_t code, const char *text
             int64_t bits = 0;
             memcpy(&bits, text + i, width);
             if (bits) cf_record_global_initializer((GlobalInit){offset + V_ERROR_HEADER + i,
-                                                                width == 8 ? MEM_I64 : MEM_U8, INIT_VALUE, 0, bits});
+                                                                width == 8 ? MEM_I64 : MEM_U8, INIT_VALUE, 0, bits, 0});
             i += width;
         }
     }

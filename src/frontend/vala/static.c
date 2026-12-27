@@ -110,7 +110,7 @@ void vala_prepare_static_fields(VParser *p) {
         record->static_once = vala_global_storage(p, "static_once", darwin ? cf_ptr_size() + 8 : 4, darwin);
         if (darwin) {
             cf_record_global_initializer((GlobalInit){record->static_once,
-                cf_ptr_size() == 4 ? MEM_U32 : MEM_I64, INIT_VALUE, 0, 0x30b1bcba});
+                cf_ptr_size() == 4 ? MEM_U32 : MEM_I64, INIT_VALUE, 0, 0x30b1bcba, 0});
         }
     }
     p->pos = pos;
