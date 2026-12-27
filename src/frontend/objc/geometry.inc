@@ -18,6 +18,34 @@ static ExprVal objc_simple_send(ExprVal receiver, const char *sel, char result, 
 }
 
 static ExprVal objc_invoke(const CfObjcMethod *method, ExprVal *args) {
+    /* Darwin arm64 passes small homogeneous aggregates in successive FP
+     * registers. Initializers must be called directly on the allocated
+     * receiver, before other instance messages can safely be sent. */
+    if (g_cf.target_arch == ARCH_ARM64 && !strchr("PRSG",method->result)) {
+        ExprVal flat[MAX_CALL_ARGS] = {args[0],args[1]};
+        char signature[MAX_CALL_ARGS+1] = "@@";
+        unsigned n = 2;
+        for (unsigned i = 0; method->arguments[i]; i++) {
+            char code = method->arguments[i];
+            CType type = objc_value_type(code);
+            ExprVal arg = args[i+2];
+            if (n + 4 > MAX_CALL_ARGS) cf_die(cur_line(), "too many aggregate arguments");
+            if (!ty_is_struct(type)) {
+                signature[n] = code;
+                flat[n++] = arg;
+                continue;
+            }
+            if (type.base != arg.type.base || !ty_is_struct(arg.type))
+                cf_die(cur_line(), "incompatible Objective-C structure argument");
+            for (unsigned j = 0; j < cf_type_size(type); j += 8) {
+                signature[n] = code == 'G' ? 'Q' : 'd';
+                CType part = cf_objc_type(signature[n]);
+                LVal field = {LV_MEM, 0, arg.wire, WIRE_NONE, (int32_t)j, 0, part};
+                flat[n++] = lval_to_rval(field);
+            }
+        }
+        return objc_call(cf_objc_extern("objc_msgSend", method->result, signature), flat);
+    }
     ExprVal none = {0};
     CType result = objc_value_type(method->result);
     uint16_t addr = WIRE_NONE;
@@ -31,7 +59,16 @@ static ExprVal objc_invoke(const CfObjcMethod *method, ExprVal *args) {
     }
     uint32_t done = alloc_label();
     emit_node(OP_BRZ, 0, 0, args[0].wire, WIRE_NONE, WIRE_NONE, done);
-    ExprVal sig = objc_simple_send(args[0], "methodSignatureForSelector:", '@', "@", args[1], none);
+    /* Read the installed IMP's encoding directly. Querying the receiver for
+     * a signature can trigger forwarding or walk protocol lists on a newly
+     * registered subclass before its first framework callback completes. */
+    ExprVal cls = objc_call(cf_objc_extern("object_getClass", '@', "@"), args);
+    ExprVal lookup[] = {cls, args[1]};
+    ExprVal imp = objc_call(cf_objc_extern("class_getInstanceMethod", '@', "@@"), lookup);
+    emit_node(OP_BRZ, 0, 0, imp.wire, WIRE_NONE, WIRE_NONE, done);
+    ExprVal types = objc_call(cf_objc_extern("method_getTypeEncoding", '*', "@"), &imp);
+    ExprVal signature = objc_lookup("objc_getClass", "NSMethodSignature");
+    ExprVal sig = objc_simple_send(signature, "signatureWithObjCTypes:", '@', "*", types, none);
     if (method->result != 'v') {
         ExprVal bytes = objc_simple_send(sig, "methodReturnLength", 'Q', "", none, none);
         uint16_t fits = emit_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, bytes.wire,
