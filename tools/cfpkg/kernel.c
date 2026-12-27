@@ -8063,16 +8063,28 @@ static int kernel_gen_realmode_image(const char *srcdir) {
     };
     char obj_paths[16][CFPKG_PATH_MAX];
     int n_obj_paths = 0;
+    char *cfabric_path = kernel_find_cfabric_path();
+    if (!cfabric_path) {
+        fprintf(stderr, "cfpkg kernel: cannot locate cfabric for realmode assembly\n");
+        return -1;
+    }
     for (size_t v = 0; v < sizeof(rm_objs) / sizeof(rm_objs[0]); v++) {
-        char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
+        char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX], tmps[CFPKG_PATH_MAX];
         char define[CFPKG_PATH_MAX];
         snprintf(src, sizeof(src), "%s/%s.S", dir, rm_objs[v]);
         snprintf(obj, sizeof(obj), "%s/%s.o", dir, rm_objs[v]);
+        snprintf(tmps, sizeof(tmps), "%s/.cfpkg-%s.s", dir, rm_objs[v]);
         snprintf(obj_paths[n_obj_paths], CFPKG_PATH_MAX, "%s", obj);
         n_obj_paths++;
         char *argv[80];
         int argc = 0;
-        argv[argc++] = "gcc";
+        argv[argc++] = cfabric_path;
+        argv[argc++] = "--grow-buffers";
+        argv[argc++] = "-E";
+        argv[argc++] = "-P";
+        argv[argc++] = "-D__GNUC__=14";
+        argv[argc++] = "-D__GNUC_MINOR__=2";
+        argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
         for (size_t i = 0; i < sizeof(rmflags) / sizeof(rmflags[0]); i++)
             argv[argc++] = (char *)rmflags[i];
         char *san = sanitize_stem(rm_objs[v]);
@@ -8083,16 +8095,30 @@ static int kernel_gen_realmode_image(const char *srcdir) {
         snprintf(define, sizeof(define), "-D__KBUILD_MODNAME=kmod_%s", san);
         argv[argc++] = xstrdup(define);
         free(san);
-        argv[argc++] = "-c";
         argv[argc++] = src;
+        argv[argc] = NULL;
+        if (run_in_dir_capture(argv, srcdir, tmps) != 0) {
+            fprintf(stderr, "cfpkg kernel: preprocessing %s failed\n", src);
+            free(cfabric_path);
+            return -1;
+        }
+        argc = 0;
+        argv[argc++] = cfabric_path;
+        argv[argc++] = "--arch=i386";
+        argv[argc++] = "--grow-buffers";
+        argv[argc++] = "-c";
+        argv[argc++] = tmps;
         argv[argc++] = "-o";
         argv[argc++] = obj;
         argv[argc] = NULL;
         if (run_in_dir(argv, srcdir) != 0) {
             fprintf(stderr, "cfpkg kernel: assembling %s failed\n", src);
+            free(cfabric_path);
             return -1;
         }
+        remove(tmps);
     }
+    free(cfabric_path);
     if (mv_find("CONFIG_ACPI_SLEEP")) {
         fprintf(stderr, "cfpkg kernel: CONFIG_ACPI_SLEEP realmode wakeup objects are not implemented yet\n");
         return -1;
