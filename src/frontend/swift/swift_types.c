@@ -1052,14 +1052,18 @@ int sw_parse_base_type(SwiftParser *p) {
     int line = p->lex.t.line;
     sw_nest_enter(p, line);
     int t;
-    int attributed = sw_accept_sym(p, "@");
-    int isolated = 0;
-    if (attributed) {
-        isolated = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "MainActor");
-        if (!isolated && (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "Sendable")))
-            sw_die(line, "expected @Sendable or @MainActor function type");
+    int isolated = 0, sendable = 0;
+    while (sw_accept_sym(p, "@")) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "MainActor")) {
+            if (isolated) sw_die(line, "duplicate @MainActor");
+            isolated = 1;
+        } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Sendable")) {
+            if (sendable) sw_die(line, "duplicate @Sendable");
+            sendable = 1;
+        } else sw_die(line, "expected @Sendable or @MainActor function type");
         sw_next(&p->lex);
     }
+    int attributed = isolated || sendable;
     if (attributed && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")))
         sw_die(line, "expected a function type");
     if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) {
