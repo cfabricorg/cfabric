@@ -8222,6 +8222,12 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
         return (SwVal){.type = type, .n = 2, .w = {value.w[0], value.w[1]}};
     if (!test && !conditional && p->types[type].kind == SW_T_ANY)
         return sw_convert(p, value, type, line);
+    if (!test && !conditional && !forced)
+        sw_die(line, "expected an Any type check or conditional cast");
+    return sw_any_project(p, value, type, test, forced, line);
+}
+
+SwVal sw_any_project(SwiftParser *p, SwVal value, int type, int test, int forced, int line) {
     uint16_t present = WIRE_NONE;
     if (value.type >= 0 && p->types[value.type].kind == SW_T_OPTIONAL &&
         p->types[p->types[value.type].inner].kind == SW_T_ANY) {
@@ -8230,7 +8236,7 @@ static SwVal sw_any_cast(SwiftParser *p, SwVal value) {
         memmove(value.w, value.w + 1, (--value.n) * sizeof(value.w[0]));
     }
     if (value.type < 0 || p->types[value.type].kind != SW_T_ANY ||
-        !sw_any_payload(p, type) || (!test && !conditional && !forced))
+        !sw_any_payload(p, type))
         sw_die(line, "expected an Any type check or conditional cast");
     uint16_t match = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, value.w[0],
                              sw_const(type), WIRE_NONE, 0);

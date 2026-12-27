@@ -754,6 +754,7 @@ typedef struct {
 typedef enum {
     SW_SK_WILD,
     SW_SK_BIND,
+    SW_SK_CAST,
     SW_SK_INT,
     SW_SK_ENUM,
     SW_SK_NIL,
@@ -906,6 +907,7 @@ int sw_struct_field_index(const SwStruct *sd, const char *name);
 int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, int line);
 int sw_active_type(SwiftParser *p, const char *name);
 int sw_callback_parameters(SwiftParser *p, const int *types, int n);
+SwVal sw_any_project(SwiftParser *p, SwVal value, int type, int test, int forced, int line);
 int sw_parse_base_type(SwiftParser *p);
 int sw_parse_type(SwiftParser *p);
 int sw_stored_type(SwiftParser *p, SwDeferredType *deferred, const char *name);

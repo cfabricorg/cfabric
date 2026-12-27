@@ -927,6 +927,25 @@ int sw_switch_pattern(SwiftParser *p, SwSPat *sp, int type, int bind_mode) {
         bind_mode = !strcmp(p->lex.t.text, "var") ? 2 : 1;
         sw_next(&p->lex);
     }
+    int base = sw_is_optional(p, type) ? p->types[type].inner : type;
+    if (base >= 0 && p->types[base].kind == SW_T_ANY && p->lex.t.kind == SW_ID) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        int test = !strcmp(p->lex.t.text, "is");
+        if (test || ((bind_mode || !strcmp(p->lex.t.text, "_")) &&
+                     look.t.kind == SW_ID && !strcmp(look.t.text, "as"))) {
+            int id = sw_spat_add(sp, SW_SK_CAST, line);
+            SwSPatNode *node = &sp->nodes[id];
+            if (!test && strcmp(p->lex.t.text, "_")) {
+                cf_str_copy(node->name, sizeof(node->name), p->lex.t.text);
+                node->is_var = bind_mode == 2;
+            }
+            p->lex = look;
+            if (!test) sw_next(&p->lex);
+            node->value = sw_parse_base_type(p);
+            return id;
+        }
+    }
     if (sw_is_optional(p, type)) {
         int inner = p->types[type].inner;
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
@@ -1095,7 +1114,17 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
     switch (n->kind) {
     case SW_SK_WILD:
         return sw_const(1);
+    case SW_SK_CAST:
     case SW_SK_BIND: {
+        uint16_t match = sw_const(1);
+        if (n->kind == SW_SK_CAST) {
+            type = (int)n->value;
+            if (!n->name[0]) return sw_any_project(p, value, type, 1, 0, n->line).w[0];
+            SwVal cast = sw_any_project(p, value, type, 0, 0, n->line);
+            match = cast.w[0];
+            value = (SwVal){.type = type, .n = cast.n - 1};
+            for (int j = 0; j < value.n; j++) value.w[j] = cast.w[j + 1];
+        }
         if (binds->count >= SW_MAX_BINDS)
             sw_die(n->line, "too many bindings in a switch case");
         SwBinding *b = &binds->items[binds->count++];
@@ -1103,7 +1132,7 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
         b->type = type;
         b->val = value;
         b->is_var = n->is_var;
-        return sw_const(1);
+        return match;
     }
     case SW_SK_INT:
         if (type != 0)
