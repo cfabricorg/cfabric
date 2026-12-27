@@ -4223,6 +4223,16 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_optional_transform(p, v, field[0] == 'f', line);
             continue;
         }
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+            !strcmp(field, "contains")) {
+            SwLexer look = p->lex;
+            if (!strcmp(look.t.text, "(")) sw_next(&look);
+            if (!strcmp(p->lex.t.text, "{") || (look.t.kind == SW_ID && !strcmp(look.t.text, "where"))) {
+                SwVal index = sw_array_transform(p, v, SW_FIRST_INDEX, line);
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {index.w[0]}};
+                continue;
+            }
+        }
         SwTransform op;
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
             sw_array_operation(field, &op)) {

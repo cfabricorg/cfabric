@@ -7577,6 +7577,19 @@ print(b.flatMap { _ in a } ?? 7)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_contains_where():
+    source = r"""func matches(_ x: Int) -> Bool { print(x); return x == 2 }
+print([1,2,3].contains { matches($0) })
+print(["a", "b"].contains(where: { $0 == "c" }))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n2\ntrue\nfalse\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -10898,6 +10911,7 @@ def run_fast_tier(s2_cases):
     check_json_writing()
     check_array_windows()
     check_optional_transform()
+    check_contains_where()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
