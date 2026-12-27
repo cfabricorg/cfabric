@@ -76,7 +76,7 @@ typedef struct CppBase {
 } CppBase;
 
 typedef struct CppStruct {
-    char name[128];
+    char name[256];
     CppField fields[CPP_MAX_FIELDS];
     int nfields;
     int method_ids[64];
@@ -272,7 +272,7 @@ typedef struct CppCtorInit {
 
 typedef struct CppFunction {
     char name[128];
-    char ns[128];
+    char ns[256];
     bool is_method;
     bool is_ctor;
     bool is_tpl_prototype; /* parsed template definition (not concrete) */
@@ -308,7 +308,7 @@ typedef struct CppFunction {
 
 typedef struct CppGlobal {
     char name[128];
-    char ns[128];
+    char ns[256];
     CppType type;
     CppExpr *init;
     CppExpr **ctor_args;

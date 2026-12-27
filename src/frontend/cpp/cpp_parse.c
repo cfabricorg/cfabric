@@ -1788,6 +1788,31 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
                 pc->expr = pending_e;
             }
         }
+        if (P->parse_cur_ns > 0) {
+            /* namespace-qualified enumerator names (std::memory_order_seq_cst,
+             * std::errc::permission_denied, std::cv_status::timeout) */
+            char nspath[256];
+            cpp_ns_path(P, P->parse_cur_ns, nspath, sizeof(nspath), false);
+            if (nspath[0]) {
+                char nq[768];
+                snprintf(nq, sizeof(nq), "%s::%s", nspath, name);
+                const_add(P, nq, next);
+                if (pending_e) {
+                    if (P->npending_const == P->pending_const_cap) {
+                        P->pending_const_cap = P->pending_const_cap ? P->pending_const_cap * 2 : 16;
+                        P->pending_consts = realloc(P->pending_consts,
+                            (size_t)P->pending_const_cap * sizeof(CppPendingConst));
+                    }
+                    CppPendingConst *pc = &P->pending_consts[P->npending_const++];
+                    snprintf(pc->name, sizeof(pc->name), "%s", nq);
+                    pc->expr = pending_e;
+                }
+                if (tag && tag[0]) {
+                    snprintf(nq, sizeof(nq), "%s::%s::%s", nspath, tag, name);
+                    const_add(P, nq, next);
+                }
+            }
+        }
         next++;
         if (!accept(TOP_COMMA)) break;
     }
@@ -2964,7 +2989,10 @@ static bool trait_name_is_builtin(const char *n) {
         "is_null_pointer", "is_member_pointer", "is_abstract",
         "is_polymorphic", "is_same", "is_reference", "is_lvalue_reference",
         "is_rvalue_reference", "is_const", "is_volatile", "is_base_of",
-        "is_placeholder", "is_nothrow_default_constructible", "is_final", NULL
+        "is_placeholder", "is_nothrow_default_constructible", "is_final",
+        "is_assignable", "is_constructible", "is_copy_assignable",
+        "is_move_assignable", "is_copy_constructible", "is_move_constructible",
+        "is_default_constructible", NULL
     };
     for (int i = 0; names[i]; i++)
         if (!strcmp(n, names[i])) return true;
@@ -3035,6 +3063,34 @@ static bool trait_compute(const char *n, const CppType *a) {
     }
     if (!strcmp(n, "is_member_pointer"))
         return a->is_member_ptr != 0;
+    if (!strcmp(n, "is_default_constructible")) {
+        if (a->is_ref || a->ndims > 0) return false;
+        if (a->struct_id < 0)
+            return trait_is_integral_t(a) || trait_is_floating_t(a) || a->ptr > 0;
+        {
+            CppStruct *s = &P->structs[a->struct_id];
+            bool any_ctor = false, any_default = false;
+            for (int i = 0; i < s->nmethods; i++) {
+                CppFunction *mf = &P->fns[s->method_ids[i]];
+                if (!mf->is_ctor) continue;
+                any_ctor = true;
+                int req = mf->nparams - (mf->is_method ? 1 : 0);
+                while (req > 0 && mf->params[req - 1 + (mf->is_method ? 1 : 0)].deflt) req--;
+                if (req == 0) any_default = true;
+            }
+            return any_default || !any_ctor;
+        }
+    }
+    if (!strcmp(n, "is_copy_constructible") || !strcmp(n, "is_move_constructible")) {
+        if (a->ndims > 0) return false;
+        if (a->base == TY_VOID && a->struct_id < 0) return false;
+        return true;
+    }
+    if (!strcmp(n, "is_copy_assignable") || !strcmp(n, "is_move_assignable")) {
+        if (a->is_const || a->is_ref || a->ndims > 0) return false;
+        if (a->base == TY_VOID && a->struct_id < 0) return false;
+        return true;
+    }
     if (!strcmp(n, "is_polymorphic"))
         return a->struct_id >= 0 && P->structs[a->struct_id].has_virtual;
     if (!strcmp(n, "is_abstract")) {
@@ -3051,6 +3107,39 @@ static bool trait_compute(const char *n, const CppType *a) {
 
 int cpp_trait_compute(const char *n, const CppType *a) {
     return trait_compute(n, a) ? 1 : 0;
+}
+
+/* multi-argument trait approximations (is_assignable / is_constructible):
+ * arity and category checks only, no overload-resolution fidelity */
+static bool trait_compute_multi(const char *n, const CppType *a,
+                                const CppType *b, int nargs) {
+    (void)b;
+    if (!strcmp(n, "is_assignable")) {
+        if (a->is_const || a->is_ref || a->ndims > 0) return false;
+        if (a->base == TY_VOID && a->struct_id < 0) return false;
+        return true;
+    }
+    /* is_constructible<T, Args...> */
+    if (a->is_ref) return true;
+    if (a->ndims > 0) return false;
+    if (a->base == TY_VOID && a->struct_id < 0) return false;
+    if (a->struct_id < 0) return true;
+    {
+        CppStruct *s = &P->structs[a->struct_id];
+        bool any_ctor = false;
+        int want = nargs - 1;
+        for (int i = 0; i < s->nmethods; i++) {
+            CppFunction *mf = &P->fns[s->method_ids[i]];
+            if (!mf->is_ctor) continue;
+            any_ctor = true;
+            int expl = mf->nparams - (mf->is_method ? 1 : 0);
+            int req = expl;
+            while (req > 0 && mf->params[req - 1 + (mf->is_method ? 1 : 0)].deflt) req--;
+            if (want >= req && want <= expl) return true;
+        }
+        if (!any_ctor) return want == 0;
+        return false;
+    }
 }
 
 int cpp_make_trait_struct_same_for(CppType a1, CppType a2);
@@ -3381,6 +3470,46 @@ static CppType parse_trait_type(const char *tname) {
         if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
         CppType t = cpp_type_scalar(TY_VOID);
         t.struct_id = make_trait_struct_same(arg, arg2);
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
+            CppType out;
+            if (apply_seq_suffix(t, tok_at(1)->text, &out)) {
+                advance();
+                advance();
+                return out;
+            }
+        }
+        return t;
+    }
+    if ((!strcmp(tname, "is_assignable") || !strcmp(tname, "is_constructible")) &&
+        accept(TOP_COMMA)) {
+        CppType arg2 = parse_tpl_component_type(line);
+        while (cur()->kind == TOP_LBRACK) {
+            advance();
+            int64_t dimv = 0;
+            if (cur()->kind != TOP_RBRACK) {
+                CppExpr *se = parse_assign_expr();
+                if (!eval_const(se, &dimv)) dimv = 0;
+            }
+            expect(TOP_RBRACK, "']' in trait array argument");
+            if (arg2.ndims < CPP_MAX_DIMS) arg2.dims[arg2.ndims++] = (int32_t)dimv;
+        }
+        int nargs2 = 2;
+        if (!strcmp(tname, "is_constructible")) {
+            while (accept(TOP_COMMA)) {
+                (void)parse_tpl_component_type(line);
+                while (cur()->kind == TOP_LBRACK) {
+                    advance();
+                    if (cur()->kind != TOP_RBRACK) (void)parse_assign_expr();
+                    expect(TOP_RBRACK, "']' in trait array argument");
+                }
+                nargs2++;
+            }
+        }
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        CppType t = cpp_type_scalar(TY_VOID);
+        t.struct_id = make_trait_struct(tname, arg,
+                                        trait_compute_multi(tname, &arg, &arg2, nargs2));
         if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
             CppType out;
             if (apply_seq_suffix(t, tok_at(1)->text, &out)) {
@@ -3885,6 +4014,14 @@ static const char *op_token_text(int kind) {
     case TOP_ARROW: return "->";
     case TOP_PLUSEQ: return "+=";
     case TOP_MINUSEQ: return "-=";
+    case TOP_STAREQ: return "*=";
+    case TOP_SLASHEQ: return "/=";
+    case TOP_PERCENTEQ: return "%=";
+    case TOP_AMPEQ: return "&=";
+    case TOP_PIPEEQ: return "|=";
+    case TOP_CARETEQ: return "^=";
+    case TOP_LSHIFTEQ: return "<<=";
+    case TOP_RSHIFTEQ: return ">>=";
     default: return NULL;
     }
 }
@@ -5283,15 +5420,40 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         if (t.struct_id >= 0 && t.ptr == 0 && !t.is_ref &&
             cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT) {
             int child9 = find_child_struct(t.struct_id, tok_at(1)->text);
-            if (child9 < 0 && !P->structs[t.struct_id].is_tpl_prototype &&
-                P->structs[t.struct_id].tpl_template >= 0 &&
-                P->structs[t.struct_id].tpl_template < P->ntemplate) {
-                /* nested type of a class-template instantiation: the
-                 * child is registered under the prototype; instantiate
-                 * the synthetic nested template with the enclosing
-                 * arguments (plus any own <args> for nested templates) */
-                int tidx9 = P->structs[t.struct_id].tpl_template;
-                int proto9 = P->templates[tidx9].proto_struct;
+            if (child9 < 0 &&
+                ((!P->structs[t.struct_id].is_tpl_prototype &&
+                  P->structs[t.struct_id].tpl_template >= 0 &&
+                  P->structs[t.struct_id].tpl_template < P->ntemplate) ||
+                 P->structs[t.struct_id].tpl_template == -2)) {
+                /* nested type of a class-template instantiation (or of a
+                 * dependent instantiation of one): the child is registered
+                 * under the prototype; instantiate the synthetic nested
+                 * template with the enclosing arguments (plus any own
+                 * <args> for nested templates) */
+                int proto9 = -1;
+                CppType eargs9[16];
+                int64_t evals9[16];
+                int ne9 = 0;
+                {
+                    CppStruct *bs9 = &P->structs[t.struct_id];
+                    if (bs9->tpl_template == -2) {
+                        proto9 = bs9->dep_proto;
+                        for (int ai9 = 0; ai9 < bs9->ntpl_args && ne9 < 16; ai9++) {
+                            eargs9[ne9] = bs9->tpl_args[ai9];
+                            evals9[ne9] = bs9->tpl_vals[ai9];
+                            if (bs9->dep_exprs[ai9])
+                                (void)eval_const(bs9->dep_exprs[ai9], &evals9[ne9]);
+                            ne9++;
+                        }
+                    } else {
+                        proto9 = P->templates[bs9->tpl_template].proto_struct;
+                        for (int ai9 = 0; ai9 < bs9->ntpl_args && ne9 < 16; ai9++) {
+                            eargs9[ne9] = bs9->tpl_args[ai9];
+                            evals9[ne9] = bs9->tpl_vals[ai9];
+                            ne9++;
+                        }
+                    }
+                }
                 int pchild9 = proto9 >= 0 ? find_child_struct(proto9, tok_at(1)->text) : -1;
                 if (pchild9 >= 0) {
                     int ct9 = -1;
@@ -5300,13 +5462,12 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             P->templates[ti9].proto_struct == pchild9 &&
                             P->templates[ti9].member_of == proto9) { ct9 = ti9; break; }
                     if (ct9 >= 0) {
-                        CppStruct inst9 = P->structs[t.struct_id];
                         CppType cargs9[16];
                         int64_t cvals9[16];
                         int nc9 = 0;
-                        for (int ai9 = 0; ai9 < inst9.ntpl_args && nc9 < 16; ai9++) {
-                            cargs9[nc9] = inst9.tpl_args[ai9];
-                            cvals9[nc9] = inst9.tpl_vals[ai9];
+                        for (int ai9 = 0; ai9 < ne9 && nc9 < 16; ai9++) {
+                            cargs9[nc9] = eargs9[ai9];
+                            cvals9[nc9] = evals9[ai9];
                             nc9++;
                         }
                         advance();
@@ -5386,8 +5547,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                         int nt9 = 0;
                         if (parse_tpl_arg_list(ta9, tv9, ti9v, te9, &nt9)) {
                             bool dep9 = false;
-                            for (int ai9 = 0; ai9 < nt9; ai9++)
+                            for (int ai9 = 0; ai9 < nt9; ai9++) {
                                 if (ti9v[ai9] && !eval_const(te9[ai9], &tv9[ai9])) dep9 = true;
+                                else if (!ti9v[ai9] && (ta9[ai9].template_param >= 0 || ta9[ai9].dt_expr)) dep9 = true;
+                            }
                             t.struct_id = dep9
                                 ? make_dep_instantiation(child9, ta9, te9, nt9)
                                 : cpp_instantiate_class_template(ct9, ta9, tv9, nt9);
@@ -6108,7 +6271,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                 int64_t vv;
                                 if (!eval_const(texprs[ai], &vv)) dep = true;
                                 else tvals[ai] = vv;
-                            }
+                            } else if (targs[ai].template_param >= 0 || targs[ai].dt_expr) dep = true;
                         }
                         int sid2 = dep
                             ? make_dep_instantiation(P->templates[tidx].proto_struct,
@@ -6190,7 +6353,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                                 int64_t vv;
                                 if (!eval_const(texprs[ai], &vv)) dep = true;
                                 else tvals[ai] = vv;
-                            }
+                            } else if (targs[ai].template_param >= 0 || targs[ai].dt_expr) dep = true;
                         }
                         int sid2 = dep
                             ? make_dep_instantiation(P->templates[tidx].proto_struct,

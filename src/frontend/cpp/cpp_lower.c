@@ -9066,6 +9066,12 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
     ns->is_class = proto.is_class;
     ns->has_virtual = proto.has_virtual;
     ns->tpl_template = tmpl_idx;
+    /* instantiation with unbound (dependent) arguments: a placeholder
+     * instance whose clones must never be lowered concretely */
+    for (int i = 0; i < tmpl->nparams; i++)
+        if (!tmpl->param_is_value[i] && sb.has_type[i] &&
+            (sb.types[i].template_param >= 0 || sb.types[i].dt_expr))
+            ns->is_tpl_prototype = true;
     ns->ntpl_args = tmpl->nparams;
     for (int i = 0; i < tmpl->nparams && i < 16; i++) {
         ns->tpl_args[i] = sb.types[i];
@@ -9425,6 +9431,39 @@ static bool bind_tpl_pattern_v(const CppType *pattern, const CppType *actual,
         }
         if (ps->is_map && as->is_map) {
             return bind_tpl_pattern_v(&ps->vec_elem, &as->vec_elem, bound, has, tmpl, bvals, bound_val);
+        }
+        if (ps->tpl_template == -2) {
+            /* dependent instantiation pattern (Box<T> in a template
+             * signature): match against the actual instantiation's
+             * template and bind its arguments */
+            int dtmpl = -1;
+            for (int i = 0; i < TU->ntemplate; i++)
+                if (TU->templates[i].is_class &&
+                    TU->templates[i].proto_struct == ps->dep_proto) { dtmpl = i; break; }
+            if (dtmpl < 0 || as->tpl_template != dtmpl) return false;
+            for (int i = 0; i < ps->ndep; i++) {
+                if (ps->dep_exprs[i]) {
+                    CppExpr *ve = ps->dep_exprs[i];
+                    if (ve->kind == CE_IDENT && bvals && bound_val) {
+                        int pidx = -1;
+                        for (int pi = 0; pi < tmpl->nparams; pi++)
+                            if (!strcmp(tmpl->param_names[pi], ve->name)) pidx = pi;
+                        if (pidx < 0 || !tmpl->param_is_value[pidx]) return false;
+                        if (bound_val[pidx]) {
+                            if (bvals[pidx] != as->tpl_vals[i]) return false;
+                        } else {
+                            bvals[pidx] = as->tpl_vals[i];
+                            bound_val[pidx] = true;
+                        }
+                    } else {
+                        return false;
+                    }
+                } else if (!bind_tpl_pattern_v(&ps->tpl_args[i], &as->tpl_args[i],
+                                               bound, has, tmpl, bvals, bound_val)) {
+                    return false;
+                }
+            }
+            return true;
         }
         if (ps->tpl_template >= 0 && as->tpl_template == ps->tpl_template) {
             for (int i = 0; i < ps->ntpl_args; i++) {
@@ -10479,9 +10518,14 @@ static CppValue lower_call(CppExpr *e) {
             uint32_t toff = stack_alloc(tsz ? tsz : 8, cpp_type_align(&tt));
             uint16_t taddr = stack_addr(toff);
             zero_fill(taddr, tsz, e->line);
-            for (int i = 0; i < ne; i++)
+            for (int i = 0; i < ne; i++) {
+                CppType *fti = &ts->fields[i].type;
+                if (fti->is_ref && fti->struct_id >= 0 &&
+                    TU->structs[fti->struct_id].nfields == 0)
+                    continue; /* std::ignore placeholder */
                 seq_store_field_init(add_off(taddr, (int32_t)ts->fields[i].offset),
-                                     &ts->fields[i].type, e->args[i], e->line);
+                                     fti, e->args[i], e->line);
+            }
             return make_value(taddr, tt);
         } else if (std_ok && !strcmp(ql, "tuple_cat") && e->nargs >= 1) {
             CppType elems[32];
@@ -12561,7 +12605,8 @@ static bool expr_noexcept(CppExpr *e) {
                            !strcmp(mn, "count") || !strcmp(mn, "size") ||
                            !strcmp(mn, "empty") || !strcmp(mn, "test") ||
                            !strcmp(mn, "all") || !strcmp(mn, "any") ||
-                           !strcmp(mn, "none") || !strcmp(mn, "flip");
+                           !strcmp(mn, "none") || !strcmp(mn, "flip") ||
+                            !strcmp(mn, "reset") || !strcmp(mn, "set");
                 }
                 int uowner = -1;
                 CppFunction *mf = find_method_full(ov.type.struct_id, mn, NULL, 0, 0, &uowner);
@@ -13479,6 +13524,20 @@ static CppValue lower_expr(CppExpr *e) {
                         return make_value(lv.addr, lt);
                     }
                     cpp_die(e->line, "cannot assign a non-struct value to a struct");
+                }
+                if (type_is_pair_or_tuple(&lt) && type_is_pair_or_tuple(&rv.type)) {
+                    CppStruct *ds9 = &TU->structs[lt.struct_id];
+                    CppStruct *ss9 = &TU->structs[rv.type.struct_id];
+                    int n9 = ds9->nfields < ss9->nfields ? ds9->nfields : ss9->nfields;
+                    uint16_t sbase9 = rv.lvalue ? rv.addr : rv.wire;
+                    for (int i9 = 0; i9 < n9; i9++) {
+                        CppField *df9 = &ds9->fields[i9];
+                        CppField *sf9 = &ss9->fields[i9];
+                        if (df9->type.is_ref) continue; /* tie() refs: values under the hood */
+                        tuple_copy_field(add_off(lv.addr, (int32_t)df9->offset), &df9->type,
+                                         add_off(sbase9, (int32_t)sf9->offset), &sf9->type, e->line);
+                    }
+                    return make_value(lv.addr, lt);
                 }
                 uint16_t src = rv.lvalue ? rv.addr : rv.wire;
                 if (noemit == 0)

@@ -529,7 +529,7 @@ static void lex_directive(LexFrame *f) {
             !strcmp(hdr, "valarray") || !strcmp(hdr, "typeindex") ||
             !strcmp(hdr, "complex") || !strcmp(hdr, "utility") ||
             !strcmp(hdr, "functional") || !strcmp(hdr, "regex") ||
-            !strcmp(hdr, "random")) {
+            !strcmp(hdr, "atomic") || !strcmp(hdr, "random")) {
             if (!macro_find("__CF_PRELUDE_TYPE_TRAITS")) {
                 char *tcopy = strdup(cf_prelude_type_traits);
                 lex_push_frame(tcopy, tcopy, "", f->line);
@@ -538,6 +538,16 @@ static void lex_directive(LexFrame *f) {
             if (!macro_find("__CF_PRELUDE_LIMITS")) {
                 char *lcopy = strdup(cf_prelude_limits);
                 lex_push_frame(lcopy, lcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "random") && !macro_find("__CF_PRELUDE_CMATH")) {
+                char *mcopy = strdup(cf_prelude_cmath);
+                lex_push_frame(mcopy, mcopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "memory") && !macro_find("__CF_PRELUDE_ATOMIC")) {
+                char *acopy = strdup(cf_prelude_atomic);
+                lex_push_frame(acopy, acopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
             if (!macro_find("__CF_PRELUDE_UTILITY")) {
