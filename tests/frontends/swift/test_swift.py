@@ -11571,6 +11571,30 @@ print(Task.isCancelled)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_repeat_while():
+    source = r"""var n = 0
+repeat { n += 1 } while false
+print(n)
+repeat {
+    n += 1
+    if n == 3 { continue }
+    print(n)
+} while n < 3
+print(n)
+repeat {
+    defer { n += 1 }
+    break
+} while true
+print(n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n2\n3\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15108,6 +15132,7 @@ def run_fast_tier(s2_cases):
     check_ternary_binding()
     check_conditional_concat()
     check_task_sleep()
+    check_repeat_while()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

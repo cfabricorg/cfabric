@@ -2296,13 +2296,14 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         p->initialized_fields = before;
         return;
     }
-    if (tok.kind == SW_ID && !strcmp(tok.text, "while")) {
+    if (tok.kind == SW_ID && (!strcmp(tok.text, "while") || !strcmp(tok.text, "repeat"))) {
+        int repeat = !strcmp(tok.text, "repeat");
         sw_next(&p->lex);
         uint32_t start = cf_new_label(tok.line);
         uint32_t end = cf_new_label(tok.line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
         unsigned saved = p->var_count;
-        sw_condition_clauses(p, end);
+        if (!repeat) sw_condition_clauses(p, end);
         if (p->break_depth == SW_MAX_BREAK)
             sw_die(tok.line, "nested switch/while too deep");
         p->break_vars[p->break_depth] = saved;
@@ -2318,9 +2319,16 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         sw_release_locals(p, saved, tok.line);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE,
                 (int32_t)p->continue_labels[p->break_depth]);
-        if (p->has_deinit) sw_release_temps(p, p->cleanup, tok.line);
         p->var_count = saved;
-        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)start);
+        uint16_t test = WIRE_NONE;
+        if (repeat) {
+            /* continue jumps here, so even that path tests the condition. */
+            sw_expect_word(p, "while");
+            test = sw_cond(p, sw_expr(p, 1), tok.line);
+            (void)sw_accept_sym(p, ";");
+        }
+        if (p->has_deinit) sw_release_temps(p, p->cleanup, tok.line);
+        sw_node(repeat ? OP_BRNZ : OP_JMP, 0, 0, test, WIRE_NONE, WIRE_NONE, (int32_t)start);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end);
         return;
     }
