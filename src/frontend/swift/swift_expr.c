@@ -57,6 +57,9 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
     return sw_is_struct(p, type) && !strcmp(look.t.text, "init") ? type : -1;
 }
 
+static int sw_match_labels(SwFunc *f, char expected[16][48], char labels[16][48],
+                           unsigned n, int positions[16]);
+
 static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                                int line, char labels[16][48], SwFunc *first, SwFunc *methods,
                                char (*names)[16][48], int count) {
@@ -103,6 +106,37 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
         }
     }
     sw_expect_sym(p, ")");
+    /* Match a required trailing callback against the full label list.
+     * An already complete call may be followed by an if/guard body. */
+    if (first && n < 16 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{")) {
+        int callback = -1;
+        char label[48] = "";
+        for (int i = 0; i < count; i++) {
+            SwFunc *m = &methods[i];
+            if (m->is_getter || m->is_generic || strcmp(first->name, m->name)) continue;
+            int positions[16];
+            if (sw_match_labels(m, names[i], labels, n, positions)) {
+                callback = -1;
+                break;
+            }
+            for (int k = m->nparams - 1; k >= 0; k--) {
+                int type = m->ptypes[k];
+                if (sw_is_optional(p, type)) type = p->types[type].inner;
+                if (type < 0 || p->types[type].kind != SW_T_CALLBACK) continue;
+                strcpy(labels[n], names[i][k]);
+                if (!sw_match_labels(m, names[i], labels, n + 1, positions) || positions[n] != k) continue;
+                if (callback >= 0 && (callback != type || strcmp(label, labels[n])))
+                    sw_die(line, "ambiguous trailing closure for '%s'", first->name);
+                callback = type;
+                strcpy(label, labels[n]);
+                break;
+            }
+        }
+        if (callback >= 0) {
+            strcpy(labels[n], label);
+            args[n++] = sw_closure_value(p, callback, p->lex.t.line);
+        }
+    }
     *out_n = n;
 }
 

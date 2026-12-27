@@ -10333,6 +10333,24 @@ print(await tracker.code(state: .cancelled))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_trailing_callback():
+    source = r"""struct Runner {
+    static func run(fixed: Int, body: () -> Int) -> Int { fixed + body() }
+    static func run(dynamic: () -> Int, body: () -> Int) -> Int { dynamic() + body() }
+}
+func value(_ n: Int) -> Int {
+    Runner.run(dynamic: { n }) { n + 1 }
+}
+print(value(3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13807,6 +13825,7 @@ def run_fast_tier(s2_cases):
     check_actor_wide_arguments()
     check_typed_catches()
     check_actor_case()
+    check_trailing_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
