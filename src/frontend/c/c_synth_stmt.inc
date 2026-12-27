@@ -1224,13 +1224,17 @@ static void synth_stmt_value(ExprVal *value) {
         const Token *step = &g_cf.tokens[step_pos];
         const Token *left = &g_cf.tokens[cond_pos], *right = left;
         uint16_t cond_kind = 0;
-        if (cond_end - cond_pos == 3) {
-            right += 2;
+        /* Fab wraps range bounds in parentheses. Match the same single
+         * operand without changing the tokens used by the general loop. */
+        TokRange rhs = {cond_pos + 2, cond_end};
+        if (cond_end - cond_pos >= 5) rhs = tok_strip_parens(rhs);
+        if (rhs.e == rhs.s + 1) {
+            right = &g_cf.tokens[rhs.s];
             cond_kind = left[1].kind;
             const Token *counter = step + (step->kind == TOK_INC || step->kind == TOK_DEC);
             if (counter->kind == TOK_IDENT && tok_is_ident_eq(right, tok_name(counter))) {
-                right = left;
-                left += 2;
+                left = right;
+                right = &g_cf.tokens[cond_pos];
                 if (cond_kind == TOK_GT) cond_kind = TOK_LT;
                 else if (cond_kind == TOK_GE) cond_kind = TOK_LE;
                 else if (cond_kind == TOK_LT) cond_kind = TOK_GT;

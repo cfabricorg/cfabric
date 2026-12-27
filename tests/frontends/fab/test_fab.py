@@ -2,12 +2,13 @@
 """Tests for the Fabric (.fab) language frontend."""
 import ctypes
 import os
+import platform
 import subprocess
 import tempfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 CFABRIC = os.path.join(ROOT, "cfabric")
-LIB_PATH = os.path.join(ROOT, "libcfabric.dylib")
+LIB_PATH = os.path.join(ROOT, "libcfabric.dylib" if platform.system() == "Darwin" else "libcfabric.so")
 
 
 def test_cli():
@@ -60,6 +61,42 @@ even_sum(n: i32) -> i32 =
     even_sum = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_int32)(lib.cf_get_fn(b"even_sum"))
     assert even_sum(10) == 20
     print("  [PASS] libcfabric cf_compile_fab() + cf_get_fn()")
+
+
+def test_range_dot():
+    # Fab emits a parenthesized upper bound. It should still reach the
+    # counted-loop vectorizer, including its scalar tail.
+    code = """
+dot(a: *f32, b: *f32, n: i32) -> f32:
+    s: f32 = 0.0
+    for i in 0..n:
+        s += a[i] * b[i]
+    return s
+"""
+    if platform.machine().lower() in ("arm64", "aarch64", "x86_64", "amd64"):
+        with tempfile.TemporaryDirectory() as work:
+            src = os.path.join(work, "dot.fab")
+            with open(src, "w") as f:
+                f.write(code)
+            run = subprocess.run([CFABRIC, "--netlist", "-c", "-o", os.path.join(work, "dot.o"), src],
+                                 capture_output=True, text=True, timeout=15, check=True)
+            assert "VLOAD" in run.stderr + run.stdout, run.stderr
+
+    lib = ctypes.CDLL(LIB_PATH)
+    lib.cf_compile_fab.argtypes = [ctypes.c_char_p]
+    lib.cf_get_fn.argtypes = [ctypes.c_char_p]
+    lib.cf_get_fn.restype = ctypes.c_void_p
+    assert lib.cf_compile_fab(code.encode()) == 0
+    ptr = ctypes.POINTER(ctypes.c_float)
+    fn = lib.cf_get_fn(b"dot")
+    assert fn
+    dot = ctypes.CFUNCTYPE(ctypes.c_float, ptr, ptr, ctypes.c_int32)(fn)
+    array = ctypes.c_float * 65
+    a = array(*(i % 21 - 10 for i in range(65)))
+    b = array(*(i % 7 - 3 for i in range(65)))
+    for n in (-1, 0, 1, 7, 8, 9, 31, 32, 61, 65):
+        assert dot(a, b, n) == sum(a[i] * b[i] for i in range(n)), n
+    print("  [PASS] .fab range dot product and vector tails")
 
 
 def test_natural_types():
@@ -491,6 +528,7 @@ main():
 if __name__ == "__main__":
     test_cli()
     test_libcfabric()
+    test_range_dot()
     test_natural_types()
     test_loops()
     test_modules()
