@@ -6820,9 +6820,12 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = sw_type_intern(p, SW_T_COCOA_CODE, 0, 0), .n = 1, .w = {v.w[0]}};
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "localizedDescription")) {
+            v = sw_url_error_description(p, v.w[0], line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_ERROR && !strcmp(field, "code")) {
-            v = (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0), .n = 1,
-                        .w = {sw_objc_send(p, NULL, "code", v.w[0], NULL, 0)}};
+            v = (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0), .n = 1, .w = {v.w[0]}};
             continue;
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_URL_ERROR_CODE || p->types[v.type].kind == SW_T_COCOA_CODE) && !strcmp(field, "rawValue")) {

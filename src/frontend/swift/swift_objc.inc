@@ -2053,13 +2053,21 @@ static SwVal sw_url_error(SwiftParser *p, int line) {
     int type = sw_type_intern(p, SW_T_URL_ERROR_CODE, 0, 0);
     SwVal code = sw_convert(p, sw_typed_expr(p, type), type, line);
     sw_expect_sym(p, ")");
+    return (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR, 0, 0), .n = 1, .w = {code.w[0]}};
+}
+
+SwVal sw_url_error_description(SwiftParser *p, uint16_t code, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t domain = sw_nsstring_object(p, sw_string_value(p, "NSURLErrorDomain", 16, line), line);
     uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSError");
     uint16_t object = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
-    uint16_t args[] = {domain, code.w[0], sw_const(0)};
+    uint16_t args[] = {domain, code, sw_const(0)};
     object = sw_objc_send(p, NULL, "initWithDomain:code:userInfo:", object, args, 3);
     sw_objc_reference(p, domain, 0);
-    return (SwVal){.type = sw_type_intern(p, SW_T_URL_ERROR, 0, 0), .n = 1, .w = {object}};
+    SwVal text = sw_foundation_text(p, sw_objc_send(p, NULL, "localizedDescription", object, NULL, 0), line);
+    sw_objc_reference(p, object, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return text;
 }
 
 static SwVal sw_http_response(SwiftParser *p, int line) {
