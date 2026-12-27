@@ -126,6 +126,12 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
         }
         return out;
     }
+    if (t.kind == SW_T_UNKEYED_DECODING) {
+        json_require(json_is_kind(p, obj, "NSArray"), fail);
+        out.w[0] = obj;
+        out.w[1] = sw_const(0);
+        return out;
+    }
     if (t.kind == SW_T_KEYED_DECODING) {
         json_require(json_is_kind(p, obj, "NSDictionary"), fail);
         out.w[0] = obj;
@@ -135,7 +141,7 @@ static SwVal json_read_object(SwiftParser *p, uint16_t obj, int type, uint32_t f
     return out;
 }
 
-static SwVal json_checked_read(SwiftParser *p, uint16_t obj, int type, int line) {
+static SwVal json_read_result(SwiftParser *p, uint16_t obj, int type, int line) {
     int width = sw_type_nvals(p, type);
     if (width >= SW_MAX_WIRES) sw_die(line, "decoded value exceeds the wire limit");
     int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
@@ -152,7 +158,11 @@ static SwVal json_checked_read(SwiftParser *p, uint16_t obj, int type, int line)
     for (int j = 0; j < out.n; j++) sw_write_slot(slots[j], sw_const(0));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
     for (int j = 0; j < out.n; j++) out.w[j] = sw_read_slot(slots[j]);
-    return sw_effect_result(p, out, p->try_mode, line);
+    return out;
+}
+
+static SwVal json_checked_read(SwiftParser *p, uint16_t obj, int type, int line) {
+    return sw_effect_result(p, json_read_result(p, obj, type, line), p->try_mode, line);
 }
 
 static int json_key_type(SwiftParser *p, int line) {
@@ -173,19 +183,26 @@ static SwVal json_keyed_member(SwiftParser *p, SwVal receiver, const char *field
         sw_expect_sym(p, ")");
         return json_checked_read(p, json_parse_data(p, receiver, line), type, line);
     }
-    int type;
-    if (!strcmp(field, "nestedContainer")) type = json_key_type(p, line);
-    else {
-        int optional = !strcmp(field, "decodeIfPresent");
-        if (!optional && strcmp(field, "decode")) sw_die(line, "unsupported keyed decoding member '%s'", field);
-        type = sw_parse_type(p);
-        sw_expect_sym(p, ".");
-        sw_expect_word(p, "self");
-        if (optional) type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+    int type = -1;
+    int contains = !strcmp(field, "contains"), nil = !strcmp(field, "decodeNil");
+    if (!strcmp(field, "nestedUnkeyedContainer")) {
+        type = sw_type_intern(p, SW_T_UNKEYED_DECODING, 0, 0);
+    } else if (!contains && !nil) {
+        if (!strcmp(field, "nestedContainer")) type = json_key_type(p, line);
+        else {
+            int optional = !strcmp(field, "decodeIfPresent");
+            if (!optional && strcmp(field, "decode")) sw_die(line, "unsupported keyed decoding member '%s'", field);
+            type = sw_parse_type(p);
+            sw_expect_sym(p, ".");
+            sw_expect_word(p, "self");
+            if (optional) type = sw_type_intern(p, SW_T_OPTIONAL, 0, type);
+        }
+        sw_expect_sym(p, ",");
     }
-    sw_expect_sym(p, ",");
-    sw_expect_word(p, "forKey");
-    sw_expect_sym(p, ":");
+    if (!contains) {
+        sw_expect_word(p, "forKey");
+        sw_expect_sym(p, ":");
+    }
     sw_expect_sym(p, ".");
     int key_type = p->types[receiver.type].inner;
     SwEnum *keys = &p->enums[p->types[key_type].ref];
@@ -194,7 +211,44 @@ static SwVal json_keyed_member(SwiftParser *p, SwVal receiver, const char *field
     sw_expect_sym(p, ")");
     SwEnumCase *key = &keys->cases[k];
     uint16_t obj = json_lookup(p, receiver.w[0], key->raw, key->raw_len, line);
+    if (contains || nil) {
+        uint16_t present = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+        if (contains) return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {present}};
+        int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, SW_TYPE_BOOL);
+        SwVal value = {.type = result, .n = 2, .w = {present, json_is_kind(p, obj, "NSNull")}};
+        return sw_effect_result(p, value, p->try_mode, line);
+    }
     return json_checked_read(p, obj, type, line);
+}
+
+static SwVal json_unkeyed_member(SwiftParser *p, SwVal c, const char *field, int line) {
+    uint16_t count = sw_objc_send(p, NULL, "count", c.w[0], NULL, 0);
+    if (!strcmp(field, "count"))
+        return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT),
+                       .n = 2, .w = {sw_const(1), count}};
+    if (!strcmp(field, "currentIndex"))
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {c.w[1]}};
+    uint16_t end = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_GE, c.w[1], count, WIRE_NONE, 0);
+    if (!strcmp(field, "isAtEnd"))
+        return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {end}};
+    if (strcmp(field, "decode")) sw_die(line, "unsupported unkeyed decoding member '%s'", field);
+    if (!c.lv_var || !c.lv_var->is_var) sw_die(line, "unkeyed decode requires a mutable container");
+    sw_expect_sym(p, "(");
+    int type = sw_parse_type(p);
+    sw_expect_sym(p, ".");
+    sw_expect_word(p, "self");
+    sw_expect_sym(p, ")");
+    unsigned item = sw_new_slot(p->core);
+    sw_write_slot(item, sw_const(0));
+    uint32_t done = cf_new_label(line);
+    sw_node(OP_BRNZ, 0, 0, end, WIRE_NONE, WIRE_NONE, done);
+    sw_write_slot(item, sw_objc_send(p, NULL, "objectAtIndex:", c.w[0], &c.w[1], 1));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    SwVal value = json_read_result(p, sw_read_slot(item), type, line);
+    uint16_t advance = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(0), value.w[0], end, 0);
+    value.w[0] = advance;
+    sw_write_slot(c.lv_var->slots[c.lv_off+1], sw_node(OP_ADD, FLAG_PURE, 0, c.w[1], advance, WIRE_NONE, 0));
+    return sw_effect_result(p, value, p->try_mode, line);
 }
 
 /* A helper per requested struct bounds code growth and allows recursion

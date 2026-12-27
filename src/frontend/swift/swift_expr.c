@@ -4180,6 +4180,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_single_encode(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_UNKEYED_DECODING) {
+            v = json_unkeyed_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_KEYED_DECODING ||
             (p->types[v.type].kind == SW_T_DECODER && !strcmp(field, "container")))) {
             v = json_keyed_member(p, v, field, line);

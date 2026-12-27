@@ -277,7 +277,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path, byte count, directory flag */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
-    if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING) return 2;
+    if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING || t->kind == SW_T_UNKEYED_DECODING) return 2;
     if (t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }

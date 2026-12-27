@@ -1812,7 +1812,7 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
     int saved_owner = p->static_owner;
     p->static_owner = sd->type_id;
     sw_expect_sym(p, "{");
-    while (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "let") ||
+    while (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var") ||
            (!strcmp(p->lex.t.text, "guard") && sw_is_optional(p, p->cur_ret_type))))
         sw_stmt(p);
     /* Delegation returns the complete value. Only the target initializer
@@ -1840,7 +1840,7 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         assigned[i] = 1;
     }
     while (!sw_accept_sym(p, "}")) {
-        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let")) {
+        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "let") || !strcmp(p->lex.t.text, "var"))) {
             sw_stmt(p);
             continue;
         }
