@@ -106,16 +106,17 @@ SwVal sw_file_handle(SwiftParser *p, int line) {
         return (SwVal){.type = type, .n = 1, .w = {slot}};
     }
     sw_expect_sym(p, "(");
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "forWritingTo"))
-        sw_die(line, "expected FileHandle(forWritingTo:)");
+    int reading = !strcmp(p->lex.t.text, "forReadingFrom");
+    if (p->lex.t.kind != SW_ID || (!reading && strcmp(p->lex.t.text, "forWritingTo")))
+        sw_die(line, "expected FileHandle(forReadingFrom:) or FileHandle(forWritingTo:)");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
     SwVal url = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     if (url.type < 0 || p->types[url.type].kind != SW_T_URL) sw_die(line, "expected a file URL");
     uint16_t slot = sw_alloc_words(p, 1, "FileHandle", line);
-    /* Darwin O_WRONLY | O_CLOEXEC. Open an existing file without truncation. */
-    uint16_t args[] = {sw_packed_bytes(p, url, 1, line), sw_const(0x1000001)};
+    /* Darwin O_RDONLY or O_WRONLY with O_CLOEXEC. Open an existing file without truncation. */
+    uint16_t args[] = {sw_packed_bytes(p, url, 1, line), sw_const(reading ? 0x1000000 : 0x1000001)};
     CType params[] = {pointer_type, fd_type};
     uint16_t fd = sw_extern_call(p, "open", fd_type, args, 2, params, line);
     sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), slot, WIRE_NONE, fd, 0);
@@ -144,7 +145,34 @@ static uint16_t write_data(SwiftParser *p, uint16_t fd, SwVal data, int line) {
     return compare(CC_EQ, sw_read_slot(offset), data.w[1]);
 }
 
+/* Keep EOF (success with nil) distinct from a failed read. Only the
+ * actual payload needs long-lived storage, even for a large request. */
+static SwVal read_data(SwiftParser *p, SwVal handle, int line) {
+    sw_expect_sym(p, "(");
+    sw_expect_word(p, "upToCount");
+    sw_expect_sym(p, ":");
+    uint16_t limit = sw_int_wire(p, sw_expr(p, 1), "read size", line);
+    sw_expect_sym(p, ")");
+    require_valid(compare(CC_GE, limit, sw_const(0)), line);
+    uint16_t fd = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), handle.w[0], WIRE_NONE, WIRE_NONE, 0);
+    uint16_t buf = sw_extern_call(p, "malloc", pointer_type, &limit, 1, &word_type, line);
+    uint16_t args[] = {fd, buf, limit};
+    CType params[] = {fd_type, pointer_type, word_type};
+    uint16_t n = sw_extern_call(p, "read", word_type, args, 3, params, line);
+    uint16_t present = compare(CC_GT, n, sw_const(0));
+    uint16_t count = sw_node(OP_MUX, FLAG_PURE, 0, n, sw_const(0), present, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, count, line);
+    sw_unpack_bytes(p, base, buf, count, line);
+    sw_extern_call(p, "free", (CType){.base = TY_VOID}, &buf, 1, &pointer_type, line);
+    int data = sw_type_intern(p, SW_T_DATA, 0, 0);
+    int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, data);
+    int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, optional);
+    SwVal value = {.type = result, .n = 4, .w = {compare(CC_GE, n, sw_const(0)), present, base, count}};
+    return sw_effect_result(p, value, p->try_mode, line);
+}
+
 SwVal sw_handle_member(SwiftParser *p, SwVal handle, const char *name, int line) {
+    if (!strcmp(name, "read")) return read_data(p, handle, line);
     int write = !strcmp(name, "write");
     int seek = !strcmp(name, "seekToEnd");
     if (!write && !seek && strcmp(name, "close")) sw_die(line, "unsupported FileHandle member '%s'", name);
