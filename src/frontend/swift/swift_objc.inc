@@ -1096,14 +1096,18 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, nargs);
         return sw_file_unit(p, raw, args[nargs - 1], pool, line);
     }
+    const char *check = !strcmp(field, "isExecutableFile") ? "isExecutableFileAtPath:" :
+                        !strcmp(field, "isReadableFile") ? "isReadableFileAtPath:" :
+                        !strcmp(field, "isWritableFile") ? "isWritableFileAtPath:" :
+                        !strcmp(field, "isDeletableFile") ? "isDeletableFileAtPath:" : NULL;
     int exists = !strcmp(field, "fileExists");
     SwVal path = {0};
     SwVar *directory = NULL;
-    if (exists) {
+    if (exists || check) {
         sw_expect_sym(p, "(");
         sw_foundation_label(p, "atPath");
         path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
-        if (sw_accept_sym(p, ",")) {
+        if (exists && sw_accept_sym(p, ",")) {
             sw_foundation_label(p, "isDirectory");
             sw_expect_sym(p, "&");
             directory = sw_var(p, p->lex.t.text, line);
@@ -1115,7 +1119,7 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
     }
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     SwVal value;
-    if (exists) {
+    if (exists || check) {
         uint16_t str = sw_nsstring_object(p, path, line);
         uint16_t flag;
         if (directory) {
@@ -1125,7 +1129,7 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
             flag = sw_objc_send(p, NULL, "fileExistsAtPath:isDirectory:", manager.w[0], args, 2);
             uint16_t byte = sw_node(OP_MEM_LD, 0, MEM_AUX(MEM_U8, 0), ptr, WIRE_NONE, WIRE_NONE, 0);
             sw_write_slot(directory->slots[0], sw_actor_norm(byte, 1, true));
-        } else flag = sw_objc_send(p, NULL, "fileExistsAtPath:", manager.w[0], &str, 1);
+        } else flag = sw_objc_send(p, NULL, check ? check : "fileExistsAtPath:", manager.w[0], &str, 1);
         sw_objc_send(p, NULL, "release", str, NULL, 0);
         value = (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(flag, 1, true)}};
     } else if (!strcmp(field, "currentDirectoryPath")) {
