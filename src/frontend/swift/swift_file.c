@@ -18,9 +18,18 @@ static void require_valid(uint16_t valid, int line) {
 /* Swift String and Data carry one byte per word. POSIX expects contiguous
  * bytes. Only file names are NUL terminated, and must not contain NULs. */
 uint16_t sw_packed_bytes(SwiftParser *p, SwVal value, int path, int line) {
-    int limit = path ? p->string_limit : SW_MAX_FILE_WRITE;
-    require_valid(compare(CC_LE, value.w[1], sw_const(limit)), line);
-    uint16_t buf = sw_stack_buffer(p, limit + path);
+    uint16_t buf;
+    if (path) {
+        require_valid(compare(CC_LE, value.w[1], sw_const(p->string_limit)), line);
+        buf = sw_stack_buffer(p, p->string_limit + 1);
+    } else {
+        /* Data and UTF-8 views already carry a length. Pack exactly the
+         * required storage, rounded up to a nonempty arena allocation. */
+        require_valid(compare(CC_LS, value.w[1], sw_const(SW_FIELD_ARENA_WORDS * 8)), line);
+        uint16_t rounded = sw_node(OP_ADD, FLAG_PURE, 0, value.w[1], sw_const(7), WIRE_NONE, 0);
+        uint16_t words = sw_node(OP_LSR, FLAG_PURE, 0, rounded, sw_const(3), WIRE_NONE, 0);
+        buf = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, words, sw_const(1), words, 0), line);
+    }
     unsigned index = sw_new_slot(p->core);
     sw_write_slot(index, sw_const(0));
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);

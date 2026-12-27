@@ -3293,6 +3293,8 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->imports_foundation && !strcmp(tok.text, "FileHandle") && !sw_find_var(p, tok.text))
             return sw_file_handle(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Data") && sw_accept_sym(p, "(")) {
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "contentsOf"))
+                return sw_data_file(p, NULL, line);
             int data = sw_type_intern(p, SW_T_DATA, 0, 0);
             if (sw_accept_sym(p, ")"))
                 return (SwVal){.type = data, .n = 2, .w = {sw_const(0), sw_const(0)}};
@@ -4500,6 +4502,10 @@ SwVal sw_postfix(SwiftParser *p) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
             v = sw_base64_string(p, v, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "write")) {
+            v = sw_data_file(p, &v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATA && !strcmp(field, "append")) {

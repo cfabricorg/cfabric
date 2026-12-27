@@ -42,7 +42,6 @@
 #define SW_MAX_STRING 64
 #define SW_MEDIUM_STRING 1024
 #define SW_MAX_LONG_STRING 8192
-#define SW_MAX_FILE_WRITE 1024
 #define SW_RETBUF_WORDS (SW_MAX_WIRES * 2)
 #define SW_ACTOR_DEPTH 8
 /* Eight async-let sites plus one synchronous wait can have nine 3-word

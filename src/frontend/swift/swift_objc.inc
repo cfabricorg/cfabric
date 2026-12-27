@@ -268,7 +268,69 @@ static SwVal sw_home_directory(SwiftParser *p, int line) {
     return value;
 }
 
+static uint16_t sw_foundation_file_url(SwiftParser *p, SwVal value, int line);
+static SwVal sw_objc_throwing_unit(SwiftParser *p, uint16_t raw, int line);
+
+static SwVal sw_file_argument(SwiftParser *p, const char *label, int line) {
+    sw_foundation_label(p, label);
+    SwVal value = sw_expr(p, 1);
+    if (value.type < 0 || p->types[value.type].kind != SW_T_URL)
+        sw_die(line, "expected file URL");
+    return value;
+}
+
+static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "Data file access requires native macOS");
+    if (data) sw_expect_sym(p, "(");
+    SwVal file = sw_file_argument(p, data ? "to" : "contentsOf", line);
+    int atomic = 0;
+    if (data && sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "options");
+        int list = sw_accept_sym(p, "[");
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "atomic");
+        if (list) sw_expect_sym(p, "]");
+        atomic = 1;
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSData");
+    uint16_t args[] = {sw_foundation_file_url(p, file, line), sw_const(atomic), sw_const(0)};
+    if (data) {
+        uint16_t bytes[] = {sw_packed_bytes(p, *data, 0, line), data->w[1]};
+        uint16_t obj = sw_objc_send(p, "NSData", "dataWithBytes:length:", cls, bytes, 2);
+        uint16_t raw = sw_objc_send(p, NULL, "writeToURL:options:error:", obj, args, 3);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return sw_objc_throwing_unit(p, raw, line);
+    }
+    uint16_t obj = sw_objc_send(p, "NSData", "dataWithContentsOfURL:options:error:", cls, args, 3);
+    uint16_t len = sw_objc_send(p, NULL, "length", obj, NULL, 0);
+    uint16_t bytes = sw_objc_send(p, NULL, "bytes", obj, NULL, 0);
+    uint16_t dst = sw_field_arena_alloc_words(p, sw_node(OP_MUX, FLAG_PURE, 0, len, sw_const(1), len, 0), line);
+    sw_unpack_bytes(p, dst, bytes, len, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    int type = sw_type_intern(p, SW_T_DATA, 0, 0);
+    uint16_t valid = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0);
+    SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type), .n = 3, .w = {valid, dst, len}};
+    return sw_effect_result(p, out, p->try_mode, line);
+}
+
 static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *field, int line) {
+    if (!strcmp(field, "createDirectory")) {
+        sw_expect_sym(p, "(");
+        SwVal file = sw_file_argument(p, "at", line);
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "withIntermediateDirectories");
+        uint16_t parents = sw_bool_wire(p, sw_expr(p, 1), field, line);
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t args[] = {sw_foundation_file_url(p, file, line), parents, sw_const(0), sw_const(0)};
+        uint16_t raw = sw_objc_send(p, NULL, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:",
+                                    manager.w[0], args, 4);
+        sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+        return sw_objc_throwing_unit(p, raw, line);
+    }
     int exists = !strcmp(field, "fileExists");
     SwVal path = {0};
     if (exists) {

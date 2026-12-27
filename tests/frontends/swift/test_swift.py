@@ -196,6 +196,35 @@ print(xs != [])
     assert r.returncode == 0 and r.stdout == "y\ntrue\ntrue\n2\n7\ntrue\ntrue\nfirst\n2\nfalse\n[3]\ntrue\n", (r.stdout, r.stderr)
 
 
+def check_data_files():
+    if sys.platform != "darwin":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        payload = bytes(range(256)) * 5
+        (path / "input").write_bytes(payload)
+        source = r"""import Foundation
+let url = URL(fileURLWithPath: "ROOT/nested/file")
+try! FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+let missing = try? Data(contentsOf: url)
+print(missing == nil)
+let bytes = try! Data(contentsOf: URL(fileURLWithPath: "ROOT/input"))
+try! bytes.write(to: url, options: .atomic)
+let saved = try! Data(contentsOf: url)
+print(saved == bytes)
+""".replace("ROOT", tmp)
+        r = compiler("--lang=swift", "-e", source)
+        assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+        output = path / "nested/file"
+        assert output.read_bytes() == payload
+        output.unlink()
+        exe = path / "files"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+        assert output.read_bytes() == payload
+
+
 def check_file_handles():
     if sys.platform != "darwin":
         return
@@ -10791,6 +10820,7 @@ def run_fast_tier(s2_cases):
     check_continuations()
     check_protocol_inheritance()
     check_value_arrays()
+    check_data_files()
     check_file_handles()
     check_generic_field_forward_references()
     check_nested_actor_entries()
