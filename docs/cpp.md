@@ -62,6 +62,15 @@ The class data model already records access specifiers, base-class
 graph, friends, virtual/static/operator member functions, and
 destructor/bit flags for the phases that will enforce them.
 
+Also supported: RAII destructors (scope exit, return, break/continue,
+exception unwind), static data members, exceptions via a runtime
+setjmp frame chain, conversion operators, default member
+initializers, placement new, quoted `#include` files, `#pragma
+push_macro/pop_macro`, multi-dimensional array decay, GNU statement
+expressions, and builtin `std::list`/`forward_list`/`set`/`map`/
+`pair`/`initializer_list` plus a self-hosted `<algorithm>`/`<utility>`/
+`<functional>`/`<numeric>`/`<iterator>` prelude.
+
 Not yet (fail closed, by design): RTTI (`typeid`/`dynamic_cast`),
 virtual dispatch through secondary bases of multiple inheritance,
 member pointers to runtime-valued targets (compile-time
@@ -80,15 +89,16 @@ harness compares combined stdout+stderr).
 
 Measured against the Fujitsu tree (sparse clone, `--census`: 7,901
 sources, 7,114 reference outputs; `class` 30%, templates 15%, iostream
-25% of files): shard `0000` passes 180/192, `0001` 92/93, `0002` 9/9;
-`0005` passes 9/52, `0004` 2/23, `0023` 20/719, `0018` 2/822 (the large
-STL shards are the long tail). Shards `0009`–`0011` are entirely
-OpenMP-marked and skipped by the runner. `std::array<T, N>`, reverse
-iterators, and user function/class templates (monomorphized by AST
-cloning with explicit and deduced arguments) are supported;
-explicit/member template specializations are not yet. `std::array`
-and reverse iterators are builtin synthetic types alongside
-`std::vector<T>`.
+25% of files): shard `0000` passes 192/192, `0001` 93/93, `0002` 9/9,
+`0004` 23/23; `0005` passes 43/52 (remaining: va_list, complex,
+optimizer-bug cases), `0020` 49/161, `0019` 8/108. Shards `0009`–
+`0011` are entirely OpenMP-marked and skipped by the runner.
+`std::array<T, N>`, reverse iterators, and user function/class
+templates (monomorphized by AST cloning with explicit and deduced
+arguments, including out-of-line member functions of class templates)
+are supported; explicit/member template specializations are not yet.
+`std::array` and reverse iterators are builtin synthetic types
+alongside `std::vector<T>`.
 
 ## Measurement
 
