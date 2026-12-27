@@ -248,6 +248,39 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
     return sw_call_target(p, core, WIRE_NONE, flat, nf, ret_type, borrowed, nborrow, line);
 }
 
+/* A native closure receives its environment last. Class methods receive
+ * self first. Share one adapter for each flattened argument width and
+ * forward the raw return word (including the aggregate return pointer). */
+void sw_emit_method_thunks(SwiftParser *p) {
+    IPCore *saved = p->core;
+    for (unsigned n = 0; n < MAX_CALL_ARGS; n++) {
+        unsigned id = p->method_thunks[n];
+        if (!id) continue;
+        IPCore *core = &g_cf.cores[id];
+        cf_reset_core(core);
+        snprintf(core->name, sizeof(core->name), "__swift_bound_method_%u", n);
+        core->is_static = core->is_defined = true;
+        core->ret_type = (CType){.base = TY_I64};
+        core->num_params = n + 1;
+        core->param_offset = cf_reserve_param_types(n + 1);
+        for (unsigned i = 0; i <= n; i++) {
+            g_cf.param_types[core->param_offset + i] = core->ret_type;
+            (void)sw_new_slot(core);
+        }
+        p->core = core;
+        core->start_node = g_cf.node_count;
+        uint16_t env = sw_read_slot(n), args[MAX_CALL_ARGS];
+        uint16_t method = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), env, WIRE_NONE, WIRE_NONE, 8);
+        args[0] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), env, WIRE_NONE, WIRE_NONE, 16);
+        for (unsigned i = 0; i < n; i++) args[i+1] = sw_read_slot(i);
+        SwVal result = sw_call_target(p, 0, method, args, n + 1, SW_TYPE_INT, NULL, 0, 0);
+        sw_node(OP_RET, 0, 0, result.w[0], WIRE_NONE, WIRE_NONE, 0);
+        core->end_node = g_cf.node_count;
+        sw_batch_boundary();
+    }
+    p->core = saved;
+}
+
 SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
     SwVal r;
     if (native && arg.n < MAX_CALL_ARGS && !(g_cf.cli_flags & CLI_VERILOG)) {

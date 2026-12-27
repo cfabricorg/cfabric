@@ -332,6 +332,7 @@ void swift_compile_pipeline(const char *source, const char *path) {
     sw_validate_all_conformers(&p);
     sw_check_callback_defaults(&p);
     sw_emit_pending_noops(&p);
+    sw_emit_method_thunks(&p);
     sw_emit_json_decoders(&p);
     sw_emit_equalities(&p);
     sw_emit_json_encoders(&p);

@@ -577,6 +577,7 @@ typedef struct {
     } protocol_statics[SW_MAX_FUNCS];
     unsigned char pending_protocol_static[SW_MAX_FUNCS];
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
+    unsigned method_thunks[MAX_CALL_ARGS];
     struct { SwFunc *target; int callback, line, projection; } callback_defaults[SW_MAX_FUNCS];
     int callback_default_count;
     struct {
@@ -974,6 +975,7 @@ SwVal sw_argument_closure(SwiftParser *p, int type, int line, SwCaptureUpdates *
 SwVal sw_return_closure(SwiftParser *p, int type, int line);
 SwVal sw_closure_value(SwiftParser *p, int type, int line);
 int sw_emit_default_closures(SwiftParser *p);
+void sw_emit_method_thunks(SwiftParser *p);
 void sw_emit_pending_noops(SwiftParser *p);
 SwVal sw_noop_value(SwiftParser *p, int type, int line);
 int sw_environment_expr(SwiftParser *p);

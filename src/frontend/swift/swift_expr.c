@@ -63,6 +63,56 @@ static int sw_argument_context(SwiftParser *p, SwFunc *first, SwFunc *methods,
 static int sw_match_labels(SwFunc *f, char expected[16][48], char labels[16][48],
                            unsigned n, int positions[16]);
 
+/* A nonescaping parameter borrows the receiver through this call.
+ * Recognize a simple local.method argument without consuming field reads. */
+static int sw_bound_argument(SwiftParser *p, SwFunc *req, unsigned index, SwVal *arg, int line) {
+    if (req->is_generic || index >= (unsigned)req->nparams || (req->escaping_mask & (1u << index)) ||
+        p->lex.t.kind != SW_ID || !cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG)) return 0;
+    int type = req->ptypes[index];
+    if (type < 0 || p->types[type].kind != SW_T_CALLBACK) return 0;
+    SwVar *local = sw_find_var(p, p->lex.t.text);
+    if (!local || !sw_is_class(p, local->type)) return 0;
+    SwClass *cd = &p->classes[p->types[local->type].ref];
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (strcmp(look.t.text, ".")) return 0;
+    sw_next(&look);
+    int mi = sw_class_method_index(cd, look.t.text);
+    if (mi < 0) return 0;
+    SwFunc *m = &cd->methods[mi];
+    sw_next(&look);
+    if (m->is_getter || m->is_generic || m->inout_mask ||
+        (strcmp(look.t.text, ",") && strcmp(look.t.text, ")"))) return 0;
+    sw_check_class_isolation(p, cd, line);
+    int result = m->has_result || (m->ret_type >= 0 && p->types[m->ret_type].kind == SW_T_EFFECT_RESULT) ?
+                 m->ret_type : sw_type_intern(p, SW_T_UNIT, 0, 0);
+    if (result != p->types[type].inner || sw_callback_parameters(p, m->ptypes, m->nparams) != p->types[type].ref)
+        sw_die(line, "method does not match callback parameter");
+    int width = 0;
+    for (int i = 0; i < m->nparams; i++) {
+        int n = sw_type_nvals(p, m->ptypes[i]);
+        if (n != sw_value_arg_count(n)) sw_die(line, "indirect bound method argument");
+        width += n;
+    }
+    if (width >= MAX_CALL_ARGS) sw_die(line, "too many bound method arguments");
+    if (!p->method_thunks[width]) {
+        if (g_cf.core_count == MAX_CORES) sw_die(line, "too many method adapters");
+        p->method_thunks[width] = g_cf.core_count++;
+    }
+    SwVal receiver = sw_read_var(p, local);
+    sw_retain_value(p, receiver, line);
+    sw_owned_result(p, receiver, line);
+    uint16_t env = sw_stack_buffer(p, 24);
+    uint16_t thunk = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, p->method_thunks[width]);
+    uint16_t method = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, m->core);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, thunk, 0);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, method, 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), env, WIRE_NONE, receiver.w[0], 16);
+    *arg = (SwVal){.type = type, .n = 1, .w = {sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), env, WIRE_NONE, 0)}};
+    p->lex = look;
+    return 1;
+}
+
 static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                                int line, char labels[16][48], SwFunc *first, SwFunc *methods,
                                char (*names)[16][48], int count) {
@@ -100,6 +150,8 @@ static void sw_contextual_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     sw_die(aline, "only whole variables can be passed inout");
                 args[n] = sw_read_var(p, bv);
                 args[n].is_borrow = 1;
+                n++;
+            } else if (first && !methods && sw_bound_argument(p, first, n, &args[n], line)) {
                 n++;
             } else {
                 int context = sw_argument_context(p, first, methods, names, count, labels, n);
@@ -4370,7 +4422,7 @@ SwVal sw_primary(SwiftParser *p) {
                 if (mi >= 0) {
                     SwVal args[64];
                     unsigned nargs = 0;
-                    sw_parse_call_args(p, args, &nargs, line);
+                    sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0);
                     return sw_proto_call(p, pr, &pr->methods[mi], sw_read_var(p, self), args, nargs, line);
                 }
             }
@@ -6751,7 +6803,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 sw_die(line, "protocol method '%s.%s' must be called", pr->name, field);
             SwVal args[64];
             unsigned nargs = 0;
-            sw_parse_call_args(p, args, &nargs, line);
+            sw_contextual_args(p, args, &nargs, line, NULL, &pr->methods[mi], NULL, NULL, 0);
             v = sw_proto_call(p, pr, &pr->methods[mi], v, args, nargs, line);
             continue;
         }
