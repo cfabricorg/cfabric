@@ -1056,7 +1056,8 @@ SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
         /* Whole-array replacement invalidates the literal capacity. */
         v->type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, 0);
     } else if (v->type != type || !v->is_var) {
-        sw_die(line, "inout struct requires a mutable variable of the exact parameter type");
+        sw_die(line, "inout %s requires a mutable variable of the exact parameter type",
+               type == SW_TYPE_INT ? "Int" : "struct");
     }
     borrowed[(*nborrow)++] = v;
     return arg;

@@ -2309,6 +2309,30 @@ print(s.lookup(3), s.lookup(key: 6), s.lookup("a"), s.lookup(number: 7))
     r = compiler("--lang=swift", "-e", "class X {func f(_ x: Int) {} func f(_ y: Int) {}}")
     assert r.returncode != 0 and "duplicate method" in r.stderr, r.stderr
 
+def check_class_inout():
+    source = r"""func step(_ n: inout Int) { n = n + 1 }
+final class Counter {
+    func add(_ text: String, count: inout Int) -> String {
+        step(&count)
+        count = count + text.count
+        return text
+    }
+    func add(_ text: String) -> Int {
+        var n = 1
+        let result = add(text, count: &n)
+        return n + result.count
+    }
+}
+var n = 2
+let c = Counter()
+print(c.add("abc", count: &n))
+print(n, c.add("abc"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "abc\n6 8\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "func f(_ a: inout Int, _ b: inout Int) {} var n = 0; f(&n, &n)")
+    assert r.returncode != 0 and "overlapping inout" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5342,6 +5366,7 @@ def run_fast_tier(s2_cases):
     check_class_nested_record()
     check_uuid_field()
     check_class_overload()
+    check_class_inout()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -5637,10 +5662,10 @@ def run_fast_tier(s2_cases):
          "'inout' parameters are only supported on free functions"),
         ("actor A { init() {}; func f(_ a: inout [Int]) { } }; print(1)",
          "'inout' parameters are only supported on free functions"),
-        ("func f(_ n: inout Int) { }; print(1)",
-         "inout requires [Int] or a concrete struct"),
+        ("func f(_ n: inout Int) { }; let n = 1; f(&n)",
+         "inout Int requires a mutable variable"),
         ("func f(_ a: inout [Int]) { }; var n = 1; f(&n)",
-         "'&' requires an array variable"),
+         "requires an array variable"),
         ("func f(_ a: inout [Int]) { }; var a = [1, 2]; f(a)",
          "is inout; pass '&variable'"),
         ("func f(_ a: [Int]) { }; var a = [1, 2]; f(&a)",

@@ -1678,8 +1678,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (sw_is_array(p, ptypes[nparams])) {
                 if (p->inout_allowed != 1)
                     sw_die(line, "array 'inout' parameters are only supported on free functions");
-            } else if (!sw_is_struct(p, ptypes[nparams])) {
-                sw_die(line, "inout requires [Int] or a concrete struct");
+            } else if (!sw_is_struct(p, ptypes[nparams]) && ptypes[nparams] != SW_TYPE_INT) {
+                sw_die(line, "inout requires Int, [Int] or a concrete struct");
             }
             inout_mask |= 1u << nparams;
         }
@@ -2309,8 +2309,12 @@ static void sw_resolve_class_members(SwiftParser *p, SwClass *cd) {
         p->lex.line = m->body_line;
         p->lex.t = m->body_tok;
         unsigned nparams = 0;
+        int allowed = p->inout_allowed;
+        p->inout_allowed = i < 0 ? 0 : 2;
         m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
                                      m->body_line, m, i < 0 ? NULL : cd->method_labels[i], 1);
+        p->inout_allowed = allowed;
+        m->inout_mask = p->sig_inout_mask;
         for (int j = 0; j < i; j++) {
             SwFunc *other = &cd->methods[j];
             if (strcmp(other->name, m->name) || other->nparams != (int)nparams) continue;
@@ -4416,7 +4420,8 @@ void sw_emit_class_callable(SwiftParser *p, SwClass *cd, SwFunc *f,
         v->type = ptypes[i];
         v->n = sw_type_nvals(p, ptypes[i]);
         for (int j = 0; j < v->n; j++) v->slots[j] = (unsigned)slot++;
-        sw_copy_value_param(p, v, ptypes[i], line);
+        if ((f->inout_mask >> i) & 1u) sw_bind_inout(p, v, line);
+        else sw_copy_value_param(p, v, ptypes[i], line);
     }
     if (f->is_getter) {
         SwCleanup scope;

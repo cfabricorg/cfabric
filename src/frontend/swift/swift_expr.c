@@ -51,7 +51,7 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                     sw_die(aline, "unknown variable '%s'", vname.text);
                 if (bv->is_pending)
                     sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
-                if (!sw_is_array(p, bv->type) && (!sw_is_struct(p, bv->type) ||
+                if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) && (!sw_is_struct(p, bv->type) ||
                     (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))))
                     sw_die(aline, "'&' requires an array variable in the S6d subset");
                 if (p->lex.t.kind == SW_SYM &&
@@ -432,8 +432,10 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
     flat[nf++] = self_wire;
+    SwVar *borrowed[16];
+    unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
-        SwVal a = sw_convert(p, args[i], m->ptypes[i], line);
+        SwVal a = sw_call_argument(p, m, i, args[i], borrowed, &nborrow, line);
         if (a.n != sw_type_nvals(p, m->ptypes[i]))
             sw_die(line, "argument %u of method '%s.%s' has the wrong shape",
                    i, cd->name, m->name);
@@ -442,7 +444,7 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
             flat[nf++] = a.w[j];
         }
     }
-    SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, NULL, 0, line);
+    SwVal r = sw_call_flat(p, m->core, flat, nf, m->ret_type, borrowed, nborrow, line);
     r = sw_effect_result(p, r, p->try_mode, line);
     if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
     return r;
