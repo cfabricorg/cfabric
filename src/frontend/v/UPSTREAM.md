@@ -85,6 +85,25 @@ explicitly expects that output. This checkout predates the fix in
 
 ### December 28, 2026
 
+CFabric passed **2,485 of 2,598 executed files (95.65%)** on macOS ARM64.
+All 2,474 previous passes held. Eleven more files passed, including both
+cases that previously exited with status 139. There were 113 failures,
+no timeouts and 114 unchanged skips. Including skips, 2,485 of 2,712
+discovered files passed (91.63%).
+
+A concurrent rebuild interrupted the run after 2,495 files. We used a
+separate executable with the full string descriptor fix to run the last
+217 files and repeat 124 cases selected by `string`, `voidptr` or
+`aligned_allocation` in the path. All repeated statuses agreed.
+`build/v-repair6-complete.jsonl` combines the two reports by path.
+
+The largest remaining groups include 14 files in `comptime/`, nine
+top-level `orm_*` files, eight in `interfaces/` and seven in `generics/`.
+The three tests linked in the reference checks above remain in the
+failure count.
+
+#### Earlier run after indexing the C bridge
+
 CFabric passed **2,474 of 2,598 executed files (95.23%)** on macOS ARM64.
 The full run recorded 124 failures, no timeouts and 114
 skips. All 2,392 previous passes held and 82 additional files passed.
@@ -97,13 +116,10 @@ python3 tests/frontends/v/run_upstream.py --compiler ./cfabric --vroot ../v \
     --jobs 8 --timeout 120 --report build/v-repair5-indexed.jsonl --report-only
 ```
 
-The largest remaining groups include 14 files in `comptime/`, 10 in
-`interfaces/`, nine top-level `orm_*` files and eight in `generics/`.
-Two tests exited with status 139 under CFabric,
+Two tests exited with status 139 in that run,
 `concurrency/sync_channel_push_string_literal_test.v` and
 `pointers/aligned_allocation_and_pointer_casts_test.c.v`.
-These need investigation in CFabric. The three tests linked in the
-reference checks above also remain in the failure count.
+Both now pass after fixes to pointer casts and fixed array storage.
 
 ### December 27, 2026
 
