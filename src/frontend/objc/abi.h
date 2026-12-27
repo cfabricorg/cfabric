@@ -101,6 +101,8 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"attributesOfItemAtPath:error:", NULL, '@', "@@", false},
         {"fileModificationDate", NULL, '@', "", false},
         {"removeItemAtURL:error:", NULL, 'B', "@@", false},
+        {"moveItemAtURL:toURL:error:", NULL, 'B', "@@@", false},
+        {"copyItemAtURL:toURL:error:", NULL, 'B', "@@@", false},
         {"fileExistsAtPath:isDirectory:", NULL, 'B', "@*", false},
         {"fileExistsAtPath:", NULL, 'B', "@", false},
         {"currentDirectoryPath", NULL, '@', "", false},

@@ -373,11 +373,17 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         return sw_effect_result(p, (SwVal){.type = effect, .n = 3, .w = {ok, has, seconds}}, p->try_mode, line);
     }
     int remove = !strcmp(field, "removeItem");
-    if (remove || !strcmp(field, "createDirectory")) {
+    int move = !strcmp(field, "moveItem");
+    int transfer = move || !strcmp(field, "copyItem");
+    if (remove || transfer || !strcmp(field, "createDirectory")) {
         sw_expect_sym(p, "(");
         SwVal file = sw_file_argument(p, "at", line);
+        SwVal destination = {0};
         uint16_t parents = WIRE_NONE;
-        if (!remove) {
+        if (transfer) {
+            sw_expect_sym(p, ",");
+            destination = sw_file_argument(p, "to", line);
+        } else if (!remove) {
             sw_expect_sym(p, ",");
             sw_foundation_label(p, "withIntermediateDirectories");
             parents = sw_bool_wire(p, sw_expr(p, 1), field, line);
@@ -385,9 +391,11 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         sw_expect_sym(p, ")");
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
         uint16_t args[] = {sw_foundation_file_url(p, file, line), remove ? sw_const(0) : parents, sw_const(0), sw_const(0)};
-        const char *selector = remove ? "removeItemAtURL:error:" :
+        if (transfer) args[1] = sw_foundation_file_url(p, destination, line);
+        const char *selector = transfer ? (move ? "moveItemAtURL:toURL:error:" : "copyItemAtURL:toURL:error:") :
+            remove ? "removeItemAtURL:error:" :
             "createDirectoryAtURL:withIntermediateDirectories:attributes:error:";
-        uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, remove ? 2 : 4);
+        uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, transfer ? 3 : remove ? 2 : 4);
         sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
         return sw_objc_throwing_unit(p, raw, line);
     }
