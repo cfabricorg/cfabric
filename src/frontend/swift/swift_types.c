@@ -756,6 +756,13 @@ static SwVal sw_protocol_array(SwiftParser *p, SwVal input, int want, int line) 
     return out;
 }
 
+int sw_fixed_integer(SwiftParser *p, int type) {
+    if (type < 0) return 0;
+    SwTKind kind = p->types[type].kind;
+    return kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
+           kind == SW_T_UINT32 || kind == SW_T_UINT64;
+}
+
 int sw_is_error(SwiftParser *p, int type) {
     return sw_is_protocol(p, type) && !strcmp(p->protocols[p->types[type].ref].name, "Error");
 }

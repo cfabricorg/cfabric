@@ -4236,6 +4236,7 @@ SwVal sw_primary(SwiftParser *p) {
                 suffix.w[1] = sw_node(OP_MUX, FLAG_PURE, 0, suffix.w[1], sw_const(0), whole, 0);
                 return sw_string_concat(p, value, suffix, sline);
             }
+            if (sw_fixed_integer(p, args[0].type)) return sw_stringify(p, args[0], sline);
             SwVal v = sw_convert(p, args[0], SW_TYPE_INT, sline);
             uint16_t w = sw_int_wire(p, v, "String(...)", sline);
             return sw_int_to_string(p, w, 0, sline);
@@ -5334,7 +5335,7 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
                 }
                 return sw_int_initializer(p, item, exact, 10, line);
             }
-            if (type == SW_TYPE_STRING && (item.type == SW_TYPE_STRING || item.type == SW_TYPE_INT ||
+            if (type == SW_TYPE_STRING && (item.type == SW_TYPE_STRING || item.type == SW_TYPE_INT || sw_fixed_integer(p, item.type) ||
                 p->types[item.type].kind == SW_T_SUBSTRING || p->types[item.type].kind == SW_T_CHARACTER))
                 return sw_stringify(p, item, line);
             sw_expect_sym(p, "(");
@@ -7874,13 +7875,6 @@ SwVal sw_postfix(SwiftParser *p) {
 }
 
 
-
-static int sw_fixed_integer(SwiftParser *p, int type) {
-    if (type < 0) return 0;
-    SwTKind kind = p->types[type].kind;
-    return kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
-           kind == SW_T_UINT32 || kind == SW_T_UINT64;
-}
 
 SwVal sw_unary(SwiftParser *p) {
     int nest_line = p->lex.t.line;
