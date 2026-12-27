@@ -628,12 +628,20 @@ uint16_t sw_extern_call(SwiftParser *p, const char *name, CType ret,
 }
 
 uint16_t sw_call_import(SwiftParser *p, int eid, const uint16_t *args, uint8_t nparams) {
+    const ExternFn *fn = &g_cf.externs[eid];
+    uint8_t integer_index = 0, float_index = 0;
     for (uint8_t i = 0; i < nparams; i++) {
-        uint16_t an = sw_node(OP_ARG, 0, i, args[i], WIRE_NONE,
-                              WIRE_NONE, 8);
+        int fp = 0;
+        if (i < fn->num_params) {
+            CType t = g_cf.param_types[fn->param_offset + i];
+            fp = !t.ptr_depth && t.base == TY_F64;
+        }
+        uint16_t an = sw_node(OP_ARG, fp ? FLAG_FLOAT : 0, fp ? float_index++ : integer_index++,
+                              args[i], WIRE_NONE, WIRE_NONE, 8);
         g_cf.nodes[an].next = UINT16_MAX;
     }
-    uint16_t call = sw_node(OP_EXTERN_CALL, 0, nparams, WIRE_NONE,
+    int fp = !fn->ret_type.ptr_depth && fn->ret_type.base == TY_F64;
+    uint16_t call = sw_node(OP_EXTERN_CALL, fp ? FLAG_FLOAT : 0, nparams, WIRE_NONE,
                             WIRE_NONE, WIRE_NONE, eid);
     g_cf.nodes[call].next = 0;
     p->core->has_calls = true;
@@ -1023,6 +1031,7 @@ SwVal sw_noop_value(SwiftParser *p, int type, int line) {
 
 SwVal sw_default_argument(SwiftParser *p, SwFunc *f, int index, int line) {
     int type = f->ptypes[index];
+    if (p->types[type].kind == SW_T_CALENDAR) return sw_current_calendar(p, line);
     if (p->types[type].kind == SW_T_DATE) return sw_date_now(p, line);
     if (p->types[type].kind == SW_T_UUID) return sw_make_uuid(p, line);
     if (sw_is_enum(p, type)) {

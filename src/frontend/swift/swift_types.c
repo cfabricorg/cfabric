@@ -142,6 +142,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
     if (p->imports_foundation && !strcmp(name, "URL"))
         return sw_type_intern(p, SW_T_URL, 0, 0);
+    if (p->imports_foundation && !strcmp(name, "Calendar")) return sw_type_intern(p, SW_T_CALENDAR, 0, 0);
     if (p->imports_foundation && !strcmp(name, "Date"))
         return sw_type_intern(p, SW_T_DATE, 0, 0);
     if (p->imports_foundation && !strcmp(name, "TimeInterval")) return SW_TYPE_DOUBLE;
@@ -1470,6 +1471,7 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     else if (ty->kind == SW_T_URL_RESPONSE) snprintf(out, cap, "URLResponse");
     else if (ty->kind == SW_T_URL_REQUEST) snprintf(out, cap, "URLRequest");
     else if (ty->kind == SW_T_URL) snprintf(out, cap, "URL");
+    else if (ty->kind == SW_T_CALENDAR) snprintf(out, cap, "Calendar");
     else if (ty->kind == SW_T_DATE) snprintf(out, cap, "Date");
     else if (ty->kind == SW_T_STRING_INDEX) snprintf(out, cap, "String.Index");
     else if (ty->kind == SW_T_SUBSTRING) snprintf(out, cap, "Substring");

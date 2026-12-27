@@ -108,6 +108,41 @@ static void sw_foundation_label(SwiftParser *p, const char *name) {
     sw_expect_sym(p, ":");
 }
 
+SwVal sw_current_calendar(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "Calendar.current requires native macOS");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSCalendar");
+    uint16_t cal = sw_objc_send(p, "NSCalendar", "currentCalendar", cls, NULL, 0);
+    sw_objc_reference(p, cal, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal value = {.type = sw_type_intern(p, SW_T_CALENDAR, 0, 0), .n = 1, .w = {cal}};
+    sw_owned_result(p, value, line);
+    return value;
+}
+
+static uint16_t sw_nsdate(SwiftParser *p, SwVal value, int line) {
+    if (value.type < 0 || p->types[value.type].kind != SW_T_DATE) sw_die(line, "expected Date");
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSDate");
+    uint16_t seconds = sw_double_bits(p, value.w[0], 1);
+    return sw_objc_send(p, "NSDate", "dateWithTimeIntervalSinceReferenceDate:", cls, &seconds, 1);
+}
+
+static SwVal sw_calendar_member(SwiftParser *p, SwVal cal, const char *name, int line) {
+    if (strcmp(name, "isDate")) sw_die(line, "unsupported Calendar member '%s'", name);
+    sw_expect_sym(p, "(");
+    SwVal first = sw_expr(p, 1);
+    sw_expect_sym(p, ",");
+    sw_foundation_label(p, "inSameDayAs");
+    SwVal second = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t args[] = {sw_nsdate(p, first, line), sw_nsdate(p, second, line)};
+    uint16_t same = sw_objc_send(p, NULL, "isDate:inSameDayAsDate:", cal.w[0], args, 2);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return (SwVal){.type = SW_TYPE_BOOL, .n = 1, .w = {sw_actor_norm(same, 1, true)}};
+}
+
 static SwVal sw_home_directory(SwiftParser *p, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "NSHomeDirectory requires native macOS");

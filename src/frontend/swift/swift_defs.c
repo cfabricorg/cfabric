@@ -2387,6 +2387,10 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                 sw_expect_sym(p, ".");
                 defaults->default_int[nparams] = sw_actor_default_index(p, ptypes[nparams], p->lex.t);
                 sw_next(&p->lex);
+            } else if (defaults && !is_inout && param.kind == SW_T_CALENDAR) {
+                if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "Calendar")) sw_next(&p->lex);
+                sw_expect_sym(p, ".");
+                sw_expect_word(p, "current");
             } else if (defaults && !is_inout && param.kind == SW_T_URL && p->imports_foundation) {
                 sw_expect_word(p, "URL");
                 defaults->default_int[nparams] = p->lex.pos;

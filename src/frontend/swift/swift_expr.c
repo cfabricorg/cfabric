@@ -3076,6 +3076,12 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_foundation_new(p, SW_T_PROCESS, line);
         if (p->imports_foundation && !strcmp(tok.text, "Pipe") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_PIPE, line);
+        if (p->imports_foundation && !strcmp(tok.text, "Calendar") && !sw_find_var(p, tok.text)) {
+            sw_expect_sym(p, ".");
+            if (strcmp(p->lex.t.text, "current")) sw_die(line, "expected Calendar.current");
+            sw_next(&p->lex);
+            return sw_current_calendar(p, line);
+        }
         if (p->imports_foundation && !strcmp(tok.text, "Date") && !sw_find_var(p, "Date"))
             return sw_date_init(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "NSNull") && sw_accept_sym(p, "(")) {
@@ -4085,6 +4091,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_HANDLE) {
             v = sw_handle_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_CALENDAR) {
+            v = sw_calendar_member(p, v, field, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_DATE) {
