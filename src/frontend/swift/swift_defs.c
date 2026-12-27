@@ -3043,8 +3043,8 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_expect_word(p, "now");
         inferred = sw_type_intern(p, SW_T_INSTANT, 0, 0);
     } else if (!ac && p->imports_foundation && p->lex.t.kind == SW_ID &&
-               !strcmp(p->lex.t.text, "NSLock")) {
-        inferred = sw_type_intern(p, SW_T_LOCK, 0, 0);
+               (!strcmp(p->lex.t.text, "NSLock") || !strcmp(p->lex.t.text, "NSRecursiveLock"))) {
+        inferred = sw_named_type(p, p->lex.t.text);
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");

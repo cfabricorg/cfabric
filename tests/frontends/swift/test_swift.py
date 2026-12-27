@@ -1827,6 +1827,29 @@ print(Storage().read(), item.users)
     assert r.returncode == 0 and r.stdout == "1 7\n", (r.stdout, r.stderr)
 
 
+def check_recursive_access():
+    if sys.platform != "darwin":
+        return
+    source = """import Foundation
+final class Storage {
+    final class Access {
+        let lock = NSRecursiveLock()
+        var users = 0
+    }
+}
+let a = Storage.Access()
+let b: NSRecursiveLock = a.lock
+b.lock()
+let acquired = a.lock.try()
+if acquired { b.unlock() }
+let count = b.withLock { a.users + 1 }
+b.unlock()
+print(acquired, count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 1\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4825,6 +4848,7 @@ def run_fast_tier(s2_cases):
     check_async_provider()
     check_forward_protocol()
     check_nested_class()
+    check_recursive_access()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

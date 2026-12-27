@@ -90,6 +90,12 @@ void sw_check_class_isolation(SwiftParser *p, SwClass *cd, int line) {
         sw_die(line, "access to @MainActor class '%s' requires main actor isolation", cd->name);
 }
 
+static uint16_t sw_make_lock(SwiftParser *p, int type, int line) {
+    if (!p->types[type].ref) return sw_alloc_words(p, 1, "NSLock", line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSRecursiveLock");
+    return sw_objc_send(p, "NSRecursiveLock", "new", cls, NULL, 0);
+}
+
 static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned nargs, int line) {
     sw_check_class_isolation(p, cd, line);
     SwFunc *init = cd->has_init ? &cd->init : NULL;
@@ -117,7 +123,7 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
             continue;
         }
         uint16_t initial;
-        if (kind == SW_T_LOCK) initial = sw_alloc_words(p, 1, "NSLock", line);
+        if (kind == SW_T_LOCK) initial = sw_make_lock(p, cd->fields[i].type, line);
         else if (kind == SW_T_USER_DEFAULTS || kind == SW_T_NOTIFICATION_CENTER)
             initial = sw_system_singleton(p, kind, line);
         else initial = sw_const(cd->defaults[i]);
@@ -1827,12 +1833,22 @@ SwVal sw_uuid_string(SwiftParser *p, SwVal uuid, int line) {
 
 /* A lock lives at a stable, zero-initialized address in the object arena.
  * Copies of the Swift reference continue to use the same Darwin lock. */
-static SwVal sw_lock_method(SwiftParser *p, uint16_t addr, const char *name, int line) {
+static uint16_t sw_lock_operation(SwiftParser *p, SwVal lock, const char *name, int line) {
+    int attempt = !strcmp(name, "try");
+    if (p->types[lock.type].ref) {
+        uint16_t value = sw_objc_send(p, NULL, attempt ? "tryLock" : name, lock.w[0], NULL, 0);
+        return attempt ? sw_actor_norm(value, 1, true) : value;
+    }
     CType ptr = {.base = TY_VOID, .ptr_depth = 1};
-    CType unit = {.base = TY_VOID};
+    const char *symbol = attempt ? "os_unfair_lock_trylock" :
+        !strcmp(name, "lock") ? "os_unfair_lock_lock" : "os_unfair_lock_unlock";
+    return sw_extern_call(p, symbol, (CType){.base = attempt ? TY_U8 : TY_VOID}, lock.w, 1, &ptr, line);
+}
+
+static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int line) {
     if (!strcmp(name, "withLock")) {
         sw_expect_sym(p, "{");
-        sw_extern_call(p, "os_unfair_lock_lock", unit, &addr, 1, &ptr, line);
+        sw_lock_operation(p, lock, "lock", line);
         unsigned saved = p->var_count;
         int breaks = p->break_depth;
         uint32_t labels[SW_MAX_BREAK];
@@ -1871,7 +1887,7 @@ static SwVal sw_lock_method(SwiftParser *p, uint16_t addr, const char *name, int
         p->var_count = saved;
         memcpy(p->break_labels, labels, breaks * sizeof(*labels));
         p->break_depth = breaks;
-        sw_extern_call(p, "os_unfair_lock_unlock", unit, &addr, 1, &ptr, line);
+        sw_lock_operation(p, lock, "unlock", line);
         result.lv_var = NULL;
         result.lv_mem = 0;
         return result;
@@ -1880,14 +1896,12 @@ static SwVal sw_lock_method(SwiftParser *p, uint16_t addr, const char *name, int
     sw_expect_sym(p, ")");
     if (!strcmp(name, "try")) {
         SwVal ok = {.type = SW_TYPE_BOOL, .n = 1};
-        ok.w[0] = sw_extern_call(p, "os_unfair_lock_trylock", (CType){.base = TY_U8},
-                                 &addr, 1, &ptr, line);
+        ok.w[0] = sw_lock_operation(p, lock, name, line);
         return ok;
     }
     if (strcmp(name, "lock") && strcmp(name, "unlock"))
         sw_die(line, "unsupported NSLock method '%s'", name);
-    sw_extern_call(p, !strcmp(name, "lock") ? "os_unfair_lock_lock" : "os_unfair_lock_unlock",
-                   unit, &addr, 1, &ptr, line);
+    sw_lock_operation(p, lock, name, line);
     return sw_void_value();
 }
 
@@ -2376,12 +2390,12 @@ SwVal sw_primary(SwiftParser *p) {
             return (SwVal){.type = sw_type_intern(p, SW_T_NSSTRING, 0, 0),
                            .n = 2, .w = {text.w[0], text.w[1]}};
         }
-        if (p->imports_foundation && !strcmp(tok.text, "NSLock") &&
+        if (p->imports_foundation && (!strcmp(tok.text, "NSLock") || !strcmp(tok.text, "NSRecursiveLock")) &&
             p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
-            SwVal lock = {.type = sw_type_intern(p, SW_T_LOCK, 0, 0), .n = 1};
-            lock.w[0] = sw_alloc_words(p, 1, "NSLock", line);
+            SwVal lock = {.type = sw_named_type(p, tok.text), .n = 1};
+            lock.w[0] = sw_make_lock(p, lock.type, line);
             return lock;
         }
         if (!strcmp(tok.text, "Double") && !sw_find_var(p, "Double") && sw_accept_sym(p, "(")) {
@@ -2986,7 +3000,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_LOCK) {
-            v = sw_lock_method(p, v.w[0], field, line);
+            v = sw_lock_method(p, v, field, line);
             continue;
         }
         if (sw_is_range(p, v.type) && !strcmp(field, "contains")) {
