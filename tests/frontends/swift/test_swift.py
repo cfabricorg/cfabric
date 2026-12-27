@@ -1367,6 +1367,24 @@ print(settings.enabled(), UserDefaults.standard.bool(forKey: "cfabric.missing.te
     assert r.returncode == 0 and r.stdout == "false false\n", (r.stdout, r.stderr)
 
 
+def check_forward_class_field():
+    source = """final class Holder {
+    let store: Store
+    var marker = 9
+    init(store: Store) { self.store = store }
+}
+struct Store {
+    let a: Int
+    let b: Int
+    let c: Int
+}
+let h = Holder(store: Store(a: 2, b: 3, c: 4))
+print(h.store.a, h.store.c, h.marker)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 4 9\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4338,6 +4356,7 @@ def run_fast_tier(s2_cases):
     check_authorization_status()
     check_main_actor_class()
     check_native_singletons()
+    check_forward_class_field()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

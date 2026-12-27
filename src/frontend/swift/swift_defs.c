@@ -2749,6 +2749,10 @@ static void sw_resolve_saved_fields(SwiftParser *p, int owner, SwField *fields, 
         p->lex.pos = sites[i].pos;
         p->lex.line = sites[i].line;
         p->lex.t = sites[i].t;
+        if (sw_is_class(p, owner) && sw_accept_sym(p, ":")) {
+            fields[i].type = sw_parse_type(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && sw_is_actor(p, owner)) {
             SwActor *ac = &p->actors[p->types[owner].ref];
             int type = sw_named_type(p, p->lex.t.text);
@@ -2809,6 +2813,14 @@ void sw_resolve_reference_fields(SwiftParser *p) {
     for (int i = 0; i < p->class_count; i++) {
         SwClass *cd = &p->classes[i];
         sw_resolve_saved_fields(p, cd->type_id, cd->fields, cd->deferred_fields, cd->nfields);
+        cd->total_nvals = 0;
+        for (int j = 0; j < cd->nfields; j++) {
+            int width = sw_type_nvals(p, cd->fields[j].type);
+            if (width > SW_MAX_WIRES - cd->total_nvals)
+                sw_die(cd->deferred_fields[j].t.line, "class '%s' exceeds the flattened field limit", cd->name);
+            cd->field_off[j] = cd->total_nvals;
+            cd->total_nvals += width;
+        }
     }
     for (int i = 0; i < p->actor_count; i++) {
         SwActor *ac = &p->actors[i];
@@ -2842,6 +2854,17 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
     int type = -1;
     SwSave annotation = {p->lex.pos, p->lex.line, p->lex.t};
     if (sw_accept_sym(p, ":")) {
+        if (cd && fi < SW_MAX_FIELDS && p->collecting_declarations && p->lex.t.kind == SW_ID &&
+            sw_named_type(p, p->lex.t.text) < 0 && strcmp(p->lex.t.text, "any")) {
+            SwLexer look = p->lex;
+            sw_next(&look);
+            if (look.t.kind == SW_ID || (look.t.kind == SW_SYM &&
+                (!strcmp(look.t.text, ";") || !strcmp(look.t.text, "}")))) {
+                cd->deferred_fields[fi] = annotation;
+                p->lex = look;
+                return SW_TYPE_INVALID;
+            }
+        }
         if (ac && p->lex.t.kind == SW_ID) {
             SwLexer look = p->lex;
             sw_next(&look);
@@ -3016,15 +3039,11 @@ void sw_class_def(SwiftParser *p) {
             }
             if (cd->nfields == SW_MAX_FIELDS)
                 sw_die(fline, "too many fields in class '%s'", cd->name);
-            int fn = cd->deferred_fields[cd->nfields].line ? 2 : sw_type_nvals(p, ftype);
-            if (fn > SW_MAX_WIRES || cd->total_nvals + fn > SW_MAX_WIRES)
-                sw_die(fline, "class '%s' exceeds the flattened field limit", cd->name);
             int fi = cd->nfields++;
             snprintf(cd->fields[fi].name, sizeof(cd->fields[fi].name), "%s", fname);
             cd->fields[fi].type = ftype;
             cd->fields[fi].is_let = is_let;
-            cd->field_off[fi] = cd->total_nvals;
-            cd->total_nvals += fn;
+            cd->deferred_fields[fi].t.line = fline;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "init")) {
             int iline = p->lex.t.line;
