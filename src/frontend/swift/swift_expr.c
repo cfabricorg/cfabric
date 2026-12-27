@@ -4097,6 +4097,16 @@ SwVal sw_primary(SwiftParser *p) {
         if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt32") || (p->imports_power &&
              (!strcmp(tok.text, "IOPMAssertionID") || !strcmp(tok.text, "IOPMAssertionLevel")))) &&
             sw_accept_sym(p, "(")) {
+            if (!strcmp(tok.text, "UInt8") && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "ascii")) {
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                SwToken ch = p->lex.t;
+                if (ch.kind != SW_STR || ch.interp || ch.value != 1 || (unsigned char)ch.text[0] > 127)
+                    sw_die(line, "UInt8(ascii:) requires one ASCII literal");
+                sw_next(&p->lex);
+                sw_expect_sym(p, ")");
+                return (SwVal){.type = sw_type_intern(p, SW_T_UINT8, 0, 0), .n = 1, .w = {sw_const(ch.text[0])}};
+            }
             int exact = p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "exactly");
             if (exact) {
                 sw_next(&p->lex);
