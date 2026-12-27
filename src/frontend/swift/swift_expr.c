@@ -6156,13 +6156,17 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
     int type = missing ? no.type : yes.type;
     if (type < 0) sw_die(line, "cannot infer ternary result type");
     int optional = missing || no.type == SW_TYPE_NIL;
-    int promote = optional && !sw_is_optional(p, type);
+    int wrap_yes = !missing && sw_is_optional(p, no.type) && p->types[no.type].inner == type;
+    int promote = wrap_yes || (optional && !sw_is_optional(p, type));
     int n = sw_type_nvals(p, type);
     if (n + promote > SW_MAX_WIRES) sw_die(line, "ternary result exceeds wire limit");
     if (missing) {
         for (int i = 0; i < n; i++) slots[i] = sw_new_slot(p->core);
     }
-    if (promote) sw_write_slot(present, sw_const(missing));
+    if (wrap_yes) {
+        sw_write_slot(present, no.w[0]);
+        for (int i = 0; i < n; i++) sw_write_slot(slots[i], no.w[i + 1]);
+    } else if (promote) sw_write_slot(present, sw_const(missing));
     if (!promote || missing) {
         no = sw_convert(p, no, type, line);
         for (int i = 0; i < n; i++) sw_write_slot(slots[i], no.w[i]);

@@ -8895,6 +8895,23 @@ print("   foo ".dropFirst(1).trimmingCharacters(in: .whitespaces))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_ternary_optional():
+    source = r"""func count(_ s: String) -> Int {
+    guard let n = s.isEmpty ? 1 : Int(s) else { return -1 }
+    return n
+}
+print(count(""))
+print(count("12"))
+print(count("no"))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n12\n-1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12292,6 +12309,7 @@ def run_fast_tier(s2_cases):
     check_array_flatmap()
     check_range_filter()
     check_trim_charset()
+    check_ternary_optional()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
