@@ -1568,6 +1568,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         if (!sw_accept_sym(p, ",")) break;
     }
     sw_expect_sym(p, ")");
+    /* Type-qualified static functions use the ordinary function ABI. */
+    int mailbox = sw_is_actor(p, p->type_scope) && !(defaults && strchr(defaults->name, '.'));
     int effects = 0;
     if (allow_effects && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "async")) {
         effects |= SW_ASYNC;
@@ -1582,14 +1584,14 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
     if (p->sig_has_result) ret_type = sw_parse_type(p);
     else if (effects) ret_type = sw_type_intern(p, SW_T_UNIT, 0, 0);
     if (effects) {
-        if (!sw_is_actor(p, p->type_scope) && sw_type_nvals(p, ret_type) >= SW_MAX_WIRES)
+        if (!mailbox && sw_type_nvals(p, ret_type) >= SW_MAX_WIRES)
             sw_die(line, "async or throwing return exceeds the wire limit");
         ret_type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, ret_type);
     }
     int flat = 0;
     /* Actor messages have no function ABI. Their wire counts are checked
      * when emitting the dispatcher and send sites after field layout. */
-    if (p->generic_decl < 0 && p->generic_type_decl < 0 && !sw_is_actor(p, p->type_scope)) {
+    if (p->generic_decl < 0 && p->generic_type_decl < 0 && !mailbox) {
         for (unsigned i = 0; i < nparams; i++)
             flat += sw_type_nvals(p, ptypes[i]);
         if (flat > MAX_CALL_ARGS) sw_die(line, "too many flattened parameters");
@@ -3067,6 +3069,27 @@ static int sw_actor_constructor_field(SwiftParser *p, SwActor *ac, int line, int
     return SW_TYPE_INVALID;
 }
 
+static void sw_declare_actor_static(SwiftParser *p, SwActor *ac) {
+    if (ac->nnested == SW_MAX_FIELDS) sw_die(p->lex.line, "too many nested actor members");
+    ac->nested[ac->nnested++] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
+    sw_static_member(p, ac->type_id, ac->name, 1);
+}
+
+void sw_emit_actor_members(SwiftParser *p, SwActor *ac) {
+    int outer = p->type_scope;
+    for (int j = 0; j < ac->nnested; j++) {
+        SwSave site = ac->nested[j];
+        p->type_scope = ac->type_id;
+        p->lex.pos = site.pos;
+        p->lex.line = site.line;
+        p->lex.t = site.t;
+        if (!strcmp(site.t.text, "static")) sw_static_member(p, ac->type_id, ac->name, 0);
+        else if (!strcmp(site.t.text, "class")) sw_class_functions(p);
+        else sw_struct_functions(p);
+    }
+    p->type_scope = outer;
+}
+
 void sw_actor_def(SwiftParser *p) {
     int line = p->lex.t.line;
     if (!(g_cf.cli_flags & CLI_VERILOG) &&
@@ -3113,7 +3136,13 @@ void sw_actor_def(SwiftParser *p) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated actor '%s'", ac->name);
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "static")) {
+            SwLexer start = p->lex;
             sw_next(&p->lex);
+            if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var"))) {
+                p->lex = start;
+                sw_declare_actor_static(p, ac);
+                continue;
+            }
             sw_expect_word(p, "let");
             SwToken member = p->lex.t;
             if (member.kind != SW_ID || strlen(member.text) >= 48)
@@ -3122,6 +3151,19 @@ void sw_actor_def(SwiftParser *p) {
                 if (!strcmp(ac->inst[i].static_name, member.text))
                     sw_die(member.line, "duplicate static constant '%s'", member.text);
             sw_next(&p->lex);
+            if (sw_static_let(p, ac->type_id, member.text))
+                sw_die(member.line, "duplicate static constant '%s'", member.text);
+            SwLexer look = p->lex;
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, ":")) {
+                sw_next(&look);
+                if (look.t.kind == SW_ID) sw_next(&look);
+            }
+            if (look.t.kind == SW_SYM && !strcmp(look.t.text, "=")) sw_next(&look);
+            if (look.t.kind != SW_ID || strcmp(look.t.text, ac->name)) {
+                p->lex = start;
+                sw_declare_actor_static(p, ac);
+                continue;
+            }
             if (sw_accept_sym(p, ":")) sw_expect_word(p, ac->name);
             sw_expect_sym(p, "=");
             sw_expect_word(p, ac->name);

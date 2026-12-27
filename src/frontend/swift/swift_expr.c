@@ -2331,8 +2331,14 @@ SwVal sw_primary(SwiftParser *p) {
             SwStruct *sd = sw_struct_find(p, tok.text);
             SwClass *cd = sw_class_find(p, tok.text);
             SwActor *actor = sw_actor_find(p, tok.text);
-            if (actor) return sw_actor_static(p, actor, line);
-            int owner = en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : -1;
+            if (actor) {
+                SwLexer look = p->lex;
+                sw_next(&look);
+                for (int i = 0; i < actor->ninstances; i++)
+                    if (actor->inst[i].static_name[0] && !strcmp(actor->inst[i].static_name, look.t.text))
+                        return sw_actor_static(p, actor, line);
+            }
+            int owner = actor ? actor->type_id : en ? en->type_id : sd ? sd->type_id : cd ? cd->type_id : -1;
             if (owner >= 0) {
                 sw_next(&p->lex);
                 int projected = sw_accept_sym(p, "$");

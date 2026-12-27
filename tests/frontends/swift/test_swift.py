@@ -1173,6 +1173,20 @@ print(a.count, b.count)
     assert r.returncode == 0 and r.stdout == "5 9\n", (r.stdout, r.stderr)
 
 
+def check_actor_static_members():
+    source = """actor Runtime {
+    static let shared = Runtime()
+    static let maximum = 3
+    static let prompt = "limit"
+    static func remaining(_ n: Int) -> Int { maximum - n }
+    func label() -> String { Runtime.prompt }
+}
+print(Runtime.remaining(1), Runtime.maximum, await Runtime.shared.label())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 3 limit\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4133,6 +4147,7 @@ def run_fast_tier(s2_cases):
     check_actor_overloads()
     check_actor_controls()
     check_actor_late_method()
+    check_actor_static_members()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -192,20 +192,9 @@ void swift_compile_pipeline(const char *source, const char *path) {
         sw_next(&p.lex);
     }
 
-    /* Actor declarations are skipped in pass 2a. Their nested types
-     * still need ordinary method cores, even without actor instances. */
-    for (int i = 0; i < p.actor_count; i++) {
-        SwActor *ac = &p.actors[i];
-        for (int j = 0; j < ac->nnested; j++) {
-            SwSave site = ac->nested[j];
-            p.type_scope = ac->type_id;
-            p.lex.pos = site.pos;
-            p.lex.line = site.line;
-            p.lex.t = site.t;
-            if (!strcmp(site.t.text, "class")) sw_class_functions(&p);
-            else sw_struct_functions(&p);
-        }
-    }
+    /* Actor declarations are skipped in pass 2a. */
+    for (int i = 0; i < p.actor_count; i++)
+        sw_emit_actor_members(&p, &p.actors[i]);
     p.type_scope = 0;
 
     /* Pass 2b: emit top-level statements into the main core, skipping all
