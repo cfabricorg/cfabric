@@ -1442,6 +1442,14 @@ int sw_parse_base_type(SwiftParser *p) {
             t = sw_type_intern(p, SW_T_SCALAR, 0, 0);
             resolved = 1;
         }
+        if (!resolved && !(g_cf.cli_flags & CLI_VERILOG) &&
+            (!strcmp(name, "UnsafePointer") || !strcmp(name, "UnsafeMutablePointer"))) {
+            sw_expect_sym(p, "<");
+            int pointee = sw_parse_type(p);
+            sw_expect_sym(p, ">");
+            t = sw_type_intern(p, SW_T_C_POINTER, !strcmp(name, "UnsafeMutablePointer"), pointee);
+            resolved = 1;
+        }
         if (!resolved && !strcmp(name, "ArraySlice")) {
             sw_expect_sym(p, "<");
             int elem = sw_parse_type(p);
@@ -1661,6 +1669,11 @@ void sw_type_display(SwiftParser *p, int t, char *out, size_t cap) {
     }
     else if (ty->kind == SW_T_JSON_DECODER) snprintf(out, cap, "JSONDecoder");
     else if (ty->kind == SW_T_JSON_ENCODER) snprintf(out, cap, "JSONEncoder");
+    else if (ty->kind == SW_T_C_POINTER) {
+        char inner[48];
+        sw_type_display(p, ty->inner, inner, sizeof(inner));
+        snprintf(out, cap, "Unsafe%sPointer<%s>", ty->ref ? "Mutable" : "", inner);
+    }
     else if (ty->kind == SW_T_RAW_POINTER) snprintf(out, cap, "%s", ty->ref ? "UnsafeMutableRawPointer" : "UnsafeRawPointer");
     else if (ty->kind == SW_T_OPAQUE_POINTER) snprintf(out, cap, "OpaquePointer");
     else if (ty->kind == SW_T_TIMER) snprintf(out, cap, "DispatchSourceTimer");

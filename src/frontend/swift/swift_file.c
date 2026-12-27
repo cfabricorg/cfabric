@@ -64,6 +64,72 @@ uint16_t sw_errno_address(SwiftParser *p, int line) {
     return sw_extern_call(p, "__error", pointer_type, NULL, 0, NULL, line);
 }
 
+static SwVal pointer_body(SwiftParser *p, uint16_t ptr, int type, int mutable, int line) {
+    sw_expect_sym(p, "{");
+    unsigned saved = p->var_count;
+    int rebound = sw_type_intern(p, SW_T_C_POINTER, mutable, type);
+    SwVal address = {.type = rebound, .n = 1, .w = {ptr}};
+    char param[48] = "$0";
+    if (p->lex.t.kind == SW_ID) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (look.t.kind == SW_ID && !strcmp(look.t.text, "in")) {
+            cf_str_copy(param, sizeof(param), p->lex.t.text);
+            p->lex = look;
+            sw_next(&p->lex);
+        }
+    }
+    sw_add_local(p, param, rebound, address, line);
+    SwVal result = sw_transform_body(p, SW_TYPE_INVALID, type, 0, line);
+    sw_expect_sym(p, "}");
+    p->var_count = saved;
+    result.lv_var = NULL;
+    result.lv_mem = 0;
+    return result;
+}
+
+SwVal sw_with_pointer(SwiftParser *p, int line) {
+    sw_expect_word(p, "to");
+    sw_expect_sym(p, ":");
+    SwVal input = sw_expr(p, 1);
+    if (input.type != SW_TYPE_INT && !sw_fixed_integer(p, input.type))
+        sw_die(line, "withUnsafePointer expects an integer");
+    sw_expect_sym(p, ")");
+    uint16_t ptr = sw_stack_buffer(p, 8);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, input.w[0], 0);
+    return pointer_body(p, ptr, input.type, 0, line);
+}
+
+SwVal sw_pointer_member(SwiftParser *p, SwVal value, const char *name, int line) {
+    SwType pointer = p->types[value.type];
+    if (!strcmp(name, "withMemoryRebound")) {
+        sw_expect_sym(p, "(");
+        sw_expect_word(p, "to");
+        sw_expect_sym(p, ":");
+        int type = sw_parse_type(p);
+        sw_expect_sym(p, ".");
+        sw_expect_word(p, "self");
+        sw_expect_sym(p, ",");
+        sw_expect_word(p, "capacity");
+        sw_expect_sym(p, ":");
+        uint16_t count = sw_int_wire(p, sw_expr(p, 1), "capacity", line);
+        require_valid(compare(CC_GE, count, sw_const(0)), line);
+        sw_expect_sym(p, ")");
+        return pointer_body(p, value.w[0], type, pointer.ref, line);
+    }
+    if (strcmp(name, "pointee")) sw_die(line, "unsupported pointer member '%s'", name);
+    int kind;
+    switch (p->types[pointer.inner].kind) {
+    case SW_T_INT: case SW_T_INT64: case SW_T_UINT64: kind = MEM_I64; break;
+    case SW_T_INT32: kind = MEM_I32; break;
+    case SW_T_UINT32: kind = MEM_U32; break;
+    case SW_T_UINT8: kind = MEM_U8; break;
+    default: sw_die(line, "unsupported native pointer element"); return sw_void_value();
+    }
+    uint16_t word = sw_node(OP_MEM_LD, 0, MEM_AUX(kind, 0), value.w[0], WIRE_NONE, WIRE_NONE, 0);
+    return (SwVal){.type = pointer.inner, .n = 1, .w = {word}};
+}
+
 int sw_posix_primary(SwiftParser *p, const char *name, SwVal *out, int line) {
 #if defined(__APPLE__)
     static const struct { const char *name; int value; } constants[] = {

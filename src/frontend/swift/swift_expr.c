@@ -4499,9 +4499,19 @@ SwVal sw_primary(SwiftParser *p) {
             if (!strcmp(tok.text, "Double") && sw_is_string(p, arg.type)) return sw_parse_double(p, arg, line);
             return sw_float_convert(p, arg, !strcmp(tok.text, "Float") ? SW_TYPE_FLOAT : SW_TYPE_DOUBLE, line);
         }
-        if ((!strcmp(tok.text, "OpaquePointer") || !strcmp(tok.text, "UnsafeRawPointer") ||
+        if (!strcmp(tok.text, "withUnsafePointer") && !(g_cf.cli_flags & CLI_VERILOG) &&
+            !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) return sw_with_pointer(p, line);
+        int typed_pointer = !strcmp(tok.text, "UnsafePointer") || !strcmp(tok.text, "UnsafeMutablePointer");
+        if ((typed_pointer || !strcmp(tok.text, "OpaquePointer") || !strcmp(tok.text, "UnsafeRawPointer") ||
              !strcmp(tok.text, "UnsafeMutableRawPointer")) && !(g_cf.cli_flags & CLI_VERILOG) &&
-            !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
+            !sw_find_var(p, tok.text) && sw_accept_sym(p, typed_pointer ? "<" : "(")) {
+            int type;
+            if (typed_pointer) {
+                int elem = sw_parse_type(p);
+                sw_expect_sym(p, ">");
+                sw_expect_sym(p, "(");
+                type = sw_type_intern(p, SW_T_C_POINTER, !strcmp(tok.text, "UnsafeMutablePointer"), elem);
+            } else type = sw_named_type(p, tok.text);
             if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "bitPattern"))
                 sw_die(line, "expected %s(bitPattern:)", tok.text);
             sw_next(&p->lex);
@@ -4509,7 +4519,6 @@ SwVal sw_primary(SwiftParser *p) {
             SwVal bits = sw_expr(p, 1);
             sw_expect_sym(p, ")");
             if (bits.type != SW_TYPE_INT) sw_die(line, "pointer bit pattern requires Int");
-            int type = sw_named_type(p, tok.text);
             uint16_t present = sw_compare(CC_NE, bits.w[0], sw_const(0));
             return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2,
                            .w = {present, bits.w[0]}};
@@ -6349,6 +6358,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_value_call_method(p, v.type, owner, method, v, line);
                 continue;
             }
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_C_POINTER) {
+            v = sw_pointer_member(p, v, field, line);
+            continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_HASHER) {
             v = sw_hasher_member(p, v, field, line);
