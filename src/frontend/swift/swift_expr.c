@@ -5252,8 +5252,10 @@ SwVal sw_unary(SwiftParser *p) {
     sw_nest_enter(p, nest_line);
     SwVal r;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
+        int suffix = p->lex.src[p->lex.pos];
         sw_next(&p->lex);
-        int mode = sw_accept_sym(p, "?") ? 1 : sw_accept_sym(p, "!") ? 2 : 3;
+        int mode = suffix == '?' && sw_accept_sym(p, "?") ? 1 :
+                   suffix == '!' && sw_accept_sym(p, "!") ? 2 : 3;
         int saved = p->try_mode;
         p->try_mode = mode;
         r = sw_unary(p);
@@ -5850,6 +5852,21 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
 static SwVal sw_expr_expected(SwiftParser *p, int minprec, int expected) {
     int nest_line = p->lex.t.line;
     sw_nest_enter(p, nest_line);
+    /* A leading plain try covers the full expression, including a
+     * short-circuit RHS. Parenthesized subexpressions keep their own scope. */
+    if (minprec == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "try")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (p->lex.src[p->lex.pos] != '?' && p->lex.src[p->lex.pos] != '!') {
+            int saved = p->try_mode;
+            p->lex = look;
+            p->try_mode = 3;
+            SwVal value = sw_expr_expected(p, minprec, expected);
+            p->try_mode = saved;
+            sw_nest_leave(p);
+            return value;
+        }
+    }
     if (minprec == 1 && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "if")) {
         sw_next(&p->lex);
         SwVal value = sw_ternary(p, (SwVal){.type = SW_TYPE_INVALID}, expected, nest_line);
