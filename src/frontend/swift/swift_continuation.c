@@ -778,7 +778,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
 /* A stream, its iterator and all continuation copies share a FIFO.
  * Only an empty open stream needs a semaphore. The reader owns that
  * semaphore until the producer detaches and signals it. */
-enum { FINISHED = 8, WAITER = 16, HEAD = 24, TAIL = 32, WEAK_TASK = 40 };
+enum { FINISHED = 8, WAITER = 16, HEAD = 24, TAIL = 32, WEAK_TASK = 40, STREAM_STATUS = 48 };
 
 int sw_stream_type(SwiftParser *p, int throwing, int member, int line) {
     sw_expect_sym(p, "<");
@@ -812,7 +812,7 @@ SwVal sw_make_stream(SwiftParser *p, int throwing, int line) {
     int types[] = {stream, sw_type_intern(p, SW_T_STREAM_WRITER, throwing, elem)};
     char labels[][48] = {"stream", "continuation"};
     int pair = sw_tuple_type(p, types, labels, 2, line);
-    uint16_t base = sw_alloc_words(p, 6, "AsyncStream", line);
+    uint16_t base = sw_alloc_words(p, 7, "AsyncStream", line);
     /* Tail points to the next empty link, initially the head itself. */
     store_word(base, TAIL, sw_node(OP_ADD, FLAG_PURE, 0, base, sw_const(HEAD), WIRE_NONE, 0));
     return (SwVal){.type = pair, .n = 2, .w = {base, base}};
@@ -880,12 +880,21 @@ static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
     sw_expect_sym(p, "(");
     int failed = finish && word(p, "throwing");
     SwVal value = {0};
+    uint16_t status = sw_const(RETURNED);
     if (failed) {
         if (!type.ref) sw_die(line, "cannot throw through AsyncStream");
         sw_expect_sym(p, ":");
-        expect(p, "CancellationError");
-        sw_expect_sym(p, "(");
-        sw_expect_sym(p, ")");
+        if (word(p, "CancellationError")) {
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            status = sw_const(SW_CANCELLED);
+        } else {
+            SwVal error = sw_expr(p, 1);
+            if (sw_is_optional(p, error.type)) {
+                if (!sw_is_error(p, p->types[error.type].inner)) sw_die(line, "expected Error?");
+                status = sw_node(OP_MUX, FLAG_PURE, 0, error.w[2], status, error.w[0], 0);
+            } else if (error.type != SW_TYPE_NIL) status = sw_error_status(p, error, line);
+        }
     } else if (!finish) {
         value = sw_convert(p, sw_expr(p, 1), type.inner, line);
     }
@@ -895,7 +904,8 @@ static SwVal stream_write(SwiftParser *p, SwVal v, const char *name, int line) {
     sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
     sw_node(OP_BRNZ, 0, 0, load_word(base, FINISHED), WIRE_NONE, WIRE_NONE, unlock);
     if (finish) {
-        store_word(base, FINISHED, sw_const(failed ? CANCELLED : RETURNED));
+        store_word(base, STREAM_STATUS, status);
+        store_word(base, FINISHED, sw_const(1));
         stream_set_weak(p, base, sw_const(0), line);
     } else {
         value = sw_copy_aggregate_field(p, value, type.inner, line);
@@ -966,7 +976,8 @@ SwVal sw_stream_next(SwiftParser *p, SwVal v, int line) {
     sw_extern_call(p, "os_unfair_lock_lock", unit, &base, 1, &ptr, line);
     sw_node(OP_BRZ, 0, 0, sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, load_word(base, WAITER), sem, WIRE_NONE, 0), WIRE_NONE, WIRE_NONE, lost);
     store_word(base, WAITER, zero);
-    store_word(base, FINISHED, sw_const(RETURNED));
+    store_word(base, STREAM_STATUS, sw_const(RETURNED));
+    store_word(base, FINISHED, sw_const(1));
     uint16_t slot = stream_task_slot(base);
     uint16_t task = sw_extern_call(p, "objc_loadWeakRetained", ptr, &slot, 1, &ptr, line);
     stream_set_weak(p, base, zero, line);
@@ -989,15 +1000,13 @@ SwVal sw_stream_next(SwiftParser *p, SwVal v, int line) {
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, end);
     /* A terminal error is delivered once, after all buffered elements. */
-    sw_write_slot(slots[0], sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, status,
-                                   sw_const(RETURNED), WIRE_NONE, 0));
-    store_word(base, FINISHED, sw_const(RETURNED));
+    sw_write_slot(slots[0], load_word(base, STREAM_STATUS));
+    store_word(base, STREAM_STATUS, sw_const(RETURNED));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, unlock);
     sw_extern_call(p, "os_unfair_lock_unlock", unit, &base, 1, &ptr, line);
     int optional = sw_type_intern(p, SW_T_OPTIONAL, 0, type.inner);
     int effects = SW_ASYNC | (type.ref ? SW_THROWS : 0);
     SwVal out = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, effects, optional), .n = n + 2};
     for (int i = 0; i < out.n; i++) out.w[i] = sw_read_slot(slots[i]);
-    if (type.ref) out.w[0] = sw_node(OP_MUX, FLAG_PURE, 0, sw_const(1), sw_const(SW_CANCELLED), out.w[0], 0);
     return sw_effect_result(p, out, p->try_mode, line);
 }
