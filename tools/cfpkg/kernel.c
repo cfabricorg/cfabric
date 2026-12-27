@@ -8373,12 +8373,10 @@ static int kernel_gen_images(const char *srcdir) {
             return -1;
         }
     }
-    /* 4. compressed objects with gcc.
-     * NOTE: cfabric compiles these TUs, but its object writer emits
-     * absolute R_X86_64_64 relocations against __sl_ static-local symbols
-     * (misc.o, ident_map_64.o), which the -pie compressed link rejects
-     * (DT_TEXTREL / unexpected .rela.dyn overlap).  Until that is fixed,
-     * compressed C stays on gcc. */
+    /* 4. compressed objects: C via cfabric, .S via gcc for now.  The
+     * earlier blocker (absolute R_X86_64_64 against __sl_ static locals,
+     * rejected by the -pie link) is fixed by not folding &sym+/-const
+     * to absolute materializations under -fPIE (CLI_PIC). */
     {
         static const char *const comp_cflags[] = {
             "-nostdinc", "-I./arch/x86/include", "-I./arch/x86/include/generated",
@@ -8403,13 +8401,24 @@ static int kernel_gen_images(const char *srcdir) {
         };
         static const char *const comp_objs_s[] = {"head_64", "piggy", "idt_handlers_64", "kernel_info"};
         char *argv[96];
+        char *cfabric_path = kernel_find_cfabric_path();
+        if (!cfabric_path) {
+            fprintf(stderr, "cfpkg kernel: cannot locate cfabric for compressed objects\n");
+            return -1;
+        }
         for (size_t v = 0; v < sizeof(comp_objs_c) / sizeof(comp_objs_c[0]); v++) {
             char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
             char define[CFPKG_PATH_MAX];
             snprintf(src, sizeof(src), "%s/%s.c", cdir, comp_objs_c[v]);
             snprintf(obj, sizeof(obj), "%s/%s.o", cdir, comp_objs_c[v]);
             int argc = 0;
-            argv[argc++] = "gcc";
+            argv[argc++] = cfabric_path;
+            argv[argc++] = "--arch=x64";
+            argv[argc++] = "--target=x86_64-linux";
+            argv[argc++] = "--grow-buffers";
+            argv[argc++] = "-D__GNUC__=14";
+            argv[argc++] = "-D__GNUC_MINOR__=2";
+            argv[argc++] = "-D__GNUC_PATCHLEVEL__=0";
             for (size_t i = 0; i < sizeof(comp_cflags) / sizeof(comp_cflags[0]); i++)
                 argv[argc++] = (char *)comp_cflags[i];
             char *san = sanitize_stem(comp_objs_c[v]);
@@ -8429,9 +8438,11 @@ static int kernel_gen_images(const char *srcdir) {
             argv[argc] = NULL;
             if (run_in_dir(argv, srcdir) != 0) {
                 fprintf(stderr, "cfpkg kernel: compiling %s failed\n", src);
+                free(cfabric_path);
                 return -1;
             }
         }
+        free(cfabric_path);
         for (size_t v = 0; v < sizeof(comp_objs_s) / sizeof(comp_objs_s[0]); v++) {
             char src[CFPKG_PATH_MAX], obj[CFPKG_PATH_MAX];
             char define[CFPKG_PATH_MAX];

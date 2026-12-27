@@ -4946,9 +4946,12 @@ static ExprVal synth_binary_op(uint16_t op, ExprVal lhs, ExprVal rhs) {
          * is the link-time address +/- const.  A RIP-relative lea plus
          * a runtime add/sub gives the wrong value when the code runs
          * at a different address than linked (early boot code such as
-         * __startup_64 computing _text - __START_KERNEL_map). */
+         * __startup_64 computing _text - __START_KERNEL_map).  Never
+         * under -fPIE/-fPIC: there the lea+add runtime value is the
+         * correct one, and ABS64 would create a text relocation the
+         * -pie link rejects (compressed/vdso-style objects). */
         if (cf_abi_arch() == ARCH_X64 && (g_cf.cli_flags & CLI_HOSTED_OBJ) &&
-            !(g_cf.cli_flags & CLI_SHARED) && esz >= 1 &&
+            !(g_cf.cli_flags & (CLI_SHARED | CLI_PIC)) && esz >= 1 &&
             (op == TOK_PLUS || ty_is_ptr_or_arr(lhs.type))) {
             uint16_t pw = ptr.wire;
             for (uint32_t steps = 0; pw != WIRE_NONE && pw < g_cf.node_count &&
