@@ -3,11 +3,9 @@
 Status as of the December 2026 session: a purely CFabric-compiled
 `allnoconfig` x86-64 bzImage (hybrid build, see below) boots all the way
 to `VFS: Unable to mount root fs` (the expected endpoint without an
-initrd) with a CFabric banner. With an initramfs, `/init` execs, runs,
-and powers off the machine (QEMU exits cleanly). Its
-`CFABRIC BOOT OK` print still does not reach the serial log — the
-console now opens (see below), so the loss is in the tty write path,
-the current open bug.
+initrd) with a CFabric banner. With an initramfs, `/init` execs and
+the kernel dies in exec teardown (`bad pmd` warning, then QEMU exits)
+before `/init` issues any write — the current open bug (see below).
 
 This document records how to build and boot, the bugs found and fixed
 along the way, and the debugging techniques that worked.
@@ -154,12 +152,15 @@ transparent-union parameters, and the asm encodings above.
 
 ## Open issues
 
-* `/init`'s console output is lost: `console_on_rootfs()` now opens
-  `/dev/console` successfully (after the `COUNT_ARGS` fix below made
-  `console_setup` copy `"ttyS"` into its buffer, so the 8250 console
-  matches the cmdline and registers), `/init` runs and powers off, but
-  its `printf` never reaches the serial log. Next step: trace the tty
-  write path (`tty_write` -> ldisc -> `uart_write`) for the CF build.
+* `/init` dies during exec teardown before issuing any write syscall:
+  the serial log ends with a `bad pmd` warning from the page-table walk
+  and QEMU exits (triple fault / reboot with `-no-reboot`). No
+  `__x64_sys_write`, `tty_write` or `uart_write` breakpoint ever hits
+  from userspace, so the loss is in exec's mm teardown
+  (`exec_mmap`/`unmap`/`follow_pmd` area as compiled by CF), not in the
+  tty write path. (`console_on_rootfs()` itself now succeeds after the
+  `COUNT_ARGS` fix below made `console_setup` copy `"ttyS"` into its
+  buffer, so the 8250 console matches the cmdline and registers.)
 * (Fixed) `COUNT_ARGS()` with an empty pack returned 1: the preprocessor
   collected a phantom empty argument for `()` invocations of pure-pack
   macros, so the pack never looked empty, the `, ##X` comma was never

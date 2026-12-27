@@ -624,8 +624,9 @@ All notable changes to CFabric are recorded here. The format follows
 - **x86-64 Linux kernel bring-up** (see [docs/linux-kernel-boot.md](docs/linux-kernel-boot.md)):
   a purely CFabric-compiled `allnoconfig` bzImage now boots through all
   initcalls to the expected `VFS: Unable to mount root fs` panic; with
-  an initramfs, `/init` execs, runs and powers off (its print is still
-  lost in the tty write path — the current open issue). Fixes along the way:
+  an initramfs, `/init` execs and the kernel dies in exec teardown
+  (`bad pmd` warning before any userspace write — the current open
+  issue). Fixes along the way:
   PC32 asm branch/call relocs carrying the −4 addend; `_Generic`
   controlling-expression rollback of the full synth state (stale
   `s_var_wire` aliased discarded node ids); `__aligned(N)` no longer
