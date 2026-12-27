@@ -1092,6 +1092,11 @@ int sw_parse_base_type(SwiftParser *p) {
                 sw_die(aline, "unexpected associated type access");
             }
         }
+        if (!resolved && !strcmp(name, "Self") &&
+            (sw_is_enum(p, p->type_scope) || sw_is_struct(p, p->type_scope))) {
+            t = p->type_scope;
+            resolved = 1;
+        }
         if (!resolved) sw_qualify_type(p, name, sizeof(name));
         if (!resolved && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
             SwActor *actor = sw_actor_find(p, name);

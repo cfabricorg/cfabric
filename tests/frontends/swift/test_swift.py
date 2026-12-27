@@ -2917,6 +2917,25 @@ print(Factory().kind.name, Options().kind.name)
     assert r.returncode == 0 and r.stdout == "hello hello\n", (r.stdout, r.stderr)
 
 
+def check_value_self():
+    source = r"""enum Mode: String {
+    case automatic, manual
+    var resolved: Self {
+        guard self == .automatic else { return self }
+        return .manual
+    }
+}
+struct Number {
+    let n: Int
+    func changed(_ other: Self) -> Self { return other }
+}
+print(Mode.automatic.resolved.rawValue, Mode.manual.resolved.rawValue)
+print(Number(n: 1).changed(Number(n: 2)).n)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "manual manual\n2\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5984,6 +6003,7 @@ def run_fast_tier(s2_cases):
     check_explicit_cases()
     check_mixed_actor()
     check_qualified_default()
+    check_value_self()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
