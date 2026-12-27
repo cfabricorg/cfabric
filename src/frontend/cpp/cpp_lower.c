@@ -10883,6 +10883,8 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
             r.size_expr = NULL;
         }
     }
+    if (r.dt_expr && sb && r.template_param < 0)
+        r.dt_expr = clone_expr(r.dt_expr, sb);
     return r;
 }
 
