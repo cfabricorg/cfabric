@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `ContentRedactor.swift:18` needs Foundation's `NSRegularExpression`. |
+| MaiCore | 147 | `MessagePinning.swift:6` requires `extension Array where Element: PinnableMessage`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -57,7 +57,11 @@ at an unsupported module import. The 395 Swift files alone occupy 4.91 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
-Three MaiCore files compiled in isolation. The comparison suite checks
+Four MaiCore files compiled in isolation. On macOS, the comparison suite
+runs the complete `AgentExecutionScope.swift` and verifies the default
+working directory, a temporary task-local override and its restoration.
+The Swift reference build needs the Swift macro server for `@TaskLocal`.
+The suite also checks
 `ListIndex.swift` and the complete `ProviderPolicyError.swift` against Swift.
 The provider cases exercise optional fields, billing detection and joined
 messages longer than the default string buffer.
@@ -73,11 +77,20 @@ getters even when the extension precedes the actor. Compiling just
 `AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
-CFabric collects top-level declarations and extensions across all 147
-files, resolves reference fields and checks protocol names. It now stops
-during struct resolution at the stored regular expression in
-`ContentRedactor.Rule`. Many signatures and bodies still await compilation.
-No MaiCore object is produced.
+CFabric collects top-level declarations across all 147 files and lays out
+the stored fields in `AgentRuntime.RunState`. It stops during constrained
+extension resolution. CFabric can register methods on a specific element
+type such as `Array where Element == ContentPart`. The extension in
+`MessagePinning.swift` needs specialization for every conforming type,
+a computed property, key-path filtering and mutation by `Element.ID`.
+Many signatures and bodies still await compilation. No MaiCore object is
+produced.
+
+The comparison suite exercises the original `Optional<TokenUsage>` merge
+methods with the stored fields, initializer and estimate factory from
+`AgentModels.swift`. On macOS it also checks the original
+`ContentRedactor.Rule` initializer with literal, regex and invalid inputs.
+Matching and replacing text through the full redactor remain unsupported.
 
 The native macOS subset allocates `NSObject` subclasses and registers
 URLSession delegate conformances with the Objective-C runtime. Tests
@@ -105,8 +118,9 @@ through `URLSession.shared` and cancel them without starting requests.
 
 The configuration record occupies 209 words. A 210-word regression test
 checks copies, mutation, free function arguments, generic methods and
-protocol dispatch. The 262-word `AgentSupervisor.Entry` now fits the
-320-word limit. A separate 288-word test passes the record to a function.
+protocol dispatch. The 698-word `AgentRuntime.RunState` fits the
+768-word limit. A 700-word regression checks copies, mutation and indirect
+arguments. Adding an optional tag to a 768-word record exceeds the limit.
 The initializer for `AgentChat` requires indirect arguments even when no
 single parameter exceeds the call limit.
 Separate tests exercise nested Float arrays, concrete Result cases,
@@ -269,11 +283,9 @@ union of current, renamed and legacy tool names against Apple Swift.
    string literals, description, JSON bytes, dictionary lookup, set
    membership, capability masks and empty defaults. Guarded failable struct
    initializers can delegate to another initializer. General branching and
-   failable enum initializers remain incomplete. The computed static getter in
-   `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
-   on optional chaining in `current?.workingDirectory` at line 17.
+   failable enum initializers remain incomplete.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
-   allow 1,024 interned types, 512 structs, 256 enums, 64 classes,
+   allow 2,048 interned types, 512 structs, 256 enums, 64 classes,
    64 protocols, 32 actor types and
    1,024 free or static functions per unit. MaiCore alone has over 250 struct
    declarations in the source before conditional compilation. The REPL
@@ -288,7 +300,9 @@ union of current, renamed and legacy tool names against Apple Swift.
    extracting the last component or parent. The `[URL: String]` and
    `Set<URL>` fields in `AgentInstructionsContext` now parse, including
    their empty defaults. Mutable local sets and isolated set fields support
-   insertion and removal. MaiCore still needs relative paths, `standardizedFileURL`, `FileManager` and JSON decoding.
+   insertion and removal. Native macOS supports `FileManager.default`,
+   `fileExists(atPath:)` and `currentDirectoryPath`. MaiCore still needs
+   relative paths, `standardizedFileURL`, directory creation and JSON decoding.
    CFabric accepts the throwing actor initializer signature and the
    `deinit` block that closes the log at dispatcher shutdown. The full
    body still depends on `FileManager` and other Foundation types.

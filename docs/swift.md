@@ -265,7 +265,7 @@ The importer does not bind arbitrary C functions.
 
 ## Value structs and JSON on macOS
 
-Concrete structs can contain up to 64 stored fields within the 320-word
+Concrete structs can contain up to 64 stored fields within the 768-word
 flattened value limit and up to 32 instance methods including getters. An explicit initializer accepts named parameters and
 a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
@@ -274,7 +274,11 @@ calls with supported arguments. Typed fields and initializer parameters can also
 to a payload-free enum case such as `status: Status = .active`. Omitted
 constructor arguments create fresh instances. Initializer defaults also
 support `.init()`, `UUID().uuidString`, literal UTF-8 Data and enum cases
-with one numeric, Boolean or empty collection payload.
+with a single numeric, Boolean, string or collection literal payload.
+Nested cases such as `.object(["type": .string("object")])` are evaluated
+when the argument is omitted. Methods can default an array parameter
+to a type-qualified static constant. Native macOS also supports
+noncapturing closure defaults with explicit parameter names.
 Concrete structs conforming to `ExpressibleByStringLiteral` can implement
 `init(stringLiteral: String)` to convert a plain string literal in a typed
 binding, a static constant or a function argument. Interpolated strings and
@@ -285,7 +289,18 @@ and supply a nonfailable `init(rawValue:)`. Default JSON encoding for
 these wrappers emits the raw value. A `CustomStringConvertible`
 struct can supply a computed `description: String` for printing and
 interpolation. `Hashable` structs support equality and linear collection
-lookup. General hashing APIs are unsupported.
+lookup. A custom `==` and `hash(into:)` can select an identifier and
+ignore stored callback fields. `Hasher.combine` accepts String, Int and
+Bool. `finalize()` returns a CFabric-specific hash. Hash values differ
+from Swift's randomized implementation.
+
+Concrete extensions such as `extension Optional where Wrapped == Int`
+and `extension Array where Element == Part` support instance methods,
+including private helpers and file-scoped methods. Protocol constraints
+on these built-in types remain unsupported. Generic struct methods and
+their constrained extensions can use labeled defaults, throwing calls
+and nonmutating methods with `inout` arguments. The compiler checks
+the supported `inout` types after substituting generic parameters.
 
 A concrete `OptionSet` struct stores one `rawValue` of type `Int`, `UInt` or
 `UInt64` and supplies `init(rawValue:)`. Typed bindings and explicit struct
@@ -479,7 +494,9 @@ or Boolean literal default. `Scope.$current.withValue(value) { expression }`
 binds the property for nested calls and restores its previous value on
 exit, including when a throwing call propagates cancellation. Async calls
 execute inline. The implementation uses one binding per
-key and does not support concurrent tasks or programs with actors.
+key. Actor instances can read immutable defaults. Dynamic bindings
+require inline execution without actor instances. Uninstantiated actor
+declarations can coexist with bindings.
 
 ## Async functions and checked continuations
 
@@ -562,12 +579,18 @@ A `Pipe` can connect process streams to `FileHandle` endpoints. Reading
 and timer sources support creation, timer resume and cancellation. Timer
 scheduling and event delivery are unsupported.
 
+On native macOS, `FileManager.default` supports `fileExists(atPath:)`
+and `currentDirectoryPath`. `NSRegularExpression` supports throwing
+construction, case-insensitive options, `escapedPattern(for:)`,
+`pattern` and `numberOfCaptureGroups`. Match enumeration remains
+unsupported.
+
 On native macOS, `FileHandle(forWritingTo:)` opens an existing file without
 truncating it. Use `try handle.seekToEnd()` before appending. The standard
 handles are available through `standardInput`, `standardOutput` and
 `standardError`. Both `try handle.write(contentsOf: data)` and
-`handle.write(data)` accept immutable `Data` from `Data(text.utf8)` or
-`JSONEncoder().encode`. A write is bounded to 1,024 bytes. The unlabeled
+`handle.write(data)` accept `Data` from `Data(text.utf8)` or
+`JSONEncoder().encode`. Mutable buffers support `Data()` and `append`. A write is bounded to 1,024 bytes. The unlabeled
 write traps on failure. Throwing operations use the frontend's existing
 success flag and support `try?` without a Foundation error object.
 Use `try handle.close()` explicitly. Aliases share the descriptor and its
@@ -942,7 +965,11 @@ S2 additions:
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
   `String.Index` is distinct from Int. The start and end indices,
   `index(after:)`, `index(before:)`, character subscripts and range
-  slices use scalar boundaries. Convert a slice with `String(slice)`.
+  slices use scalar boundaries. `String` and `Substring` support
+  `dropFirst` and `dropLast` with an optional nonnegative count. They
+  return a `Substring` and stop at the empty slice. Counts use Unicode
+  scalars, so combined graphemes can differ from Swift. Convert a slice
+  with `String(slice)`.
   `Array(text.unicodeScalars)[...]` snapshots UTF-8 once. Copies of the
   resulting `ArraySlice<Unicode.Scalar>` advance independently through
   `dropFirst()` and `popFirst()`. Scalar values expose `value` as `UInt32`.
@@ -1150,7 +1177,7 @@ S2 additions:
   space-separated. Nested struct values use CFabric's canonical `Point(...)`
   spelling without Swift's module-qualified reflection prefix.
 
-Flattened values including optional tags are limited to 320 words. Concrete
+Flattened values including optional tags are limited to 768 words. Concrete
 structs allow 64 fields and enums allow 64 cases. Native struct and enum
 methods pass individual receivers or arguments wider than 127 words by
 address and copy them into private callee slots. This also applies to
