@@ -1,7 +1,7 @@
 # s390x target (IBM z/Architecture)
 
 CFabric emits big-endian LP64 s390x objects and executable images. The
-integer backend and the z/OS calling convention are experimental.
+backend and the z/OS calling convention are experimental.
 
 | Target | Object output | Linked image |
 | :--- | :--- | :--- |
@@ -52,10 +52,18 @@ preserves `%r6` across calls.
   `160(%r15)`, after the caller-provided save area. A dynamic allocation
   (`__builtin_alloca`) leaves space below it for both the save area and
   outgoing arguments.
-* `%r2` result.
-* The function saves `%r2`-`%r6` in the last 40 bytes of the caller's save
-  area, immediately below the incoming stack arguments. CFabric's integer
-  `va_list` is a pointer into this sequence of 8-byte slots.
+* Integer results use `%r2`. Scalar floating-point arguments use `%f0`,
+  `%f2`, `%f4` and `%f6`. The return register is `%f0`.
+* Linux variadic calls use separate integer and floating-point counters.
+  Register homes begin at offsets 16 and 128 in the caller's save area.
+  Both classes share the stack overflow cursor.
+
+The backend emits binary floating-point instructions for scalar arithmetic,
+comparisons and conversions. Atomic read-modify-write operations use
+`CSY` or `CSG`. Byte and halfword updates preserve the surrounding bytes of
+the aligned word. The simulator covers register transfers and single-threaded
+atomic operations. It does not model general floating-point arithmetic or
+contention between processors.
 
 Every address is materialised through an 8-byte literal pool appended to the
 text using `LARL` and `LG`. `LARL` is resolved by the emitter once the pool position
@@ -168,9 +176,8 @@ interpreter. Native z/OS execution remains unverified.
 
 ## Not implemented yet
 
-* Floating point (f32/f64 arithmetic, conversions, `printf` of floats).
+* Standalone floating-point `printf` formatting.
 * SIMD/vector facility, 128-bit integers, inline assembly, TLS.
-* Atomic instructions including `CS`, `CSG` and `LAAG`.
 * Register allocation (spill-all only).
 * Linux dynamic linking (`PT_INTERP`, PLT/GOT and `__libc_start_main`).
   Use `-c` with a Linux s390x toolchain for libc.

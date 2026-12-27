@@ -19,7 +19,7 @@ Alpha, CRIS, HPPA, MicroBlaze, Nios2, SH4 and TriCore builds.
 | Xtensa | Xtensa LX6/LX7 | experimental |
 | PowerPC | **PPC32** | experimental - bare-metal, FP, object output, atomics (see [`ppc32-target.md`](ppc32-target.md)) |
 | MIPS | **MIPS32**, **PlayStation 1**, **Nintendo 64** | experimental - bare-metal, FP, object output, atomics (see [`mips32-target.md`](mips32-target.md)); the PS1 flavour is little-endian MIPS I and emits PS-X EXE (see [`ps1-target.md`](ps1-target.md)); the N64 flavour is big-endian MIPS III and emits a cartridge ROM (see [`n64-target.md`](n64-target.md)) |
-| s390x | **s390x (Linux and z/OS)** | experimental - ELF64 objects and linking for Linux and simulated z/OS, integer subset (see [`s390x-target.md`](s390x-target.md)) |
+| s390x | **s390x (Linux and z/OS)** | experimental - ELF64 objects and linking for Linux and simulated z/OS, scalar FP and integer atomics (see [`s390x-target.md`](s390x-target.md)) |
 | SPARC32 / SPARC64 | - | not started |
 | LoongArch | **LoongArch64** | [LA64 LP64D](loongarch64-target.md), QEMU virt images, standalone Linux executables and ELF64 objects |
 | OpenRISC | **OpenRISC 1000 (or1k)** | experimental - bare-metal, FP, object output, atomics (see [`or1k-target.md`](or1k-target.md)) |
@@ -143,14 +143,13 @@ Remaining:
 Done: integer emitter, spill-all framing, internal `r2`-`r6` calling
 convention, Linux static ELF64 image with a syscall `_start`, ET_REL object
 with `.rela.text`/`.rela.data`, literal-pool address materialisation,
-variadic `va_list` and big-endian ELF64 linking. Experimental z/OS images
+variadic `va_list`, scalar FP, integer atomics and big-endian ELF64 linking. Experimental z/OS images
 support a parameter-list entry point, IBM-1047 narrow literals and
 side-deck import binding under the simulator.
 
 Remaining:
-- [ ] Floating point (f32/f64 arithmetic, conversions, FP `printf`).
+- [ ] Standalone floating-point `printf` formatting.
 - [ ] SIMD/vector facility, 128-bit integers, inline assembly, TLS.
-- [ ] Atomics (`CS`/`CSG`, `LAAG`, ...).
 - [ ] Register allocation (the emitter is spill-all).
 - [ ] Dynamic linking (`PT_INTERP`, PLT/GOT, `__libc_start_main`); use `-c`.
 - [ ] Native z/OS GOFF, XPLINK, Language Environment startup and DLL loading.
