@@ -5035,12 +5035,21 @@ static int gen_shipped_copies(const char *srcdir) {
     return rc;
 }
 
+static char *kernel_find_cfabric_path(void);
+
 static int gen_vt_tables(const char *srcdir) {
-    /* consolemap_deftbl.c via conmakehash hostprog (tree source) */
+    /* consolemap_deftbl.c via conmakehash hostprog (tree source),
+     * built with cfabric itself (host executable for this host). */
     {
+        char *cfabric_path = kernel_find_cfabric_path();
+        if (!cfabric_path) {
+            fprintf(stderr, "cfpkg kernel: cannot locate cfabric for conmakehash\n");
+            return -1;
+        }
         char *argv[16];
         int argc = 0;
-        argv[argc++] = "gcc";
+        argv[argc++] = cfabric_path;
+        argv[argc++] = "--exe";
         argv[argc++] = "-O2";
         argv[argc++] = "-o";
         argv[argc++] = "drivers/tty/vt/conmakehash";
@@ -5048,8 +5057,10 @@ static int gen_vt_tables(const char *srcdir) {
         argv[argc] = NULL;
         if (run_in_dir(argv, srcdir) != 0) {
             fprintf(stderr, "cfpkg kernel: building conmakehash failed\n");
+            free(cfabric_path);
             return -1;
         }
+        free(cfabric_path);
         char *rargv[4];
         rargv[0] = "drivers/tty/vt/conmakehash";
         rargv[1] = "drivers/tty/vt/cp437.uni";
@@ -6873,6 +6884,187 @@ static int mksysmap_filtered(char type, const char *name) {
     return 0;
 }
 
+/* --- minimal ELF64 data-object writer (piggy / kernel_info) ---------
+ * These two compressed objects are pure data (an incbin blob plus a
+ * handful of symbols); emitting the ELF directly avoids assembling
+ * their generated .S with an external assembler. */
+
+static void buf_put_u16le(Buf *b, uint16_t v) {
+    unsigned char t[2] = {(unsigned char)v, (unsigned char)(v >> 8)};
+    buf_put(b, t, 2);
+}
+
+static void buf_put_u64le(Buf *b, uint64_t v) {
+    buf_put_u32le(b, (uint32_t)v);
+    buf_put_u32le(b, (uint32_t)(v >> 32));
+}
+
+static void buf_align(Buf *b, size_t a) {
+    while (b->len % a) {
+        unsigned char z = 0;
+        buf_put(b, &z, 1);
+    }
+}
+
+typedef struct {
+    const char *name;
+    const unsigned char *data;
+    size_t len;
+    uint64_t flags;
+} ElfObjSec;
+
+typedef struct {
+    const char *name;   /* NULL for the null symbol */
+    uint8_t bind;       /* 0 local, 1 global */
+    uint8_t type;       /* 0 notype */
+    uint16_t shndx;     /* 1-based section index, or 0xfff1 (SHN_ABS) */
+    uint64_t value;
+    uint64_t size;
+} ElfObjSym;
+
+/* One RELA entry against secs[0] (the .text section). */
+typedef struct {
+    uint32_t offset;    /* offset within secs[0] */
+    uint16_t sym;       /* symbol index */
+    uint8_t type;       /* R_X86_64_* */
+    int64_t addend;
+} ElfObjRela;
+
+/* syms[0] must be the null symbol; locals precede globals. */
+static int write_elf_data_object(const char *path, const ElfObjSec *secs, int nsecs,
+                                 const ElfObjSym *syms, int nsyms,
+                                 const ElfObjRela *relas, int nrelas) {
+    if (nsecs > 60 || nsyms > 120) {
+        fprintf(stderr, "cfpkg kernel: internal ELF object too large\n");
+        return -1;
+    }
+    Buf img = {0}, strtab = {0}, shstr = {0};
+    uint32_t sym_name_off[128] = {0};
+    uint64_t secoff[64] = {0};
+    buf_put(&strtab, "\0", 1);
+    for (int i = 1; i < nsyms; i++) {
+        if (!syms[i].name) continue;
+        sym_name_off[i] = (uint32_t)strtab.len;
+        buf_puts(&strtab, syms[i].name);
+        buf_put(&strtab, "\0", 1);
+    }
+    buf_put(&shstr, "\0", 1);
+    uint32_t sec_name_off[64] = {0};
+    for (int i = 0; i < nsecs; i++) {
+        sec_name_off[i] = (uint32_t)shstr.len;
+        buf_puts(&shstr, secs[i].name);
+        buf_put(&shstr, "\0", 1);
+    }
+    uint32_t symtab_name = (uint32_t)shstr.len;
+    buf_puts(&shstr, ".symtab");
+    buf_put(&shstr, "\0", 1);
+    uint32_t strtab_name = (uint32_t)shstr.len;
+    buf_puts(&shstr, ".strtab");
+    buf_put(&shstr, "\0", 1);
+    uint32_t shstr_name = (uint32_t)shstr.len;
+    buf_puts(&shstr, ".shstrtab");
+    buf_put(&shstr, "\0", 1);
+    uint32_t rela_name = 0;
+    if (nrelas > 0) {
+        rela_name = (uint32_t)shstr.len;
+        buf_puts(&shstr, ".rela");
+        buf_puts(&shstr, secs[0].name);
+        buf_put(&shstr, "\0", 1);
+    }
+
+    unsigned char hdr[64] = {0};
+    buf_put(&img, hdr, sizeof(hdr));
+    for (int i = 0; i < nsecs; i++) {
+        secoff[i] = img.len;
+        buf_put(&img, secs[i].data, secs[i].len);
+    }
+    buf_align(&img, 8);
+    uint64_t symtab_off = img.len;
+    uint32_t first_nonlocal = 0;
+    while (first_nonlocal < (uint32_t)nsyms && syms[first_nonlocal].bind == 0)
+        first_nonlocal++;
+    for (int i = 0; i < nsyms; i++) {
+        buf_put_u32le(&img, sym_name_off[i]);
+        unsigned char info = (unsigned char)((syms[i].bind << 4) | syms[i].type);
+        buf_put(&img, &info, 1);
+        unsigned char zero = 0;
+        buf_put(&img, &zero, 1);
+        buf_put_u16le(&img, syms[i].shndx);
+        buf_put_u64le(&img, syms[i].value);
+        buf_put_u64le(&img, syms[i].size);
+    }
+    uint64_t strtab_off = img.len;
+    buf_put(&img, strtab.data, strtab.len);
+    uint64_t shstr_off = img.len;
+    buf_put(&img, shstr.data, shstr.len);
+    buf_align(&img, 8);
+    uint64_t rela_off = 0;
+    if (nrelas > 0) {
+        rela_off = img.len;
+        for (int i = 0; i < nrelas; i++) {
+            buf_put_u64le(&img, relas[i].offset);
+            buf_put_u64le(&img, ((uint64_t)relas[i].sym << 32) | relas[i].type);
+            buf_put_u64le(&img, (uint64_t)relas[i].addend);
+        }
+        buf_align(&img, 8);
+    }
+    uint64_t shoff = img.len;
+    int nall = nsecs + 4 + (nrelas > 0 ? 1 : 0);
+    for (int s = 0; s < nall; s++) {
+        uint32_t nm = 0, typ = 0, link = 0, info = 0, align = 1, entsize = 0;
+        uint64_t flags = 0, addr = 0, off = 0, size = 0;
+        if (s >= 1 && s <= nsecs) {
+            nm = sec_name_off[s - 1];
+            typ = 1; /* PROGBITS */
+            flags = secs[s - 1].flags;
+            off = secoff[s - 1];
+            size = secs[s - 1].len;
+        } else if (s == nsecs + 1) {
+            nm = symtab_name; typ = 2; off = symtab_off;
+            size = (uint64_t)nsyms * 24;
+            link = (uint32_t)(nsecs + 2);
+            info = first_nonlocal; align = 8; entsize = 24;
+        } else if (s == nsecs + 2) {
+            nm = strtab_name; typ = 3; off = strtab_off; size = strtab.len;
+        } else if (s == nsecs + 3) {
+            nm = shstr_name; typ = 3; off = shstr_off; size = shstr.len;
+        } else if (s == nsecs + 4) {
+            nm = rela_name; typ = 4; flags = 0x40 /* SHF_INFO_LINK */;
+            off = rela_off; size = (uint64_t)nrelas * 24;
+            link = (uint32_t)(nsecs + 1); info = 1; align = 8; entsize = 24;
+        }
+        buf_put_u32le(&img, nm);
+        buf_put_u32le(&img, typ);
+        buf_put_u64le(&img, flags);
+        buf_put_u64le(&img, addr);
+        buf_put_u64le(&img, off);
+        buf_put_u64le(&img, size);
+        buf_put_u32le(&img, link);
+        buf_put_u32le(&img, info);
+        buf_put_u64le(&img, align);
+        buf_put_u64le(&img, entsize);
+    }
+    unsigned char *eh = img.data;
+    eh[0] = 0x7f; eh[1] = 'E'; eh[2] = 'L'; eh[3] = 'F';
+    eh[4] = 2; /* ELFCLASS64 */
+    eh[5] = 1; /* little endian */
+    eh[6] = 1; /* version */
+    elf_put_u32(eh + 16, 1);          /* ET_REL */
+    eh[18] = 62; eh[19] = 0;          /* EM_X86_64 */
+    elf_put_u32(eh + 20, 1);          /* version */
+    elf_put_u64(eh + 40, shoff);
+    eh[52] = 64; eh[53] = 0;          /* e_ehsize */
+    eh[58] = 64; eh[59] = 0;          /* e_shentsize */
+    eh[60] = (unsigned char)nall; eh[61] = 0;
+    eh[62] = (unsigned char)(nsecs + 3); eh[63] = 0;
+    int rc = write_whole(path, img.data, img.len);
+    free(img.data);
+    free(strtab.data);
+    free(shstr.data);
+    return rc;
+}
+
+
 static int kallsyms_generate(const char *elf_path, const char *out_s_path) {
     KSym *syms = NULL;
     size_t n_syms = 0, cap_syms = 0;
@@ -6985,27 +7177,18 @@ static int kallsyms_generate(const char *elf_path, const char *out_s_path) {
     /* syms are now in final order; seq fields were reassigned below */
 
     uint64_t relative_base = n_syms ? syms[0].addr : 0;
-    Buf out = {0};
-    char line[CFPKG_PATH_MAX + 512];
-    buf_puts(&out, "#include <asm/bitsperlong.h>\n");
-    buf_puts(&out, "#if BITS_PER_LONG == 64\n");
-    buf_puts(&out, "#define PTR .quad\n");
-    buf_puts(&out, "#define ALGN .balign 8\n");
-    buf_puts(&out, "#else\n");
-    buf_puts(&out, "#define PTR .long\n");
-    buf_puts(&out, "#define ALGN .balign 4\n");
-    buf_puts(&out, "#endif\n");
-    buf_puts(&out, "\t.section .rodata, \"a\"\n");
-    buf_puts(&out, ".globl kallsyms_num_syms\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_num_syms:\n");
-    snprintf(line, sizeof(line), "\t.long\t%zu\n\n", n_syms);
-    buf_puts(&out, line);
-
-    /* names with identity tokens: each byte is its own token */
-    buf_puts(&out, ".globl kallsyms_names\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_names:\n");
+    /* Emit the data tables as one .rodata blob in an ELF object,
+     * byte-identical to the former generated .S layout (8-byte
+     * alignment before each label). */
+    Buf data = {0};
+    uint64_t lab_num = 0, lab_names = 0, lab_markers = 0, lab_ttable = 0;
+    uint64_t lab_tindex = 0, lab_offsets = 0, lab_relbase = 0, lab_seqs = 0;
+    #define KSYM_ALIGN() buf_align(&data, 8)
+    KSYM_ALIGN();
+    lab_num = data.len;
+    buf_put_u32le(&data, (uint32_t)n_syms);
+    KSYM_ALIGN();
+    lab_names = data.len;
     size_t markers_cap = (n_syms + 255) / 256;
     uint32_t *markers = (uint32_t *)calloc(markers_cap ? markers_cap : 1, sizeof(uint32_t));
     if (!markers) exit(1);
@@ -7015,106 +7198,85 @@ static int kallsyms_generate(const char *elf_path, const char *out_s_path) {
         if ((i & 0xff) == 0) markers[i >> 8] = (uint32_t)off;
         size_t slen = strlen(syms[i].name) + 1; /* + type char */
         if (slen <= 0x7f) {
-            snprintf(line, sizeof(line), "\t.byte 0x%02zx", slen);
-            buf_puts(&out, line);
+            unsigned char b = (unsigned char)slen;
+            buf_put(&data, &b, 1);
             off += slen + 1;
         } else {
-            snprintf(line, sizeof(line), "\t.byte 0x%02zx, 0x%02zx",
-                     (slen & 0x7f) | 0x80, (slen >> 7) & 0x7f);
-            buf_puts(&out, line);
+            unsigned char b2[2] = {(unsigned char)((slen & 0x7f) | 0x80),
+                                   (unsigned char)((slen >> 7) & 0x7f)};
+            buf_put(&data, b2, 2);
             off += slen + 2;
         }
-        char first[2] = {syms[i].type, '\0'};
-        snprintf(line, sizeof(line), ", 0x%02x", (unsigned char)first[0]);
-        buf_puts(&out, line);
-        for (const char *p = syms[i].name; *p; p++) {
-            snprintf(line, sizeof(line), ", 0x%02x", (unsigned char)*p);
-            buf_puts(&out, line);
-        }
-        snprintf(line, sizeof(line), "\t/* %c%s */\n", syms[i].type, syms[i].name);
-        buf_puts(&out, line);
+        unsigned char tc = (unsigned char)syms[i].type;
+        buf_put(&data, &tc, 1);
+        buf_put(&data, syms[i].name, strlen(syms[i].name));
     }
-    buf_puts(&out, "\n.globl kallsyms_markers\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_markers:\n");
-    for (size_t i = 0; i < markers_cap; i++) {
-        snprintf(line, sizeof(line), "\t.long\t%u\n", markers[i]);
-        buf_puts(&out, line);
-    }
+    KSYM_ALIGN();
+    lab_markers = data.len;
+    for (size_t i = 0; i < markers_cap; i++) buf_put_u32le(&data, markers[i]);
     free(markers);
-    buf_puts(&out, "\n.globl kallsyms_token_table\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_token_table:\n");
+    KSYM_ALIGN();
+    lab_ttable = data.len;
     unsigned token_index[256];
     unsigned token_off = 0;
     for (int i = 0; i < 256; i++) {
         token_index[i] = token_off;
+        unsigned char e[2] = {(unsigned char)i, 0};
         if (i == 0) {
-            buf_puts(&out, "\t.asciz \"\"\n");
-        } else if (i == '"') {
-            buf_puts(&out, "\t.asciz \"\\\"\"\n");
-            token_off += 2;
-        } else if (i == '\\') {
-            buf_puts(&out, "\t.asciz \"\\\\\"\n");
-            token_off += 2;
-        } else if (i >= 32 && i < 127) {
-            char entry[16];
-            snprintf(entry, sizeof(entry), "\t.asciz \"%c\"\n", i);
-            buf_puts(&out, entry);
-            token_off += 2;
+            unsigned char z = 0;
+            buf_put(&data, &z, 1);
+            /* token_off intentionally not advanced (matches prior .S) */
         } else {
-            snprintf(line, sizeof(line), "\t.asciz \"\\%03o\"\n", i);
-            buf_puts(&out, line);
+            buf_put(&data, e, 2);
             token_off += 2;
         }
     }
-    buf_puts(&out, "\n.globl kallsyms_token_index\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_token_index:\n");
-    for (int i = 0; i < 256; i++) {
-        snprintf(line, sizeof(line), "\t.short\t%u\n", token_index[i]);
-        buf_puts(&out, line);
-    }
-    buf_puts(&out, "\n.globl kallsyms_offsets\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_offsets:\n");
+    KSYM_ALIGN();
+    lab_tindex = data.len;
+    for (int i = 0; i < 256; i++) buf_put_u16le(&data, (uint16_t)token_index[i]);
+    KSYM_ALIGN();
+    lab_offsets = data.len;
     for (size_t i = 0; i < n_syms; i++) {
         uint64_t offset = syms[i].addr - relative_base;
         if (syms[i].addr < relative_base || offset > 0xffffffffULL) {
             fprintf(stderr, "cfpkg kernel: kallsyms: %s out of relative range\n", syms[i].name);
             free(order);
-            free(out.data);
+            free(data.data);
             return -1;
         }
-        if (offset == 0)
-            snprintf(line, sizeof(line), "\t.long\t0\t/* %c%s */\n", syms[i].type, syms[i].name);
-        else
-            snprintf(line, sizeof(line), "\t.long\t0x%llx\t/* %c%s */\n",
-                     (unsigned long long)offset, syms[i].type, syms[i].name);
-        buf_puts(&out, line);
+        buf_put_u32le(&data, (uint32_t)offset);
     }
-    buf_puts(&out, "\n.globl kallsyms_relative_base\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_relative_base:\n");
-    if (text_sym <= relative_base)
-        snprintf(line, sizeof(line), "\tPTR\t_text + 0x%llx\n", (unsigned long long)(relative_base - text_sym));
-    else
-        snprintf(line, sizeof(line), "\tPTR\t_text - 0x%llx\n", (unsigned long long)(text_sym - relative_base));
-    buf_puts(&out, line);
-    buf_puts(&out, "\n.globl kallsyms_seqs_of_names\n");
-    buf_puts(&out, "\tALGN\n");
-    buf_puts(&out, "kallsyms_seqs_of_names:\n");
+    KSYM_ALIGN();
+    lab_relbase = data.len;
+    buf_put_u64le(&data, 0); /* _text +/- delta via reloc below */
+    KSYM_ALIGN();
+    lab_seqs = data.len;
     qsort(order, n_syms, sizeof(KSym *), cmp_ksym_name_order);
     for (size_t i = 0; i < n_syms; i++) {
-        snprintf(line, sizeof(line), "\t.byte 0x%02x, 0x%02x, 0x%02x\t/* %c%s */\n",
-                 (unsigned char)(order[i]->seq >> 16), (unsigned char)(order[i]->seq >> 8),
-                 (unsigned char)order[i]->seq, order[i]->type, order[i]->name);
-        buf_puts(&out, line);
+        unsigned char b3[3] = {(unsigned char)(order[i]->seq >> 16),
+                               (unsigned char)(order[i]->seq >> 8),
+                               (unsigned char)order[i]->seq};
+        buf_put(&data, b3, 3);
     }
-    buf_puts(&out, "\n");
     free(order);
-    int rc = write_whole(out_s_path, out.data, out.len);
-    free(out.data);
+    #undef KSYM_ALIGN
+    const ElfObjSec secs[] = {{".rodata", data.data, data.len, 2}};
+    ElfObjSym ksyms[12];
+    memset(ksyms, 0, sizeof(ksyms));
+    ksyms[1] = (ElfObjSym){"kallsyms_num_syms", 1, 0, 1, lab_num, 4};
+    ksyms[2] = (ElfObjSym){"kallsyms_names", 1, 0, 1, lab_names, 0};
+    ksyms[3] = (ElfObjSym){"kallsyms_markers", 1, 0, 1, lab_markers, 0};
+    ksyms[4] = (ElfObjSym){"kallsyms_token_table", 1, 0, 1, lab_ttable, 0};
+    ksyms[5] = (ElfObjSym){"kallsyms_token_index", 1, 0, 1, lab_tindex, 0};
+    ksyms[6] = (ElfObjSym){"kallsyms_offsets", 1, 0, 1, lab_offsets, 0};
+    ksyms[7] = (ElfObjSym){"kallsyms_relative_base", 1, 0, 1, lab_relbase, 8};
+    ksyms[8] = (ElfObjSym){"kallsyms_seqs_of_names", 1, 0, 1, lab_seqs, 0};
+    ksyms[9] = (ElfObjSym){"_text", 1, 0, 0, 0, 0};
+    ElfObjRela rela = {(uint32_t)lab_relbase, 9, 1 /* R_X86_64_64 */,
+                       text_sym <= relative_base ? (int64_t)(relative_base - text_sym)
+                                                 : -(int64_t)(text_sym - relative_base)};
+    int rc = write_elf_data_object(out_s_path, secs, 1, ksyms, 10, &rela, 1);
+    free(data.data);
     for (size_t i = 0; i < n_syms; i++) free((void *)syms[i].name);
     free(syms);
     return rc;
@@ -7182,33 +7344,13 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
                              "arch/x86/kernel/vmlinux.lds", NULL, 0) != 0)
         return 1;
     /* kallsyms passes */
-    char kallsyms_s[CFPKG_PATH_MAX];
     char kallsyms_o[CFPKG_PATH_MAX];
-    char dummy_s[CFPKG_PATH_MAX];
     char dummy_o[CFPKG_PATH_MAX];
-    snprintf(kallsyms_s, sizeof(kallsyms_s), "%s/.tmp_kallsyms.S", srcdir);
     snprintf(kallsyms_o, sizeof(kallsyms_o), "%s/.tmp_kallsyms.o", srcdir);
-    snprintf(dummy_s, sizeof(dummy_s), "%s/.tmp_kallsyms0.S", srcdir);
     snprintf(dummy_o, sizeof(dummy_o), "%s/.tmp_kallsyms0.o", srcdir);
     kern_phase_end();
     kern_phase_begin("kallsyms-passes");
-    if (kallsyms_generate(NULL, dummy_s) != 0) return 1;
-    {
-        char *argv[32];
-        int argc = 0;
-        argv[argc++] = "gcc";
-        for (size_t i = 0; i < X86_ASM_BASE_FLAGS_COUNT; i++)
-            argv[argc++] = (char *)g_x86_asm_base_flags[i];
-        argv[argc++] = "-c";
-        argv[argc++] = dummy_s;
-        argv[argc++] = "-o";
-        argv[argc++] = dummy_o;
-        argv[argc] = NULL;
-        if (run_in_dir(argv, srcdir) != 0) {
-            fprintf(stderr, "cfpkg kernel: assembling dummy kallsyms failed\n");
-            return 1;
-        }
-    }
+    if (kallsyms_generate(NULL, dummy_o) != 0) return 1;
     const char *current_kallsyms = dummy_o;
     char current_kallsyms_buf[CFPKG_PATH_MAX];
     snprintf(current_kallsyms_buf, sizeof(current_kallsyms_buf), "%s", dummy_o);
@@ -7242,23 +7384,7 @@ static int kernel_linux_link(const char *srcdir, const char *cfabric_path) {
             fprintf(stderr, "cfpkg kernel: temporary vmlinux link (pass %d) failed\n", pass);
             return 1;
         }
-        if (kallsyms_generate(out_elf, kallsyms_s) != 0) return 1;
-        {
-            char *as_argv[32];
-            int as_argc = 0;
-            as_argv[as_argc++] = "gcc";
-            for (size_t i = 0; i < X86_ASM_BASE_FLAGS_COUNT; i++)
-                as_argv[as_argc++] = (char *)g_x86_asm_base_flags[i];
-            as_argv[as_argc++] = "-c";
-            as_argv[as_argc++] = kallsyms_s;
-            as_argv[as_argc++] = "-o";
-            as_argv[as_argc++] = kallsyms_o;
-            as_argv[as_argc] = NULL;
-            if (run_in_dir(as_argv, srcdir) != 0) {
-                fprintf(stderr, "cfpkg kernel: assembling kallsyms failed\n");
-                return 1;
-            }
-        }
+        if (kallsyms_generate(out_elf, kallsyms_o) != 0) return 1;
         long size = file_size_of(kallsyms_o);
         snprintf(current_kallsyms_buf, sizeof(current_kallsyms_buf), "%s", kallsyms_o);
         current_kallsyms = current_kallsyms_buf;
@@ -8283,186 +8409,6 @@ static int gen_voffset(void) {
     }
     int rc = write_generated(g_srcdir, "arch/x86/boot/voffset.h", out.data, out.len);
     free(out.data);
-    return rc;
-}
-
-/* --- minimal ELF64 data-object writer (piggy / kernel_info) ---------
- * These two compressed objects are pure data (an incbin blob plus a
- * handful of symbols); emitting the ELF directly avoids assembling
- * their generated .S with an external assembler. */
-
-static void buf_put_u16le(Buf *b, uint16_t v) {
-    unsigned char t[2] = {(unsigned char)v, (unsigned char)(v >> 8)};
-    buf_put(b, t, 2);
-}
-
-static void buf_put_u64le(Buf *b, uint64_t v) {
-    buf_put_u32le(b, (uint32_t)v);
-    buf_put_u32le(b, (uint32_t)(v >> 32));
-}
-
-static void buf_align(Buf *b, size_t a) {
-    while (b->len % a) {
-        unsigned char z = 0;
-        buf_put(b, &z, 1);
-    }
-}
-
-typedef struct {
-    const char *name;
-    const unsigned char *data;
-    size_t len;
-    uint64_t flags;
-} ElfObjSec;
-
-typedef struct {
-    const char *name;   /* NULL for the null symbol */
-    uint8_t bind;       /* 0 local, 1 global */
-    uint8_t type;       /* 0 notype */
-    uint16_t shndx;     /* 1-based section index, or 0xfff1 (SHN_ABS) */
-    uint64_t value;
-    uint64_t size;
-} ElfObjSym;
-
-/* One RELA entry against secs[0] (the .text section). */
-typedef struct {
-    uint32_t offset;    /* offset within secs[0] */
-    uint16_t sym;       /* symbol index */
-    uint8_t type;       /* R_X86_64_* */
-    int64_t addend;
-} ElfObjRela;
-
-/* syms[0] must be the null symbol; locals precede globals. */
-static int write_elf_data_object(const char *path, const ElfObjSec *secs, int nsecs,
-                                 const ElfObjSym *syms, int nsyms,
-                                 const ElfObjRela *relas, int nrelas) {
-    if (nsecs > 60 || nsyms > 120) {
-        fprintf(stderr, "cfpkg kernel: internal ELF object too large\n");
-        return -1;
-    }
-    Buf img = {0}, strtab = {0}, shstr = {0};
-    uint32_t sym_name_off[128] = {0};
-    uint64_t secoff[64] = {0};
-    buf_put(&strtab, "\0", 1);
-    for (int i = 1; i < nsyms; i++) {
-        if (!syms[i].name) continue;
-        sym_name_off[i] = (uint32_t)strtab.len;
-        buf_puts(&strtab, syms[i].name);
-        buf_put(&strtab, "\0", 1);
-    }
-    buf_put(&shstr, "\0", 1);
-    uint32_t sec_name_off[64] = {0};
-    for (int i = 0; i < nsecs; i++) {
-        sec_name_off[i] = (uint32_t)shstr.len;
-        buf_puts(&shstr, secs[i].name);
-        buf_put(&shstr, "\0", 1);
-    }
-    uint32_t symtab_name = (uint32_t)shstr.len;
-    buf_puts(&shstr, ".symtab");
-    buf_put(&shstr, "\0", 1);
-    uint32_t strtab_name = (uint32_t)shstr.len;
-    buf_puts(&shstr, ".strtab");
-    buf_put(&shstr, "\0", 1);
-    uint32_t shstr_name = (uint32_t)shstr.len;
-    buf_puts(&shstr, ".shstrtab");
-    buf_put(&shstr, "\0", 1);
-    uint32_t rela_name = 0;
-    if (nrelas > 0) {
-        rela_name = (uint32_t)shstr.len;
-        buf_puts(&shstr, ".rela");
-        buf_puts(&shstr, secs[0].name);
-        buf_put(&shstr, "\0", 1);
-    }
-
-    unsigned char hdr[64] = {0};
-    buf_put(&img, hdr, sizeof(hdr));
-    for (int i = 0; i < nsecs; i++) {
-        secoff[i] = img.len;
-        buf_put(&img, secs[i].data, secs[i].len);
-    }
-    buf_align(&img, 8);
-    uint64_t symtab_off = img.len;
-    uint32_t first_nonlocal = 0;
-    while (first_nonlocal < (uint32_t)nsyms && syms[first_nonlocal].bind == 0)
-        first_nonlocal++;
-    for (int i = 0; i < nsyms; i++) {
-        buf_put_u32le(&img, sym_name_off[i]);
-        unsigned char info = (unsigned char)((syms[i].bind << 4) | syms[i].type);
-        buf_put(&img, &info, 1);
-        unsigned char zero = 0;
-        buf_put(&img, &zero, 1);
-        buf_put_u16le(&img, syms[i].shndx);
-        buf_put_u64le(&img, syms[i].value);
-        buf_put_u64le(&img, syms[i].size);
-    }
-    uint64_t strtab_off = img.len;
-    buf_put(&img, strtab.data, strtab.len);
-    uint64_t shstr_off = img.len;
-    buf_put(&img, shstr.data, shstr.len);
-    buf_align(&img, 8);
-    uint64_t rela_off = 0;
-    if (nrelas > 0) {
-        rela_off = img.len;
-        for (int i = 0; i < nrelas; i++) {
-            buf_put_u64le(&img, relas[i].offset);
-            buf_put_u64le(&img, ((uint64_t)relas[i].sym << 32) | relas[i].type);
-            buf_put_u64le(&img, (uint64_t)relas[i].addend);
-        }
-        buf_align(&img, 8);
-    }
-    uint64_t shoff = img.len;
-    int nall = nsecs + 4 + (nrelas > 0 ? 1 : 0);
-    for (int s = 0; s < nall; s++) {
-        uint32_t nm = 0, typ = 0, link = 0, info = 0, align = 1, entsize = 0;
-        uint64_t flags = 0, addr = 0, off = 0, size = 0;
-        if (s >= 1 && s <= nsecs) {
-            nm = sec_name_off[s - 1];
-            typ = 1; /* PROGBITS */
-            flags = secs[s - 1].flags;
-            off = secoff[s - 1];
-            size = secs[s - 1].len;
-        } else if (s == nsecs + 1) {
-            nm = symtab_name; typ = 2; off = symtab_off;
-            size = (uint64_t)nsyms * 24;
-            link = (uint32_t)(nsecs + 2);
-            info = first_nonlocal; align = 8; entsize = 24;
-        } else if (s == nsecs + 2) {
-            nm = strtab_name; typ = 3; off = strtab_off; size = strtab.len;
-        } else if (s == nsecs + 3) {
-            nm = shstr_name; typ = 3; off = shstr_off; size = shstr.len;
-        } else if (s == nsecs + 4) {
-            nm = rela_name; typ = 4; flags = 0x40 /* SHF_INFO_LINK */;
-            off = rela_off; size = (uint64_t)nrelas * 24;
-            link = (uint32_t)(nsecs + 1); info = 1; align = 8; entsize = 24;
-        }
-        buf_put_u32le(&img, nm);
-        buf_put_u32le(&img, typ);
-        buf_put_u64le(&img, flags);
-        buf_put_u64le(&img, addr);
-        buf_put_u64le(&img, off);
-        buf_put_u64le(&img, size);
-        buf_put_u32le(&img, link);
-        buf_put_u32le(&img, info);
-        buf_put_u64le(&img, align);
-        buf_put_u64le(&img, entsize);
-    }
-    unsigned char *eh = img.data;
-    eh[0] = 0x7f; eh[1] = 'E'; eh[2] = 'L'; eh[3] = 'F';
-    eh[4] = 2; /* ELFCLASS64 */
-    eh[5] = 1; /* little endian */
-    eh[6] = 1; /* version */
-    elf_put_u32(eh + 16, 1);          /* ET_REL */
-    eh[18] = 62; eh[19] = 0;          /* EM_X86_64 */
-    elf_put_u32(eh + 20, 1);          /* version */
-    elf_put_u64(eh + 40, shoff);
-    eh[52] = 64; eh[53] = 0;          /* e_ehsize */
-    eh[58] = 64; eh[59] = 0;          /* e_shentsize */
-    eh[60] = (unsigned char)nall; eh[61] = 0;
-    eh[62] = (unsigned char)(nsecs + 3); eh[63] = 0;
-    int rc = write_whole(path, img.data, img.len);
-    free(img.data);
-    free(strtab.data);
-    free(shstr.data);
     return rc;
 }
 

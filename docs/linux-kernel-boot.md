@@ -398,8 +398,9 @@ compressed vmlinux, setup.elf, kallsyms/final vmlinux), and gcc for
 `.S` assembly and the setup C objects. The compressed C objects are
 now compiled with cfabric (the `&sym±const` absolute fold is gated
 off under `-fPIE`, whose ABS64 relocs the `-pie` compressed link
-rejects), and `piggy.o`/`kernel_info.o`/`idt_handlers_64.o` are
-generated directly as ELF objects by cfpkg (no assembler). `-mregparm`
+rejects), `piggy.o`/`kernel_info.o`/`idt_handlers_64.o` and the
+kallsyms tables are generated directly as ELF objects by cfpkg, and
+the `conmakehash` hostprog is built with cfabric itself. `-mregparm`
 is implemented in the IA-32 backend; `-m16` (code16gcc) is parsed
 but refused by the emitter until operand/address-size prefix
 emission lands, which also blocks the setup C objects. Remaining

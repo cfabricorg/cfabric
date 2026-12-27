@@ -125,7 +125,7 @@ enum {
     VH_TERMIOS = 31, VH_RESOURCE, VH_SOCKET, VH_INET, VH_ARPA_INET, VH_UNIX, VH_IOCTL, VH_GRP,
     VH_NETDB, VH_NET_IF, VH_SIGSET, VH_POLL, VH_PTRACE, VH_UIO, VH_SHM, VH_XATTR, VH_MALLOC,
     VH_ATOMICS, VH_PTRAUTH, VH_ARM64_PTRACE, VH_SPAWN, VH_WIN_TIME_T, VH_MOUNT, VH_WAIT,
-    VH_COMPLEX, VH_CRT_EXTERNS, VH_PROCESS, VH_IO, VH_DIRENT, VH_FNMATCH, VH_GLOB, VH_COUNT
+    VH_COMPLEX, VH_CRT_EXTERNS, VH_PROCESS, VH_IO, VH_DIRENT, VH_FNMATCH, VH_GLOB, VH_SYSEXITS, VH_COUNT
 };
 static uint8_t  s_vhdr_seen[VH_COUNT]; /* prevent duplicate virtual header injection */
 static void     emit_extra_math_decls(void);
@@ -2060,6 +2060,28 @@ bool cf_pp_inject_virtual_header(CfStr hdr) {
     }
     if (cf_str_eq(hdr, CF_STR_LIT("memory.h")))
         return cf_pp_inject_virtual_header(CF_STR_LIT("string.h"));
+    if (cf_str_eq(hdr, CF_STR_LIT("sysexits.h"))) {
+        if (!s_vhdr_seen[VH_SYSEXITS]) {
+            s_vhdr_seen[VH_SYSEXITS] = 1;
+            DEFINE_MACRO("EX_OK", "0");
+            DEFINE_MACRO("EX_USAGE", "64");
+            DEFINE_MACRO("EX_DATAERR", "65");
+            DEFINE_MACRO("EX_NOINPUT", "66");
+            DEFINE_MACRO("EX_NOUSER", "67");
+            DEFINE_MACRO("EX_NOHOST", "68");
+            DEFINE_MACRO("EX_UNAVAILABLE", "69");
+            DEFINE_MACRO("EX_SOFTWARE", "70");
+            DEFINE_MACRO("EX_OSERR", "71");
+            DEFINE_MACRO("EX_OSFILE", "72");
+            DEFINE_MACRO("EX_CANTCREAT", "73");
+            DEFINE_MACRO("EX_IOERR", "74");
+            DEFINE_MACRO("EX_TEMPFAIL", "75");
+            DEFINE_MACRO("EX_PROTOCOL", "76");
+            DEFINE_MACRO("EX_NOPERM", "77");
+            DEFINE_MACRO("EX_CONFIG", "78");
+        }
+        return true;
+    }
     if (cf_str_eq(hdr, CF_STR_LIT("complex.h"))) {
         inject_complex_header();
         return true;
