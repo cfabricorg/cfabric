@@ -1527,7 +1527,7 @@ static void mpl_dynamic_program(MplProgram *p) {
     if (d.entry_test) mpl_add(&code, mpl_entry_link);
     if (d.runtime_regex) mpl_add(&code, mpl_runtime_regex);
     if (d.count_files) {
-        /* Inline Linux syscalls return -1 without setting errno. */
+        /* Inlined syscalls return -1 without setting errno. */
         mpl_add(&code, g_cf.inline_syscalls ? "#define MPL_INTERRUPTED 0\n" :
                 "#include <errno.h>\n#define MPL_INTERRUPTED (errno == EINTR)\n");
         mpl_add(&code, mpl_fd_reader);

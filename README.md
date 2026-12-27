@@ -125,6 +125,7 @@ packaging/vendoring and registry automation). Checked-in examples live in
 On Linux x86-64, AArch64, RV64 and s390x, the experimental
 [`--syscalls` flag](docs/linker.md#experimental-inline-syscalls) can make static
 binaries smaller by replacing selected libc calls with inline kernel calls.
+On macOS arm64 and x86-64, the same flag inlines selected BSD syscalls.
 Inlined calls do not set `errno`.
 
 ### Retro Mandelbrot Gallery

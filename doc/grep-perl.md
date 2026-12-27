@@ -641,10 +641,9 @@ two instruction sequences.
   libraries can still use the platform's vector registers. A libc routine
   such as `memchr` may have its own optimized implementation.
 * [`--syscalls`](../docs/linker.md#experimental-inline-syscalls) inlines
-  eligible direct calls on supported Linux targets. The macOS runs here
-  used libc. A descriptor-based reader can save buffering work on either
-  OS. On Linux the inline operations have different error handling,
-  including returning `-1` without setting `errno`.
+  eligible direct calls on supported Linux and macOS targets. The macOS
+  runs here used libc. On both systems, inlined file operations return
+  `-1` on error without setting `errno`.
 * [`--no-free`](../docs/linker.md#omitting-free-in-short-lived-programs)
   can save teardown work in a short-lived process. It also retains worker
   allocations and consumed queue messages. A bounded queue alone can no

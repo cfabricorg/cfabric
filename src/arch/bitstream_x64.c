@@ -1426,14 +1426,19 @@ static void emit_x64_call_bundle(const uint32_t *arg_nodes, uint32_t n_args, uin
         /* OP_EXTERN_CALL: SysV AMD64 variadic convention requires al = #xmm args */
         ExternFn *ef = &g_cf.externs[cn->imm];
         if (is_bm) cf_die(0, "extern call '%s' not available in --bare-metal mode", ef->name);
-        int nr = cf_linux_syscall_number(cn);
+        int nr = cf_syscall_number(cn);
         if (nr >= 0) {
             /* syscall clobbers rcx and r11. Argument four goes in r10. */
             if (n_args >= 4) x_mov_rr(X_R10, X_RCX);
+            if (cf_target_darwin()) nr |= 0x02000000; /* SYSCALL_CLASS_UNIX */
             x_mov_ri64(X_RAX, (uint64_t)nr);
             eb(0x0F); eb(0x05);
             if (cf_syscall_check_error(cn)) {
-                eb(0x48); eb(0x99); /* cqo */
+                if (cf_target_darwin()) {
+                    x_alu_rr(0x19, X_RDX, X_RDX); /* sbb rdx, rdx: -1 on carry */
+                } else {
+                    eb(0x48); eb(0x99); /* cqo */
+                }
                 x_alu_rr(0x09, X_RAX, X_RDX); /* or rax, rdx */
             }
         } else {

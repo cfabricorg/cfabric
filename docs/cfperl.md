@@ -376,7 +376,7 @@ the default build, `--syscalls`, [`--no-free`](linker.md#omitting-free-in-short-
 and both flags together. Add `--lines` to compare the same builds when
 printing matches, or `--numbers` to print numbered lines. All modes include
 ripgrep and bgrep when available.
-Only supported Linux targets inline syscalls.
+Supported Linux and macOS targets inline syscalls.
 With `--no-free`, CFPerl still joins workers but retains their arenas
 and line buffers until process exit.
 

@@ -9,10 +9,12 @@ CF = Path(__file__).resolve().parents[2] / "cfabric"
 
 # Load the target's write number and enter the kernel.
 WRITE = {
-    "x86_64": bytes.fromhex("b8 01 00 00 00 0f 05"),
-    "aarch64": bytes.fromhex("08 08 80 d2 01 00 00 d4"),
-    "riscv64": bytes.fromhex("93 08 00 04 73 00 00 00"),
-    "s390x": bytes.fromhex("a7 19 00 04 0a 00"),
+    "x86_64-linux": bytes.fromhex("b8 01 00 00 00 0f 05"),
+    "aarch64-linux": bytes.fromhex("08 08 80 d2 01 00 00 d4"),
+    "riscv64-linux": bytes.fromhex("93 08 00 04 73 00 00 00"),
+    "s390x-linux": bytes.fromhex("a7 19 00 04 0a 00"),
+    "x86_64-macos": bytes.fromhex("b8 04 00 00 02 0f 05"),
+    "aarch64-macos": bytes.fromhex("90 00 80 d2 01 10 00 d4"),
 }
 
 PROGRAM = r"""
@@ -69,28 +71,40 @@ def main():
             subprocess.run([CF, "--target=" + target, *flags, "-o", out, src], check=True)
             return out.read_bytes()
 
-        for arch, instruction in WRITE.items():
-            target = arch + "-linux"
+        host_arch = "aarch64" if platform.machine() == "arm64" else platform.machine()
+        host_os = "macos" if platform.system() == "Darwin" else platform.system().lower()
+        for target, instruction in WRITE.items():
+            arch, system = target.split("-")
+            prefix = b"\0_" if system == "macos" else b"\0"
             normal = build(target, FREE, "-c")
             retained = build(target, FREE, "--syscalls", "--no-free", "-c")
-            assert b"\0free\0" in normal and b"\0free\0" not in retained, target
-            assert b"\0malloc\0" in retained, target
+            assert prefix + b"free\0" in normal and prefix + b"free\0" not in retained, target
+            assert prefix + b"malloc\0" in retained, target
             before = build(target, PROGRAM + OTHER, "-c")
             after = build(target, PROGRAM + OTHER, "--syscalls", "-c")
             assert instruction in after and instruction not in before, target
             names = ("read write pread pwrite close dup fsync ftruncate lseek getpid getppid "
                      "getuid geteuid getgid getegid _exit _Exit")
             for name in names.split():
-                symbol = b"\0" + name.encode() + b"\0"
+                symbol = prefix + name.encode() + b"\0"
                 assert symbol in before and symbol not in after, (target, name)
-            assert b"\0exit\0" in after, target
+            assert prefix + b"exit\0" in after, target
+
+            if system == "macos":
+                mach = "extern unsigned mach_task_self(void); unsigned f(void) { return mach_task_self(); }"
+                assert b"\0_mach_task_self\0" in build(target, mach, "--syscalls", "-c")
+                # BSD reports errors with carry. Check both backends even on Linux.
+                error = "48 19 d2 48 09 d0" if arch == "x86_64" else "00 30 9f da"
+                assert instruction + bytes.fromhex(error) in after, target
 
             # The static s390x linker can supply read/write helpers but has
             # no getpid or pread helper. These must be inlined in the source.
             mode = "--link" if arch == "s390x" else "--exe"
             image = build(target, PROGRAM, "--syscalls", mode)
-            assert instruction in image and b"\0write\0" not in image, target
-            if platform.system() == "Linux" and platform.machine() == arch:
+            assert instruction in image and prefix + b"write\0" not in image, target
+            if system == host_os and arch == host_arch:
+                subprocess.run([CF, "--syscalls", "-c", "-o", src.with_suffix(".o"), src], check=True)
+                assert instruction in src.with_suffix(".o").read_bytes()
                 data = Path(tmp) / "input"
                 data.write_bytes(b"abcdef")
                 with data.open("r+b") as stream:
@@ -99,7 +113,7 @@ def main():
                 assert data.read_bytes() == b"aXcd"
 
         for target in ("x86_64-freebsd", "aarch64-android", "aarch64-linux-android",
-                       "x86_64-linux-gnux32", "i386-linux"):
+                       "x86_64-linux-gnux32", "i386-linux", "aarch64-ios", "aarch64-apple-ios"):
             normal = build(target, PROGRAM, "-c")
             assert build(target, PROGRAM, "-c", "--syscalls") == normal, target
 
@@ -117,7 +131,7 @@ def main():
             src.write_text(program)
             subprocess.run([CF, "--nofree", "--exe", "-o", out, src], check=True)
             subprocess.run([out], check=True)
-    print("[PASS] experimental Linux syscall inlining")
+    print("[PASS] experimental Linux and macOS syscall inlining")
     print("[PASS] direct free call elision")
 
 

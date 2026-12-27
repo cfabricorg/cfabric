@@ -1279,7 +1279,7 @@ typedef struct {
 #endif
     bool      size_report;      /* --size-report: rank emitted functions by code size */
     bool      no_simd;          /* --no-simd: scalar code, retaining the target FP ABI */
-    bool      inline_syscalls;  /* --syscalls: inline selected Linux libc calls */
+    bool      inline_syscalls;  /* --syscalls: inline selected Linux or macOS libc calls */
     bool      no_free;          /* --no-free: elide direct libc free calls */
     int       target_arch;
     int       target_cpu;      /* ISA level within target_arch (CF_CPU_*) */
@@ -2631,8 +2631,8 @@ bool     cf_ir_validate(const char *stage);
 int      cf_compile_pipeline(const char *src);
 int      cf_compile_generated_c(const char *src, bool check_overflow);
 int      cf_codegen(int64_t start, int64_t parsed, int64_t lowered);
-int      cf_linux_syscall_number(const Node *call);
-/* Only the descriptor operations can fail. Map negative kernel results to
+int      cf_syscall_number(const Node *call);
+/* Only the descriptor operations can fail. Map kernel errors to
  * -1 without introducing a libc dependency for thread-local errno. */
 static inline bool cf_syscall_check_error(const Node *call) {
     return call->reg != REG_NONE && call->aux && g_cf.externs[call->imm].ret_type.base != TY_VOID;

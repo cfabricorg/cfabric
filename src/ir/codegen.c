@@ -5,11 +5,13 @@
 
 /* Match direct extern calls after the frontend has resolved local definitions.
  * Numbers come from Linux x86 syscall_64.tbl, asm-generic/unistd.h and s390
- * syscall.tbl. Only include LP64 calls with the same argument
- * layout as libc and nonnegative success values. -1 means keep the call. */
-int cf_linux_syscall_number(const Node *call) {
-    if (!g_cf.inline_syscalls || g_cf.target_os != CF_OS_LINUX || call->op != OP_EXTERN_CALL)
-        return -1;
+ * syscall.tbl, and XNU bsd/kern/syscalls.master. Only include LP64 calls with
+ * libc argument layout and nonnegative results. -1 means keep the call. */
+int cf_syscall_number(const Node *call) {
+    if (!g_cf.inline_syscalls || call->op != OP_EXTERN_CALL) return -1;
+    bool darwin = cf_target_darwin();
+    if (!darwin && g_cf.target_os != CF_OS_LINUX) return -1;
+    if (darwin && g_cf.target_arch != ARCH_ARM64 && g_cf.target_arch != ARCH_X64) return -1;
     /* The static s390x Linux image uses the bare-metal output path. */
     bool s390x = g_cf.target_arch == ARCH_S390X;
     if (!s390x && (g_cf.cli_flags & CLI_BARE_METAL)) return -1;
@@ -25,27 +27,27 @@ int cf_linux_syscall_number(const Node *call) {
     enum { BUFFER = 255 };
     static const struct {
         const char *name;
-        uint16_t x64, generic, s390x;
+        uint16_t x64, generic, s390x, darwin;
         uint8_t result, argc, args[4];
     } calls[] = {
-        {"read",        0,  63,   3, TY_I64, 3, {TY_I32, BUFFER, TY_U64}},
-        {"write",       1,  64,   4, TY_I64, 3, {TY_I32, BUFFER, TY_U64}},
-        {"pread",      17,  67, 180, TY_I64, 4, {TY_I32, BUFFER, TY_U64, TY_I64}},
-        {"pwrite",     18,  68, 181, TY_I64, 4, {TY_I32, BUFFER, TY_U64, TY_I64}},
-        {"close",       3,  57,   6, TY_I32, 1, {TY_I32}},
-        {"dup",        32,  23,  41, TY_I32, 1, {TY_I32}},
-        {"fsync",      74,  82, 118, TY_I32, 1, {TY_I32}},
-        {"ftruncate",  77,  46,  93, TY_I32, 2, {TY_I32, TY_I64}},
-        {"lseek",       8,  62,  19, TY_I64, 3, {TY_I32, TY_I64, TY_I32}},
-        {"getpid",     39, 172,  20, TY_I32, 0, {0}},
-        {"getppid",   110, 173,  64, TY_I32, 0, {0}},
-        {"getuid",    102, 174, 199, TY_U32, 0, {0}},
-        {"geteuid",   107, 175, 201, TY_U32, 0, {0}},
-        {"getgid",    104, 176, 200, TY_U32, 0, {0}},
-        {"getegid",   108, 177, 202, TY_U32, 0, {0}},
-        /* exit_group terminates all threads. exit() needs libc cleanup. */
-        {"_exit",     231,  94, 248, TY_VOID, 1, {TY_I32}},
-        {"_Exit",     231,  94, 248, TY_VOID, 1, {TY_I32}},
+        {"read",        0,  63,   3,   3, TY_I64, 3, {TY_I32, BUFFER, TY_U64}},
+        {"write",       1,  64,   4,   4, TY_I64, 3, {TY_I32, BUFFER, TY_U64}},
+        {"pread",      17,  67, 180, 153, TY_I64, 4, {TY_I32, BUFFER, TY_U64, TY_I64}},
+        {"pwrite",     18,  68, 181, 154, TY_I64, 4, {TY_I32, BUFFER, TY_U64, TY_I64}},
+        {"close",       3,  57,   6,   6, TY_I32, 1, {TY_I32}},
+        {"dup",        32,  23,  41,  41, TY_I32, 1, {TY_I32}},
+        {"fsync",      74,  82, 118,  95, TY_I32, 1, {TY_I32}},
+        {"ftruncate",  77,  46,  93, 201, TY_I32, 2, {TY_I32, TY_I64}},
+        {"lseek",       8,  62,  19, 199, TY_I64, 3, {TY_I32, TY_I64, TY_I32}},
+        {"getpid",     39, 172,  20,  20, TY_I32, 0, {0}},
+        {"getppid",   110, 173,  64,  39, TY_I32, 0, {0}},
+        {"getuid",    102, 174, 199,  24, TY_U32, 0, {0}},
+        {"geteuid",   107, 175, 201,  25, TY_U32, 0, {0}},
+        {"getgid",    104, 176, 200,  47, TY_U32, 0, {0}},
+        {"getegid",   108, 177, 202,  43, TY_U32, 0, {0}},
+        /* Linux uses exit_group, Darwin uses SYS_exit. exit() needs libc cleanup. */
+        {"_exit",     231,  94, 248,   1, TY_VOID, 1, {TY_I32}},
+        {"_Exit",     231,  94, 248,   1, TY_VOID, 1, {TY_I32}},
     };
     for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
         if (calls[i].argc != fn->num_params || calls[i].result != fn->ret_type.base ||
@@ -58,6 +60,7 @@ int cf_linux_syscall_number(const Node *call) {
                     return -1;
             } else if (t.ptr_depth || t.base != calls[i].args[j]) return -1;
         }
+        if (darwin) return calls[i].darwin;
         if (s390x) return calls[i].s390x;
         return x64 ? calls[i].x64 : calls[i].generic;
     }

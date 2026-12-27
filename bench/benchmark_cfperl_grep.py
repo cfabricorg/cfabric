@@ -49,8 +49,8 @@ EXTRA_PATTERNS = [
 
 
 def flag_builds(work):
-    if platform.system() != "Linux":
-        print("Note: --syscalls has no effect on this host (requires a supported Linux target).")
+    if platform.system() not in ("Linux", "Darwin"):
+        print("Note: --syscalls has no effect on this host (requires a supported Linux or macOS target).")
     builds = {"default": "./cfgrep"}
     for name, flags in (
         ("syscalls", ["--syscalls"]),

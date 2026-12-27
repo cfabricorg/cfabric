@@ -424,8 +424,8 @@ static void print_usage(void) {
         "  --side-deck=DLL        Write a z/OS IMPORT deck for public definitions\n"
         "  --jobs[=N]             Compile TUs concurrently for hosted links and --link\n"
         "  --no-simd             Disable packed vector instructions and auto-vectorization\n"
-        "  --syscalls            Experimental: inline Linux syscalls for smaller static binaries\n"
-        "                        (x64, ARM64, RV64, s390x). Does not set errno.\n"
+        "  --syscalls            Experimental: inline syscalls without setting errno\n"
+        "                        Linux (x64, ARM64, RV64, s390x), macOS (x64, ARM64)\n"
         "  --no-free             Omit direct libc free calls for short-lived programs\n"
         "                        Retains allocations until process exit.\n"
         "  --gc-functions        Discard unreachable functions from generated programs\n"
@@ -4814,13 +4814,13 @@ static int run_cli(int argc, char **argv) {
         input_arg = a;
     }
 
-    /* The OS parser stops at "linux". An ABI suffix can still select
-     * Android or an ILP32 ABI outside the Linux LP64 syscall table. */
-    if (g_os_sel == OS_SEL_ANDROID ||
-        (target_triple && (strstr(target_triple, "-android") ||
+    /* The triple parser stops at the first OS token, including "apple"
+     * in apple-ios and "linux" in linux-android. */
+    if (g_os_sel == OS_SEL_ANDROID || g_os_sel == OS_SEL_IOS ||
+        (target_triple && (strstr(target_triple, "-android") || strstr(target_triple, "-ios") ||
                            strstr(target_triple, "x32") || strstr(target_triple, "ilp32"))))
         g_cf.inline_syscalls = false;
-#if !defined(__linux__) || defined(__ANDROID__)
+#if (!defined(__linux__) || defined(__ANDROID__)) && !defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)
     if (g_os_sel == OS_SEL_HOST) g_cf.inline_syscalls = false;
 #endif
 #if CF_FRONTEND_V

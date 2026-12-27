@@ -937,7 +937,7 @@ static void emit_core(uint32_t core_index) {
         case OP_EXTERN_CALL: {
             bool external = n->op == OP_EXTERN_CALL;
             flush_args(core, external && zos_mode());
-            int nr = cf_linux_syscall_number(n);
+            int nr = cf_syscall_number(n);
             if (nr >= 0) {
                 emit_syscall((unsigned)nr);
                 if (cf_syscall_check_error(n)) {

@@ -1961,7 +1961,7 @@ static void emit_one_core_rv64(IPCore *core) {
             }
             if (is_bm) cf_die(0, "extern call '%s' not available in --bare-metal mode", ef->name);
             uint32_t arg_stk = flush_pending_args(REG_NONE);
-            int nr = cf_linux_syscall_number(n);
+            int nr = cf_syscall_number(n);
             if (nr >= 0) {
                 rv_addi(RV_A0 + 7, RV_ZERO, nr); /* a7 */
                 emit32(0x00000073u); /* ecall */
