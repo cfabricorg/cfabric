@@ -848,6 +848,20 @@ static SwVal sw_unary_case(SwiftParser *p, SwEnum *en, SwEnumCase *ec, SwVal ite
     return value;
 }
 
+static SwVal sw_function_reference(SwiftParser *p, SwFunc *fn, int line) {
+    SwType ret = p->types[fn->ret_type];
+    int effectful = ret.kind == SW_T_EFFECT_RESULT;
+    int result = !effectful && !fn->has_result ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn->ret_type;
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "function references require native macOS");
+    int param = sw_callback_parameters(p, fn->ptypes, fn->nparams);
+    int type = sw_type_intern(p, fn->inout_mask ? SW_T_INOUT_CALLBACK :
+                              fn->main_actor ? SW_T_MAIN_CALLBACK : SW_T_CALLBACK, param, result);
+    uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
+                               WIRE_NONE, WIRE_NONE, fn->core);
+    return (SwVal){.type = type, .n = 1, .w = {address}};
+}
+
 static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     if (f->is_getter) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
@@ -4152,6 +4166,9 @@ SwVal sw_primary(SwiftParser *p) {
                     char qualified[SW_FUNCTION_NAME_SIZE];
                     sw_static_name(qualified, sizeof(qualified), tok.text, &member);
                     SwFunc *method = sw_func(p, qualified);
+                    if (method && !method->is_getter && !method->is_extern && !method->isolated_param &&
+                        !method->inout_mask && strcmp(p->lex.t.text, "(") && strcmp(p->lex.t.text, "{"))
+                        return sw_function_reference(p, method, member.line);
                     if (method) return sw_named_call(p, method, member.line);
                     SwGeneric *generic = sw_generic(p, qualified);
                     if (generic) return sw_generic_call(p, generic, member.line);
@@ -4360,16 +4377,7 @@ SwVal sw_primary(SwiftParser *p) {
             if (fn && !fn->isolated_param && !fn->is_extern &&
                 (!fn->inout_mask || (fn->nparams == 1 && (sw_is_struct(p, fn->ptypes[0]) ||
                                       p->types[fn->ptypes[0]].kind == SW_T_DICT)))) {
-                SwType ret = p->types[fn->ret_type];
-                int effectful = ret.kind == SW_T_EFFECT_RESULT;
-                int result = !effectful && !fn->has_result ? sw_type_intern(p, SW_T_UNIT, 0, 0) : fn->ret_type;
-                if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
-                    sw_die(line, "function references require native macOS");
-                int param = sw_callback_parameters(p, fn->ptypes, fn->nparams);
-                int type = sw_type_intern(p, fn->inout_mask ? SW_T_INOUT_CALLBACK : SW_T_CALLBACK, param, result);
-                uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE,
-                                           WIRE_NONE, WIRE_NONE, fn->core);
-                return (SwVal){.type = type, .n = 1, .w = {address}};
+                return sw_function_reference(p, fn, line);
             }
             const char *scope = sw_scope_name(p);
             if (scope && strchr(scope, '.')) {

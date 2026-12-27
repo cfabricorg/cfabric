@@ -11827,6 +11827,27 @@ print(Store.shared.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_static_callback():
+    if sys.platform != "darwin":
+        return
+    source = r"""struct Factory {
+    static func make() -> Int { 42 }
+    static func run(_ value: (() -> Int)?) -> Int {
+        let produce = value ?? Self.make
+        return produce()
+    }
+}
+func alternate() -> Int { 7 }
+print(Factory.run(nil), Factory.run(alternate))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42 7\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15372,6 +15393,7 @@ def run_fast_tier(s2_cases):
     check_utf8_predicate()
     check_write_subscript()
     check_shared_owner()
+    check_static_callback()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
