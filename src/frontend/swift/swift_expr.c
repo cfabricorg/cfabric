@@ -1651,11 +1651,11 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
         return mi;
     }
     char labels[16][48];
-    sw_labeled_args(p, args, nargs, line, labels);
     /* Specializations are appended to the dispatch table. They are not
      * independent declarations and must not enter overload resolution. */
     int count = ac->nmethods;
     while (count && ac->template_id[count - 1]) count--;
+    sw_contextual_args(p, args, nargs, line, labels, m, ac->methods, ac->method_labels, count);
     m = sw_select_method(p, ac->methods, ac->method_labels, count, NULL,
                          m, args, *nargs, labels, line);
     mi = (int)(m - ac->methods);
