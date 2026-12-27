@@ -190,9 +190,16 @@ uint16_t sw_sequence_address(SwiftParser *p, SwVal v, uint16_t index, int width,
     return sw_array_elem_addr(p, v.w[0], offset, line);
 }
 
+static int sw_entry_type(SwiftParser *p, SwType dict, int line) {
+    int types[] = {dict.ref, dict.inner};
+    char labels[][48] = {"key", "value"};
+    return sw_tuple_type(p, types, labels, 2, line);
+}
+
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line) {
     if (v.n != 2) sw_die(line, "malformed array value");
     int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
+    if (p->types[v.type].kind == SW_T_DICT) elem = sw_entry_type(p, p->types[v.type], line);
     int width = sw_type_nvals(p, elem);
     if (width >= SW_MAX_WIRES) sw_die(line, "optional element exceeds wire limit");
     uint16_t has, idx;
@@ -1955,9 +1962,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
     int dict = source.kind == SW_T_DICT;
     int elem = range || sw_is_array(p, input.type) ? SW_TYPE_INT : source.inner;
     if (dict) {
-        int types[] = {source.ref, source.inner};
-        char labels[][48] = {"key", "value"};
-        elem = sw_tuple_type(p, types, labels, 2, line);
+        elem = sw_entry_type(p, source, line);
         if (sw_managed_type(p, elem)) sw_die(line, "managed dictionary transforms are unsupported");
     }
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
