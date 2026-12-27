@@ -2113,6 +2113,39 @@ static int sw_static_type(SwiftParser *p, SwStaticLet *item) {
     return item->type;
 }
 
+static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, SwFunc *f, int line);
+
+static void sw_resolve_actor_method(SwiftParser *p, SwActor *ac, int mi) {
+    SwFunc *m = &ac->methods[mi];
+    int outer = p->type_scope;
+    p->type_scope = ac->type_id;
+    p->lex.pos = m->body_pos;
+    p->lex.line = m->body_line;
+    p->lex.t = m->body_tok;
+    unsigned nparams = 0;
+    int mline = m->body_line;
+    const char *mname = m->name;
+    m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
+                                 mline, m, ac->method_labels[mi], 1);
+    for (int i = 0; i < mi; i++) {
+        SwFunc *other = &ac->methods[i];
+        if (strcmp(other->name, mname) || other->nparams != (int)nparams) continue;
+        unsigned j = 0;
+        while (j < nparams && m->ptypes[j] == other->ptypes[j] &&
+               !strcmp(ac->method_labels[mi][j], ac->method_labels[i][j])) j++;
+        if (j == nparams) sw_die(mline, "duplicate actor method '%s'", mname);
+    }
+    m->nparams = (int)nparams;
+    m->has_result = p->sig_has_result;
+    sw_actor_check_sig(p, ac, "method", m, mline);
+    SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
+    m->body_pos = body.pos;
+    m->body_line = body.line;
+    m->body_tok = body.t;
+    sw_expect_sym(p, "{");
+    p->type_scope = outer;
+}
+
 static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line);
 
 void sw_resolve_protocols(SwiftParser *p) {
@@ -2216,7 +2249,10 @@ void sw_resolve_protocols(SwiftParser *p) {
         for (int mi = 0; mi < ac->nmethods; mi++) {
             SwFunc *m = &ac->methods[mi];
             if (!m->is_generic) {
-                if (!m->is_getter) sw_actor_check_result(p, ac, m, m->body_line);
+                if (!m->is_getter) {
+                    sw_resolve_actor_method(p, ac, mi);
+                    sw_actor_check_result(p, ac, m, m->body_line);
+                }
                 continue;
             }
             p->lex.pos = m->body_pos;
@@ -3215,28 +3251,12 @@ void sw_actor_def(SwiftParser *p) {
                 sw_parse_generic_skip(p);
                 continue;
             }
-            unsigned nparams = 0;
             strcpy(m->name, mname);
-            int mi = ac->nmethods - 1;
-            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
-                                         mline, m, ac->method_labels[mi], 1);
-            for (int i = 0; i < mi; i++) {
-                SwFunc *other = &ac->methods[i];
-                if (strcmp(other->name, mname) || other->nparams != (int)nparams) continue;
-                unsigned j = 0;
-                while (j < nparams && m->ptypes[j] == other->ptypes[j] &&
-                       !strcmp(ac->method_labels[mi][j], ac->method_labels[i][j])) j++;
-                if (j == nparams) sw_die(mline, "duplicate actor method '%s'", mname);
-            }
-            m->nparams = (int)nparams;
-            m->has_result = p->sig_has_result;
-            sw_actor_check_sig(p, ac, "method", m, mline);
-            SwSave body = {p->lex.pos, p->lex.line, p->lex.t};
-            m->body_pos = body.pos;
-            m->body_line = body.line;
-            m->body_tok = body.t;
-            sw_skip_block(p);
-            (void)sw_accept_sym(p, ";");
+            m->body_pos = p->lex.pos;
+            m->body_line = p->lex.line;
+            m->body_tok = p->lex.t;
+            sw_skip_parameters(p);
+            sw_parse_generic_skip(p);
         } else {
             sw_die(p->lex.t.line,
                    "expected a field, init or func in actor '%s'", ac->name);

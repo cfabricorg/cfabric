@@ -1155,6 +1155,24 @@ print(await r.run(7), await r.run(7, process: PID(value: 4)), await r.run(7, pau
     assert r.returncode == 0 and r.stdout == "7 4 -1 0\n", (r.stdout, r.stderr)
 
 
+def check_actor_late_method():
+    source = """actor Runtime {
+    func run(_ value: Int, derived: Derived? = nil, extra: Int) -> Result {
+        if let model = derived { return Result(count: model.count + extra) }
+        return Result(count: value + extra)
+    }
+}
+struct Derived: Sendable { let count: Int }
+struct Result: Sendable { let count: Int }
+let r = Runtime()
+let a = await r.run(2, extra: 3)
+let b = await r.run(0, derived: Derived(count: 7), extra: 2)
+print(a.count, b.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "5 9\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4114,6 +4132,7 @@ def run_fast_tier(s2_cases):
     check_actor_string_defaults()
     check_actor_overloads()
     check_actor_controls()
+    check_actor_late_method()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
