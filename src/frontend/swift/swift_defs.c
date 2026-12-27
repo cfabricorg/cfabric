@@ -1184,6 +1184,16 @@ static int sw_struct_field_type(SwiftParser *p, SwStruct *sd, int i, int declare
         if (parameter && !sw_default_constructible(p, inferred))
             sw_die(token.line, "constructor default requires a class, Date, UUID or JSONEncoder");
         if (annotated && type != inferred) sw_die(token.line, "field initializer type mismatch");
+        if (!parameter && declare && inferred >= 0 && p->types[inferred].kind == SW_T_DATE &&
+            sw_accept_sym(p, ".")) {
+            if (p->lex.t.kind != SW_ID) sw_die(token.line, "expected Date property");
+            if (g_cf.core_count >= MAX_CORES) sw_die(token.line, "too many field initializers");
+            token.kind = SW_FIELD_INIT;
+            token.value = g_cf.core_count++;
+            *dest = token;
+            sw_next(&p->lex);
+            return inferred;
+        }
         if (!parameter && declare && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "(")) {
             SwLexer look = p->lex;
             sw_next(&look);

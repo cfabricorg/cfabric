@@ -27,8 +27,17 @@ SwVal sw_date_now(SwiftParser *p, int line) {
 
 SwVal sw_date_init(SwiftParser *p, int line) {
     if (sw_accept_sym(p, ".")) {
+        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "distantPast") ||
+                                       !strcmp(p->lex.t.text, "distantFuture"))) {
+            int past = !strcmp(p->lex.t.text, "distantPast");
+            sw_next(&p->lex);
+            SwVal date = sw_convert(p, interval_constant(past ? -63114076800LL : 63113904000LL),
+                                    SW_TYPE_DOUBLE, line);
+            date.type = sw_type_intern(p, SW_T_DATE, 0, 0);
+            return date;
+        }
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "now"))
-            sw_die(line, "expected Date.now");
+            sw_die(line, "expected Date.now, Date.distantPast or Date.distantFuture");
         sw_next(&p->lex);
         return sw_date_now(p, line);
     }

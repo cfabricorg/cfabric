@@ -2806,6 +2806,23 @@ print(try await r.resolve(nil, "hi", false) == nil)
     r = compiler("--lang=swift", "-e", source.replace('resolve("abc", nil, true)', 'resolve("abc", true)'))
     assert r.returncode != 0, r.stdout
 
+def check_distant_dates():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+struct Usage {
+    var lastUsedAt = Date.distantPast
+    let until: Date = Date.distantFuture
+}
+let usage = Usage()
+print(usage.lastUsedAt.timeIntervalSinceReferenceDate == -63114076800.0)
+print(usage.until.timeIntervalSinceReferenceDate == 63113904000.0)
+print(Date.distantPast < Date.distantFuture)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\ntrue\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5867,6 +5884,7 @@ def run_fast_tier(s2_cases):
     check_enum_set()
     check_late_static_field()
     check_multi_callback()
+    check_distant_dates()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
