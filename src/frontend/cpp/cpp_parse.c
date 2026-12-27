@@ -119,6 +119,7 @@ static CppDedGuide ded_guides[64];
 static int n_ded_guides;
 static bool ctad_global_decay_type(CppExpr *e, CppType *out);
 static void append_operator_name(char *buf, size_t cap);
+static const char *op_token_text(int kind);
 static void apply_fn_sig_ret(int fn_sig_id, CppType base, int ret_ptr, int ret_ref);
 static bool trait_name_is_builtin(const char *n);
 static bool is_stl_name(const char *w);
@@ -1572,8 +1573,16 @@ static CppExpr *parse_postfix(void) {
             accept_ident("template");
             CppExpr *m = new_expr(CE_MEMBER, line);
             m->a = e;
-            cf_str_concat(m->name, sizeof(m->name), arrow ? "->" : ".", cur()->text);
-            advance();
+            if (is_ident("operator") && op_token_text(tok_at(1)->kind)) {
+                char opbuf9[128];
+                snprintf(opbuf9, sizeof(opbuf9), "%s", "operator");
+                advance();
+                append_operator_name(opbuf9, sizeof(opbuf9));
+                cf_str_concat(m->name, sizeof(m->name), arrow ? "->" : ".", opbuf9);
+            } else {
+                cf_str_concat(m->name, sizeof(m->name), arrow ? "->" : ".", cur()->text);
+                advance();
+            }
             if (cur()->kind == TOP_LT) {
                 int save_t = tok_pos;
                 CppType targs[16];
@@ -2998,6 +3007,11 @@ static int make_regex_struct(void) {
     s->align = 8;
     s->size = 48;
     register_struct_ir(s);
+    /* nested types */
+    typedef_add("__cf_regex::flag_type", cpp_type_scalar(TY_U64));
+    typedef_add("__cf_regex::value_type", cpp_type_scalar(TY_I8));
+    typedef_add("__cf_regex::difference_type", cpp_type_scalar(TY_I64));
+    typedef_add("__cf_regex::size_type", cpp_type_scalar(TY_U64));
     /* nested flag enumerators as typedefs to int via consts are handled
      * in the expression parser (std::regex::ECMAScript etc.) */
     return id;
@@ -4640,6 +4654,48 @@ static int make_string_struct(void) {
 
 int cpp_make_string_struct_for(void) { return make_string_struct(); }
 
+/* std::regex_traits<CharT>: nested char_type/string_type/locale_type */
+static int make_regex_traits_struct(CppType elem) {
+    char ek[128];
+    elem_key(&elem, ek, sizeof(ek));
+    char name[256];
+    snprintf(name, sizeof(name), "__cf_regex_traits_%s", ek);
+    int existing = cpp_struct_find(P, name);
+    if (existing >= 0) return existing;
+    CppStruct *s = struct_new(name, false);
+    int id = (int)(s - P->structs);
+    s = &P->structs[id];
+    s->size = 8;
+    s->align = 8;
+    s->is_regex_traits = true;
+    register_struct_ir(s);
+    typedef_add(name, elem);
+    {
+        char qn[640];
+        snprintf(qn, sizeof(qn), "%s::char_type", name);
+        typedef_add(qn, elem);
+        CppType st9 = cpp_type_scalar(TY_VOID);
+        st9.struct_id = make_string_struct();
+        st9.template_param = -1;
+        snprintf(qn, sizeof(qn), "%s::string_type", name);
+        typedef_add(qn, st9);
+        int loc9 = struct_find_qname("std::locale");
+        CppType lt9 = cpp_type_scalar(TY_VOID);
+        if (loc9 >= 0) {
+            lt9.struct_id = loc9;
+        } else {
+            lt9.struct_id = struct_new("__cf_locale", false) - P->structs;
+            P->structs[lt9.struct_id].size = 8;
+            P->structs[lt9.struct_id].align = 8;
+            register_struct_ir(&P->structs[lt9.struct_id]);
+        }
+        lt9.template_param = -1;
+        snprintf(qn, sizeof(qn), "%s::locale_type", name);
+        typedef_add(qn, lt9);
+    }
+    return id;
+}
+
 /* std::stringstream: string buffer (field 0, string layout) + get-pos */
 static int make_stringstream_struct(void) {
     int existing = cpp_struct_find(P, "__cf_stringstream");
@@ -5260,6 +5316,10 @@ static bool is_stl_name(const char *w) {
         "wistream", "wostream", "wiostream",
         "ios", "ios_base", "streambuf", "basic_streambuf", "fstream", "wifstream",
         "wofstream", "wfstream", "optional", "variant",
+        "condition_variable", "condition_variable_any", "mutex", "timed_mutex",
+        "recursive_mutex", "recursive_timed_mutex", "locale", "pointer_safety",
+        "default_delete", "regex_traits", "basic_regex", "move_iterator",
+        "messages_base", "mbstate_t", "cv_status", "get_pointer_safety",
         NULL
     };
     for (int i = 0; stl_names[i]; i++)
@@ -8477,7 +8537,19 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (!strcmp(sub, "regex") && !have_type) {
+            if (!strcmp(sub, "regex_traits") && cur()->kind == TOP_LT && !have_type) {
+                int ln9 = cur()->line;
+                advance();
+                CppType elem9 = parse_tpl_component_type(ln9);
+                if (!accept_gt()) cpp_die(ln9, "expected '>' after regex_traits argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_regex_traits_struct(elem9);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if ((!strcmp(sub, "regex") || !strcmp(sub, "basic_regex")) && !have_type) {
                 if (cur()->kind == TOP_LT) skip_template_args();
                 t = cpp_type_scalar(TY_VOID);
                 t.struct_id = make_regex_struct();
@@ -9090,7 +9162,20 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (is_stl && !strcmp(w, "regex") && !have_type) {
+            if (is_stl && !strcmp(w, "regex_traits") && tok_at(1)->kind == TOP_LT && !have_type) {
+                int ln9 = cur()->line;
+                advance();
+                advance();
+                CppType elem9 = parse_tpl_component_type(ln9);
+                if (!accept_gt()) cpp_die(ln9, "expected '>' after regex_traits argument");
+                t = cpp_type_scalar(TY_VOID);
+                t.struct_id = make_regex_traits_struct(elem9);
+                t.template_param = -1;
+                seen = true;
+                have_type = true;
+                continue;
+            }
+            if (is_stl && (!strcmp(w, "regex") || !strcmp(w, "basic_regex")) && !have_type) {
                 advance();
                 if (cur()->kind == TOP_LT) skip_template_args();
                 t = cpp_type_scalar(TY_VOID);
@@ -10139,6 +10224,18 @@ static bool is_decl_start(void) {
         }
         if (struct_find_qname(qq) >= 0 || typedef_find_qname(qq) ||
             cpp_find_class_template(qq) >= 0) return true;
+        {
+            /* std::Struct::nested / std::Struct::Nested: the prefix is a
+             * known struct, or the suffix is a registered nested typedef */
+            char qq3[256];
+            snprintf(qq3, sizeof(qq3), "%s", qq);
+            char *cc3 = strstr(qq3 + 1, "::");
+            if (cc3) {
+                *cc3 = '\0';
+                if (struct_find_qname(qq3) >= 0) return true;
+                if (typedef_find_qname(qq + (cc3 - qq3) + 2)) return true;
+            }
+        }
     }
     return false;
 }

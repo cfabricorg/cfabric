@@ -638,6 +638,8 @@ static void lex_directive(LexFrame *f) {
          * in turn transitively provides <type_traits> */
         if (!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||
             !strcmp(hdr, "string") || !strcmp(hdr, "list") || !strcmp(hdr, "set") ||
+            !strcmp(hdr, "queue") || !strcmp(hdr, "stack") ||
+            !strcmp(hdr, "priority_queue") || !strcmp(hdr, "deque") ||
             !strcmp(hdr, "map") || !strcmp(hdr, "forward_list") ||
             !strcmp(hdr, "array") || !strcmp(hdr, "tuple") || !strcmp(hdr, "mutex") ||
             !strcmp(hdr, "thread") || !strcmp(hdr, "memory") ||
@@ -694,6 +696,11 @@ static void lex_directive(LexFrame *f) {
             if (!strcmp(hdr, "condition_variable") && !macro_find("__CF_PRELUDE_CHRONO")) {
                 char *ccopy = strdup(cf_prelude_chrono);
                 lex_push_frame(ccopy, ccopy, "", f->line);
+                lex_frames[lex_nframes - 1].bol = true;
+            }
+            if (!strcmp(hdr, "regex") && !macro_find("__CF_PRELUDE_LOCALE")) {
+                char *ocopy = strdup(cf_prelude_locale);
+                lex_push_frame(ocopy, ocopy, "", f->line);
                 lex_frames[lex_nframes - 1].bol = true;
             }
             if (!strcmp(hdr, "random") && !macro_find("__CF_PRELUDE_CMATH")) {

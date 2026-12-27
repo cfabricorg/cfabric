@@ -12021,8 +12021,18 @@ static bool unify_pattern(const CppType *pat, const CppType *act, Subst *sb2,
         if (pat->ptr > 0 || pat->is_ref) return false;
         if (pat->is_const && !act->is_const) return false;
         if (pat->is_volatile && !act->is_volatile) return false;
-        if (sb2->has_type[idx]) return type_same_key(&sb2->types[idx], act);
-        sb2->types[idx] = *act;
+        CppType act2 = *act;
+        if (pat->ndims > 0) {
+            /* array pattern T[N]...: the actual must be an array of the
+             * same rank; bind the element type */
+            if (act->ndims != pat->ndims) return false;
+            for (int di9 = 0; di9 < pat->ndims; di9++)
+                if (pat->dims[di9] >= 0 && pat->dims[di9] != act->dims[di9]) return false;
+            act2.ndims = 0;
+            act2.dims[0] = 0;
+        }
+        if (sb2->has_type[idx]) return type_same_key(&sb2->types[idx], &act2);
+        sb2->types[idx] = act2;
         sb2->has_type[idx] = true;
         return true;
     }
@@ -14593,6 +14603,18 @@ static CppValue lower_call(CppExpr *e) {
                 return make_value(taddr9, st9);
             }
             cpp_die(e->line, "unsupported smart pointer member '%s'", mname);
+        }
+        if (TU->structs[sid].is_regex_traits && !strcmp(mname, "getloc") && e->nargs == 0) {
+            /* the current global locale (std::__cf_global_locale_instance) */
+            for (int gi9 = 0; gi9 < TU->nglobal; gi9++) {
+                CppGlobal *gg9 = &TU->globals[gi9];
+                if (!strcmp(gg9->name, "__cf_global_locale_instance") && gg9->off) {
+                    CppValue gv9 = make_lvalue(glob_addr(gg9->off), gg9->type);
+                    gv9.type.is_ref = 0;
+                    return gv9;
+                }
+            }
+            return make_value(const_int(0), cpp_type_scalar(TY_I64));
         }
         if (TU->structs[sid].is_regex) {
             CppType u64z = cpp_type_scalar(TY_U64);
