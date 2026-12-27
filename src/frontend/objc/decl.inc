@@ -10,6 +10,7 @@ static unsigned objc_class_count, objc_method_count;
 static bool objc_class(Token *token) {
     if (token->kind != TOK_IDENT) return false;
     CfStr name = tok_name(token);
+    if (cf_str_eq(name, CF_STR_LIT("NSValue"))) return true;
     if (cf_str_eq(name, CF_STR_LIT("NSString")) || cf_str_eq(name, CF_STR_LIT("NSNumber")) ||
         cf_str_eq(name, CF_STR_LIT("NSArray")) || cf_str_eq(name, CF_STR_LIT("NSObject"))) return true;
     if (cf_str_eq(name, CF_STR_LIT("NSDictionary")) || cf_str_eq(name, CF_STR_LIT("NSMutableDictionary")) ||
@@ -29,6 +30,14 @@ static const CfObjcMethod *objc_method(const char *selector, const char *cls) {
         {"setObject:atIndexedSubscript:", NULL, 'v', "@Q", false},
         {"setObject:forKeyedSubscript:", NULL, 'v', "@@", false},
         {"countByEnumeratingWithState:objects:count:", NULL, 'Q', "@@Q", false},
+        {"valueWithPoint:", "NSValue", '@', "P", false},
+        {"valueWithRect:", "NSValue", '@', "R", false},
+        {"valueWithSize:", "NSValue", '@', "S", false},
+        {"valueWithRange:", "NSValue", '@', "G", false},
+        {"pointValue", NULL, 'P', "", false},
+        {"rectValue", NULL, 'R', "", false},
+        {"sizeValue", NULL, 'S', "", false},
+        {"rangeValue", NULL, 'G', "", false},
         {"addObject:", NULL, 'v', "@", false},
         {"objectForKey:", NULL, '@', "@", false},
         {"numberWithUnsignedLong:", "NSNumber", '@', "Q", false},
@@ -61,6 +70,12 @@ static char objc_decl_type(void) {
     CType t = cf_parse_type_name();
     expect_tok(TOK_RPAREN, "')' after Objective-C type");
     if (t.ptr_depth) return '@';
+    if (ty_is_struct(t)) {
+        if (t.base == cf_objc_named_type("NSPoint").base) return 'P';
+        if (t.base == cf_objc_named_type("NSSize").base) return 'S';
+        if (t.base == cf_objc_named_type("NSRect").base) return 'R';
+        if (t.base == cf_objc_named_type("NSRange").base) return 'G';
+    }
     switch (t.base) {
     case TY_VOID: return 'v';
     case TY_I64: return 'q';

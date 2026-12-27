@@ -129,6 +129,7 @@ void cf_unqualify_volatile(CType *type);
 FnSig cf_parse_fn_parameters(CType ret_ty, CfStr *names);
 bool cf_try_parse_fn_ptr_decl(CType ret_ty, CfStr *out_name, CType *out_ty, CfStr *names);
 void cf_parse_typedef_decl(void);
+CType cf_objc_named_type(const char *name);
 void cf_declare_objc_class(CfStr name);
 
 uint16_t cf_register_fn_sig(FnSig sig);

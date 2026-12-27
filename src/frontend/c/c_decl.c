@@ -227,6 +227,12 @@ static void add_typedef(CfStr name, CType t) {
     s_typedefs[idx] = t;
 }
 
+CType cf_objc_named_type(const char *name) {
+    CType t;
+    if (!lookup_typedef(cf_str_cstr(name), &t)) cf_die(cur_line(), "missing Objective-C type '%s'", name);
+    return t;
+}
+
 void cf_declare_objc_class(CfStr name) {
     if (s_typedef_count && cf_synth_find_symbol(SYM_TYPEDEF, name) >= 0)
         cf_die(cur_line(), "duplicate Objective-C class name");

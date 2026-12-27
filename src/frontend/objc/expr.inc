@@ -47,6 +47,7 @@ static unsigned objc_selector(char *selector, size_t size, ExprVal *args) {
 }
 
 #include "decl.inc"
+#include "geometry.inc"
 
 static ExprVal objc_objects(ExprVal *values, unsigned n) {
     uint16_t address = emit_const_int(0);
@@ -168,6 +169,11 @@ static ExprVal objc_expression(void) {
     if (!method || strlen(method->arguments) != count)
         cf_die(cur_line(), "unsupported Objective-C selector '%s'", selector);
     args[1] = objc_lookup("sel_registerName", selector);
+    if (objc_geometry(method)) {
+        if (super_send) cf_die(cur_line(), "structure super sends are unsupported");
+        expect_tok(TOK_RBRACK, "']' after structure message");
+        return objc_invoke(method, args);
+    }
     int id;
     if (super_send) {
         char signature[MAX_CALL_ARGS + 1] = "@@";

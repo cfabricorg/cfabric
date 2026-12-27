@@ -3017,7 +3017,10 @@ static void preprocess_source(const char *src, bool use_cli_defines) {
         cf_pp_emit_str("typedef unsigned char BOOL; typedef void *id; typedef void *instancetype; typedef void *Class; typedef void *SEL; "
                        "typedef void NSString; typedef void NSNumber; typedef void NSArray; typedef void NSObject; "
                        "typedef void NSDictionary; typedef void NSMutableDictionary; typedef void NSMutableArray;  "
-                       "typedef long NSInteger; typedef unsigned long NSUInteger; ");
+                       "typedef long NSInteger; typedef unsigned long NSUInteger; typedef void NSValue; "
+                       "typedef struct { double x, y; } NSPoint; typedef struct { double width, height; } NSSize; "
+                       "typedef struct { NSPoint origin; NSSize size; } NSRect; "
+                       "typedef struct { unsigned long location, length; } NSRange; ");
     }
     DEFINE_MACRO("__STDC__", "1");
     {

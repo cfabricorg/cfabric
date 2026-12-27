@@ -1863,7 +1863,7 @@ static ExprVal synth_postfix_tail(LVal *out_lv, LVal lv, ExprVal ev, bool for_as
                 cf_die(cur_line(), "unknown Objective-C accessor '%s'", sel);
             ExprVal args[3] = {obj, objc_lookup("sel_registerName", sel)};
             if (write) { cf_token_pos++; args[2] = synth_assign(); }
-            ev = objc_call(cf_objc_dispatch(method), args);
+            ev = objc_geometry(method) ? objc_invoke(method, args) : objc_call(cf_objc_dispatch(method), args);
             if (write) { ev = args[2]; break; }
             continue;
         }
