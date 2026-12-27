@@ -55,13 +55,14 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
         }
         if (unchecked && strcmp(pname, "Sendable"))
             sw_die(pline, "only @unchecked Sendable is supported");
-        int derived = !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
+        int derived = !strcmp(pname, "Decodable") || !strcmp(pname, "Equatable") || sw_encoding_protocol(pname) ||
                       (!strcmp(kind, "struct") && (!strcmp(pname, "ExpressibleByStringLiteral") ||
                        !strcmp(pname, "ExpressibleByIntegerLiteral") || !strcmp(pname, "Comparable") ||
                        !strcmp(pname, "RawRepresentable") || !strcmp(pname, "Hashable") ||
                        !strcmp(pname, "CustomStringConvertible") || !strcmp(pname, "OptionSet")));
         SwEnum *en = !strcmp(kind, "enum") ? sw_enum_find(p, name) : NULL;
         int raw = en && en->string_raw;
+        if (en && (!strcmp(pname, "Decodable") || !strcmp(pname, "Codable"))) en->decodable = 1;
         if (raw && !strcmp(pname, "CodingKey")) {
             en->coding_key = 1;
             derived = 1;
@@ -71,6 +72,7 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             if (en) en->case_iterable = 1;
             derived = 1;
         } else if (en && sw_encoding_protocol(pname)) en->codable = 1;
+        else if (en && !strcmp(pname, "Decodable")) derived = 1;
         else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
         else if (en && !strcmp(pname, "Hashable")) en->hashable = en->equatable = derived = 1;
         else if (derived && !raw && strcmp(kind, "struct") && strcmp(kind, "protocol") &&
@@ -1089,19 +1091,24 @@ int sw_derivable_field(SwiftParser *p, int type, int coding) {
     case SW_T_INT: case SW_T_UINT64: case SW_T_BOOL: case SW_T_STRING:
     case SW_T_DATE: case SW_T_UUID: case SW_T_ARRAY: return 1;
     case SW_T_DOUBLE: return 1;
-    case SW_T_URL: case SW_T_RANGE: return !coding;
+    case SW_T_INT32: case SW_T_FLOAT: case SW_T_UINT8: case SW_T_UINT32:
+        return coding != SW_DERIVE_ENCODE;
+    case SW_T_URL: case SW_T_RANGE: return coding != SW_DERIVE_ENCODE;
+    case SW_T_DATA: return coding == SW_DERIVE_DECODE;
     case SW_T_CLASS: return !coding && p->classes[p->types[type].ref].equality_core;
     case SW_T_DICT:
         return (!coding || p->types[type].ref == SW_TYPE_STRING) &&
                sw_derivable_field(p, p->types[type].inner, coding);
     case SW_T_ENUM: {
         SwEnum *en = &p->enums[p->types[type].ref];
+        if (coding == SW_DERIVE_DECODE) return en->decodable;
         return coding ? en->codable : en->equatable || !en->has_payload;
     }
     case SW_T_SET:
     case SW_T_VALUE_ARRAY: return sw_derivable_field(p, p->types[type].inner, coding);
     case SW_T_STRUCT: {
         SwStruct *nested = &p->structs[p->types[type].ref];
+        if (coding == SW_DERIVE_DECODE) return nested->decodable;
         return coding ? nested->codable : nested->equatable;
     }
     default: return 0;
@@ -2444,7 +2451,7 @@ int sw_hashable_field(SwiftParser *p, int type) {
 void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
     int line = sd->decl_line;
     if (sd->encoder_body.line) sw_resolve_encoder(p, sd);
-    else if (sd->codable && sd->coding_keys) {
+    else if ((sd->codable || sd->decodable) && sd->coding_keys) {
         SwEnum *keys = &p->enums[p->types[sd->coding_keys].ref];
         for (int i = 0; i < sd->nfields; i++) sd->key_index[i] = -1;
         for (int k = 0; k < keys->ncases; k++) {
@@ -2476,7 +2483,7 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
                 sw_die(line, "CustomStringConvertible requires a String description getter");
             sd->description_getter = &sd->methods[mi];
         }
-        int coding = sw_encoding_protocol(name);
+        int coding = !strcmp(name, "Decodable") ? SW_DERIVE_DECODE : sw_encoding_protocol(name);
         if (coding && sd->encoder_body.line) continue;
         if (!strcmp(name, "Equatable") && sd->equality_core) continue;
         if (!coding && strcmp(name, "Equatable") && strcmp(name, "Hashable")) continue;
@@ -2828,6 +2835,7 @@ void sw_resolve_protocols(SwiftParser *p) {
                     sw_die(sd->decl_line, "'%s' requires init(stringLiteral: String)", sd->name);
             }
             if (sw_encoding_protocol(name)) sd->codable = 1;
+            if (!strcmp(name, "Decodable") || !strcmp(name, "Codable")) sd->decodable = 1;
             if (!strcmp(name, "Hashable")) sd->hashable = 1;
             if (!strcmp(name, "Equatable") || sd->hashable) sd->equatable = 1;
         }
@@ -2932,6 +2940,14 @@ void sw_resolve_protocols(SwiftParser *p) {
         if (en->case_iterable && en->has_payload && !sw_static_let(p, en->type_id, "allCases"))
             sw_die(en->decl_line, "cannot synthesize CaseIterable for an enum with associated values");
         if (en->codable && !en->string_raw) sw_resolve_enum_encoder(p, en);
+        if (en->decodable && !en->codable) {
+            for (int j = 0; j < en->ncases; j++) {
+                SwEnumCase *ec = &en->cases[j];
+                for (int k = 0; k < ec->nfields; k++)
+                    if (!sw_derivable_field(p, ec->field_types[k], SW_DERIVE_DECODE))
+                        sw_die(en->decl_line, "cannot synthesize Decodable for case '%s'", ec->name);
+            }
+        }
         if (!en->equatable) continue;
         for (int j = 0; j < en->ncases; j++) {
             SwEnumCase *ec = &en->cases[j];

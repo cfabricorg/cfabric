@@ -4194,6 +4194,21 @@ print(registered.value.code())
     r = compiler("--lang=swift", "-e", source.replace("Plugin: Sendable", "Plugin"))
     assert r.returncode != 0 and "does not conform" in r.stderr, r.stderr
 
+def check_decodable():
+    source = r"""import Foundation
+struct Item: Decodable { let id: String }
+struct List: Decodable { var items: [Item] }
+func accept<T: Decodable>(_ input: T) -> Bool { true }
+let list = List(items: [Item(id: "example")])
+print(accept(list), list.items[0].id)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true example\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source.replace("Item: Decodable", "Item"))
+    assert r.returncode != 0 and "cannot synthesize Decodable" in r.stderr, r.stderr
+    r = compiler("--lang=swift", "-e", source + "let data = try JSONEncoder().encode(list)")
+    assert r.returncode != 0 and "JSONEncoder requires" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7324,6 +7339,7 @@ def run_fast_tier(s2_cases):
     check_actor_sendable_class()
     check_optional_protocol()
     check_marker()
+    check_decodable()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

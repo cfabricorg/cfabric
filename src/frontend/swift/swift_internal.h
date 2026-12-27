@@ -265,7 +265,7 @@ typedef struct {
     int is_tuple;
     char dynamic_base[48];
     int dynamic_root;
-    int equatable, codable, decl_line;
+    int equatable, codable, decodable, decl_line;
     int hashable, option_set;
     SwInitializer *raw_init;
     SwFunc *description_getter;
@@ -320,7 +320,7 @@ typedef struct {
     int ncases;
     int has_payload;
     int payload_nvals, pending_layout, laying_out;
-    int string_raw, integer_raw, case_iterable, coding_key, codable, equatable, hashable, decl_line;
+    int string_raw, integer_raw, case_iterable, coding_key, codable, decodable, equatable, hashable, decl_line;
     int emitting_print;
     SwSave encoder_body;
     char encoder_name[48];
@@ -1095,6 +1095,7 @@ int sw_parse_generic_protocol_default(SwiftParser *p, SwProtocol *pr, SwFunc *re
 void sw_protocol_def(SwiftParser *p);
 void sw_derive_struct(SwiftParser *p, SwStruct *sd);
 int sw_hashable_field(SwiftParser *p, int type);
+enum { SW_DERIVE_EQUAL, SW_DERIVE_ENCODE, SW_DERIVE_DECODE };
 int sw_derivable_field(SwiftParser *p, int type, int coding);
 void sw_resolve_reference_fields(SwiftParser *p);
 void sw_resolve_protocols(SwiftParser *p);

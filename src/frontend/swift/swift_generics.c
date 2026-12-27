@@ -132,6 +132,7 @@ int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
         sw_collection_element(p, type_id) >= 0) return 1;
     if (!strcmp(p->protocols[proto_idx].name, "CodingKey") && sw_is_enum(p, type_id) &&
         p->enums[p->types[type_id].ref].coding_key) return 1;
+    if (!strcmp(name, "Decodable")) return sw_derivable_field(p, type_id, SW_DERIVE_DECODE);
     if (!strcmp(p->protocols[proto_idx].name, "Encodable"))
         return sw_derivable_field(p, type_id, 1);
     SwType *ty = &p->types[type_id];
@@ -460,9 +461,10 @@ int sw_instantiate_generic_type(SwiftParser *p, SwGenericType *gt,
         for (int i = 0; i < sd->nproto; i++) {
             const char *name = p->protocols[sd->protos[i]].name;
             if (!strcmp(name, "Encodable") || !strcmp(name, "Codable")) sd->codable = 1;
+            if (!strcmp(name, "Decodable") || !strcmp(name, "Codable")) sd->decodable = 1;
             if (!strcmp(name, "Equatable")) sd->equatable = 1;
         }
-        if (sd->codable || sd->equatable) sw_derive_struct(p, sd);
+        if (sd->codable || sd->decodable || sd->equatable) sw_derive_struct(p, sd);
         if (gt->nmethods > SW_MAX_STRUCT_METHODS)
             sw_die(line, "too many methods in generic type '%s'", gt->name);
         for (int i = 0; i < gt->nmethods; i++) {
@@ -1055,7 +1057,7 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
-        if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
+        if (!pr && (!strcmp(pn, "CodingKey") || !strcmp(pn, "Decodable") || !strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
                     !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger") || !strcmp(pn, "Sendable") || !strcmp(pn, "Hashable"))) {
             /* The first use may be a constraint before any conformances. */
             pr = sw_new_protocol(p, pn, pline);
