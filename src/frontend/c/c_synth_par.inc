@@ -1007,6 +1007,7 @@ static LocalVar *par_new_local(CfStr name, CType ty) {
     cf_flop_count(s_cur_core, is_fp);
     LocalVar *lv = push_local(name);
     memset(lv, 0, sizeof(*lv));
+    lv->asm_reg    = -1; /* Captures and loop indices live in slots, never physical register zero. */
     lv->type       = ty;
     lv->slot       = slot;
     lv->on_stack   = 0;
