@@ -3771,7 +3771,7 @@ static bool trait_name_is_builtin(const char *n) {
         "is_assignable", "is_constructible", "is_copy_assignable",
         "is_move_assignable", "is_copy_constructible", "is_move_constructible",
         "is_default_constructible", "is_bind_expression", "is_callable",
-        "is_error_code_enum", "underlying_type",
+        "is_error_code_enum", "underlying_type", "make_unsigned", "make_signed",
         "is_trivially_copyable", "is_pod", "is_literal_type", "is_empty",
         "is_destructible", "is_trivially_default_constructible",
         "is_trivially_copy_constructible", "is_trivially_move_constructible",
@@ -4405,6 +4405,40 @@ int cpp_make_trait_struct_same_for(CppType a1, CppType a2) {
 static CppType parse_trait_type(const char *tname) {
     int line = cur()->line;
     expect(TOP_LT, "'<' after trait name");
+    if (!strcmp(tname, "make_unsigned") || !strcmp(tname, "make_signed")) {
+        bool want_unsigned = !strcmp(tname, "make_unsigned");
+        tpl_arg_depth++;
+        CppType arg9 = parse_tpl_component_type(line);
+        tpl_arg_depth--;
+        if (!accept_gt()) cpp_die(line, "expected '>' after trait argument");
+        if (cur()->kind == TOP_COLONCOLON && tok_at(1)->kind == TOP_IDENT &&
+            !strcmp(tok_at(1)->text, "type")) {
+            advance();
+            advance();
+        }
+        CppType r9 = arg9;
+        if (r9.struct_id < 0 && r9.ptr == 0 && r9.ndims == 0 && !r9.is_ref) {
+            if (want_unsigned) {
+                switch (r9.base) {
+                case TY_I8: r9.base = TY_U8; break;
+                case TY_I16: r9.base = TY_U16; break;
+                case TY_I32: r9.base = TY_U32; break;
+                case TY_I64: r9.base = TY_U64; break;
+                case TY_BOOL: r9.base = TY_U8; break;
+                default: break;
+                }
+            } else {
+                switch (r9.base) {
+                case TY_U8: r9.base = TY_I8; break;
+                case TY_U16: r9.base = TY_I16; break;
+                case TY_U32: r9.base = TY_I32; break;
+                case TY_U64: r9.base = TY_I64; break;
+                default: break;
+                }
+            }
+        }
+        return r9;
+    }
     if (!strcmp(tname, "underlying_type")) {
         /* capture the argument's source name; enum types collapse to
          * int in the type system, so resolve via the registry */
@@ -7689,6 +7723,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                     if (at_idx9 >= 0 && !strcmp(P->templates[at_idx9].name, "allocator_traits") &&
                         (!strcmp(mem9, "pointer") || !strcmp(mem9, "difference_type") ||
                          !strcmp(mem9, "is_always_equal") || !strcmp(mem9, "value_type") ||
+                         !strcmp(mem9, "allocator_type") || !strcmp(mem9, "size_type") ||
                          !strncmp(mem9, "propagate_on_container_", 23))) {
                         CppType alloc9 = bs9->ntpl_args > 0 ? bs9->tpl_args[0]
                                                            : cpp_type_scalar(TY_VOID);
@@ -7752,6 +7787,33 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             result9.is_ref = 0;
                             result9.ref_kind = 0;
                             have9 = true;
+                        } else if (!have9 && !strcmp(mem9, "allocator_type")) {
+                            result9 = alloc9;
+                            have9 = true;
+                        } else if (!have9 && !strcmp(mem9, "size_type")) {
+                            /* falls back to difference_type */
+                            if (alloc9.struct_id >= 0) {
+                                char abase[256];
+                                snprintf(abase, sizeof(abase), "%s", P->structs[alloc9.struct_id].name);
+                                char *lt9 = strchr(abase, '<');
+                                if (lt9) *lt9 = '\0';
+                                char qn9[512];
+                                snprintf(qn9, sizeof(qn9), "%s::difference_type", abase);
+                                for (int ti9 = P->ntypedef - 1; ti9 >= 0; ti9--) {
+                                    if (!strcmp(P->typedefs[ti9].name, qn9)) {
+                                        result9 = P->typedefs[ti9].type;
+                                        int it9 = P->structs[alloc9.struct_id].tpl_template;
+                                        if (it9 >= 0 && P->structs[alloc9.struct_id].ntpl_args > 0)
+                                            result9 = cpp_subst_template_type(result9, it9,
+                                                P->structs[alloc9.struct_id].tpl_args,
+                                                P->structs[alloc9.struct_id].tpl_vals,
+                                                P->structs[alloc9.struct_id].ntpl_args);
+                                        have9 = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!have9) { result9 = cpp_type_scalar(TY_I64); have9 = true; }
                         } else if (!have9) {
                             bool empty9 = alloc9.struct_id >= 0 &&
                                           P->structs[alloc9.struct_id].nfields == 0;
