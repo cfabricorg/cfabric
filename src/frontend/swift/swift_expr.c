@@ -4542,7 +4542,17 @@ static SwVal sw_string_split(SwiftParser *p, SwVal s, int components, int line) 
 }
 
 static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int line) {
-    if (!strcmp(field, "prefix") && !strcmp(p->lex.t.text, "{")) {
+    int drop_while = !strcmp(field, "drop");
+    SwLexer look = p->lex;
+    int wrapped = !strcmp(look.t.text, "(");
+    if (wrapped) sw_next(&look);
+    if (drop_while || (!strcmp(field, "prefix") &&
+        (!strcmp(p->lex.t.text, "{") || (wrapped && !strcmp(look.t.text, "while"))))) {
+        if (wrapped) {
+            sw_expect_sym(p, "(");
+            sw_expect_word(p, "while");
+            sw_expect_sym(p, ":");
+        }
         unsigned cursor = sw_new_slot(p->core);
         sw_write_slot(cursor, sw_const(0));
         uint32_t loop = cf_new_label(line), done = cf_new_label(line);
@@ -4551,12 +4561,20 @@ static SwVal sw_string_window(SwiftParser *p, SwVal s, const char *field, int li
         sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, pos, s.w[1]), WIRE_NONE, WIRE_NONE, done);
         uint16_t after = sw_index_step(p, s, pos, 0, line);
         SwVal ch = sw_string_view(p, s, pos, after, SW_T_CHARACTER, line);
-        uint16_t keep = sw_character_predicate(p, ch, line);
+        uint16_t keep;
+        if (sw_accept_sym(p, "\\")) {
+            sw_expect_sym(p, ".");
+            int spaces = !strcmp(p->lex.t.text, "isWhitespace");
+            if (!spaces && strcmp(p->lex.t.text, "isNewline")) sw_die(line, "unknown Character predicate");
+            sw_next(&p->lex);
+            keep = sw_whitespace(sw_scalar_code(p, ch, line), spaces, 1, 0);
+        } else keep = sw_character_predicate(p, ch, line);
+        if (wrapped) sw_expect_sym(p, ")");
         sw_node(OP_BRZ, 0, 0, keep, WIRE_NONE, WIRE_NONE, done);
         sw_write_slot(cursor, after);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
-        return sw_string_view(p, s, sw_const(0), pos, SW_T_SUBSTRING, line);
+        return sw_string_view(p, s, drop_while ? pos : sw_const(0), drop_while ? s.w[1] : pos, SW_T_SUBSTRING, line);
     }
     int drop = field[0] == 'd';
     int back = !strcmp(field, "dropLast") || !strcmp(field, "suffix");
@@ -4672,7 +4690,7 @@ SwVal sw_postfix(SwiftParser *p) {
                             .n = 2, .w = {v.w[0], v.w[1]}};
                 continue;
             }
-            if (sw_is_string(p, v.type)) {
+            if (sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) {
                 v = sw_string_subscript(p, v, line);
                 continue;
             }
@@ -5356,7 +5374,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if ((sw_is_string(p, v.type) || (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING)) &&
-            (!strcmp(field, "dropFirst") || !strcmp(field, "dropLast") ||
+            (!strcmp(field, "drop") || !strcmp(field, "dropFirst") || !strcmp(field, "dropLast") ||
              !strcmp(field, "prefix") || !strcmp(field, "suffix"))) {
             v = sw_string_window(p, v, field, line);
             continue;
@@ -5367,7 +5385,9 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_SUBSTRING &&
-            !strcmp(field, "trimmingCharacters")) v.type = SW_TYPE_STRING;
+            (!strcmp(field, "trimmingCharacters") || !strcmp(field, "range") || !strcmp(field, "isEmpty") ||
+             !strcmp(field, "count") || !strcmp(field, "utf8") || !strcmp(field, "uppercased") ||
+             !strcmp(field, "lowercased"))) v.type = SW_TYPE_STRING;
         if (sw_is_string(p, v.type)) {
             if (!strcmp(field, "startIndex") || !strcmp(field, "endIndex")) {
                 int type = sw_type_intern(p, SW_T_STRING_INDEX, 0, 0);
