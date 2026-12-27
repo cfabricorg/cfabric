@@ -1847,6 +1847,10 @@ SwVal sw_transform_body(SwiftParser *p, int declared, int elem, int compact, int
         (void)sw_accept_sym(p, ";");
         return value;
     }
+    return sw_transform_statements(p, declared, elem, compact, line);
+}
+
+SwVal sw_transform_statements(SwiftParser *p, int declared, int elem, int compact, int line) {
     SwTransformScope *outer = p->transform;
     SwTransformScope scope = {.core = p->core, .cleanup = p->cleanup, .first = p->var_count,
                               .done = cf_new_label(line), .type = declared, .hint = elem, .compact = compact};

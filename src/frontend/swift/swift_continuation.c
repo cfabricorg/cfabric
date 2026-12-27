@@ -599,11 +599,75 @@ static uint16_t wait_deadline(SwiftParser *p, int line) {
     return sw_node(OP_MUX, FLAG_PURE, 0, until, sw_const(-1), deadline, 0);
 }
 
+static void emit_cancel_handler(SwiftParser *p) {
+    int floor = p->break_floor;
+    p->break_floor = p->break_depth;
+    p->in_continuation++;
+    sw_function_block(p, 0);
+    p->in_continuation--;
+    p->break_floor = floor;
+}
+
+/* Cooperative cancellation for an operation with explicit returns. Run
+ * onCancel before an already-cancelled operation, or once at its exit
+ * when a suspension observed the enclosing deadline. */
+static SwVal cancellation_operation(SwiftParser *p, int mode, int line) {
+    SwLexer body = p->lex;
+    sw_skip_block(p);
+    expect(p, "onCancel");
+    sw_expect_sym(p, ":");
+    SwLexer cancel = p->lex;
+    uint16_t limit = deadline_or_forever(current_deadline(p, task_key(p, line), line));
+    unsigned ran = sw_new_slot(p->core);
+    sw_write_slot(ran, expired(p, limit, line));
+    uint32_t start = cf_new_label(line), done = cf_new_label(line), join = cf_new_label(line);
+    sw_node(OP_BRZ, 0, 0, sw_read_slot(ran), WIRE_NONE, WIRE_NONE, start);
+    emit_cancel_handler(p);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, start);
+    p->lex = body;
+    sw_expect_sym(p, "{");
+    SwCatch handler = {.label = cf_new_label(line), .first = p->var_count,
+                       .status = sw_new_slot(p->core), .cleanup = p->cleanup};
+    SwCatch *outer = p->handler;
+    int *failure = p->task_failure;
+    p->handler = &handler;
+    p->task_failure = &handler.label;
+    SwVal value = sw_transform_statements(p, SW_TYPE_INVALID, SW_TYPE_INVALID, 0, line);
+    p->handler = outer;
+    p->task_failure = failure;
+    if (value.n >= SW_MAX_WIRES) sw_die(line, "operation result too wide");
+    unsigned slots[SW_MAX_WIRES];
+    for (int j = 0; j < value.n; j++) {
+        slots[j] = sw_new_slot(p->core);
+        sw_write_slot(slots[j], value.w[j]);
+    }
+    sw_write_slot(handler.status, sw_const(1));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, join);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, handler.label);
+    for (int j = 0; j < value.n; j++) sw_write_slot(slots[j], sw_const(0));
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, join);
+    sw_node(OP_BRNZ, 0, 0, sw_read_slot(ran), WIRE_NONE, WIRE_NONE, done);
+    sw_node(OP_BRZ, 0, 0, expired(p, limit, line), WIRE_NONE, WIRE_NONE, done);
+    p->lex = cancel;
+    emit_cancel_handler(p);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    if (handler.reached && !mode) sw_die(line, "throwing operation requires try");
+    SwVal result = {.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, value.type),
+                    .n = value.n + 1, .w = {sw_read_slot(handler.status)}};
+    for (int j = 0; j < value.n; j++) result.w[j + 1] = sw_read_slot(slots[j]);
+    return handler.reached ? sw_effect_result(p, result, mode, line) : value;
+}
+
 SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "checked continuations require native macOS");
     int handler = word(p, "withTaskCancellationHandler");
     if (handler) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (!strcmp(look.t.text, "return")) sw_next(&look);
+        if (!strcmp(look.t.text, "try")) sw_next(&look);
+        if (strcmp(look.t.text, "await")) return cancellation_operation(p, mode, line);
         sw_expect_sym(p, "{");
         (void)word(p, "return");
         if (mode) expect(p, "try");
