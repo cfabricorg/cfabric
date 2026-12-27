@@ -129,7 +129,8 @@ static uint64_t demand_store(const IPCore *f, const CoreDemand *d, const Node *n
 /* Only a closed set of direct callers can establish that a result is dead. */
 static bool demand_local(uint32_t c) {
     const IPCore *f = &g_cf.cores[c];
-    /* Library clients can look up even static functions by name. */
+    /* GPU launchers and library clients can call static functions by name. */
+    if (cf_target_gpu()) return false;
     return cf_core_has_body(f) && f->is_static && !s_core_addr_taken[c] &&
            (!g_cf.lib_mode || f->private_abi) &&
            (int32_t)c != g_cf.main_core_id && (int32_t)c != g_cf.init_core_id &&

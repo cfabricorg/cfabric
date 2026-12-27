@@ -2519,8 +2519,9 @@ static void fold_flop_consts(IPCore *core) {
     for (uint32_t k = 0; k < nslots; k++)
         if (s_flop_slots[k].slot < core->num_params) in_state[k].st = 2;
     /* Seed entry state from constant-parameter records: parameters are
-     * allocated flop slots 0..num_params-1 in order at core entry. */
-    {
+     * allocated flop slots 0..num_params-1 in order at core entry.
+     * Even static GPU kernels have external callers with runtime arguments. */
+    if (!cf_target_gpu()) {
         int32_t cid = (int32_t)(core - g_cf.cores);
         for (uint32_t i = 0; i < g_cf.param_const_count; i++) {
             const CfParamConst *e = &g_cf.param_consts[i];

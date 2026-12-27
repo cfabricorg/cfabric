@@ -6,6 +6,8 @@ import tempfile
 
 CF = Path(__file__).resolve().parents[3] / "cfabric"
 cases = {
+    "external": ("static long f(long x) { return x * 2; } int main(void) { return f(17); }",
+                 ["shl.b64", "[%cf_args + 0]"]),
     "live": ("""#include "cf_cuda.h"
         int f(void) {
             float *s = cf_cuda_shared();
