@@ -4997,6 +4997,24 @@ show(item.size)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_string_tuple():
+    source = r"""func pair(_ name: String) -> (provider: Int, model: String) {
+    (provider: 7, model: name + "!")
+}
+let first = pair("old")
+let next = pair("new")
+print(first.provider, first.model, next.model)
+let plain = ("a", 1)
+print(plain.0, plain.1)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7 old! new!\na 1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8163,6 +8181,7 @@ def run_fast_tier(s2_cases):
     check_int_set()
     check_dict_callback()
     check_enum_payload()
+    check_string_tuple()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -8486,8 +8505,6 @@ def run_fast_tier(s2_cases):
         ("var a = [1]; a.sort()", "array method 'sort' is not in the S6e subset"),
         ("actor A { func f() -> String { return \"x\" } }; let a = A(); async let r = a.f()",
          "async let requires a nonthrowing Int actor result"),
-        ("let t = (\"a\", 1); print(1)",
-         "strings in tuples are not in the S7a subset"),
         ("print(\"\\(true)\")",
          "string interpolation supports Int and String only"),
         ("let a = [1]; print(\"\\(a)\")",

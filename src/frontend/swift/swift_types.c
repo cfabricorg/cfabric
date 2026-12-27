@@ -905,8 +905,6 @@ int sw_tuple_type(SwiftParser *p, const int *types, char labels[][48], int n, in
     for (int i = 0; i < n; i++) {
         if (sw_is_array(p, types[i]))
             sw_die(line, "arrays in tuples are not in the S6a subset");
-        if (sw_is_string(p, types[i]))
-            sw_die(line, "strings in tuples are not in the S7a subset");
     }
     return sw_tuple_layout(p, types, labels, n, line);
 }
