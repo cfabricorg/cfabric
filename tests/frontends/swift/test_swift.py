@@ -6189,6 +6189,23 @@ print(first.bytes.count, second.bytes.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_fp_reply():
+    source = r"""struct Timing: Sendable { let seconds: Double; let weight: Float }
+actor Recorder {
+    func record(_ timing: Timing) async throws -> Timing { timing }
+}
+let recorder = Recorder()
+let result = try! await recorder.record(Timing(seconds: -2.25, weight: 0.125))
+print(result.seconds == -2.25, result.weight == 0.125)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9431,6 +9448,7 @@ def run_fast_tier(s2_cases):
     check_int_bound_defaults()
     check_url_error()
     check_actor_data_reply()
+    check_actor_fp_reply()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
