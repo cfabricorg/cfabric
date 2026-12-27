@@ -978,6 +978,29 @@ print(await a.check(), await b.check())
     assert r.returncode == 0 and r.stdout == "false true\n", (r.stdout, r.stderr)
 
 
+def check_supervisor_default():
+    source = """actor Runtime {
+    nonisolated let supervisor: Supervisor
+    init(supervisor: Supervisor = Supervisor()) { self.supervisor = supervisor }
+}
+actor Supervisor {
+    var count = 0
+    func tick() -> Int { self.count = count + 1; return count }
+}
+let s = Supervisor()
+let a = Runtime()
+let b = Runtime()
+let c = Runtime(supervisor: s)
+let x = a.supervisor
+let y = b.supervisor
+let z = c.supervisor
+print(await x.tick(), await y.tick(), await z.tick(), await s.tick())
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 1 1 2\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "actor A { init(a: A = A()) {} }")
+    assert r.returncode != 0 and "recursive actor default" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -3928,6 +3951,7 @@ def run_fast_tier(s2_cases):
     check_late_supervisor()
     check_actor_protocol_input()
     check_approval_default()
+    check_supervisor_default()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

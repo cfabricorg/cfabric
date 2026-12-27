@@ -1137,23 +1137,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
 unsigned sw_actor_prepare_args(SwiftParser *p, SwActor *ac, SwFunc *f,
                                   SwVal *args, unsigned nargs, int line,
                                   uint16_t *flat) {
-    if (f == &ac->init) {
-        while (nargs < (unsigned)f->nparams && (f->default_mask & (1u << nargs))) {
-            SwSave site = ac->init_defaults[nargs];
-            if (site.line) {
-                SwLexer saved = p->lex;
-                int scope = p->type_scope;
-                p->type_scope = ac->type_id;
-                p->lex.pos = site.pos;
-                p->lex.line = site.line;
-                p->lex.t = site.t;
-                args[nargs] = sw_primary(p);
-                p->lex = saved;
-                p->type_scope = scope;
-            } else args[nargs] = sw_default_argument(p, f, nargs, line);
-            nargs++;
-        }
-    } else if (f) nargs = sw_fill_defaults(p, f, args, nargs, line);
+    if (f) nargs = sw_fill_defaults(p, f, args, nargs, line);
     int expected = f ? f->nparams : 0;
     if ((int)nargs != expected)
         sw_die(line, "actor '%s' method expects %d arguments, got %u",
@@ -1255,6 +1239,30 @@ SwVal sw_actor_isolated_field(SwiftParser *p, SwVar *self, int fi, int line) {
 static uint16_t sw_actor_initialize(SwiftParser *p, SwActor *ac, int id,
                                     SwVal *args, unsigned nargs, int line) {
     uint16_t flat[MAX_CALL_ARGS];
+    SwFunc *f = &ac->init;
+    if (ac->has_init) {
+        while (nargs < (unsigned)f->nparams && (f->default_mask & (1u << nargs))) {
+            SwSave site = ac->init_defaults[nargs];
+            if (site.line && sw_is_actor(p, f->ptypes[nargs])) {
+                int type = f->ptypes[nargs];
+                int child = ac->inst[id].default_id[nargs];
+                SwVal empty[16];
+                (void)sw_actor_initialize(p, &p->actors[p->types[type].ref], child, empty, 0, site.line);
+                args[nargs] = (SwVal){.type = type, .n = 1, .w = {sw_const(child)}};
+            } else if (site.line) {
+                SwLexer saved = p->lex;
+                int scope = p->type_scope;
+                p->type_scope = ac->type_id;
+                p->lex.pos = site.pos;
+                p->lex.line = site.line;
+                p->lex.t = site.t;
+                args[nargs] = sw_primary(p);
+                p->lex = saved;
+                p->type_scope = scope;
+            } else args[nargs] = sw_default_argument(p, f, nargs, line);
+            nargs++;
+        }
+    }
     unsigned words = sw_actor_prepare_args(p, ac, ac->has_init ? &ac->init : NULL,
                                             args, nargs, line, flat);
     sw_actor_publish_shared(p, ac, id, line);

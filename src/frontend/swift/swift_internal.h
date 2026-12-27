@@ -414,6 +414,7 @@ typedef struct {
     char static_name[48];
     unsigned ready_slot; /* main-side lazy initialization guard */
     int child_id[SW_MAX_ACTOR_FIELDS];
+    int default_id[16];
     unsigned handle_slot;
     SwVar state[SW_MAX_ACTOR_FIELDS];
     uint32_t handler_label;

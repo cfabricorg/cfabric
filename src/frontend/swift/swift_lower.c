@@ -1090,6 +1090,16 @@ static void sw_actor_resolve_children(SwiftParser *p, SwActor *ac, int *state) {
     int index = (int)(ac - p->actors);
     if (state[index] == 2) return;
     state[index] = 1;
+    for (int i = 0; i < ac->init.nparams; i++) {
+        if (!ac->init_defaults[i].line || !sw_is_actor(p, ac->init.ptypes[i])) continue;
+        SwActor *child = &p->actors[p->types[ac->init.ptypes[i]].ref];
+        int line = ac->init_defaults[i].line;
+        if (state[child - p->actors] == 1) sw_die(line, "recursive actor default argument");
+        if (child->has_init && (child->init.default_mask != (1u << child->init.nparams) - 1 ||
+            p->types[child->init.ret_type].kind == SW_T_EFFECT_RESULT))
+            sw_die(line, "default actor '%s' requires a nonthrowing zero-argument init", child->name);
+        sw_actor_resolve_children(p, child, state);
+    }
     for (int i = 0; i < ac->nfields; i++) {
         int line = ac->child_line[i];
         if (!line) continue;
@@ -1104,6 +1114,13 @@ static void sw_actor_resolve_children(SwiftParser *p, SwActor *ac, int *state) {
 }
 
 static void sw_actor_reserve_children(SwiftParser *p, SwActor *ac, SwActorInstance *inst) {
+    for (int i = 0; i < ac->init.nparams; i++) {
+        if (!ac->init_defaults[i].line || !sw_is_actor(p, ac->init.ptypes[i])) continue;
+        SwActor *child = &p->actors[p->types[ac->init.ptypes[i]].ref];
+        SwActorInstance *nested = sw_actor_reserve(p, child, ac->init_defaults[i].line);
+        inst->default_id[i] = (int)(nested - child->inst);
+        sw_actor_reserve_children(p, child, nested);
+    }
     for (int i = 0; i < ac->nfields; i++) {
         if (!ac->child_line[i]) continue;
         SwActor *child = &p->actors[p->types[ac->fields[i].type].ref];
