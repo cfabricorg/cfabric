@@ -4510,6 +4510,39 @@ print(Record(2, wide, 3).n, wide.g.d.d)
     r = compiler("--lang=swift", "-e", larger)
     assert r.returncode == 0 and r.stdout == "12\n17 11\n", (r.stdout, r.stderr)
 
+def check_custom_decoder():
+    source = r"""import Foundation
+struct Number: Decodable {
+    let n: Int
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        n = try container.decode(Int.self)
+    }
+}
+func read(_ input: String) -> Int {
+    let value = try? JSONDecoder().decode(Number.self, from: Data(input.utf8))
+    return value?.n ?? -1
+}
+print(read("42"), read("false"), read("12x"))
+struct Flag: Decodable {
+    let enabled: Bool
+    init(from decoder: Decoder) throws {
+        self.enabled = try decoder.singleValueContainer().decode(Bool.self)
+    }
+}
+let flag = try? JSONDecoder().decode(Flag.self, from: Data("true".utf8))
+print(flag?.enabled ?? false)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "42 -1 -1\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    r = compiler("--lang=swift", "-e", source.replace("try container.decode", "container.decode"))
+    assert r.returncode != 0 and "requires try" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7650,6 +7683,7 @@ def run_fast_tier(s2_cases):
     check_inherited_id()
     check_date_defaults()
     check_wide_pair()
+    check_custom_decoder()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

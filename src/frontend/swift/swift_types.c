@@ -102,6 +102,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         return sw_type_intern(p, SW_T_NOTIFICATION_CENTER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "NSNull"))
         return sw_type_intern(p, SW_T_NSNULL, 0, 0);
+    if (!strcmp(name, "Decoder")) return sw_type_intern(p, SW_T_DECODER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "JSONDecoder"))
         return sw_type_intern(p, SW_T_JSON_DECODER, 0, 0);
     if (p->imports_foundation && !strcmp(name, "JSONEncoder"))
@@ -193,6 +194,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path, byte count, directory flag */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
+    if (t->kind == SW_T_DECODER || t->kind == SW_T_SINGLE_DECODING) return 2;
     if (t->kind == SW_T_STRING || t->kind == SW_T_SUBSTRING || t->kind == SW_T_CHARACTER || t->kind == SW_T_UUID || t->kind == SW_T_USER_INFO_KEY || t->kind == SW_T_UTF8 || t->kind == SW_T_DATA || t->kind == SW_T_NSSTRING || t->kind == SW_T_VALUE_ARRAY || t->kind == SW_T_SET) return 2;
     return 1;
 }

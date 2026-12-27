@@ -354,7 +354,9 @@ SwVal sw_explicit_init(SwiftParser *p, int owner, int delegating, int line) {
         n += sw_pack_value(p, &value, args + n, indirect, line);
     }
     sw_expect_sym(p, ")");
-    return sw_call_flat(p, init->core, args, n, owner, NULL, 0, line);
+    int result = init->throwing ? sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, owner) : owner;
+    SwVal value = sw_call_flat(p, init->core, args, n, result, NULL, 0, line);
+    return sw_effect_result(p, value, p->try_mode, line);
 }
 
 /* Match supplied arguments once, in source order. A missing label may
@@ -2219,21 +2221,38 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     return sw_parse_decimal(p, text, 0, line);
 }
 
-static SwVal sw_json_scalar(SwiftParser *p, int line) {
+static SwVal sw_json_decode(SwiftParser *p, SwVal receiver, int line) {
     sw_expect_sym(p, "(");
     int type = sw_parse_type(p);
-    if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
+    SwInitializer *init = NULL;
+    if (sw_is_struct(p, type)) {
+        SwStruct *sd = &p->structs[p->types[type].ref];
+        for (init = sd->initializers; init; init = init->next)
+            if (init->nparams == 1 && !strcmp(init->labels[0], "from") &&
+                p->types[init->types[0]].kind == SW_T_DECODER) break;
+        if (!sd->decodable || !init) sw_die(line, "expected a Decodable struct with init(from:)");
+    } else if (type != SW_TYPE_INT && type != SW_TYPE_BOOL)
         sw_die(line, "JSONDecoder supports Int and Bool scalars");
     sw_expect_sym(p, ".");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "self")) sw_die(line, "expected .self");
     sw_next(&p->lex);
-    sw_expect_sym(p, ",");
-    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "from")) sw_die(line, "expected from:");
-    sw_next(&p->lex);
-    sw_expect_sym(p, ":");
-    SwVal data = sw_expr(p, 1);
+    SwVal data = receiver;
+    if (p->types[receiver.type].kind == SW_T_JSON_DECODER) {
+        sw_expect_sym(p, ",");
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "from")) sw_die(line, "expected from:");
+        sw_next(&p->lex);
+        sw_expect_sym(p, ":");
+        data = sw_expr(p, 1);
+        if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(line, "expected Data");
+    }
     sw_expect_sym(p, ")");
-    if (data.type < 0 || p->types[data.type].kind != SW_T_DATA) sw_die(line, "expected Data");
+    if (init) {
+        if (!init->throwing) sw_die(line, "custom JSON decoding requires a throwing initializer");
+        int result = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
+        SwVal value = sw_call_flat(p, init->core, data.w, 2, result, NULL, 0, line);
+        return sw_effect_result(p, value, p->try_mode, line);
+    }
+    data.type = sw_type_intern(p, SW_T_DATA, 0, 0);
     SwVal text = sw_trim_view(p, data, 1, 1, 1, line);
     SwVal result = {.n = 2};
     if (type == SW_TYPE_INT) result = sw_parse_decimal(p, text, 1, line);
@@ -3667,9 +3686,18 @@ SwVal sw_postfix(SwiftParser *p) {
             v = (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[1]}};
             continue;
         }
-        if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_DECODER) {
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_DECODER) {
+            if (strcmp(field, "singleValueContainer")) sw_die(line, "unsupported Decoder member '%s'", field);
+            if (!p->try_mode) sw_die(line, "singleValueContainer requires try");
+            sw_expect_sym(p, "(");
+            sw_expect_sym(p, ")");
+            v.type = sw_type_intern(p, SW_T_SINGLE_DECODING, 0, 0);
+            continue;
+        }
+        if (v.type >= 0 && (p->types[v.type].kind == SW_T_JSON_DECODER ||
+                            p->types[v.type].kind == SW_T_SINGLE_DECODING)) {
             if (strcmp(field, "decode")) sw_die(line, "unsupported JSONDecoder member '%s'", field);
-            v = sw_json_scalar(p, line);
+            v = sw_json_decode(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_JSON_ENCODER) {

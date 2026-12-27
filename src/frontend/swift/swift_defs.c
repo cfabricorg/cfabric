@@ -1522,6 +1522,12 @@ static void sw_resolve_initializer(SwiftParser *p, int owner, SwInitializer *ini
             break;
         }
     }
+    if (sd && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "throws")) {
+        if (sw_type_nvals(p, owner) >= SW_MAX_WIRES)
+            sw_die(sig.line, "throwing initializer result exceeds the wire limit");
+        init->throwing = 1;
+        sw_next(&p->lex);
+    }
     /* Keep scalar parameters in registers. Spill the widest remaining
      * operand until the complete initializer fits the call ABI. */
     while (init->flat > MAX_CALL_ARGS) {
@@ -1644,6 +1650,10 @@ static void sw_initializer_body(SwiftParser *p, SwStruct *sd, int line) {
         assigned[i] = 1;
     }
     while (!sw_accept_sym(p, "}")) {
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "let")) {
+            sw_stmt(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "self")) {
             sw_next(&p->lex);
             sw_expect_sym(p, ".");
@@ -2586,7 +2596,7 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
             } else if (raw != SW_TYPE_STRING && raw != SW_TYPE_INT)
                 sw_die(line, "RawRepresentable requires a stored rawValue: String or Int");
             for (SwInitializer *init = sd->initializers; init; init = init->next)
-                if (init->nparams == 1 && !strcmp(init->labels[0], "rawValue") &&
+                if (!init->throwing && init->nparams == 1 && !strcmp(init->labels[0], "rawValue") &&
                     init->types[0] == raw) sd->raw_init = init;
             if (!sd->raw_init) sw_die(line, "%s requires init(rawValue:) matching the stored property", name);
         }
@@ -2933,7 +2943,7 @@ void sw_resolve_protocols(SwiftParser *p) {
             }
             if (!strcmp(name, "ExpressibleByIntegerLiteral")) {
                 for (SwInitializer *init = sd->initializers; init; init = init->next)
-                    if (init->nparams == 1 && !strcmp(init->labels[0], "integerLiteral") &&
+                    if (!init->throwing && init->nparams == 1 && !strcmp(init->labels[0], "integerLiteral") &&
                         init->types[0] == SW_TYPE_INT)
                         sd->integer_literal_init = init;
                 if (!sd->integer_literal_init)
@@ -2941,7 +2951,7 @@ void sw_resolve_protocols(SwiftParser *p) {
             }
             if (!strcmp(name, "ExpressibleByStringLiteral")) {
                 for (SwInitializer *init = sd->initializers; init; init = init->next)
-                    if (init->nparams == 1 && !strcmp(init->labels[0], "stringLiteral") &&
+                    if (!init->throwing && init->nparams == 1 && !strcmp(init->labels[0], "stringLiteral") &&
                         init->types[0] == SW_TYPE_STRING)
                         sd->string_literal_init = init;
                 if (!sd->string_literal_init)
@@ -5158,7 +5168,8 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
     } else if (initializer) {
         SwCleanup scope;
         sw_cleanup_begin(p, &scope);
-        sw_initializer_body(p, &p->structs[p->types[ret_type].ref], line);
+        int owner = initializer->throwing ? p->types[ret_type].inner : ret_type;
+        sw_initializer_body(p, &p->structs[p->types[owner].ref], line);
         sw_cleanup_end(p, &scope, line);
     }
     else sw_function_block(p, has_result);
@@ -5710,6 +5721,7 @@ static SwInitializer *sw_emit_initializer(SwiftParser *p, SwInitializer *init, c
     p->lex.t = body.t;
     char name[96];
     snprintf(name, sizeof(name), "%s__init_%u", owner, init->core);
+    if (init->throwing) type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
     sw_emit_free_function_body(p, name, name, init->core,
         init->names, init->types, init->nparams,
         type, init->flat, 0, 0, body.line, init);
