@@ -7105,6 +7105,8 @@ fn main() {
             "}\n"
         )
         (root / "typed.h").write_text(
+            '/* read_word(value) is supplied by another object. */\n'
+            'static const char *description = "wide_delta(x)";\n'
             "#define sum11(...) (-1)\n#define header_only(x) ((x) + 1)\n"
             "typedef struct { int value; } Box;\n#define BOX_VALUE(box) ((box)->value)\n"
         )
@@ -7205,12 +7207,23 @@ fn main() {
 """)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / "helper.h").write_text("static int shared_value(void) { return 42; }\n")
+        (root / "helper.h").write_text(
+            '#ifndef HELPER_H\n#define HELPER_H\n#include "nested.h"\n'
+            '#define shared_value nested_value\n#endif\n'
+        )
+        (root / "nested.h").write_text(
+            '#include "helper.h"\n'
+            'static int nested_value /* signature */ (void) { return 42; }\n'
+            'static int nested_byte(const unsigned char *p) { return *p; }\n'
+        )
         (root / "helper.c.v").write_text('module main\n#include "@DIR/helper.h"\n')
         (root / "bindings.c.v").write_text(
-            "module main\n#include <stdint.h>\nfn C.shared_value() int\n"
+            "module main\n#include <stdint.h>\nfn C.shared_value() int\nfn C.nested_byte(&u8) int\n"
         )
-        (root / "main.v").write_text("module main\nfn main() { assert C.shared_value() == 42 }\n")
+        (root / "main.v").write_text(
+            "module main\nfn main() {\n    assert C.shared_value() == 42\n"
+            "    assert C.nested_byte('A'.str) == 65\n}\n"
+        )
         run(CFABRIC, root / "main.v")
 
     with tempfile.TemporaryDirectory() as tmp:
