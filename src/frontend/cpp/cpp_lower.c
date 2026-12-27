@@ -8116,7 +8116,13 @@ static CppFunction *instantiate_member_template(int tmpl_idx, int sid, Subst *sb
             }
             int sn9 = noemit;
             noemit++;
+            int saved_caps9 = rex9->kind == CE_LAMBDA ? rex9->nlam_caps : -1;
+            int saved_sid9 = rex9->kind == CE_LAMBDA ? rex9->lam_sid : -1;
             CppValue pv9 = lower_expr(rex9);
+            if (saved_caps9 >= 0) {
+                rex9->nlam_caps = saved_caps9;
+                rex9->lam_sid = saved_sid9;
+            }
             noemit = sn9;
             nvars = saved_nv9;
             cur_this_struct = saved_ts9;
@@ -16348,7 +16354,16 @@ static CppType lambda_deduce_ret(CppExpr *e, int sid, int line) {
     }
     int saved = noemit;
     noemit++;
+    /* probing may collect captures for a nested lambda in rex using
+     * this scope's vars; roll that back so the real lowering collects
+     * captures in the nested lambda's own scope */
+    int saved_caps9 = rex->kind == CE_LAMBDA ? rex->nlam_caps : -1;
+    int saved_sid9 = rex->kind == CE_LAMBDA ? rex->lam_sid : -1;
     CppValue pv = lower_expr(rex);
+    if (saved_caps9 >= 0) {
+        rex->nlam_caps = saved_caps9;
+        rex->lam_sid = saved_sid9;
+    }
     noemit = saved;
     nvars = saved_nvars;
     CppType rt = pv.type;
