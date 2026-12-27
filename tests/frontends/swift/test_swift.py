@@ -6226,6 +6226,28 @@ print(first.info["key"] ?? "-", second.info["key"] ?? "-")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_arg_literal():
+    source = r"""enum Value {
+    case object([String: Value])
+    case number(Int)
+}
+func count(_ value: Value = .object([:])) -> Int {
+    switch value {
+    case .object(let dict): return dict.count
+    case .number(let n): return n
+    }
+}
+func value(_ input: Value = Value.number(7)) -> Int { count(input) }
+print(count(), value(), count(.number(3)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 7 3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9470,6 +9492,7 @@ def run_fast_tier(s2_cases):
     check_actor_data_reply()
     check_actor_fp_reply()
     check_actor_dict_reply()
+    check_enum_arg_literal()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

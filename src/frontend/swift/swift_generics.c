@@ -286,6 +286,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     f->is_getter = gm->is_getter;
     f->inout_mask = gm->inout_mask;
     f->default_mask = gm->default_mask;
+    f->enum_literal_mask = gm->enum_literal_mask;
     memcpy(f->default_int, gm->default_int, sizeof(f->default_int));
     if (g_cf.core_count >= MAX_CORES)
         sw_die(line, "too many functions for generic type");

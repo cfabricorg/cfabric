@@ -2394,9 +2394,22 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                     sw_next(&p->lex);
                 sw_expect_sym(p, ".");
                 if (p->lex.t.kind != SW_ID) sw_die(line, "expected enum case default");
-                sw_resolve_enum_default(p, ptypes[nparams], &p->lex.t);
-                defaults->default_int[nparams] = p->lex.t.value;
-                sw_next(&p->lex);
+                SwEnum *en = &p->enums[param.ref];
+                int ci = sw_enum_case_index(p, en, p->lex.t.text, line);
+                SwEnumCase *ec = &en->cases[ci];
+                if (ec->nfields == 1 && !ec->field_names[0][0]) {
+                    /* Replay the case with its typed payload at each omitted argument. */
+                    defaults->enum_literal_mask |= 1u << nparams;
+                    defaults->default_int[nparams] = default_pos;
+                    sw_next(&p->lex);
+                    sw_expect_sym(p, "(");
+                    sw_default_literal(p);
+                    sw_expect_sym(p, ")");
+                } else {
+                    sw_resolve_enum_default(p, ptypes[nparams], &p->lex.t);
+                    defaults->default_int[nparams] = p->lex.t.value;
+                    sw_next(&p->lex);
+                }
             } else if (defaults && !is_inout && param.kind == SW_T_ACTOR &&
                        (!sw_is_actor(p, p->type_scope) || strchr(defaults->name, '.'))) {
                 if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, p->actors[param.ref].name))
@@ -2654,6 +2667,7 @@ void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line) {
     gm->nparams = (int)nparams;
     gm->has_result = p->sig_has_result;
     gm->default_mask = defaults.default_mask;
+    gm->enum_literal_mask = defaults.enum_literal_mask;
     memcpy(gm->default_int, defaults.default_int, sizeof(gm->default_int));
 }
 

@@ -142,6 +142,7 @@ typedef struct {
     int isolated_owner;
     int isolated_param, isolated_message; /* one-based receiver and dispatcher IDs */
     unsigned default_mask;
+    unsigned enum_literal_mask;
     int64_t default_int[16];
     int nparams;
     char pnames[16][48];
@@ -209,6 +210,7 @@ typedef struct {
     int gen_index;
     int nouter;
     unsigned default_mask, inout_mask;
+    unsigned enum_literal_mask;
     int64_t default_int[16];
     char labels[16][48];
     int is_getter;
