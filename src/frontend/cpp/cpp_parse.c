@@ -6403,17 +6403,30 @@ static bool parse_tpl_arg_list(CppType *targs, int64_t *tvals, uint8_t *isval,
             n++;
         } else {
             tok_seek(save);
+            CppExpr *ve = NULL;
             {
                 int saved_floor = tpl_arg_paren_floor;
                 tpl_arg_paren_floor = expr_paren_depth;
                 tpl_arg_depth++;
-                CppExpr *ve = parse_assign_expr();
+                ve = parse_assign_expr();
                 tpl_arg_depth--;
                 tpl_arg_paren_floor = saved_floor;
                 texprs[n] = ve;
             }
             isval[n] = 1;
-            targs[n] = cpp_type_scalar(TY_I64);
+            targs[n] = ve->type;
+            if (ve->kind != CE_CAST) {
+                /* literals are I64/U64 here; narrow like auto deduction
+                 * so auto NTTP deduction sees int/unsigned int */
+                int64_t vv9;
+                if (eval_const(ve, &vv9)) {
+                    if (targs[n].base == TY_I64 && vv9 >= -2147483648LL && vv9 <= 2147483647LL)
+                        targs[n].base = TY_I32;
+                    else if (targs[n].base == TY_U64 && vv9 >= 0 && vv9 <= 4294967295LL)
+                        targs[n].base = TY_U32;
+                }
+            }
+            if (targs[n].is_ref) { targs[n].is_ref = 0; targs[n].ref_kind = 0; }
             tvals[n] = 0;
             n++;
         }

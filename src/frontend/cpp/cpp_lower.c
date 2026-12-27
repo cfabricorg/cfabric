@@ -11246,10 +11246,18 @@ static CppExpr *clone_expr(CppExpr *e, const Subst *sb) {
         for (int i = 0; i < sb->tmpl->nparams; i++) {
             if (sb->has_val[i] && !strcmp(c->name, sb->tmpl->param_names[i])) {
                 c->kind = CE_INT;
+                c->parenthesized = true; /* marker: type already deduced downstream */
                 c->ival = sb->vals[i];
                 {
                     CppType pt9 = sb->tmpl->param_defaults[i];
                     if (pt9.is_auto || pt9.is_decltype_auto || pt9.dt_expr) {
+                        /* deduced type carried by the instantiation */
+                        if (sb->has_type[i] && sb->types[i].base != TY_VOID) {
+                            c->type = sb->types[i].dt_expr
+                                          ? resolve_decltype_type(sb->types[i], NULL, c->line)
+                                          : sb->types[i];
+                            break;
+                        }
                         /* deduced from the argument literal: narrow like
                          * auto deduction (literals are I64/U64 here) */
                         int64_t v9 = sb->vals[i];
@@ -11869,6 +11877,7 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
         if (tmpl->param_is_value[i]) {
             sb.vals[i] = vals ? vals[i] : 0;
             sb.has_val[i] = true;
+            if (args) { sb.types[i] = args[i]; sb.has_type[i] = true; }
         } else {
             /* callers pass nparams-sized arrays with zero-filled slots
              * for parameters they did not bind; a memset-zero CppType
@@ -12232,6 +12241,7 @@ int cpp_instantiate_function_template_ex(int tmpl_idx, CppType *args, int64_t *v
         if (tmpl->param_is_value[i]) {
             sb.vals[i] = vals ? vals[i] : 0;
             sb.has_val[i] = true;
+            if (args) { sb.types[i] = args[i]; sb.has_type[i] = true; }
         } else {
             /* callers pass nparams-sized arrays with zero-filled slots
              * for parameters they did not bind; a memset-zero CppType
@@ -14976,7 +14986,7 @@ static CppValue lower_call(CppExpr *e) {
                     cpp_die(e->line, "template argument is not a compile-time constant here");
                 bvals[i] = vv;
                 bound_val[i] = true;
-                bound[i] = cpp_type_scalar(TY_I64);
+                bound[i] = callee->tpl_args ? callee->tpl_args[i] : cpp_type_scalar(TY_I64);
                 has[i] = true;
             } else {
                 bound[i] = callee->tpl_args[i];
@@ -14993,6 +15003,13 @@ static CppValue lower_call(CppExpr *e) {
                 if (!const_eval_local(e->args[i], &vv)) continue;
                 bvals[pi] = vv;
                 bound_val[pi] = true;
+                {
+                    noemit++;
+                    CppValue av9 = lower_expr(e->args[i]);
+                    noemit--;
+                    bound[pi] = narrow_literal_type(av9.type, e->args[i]);
+                    has[pi] = true;
+                }
                 continue;
             }
             if (pat->template_param >= 0 && has[pat->template_param] &&
@@ -15330,6 +15347,8 @@ static CppValue lower_call(CppExpr *e) {
                     if (bound_val[pi] && bvals[pi] != vv) { ok = false; break; }
                     bvals[pi] = vv;
                     bound_val[pi] = true;
+                    bound[pi] = narrow_literal_type(argt[i], e->args[i]);
+                    has[pi] = true;
                     continue;
                 }
                 ok = bind_tpl_pattern_v(pat, &argt[i], bound, has, tmpl, bvals, bound_val);
@@ -18182,7 +18201,8 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
                 }
             }
         }
-        rt = narrow_literal_type(rt, t.dt_expr);
+        if (!(t.dt_expr->kind == CE_INT && t.dt_expr->parenthesized))
+            rt = narrow_literal_type(rt, t.dt_expr);
         rt.dt_expr = NULL;
         rt.is_decltype_auto = false;
         rt.ptr += t.ptr;
