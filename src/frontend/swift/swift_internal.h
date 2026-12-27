@@ -206,7 +206,7 @@ typedef struct {
     int is_generic;
     int gen_index;
     int nouter;
-    unsigned default_mask;
+    unsigned default_mask, inout_mask;
     int64_t default_int[16];
     char labels[16][48];
     int is_getter;

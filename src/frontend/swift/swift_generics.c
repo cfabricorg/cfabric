@@ -282,6 +282,7 @@ void sw_gen_method_to_func(SwiftParser *p, const SwGenMethod *gm,
     f->is_mutating = gm->is_mutating;
     f->has_result = gm->has_result;
     f->is_getter = gm->is_getter;
+    f->inout_mask = gm->inout_mask;
     f->default_mask = gm->default_mask;
     memcpy(f->default_int, gm->default_int, sizeof(f->default_int));
     if (g_cf.core_count >= MAX_CORES)

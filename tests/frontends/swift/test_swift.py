@@ -5316,6 +5316,32 @@ print(try! Store<Int>(value: 9).load(offset: 5))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_template_inout():
+    source = r"""struct Workspace { var changes: Int }
+struct Store<T> {
+    let count: T
+    func reset(_ n: inout Int) { n = 0 }
+}
+extension Store where T == Int {
+    func commit(_ workspace: inout Workspace) throws {
+        workspace.changes = count
+    }
+}
+let store = Store<Int>(count: 19)
+var workspace = Workspace(changes: 3)
+try! store.commit(&workspace)
+var number = 4
+store.reset(&number)
+print(workspace.changes, number)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "19 0\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8516,6 +8542,7 @@ def run_fast_tier(s2_cases):
     check_substring_drop()
     check_enum_literal()
     check_constrained()
+    check_template_inout()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
