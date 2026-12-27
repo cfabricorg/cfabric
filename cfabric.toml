@@ -8,8 +8,9 @@ kind = "bin"
 toolchain = "cc"
 
 [features]
-default = ["c", "fab", "vala", "v", "ts", "lua", "ruby", "tforth", "lisp", "swift", "rust", "python", "holyc", "cfperl", "checked-c", "legacy-micro"]
+default = ["c", "ada", "fab", "vala", "v", "ts", "lua", "ruby", "tforth", "lisp", "swift", "rust", "python", "holyc", "cfperl", "checked-c", "legacy-micro"]
 c = { description = "C frontend", category = "frontend", macro = "CF_FRONTEND_C" }
+ada = { description = "Ada frontend", category = "frontend", macro = "CF_FRONTEND_ADA", requires = ["c"] }
 fab = { description = "Fab frontend", category = "frontend", macro = "CF_FRONTEND_FAB", requires = ["c"] }
 vala = { description = "Vala frontend", category = "frontend", macro = "CF_FRONTEND_VALA" }
 v = { description = "V frontend", category = "frontend", macro = "CF_FRONTEND_V" }

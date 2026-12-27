@@ -221,6 +221,7 @@ void micro_compile(CfLanguage lang, const char *src, const char *path) {
         case CF_LANG_CHAPEL:  micro_chapel_to_c(src, &out); break;
         case CF_LANG_ODIN:    micro_odin_to_c(src, &out); break;
         case CF_LANG_D:       micro_d_to_c(src, &out); break;
+        case CF_LANG_MICROADA:
         case CF_LANG_ADA:     micro_ada_to_c(src, &out); break;
         case CF_LANG_MOJO:    micro_mojo_to_c(src, &out); break;
         case CF_LANG_WREN:    micro_wren_to_c(src, &out); break;

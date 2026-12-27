@@ -9,24 +9,25 @@ CFABRIC_VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CF_RT_HTTP ?= 1
 CFLAGS  := -O2 -Wall -Wextra -std=c99 -DCF_RT_HTTP=$(CF_RT_HTTP) -Isrc -Isrc/ir -Isrc/frontend -Isrc/arch -Isrc/gpu -Isrc/fpga -Isrc/micro -Isrc/link -Iinclude -MMD -MP
 
-FRONTENDS ?= c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp
+FRONTENDS ?= c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada
 override FRONTENDS := $(patsubst miniperl,cfperl,$(FRONTENDS))
 LEGACY_MICRO ?= $(if $(filter c,$(FRONTENDS)),1,0)
 CHECKED_C ?= $(if $(filter c,$(FRONTENDS)),1,0)
 
 ifeq ($(strip $(FRONTENDS)),)
-    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp)
+    $(error FRONTENDS must select at least one of c, fab, vala, v, ts, lua, ruby, tforth, lisp, swift, rust, python, holyc, cfperl, cpp, ada)
 endif
-ifneq ($(filter-out c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp,$(FRONTENDS)),)
+ifneq ($(filter-out c fab vala v ts lua ruby tforth lisp swift rust python holyc cfperl cpp ada,$(FRONTENDS)),)
     $(error unknown frontend in FRONTENDS=$(FRONTENDS))
 endif
 ifeq ($(filter c,$(FRONTENDS)),)
-    ifneq ($(filter fab tforth lisp swift,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
-        $(error Fab, Typed Forth, Lisp, Swift, the legacy micro-languages, and checked C require the C frontend)
+    ifneq ($(filter fab tforth lisp swift ada,$(FRONTENDS))$(filter 1,$(LEGACY_MICRO) $(CHECKED_C)),)
+        $(error Ada, Fab, Typed Forth, Lisp, Swift, the legacy micro-languages, and checked C require the C frontend)
     endif
 endif
 
-FRONTEND_FLAGS := -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
+FRONTEND_FLAGS := -DCF_FRONTEND_ADA=$(if $(filter ada,$(FRONTENDS)),1,0) \
+                  -DCF_FRONTEND_C=$(if $(filter c,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_FAB=$(if $(filter fab,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_VALA=$(if $(filter vala,$(FRONTENDS)),1,0) \
                   -DCF_FRONTEND_V=$(if $(filter v,$(FRONTENDS)),1,0) \
@@ -395,6 +396,7 @@ endif
 # x64 is part of the test matrix on Apple Silicon; build it so the x86-64 slice
 # under Rosetta never runs stale code.
 test: all x64
+	$(if $(filter ada,$(FRONTENDS)),python3 tests/frontends/ada/test_ada.py)
 	$(if $(and $(filter swift,$(FRONTENDS)),$(filter 1,$(LEGACY_MICRO))),sh tests/frontends/objc/test_objc.sh,@:)
 	python3 tests/backends/test_syscalls.py
 	python3 tests/backends/gpu/test_gpu_targets.py
@@ -1021,6 +1023,10 @@ test-cfperl: all
 .PHONY: test-objc
 test-objc: cfabric
 	sh tests/frontends/objc/test_objc.sh
+
+.PHONY: test-ada
+test-ada: $(TARGET)
+	python3 tests/frontends/ada/test_ada.py
 
 # Swift source through the compiler: direct IR lowering, native checksums.
 # Verilator and Yosys run in separate tiers (parallel/content-addressed cache).

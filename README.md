@@ -4,7 +4,7 @@
 
 **A zero-dependency C99 compiler, embeddable micro-JIT, WebAssembly emitter, and Verilog-2001 FPGA HLS toolchain.**
 
-CFabric compiles C99 (plus Fab, HolyC, Rust, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32, MIPS32, PlayStation 1, Nintendo 64, Sega Genesis, Sega Saturn and OpenRISC), s390x ELF64 objects and images for Linux and experimental z/OS simulation, or synthesizable Verilog-2001 RTL.
+CFabric compiles C99 (plus Ada, Fab, HolyC, Rust, Vala, V, and FPGA-focused micro-languages) through a **zero-`malloc` flat 16-byte circuit netlist IR** into native machine code (ARM64, x86-64, RISC-V 64, x86-32, Windows PE32+/COFF), WebAssembly (`wasm32`), bare-metal images (including ARM32, RISC-V 32, PowerPC 32, MIPS32, PlayStation 1, Nintendo 64, Sega Genesis, Sega Saturn and OpenRISC), s390x ELF64 objects and images for Linux and experimental z/OS simulation, or synthesizable Verilog-2001 RTL.
 
 ![CFabric running the Game Boy emulator, the 1987 Juggler raytracer, and the TIGR rasteriser](docs/images/hero.png)
 
@@ -161,6 +161,7 @@ Inlined calls do not set `errno`.
 | Frontend | Status | Extensions / `--lang` | Scope & Role |
 | :--- | :--- | :--- | :--- |
 | **C99 + `libc` FFI** | **Mature (Primary)** | `.c`, `.h` / `--lang=c` | Full C99 compiler, micro-JIT, and primary `--verilog` HLS frontend. |
+| **Ada** | **Experimental** | `.adb`, `.ads`, `.ada` / `--lang=ada` | Protected objects, guarded entries, tasks and scalar programs. [Guide](docs/ada.md) · [Mailbox](examples/ada/mailbox.adb) |
 | **Objective-C** | **Experimental** | `.m`, `.objc` / `--lang=objc` | macOS Clang integration, native JIT subset and mixed Swift/C linking. [Guide](docs/objc.md) · [Examples](examples/objc/) |
 | **HolyC** | **Experimental** | `.HC`, `.hc`, `.holyc` / `--lang=holyc` | TempleOS-style core (`-std=holyc`) and [holyc-lang](https://github.com/Jamesbarford/holyc-lang) extensions (`-std=holyc-lang`, default), with direct IR generation, host-JIT `#exe` and native assembly. [Guide](docs/holyc.md) · [Examples](examples/holyc/) |
 | **Fab** | **Stable** | `.fab` / `--lang=fab` | Indentation-based systems & HLS language lowering through the C frontend. |
@@ -178,7 +179,7 @@ Inlined calls do not set `errno`.
 | **Lua** | **Experimental** | `.lua` / `--lang=lua` | Direct CFabric IR, JIT, objects and native executables for a statically specialized subset. [Guide](src/frontend/lua/README.md) |
 | **Lisp** | **Experimental** | `.lisp` / `--lang=lisp` | [Direct IR](docs/rt-runtime.md#the-lisp-frontend) with native recursion optimizations and an explicit RTL stack. Capturing closures use `cfrt_lisp_vm_capture`. See `examples/lisp/`. |
 | **Lean model output** | **Experimental** | `--lean` (any frontend) | Emits a checkable Lean mirror of the compiled IR (combinational subset, fail-closed) with GENERATED/HUMAN regions so proofs survive regeneration; `--lean-check` elaborates and axiom-audits before publishing. The model describes the IR, not a proof about the source. [Guide](docs/lean-output.md) |
-| **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `--lang=microlua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `.adb`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
+| **19 Legacy Micro-Languages** | **Experimental** | `.go`, `.js`, `.java`, `.php`, `.bas`, `.fs`/`.fth`, `.jl`, `--lang=microlua`, `.r`, `.f90`, `.pas`, `.cpp`, `.cs`, `.nim`, `.chpl`, `.odin`, `.d`, `--lang=microada`, `.mojo` | Best-effort numeric/HLS translators (`src/micro/`), verified by `tests/frontends/micro/test_micro_samples.py` and `tests/frontends/micro/test_micro_conformance.py` (55/55). [Matrix](docs/M10_RELEASE_READINESS.md) |
 | **DYNAMO** | **Experimental** | `.dyn`, `.dynamo` / `--lang=dynamo` | DYNAMO II/III system-dynamics decks: level/rate/aux/constant/table cards, `SPEC`, `PRINT`/`PLOT`, multi-run `RUN`/`EDIT` models, `SMOOTH`/`DELAY3`/`DLINF3`/table functions. Runs World2 and World3; `--dynamo-run`, `SELECT` and `INCLUDE` split large decks for cfpkg. [Guide](docs/dynamo.md) |
 
 See the [Java source guide](docs/micro-java.md) for examples and limitations,

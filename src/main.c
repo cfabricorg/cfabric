@@ -387,6 +387,9 @@ static void print_usage(void) {
         "  -fobjc-arc             Enable Objective-C automatic reference counting\n"
         "  --objc-compiler=clang|cfabric  Select the macOS compiler (default clang)\n"
         "  --lang=<name>          Select frontend (auto by extension, asm for assembly)\n"
+#if CF_FRONTEND_ADA
+        "  --lang=ada             Compile the Ada subset (.adb, .ads, .ada)\n"
+#endif
 #if CF_FRONTEND_RUBY
         "  --lang=ruby            Compile Ruby (.rb) directly to CFabric IR\n"
 #endif
@@ -3505,11 +3508,13 @@ static int link_native(char *const inputs[], int count, const char *output, bool
         }
     }
     char core_object[PATH_MAX + sizeof("/cf_rt_core.o")] = "";
+#if CF_FRONTEND_RUST
     if (rc == 0 && !ts_input && (g_rust_core_link || g_rust_test_mode)) {
         rc = write_core_object(NULL, CF_LANG_RUST, temp_dir, core_object, sizeof core_object);
         if (rc == 0 && core_object[0])
             args[link_arg_count++] = core_object;
     }
+#endif
 #ifdef __APPLE__
     NativeLink link = {0};
     if (rc == 0 && can_overlap && vala_count <= 1 && swift_count <= 1 && source_count == 1 && !ts_input &&

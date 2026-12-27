@@ -47,7 +47,8 @@ CFabric is a zero-dependency C99 compiler, micro-JIT, and FPGA-HLS toolchain bui
 | **Chapel (Micro)** | **Experimental** | `.chpl` / `--lang=chapel` | Numeric/HLS subset; no distributed locales/domains. |
 | **Odin (Micro)** | **Experimental** | `.odin` / `--lang=odin` | Numeric/HLS subset; see [`docs/M9_ODIN_FRONTEND.md`](M9_ODIN_FRONTEND.md). |
 | **D (Micro)** | **Experimental** | `.d` / `--lang=d` | Numeric/HLS subset; see [`docs/M9_D_FRONTEND.md`](M9_D_FRONTEND.md). |
-| **Ada (Micro)** | **Experimental** | `.adb`, `.ads` / `--lang=ada` | Numeric/HLS subset; see [`docs/M9_ADA_FRONTEND.md`](M9_ADA_FRONTEND.md). |
+| **Ada** | **Experimental** | `.adb`, `.ads`, `.ada` / `--lang=ada` | [Protected objects, tasks and scalar programs](ada.md) |
+| **Ada (Micro)** | **Experimental** | `--lang=microada` | Numeric/HLS subset; see [`docs/M9_ADA_FRONTEND.md`](M9_ADA_FRONTEND.md). |
 | **Mojo (Micro)** | **Experimental** | `.mojo` / `--lang=mojo` | Numeric/HLS subset; see [`docs/M9_MOJO_FRONTEND.md`](M9_MOJO_FRONTEND.md). |
 
 ---

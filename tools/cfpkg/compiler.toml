@@ -16,6 +16,7 @@ sources = ["src/policy.c", "src/runtime.c", "src/util.c", "src/link_api.c", "src
 exclude = ["src/frontend/ts/ts_json.c"]
 
 [group.core.feature-sources]
+ada = ["src/frontend/ada/*.c"]
 c = ["src/frontend/c/*.c"]
 fab = ["src/frontend/fab/*.c"]
 vala = ["src/frontend/vala/*.c"]

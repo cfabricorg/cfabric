@@ -38,6 +38,7 @@ else
 endif
 c_args += [
   '-DCF_FRONTEND_C=1',
+  '-DCF_FRONTEND_ADA=0',
   '-DCF_FRONTEND_CPP=0',
   '-DCF_FRONTEND_FAB=0',
   '-DCF_FRONTEND_VALA=0',

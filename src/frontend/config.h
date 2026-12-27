@@ -50,6 +50,9 @@
 #ifndef CF_FRONTEND_HOLYC
 #define CF_FRONTEND_HOLYC 1
 #endif
+#ifndef CF_FRONTEND_ADA
+#define CF_FRONTEND_ADA CF_FRONTEND_C
+#endif
 #ifndef CF_FRONTEND_CPP
 #define CF_FRONTEND_CPP 1
 #endif
