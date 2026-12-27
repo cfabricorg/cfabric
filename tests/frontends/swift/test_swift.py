@@ -6548,6 +6548,28 @@ if true {
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_actor_postings():
+    source = r"""struct Index: Sendable { let entries: [String: [Int]] }
+actor Store {
+    func snapshot(_ index: Index) -> Index { index }
+}
+var numbers = [2, 4]
+var map: [String: [Int]] = [:]
+map["first"] = numbers
+numbers[0] = 9
+let store = Store()
+let result = await store.snapshot(Index(entries: map))
+let saved = result.entries["first"]!
+print(saved[0], saved.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 2\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9805,6 +9827,7 @@ def run_fast_tier(s2_cases):
     check_optional_enum_default()
     check_generic_actor_writeback()
     check_generic_dictionary()
+    check_actor_postings()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -10051,8 +10074,8 @@ def run_fast_tier(s2_cases):
          "constant array index -1 is out of bounds"),
         ("var a = [1, 2, 3]; switch a { default: print(1) }",
          "switch on an array is not in the S6a subset"),
-        ("actor A { init() {} }; let a = A(); var x = [1, 2]; print(1)",
-         "arrays and actors in one program are not in the S6a subset"),
+        ("actor A { func x() -> Int { let values = [1, 2]; return values[0] } }; let a = A()",
+         "arrays in actor methods are not in the S6a subset"),
         ("actor A { init() {}; func f(_ a: [Int]) -> Int { return 1 } }; print(1)",
          "actor 'A' method parameters must be Int"),
         ("actor A { var a: [Int]; init() {} }; print(1)",

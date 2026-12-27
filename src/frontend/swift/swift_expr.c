@@ -1484,7 +1484,9 @@ static int sw_actor_payload(SwiftParser *p, int type, unsigned char *seen) {
          * must be safe to share with a queued actor message. */
         return !(g_cf.cli_flags & CLI_VERILOG) &&
                sw_actor_payload(p, p->types[type].ref, seen) &&
-               sw_actor_payload(p, p->types[type].inner, seen);
+               /* Dictionary insertion snapshots mutable Int arrays. */
+               (sw_is_array(p, p->types[type].inner) ||
+                sw_actor_payload(p, p->types[type].inner, seen));
     case SW_T_TASK: case SW_T_STREAM: case SW_T_STREAM_WRITER:
         if (!cf_target_darwin()) return 0;
         /* fall through */
@@ -2204,8 +2206,8 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
     }
     if (p->in_actor_method)
         sw_die(line, "arrays in actor methods are not in the S6a subset");
-    if (sw_actor_total_instances(p) > 0)
-        sw_die(line, "arrays and actors in one program are not in the S6a subset");
+    if ((g_cf.cli_flags & CLI_VERILOG) && sw_actor_total_instances(p) > 0)
+        sw_die(line, "arrays and actors cannot share an RTL program");
     int type = sw_type_intern(p, SW_T_ARRAY, SW_TYPE_INT, n);
     uint32_t off = sw_array_alloc_site(p, n, "array literal", line);
     uint16_t base = sw_glob_addr(off);
