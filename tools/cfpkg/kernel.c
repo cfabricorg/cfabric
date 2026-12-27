@@ -5473,9 +5473,9 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
     }
     free(stale);
     char dotdir[CFPKG_PATH_MAX];
-    snprintf(dotdir, sizeof(dotdir), "%s/.cfbatch", srcdir);
+    if ((size_t)snprintf(dotdir, sizeof(dotdir), "%s/.cfbatch", srcdir) >= sizeof(dotdir)) goto out;
     mkdir(dotdir, 0777);
-    char dummy_c[CFPKG_PATH_MAX], dummy_o[CFPKG_PATH_MAX];
+    char dummy_c[sizeof(dotdir) + sizeof("/empty.c")], dummy_o[sizeof(dotdir) + sizeof("/dummy.o")];
     snprintf(dummy_c, sizeof(dummy_c), "%s/empty.c", dotdir);
     snprintf(dummy_o, sizeof(dummy_o), "%s/dummy.o", dotdir);
     {
@@ -5527,7 +5527,7 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
             while (next_group < ngroups && n_running < jobs) {
                 TGroup *gr = &groups[next_group];
                 if (gr->n < 3) { next_group++; continue; }
-                char jobs_path[CFPKG_PATH_MAX];
+                char jobs_path[sizeof(dotdir) + sizeof("/group_.tsv") + 3 * sizeof(size_t)];
                 snprintf(jobs_path, sizeof(jobs_path), "%s/group_%zu.tsv", dotdir, next_group);
                 FILE *jf = fopen(jobs_path, "w");
                 if (!jf) { next_group++; continue; }
