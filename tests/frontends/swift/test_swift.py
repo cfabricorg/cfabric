@@ -8562,6 +8562,29 @@ print(n)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_escaping_initializer():
+    source = r"""struct Tool {
+    let run: (Int) -> Int
+    init(_ seed: Int, run: @escaping (Int) -> Int) { self.run = run }
+    func call(_ value: Int) -> Int { run(value) }
+}
+func make(_ seed: Int) -> Tool {
+    Tool(seed) { x in seed + x }
+}
+let a = make(20)
+let b = make(30)
+print(a.call(1))
+print(b.call(2))
+print(a.call(3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "21\n32\n23\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11942,6 +11965,7 @@ def run_fast_tier(s2_cases):
     check_overload_context()
     check_reduce_names()
     check_case_bindings()
+    check_escaping_initializer()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

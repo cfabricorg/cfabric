@@ -248,9 +248,26 @@ SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat,
     return sw_call_target(p, core, WIRE_NONE, flat, nf, ret_type, borrowed, nborrow, line);
 }
 
-SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line) {
-    SwVal r = sw_call_target(p, 0, target, arg.w, arg.n, result,
-                             &arg.lv_var, arg.is_borrow ? 1 : 0, line);
+SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
+    SwVal r;
+    if (native && arg.n < MAX_CALL_ARGS && !(g_cf.cli_flags & CLI_VERILOG)) {
+        uint32_t thin = cf_new_label(line), done = cf_new_label(line);
+        unsigned slot = sw_new_slot(p->core);
+        uint16_t tagged = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, target, sw_const(0), WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, tagged, WIRE_NONE, WIRE_NONE, thin);
+        uint16_t env = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), target, WIRE_NONE, 0);
+        uint16_t code = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), env, WIRE_NONE, WIRE_NONE, 0);
+        arg.w[arg.n] = env;
+        sw_write_slot(slot, sw_call_target(p, 0, code, arg.w, arg.n + 1, SW_TYPE_INT, NULL, 0, line).w[0]);
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, thin);
+        sw_write_slot(slot, sw_call_target(p, 0, target, arg.w, arg.n, SW_TYPE_INT, NULL, 0, line).w[0]);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        r = sw_take_call_result(p, sw_read_slot(slot), result, &arg.lv_var, arg.is_borrow);
+        sw_owned_result(p, r, line);
+    } else {
+        r = sw_call_target(p, 0, target, arg.w, arg.n, result, &arg.lv_var, arg.is_borrow, line);
+    }
     r = sw_effect_result(p, r, p->try_mode, line);
     if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
     return r;

@@ -364,7 +364,7 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
             sw_next(&p->lex);
             SwType part = p->types[arg];
             types[count] = part.kind == SW_T_PARAM_LIST ? part.ref : arg;
-            width += sw_type_nvals(p, types[count++]);
+            width += sw_value_arg_count(sw_type_nvals(p, types[count++]));
             if (part.kind != SW_T_PARAM_LIST) break;
             sw_expect_sym(p, ",");
             arg = part.inner;
@@ -372,6 +372,14 @@ static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
             sw_die(line, "expected 'in' after closure parameters");
         p->lex.t = open;
+    }
+    for (int i = 0; i < p->default_closure_count; i++) {
+        if (p->default_closures[i].core != item->init_core || !p->default_closures[i].count) continue;
+        if (count == 16) sw_die(line, "too many closure parameters");
+        strcpy(params[count], "__closure_environment");
+        types[count++] = SW_TYPE_INT;
+        width++;
+        break;
     }
     if (width > MAX_CALL_ARGS) sw_die(line, "too many flattened closure arguments");
     char name[48];
@@ -2245,8 +2253,8 @@ void sw_skip_definition(SwiftParser *p) {
 
 
 
-static unsigned sw_default_closure(SwiftParser *p, int type, int line) {
-    for (int i = 0; i < p->default_closure_count; i++) {
+static unsigned sw_queue_closure(SwiftParser *p, int type, int line, int shared) {
+    for (int i = 0; shared && i < p->default_closure_count; i++) {
         if (p->default_closures[i].body.pos != p->lex.pos || p->default_closures[i].type != type ||
             p->default_closures[i].owner != p->type_scope) continue;
         sw_skip_block(p);
@@ -2261,6 +2269,64 @@ static unsigned sw_default_closure(SwiftParser *p, int type, int line) {
     p->default_closures[i].core = g_cf.core_count++;
     sw_skip_block(p);
     return p->default_closures[i].core;
+}
+
+/* Keep function references thin. An escaping closure with captures uses
+ * a negated arena address so the same Swift slot can hold either form. */
+SwVal sw_closure_value(SwiftParser *p, int type, int line) {
+    SwLexer scan = p->lex;
+    int count = 0, words = 1, depth = 1, member = 0;
+    SwVar *vars[16], *shadowed[16];
+    int nparams = 0;
+    sw_next(&scan);
+    if (p->types[type].ref) {
+        while (scan.t.kind == SW_ID && strcmp(scan.t.text, "in")) {
+            if (nparams == 16) sw_die(line, "too many closure parameters");
+            shadowed[nparams++] = sw_find_var(p, scan.t.text);
+            sw_next(&scan);
+            if (scan.t.kind == SW_SYM && !strcmp(scan.t.text, ",")) sw_next(&scan);
+        }
+        if (scan.t.kind == SW_ID) sw_next(&scan);
+    }
+    while (depth && scan.t.kind != SW_EOF) {
+        if (scan.t.kind == SW_SYM) {
+            if (!strcmp(scan.t.text, "{")) depth++;
+            if (!strcmp(scan.t.text, "}")) depth--;
+        } else if (!member && scan.t.kind == SW_ID) {
+            SwVar *v = sw_find_var(p, scan.t.text);
+            for (int j = 0; j < nparams; j++) if (v == shadowed[j]) v = NULL;
+            int k = 0;
+            while (k < count && vars[k] != v) k++;
+            if (v && k == count) {
+                if (count == 16) sw_die(line, "too many closure captures");
+                if (v->is_var || sw_managed_type(p, v->type))
+                    sw_die(line, "unsupported mutable or managed capture '%s'", v->name);
+                vars[count++] = v;
+                words += v->n;
+            }
+        }
+        member = scan.t.kind == SW_SYM && !strcmp(scan.t.text, ".");
+        sw_next(&scan);
+    }
+    int index = p->default_closure_count;
+    unsigned core = sw_queue_closure(p, type, line, 0);
+    uint16_t code = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, core);
+    SwVal value = {.type = type, .n = 1, .w = {code}};
+    if (!count) return value;
+    p->default_closures[index].count = count;
+    uint16_t base = sw_field_arena_alloc_words(p, sw_const(words), line);
+    sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, code, 0);
+    int offset = 1;
+    for (int k = 0; k < count; k++) {
+        SwVar *v = vars[k];
+        strcpy(p->default_closures[index].captures[k].name, v->name);
+        p->default_closures[index].captures[k].type = v->type;
+        SwVal field = sw_copy_aggregate_field(p, sw_read_var(p, v), v->type, line);
+        for (int j = 0; j < field.n; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, field.w[j], offset++ * 8);
+    }
+    value.w[0] = sw_node(OP_SUB, FLAG_PURE, 0, sw_const(0), base, WIRE_NONE, 0);
+    return value;
 }
 
 /* Emit defaults outside the caller's node range, with their declaration
@@ -2640,7 +2706,7 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             } else if (defaults && !is_inout && param.kind == SW_T_CALLBACK &&
                        p->generic_decl < 0 && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "{") &&
                        cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG)) {
-                defaults->default_int[nparams] = sw_default_closure(p, ptypes[nparams], line);
+                defaults->default_int[nparams] = sw_queue_closure(p, ptypes[nparams], line, 1);
             } else sw_die(line, "unsupported parameter default");
             if (nil_defaults) generic->nil_defaults |= 1u << nparams;
             else default_mask |= 1u << nparams;
@@ -5863,6 +5929,20 @@ static void sw_emit_function_body(SwiftParser *p, const char *func_name,
                            : sw_bind_value_slots(p, v, slot);
         if (!initializer && ((inout_mask >> i) & 1u)) sw_bind_inout(p, v, line);
         else sw_copy_value_param(p, v, ptypes[i], line);
+    }
+    if (nparams && !strcmp(params[nparams - 1], "__closure_environment")) {
+        uint16_t base = sw_read_slot(slot - 1);
+        for (int i = 0; i < p->default_closure_count; i++) {
+            if (p->default_closures[i].core != core_id) continue;
+            int offset = 1;
+            for (int k = 0; k < p->default_closures[i].count; k++) {
+                int type = p->default_closures[i].captures[k].type;
+                SwVal field = {.type = type, .n = sw_type_nvals(p, type)};
+                for (int j = 0; j < field.n; j++)
+                    field.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), base, WIRE_NONE, WIRE_NONE, offset++ * 8);
+                sw_add_local(p, p->default_closures[i].captures[k].name, type, field, line);
+            }
+        }
     }
     int owner = initializer && (initializer->throwing || initializer->failable) ?
                 p->types[ret_type].inner : ret_type;

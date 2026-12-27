@@ -575,7 +575,12 @@ typedef struct {
     unsigned empty_callback_core[MAX_CALL_ARGS + 1];
     struct { SwFunc *target; int callback, line, projection; } callback_defaults[SW_MAX_FUNCS];
     int callback_default_count;
-    struct { SwSave body; int type, owner; unsigned core; } default_closures[SW_MAX_FUNCS];
+    struct {
+        SwSave body;
+        int type, owner, count;
+        unsigned core;
+        struct { char name[48]; int type; } captures[16];
+    } default_closures[SW_MAX_FUNCS];
     int default_closure_count, default_closure_emitted;
     SwSave pending_noop[SW_MAX_TYPES];
     unsigned predicate_core[2];
@@ -797,7 +802,7 @@ void sw_array_check_index(SwiftParser *p, int capacity, SwVal index, int line);
 uint16_t sw_alloc_object(SwiftParser *p, SwClass *cd, int line);
 SwVal sw_call_argument(SwiftParser *p, SwFunc *f, unsigned i, SwVal arg,
                        SwVar **borrowed, unsigned *nborrow, int line);
-SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line);
+SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native);
 SwVal sw_call_flat(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
 uint16_t sw_call_raw(SwiftParser *p, unsigned core, const uint16_t *flat, unsigned nf, int line);
 uint16_t sw_glob_addr(uint32_t off);
@@ -950,6 +955,7 @@ void sw_print_value(SwiftParser *p, int type, SwVal value, int line);
 void sw_detach_return(SwiftParser *p, int ret_type, SwVal *r, int line);
 void sw_parse_noop(SwiftParser *p, int type, int line);
 void sw_check_callback_defaults(SwiftParser *p);
+SwVal sw_closure_value(SwiftParser *p, int type, int line);
 int sw_emit_default_closures(SwiftParser *p);
 void sw_emit_pending_noops(SwiftParser *p);
 SwVal sw_noop_value(SwiftParser *p, int type, int line);

@@ -507,7 +507,7 @@ static SwVal sw_call_initializer(SwiftParser *p, int owner, int delegating, int 
             if (target == caller) sw_die(line, "cyclic initializer delegation in '%s'", owner_name);
         caller->delegate = init;
     }
-    int next = 0;
+    int next = 0, trailing = 0;
     for (int i = 0; i < init->nparams; i++) {
         int type = init->types[i];
         const char *name = init->labels[i];
@@ -518,6 +518,12 @@ static SwVal sw_call_initializer(SwiftParser *p, int owner, int delegating, int 
             value = sw_convert(p, sw_typed_expr(p, type), type, line);
             if (!sw_accept_sym(p, ",") && !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ")")))
                 sw_die(line, "expected comma between initializer arguments");
+        } else if (!supplied && i + 1 == init->nparams && p->types[type].kind == SW_T_CALLBACK &&
+                   init->defaults[i].kind == SW_EOF && sw_accept_sym(p, ")")) {
+            if (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "{"))
+                sw_die(line, "missing initializer argument '%s'", name);
+            trailing = 1;
+            value = sw_closure_value(p, type, line);
         } else {
             SwToken *token = &init->defaults[i];
             if (token->kind == SW_EOF) sw_die(line, "missing initializer argument '%s'", name);
@@ -528,7 +534,7 @@ static SwVal sw_call_initializer(SwiftParser *p, int owner, int delegating, int 
             sw_die(line, "initializer argument has the wrong shape");
         n += sw_pack_value(p, &value, args + n, indirect, line);
     }
-    sw_expect_sym(p, ")");
+    if (!trailing) sw_expect_sym(p, ")");
     int result = init->throwing ? sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, owner) : owner;
     if (init->failable) result = sw_type_intern(p, SW_T_OPTIONAL, 0, owner);
     SwVal value = sw_call_flat(p, init->core, args, n, result, NULL, 0, line);
@@ -3912,17 +3918,19 @@ static SwVal sw_invoke_callback(SwiftParser *p, SwVal value, int optional, int l
             int type_id = part.kind == SW_T_PARAM_LIST ? part.ref : param;
             SwVal actual = sw_convert(p, sw_typed_expr(p, type_id), type_id, line);
             if (actual.n != sw_type_nvals(p, type_id)) sw_die(line, "wrong callback argument shape");
-            if (arg.n + actual.n > SW_MAX_WIRES || arg.n + actual.n > MAX_CALL_ARGS)
+            int indirect = p->types[type].kind != SW_T_C_CALLBACK && sw_indirect_value(actual.n);
+            if (arg.n + (indirect ? 1 : actual.n) > MAX_CALL_ARGS)
                 sw_die(line, "too many flattened callback arguments");
             int first = p->types[type].kind == SW_T_C_CALLBACK && sw_is_optional(p, type_id);
-            for (int i = first; i < actual.n; i++) arg.w[arg.n++] = actual.w[i];
+            if (indirect) arg.n += sw_pack_value(p, &actual, arg.w + arg.n, 1, line);
+            else for (int i = first; i < actual.n; i++) arg.w[arg.n++] = actual.w[i];
             if (part.kind != SW_T_PARAM_LIST) break;
             sw_expect_sym(p, ",");
             param = part.inner;
         }
     }
     sw_expect_sym(p, ")");
-    SwVal call = sw_call_callback(p, value.w[optional], arg, result, line);
+    SwVal call = sw_call_callback(p, value.w[optional], arg, result, line, p->types[type].kind != SW_T_C_CALLBACK);
     if (!optional) return call;
     if (call.type == SW_TYPE_VOID || call.n != 1)
         sw_die(line, "optional callback invocation requires a scalar result");
