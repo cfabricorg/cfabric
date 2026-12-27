@@ -74,6 +74,7 @@ static uint32_t s_extra_base;
 static uint32_t s_spill_base;
 static uint32_t s_local_mem_base;
 static uint32_t s_frame_size;
+static uint32_t s_frame_reg;
 static int      s_int_saved;
 static int      s_fp_saved;
 static uint32_t s_epi_lbl;
@@ -439,42 +440,42 @@ static void rv_add_imm(uint32_t rd, uint32_t rs, int32_t imm, uint32_t scratch) 
 
 /* Stack load/store at [sp + off] (safe for arbitrary frame sizes; uses RV_T0 if off > 2047) */
 static void rv_sp_ld(uint32_t rd, uint32_t off) {
-    if (dens() && rd != 0 && off <= 504u && (off & 7u) == 0u) {
+    if (s_frame_reg == RV_SP && dens() && rd != 0 && off <= 504u && (off & 7u) == 0u) {
         emit16(rvc_ldsp(rd, off));
     } else if (off <= 2047u) {
-        rv_ld(rd, RV_SP, (int32_t)off);
+        rv_ld(rd, s_frame_reg, (int32_t)off);
     } else {
-        rv_add_imm(RV_T0, RV_SP, (int32_t)off, RV_T0);
+        rv_add_imm(RV_T0, s_frame_reg, (int32_t)off, RV_T0);
         rv_ld(rd, RV_T0, 0);
     }
 }
 
 static void rv_sp_sd(uint32_t rs, uint32_t off) {
-    if (dens() && off <= 504u && (off & 7u) == 0u) {
+    if (s_frame_reg == RV_SP && dens() && off <= 504u && (off & 7u) == 0u) {
         emit16(rvc_sdsp(rs, off));
     } else if (off <= 2047u) {
-        rv_sd(rs, RV_SP, (int32_t)off);
+        rv_sd(rs, s_frame_reg, (int32_t)off);
     } else {
         uint32_t tmp = (rs == RV_T0) ? RV_T1 : RV_T0;
-        rv_add_imm(tmp, RV_SP, (int32_t)off, tmp);
+        rv_add_imm(tmp, s_frame_reg, (int32_t)off, tmp);
         rv_sd(rs, tmp, 0);
     }
 }
 
 static void rv_sp_fld(uint32_t fd, uint32_t off) {
     if (off <= 2047u) {
-        rv_fld(fd, RV_SP, (int32_t)off);
+        rv_fld(fd, s_frame_reg, (int32_t)off);
     } else {
-        rv_add_imm(RV_T0, RV_SP, (int32_t)off, RV_T0);
+        rv_add_imm(RV_T0, s_frame_reg, (int32_t)off, RV_T0);
         rv_fld(fd, RV_T0, 0);
     }
 }
 
 static void rv_sp_fsd(uint32_t fs, uint32_t off) {
     if (off <= 2047u) {
-        rv_fsd(fs, RV_SP, (int32_t)off);
+        rv_fsd(fs, s_frame_reg, (int32_t)off);
     } else {
-        rv_add_imm(RV_T0, RV_SP, (int32_t)off, RV_T0);
+        rv_add_imm(RV_T0, s_frame_reg, (int32_t)off, RV_T0);
         rv_fsd(fs, RV_T0, 0);
     }
 }
@@ -800,7 +801,7 @@ static uint32_t flush_pending_args(uint32_t call_fn_reg_preserve) {
     if (arg_stk > 0) rv_add_imm(RV_SP, RV_SP, -(int32_t)arg_stk, RV_T0);
     (void)call_fn_reg_preserve;
 
-    /* Helper: emit stack-adjusted load from original spill frame */
+    uint32_t bias = s_frame_reg == RV_SP ? arg_stk : 0;
     /* 1. Store all stack-bound arguments first (does not clobber any a0..a7 source regs) */
     for (int k = 0; k < s_parg_cnt; k++) {
         if (!mv[k].to_stack) continue;
@@ -809,21 +810,21 @@ static uint32_t flush_pending_args(uint32_t call_fn_reg_preserve) {
         if (src_fp) {
             uint32_t fs;
             if (src->reg == REG_SPILLED) {
-                rv_sp_fld(RV_FT0, arg_stk + s_spill_base + (uint32_t)src->next * 8u);
+                rv_sp_fld(RV_FT0, bias + s_spill_base + (uint32_t)src->next * 8u);
                 fs = RV_FT0;
             } else {
                 fs = REG_FP_NUM(src->reg);
             }
-            rv_sp_fsd(fs, mv[k].stk_off);
+            rv_fsd(fs, RV_SP, mv[k].stk_off);
         } else {
             uint32_t rs;
             if (src->reg == REG_SPILLED) {
-                rv_sp_ld(RV_T1, arg_stk + s_spill_base + (uint32_t)src->next * 8u);
+                rv_sp_ld(RV_T1, bias + s_spill_base + (uint32_t)src->next * 8u);
                 rs = RV_T1;
             } else {
                 rs = src->reg;
             }
-            rv_sp_sd(rs, mv[k].stk_off);
+            rv_sd(rs, RV_SP, mv[k].stk_off);
         }
         mv[k].done = true;
     }
@@ -834,7 +835,7 @@ static uint32_t flush_pending_args(uint32_t call_fn_reg_preserve) {
         const Node *src = &g_cf.nodes[mv[k].wire];
         bool is_f32 = (mv[k].flags & FLAG_F32) != 0;
         if (src->reg == REG_SPILLED) {
-            rv_sp_fld(mv[k].dst_reg, arg_stk + s_spill_base + (uint32_t)src->next * 8u);
+            rv_sp_fld(mv[k].dst_reg, bias + s_spill_base + (uint32_t)src->next * 8u);
         } else {
             rv_fmv(mv[k].dst_reg, REG_FP_NUM(src->reg), is_f32);
         }
@@ -871,7 +872,7 @@ static uint32_t flush_pending_args(uint32_t call_fn_reg_preserve) {
                 /* Variadic or >8th FP arg passed in integer reg a_k via fmv.x.d / fmv.x.w */
                 uint32_t fs;
                 if (src->reg == REG_SPILLED) {
-                    rv_sp_fld(RV_FT0, arg_stk + s_spill_base + (uint32_t)src->next * 8u);
+                    rv_sp_fld(RV_FT0, bias + s_spill_base + (uint32_t)src->next * 8u);
                     fs = RV_FT0;
                 } else {
                     fs = REG_FP_NUM(src->reg);
@@ -879,7 +880,7 @@ static uint32_t flush_pending_args(uint32_t call_fn_reg_preserve) {
                 uint32_t f7 = (mv[k].flags & FLAG_F32) ? 0x70u : 0x71u; /* fmv.x.w / fmv.x.d */
                 emit32(enc_r(f7, 0, fs, 0, mv[k].dst_reg, 0x53));
             } else if (cur_src[k] == REG_SPILLED) {
-                rv_sp_ld(mv[k].dst_reg, arg_stk + s_spill_base + (uint32_t)src->next * 8u);
+                rv_sp_ld(mv[k].dst_reg, bias + s_spill_base + (uint32_t)src->next * 8u);
             } else {
                 rv_mv(mv[k].dst_reg, cur_src[k]);
             }
@@ -965,7 +966,8 @@ static void emit_one_core_rv64(IPCore *core) {
     body_bytes = (body_bytes + 15u) & ~15u;
     body_bytes = (body_bytes + core->local_mem_bytes + 15u) & ~15u;
 
-    bool rv_frameless = (!core->has_calls && !core->has_tail_call && body_bytes == 0);
+    s_frame_reg = core->dynamic_stack ? RV_S0 : RV_SP;
+    bool rv_frameless = (!core->dynamic_stack && !core->has_calls && !core->has_tail_call && body_bytes == 0);
     s_frame_size      = rv_frameless ? 0u : (body_bytes + 16u); /* +16 for ra + s0 */
 
     s_gpr_save_base   = 16u; /* [sp+0]=ra, [sp+8]=s0, [sp+16..]=s1..s11 */
@@ -1047,7 +1049,8 @@ static void emit_one_core_rv64(IPCore *core) {
         rv_add_imm(RV_SP, RV_SP, -(int32_t)s_frame_size, RV_T0);
         rv_sd(RV_RA, RV_SP, 0);
         rv_sd(RV_S0, RV_SP, 8);
-        rv_add_imm(RV_S0, RV_SP, (int32_t)s_frame_size, RV_T0);
+        if (core->dynamic_stack) rv_mv(RV_S0, RV_SP);
+        else rv_add_imm(RV_S0, RV_SP, (int32_t)s_frame_size, RV_T0);
         for (int p = 0; p < s_int_saved; p++) {
             rv_sp_sd(RV_INT_PIN[p], s_gpr_save_base + (uint32_t)p * 8u);
         }
@@ -1649,9 +1652,19 @@ static void emit_one_core_rv64(IPCore *core) {
         case OP_VA_BASE:
             cf_die(0, "variadic function definitions are not implemented for RV64 yet");
             break;
+        case OP_ALLOCA: {
+            uint32_t size = load_int_op(n->in0, RV_T0);
+            rv_addi(RV_T1, size, 15);
+            rv_andi(RV_T1, RV_T1, -16);
+            rv_sub(RV_SP, RV_SP, RV_T1);
+            uint32_t rd = dst_int_reg(n, RV_T0);
+            rv_mv(rd, RV_SP);
+            store_int_dst(n, rd);
+            break;
+        }
         case OP_STACK_ADDR: {
             uint32_t rd = dst_int_reg(n, RV_T0);
-            rv_add_imm(rd, RV_SP, (int32_t)(s_local_mem_base + (uint32_t)n->imm), RV_T1);
+            rv_add_imm(rd, s_frame_reg, (int32_t)(s_local_mem_base + (uint32_t)n->imm), RV_T1);
             store_int_dst(n, rd);
             break;
         }
@@ -2096,6 +2109,7 @@ static void emit_one_core_rv64(IPCore *core) {
         for (int p = 0; p < s_int_saved; p++) {
             rv_sp_ld(RV_INT_PIN[p], s_gpr_save_base + (uint32_t)p * 8u);
         }
+        if (core->dynamic_stack) rv_mv(RV_SP, RV_S0);
         rv_ld(RV_RA, RV_SP, 0);
         rv_ld(RV_S0, RV_SP, 8);
         rv_add_imm(RV_SP, RV_SP, (int32_t)s_frame_size, RV_T0);

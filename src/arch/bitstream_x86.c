@@ -1069,6 +1069,15 @@ static void emit_core_code(IPCore *core) {
             break;
         }
 
+        case OP_ALLOCA: {
+            uint32_t size = load_int_op(n->in0, X_EAX);
+            if (size != X_EAX) mov_rr(X_EAX, size);
+            eb(0x83); eb(0xc0); eb(15);   /* add eax,15 */
+            eb(0x83); eb(0xe0); eb(0xf0); /* and eax,-16 */
+            eb(0x29); eb(0xc4);           /* sub esp,eax */
+            store_int_dst(n, X_ESP);
+            break;
+        }
         case OP_STACK_ADDR: {
             uint32_t rd = dst_int_reg(n, X_EAX);
             eb(0x8D); modrm_mem((uint8_t)rd, X_EBP, -1, 0, local_disp((uint32_t)n->imm));
