@@ -2088,10 +2088,8 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         sw_expect_sym(p, "{");
         sw_lock_operation(p, lock, "lock", line);
         unsigned saved = p->var_count;
-        int breaks = p->break_depth;
-        uint32_t labels[SW_MAX_BREAK];
-        memcpy(labels, p->break_labels, breaks * sizeof(*labels));
-        p->break_depth = 0;
+        int floor = p->break_floor;
+        p->break_floor = p->break_depth;
         p->in_locked_body++;
         SwVal result = sw_void_value();
         int statements = 0;
@@ -2123,8 +2121,7 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
         }
         p->in_locked_body--;
         p->var_count = saved;
-        memcpy(p->break_labels, labels, breaks * sizeof(*labels));
-        p->break_depth = breaks;
+        p->break_floor = floor;
         sw_lock_operation(p, lock, "unlock", line);
         result.lv_var = NULL;
         result.lv_mem = 0;

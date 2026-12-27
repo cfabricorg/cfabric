@@ -4058,6 +4058,30 @@ two.cancel()
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_closure_loop():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let lock = NSLock()
+for i in 1...3 {
+    lock.withLock {
+        for j in 1...2 {
+            if j == 1 { continue }
+            print(j)
+        }
+    }
+    if i == 2 { continue }
+    print(i)
+}
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2\n1\n2\n2\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -7181,6 +7205,7 @@ def run_fast_tier(s2_cases):
     check_class_conformance()
     check_int32()
     check_session_task()
+    check_closure_loop()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

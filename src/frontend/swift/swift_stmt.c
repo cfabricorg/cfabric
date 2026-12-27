@@ -1514,8 +1514,8 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
         (void)sw_accept_sym(p, ";");
         int depth = (int)p->break_depth - 1;
         if (next)
-            while (depth >= 0 && !p->continue_labels[depth]) depth--;
-        if (depth < 0)
+            while (depth >= p->break_floor && !p->continue_labels[depth]) depth--;
+        if (depth < p->break_floor)
             sw_die(tok.line, next ? "'continue' outside a loop" : "'break' outside a loop or switch");
         if (p->has_deinit)
             for (SwCleanup *s = p->cleanup; s && s != p->break_cleanup[depth]; s = s->outer)

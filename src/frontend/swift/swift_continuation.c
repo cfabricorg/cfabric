@@ -274,10 +274,8 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
     require_wire(sem, line);
     store_word(base, SEMAPHORE, sem);
     unsigned saved = p->var_count;
-    int breaks = p->break_depth;
-    uint32_t labels[SW_MAX_BREAK];
-    memcpy(labels, p->break_labels, breaks * sizeof(*labels));
-    p->break_depth = 0;
+    int floor = p->break_floor;
+    p->break_floor = p->break_depth;
     p->in_continuation++;
     sw_add_local(p, name.text, id, (SwVal){.type = id, .n = 1, .w = {base}}, line);
     while (!sw_accept_sym(p, "}")) {
@@ -285,8 +283,7 @@ SwVal sw_with_continuation(SwiftParser *p, int mode, int line) {
         sw_stmt(p);
     }
     p->in_continuation--;
-    memcpy(p->break_labels, labels, breaks * sizeof(*labels));
-    p->break_depth = breaks;
+    p->break_floor = floor;
     p->var_count = saved;
 
     uint16_t args[] = {sem, sw_const(-1)};
