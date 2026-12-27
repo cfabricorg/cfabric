@@ -252,16 +252,29 @@ and count. Arrays support inline `map` and `compactMap` transforms.
 generic constraints. These checks do not expand the JSON decoder's set
 of supported values.
 
+On macOS, `ProcessInfo.processInfo.environment` produces a snapshot of
+the process environment as a Swift dictionary. Each snapshot consumes
+space in the bounded field arena. Class-bound protocol values retain
+managed class instances through upcasts and optional storage.
+
+A SwiftPM C header under an explicit include root can declare a
+`typedef void (*Callback)(...)` with one to six parameters of type
+`int`, `int32_t`, `uint32_t`, `void *` or `const void *`. Static
+noncapturing closures use one native argument per nullable raw pointer.
+The importer does not bind arbitrary C functions.
+
 ## Value structs and JSON on macOS
 
-Concrete structs can contain up to 64 stored fields within the 256-word
+Concrete structs can contain up to 64 stored fields within the 320-word
 flattened value limit and up to 32 instance methods including getters. An explicit initializer accepts named parameters and
 a sequence of `self.field = expression` assignments. Parameter names, order
 and types can differ from the stored fields. Defaults include integer, string
 and Boolean literals, static constants, `nil`, `[]`, `UUID()` and constructor
 calls with supported arguments. Typed fields and initializer parameters can also default
 to a payload-free enum case such as `status: Status = .active`. Omitted
-constructor arguments create fresh instances.
+constructor arguments create fresh instances. Initializer defaults also
+support `.init()`, `UUID().uuidString`, literal UTF-8 Data and enum cases
+with one numeric, Boolean or empty collection payload.
 Concrete structs conforming to `ExpressibleByStringLiteral` can implement
 `init(stringLiteral: String)` to convert a plain string literal in a typed
 binding, a static constant or a function argument. Interpolated strings and
@@ -286,8 +299,10 @@ A struct initializer can delegate with a single `self.init(...)` call.
 The target evaluates field defaults. Cyclic delegation is rejected.
 Struct initializers can overload by argument labels, including `_` and
 separate external and local names. Calls must select a unique signature
-after accounting for omitted defaults. Type-only overloads and arbitrary
-statements in initializers are unsupported.
+after accounting for omitted defaults. When labels coincide the compiler
+evaluates the arguments once and uses their types to select the overload.
+A failable struct initializer can use local bindings and a guard that returns
+`nil` before delegating. Throwing and failable initializers cannot be combined.
 
 Concrete instance methods on structs and enums can overload by argument labels
 and parameter types. Direct calls support exact matches, promotion to
@@ -525,7 +540,9 @@ operations, including recursive acquisition. Instances are retained for
 the lifetime of the program. General class destruction remains unsupported.
 `JSONDecoder().decode(_:from:)` supports `Bool.self` and `Int.self` with
 UTF-8 Data containing a JSON boolean or a signed decimal integer token.
-Fractional and exponent notation, arrays and objects are unsupported.
+A throwing struct initializer taking `Decoder` or `any Decoder` can read
+those scalars through `singleValueContainer()`. Fractional and exponent
+notation, keyed containers, arrays and objects remain unsupported.
 `UUID()` generates a version 4 value with Darwin's UUID routines. UUIDs
 support equality, printing and the uppercase `uuidString` property.
 `URL(fileURLWithPath:)` accepts absolute POSIX paths and supports `path`,
@@ -713,7 +730,7 @@ S2 additions:
   `mutating` on class methods, protocol `let` properties/initializers,
   associated types, and nested protocol property assignment are outside this
   slice and diagnosed.
-- On native macOS a named callback can take one `inout` struct parameter.
+- On native macOS a named callback can take one `inout` struct or dictionary parameter.
   Pass a mutable local of the exact type with `&`. The return buffer
   carries the callback result and updated fields. Generic functions can
   infer their result type from a throwing callback's return type.
@@ -892,8 +909,9 @@ S2 additions:
   callee can change the length, a variable that has been passed `&` loses its
   literal capacity for later constant-index and slice diagnostics; those checks
   stay best-effort. Element borrows (`&a[i]`), overlapping `&a, &a` in one call,
-  scalar inout types other than Int, and `inout [Int]` on methods, protocol requirements or
-  actors remain diagnosed. Recursive functions that only borrow their array
+  scalar inout types other than Int, and `inout [Int]` on mutating methods,
+  protocol requirements or actors remain diagnosed. Class methods and
+  nonmutating value methods support array writeback. Recursive functions that only borrow their array
   through `inout` parameters work, because the callee allocates no per-site
   storage of its own. S6e adds the dynamic members `isEmpty`, `first`/`last`
   (`Int?`), `contains(_:)`, and the mutating methods `append(_:)`,
@@ -932,8 +950,8 @@ S2 additions:
   `.first` returns an optional `Character` holding a copy of the first scalar.
   `Character` literals and `Set<Character>` elements support one Unicode scalar
   per character. Extended grapheme clusters are unsupported.
-  Equality compares bytes without Unicode normalization. Strings in tuples
-  remain unsupported. S10a/S10b add stored String fields,
+  Equality compares bytes without Unicode normalization. Both labeled and positional
+  tuples can include String values. S10a/S10b add stored String fields,
   enum payloads and protocol properties (see below). S7b adds string
   output: `print` of a
   String (literal, variable, concatenation or temporary) writes each character
@@ -967,9 +985,8 @@ S2 additions:
   and class initializers) and to protocol requirements and default
   implementations: each parameter receives a private bounded copy at entry
   and returns travel through the aggregate return buffer and are copied into
-  per-call-site storage. String tuples and
-  optionals remain diagnosed, while stored fields and protocol properties are
-  added by S10a/S10b below.
+  per-call-site storage. Stored fields and protocol properties are
+  covered by S10a/S10b below.
 - generic free functions (S8a): `func name<T>(_ x: T) -> T { ... }` with 1–4
   unconstrained type parameters, monomorphized per call-site type vector.
   Parameter and return types may include `T`, `[T]`, `T?` and `T.Type`. Passing
@@ -1133,12 +1150,13 @@ S2 additions:
   space-separated. Nested struct values use CFabric's canonical `Point(...)`
   spelling without Swift's module-qualified reflection prefix.
 
-Flattened values including optional tags are limited to 256 words. Concrete
+Flattened values including optional tags are limited to 320 words. Concrete
 structs allow 64 fields and enums allow 64 cases. Native struct and enum
 methods pass individual receivers or arguments wider than 127 words by
 address and copy them into private callee slots. This also applies to
 calls through value witnesses. The combined argument count after this
-conversion still has to fit the call ABI.
+conversion still has to fit the call ABI. Struct and enum initializers
+also pass the widest operands indirectly until the call fits.
 
 ## RTL lowering
 

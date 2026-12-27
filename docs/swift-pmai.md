@@ -48,7 +48,7 @@ starts in `MaiCommand`, which calls `MaiCLI.main()`. Startup then reaches
 
 | Target | Swift files | First failure |
 | --- | ---: | --- |
-| MaiCore | 147 | `LinuxURLSessionBytes.swift:127` reports `NSObject` as an unknown protocol. |
+| MaiCore | 147 | `ContentRedactor.swift:18` needs Foundation's `NSRegularExpression`. |
 | MaiCLI | 119 | `CLIOptions.swift:2` imports `MaiCore`. |
 | MaiCommand | 1 | `Main.swift:1` imports `MaiCLI`. |
 
@@ -74,13 +74,17 @@ getters even when the extension precedes the actor. Compiling just
 declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 CFabric collects top-level declarations and extensions across all 147
-files and resolves reference fields. Protocol validation then stops at
-`SharedStreamingDelegate`. Its first inherited type is the Foundation
-superclass `NSObject`. CFabric parses that entry as a protocol. The class
-also requires `URLSessionDataDelegate` callbacks. This compatibility code
-is included on Darwin too. Many signatures and bodies still await
-compilation, including validation of the concrete sequence witnesses.
+files, resolves reference fields and checks protocol names. It now stops
+during struct resolution at the stored regular expression in
+`ContentRedactor.Rule`. Many signatures and bodies still await compilation.
 No MaiCore object is produced.
+
+The native macOS subset allocates `NSObject` subclasses and registers
+URLSession delegate conformances with the Objective-C runtime. Tests
+compare inherited protocol membership, identity and destruction order.
+Swift method dispatch from Foundation delegate callbacks is still missing.
+The compatibility types in `LinuxURLSessionBytes.swift` also need concurrent
+stream delivery and cancellation.
 
 The comparison suite runs the original `ChatRecord` extension with a
 concrete record type. It checks ordering and merging by UUID, including
@@ -90,7 +94,10 @@ untested.
 
 The include path exposes SwiftPM C target headers such as
 `CMaiWinHTTP/include`. The importer reads simple anonymous enum integer
-constants. C functions and callback types still need bindings. The native
+constants and selected void callback typedefs. A reduced static closure
+using the real `MaiWinHTTPCallback` signature matched Swift for null and
+non-null pointer arguments and 32-bit integer limits. The WinHTTP functions
+and the actual callback body still need support. The native
 macOS process and pipe tests exercise argument boundaries, launch errors,
 stream redirection and UTF-8 output. The URL tests cover file URLs and
 selected URLProtocol overrides. On macOS tests create suspended data tasks
@@ -98,7 +105,10 @@ through `URLSession.shared` and cancel them without starting requests.
 
 The configuration record occupies 209 words. A 210-word regression test
 checks copies, mutation, free function arguments, generic methods and
-protocol dispatch.
+protocol dispatch. The 262-word `AgentSupervisor.Entry` now fits the
+320-word limit. A separate 288-word test passes the record to a function.
+The initializer for `AgentChat` requires indirect arguments even when no
+single parameter exceeds the call limit.
 Separate tests exercise nested Float arrays, concrete Result cases,
 file-scoped String getters and computed struct extension properties.
 Static UUID extension functions can be declared and called. The full
@@ -128,7 +138,8 @@ Reduced native tests cover nested lock owners, recursive locking, integer
 range bounds and generic `rethrows` functions. They do not execute the
 storage backend. The scan passes the generic `ChatFileStore` declaration,
 including its initializer, overloaded methods and static properties.
-The JSON decoder only handles booleans and ordinary decimal integer tokens.
+Custom `init(from:)` tests decode single booleans and decimal integers.
+`AgentChat` uses a keyed container and nested records.
 Full chat decoding, date strategies and file operations remain open.
 
 `AwakeController` uses `@Observable`, main-actor callbacks and power
@@ -256,8 +267,9 @@ union of current, renamed and legacy tool names against Apple Swift.
    unchanged `ProviderID`, `ProviderCapabilities` and `ProviderDescriptor`
    declarations from `AgentModels.swift` against Apple Swift. It checks
    string literals, description, JSON bytes, dictionary lookup, set
-   membership, capability masks and empty defaults. Other failures include failable initializers
-   and generic static methods. The computed static getter in
+   membership, capability masks and empty defaults. Guarded failable struct
+   initializers can delegate to another initializer. General branching and
+   failable enum initializers remain incomplete. The computed static getter in
    `AgentExecutionScope.swift:16` now parses. In isolation, its body fails
    on optional chaining in `current?.workingDirectory` at line 17.
 3. **Scale the frontend and runtime.** The [fixed tables](../src/frontend/swift/swift_limits.h)
