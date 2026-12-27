@@ -67,8 +67,31 @@ void sw_qualify_type(SwiftParser *p, char *name, size_t cap) {
     }
 }
 
-int sw_named_type(SwiftParser *p, const char *name) {
+/* Only unqualified references inherit aliases from lexical parents.
+ * Explicit member lookup and associated-type inference stay local. */
+static int sw_lexical_alias(SwiftParser *p, const char *name) {
     int alias = sw_find_alias_type(p, p->type_scope, name);
+    if (alias >= 0 || p->type_scope < 0) return alias;
+    const char *scope = sw_scope_name(p);
+    if (!scope || !strchr(scope, '.')) return -1;
+    char parent[48];
+    snprintf(parent, sizeof(parent), "%s", scope);
+    char *dot;
+    while ((dot = strrchr(parent, '.'))) {
+        *dot = 0;
+        SwStruct *sd = sw_struct_find(p, parent);
+        SwEnum *en = sw_enum_find(p, parent);
+        SwClass *cd = sw_class_find(p, parent);
+        SwActor *ac = sw_actor_find(p, parent);
+        int owner = sd ? sd->type_id : en ? en->type_id : cd ? cd->type_id : ac ? ac->type_id : -1;
+        alias = sw_find_alias_type(p, owner, name);
+        if (alias >= 0) return alias;
+    }
+    return -1;
+}
+
+int sw_named_type(SwiftParser *p, const char *name) {
+    int alias = sw_lexical_alias(p, name);
     if (alias >= 0) return alias;
     char scoped[48];
     if (sw_nested_name(p, name, scoped)) name = scoped;

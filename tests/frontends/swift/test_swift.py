@@ -5064,6 +5064,31 @@ inspect(NSRegularExpression.escapedPattern(for: "a.b"))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_outer_alias():
+    if sys.platform != "darwin":
+        return
+    source = r"""actor Store {
+    typealias Validation = @Sendable () -> Bool
+    struct Snapshot {
+        let valid: Validation
+    }
+    struct Nested {
+        typealias Validation = Int
+        let valid: Validation
+    }
+}
+func accept() -> Bool { true }
+let item = Store.Snapshot(valid: accept)
+print(item.valid(), Store.Nested(valid: 42).valid)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true 42\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8233,6 +8258,7 @@ def run_fast_tier(s2_cases):
     check_string_tuple()
     check_data_default()
     check_foundation_regex()
+    check_outer_alias()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
