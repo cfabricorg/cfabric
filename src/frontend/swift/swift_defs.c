@@ -1237,12 +1237,13 @@ void sw_layout_struct(SwiftParser *p, SwStruct *sd) {
         /* Array and dictionary fields store only a base and count. */
         sd->field_off[i] = sd->total_nvals;
         sd->total_nvals += sw_type_nvals(p, type);
-        if (sd->total_nvals > SW_MAX_WIRES)
-            sw_die(sd->decl_line, "struct exceeds the flattened wire limit");
     }
+    if (sd->total_nvals > SW_MAX_WIRES)
+        sw_die(sd->decl_line, "struct '%s' needs %d words, exceeding the flattened wire limit of %d",
+               sd->name, sd->total_nvals, SW_MAX_WIRES);
     for (int i = 0; i < sd->nmethods; i++) {
         SwFunc *m = &sd->methods[i];
-        if (!m->is_generic && sd->total_nvals + m->flat_arity > MAX_CALL_ARGS)
+        if (!m->is_generic && (sw_indirect_self(sd->total_nvals) ? 1 : sd->total_nvals) + m->flat_arity > MAX_CALL_ARGS)
             sw_die(sd->decl_line, "too many flattened parameters in method '%s'", m->name);
     }
     sd->pending_layout = sd->laying_out = 0;
@@ -5154,7 +5155,8 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     int self_n = sw_type_nvals(p, type_id);
     int flat = 0;
     for (unsigned i = 0; i < nparams; i++) flat += sw_type_nvals(p, ptypes[i]);
-    int total = self_n + flat;
+    int indirect = sw_indirect_self(self_n);
+    int total = (indirect ? 1 : self_n) + flat;
     if (total > MAX_CALL_ARGS)
         sw_die(line, "too many flattened parameters in '%s'", core->name);
     core->num_params = (uint8_t)total;
@@ -5182,8 +5184,17 @@ void sw_emit_value_callable(SwiftParser *p, const char *type_name,
     snprintf(selfv->name, sizeof(selfv->name), "self");
     selfv->type = type_id;
     selfv->n = self_n;
-    for (int j = 0; j < self_n; j++) selfv->slots[j] = (unsigned)j;
-    int slot = self_n;
+    if (indirect) {
+        uint16_t address = sw_read_slot(0);
+        for (int j = 0; j < self_n; j++) {
+            selfv->slots[j] = sw_new_slot(core);
+            sw_write_slot(selfv->slots[j], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), address,
+                                                    WIRE_NONE, WIRE_NONE, j * 8));
+        }
+    } else {
+        for (int j = 0; j < self_n; j++) selfv->slots[j] = (unsigned)j;
+    }
+    int slot = indirect ? 1 : self_n;
     for (unsigned i = 0; i < nparams; i++) {
         SwVar *v = &p->vars[p->var_count++];
         memset(v, 0, sizeof(*v));

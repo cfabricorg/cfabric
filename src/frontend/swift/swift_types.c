@@ -1432,20 +1432,21 @@ void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line) {
     if (lv.observer_owner) {
         SwStruct *sd = &p->structs[p->types[lv.observer_owner].ref];
         int fi = lv.observer_field, off = sd->field_off[fi], n = sd->total_nvals;
-        if (n + lv.n > MAX_CALL_ARGS) sw_die(line, "too many arguments for didSet");
+        if ((sw_indirect_self(n) ? 1 : n) + lv.n > MAX_CALL_ARGS) sw_die(line, "too many arguments for didSet");
         uint16_t args[MAX_CALL_ARGS];
         SwVal owner = {.type = sd->type_id, .n = n, .lv_var = lv.lv_var,
                        .lv_off = lv.lv_off - off, .lv_mem = lv.lv_mem,
                        .lv_base = lv.lv_base, .lv_byte_off = lv.lv_byte_off - 8 * off};
         for (int i = 0; i < n; i++) {
-            if (i >= off && i < off + lv.n) args[i] = value.w[i - off];
+            if (i >= off && i < off + lv.n) owner.w[i] = value.w[i - off];
             else if (owner.lv_mem)
-                args[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), owner.lv_base,
+                owner.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), owner.lv_base,
                                   WIRE_NONE, WIRE_NONE, owner.lv_byte_off + i * 8);
-            else args[i] = sw_read_slot(owner.lv_var->slots[owner.lv_off + i]);
+            else owner.w[i] = sw_read_slot(owner.lv_var->slots[owner.lv_off + i]);
         }
-        for (int i = 0; i < lv.n; i++) args[n + i] = lv.w[i];
-        uint16_t buf = sw_call_raw(p, sd->did_set[fi], args, n + lv.n, line);
+        int count = sw_receiver_args(p, &owner, args, line);
+        for (int i = 0; i < lv.n; i++) args[count + i] = lv.w[i];
+        uint16_t buf = sw_call_raw(p, sd->did_set[fi], args, count + lv.n, line);
         SwVal updated = {.type = owner.type, .n = n};
         for (int i = 0; i < n; i++)
             updated.w[i] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), buf, WIRE_NONE, WIRE_NONE, 8 * i);

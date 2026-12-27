@@ -218,7 +218,7 @@ void sw_emit_return(SwiftParser *p, int has_value, SwVal value, int line) {
         for (int i = 0; i < self_n; i++) {
             uint16_t base = sw_retbuf_addr(p);
             sw_node(OP_MEM_ST, 0, aux, base, WIRE_NONE,
-                    sw_read_slot((unsigned)i), i * 8);
+                    sw_read_slot(p->vars[0].slots[i]), i * 8);
         }
         for (int i = 0; i < ret_n; i++) {
             uint16_t base = sw_retbuf_addr(p);

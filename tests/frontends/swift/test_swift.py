@@ -3524,6 +3524,28 @@ Format.log(5)
     assert r.returncode == 0 and r.stdout == "12 42\n5\n", (r.stdout, r.stderr)
 
 
+def check_wide_receiver():
+    fields = "; ".join(f"var n{i} = {i}" for i in range(42))
+    source = "struct Part { " + fields + " }" + r"""
+protocol Readable { func result(_ offset: Int) -> Int }
+struct Wide: Readable {
+    var a = Part()
+    var b = Part()
+    var c = Part()
+    var d = Part()
+    func result(_ offset: Int) -> Int { a.n0 + d.n41 + offset }
+    mutating func change(_ n: Int) { d.n41 = n }
+}
+var wide = Wide()
+let copy = wide
+wide.change(88)
+let reader: any Readable = wide
+print(wide.result(2), copy.result(1), reader.result(3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "90 42 91\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4096,10 +4118,10 @@ let x = make()
 print(x.n0, x.n32, x.n47)
 """)
     assert r.returncode == 0 and r.stdout == "value0 value32 value47\n", (r.stdout, r.stderr)
-    r = compiler("--lang=swift", "-e", source + "; let tooWide: Wide? = nil")
+    limit = source + "\nstruct Large { let a: Wide; let b: Wide }"
+    r = compiler("--lang=swift", "-e", limit + "; let tooWide: Large? = nil")
     assert r.returncode != 0 and "wire limit" in r.stderr, r.stderr
-    r = compiler("--lang=swift", "-e", "struct Large { " + fields +
-                 " }\nclass Table { var values: [Int: Large] = [:] }")
+    r = compiler("--lang=swift", "-e", limit + "\nclass Table { var values: [Int: Large] = [:] }")
     assert r.returncode != 0 and "unsupported dictionary value type" in r.stderr, r.stderr
 
 
@@ -6623,6 +6645,7 @@ def run_fast_tier(s2_cases):
     check_opaque_test()
     check_timer_test()
     check_stored_closure()
+    check_wide_receiver()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

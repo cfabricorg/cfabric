@@ -498,6 +498,19 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     return sw_call(p, f, args, n, line);
 }
 
+unsigned sw_receiver_args(SwiftParser *p, const SwVal *value, uint16_t *args, int line) {
+    if (sw_indirect_self(value->n)) {
+        uint16_t address = sw_stack_buffer(p, value->n * 8);
+        for (int i = 0; i < value->n; i++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), address, WIRE_NONE, value->w[i], i * 8);
+        args[0] = address;
+        return 1;
+    }
+    if (value->n > MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
+    memcpy(args, value->w, value->n * sizeof(*args));
+    return value->n;
+}
+
 SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
                                    SwFunc *m, SwVal self, int line) {
     int self_n = sw_type_nvals(p, type_id);
@@ -532,11 +545,7 @@ SwVal sw_value_call_method(SwiftParser *p, int type_id, const char *type_name,
         sw_die(line, "method '%s.%s' expects %d arguments, got %u",
                type_name, m->name, m->nparams, nargs);
     uint16_t flat[MAX_CALL_ARGS];
-    unsigned nf = 0;
-    for (int j = 0; j < self_n; j++) {
-        if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
-        flat[nf++] = self.w[j];
-    }
+    unsigned nf = sw_receiver_args(p, &self, flat, line);
     SwVar *borrowed[16];
     unsigned nborrow = 0;
     for (unsigned i = 0; i < nargs; i++) {
@@ -619,8 +628,8 @@ void sw_proto_case(SwiftParser *p, uint16_t tag_wire, int tag,
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)match);
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
-    if (boxed_words < 0) {
-        /* Classes are reference values: the receiver is the object pointer. */
+    if (boxed_words < 0 || sw_indirect_self(boxed_words)) {
+        /* Existential storage already contains the required snapshot. */
         flat[nf++] = ptr;
     } else {
         uint8_t aux = sw_mem_aux_i64();
@@ -658,7 +667,8 @@ void sw_proto_case_mut_value(SwiftParser *p, uint16_t tag_wire, int tag,
     uint16_t flat[MAX_CALL_ARGS];
     unsigned nf = 0;
     uint8_t aux = sw_mem_aux_i64();
-    for (int j = 0; j < self_n; j++) {
+    if (sw_indirect_self(self_n)) flat[nf++] = ptr;
+    else for (int j = 0; j < self_n; j++) {
         if (nf == MAX_CALL_ARGS) sw_die(line, "too many flattened arguments");
         flat[nf++] = sw_node(OP_MEM_LD, FLAG_PURE, aux, ptr, WIRE_NONE,
                              WIRE_NONE, j * 8);
