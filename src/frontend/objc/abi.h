@@ -96,6 +96,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"createDirectoryAtURL:withIntermediateDirectories:attributes:error:", NULL, 'B', "@B@@", false},
         {"attributesOfItemAtPath:error:", NULL, '@', "@@", false},
         {"fileModificationDate", NULL, '@', "", false},
+        {"removeItemAtURL:error:", NULL, 'B', "@@", false},
         {"fileExistsAtPath:isDirectory:", NULL, 'B', "@*", false},
         {"fileExistsAtPath:", NULL, 'B', "@", false},
         {"currentDirectoryPath", NULL, '@', "", false},

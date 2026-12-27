@@ -352,17 +352,22 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         uint16_t has = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, date, sw_const(0), WIRE_NONE, 0);
         return sw_effect_result(p, (SwVal){.type = effect, .n = 3, .w = {ok, has, seconds}}, p->try_mode, line);
     }
-    if (!strcmp(field, "createDirectory")) {
+    int remove = !strcmp(field, "removeItem");
+    if (remove || !strcmp(field, "createDirectory")) {
         sw_expect_sym(p, "(");
         SwVal file = sw_file_argument(p, "at", line);
-        sw_expect_sym(p, ",");
-        sw_foundation_label(p, "withIntermediateDirectories");
-        uint16_t parents = sw_bool_wire(p, sw_expr(p, 1), field, line);
+        uint16_t parents = WIRE_NONE;
+        if (!remove) {
+            sw_expect_sym(p, ",");
+            sw_foundation_label(p, "withIntermediateDirectories");
+            parents = sw_bool_wire(p, sw_expr(p, 1), field, line);
+        }
         sw_expect_sym(p, ")");
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-        uint16_t args[] = {sw_foundation_file_url(p, file, line), parents, sw_const(0), sw_const(0)};
-        uint16_t raw = sw_objc_send(p, NULL, "createDirectoryAtURL:withIntermediateDirectories:attributes:error:",
-                                    manager.w[0], args, 4);
+        uint16_t args[] = {sw_foundation_file_url(p, file, line), remove ? sw_const(0) : parents, sw_const(0), sw_const(0)};
+        const char *selector = remove ? "removeItemAtURL:error:" :
+            "createDirectoryAtURL:withIntermediateDirectories:attributes:error:";
+        uint16_t raw = sw_objc_send(p, NULL, selector, manager.w[0], args, remove ? 2 : 4);
         sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
         return sw_objc_throwing_unit(p, raw, line);
     }
