@@ -3511,6 +3511,19 @@ print(timer.isCancelled)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_stored_closure():
+    source = r"""enum Format {
+    static let combine: @Sendable (Int, Int) -> Int = { a, b in a * 10 + b }
+    static let answer: @Sendable () -> Int = { 42 }
+    static let log: @Sendable (Int) -> Void = { number in print(number) }
+}
+print(Format.combine(1, 2), Format.answer())
+Format.log(5)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "12 42\n5\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6609,6 +6622,7 @@ def run_fast_tier(s2_cases):
     check_queue_test()
     check_opaque_test()
     check_timer_test()
+    check_stored_closure()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

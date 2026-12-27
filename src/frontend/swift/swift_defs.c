@@ -302,6 +302,50 @@ static SwVal sw_static_map(SwiftParser *p, SwStaticLet *source, unsigned body, i
     return (SwVal){.type = type, .n = 2, .w = {base, input.w[1]}};
 }
 
+/* A noncapturing static closure has stable identity. Its value is the
+ * function address, and evaluating the property never runs the body. */
+static void sw_emit_static_closure(SwiftParser *p, SwStaticLet *item) {
+    SwType type = p->types[item->type];
+    int line = item->literal.line;
+    if (type.kind != SW_T_CALLBACK && type.kind != SW_T_MAIN_CALLBACK)
+        sw_die(line, "static closure requires a function type");
+    int types[16], count = 0, width = 0;
+    char params[16][48] = {{0}};
+    int arg = type.ref - 1;
+    if (arg >= 0) {
+        SwToken open = p->lex.t;
+        sw_expect_sym(p, "{");
+        for (;;) {
+            if (count == 16 || p->lex.t.kind != SW_ID || strlen(p->lex.t.text) >= sizeof(params[0]))
+                sw_die(line, "expected named closure parameters");
+            if (!strcmp(p->lex.t.text, "_")) snprintf(params[count], 48, "__ignored_%d", count);
+            else strcpy(params[count], p->lex.t.text);
+            sw_next(&p->lex);
+            SwType part = p->types[arg];
+            types[count] = part.kind == SW_T_PARAM_LIST ? part.ref : arg;
+            width += sw_type_nvals(p, types[count++]);
+            if (part.kind != SW_T_PARAM_LIST) break;
+            sw_expect_sym(p, ",");
+            arg = part.inner;
+        }
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "in"))
+            sw_die(line, "expected 'in' after closure parameters");
+        p->lex.t = open;
+    }
+    if (width > MAX_CALL_ARGS) sw_die(line, "too many flattened closure arguments");
+    char name[48];
+    snprintf(name, sizeof(name), "__swift_closure_%u", item->init_core);
+    int owner = p->static_owner, isolated = p->in_main_actor;
+    p->static_owner = item->owner;
+    p->in_main_actor = type.kind == SW_T_MAIN_CALLBACK || item->main_actor;
+    int result = type.inner;
+    if (p->types[result].kind == SW_T_EFFECT_RESULT) result = p->types[result].inner;
+    sw_emit_free_function_body(p, name, name, item->init_core, params, types, count, type.inner,
+                               width, 0, p->types[result].kind != SW_T_UNIT, line, NULL);
+    p->static_owner = owner;
+    p->in_main_actor = isolated;
+}
+
 /* Each constructed constant has a private accessor. The frontend executes
  * calls inline, so one state word suffices: 0 fresh, -1 evaluating, 1 ready.
  * Return the cache address rather than borrowing the shared return buffer. */
@@ -489,7 +533,8 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         SwStaticLet *item = sw_static_let(p, owner, member.text);
         if (!item) sw_die(member.line, "missing static initializer");
         if (item->init_core) {
-            sw_emit_static_init(p, item);
+            if (item->stored_closure) sw_emit_static_closure(p, item);
+            else sw_emit_static_init(p, item);
             (void)sw_accept_sym(p, ";");
             return 1;
         }
@@ -500,7 +545,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
     SwToken literal = p->lex.t;
     int type = SW_TYPE_INT;
     int array = literal.kind == SW_SYM && !strcmp(literal.text, "[");
-    int raw_map = 0, bare = 0;
+    int raw_map = 0, bare = 0, stored_closure = 0;
     if (!minus && literal.kind == SW_ID) {
         SwLexer start = p->lex;
         sw_next(&p->lex);
@@ -682,9 +727,10 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             sw_expect_sym(p, ".");
             sw_expect_word(p, method);
         }
-        bare = member_init && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "("));
+        stored_closure = closure && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "("));
+        bare = stored_closure || (member_init && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, "(")));
         if (!bare) sw_expect_sym(p, open);
-        if (closure && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")))
+        if (closure && !stored_closure && (p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")")))
             sw_die(literal.line, "static initializer closure takes no arguments");
         int depth = bare ? 0 : 1;
         while (depth) {
@@ -730,6 +776,7 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
         item->literal = literal;
         if (literal.kind == SW_STATIC_INIT) {
             if (g_cf.core_count >= MAX_CORES) sw_die(member.line, "too many initializer cores");
+            item->stored_closure = stored_closure;
             item->deferred_array = deferred_array;
             strcpy(item->inferred_member, inferred_member);
             strcpy(item->map_source, map_source);

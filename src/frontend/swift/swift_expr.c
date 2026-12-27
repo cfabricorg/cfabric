@@ -2200,6 +2200,10 @@ SwVal sw_static_value(SwiftParser *p, SwStaticLet *item, int line) {
     if (item->main_actor && !p->in_top_level && !p->in_main_actor)
         sw_die(line, "access to '%s' requires main actor isolation", item->name);
     if (item->task_local) return sw_task_value(p, item, 0, line);
+    if (item->stored_closure) {
+        uint16_t address = sw_node(OP_CORE_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, item->init_core);
+        return (SwVal){.type = item->type, .n = 1, .w = {address}};
+    }
     if (item->init_core) return sw_static_init_value(p, item, line);
     if (item->literal.kind == SW_STATIC_STRINGS)
         return sw_string_array_constant(p, item->type, &item->literal, line);
