@@ -7,6 +7,8 @@
 
 int sw_precedence(const char *op) {
     if (!strcmp(op, "<<") || !strcmp(op, ">>")) return 8;
+    if (!strcmp(op, "&*")) return 7;
+    if (!strcmp(op, "&+") || !strcmp(op, "&-")) return 6;
     if (!strcmp(op, "||")) return 1;
     if (!strcmp(op, "&&")) return 2;
     if (!strcmp(op, "==") || !strcmp(op, "!=") ||
@@ -3832,6 +3834,17 @@ SwVal sw_primary(SwiftParser *p) {
             int value = !strcmp(tok.text, "kIOPMAssertionLevelOn") ? 255 : 0;
             return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {sw_const(value)}};
         }
+        if (!strcmp(tok.text, "UInt64") && !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
+            SwVal arg = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (arg.type < 0) sw_die(line, "UInt64 requires an integer");
+            SwTKind kind = p->types[arg.type].kind;
+            if (kind == SW_T_INT || kind == SW_T_INT32 || kind == SW_T_INT64)
+                sw_index_check(sw_compare(CC_GE, arg.w[0], sw_const(0)), line);
+            else if (kind != SW_T_UINT8 && kind != SW_T_UINT32 && kind != SW_T_UINT64)
+                sw_die(line, "UInt64 requires an integer");
+            return (SwVal){.type = sw_type_intern(p, SW_T_UINT64, 0, 0), .n = 1, .w = {arg.w[0]}};
+        }
         if ((!strcmp(tok.text, "Int32") || !strcmp(tok.text, "UInt8") || !strcmp(tok.text, "UInt32") || (p->imports_power &&
              (!strcmp(tok.text, "IOPMAssertionID") || !strcmp(tok.text, "IOPMAssertionLevel")))) &&
             sw_accept_sym(p, "(")) {
@@ -6435,6 +6448,16 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     }
     if (!strcmp(op, "<<") || !strcmp(op, ">>"))
         return sw_shift(p, left, right, op[0] == '<', line);
+    if (!strcmp(op, "&*") || !strcmp(op, "&+") || !strcmp(op, "&-")) {
+        int type = left.integer_literal ? right.type : left.type;
+        if (type != SW_TYPE_INT && (type < 0 || p->types[type].kind != SW_T_UINT64))
+            sw_die(line, "wrapping operation requires Int or UInt64");
+        left = sw_convert(p, left, type, line);
+        right = sw_convert(p, right, type, line);
+        int opcode = op[1] == '*' ? OP_MUL : op[1] == '+' ? OP_ADD : OP_SUB;
+        uint16_t bits = sw_node(opcode, FLAG_PURE, 0, left.w[0], right.w[0], WIRE_NONE, 0);
+        return (SwVal){.type = type, .n = 1, .w = {bits}};
+    }
     if (!strcmp(op, "&") || !strcmp(op, "|") || !strcmp(op, "^")) {
         int type = left.integer_literal ? right.type : left.type;
         if (type < 0) sw_die(line, "bitwise operation requires integers");

@@ -540,7 +540,7 @@ void sw_next(SwLexer *l) {
         }
     }
     static const char *two[] = {"->", "==", "!=", "<=", ">=", "&&", "||", "??",
-                                "+=", "-=", "*=", "/=", NULL};
+                                "+=", "-=", "*=", "/=", "^=", "&*", "&+", "&-", NULL};
     for (int i = 0; two[i]; i++) {
         if (l->src[l->pos] == two[i][0] && l->src[l->pos + 1] == two[i][1]) {
             t->text[0] = two[i][0]; t->text[1] = two[i][1]; t->text[2] = 0;

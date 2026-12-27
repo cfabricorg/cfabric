@@ -1521,7 +1521,8 @@ void sw_for(SwiftParser *p) {
     }
     int dict = iter.type >= 0 && p->types[iter.type].kind == SW_T_DICT;
     int values = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUES;
-    int data = iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA;
+    int utf8 = iter.type >= 0 && p->types[iter.type].kind == SW_T_UTF8;
+    int data = utf8 || (iter.type >= 0 && p->types[iter.type].kind == SW_T_DATA);
     int slice = iter.type >= 0 && p->types[iter.type].kind == SW_T_VALUE_SLICE;
     int enumerated = iter.type >= 0 && p->types[iter.type].kind == SW_T_ENUMERATED;
     int backwards = iter.type >= 0 && p->types[iter.type].kind == SW_T_REVERSED_ARRAY;
@@ -1561,7 +1562,8 @@ void sw_for(SwiftParser *p) {
                 for (unsigned j = before_bind; j < p->var_count; j++) p->vars[j].is_var = mutable;
             }
         } else if (pat.nodes[root].kind != 2) {
-            int type = (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
+            int type = utf8 ? sw_type_intern(p, SW_T_UINT8, 0, 0) :
+                       (values || typed) ? p->types[iter.type].inner : SW_TYPE_INT;
             if (dict) {
                 int types[] = {p->types[iter.type].ref, type};
                 char labels[][48] = {"key", "value"};
@@ -1679,7 +1681,7 @@ int sw_assignment_ahead(const SwLexer *lex, int direct) {
     if (tmp.t.kind != SW_SYM) return 0;
     if (!strcmp(tmp.t.text, "="))
         return direct || saw_bang || (saw_field && saw_subscript);
-    if (!strcmp(tmp.t.text, "&+=") || !strcmp(tmp.t.text, "&-=") || !strcmp(tmp.t.text, "&*="))
+    if (!strcmp(tmp.t.text, "^=") || !strcmp(tmp.t.text, "&+=") || !strcmp(tmp.t.text, "&-=") || !strcmp(tmp.t.text, "&*="))
         return 1;
     if (!strcmp(tmp.t.text, "+=") || !strcmp(tmp.t.text, "-=") ||
         !strcmp(tmp.t.text, "*=") || !strcmp(tmp.t.text, "/="))
@@ -2434,13 +2436,13 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             goto assigned;
         }
         if (p->lex.t.kind == SW_SYM &&
-            (!strcmp(p->lex.t.text, "&+=") || !strcmp(p->lex.t.text, "&-=") ||
+            (!strcmp(p->lex.t.text, "^=") || !strcmp(p->lex.t.text, "&+=") || !strcmp(p->lex.t.text, "&-=") ||
              !strcmp(p->lex.t.text, "&*="))) {
             if (lv.type != SW_TYPE_INT && p->types[lv.type].kind != SW_T_UINT64)
                 sw_die(tok.line, "wrapping assignment requires Int or UInt64");
             if (!lv.lv_mem && (!lv.lv_var || !lv.lv_var->is_var))
                 sw_die(tok.line, "wrapping assignment requires a mutable variable");
-            char op[] = {p->lex.t.text[1], 0};
+            char op[] = {p->lex.t.text[0] == '^' ? '^' : p->lex.t.text[1], 0};
             sw_next(&p->lex);
             SwVal rhs = sw_convert(p, sw_expr(p, 1), lv.type, tok.line);
             sw_lv_store_value(p, lv, sw_binary(p, lv, op, rhs, tok.line), tok.line);
