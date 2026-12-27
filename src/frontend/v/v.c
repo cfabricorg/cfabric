@@ -2483,7 +2483,7 @@ static bool array_escapes(CfStr name) {
 }
 
 static bool has_runtime(void) {
-    return g_cf.main_core_id >= 0 || (g_cf.cli_flags & CLI_SHARED);
+    return cli_object || g_cf.main_core_id >= 0 || (g_cf.cli_flags & CLI_SHARED);
 }
 
 static bool retain_local_record(VType type, const VAddressedName *addressed) {
@@ -20552,7 +20552,7 @@ void v_compile_pipeline(const char *source, const char *path) {
     lower_program_failure(&p);
     lower_program_exit(&p);
     if (g_cf.main_core_id >= 0) wrap_entry(&p);
-    else if (g_cf.cli_flags & CLI_SHARED) lower_library(&p);
+    else if (cli_object || (g_cf.cli_flags & CLI_SHARED)) lower_library(&p);
     v_check_output(&program, output_path);
     collect_c_header_bridges(&program);
     v_group_header_bridges(&program);

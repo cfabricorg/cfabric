@@ -7512,6 +7512,13 @@ def test_module_object():
         entry = directory / "frame.v"
         entry.write_text("module render\n#flag helper.o\npub struct Frame {\n stats Stats\n}\n")
         (directory / "stats.v").write_text("module render\npub struct Stats {\n pixels int\n}\n")
+        (directory / "runtime.v").write_text("""
+module render
+const initial = initial_count()
+fn initial_count() int { return 7 }
+@[export: 'render_count']
+fn count() int { return initial }
+""")
         run(CFABRIC, "-c", "-o", directory / "frame.o", entry)
 
 
