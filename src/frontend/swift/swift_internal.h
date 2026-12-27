@@ -138,7 +138,7 @@ typedef struct {
     char name[SW_FUNCTION_NAME_SIZE];
     unsigned core;
     int is_extern;
-    int is_getter, main_actor;
+    int is_getter, main_actor, variadic;
     unsigned default_mask;
     int64_t default_int[16];
     int nparams;

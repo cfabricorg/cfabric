@@ -2328,6 +2328,13 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
         snprintf(params[nparams], sizeof(params[0]), "%s", pname.text);
         int escaping = sw_escaping_attribute(p);
         ptypes[nparams] = sw_parse_type(p);
+        if (sw_accept_sym(p, "...")) {
+            if (!defaults || p->inout_allowed != 1 || is_inout || escaping || default_mask ||
+                p->lex.t.kind != SW_SYM || strcmp(p->lex.t.text, ")"))
+                sw_die(line, "variadic parameter must end a free or static signature without defaults");
+            defaults->variadic = 1;
+            ptypes[nparams] = sw_array_type(p, ptypes[nparams], line);
+        }
         if (escaping && p->types[ptypes[nparams]].kind != SW_T_CALLBACK)
             sw_die(line, "@escaping requires a function type");
         if (is_inout) {
@@ -3039,7 +3046,9 @@ static void sw_resolve_functions(SwiftParser *p, unsigned first) {
         }
         for (unsigned j = 0; j < i; j++) {
             SwFunc *other = &p->funcs[j];
-            if (strcmp(other->name, f->name) || other->nparams != (int)nparams) continue;
+            if (strcmp(other->name, f->name)) continue;
+            if (f->variadic || other->variadic) sw_die(sig.line, "variadic overloads are unsupported");
+            if (other->nparams != (int)nparams) continue;
             unsigned k = 0;
             while (k < nparams && f->ptypes[k] == other->ptypes[k] &&
                    !strcmp(p->function_labels[i][k], p->function_labels[j][k])) k++;

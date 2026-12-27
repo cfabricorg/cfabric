@@ -5543,6 +5543,30 @@ print(Home.resolve(homeDirectory: root()).path)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_variadic():
+    source = r"""enum Stats {
+    static func count(_ values: Int?...) -> Int { values.compactMap { $0 }.count }
+    static func pairs(_ items: (String, Int)...) -> Int { items.count }
+}
+func sum(_ start: Int, adding values: Int...) -> Int {
+    values.reduce(start) { $0 + $1 }
+}
+print(Stats.count(), Stats.count(2, nil, 1))
+print(Stats.pairs(("a", 1), ("b", 2)))
+print(sum(7), sum(1, adding: 2, 3))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "0 2\n2\n7 6\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid in ["sum(7, 1)", "sum(7, adding: 1, adding: 2)", "Stats.count(true)"]:
+        r = compiler("--lang=swift", "-e", source + "print(" + invalid + ")")
+        assert r.returncode != 0, invalid
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8753,6 +8777,7 @@ def run_fast_tier(s2_cases):
     check_array_overload()
     check_fold()
     check_home()
+    check_variadic()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

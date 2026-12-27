@@ -681,6 +681,34 @@ SwVal sw_class_call_method(SwiftParser *p, SwClass *cd, SwFunc *m,
 
 
 
+static SwVal sw_pack_array_items(SwiftParser *p, int type, int elem, SwVal *items, unsigned n, int line) {
+    int width = sw_type_nvals(p, elem);
+    uint16_t base = n ? sw_field_arena_alloc_words(p, sw_const(n * width), line) : sw_const(0);
+    for (unsigned i = 0; i < n; i++)
+        for (int j = 0; j < width; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, items[i].w[j], (i * width + j) * 8);
+    return (SwVal){.type = type, .n = 2, .array_literal = 1, .w = {base, sw_const(n)}};
+}
+
+static unsigned sw_pack_variadic(SwiftParser *p, SwFunc *f, SwVal *args, unsigned n,
+                                 char labels[16][48], int line) {
+    unsigned first = f->nparams - 1;
+    if (n < first) sw_die(line, "missing fixed arguments to '%s'", f->name);
+    int type = f->ptypes[first];
+    int elem = sw_is_array(p, type) ? SW_TYPE_INT : p->types[type].inner;
+    if (sw_managed_type(p, elem)) sw_die(line, "managed variadic elements are unsupported");
+    for (unsigned i = 0; i < n; i++) {
+        const char *label = i <= first ? p->function_labels[f - p->funcs][i] : "_";
+        if (strcmp(labels[i], label)) sw_die(line, "mislabeled argument to '%s'", f->name);
+        if (i < first) continue;
+        if (args[i].is_borrow) sw_die(line, "variadic arguments cannot be inout");
+        SwVal value = sw_convert(p, args[i], elem, line);
+        args[i] = sw_copy_aggregate_field(p, value, elem, line);
+    }
+    args[first] = sw_pack_array_items(p, type, elem, args + first, n - first, line);
+    return f->nparams;
+}
+
 static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     if (f->is_getter) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
@@ -691,7 +719,8 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     char labels[16][48];
     unsigned n = 0;
     sw_labeled_args(p, args, &n, line, labels);
-    if (strchr(f->name, '.')) f = sw_select_method(p, p->funcs, p->function_labels, p->func_count, NULL, f, args, n, labels, line);
+    if (f->variadic) n = sw_pack_variadic(p, f, args, n, labels, line);
+    else if (strchr(f->name, '.')) f = sw_select_method(p, p->funcs, p->function_labels, p->func_count, NULL, f, args, n, labels, line);
     n = sw_labeled_defaults(p, f, p->function_labels[f - p->funcs], labels, args, n, line);
     return sw_call(p, f, args, n, line);
 }
@@ -2127,13 +2156,7 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
     sw_expect_sym(p, "]");
     if (items[0].type != SW_TYPE_INT || (context >= 0 && p->types[context].kind == SW_T_SET)) {
         int type = sw_array_type(p, items[0].type, line);
-        int stride = sw_type_nvals(p, items[0].type);
-        uint16_t base = sw_field_arena_alloc_words(p, sw_const(n * stride), line);
-        for (int i = 0; i < n; i++)
-            for (int j = 0; j < stride; j++)
-                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), base, WIRE_NONE, items[i].w[j],
-                        (i * stride + j) * 8);
-        return (SwVal){.type = type, .n = 2, .array_literal = 1, .w = {base, sw_const(n)}};
+        return sw_pack_array_items(p, type, items[0].type, items, n, line);
     }
     if (p->in_actor_method)
         sw_die(line, "arrays in actor methods are not in the S6a subset");
