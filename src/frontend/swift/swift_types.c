@@ -322,6 +322,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
         if (en->pending_layout) sw_layout_enum(p, en);
         return en->has_payload ? 1 + en->payload_nvals : 1;
     }
+    if (t->kind == SW_T_TEXT_RANGE) return 4;
     if (t->kind == SW_T_ARRAY || t->kind == SW_T_RANGE || t->kind == SW_T_REVERSED_RANGE || t->kind == SW_T_DICT || t->kind == SW_T_VALUES || t->kind == SW_T_KEYS || t->kind == SW_T_ENUMERATED || t->kind == SW_T_LAZY_COMPACT || t->kind == SW_T_REVERSED_ARRAY) return 2;
     if (t->kind == SW_T_DATE_INTERVAL) return 2;
     if (t->kind == SW_T_STRIDE || t->kind == SW_T_VALUE_SLICE || t->kind == SW_T_STRING_INDICES) return 3; /* base, endIndex, startIndex */

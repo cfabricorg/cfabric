@@ -6885,6 +6885,26 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_lock_method(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_TEXT_RANGE) {
+            SwType range = p->types[v.type];
+            SwVal lo = {.type = range.ref, .n = 2, .w = {v.w[0], v.w[1]}};
+            SwVal hi = {.type = range.ref, .n = 2, .w = {v.w[2], v.w[3]}};
+            if (!strcmp(field, "lowerBound")) v = lo;
+            else if (!strcmp(field, "upperBound")) v = hi;
+            else if (!strcmp(field, "contains")) {
+                sw_expect_sym(p, "(");
+                SwVal key = sw_expr(p, 1);
+                sw_expect_sym(p, ")");
+                if (key.type < 0 || (key.type != range.ref && !(range.ref == SW_TYPE_STRING &&
+                    (p->types[key.type].kind == SW_T_SCALAR || p->types[key.type].kind == SW_T_CHARACTER))))
+                    sw_die(line, "range element type mismatch");
+                uint16_t a = sw_string_compare(p, lo, key, "<=", line).w[0];
+                uint16_t b = sw_string_compare(p, key, hi, range.inner ? "<=" : "<", line).w[0];
+                v = (SwVal){.type = SW_TYPE_BOOL, .n = 1,
+                            .w = {sw_node(OP_AND, FLAG_PURE | FLAG_BOOL, 0, a, b, WIRE_NONE, 0)}};
+            } else sw_die(line, "unsupported text range member '%s'", field);
+            continue;
+        }
         if (sw_is_range(p, v.type) && (!strcmp(field, "lowerBound") || !strcmp(field, "upperBound"))) {
             v = (SwVal){.type = p->types[v.type].ref, .n = 1, .w = {v.w[!strcmp(field, "upperBound")]}};
             continue;
@@ -7766,6 +7786,19 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
     int has_opt_operand = sw_is_optional(p, left.type) ||
                           sw_is_optional(p, right.type) ||
                           left.type == -1 || right.type == -1;
+    if (!has_opt_operand && left.type >= 0 && right.type >= 0 &&
+        (!strcmp(op, "...") || !strcmp(op, "..<")) &&
+        (left.type == SW_TYPE_STRING || p->types[left.type].kind == SW_T_SCALAR ||
+         p->types[left.type].kind == SW_T_CHARACTER)) {
+        int bound = left.type == SW_TYPE_STRING ? right.type : left.type;
+        left = sw_convert(p, left, bound, line);
+        right = sw_convert(p, right, bound, line);
+        if (bound != SW_TYPE_STRING && p->types[bound].kind != SW_T_SCALAR &&
+            p->types[bound].kind != SW_T_CHARACTER) sw_die(line, "invalid text range bounds");
+        sw_index_check(sw_string_compare(p, left, right, "<=", line).w[0], line);
+        int range = sw_type_intern(p, SW_T_TEXT_RANGE, bound, !strcmp(op, "..."));
+        return (SwVal){.type = range, .n = 4, .w = {left.w[0], left.w[1], right.w[0], right.w[1]}};
+    }
     if (!has_opt_operand && left.type >= 0 && right.type >= 0 &&
         (p->types[left.type].kind == SW_T_SCALAR || p->types[right.type].kind == SW_T_SCALAR)) {
         int type = sw_type_intern(p, SW_T_SCALAR, 0, 0);
