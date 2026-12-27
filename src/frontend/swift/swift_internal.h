@@ -928,6 +928,7 @@ SwVal sw_proto_get_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, S
 uint16_t sw_proto_set_property(SwiftParser *p, SwProtocol *pr, SwProtoProp *prop, SwVal receiver, SwVal value, int line);
 uint16_t sw_scalar(SwiftParser *p, SwVal v, const char *where, int line);
 uint16_t sw_int_wire(SwiftParser *p, SwVal v, const char *where, int line);
+void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line);
 int sw_actor_value_type(SwiftParser *p, int type);
 int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args, unsigned *nargs, int line);
 void sw_actor_writeback(SwiftParser *p, SwFunc *f, SwVal *args, const uint16_t *direct, int line);

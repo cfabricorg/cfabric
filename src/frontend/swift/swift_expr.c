@@ -1571,8 +1571,7 @@ int sw_actor_method_args(SwiftParser *p, SwActor *ac, int mi, SwVal *args,
     f->body_line = g->body_line;
     f->body_tok = g->body_tok;
     f->ret_type = sw_subst_type(p, g->ret_type, types, g->ntypes);
-    if (f->ret_type != SW_TYPE_INT)
-        sw_die(line, "generic actor method result must be Int");
+    sw_actor_check_result(p, ac, f, line);
     for (int i = 0; i < f->nparams; i++) {
         int type = sw_subst_type(p, g->ptypes[i], types, g->ntypes);
         if (!sw_actor_value_type(p, type)) sw_die(line, "unsupported generic actor argument type");

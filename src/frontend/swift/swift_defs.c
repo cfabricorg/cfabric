@@ -2675,7 +2675,7 @@ void sw_template_signature(SwiftParser *p, SwGenMethod *gm, int line) {
 int sw_parse_signature(SwiftParser *p, char params[16][48], int ptypes[16],
                               unsigned *out_nparams, int *out_ret, int line) {
     SwGeneric *generic = p->generic_decl >= 0 ? &p->generics[p->generic_decl] : NULL;
-    int effects = generic && (!generic->owner_kind ||
+    int effects = generic && (!generic->owner_kind || generic->owner_kind == SW_GENERIC_ACTOR ||
         (!generic->is_mutating && (generic->owner_kind == 1 || generic->owner_kind == 2)));
     return sw_signature(p, params, ptypes, out_nparams, out_ret, line, NULL, NULL, effects);
 }
@@ -3417,7 +3417,6 @@ static void sw_resolve_actor_method(SwiftParser *p, SwActor *ac, int mi) {
     p->type_scope = outer;
 }
 
-static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line);
 
 void sw_resolve_protocols(SwiftParser *p) {
     for (int i = 0; i < p->nstatic_lets; i++)
@@ -4936,7 +4935,7 @@ static void sw_actor_check_sig(SwiftParser *p, SwActor *ac, const char *kind, Sw
     }
 }
 
-static void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line) {
+void sw_actor_check_result(SwiftParser *p, SwActor *ac, SwFunc *f, int line) {
     if (f->ret_type == SW_TYPE_INT) return;
     if (!(g_cf.cli_flags & CLI_VERILOG)) {
         int type = f->ret_type;

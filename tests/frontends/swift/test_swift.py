@@ -6421,6 +6421,23 @@ print(await other.count())
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_generic_actor_effects():
+    source = r"""actor Relay {
+    func echo<T: Sendable>(_ value: T) async throws -> T { value }
+}
+let relay = Relay()
+let flag = try! await relay.echo(true)
+let message = try! await relay.echo("okay")
+print(flag, message)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true okay\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -9672,6 +9689,7 @@ def run_fast_tier(s2_cases):
     check_actor_protocol_args()
     check_actor_value_results()
     check_actor_handle_reply()
+    check_generic_actor_effects()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
@@ -10107,8 +10125,9 @@ def run_fast_tier(s2_cases):
          "default method 'P.f' does not match the requirement"),
         ("protocol P { func f<T>() -> T }; print(1)",
          "cannot infer generic type parameter 'T' for 'f'"),
-        ("actor A { func f<T>(_ x: T) -> T { return x } }\nlet a = A(); print(await a.f(true))",
-         "generic actor method result must be Int"),
+        ("final class Ref { var x = 1 }; actor A { func f<T>(_ x: T) -> T { return x } }\n"
+         "let a = A(); let value = await a.f(Ref())",
+         "actor 'A' method return type must be Int"),
         ("class Box<T> { init<U>() {} }\nprint(1)",
          "cannot infer generic type parameter 'U' for 'init'"),
         ("struct S { var x: Int; func f<T>(_ x: T) -> T { return x } }\n"
