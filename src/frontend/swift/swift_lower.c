@@ -281,7 +281,7 @@ void sw_emit_method_thunks(SwiftParser *p) {
     p->core = saved;
 }
 
-SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
+SwVal sw_call_callback_raw(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
     SwVal r;
     if (native && arg.n < MAX_CALL_ARGS && !(g_cf.cli_flags & CLI_VERILOG)) {
         uint32_t thin = cf_new_label(line), done = cf_new_label(line);
@@ -301,6 +301,11 @@ SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, i
     } else {
         r = sw_call_target(p, 0, target, arg.w, arg.n, result, &arg.lv_var, arg.is_borrow, line);
     }
+    return r;
+}
+
+SwVal sw_call_callback(SwiftParser *p, uint16_t target, SwVal arg, int result, int line, int native) {
+    SwVal r = sw_call_callback_raw(p, target, arg, result, line, native);
     r = sw_effect_result(p, r, p->try_mode, line);
     if (r.type >= 0) sw_detach_return(p, r.type, &r, line);
     return r;

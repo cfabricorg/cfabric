@@ -2696,6 +2696,20 @@ static uint16_t sw_lock_operation(SwiftParser *p, SwVal lock, const char *name, 
 
 static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int line) {
     if (!strcmp(name, "withLock")) {
+        int wrapped = sw_accept_sym(p, "(");
+        if (wrapped && strcmp(p->lex.t.text, "{")) {
+            SwVal body = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            if (body.type < 0 || p->types[body.type].kind != SW_T_CALLBACK || p->types[body.type].ref)
+                sw_die(line, "withLock requires a zero-argument closure");
+            sw_lock_operation(p, lock, "lock", line);
+            SwVal result = sw_call_callback_raw(p, body.w[0], (SwVal){0}, p->types[body.type].inner, line, 1);
+            /* Propagating the callback's failure can jump to an outer catch. */
+            sw_lock_operation(p, lock, "unlock", line);
+            result = sw_effect_result(p, result, p->try_mode, line);
+            if (result.type >= 0) sw_detach_return(p, result.type, &result, line);
+            return result;
+        }
         sw_expect_sym(p, "{");
         sw_lock_operation(p, lock, "lock", line);
         unsigned saved = p->var_count;
@@ -2724,6 +2738,7 @@ static SwVal sw_lock_method(SwiftParser *p, SwVal lock, const char *name, int li
             }
             statements++;
         }
+        if (wrapped) sw_expect_sym(p, ")");
         p->in_locked_body = outer;
         p->transform = transform;
         if (scope.returns && scope.type >= 0) {
