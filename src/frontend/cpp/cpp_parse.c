@@ -10035,6 +10035,15 @@ static CppDeclarator *parse_declaration_into(CppStmt *s, int line) {
     CppType base = parse_decl_type(&flags, &defined);
     if (base.base == 0xFFFE)
         cpp_die(line, "variables of this std type are not supported yet");
+    if (base.struct_id >= 0 && P->structs[base.struct_id].is_tpl_prototype &&
+        cur()->kind == TOP_IDENT &&
+        (tok_at(1)->kind == TOP_LPAREN || tok_at(1)->kind == TOP_LBRACE)) {
+        int sv9 = tok_pos;
+        CppType ct9;
+        bool ok9 = ctad_try_decl_args(P->structs[base.struct_id].name, &ct9);
+        tok_seek(sv9);
+        if (ok9) base = ct9;
+    }
     if (cur()->kind == TOP_SEMI) {
         advance();
         s->ndecls = 0;
