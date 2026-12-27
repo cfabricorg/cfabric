@@ -11269,6 +11269,28 @@ print(names.contains { $0 == "two" })
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_enum_transform():
+    source = r"""enum Choice {
+    case name(String)
+    case group(Int)
+    static func group(named s: String, in list: [Int]) -> Int? { list.first }
+    static func select(_ items: [Int]) -> Choice? {
+        group(named: "a", in: items).map(Self.group)
+    }
+}
+if case .group(let n) = Choice.select([7])! { print(n) }
+print(Choice.select([]) == nil)
+let names = ["ok"].map(Choice.name)
+if case .name(let s) = names[0] { print(s) }
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "7\ntrue\nok\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14792,6 +14814,7 @@ def run_fast_tier(s2_cases):
     check_optional_dict_write()
     check_dict_assignment_payload()
     check_dictionary_contains()
+    check_enum_transform()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

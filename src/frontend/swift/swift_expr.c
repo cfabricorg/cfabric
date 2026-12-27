@@ -839,6 +839,15 @@ static unsigned sw_pack_variadic(SwiftParser *p, SwFunc *f, SwVal *args, unsigne
     return f->nparams;
 }
 
+static SwVal sw_unary_case(SwiftParser *p, SwEnum *en, SwEnumCase *ec, SwVal item, int line) {
+    if (en->pending_layout) sw_layout_enum(p, en);
+    SwVal value = {.type = en->type_id, .n = 1 + en->payload_nvals, .w = {sw_const(ec->value)}};
+    SwVal field = sw_copy_aggregate_field(p, item, item.type, line);
+    for (int j = 0; j < en->payload_nvals; j++)
+        value.w[j + 1] = j < field.n ? field.w[j] : sw_const(0);
+    return value;
+}
+
 static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
     if (f->is_getter) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "("))
@@ -859,11 +868,7 @@ static SwVal sw_named_call(SwiftParser *p, SwFunc *f, int line) {
             char qualified[SW_FUNCTION_NAME_SIZE];
             snprintf(qualified, sizeof(qualified), "%s.%s", en->name, ec->name);
             if (strcmp(qualified, f->name)) continue;
-            SwVal value = {.type = en->type_id, .n = 1 + en->payload_nvals, .w = {sw_const(ec->value)}};
-            SwVal field = sw_copy_aggregate_field(p, args[0], args[0].type, line);
-            for (int j = 0; j < en->payload_nvals; j++)
-                value.w[j + 1] = j < field.n ? field.w[j] : sw_const(0);
-            return value;
+            return sw_unary_case(p, en, ec, args[0], line);
         }
     }
     if (f->variadic) n = sw_pack_variadic(p, f, args, n, labels, line);
@@ -4688,6 +4693,20 @@ SwVal sw_unary_transform(SwiftParser *p, SwVal item, int line) {
             p->lex = look;
             sw_next(&p->lex);
             return sw_dict_access(p, sw_read_var(p, bound), item, NULL, line);
+        }
+        if (!bound && look.t.kind == SW_ID) {
+            int type = !strcmp(owner.text, "Self") ? p->type_scope : sw_named_type(p, owner.text);
+            if (sw_is_enum(p, type)) {
+                SwEnum *en = &p->enums[p->types[type].ref];
+                for (int i = 0; i < en->ncases; i++) {
+                    SwEnumCase *ec = &en->cases[i];
+                    if (strcmp(ec->name, look.t.text) || ec->nfields != 1 || ec->field_types[0] != item.type)
+                        continue;
+                    p->lex = look;
+                    sw_next(&p->lex);
+                    return sw_unary_case(p, en, ec, item, line);
+                }
+            }
         }
         if (look.t.kind == SW_ID && !strcmp(look.t.text, "init")) {
             int type = sw_named_type(p, owner.text);
