@@ -1904,6 +1904,8 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
 
 static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int line,
                                SwLexer *first, int backwards, unsigned visible) {
+    int map_values = op == SW_MAP_VALUES;
+    if (map_values) op = SW_MAP;
     int reverse = op == SW_LAST_INDEX || backwards;
     int all = op == SW_ALL_SATISFY;
     int search = op == SW_LAST_INDEX || op == SW_FIRST_INDEX || all;
@@ -1985,6 +1987,13 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         uint16_t src = sw_sequence_address(p, input, i, item.n, line);
         for (int j = 0; j < item.n; j++)
             item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
+    }
+    SwVal key = {0};
+    if (map_values) {
+        key = sw_struct_field(p, item, 0);
+        item = sw_struct_field(p, item, 1);
+        elem = item.type;
+        dict = 0;
     }
     if (source.kind == SW_T_ENUMERATED && (!second[0] || op == SW_REDUCE)) {
         if (item.n >= SW_MAX_WIRES) sw_die(line, "enumerated tuple exceeds wire limit");
@@ -2168,9 +2177,16 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_array_copy_dynamic(p, dest, value.w[0], sw_element_offset(value.w[1], width), line);
         sw_write_slot(count, total);
     } else {
-        type = dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
+        type = map_values ? sw_dict_type(p, key.type, value.type, line) :
+               dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
         if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
         value = sw_copy_aggregate_field(p, value, value.type, line);
+        if (map_values) {
+            if (value.n + key.n > SW_MAX_WIRES) sw_die(line, "mapped dictionary entry exceeds wire limit");
+            memmove(value.w + key.n, value.w, value.n * sizeof(value.w[0]));
+            memcpy(value.w, key.w, key.n * sizeof(key.w[0]));
+            value.n += key.n;
+        }
         uint16_t n = sw_read_slot(count);
         sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
         sw_write_slot(base, sw_field_arena_alloc_words(p, first ? sw_const(value.n) : sw_element_offset(input.w[1], value.n), line));
@@ -2539,6 +2555,7 @@ SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
 }
 
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line) {
+    if (!strcmp(name, "mapValues")) return sw_array_transform(p, dict, SW_MAP_VALUES, line);
     if (!strcmp(name, "filter")) return sw_array_transform(p, dict, SW_FILTER, line);
     if (!strcmp(name, "map")) return sw_array_transform(p, dict, SW_MAP, line);
     if (!strcmp(name, "values") || !strcmp(name, "keys")) {

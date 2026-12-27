@@ -9764,6 +9764,22 @@ print(check("other"))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dict_map_values():
+    source = r"""let words = ["a": "hello", "b": "to"]
+let lengths = words.mapValues(\.count)
+let doubled = lengths.mapValues { $0 * 2 }
+print(doubled["a"] ?? 0)
+print(doubled["b"] ?? 0)
+print(words["a"] ?? "")
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "10\n4\nhello\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13209,6 +13225,7 @@ def run_fast_tier(s2_cases):
     check_double_string()
     check_parse_double()
     check_optional_string_case()
+    check_dict_map_values()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
