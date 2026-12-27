@@ -1189,8 +1189,26 @@ uint16_t sw_match_pattern(SwiftParser *p, const SwSPat *sp, int idx,
 
 
 
+typedef struct {
+    unsigned count;
+    int reachable;
+    unsigned char initial[SW_MAX_VARS], merged[SW_MAX_VARS];
+} SwSwitchLocals;
+
+static void sw_merge_switch_locals(SwiftParser *p, SwSwitchLocals *locals, int exits) {
+    for (unsigned i = 0; i < locals->count; i++) {
+        int state = p->vars[i].deferred;
+        if (!exits) {
+            if (!locals->reachable) locals->merged[i] = state;
+            else if (locals->merged[i] != state) locals->merged[i] = SW_LOCAL_MAYBE;
+        }
+        p->vars[i].deferred = locals->initial[i];
+    }
+    if (!exits) locals->reachable = 1;
+}
+
 static void sw_switch_arm(SwiftParser *p, int expression, int expected, SwVal *result,
-                          unsigned *slots, int line) {
+                          unsigned *slots, SwSwitchLocals *locals, int line) {
     if (!expression && expected >= 0) {
         sw_enum_init_path(p, expected, 0);
         return;
@@ -1211,12 +1229,17 @@ static void sw_switch_arm(SwiftParser *p, int expression, int expected, SwVal *r
         (void)sw_accept_sym(p, ";");
         return;
     }
+    int exits = 0;
     while (!(p->lex.t.kind == SW_ID &&
              (!strcmp(p->lex.t.text, "case") || !strcmp(p->lex.t.text, "default"))) &&
            !(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF) sw_die(line, "unterminated switch arm");
+        if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "@")) break;
+        if (p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "throw") ||
+            !strcmp(p->lex.t.text, "return") || !strcmp(p->lex.t.text, "continue"))) exits = 1;
         sw_stmt(p);
     }
+    sw_merge_switch_locals(p, locals, exits);
 }
 
 static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
@@ -1249,6 +1272,8 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
     unsigned char seen[SW_MAX_ENUM_CASES] = {0};
     int catch_all = 0;
     int saw_default = 0;
+    SwSwitchLocals locals = {.count = p->var_count};
+    for (unsigned i = 0; i < locals.count; i++) locals.initial[i] = p->vars[i].deferred;
     while (!(p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "}"))) {
         if (p->lex.t.kind == SW_EOF)
             sw_die(line, "unterminated switch");
@@ -1338,12 +1363,17 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
                 sw_condition_check(p, test, next, saved_vars, cline);
             }
             sw_expect_sym(p, ":");
-            sw_switch_arm(p, expression, expected, &result, slots, cline);
+            sw_switch_arm(p, expression, expected, &result, slots, &locals, cline);
             sw_release_locals(p, saved_vars, cline);
             p->var_count = saved_vars;
             sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)end_label);
             sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, (int32_t)next);
             continue;
+        }
+        if (sw_accept_sym(p, "@")) {
+            sw_expect_word(p, "unknown");
+            if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "default"))
+                sw_die(line, "expected default after @unknown");
         }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "default")) {
             if (saw_default) sw_die(p->lex.t.line, "duplicate default");
@@ -1351,7 +1381,7 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
             unsigned before_default = p->var_count;
-            sw_switch_arm(p, expression, expected, &result, slots, line);
+            sw_switch_arm(p, expression, expected, &result, slots, &locals, line);
             sw_release_locals(p, before_default, line);
             p->var_count = before_default;
             continue;
@@ -1362,6 +1392,11 @@ static SwVal sw_lower_switch(SwiftParser *p, int expression, int expected) {
         sw_die(line, "enum initializer switch requires exhaustive cases");
     if (sw_is_string(p, scrut.type) && !saw_default && !catch_all)
         sw_die(line, "non-exhaustive String switch requires a default case");
+    if (!expression && expected < 0) {
+        if (!en && !saw_default && !catch_all) sw_merge_switch_locals(p, &locals, 0);
+        if (locals.reachable)
+            for (unsigned i = 0; i < locals.count; i++) p->vars[i].deferred = locals.merged[i];
+    }
     /* Check outer case coverage even when payload patterns are nested. */
     if (en && !saw_default && !catch_all)
         for (int i = 0; i < en->ncases; i++)
