@@ -131,8 +131,11 @@ static SwVal sw_make_class(SwiftParser *p, SwClass *cd, SwVal *args, unsigned na
             int type = cd->fields[i].type;
             SwVal field = sw_call_flat(p, cd->field_core[i], NULL, 0, type, NULL, 0, line);
             field = sw_copy_aggregate_field(p, field, type, line);
-            for (int j = 0; j < field.n; j++)
-                sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), obj, WIRE_NONE, field.w[j], (cd->field_off[i] + j) * 8);
+            /* The call result is temporary. Give the stored field its own
+             * reference before the construction statement is cleaned up. */
+            SwVal target = {.type = type, .n = field.n, .lv_mem = 1, .lv_base = obj,
+                            .lv_byte_off = cd->field_off[i] * 8};
+            sw_store_binding(p, target, field, line);
             continue;
         }
         if (kind == SW_T_DATA && cd->deferred_fields[i].t.kind != SW_STR) continue;
@@ -2641,6 +2644,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             return sw_clock_now(p, line);
         }
+        if (p->imports_foundation && !strcmp(tok.text, "DispatchQueue") && !sw_find_var(p, tok.text))
+            return sw_queue_new(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Process") && !sw_find_var(p, tok.text))
             return sw_foundation_new(p, SW_T_PROCESS, line);
         if (p->imports_foundation && !strcmp(tok.text, "Pipe") && !sw_find_var(p, tok.text))
@@ -3495,6 +3500,10 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && (p->types[v.type].kind == SW_T_PIPE || p->types[v.type].kind == SW_T_PIPE_HANDLE)) {
             v = sw_pipe_member(p, v, field, line);
+            continue;
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_QUEUE && !strcmp(field, "label")) {
+            v = sw_queue_label(p, v, line);
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_PROCESS) {

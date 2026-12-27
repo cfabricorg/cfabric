@@ -3451,6 +3451,26 @@ enum { OTHER_EVENT };
         assert r.returncode != 0 and "unsupported C enum expression" in r.stderr, r.stderr
 
 
+def check_queue_test():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+final class Worker {
+    let queue = DispatchQueue(label: "example.é")
+}
+let first = Worker()
+let second = Worker()
+let alias = first.queue
+print(alias.label, first.queue === alias, first.queue === second.queue)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "example.é true false\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6546,6 +6566,7 @@ def run_fast_tier(s2_cases):
     check_isolated_requirement()
     check_refined_generic()
     check_c_enum_import()
+    check_queue_test()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -3589,6 +3589,13 @@ static int sw_reference_field_type(SwiftParser *p, SwClass *cd, SwActor *ac, int
         sw_next(&p->lex);
         sw_expect_sym(p, "(");
         sw_expect_sym(p, ")");
+    } else if (cd && p->imports_foundation && cf_target_darwin() &&
+               p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "DispatchQueue")) {
+        inferred = sw_type_intern(p, SW_T_QUEUE, 0, 0);
+        sw_next(&p->lex);
+        sw_skip_parameters(p);
+        if (g_cf.core_count >= MAX_CORES) sw_die(line, "too many field initializers");
+        cd->field_core[fi] = g_cf.core_count++;
     } else if (cd && p->lex.t.kind == SW_ID) {
         cd->deferred_fields[fi] = (SwSave){p->lex.pos, p->lex.line, p->lex.t};
         sw_next(&p->lex);

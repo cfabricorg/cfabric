@@ -176,6 +176,33 @@ static uint16_t sw_objc_new(SwiftParser *p, const char *name) {
     return sw_objc_send(p, "NSObject", "new", cls, NULL, 0);
 }
 
+static SwVal sw_queue_new(SwiftParser *p, int line) {
+    if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
+        sw_die(line, "DispatchQueue requires native macOS");
+    sw_expect_sym(p, "(");
+    if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "label")) sw_die(line, "expected DispatchQueue(label:)");
+    sw_next(&p->lex);
+    sw_expect_sym(p, ":");
+    SwVal label = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (label.type != SW_TYPE_STRING) sw_die(line, "DispatchQueue label requires String");
+    uint16_t args[] = {sw_packed_bytes(p, label, 1, line), sw_const(0)};
+    uint16_t queue = sw_call_import(p, cf_objc_extern("dispatch_queue_create", '@', "*@"), args, 2);
+    SwVal result = {.type = sw_type_intern(p, SW_T_QUEUE, 0, 0), .n = 1, .w = {queue}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_queue_label(SwiftParser *p, SwVal queue, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t label = sw_call_import(p, cf_objc_extern("dispatch_queue_get_label", '*', "@"), queue.w, 1);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSString");
+    uint16_t str = sw_objc_send(p, "NSString", "stringWithUTF8String:", cls, &label, 1);
+    SwVal text = sw_nsstring_copy(p, str, SW_TYPE_STRING, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return text;
+}
+
 static SwVal sw_foundation_new(SwiftParser *p, SwTKind kind, int line) {
     if (!cf_target_darwin() || (g_cf.cli_flags & CLI_VERILOG))
         sw_die(line, "Process and Pipe require native macOS");
