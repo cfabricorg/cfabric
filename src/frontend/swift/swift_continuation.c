@@ -45,6 +45,7 @@ static SwVal inline_result(SwiftParser *p, int snapshot, int line) {
     (void)word(p, "return");
     int failure = -1, mode = p->try_mode;
     int *outer = p->task_failure;
+    unsigned previous_status = p->task_status;
     p->task_failure = &failure;
     p->try_mode = 0;
     int awaiting = p->awaiting;
@@ -52,6 +53,8 @@ static SwVal inline_result(SwiftParser *p, int snapshot, int line) {
     SwVal result = sw_expr(p, 1);
     p->awaiting = awaiting;
     p->try_mode = mode;
+    unsigned status = p->task_status;
+    p->task_status = previous_status;
     p->task_failure = outer;
     (void)sw_accept_sym(p, ";");
     sw_expect_sym(p, "}");
@@ -76,7 +79,8 @@ static SwVal inline_result(SwiftParser *p, int snapshot, int line) {
         }
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, failure);
-        for (int i = 0; i <= result.n; i++) sw_write_slot(slots[i], sw_const(0));
+        sw_write_slot(slots[0], sw_read_slot(status));
+        for (int i = 1; i <= result.n; i++) sw_write_slot(slots[i], sw_const(0));
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         result.type = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, result.type);
         result.n++;
@@ -375,7 +379,11 @@ void sw_propagate(SwiftParser *p, uint16_t status, int line) {
     if (p->in_locked_body || p->in_continuation)
         sw_die(line, "cannot throw out of a nonthrowing closure");
     if (p->task_failure) {
-        if (*p->task_failure < 0) *p->task_failure = (int)cf_new_label(line);
+        if (*p->task_failure < 0) {
+            *p->task_failure = (int)cf_new_label(line);
+            p->task_status = sw_new_slot(p->core);
+        }
+        sw_write_slot(p->task_status, status);
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, *p->task_failure);
         return;
     }

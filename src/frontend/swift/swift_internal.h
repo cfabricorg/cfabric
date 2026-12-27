@@ -683,6 +683,7 @@ typedef struct {
     int track_uniqueness;
     struct SwCatch *handler;
     int *task_failure;
+    unsigned task_status;
     unsigned task_key_core, task_key_offset;
     int loop_depth;
     int in_actor_method, in_isolated_function;
