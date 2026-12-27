@@ -151,6 +151,52 @@ static void macro_undef(const char *name) {
     }
 }
 
+/* #pragma push_macro/pop_macro save stack */
+typedef struct {
+    char name[128];
+    char *repl;
+    char params[CPP_MAX_PARAMS_MACRO][128];
+    int nparams;
+    bool function_like;
+    bool variadic;
+    bool exists;
+} MacroSave;
+#define CPP_MAX_MACRO_SAVES 1024
+static MacroSave macro_saves[CPP_MAX_MACRO_SAVES];
+static int n_macro_saves;
+
+static void macro_push_save(const char *name) {
+    if (n_macro_saves >= CPP_MAX_MACRO_SAVES) cpp_die(0, "macro push stack too deep");
+    MacroSave *s = &macro_saves[n_macro_saves++];
+    memset(s, 0, sizeof(*s));
+    snprintf(s->name, sizeof(s->name), "%s", name);
+    CppMacro *m = macro_find(name);
+    if (m) {
+        s->exists = true;
+        s->repl = strdup(m->repl ? m->repl : "");
+        s->nparams = m->nparams;
+        if (m->nparams > 0) memcpy(s->params, m->params, (size_t)m->nparams * sizeof(s->params[0]));
+        s->function_like = m->function_like;
+        s->variadic = m->variadic;
+    }
+}
+
+static void macro_pop_save(const char *name, int line) {
+    (void)line;
+    for (int i = n_macro_saves - 1; i >= 0; i--) {
+        if (strcmp(macro_saves[i].name, name)) continue;
+        MacroSave s = macro_saves[i];
+        memmove(&macro_saves[i], &macro_saves[i + 1],
+                (size_t)(n_macro_saves - i - 1) * sizeof(macro_saves[0]));
+        n_macro_saves--;
+        macro_undef(name);
+        if (s.exists) macro_set(name, s.repl, s.nparams, s.params, s.function_like, s.variadic);
+        free(s.repl);
+        return;
+    }
+    /* pop without a matching push: tolerated as a no-op */
+}
+
 static bool macro_is_expanding(const char *name) {
     for (int i = 0; i < lex_nframes; i++)
         if (!strcmp(lex_frames[i].macro_name, name)) return true;
@@ -548,8 +594,35 @@ static void lex_directive(LexFrame *f) {
             cpp_die(dir_line, "#error %s", rest);
         }
         frame_skip_line(f);
+    } else if (!strcmp(word, "pragma")) {
+        char *rest = frame_read_logical_line(f);
+        char kw[64] = "";
+        char mname[128] = "";
+        const char *p = rest;
+        while (*p == ' ' || *p == '\t') p++;
+        size_t m = 0;
+        while (isalnum((unsigned char)*p) || *p == '_') {
+            if (m + 1 < sizeof(kw)) kw[m++] = *p;
+            p++;
+        }
+        kw[m] = '\0';
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '(') p++;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '"') p++;
+        m = 0;
+        while (isalnum((unsigned char)*p) || *p == '_') {
+            if (m + 1 < sizeof(mname)) mname[m++] = *p;
+            p++;
+        }
+        mname[m] = '\0';
+        if ((!strcmp(kw, "push_macro") || !strcmp(kw, "pop_macro")) && mname[0]) {
+            if (!strcmp(kw, "push_macro")) macro_push_save(mname);
+            else macro_pop_save(mname, dir_line);
+        }
+        free(rest);
     } else {
-        /* pragma, line, ident, etc: skip */
+        /* line, ident, etc: skip */
         frame_skip_line(f);
     }
     f->bol = true;
@@ -999,6 +1072,8 @@ bool cpp_lex_at_eof(void) {
 void cpp_lex_init(const char *source, const char *path) {
     for (int i = 0; i < lex_nmacros; i++) free(lex_macros[i].repl);
     lex_nmacros = 0;
+    for (int i = 0; i < n_macro_saves; i++) free(macro_saves[i].repl);
+    n_macro_saves = 0;
     lex_nconds = 0;
     while (lex_nframes > 0) lex_pop_frame();
     {

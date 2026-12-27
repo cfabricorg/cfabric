@@ -132,6 +132,7 @@ uint32_t cpp_type_size(const CppType *t) {
         }
         return 8;
     }
+    if (t->is_decayed) return 8;
     if (t->struct_id >= 0 && t->ptr == 0 && t->ndims == 0 && P && t->struct_id < P->nstruct)
         return P->structs[t->struct_id].size;
     if (t->ndims > 0) {
@@ -520,6 +521,8 @@ static bool eval_const(CppExpr *e, int64_t *out) {
 static CppExpr *parse_expr(bool allow_comma);
 static CppExpr *parse_assign_expr(void);
 static CppStmt *parse_stmt(void);
+static CppStmt *new_stmt(int kind, int line);
+static void stmt_push(CppStmt *parent, CppStmt *child);
 static CppType parse_type_name(bool *ok);
 static CppExpr *parse_unary_expr(void);
 
@@ -575,6 +578,23 @@ static CppExpr *parse_primary(void) {
         return e;
     }
     if (t->kind == TOP_LPAREN) {
+        if (tok_at(1)->kind == TOP_LBRACE) {
+            /* GNU statement expression ({ stmts; expr; }) */
+            advance();
+            advance();
+            CppExpr *e = new_expr(CE_STMTEXPR, line);
+            CppStmt *blk = new_stmt(CS_BLOCK, line);
+            while (cur()->kind != TOP_RBRACE && cur()->kind != TOP_EOF)
+                stmt_push(blk, parse_stmt());
+            expect(TOP_RBRACE, "'}' in statement expression");
+            expect(TOP_RPAREN, "')' after statement expression");
+            if (blk->nbody > 0 && blk->body[blk->nbody - 1]->kind == CS_EXPR) {
+                e->a = blk->body[blk->nbody - 1]->expr;
+                blk->nbody--;
+            }
+            e->stmt = blk;
+            return e;
+        }
         advance();
         expr_paren_depth++;
         CppExpr *inner = parse_expr(true);
@@ -2973,13 +2993,14 @@ static bool parse_params(CppParam *params, int *nparams, bool *variadic) {
             snprintf(pname, sizeof(pname), "%s", cur()->text);
             advance();
         }
-        bool is_array_param = false;
         while (accept(TOP_LBRACK)) {
-            is_array_param = true;
-            if (cur()->kind != TOP_RBRACK) (void)parse_expr(true);
+            CppExpr *sz = NULL;
+            if (cur()->kind != TOP_RBRACK) sz = parse_expr(true);
             expect(TOP_RBRACK, "']' in parameter");
+            int64_t v = -1;
+            if (sz && !eval_const(sz, &v)) v = -1;
+            if (type.ndims < CPP_MAX_DIMS) type.dims[type.ndims++] = (int32_t)v;
         }
-        if (is_array_param && type.ptr == 0 && type.ndims == 0) type.ptr = 1;
         if (cur()->kind == TOP_LPAREN)
             cpp_die(cur()->line, "function-pointer parameters are not supported yet");
         if (*nparams >= CPP_MAX_PARAMS) cpp_die(cur()->line, "too many parameters");
@@ -4147,7 +4168,20 @@ static void parse_tu_items(bool in_block) {
             }
             if (tmpl.nparams == 0)
                 cpp_die(line, "explicit template specializations are not supported yet");
-            if (is_ident("class") || is_ident("struct") || is_ident("union")) {
+            bool class_kw = is_ident("class") || is_ident("struct") || is_ident("union");
+            if (class_kw) {
+                /* `template<...> struct Ret name(...)` is a function
+                 * template with an elaborated return type, not a class */
+                int savep = tok_pos;
+                advance();
+                if (cur()->kind == TOP_IDENT) advance();
+                if (cur()->kind == TOP_LT) skip_template_args();
+                int nk = cur()->kind;
+                tok_pos = savep;
+                if (nk != TOP_LBRACE && nk != TOP_COLON && nk != TOP_SEMI)
+                    class_kw = false;
+            }
+            if (class_kw) {
                 SpecFlags fl;
                 memset(&fl, 0, sizeof(fl));
                 bool def2 = false;

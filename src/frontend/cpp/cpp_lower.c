@@ -203,12 +203,18 @@ static CppValue make_lvalue(uint16_t addr, CppType type) {
 static CppType elem_type(const CppType *t) {
     CppType e = *t;
     e.is_ref = 0;
+    if (e.is_decayed && e.ptr > 0) {
+        /* pointer-to-subarray: element is the true sub-array */
+        e.ptr--;
+        e.is_decayed = 0;
+        return e;
+    }
     if (e.ndims > 0) {
         e.ndims--;
         for (int i = 0; i < CPP_MAX_DIMS - 1; i++) e.dims[i] = t->dims[i + 1];
         e.dims[CPP_MAX_DIMS - 1] = 0;
         if (e.ndims == 0) {
-            /* scalar element */
+            e.is_decayed = 0;
         }
     } else if (e.ptr > 0) {
         e.ptr--;
@@ -219,9 +225,13 @@ static CppType elem_type(const CppType *t) {
 static CppType decay_type(const CppType *t) {
     CppType e = *t;
     e.is_ref = 0;
+    if (e.is_decayed) return e;
     if (e.ndims > 0) {
-        e.ndims = 0;
+        /* pointer to first sub-array: trailing dimensions survive */
+        for (int i = 1; i < e.ndims; i++) e.dims[i - 1] = t->dims[i];
+        e.ndims--;
         e.ptr = t->ptr + 1;
+        e.is_decayed = 1;
     }
     return e;
 }
@@ -295,6 +305,7 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
 
 /* forward */
 static CppValue lower_expr(CppExpr *e);
+static void lower_stmt(CppStmt *s);
 static CppValue lower_lvalue(CppExpr *e);
 static uint16_t truth_wire(CppValue v, int line);
 static bool type_is_vector(const CppType *t);
@@ -414,6 +425,8 @@ static uint16_t rvalue_of(CppValue v) {
         if (t.ndims > 0 && v.addr == WIRE_NONE) return WIRE_NONE;
         /* array decays; structs are copied by callers that care */
         CppType dt = decay_type(&t);
+        if (t.is_decayed)
+            return load_at(v.addr, &dt, 0); /* pointer stored in the slot */
         if (t.ndims > 0 || t.struct_id >= 0)
             return v.addr; /* decayed pointer / struct address */
         return load_at(v.addr, &dt, 0);
@@ -1131,8 +1144,13 @@ static uint16_t binop_wire(int op, uint16_t lw, const CppType *lt,
     }
     if (lptr || rptr)
         cpp_die(line, "pointer arithmetic requires + or - with an integer");
-    if (lt->struct_id >= 0 || rt->struct_id >= 0)
+    if (lt->struct_id >= 0 || rt->struct_id >= 0) {
+        if (noemit > 0) {
+            *result_type = cpp_type_scalar(TY_I64);
+            return WIRE_NONE;
+        }
         cpp_die(line, "arithmetic on structs is not supported yet");
+    }
     bool uns = type_is_unsigned(lt) || type_is_unsigned(rt);
     uint8_t iop;
     switch (op) {
@@ -1211,7 +1229,15 @@ static CppValue lower_lvalue(CppExpr *e) {
         cpp_die(e->line, "undeclared identifier '%s'", e->name);
     }
     case CE_INDEX: {
-        CppValue base = lower_expr(e->a);
+        /* lvalue bases keep their true (possibly multi-dim) type;
+         * lower_expr would decay them and lose a dimension */
+        CppValue base;
+        if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT ||
+            e->a->kind == CE_INDEX || e->a->kind == CE_MEMBER ||
+            (e->a->kind == CE_UN && e->a->op == TOP_STAR))
+            base = lower_lvalue(e->a);
+        else
+            base = lower_expr(e->a);
         uint16_t base_addr;
         CppType base_type = base.type;
         if (type_is_vector(&base.type) || type_is_string(&base.type)) {
@@ -1292,7 +1318,7 @@ static CppValue lower_lvalue(CppExpr *e) {
                 cpp_die(e->line, "operator[] must return a reference to be used as an lvalue");
             }
         }
-        if (base.lvalue && base.type.ndims > 0) {
+        if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed) {
             base_addr = base.addr;
         } else if (e->a->kind == CE_STR) {
             base_addr = base.wire;
@@ -1301,7 +1327,7 @@ static CppValue lower_lvalue(CppExpr *e) {
             if (!(base_type.ptr > 0 || base_type.ndims > 0))
                 cpp_die(e->line, "subscripted value is not an array or pointer");
             base_addr = rvalue_of(base);
-            if (base.lvalue && base.type.ndims > 0) base_addr = base.addr;
+            if (base.lvalue && base.type.ndims > 0 && !base.type.is_decayed) base_addr = base.addr;
         }
         CppType etype = elem_type(&base_type);
         CppValue idx = lower_expr(e->b);
@@ -5239,6 +5265,10 @@ static CppValue lower_expr(CppExpr *e) {
             if (v->type.is_member_ptr && v->mp_const_known)
                 return make_value(const_int(v->mp_const), v->type);
             CppValue lv = lower_lvalue(e);
+            if (lv.type.is_decayed) {
+                /* array parameter: the slot holds a pointer value */
+                return make_value(load_at(lv.addr, &lv.type, 0), lv.type);
+            }
             if (lv.type.ndims > 0) {
                 CppType dt = decay_type(&lv.type);
                 return make_value(lv.addr, dt);
@@ -5404,16 +5434,20 @@ static CppValue lower_expr(CppExpr *e) {
                         }
                         return wrap_call_result(chosen, w, e->line);
                     }
-                    if (saved_noemit == 0)
-                        cpp_die(e->line, "no viable operator%s for these operand types", sym);
+                    /* fall through: operands may re-lower to scalars
+                     * (e.g. `1 + +obj`); the struct check below dies
+                     * if they do not */
                 }
             }
         }
         CppValue l = lower_expr(e->a);
         CppValue r = lower_expr(e->b);
         if ((l.type.struct_id >= 0 && l.type.ptr == 0) ||
-            (r.type.struct_id >= 0 && r.type.ptr == 0))
+            (r.type.struct_id >= 0 && r.type.ptr == 0)) {
+            if (noemit > 0)
+                return make_value(WIRE_NONE, cpp_type_scalar(TY_I64));
             cpp_die(e->line, "arithmetic on structs is not supported yet (operator overloading is a later phase)");
+        }
         CppType lt = l.lvalue ? decay_type(&l.type) : l.type;
         CppType rt = r.lvalue ? decay_type(&r.type) : r.type;
         uint16_t lw = rvalue_of(l);
@@ -5952,6 +5986,26 @@ static CppValue lower_expr(CppExpr *e) {
     }
     case CE_INITLIST:
         cpp_die(e->line, "initializer list in this context is not supported yet");
+    case CE_STMTEXPR: {
+        scope_push();
+        if (e->stmt)
+            for (int i = 0; i < e->stmt->nbody; i++) lower_stmt(e->stmt->body[i]);
+        CppValue r;
+        if (e->a) {
+            r = lower_expr(e->a);
+            if (r.lvalue && r.type.struct_id >= 0 && r.type.ptr == 0 && r.type.ndims == 0) {
+                uint32_t sz = cpp_type_size(&r.type);
+                uint32_t off = stack_alloc(sz ? sz : 8, cpp_type_align(&r.type));
+                uint16_t a2 = stack_addr(off);
+                node(OP_MEM_BLOCK, 0, 0, a2, r.addr, (int32_t)sz);
+                r = make_value(a2, r.type);
+            }
+        } else {
+            r = make_value(const_int(0), cpp_type_scalar(TY_VOID));
+        }
+        scope_pop();
+        return r;
+    }
     case CE_THROW:
         return emit_throw(e->a, e->line);
     case CE_THIS: {
@@ -5979,6 +6033,10 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
     if (cd->is_static) {
         char mangled[256];
         snprintf(mangled, sizeof(mangled), "__cf_cpp_slocal_%d_%s", static_counter++, cd->name);
+        if (type.ndims > 0 && type.dims[0] < 0) {
+            if (cd->init && cd->init->kind == CE_INITLIST) type.dims[0] = cd->init->nargs;
+            else if (cd->init && cd->init->kind == CE_STR) type.dims[0] = (int32_t)cd->init->slen + 1;
+        }
         uint32_t off = alloc_global_storage(mangled, &type, cd->init, line, false);
         CppVar *v = var_push(cd->name, type);
         v->is_global = true;

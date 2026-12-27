@@ -22,6 +22,7 @@ void cpp_compile_pipeline(const char *source, const char *path);
 #define CPP_MAX_PARAMS 127
 
 typedef struct CppExpr CppExpr;
+typedef struct CppStmt CppStmt;
 
 typedef struct CppType {
     uint16_t base;        /* IR BaseType of the element/scalar */
@@ -35,6 +36,7 @@ typedef struct CppType {
     int32_t member_class; /* class for member pointers, else -1 */
     int32_t template_param; /* >=0: template parameter index placeholder */
     uint8_t is_member_ptr;/* 0 none, 1 data member, 2 member function */
+    uint8_t is_decayed;   /* pointer-to-subarray from array decay (size 8) */
     int32_t dims[CPP_MAX_DIMS];
     uint8_t ndims;
     CppExpr *size_expr;   /* unresolved array bound (std::array) */
@@ -125,7 +127,7 @@ enum CppExprKind {
     CE_INT, CE_FLOAT, CE_CHAR, CE_STR, CE_IDENT, CE_BIN, CE_UN, CE_POST,
     CE_ASSIGN, CE_CALL, CE_INDEX, CE_MEMBER, CE_CAST, CE_TERN, CE_SIZEOF,
     CE_NEW, CE_DELETE, CE_SCOPE_IDENT, CE_INITLIST, CE_THIS, CE_MEMBERPTR,
-    CE_THROW
+    CE_THROW, CE_STMTEXPR
 };
 
 struct CppExpr {
@@ -139,6 +141,7 @@ struct CppExpr {
     bool is_float;
     CppType type;         /* cast target / sizeof target */
     CppExpr *a, *b, *c;
+    CppStmt *stmt;        /* CE_STMTEXPR block */
     CppExpr **args;
     int nargs;
     CppExpr **tpl_exprs;  /* explicit template value arguments (exprs) */
@@ -156,7 +159,6 @@ enum CppStmtKind {
     CS_LABEL, CS_USING, CS_GOTO, CS_TRY, CS_CATCH, CS_THROW
 };
 
-typedef struct CppStmt CppStmt;
 typedef struct CppDeclarator CppDeclarator;
 struct CppDeclarator {
     char name[128];
