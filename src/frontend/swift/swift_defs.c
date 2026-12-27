@@ -2563,14 +2563,27 @@ void sw_protocol_def(SwiftParser *p) {
                 (void)sw_accept_sym(p, ";");
                 continue;
             }
-            char params[16][48];
-            int ptypes[16];
-            unsigned nparams = 0;
-            int ret_type = 0;
-            int flat = sw_signature(p, params, ptypes, &nparams, &ret_type, mline, NULL, NULL, !is_mutating);
-            SwFunc *m = &pr->methods[pr->nmethods++];
-            sw_store_callable(m, mname, 0, params, ptypes, nparams, ret_type, flat);
+            /* Resolve the signature after collecting types in later files.
+             * The extension pass needs the full signature to match defaults. */
+            int mi = pr->nmethods++;
+            SwFunc *m = &pr->methods[mi];
+            strcpy(m->name, mname);
             m->is_mutating = is_mutating;
+            m->body_pos = p->lex.pos;
+            m->body_line = p->lex.line;
+            m->body_tok = p->lex.t;
+            sw_skip_parameters(p);
+            while (p->lex.t.kind == SW_ID &&
+                   (!strcmp(p->lex.t.text, "async") || !strcmp(p->lex.t.text, "throws")))
+                sw_next(&p->lex);
+            if (sw_accept_sym(p, "->")) {
+                while (p->lex.t.kind != SW_EOF &&
+                       !(p->lex.t.kind == SW_SYM && (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}"))) &&
+                       !(p->lex.t.kind == SW_ID && (!strcmp(p->lex.t.text, "func") || !strcmp(p->lex.t.text, "var") ||
+                         !strcmp(p->lex.t.text, "mutating") || !strcmp(p->lex.t.text, "associatedtype"))))
+                    sw_next(&p->lex);
+            }
+            pr->signature_end[mi] = p->lex.pos;
             (void)sw_accept_sym(p, ";");
         } else if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "var")) {
             int pline = p->lex.t.line;
@@ -2750,6 +2763,25 @@ static void sw_declare_extension(SwiftParser *p) {
 
 void sw_collect_extensions(SwiftParser *p) {
     SwLexer saved = p->lex;
+    int outer = p->protocol_decl;
+    for (int i = 0; i < p->protocol_count; i++) {
+        SwProtocol *pr = &p->protocols[i];
+        p->protocol_decl = i;
+        for (int j = 0; j < pr->nmethods; j++) {
+            if (!pr->signature_end[j]) continue;
+            SwFunc *m = &pr->methods[j];
+            p->lex.pos = m->body_pos;
+            p->lex.line = m->body_line;
+            p->lex.t = m->body_tok;
+            unsigned nparams;
+            m->flat_arity = sw_signature(p, m->pnames, m->ptypes, &nparams, &m->ret_type,
+                                         m->body_line, NULL, NULL, !m->is_mutating);
+            if (p->lex.pos != pr->signature_end[j]) sw_die(p->lex.line, "invalid protocol requirement");
+            m->nparams = (int)nparams;
+            m->has_result = p->sig_has_result;
+        }
+    }
+    p->protocol_decl = outer;
     for (int i = 0; i < p->plain_extension_count; i++) {
         SwSave ext = p->plain_extensions[i];
         p->lex.pos = ext.pos;

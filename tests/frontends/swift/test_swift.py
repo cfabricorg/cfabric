@@ -1782,6 +1782,29 @@ print(names[1], await p.count(), missing == nil)
         r = compiler("--lang=swift", "-e", source.replace(old, new))
         assert r.returncode != 0 and error in r.stderr, r.stderr
 
+def check_forward_protocol():
+    source = """protocol Provider: Sendable {
+    func configure(_ policy: Policy) async -> Reply
+    func reset() async
+}
+struct Policy: Sendable { let value: Int }
+struct Reply: Sendable { let code: Int }
+extension Provider {
+    func configure(_ policy: Policy) async -> Reply { Reply(code: policy.value + 1) }
+}
+struct Local: Provider {
+    let n: Int
+    func reset() async { print(n) }
+}
+let p: any Provider = Local(n: 4)
+let reply = await p.configure(Policy(value: 2))
+print(reply.code)
+await p.reset()
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n4\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4778,6 +4801,7 @@ def run_fast_tier(s2_cases):
     check_template_static_func()
     check_many_store_methods()
     check_async_provider()
+    check_forward_protocol()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

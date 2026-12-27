@@ -404,6 +404,7 @@ typedef struct {
     int type_id;
     int nmethods;
     SwFunc methods[SW_MAX_PROTO_METHODS];
+    int signature_end[SW_MAX_PROTO_METHODS];
     int unresolved_line, decl_line, resolution, existential_line;
     int parents[SW_MAX_PROTOCOLS], nparents;
     unsigned char inherits[SW_MAX_PROTOCOLS];
