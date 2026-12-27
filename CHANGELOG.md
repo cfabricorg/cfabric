@@ -726,6 +726,12 @@ All notable changes to CFabric are recorded here. The format follows
   and a canonical-segment variant (blanking already-seen nested
   includes on replay) could not be made sound in reasonable
   effort. The cache was removed; `CF_LEX_TRACE` remains.
+- **Flop propagation: lazy IN->OUT copy-on-write**: block transfers
+  alias OUT to the IN row until the first write materializes the
+  copy (same for cond state), skipping the per-transfer memcpy on
+  write-free blocks. Opt time on flop-heavy TUs down ~15%
+  (maple_tree 430ms -> 367ms, page_alloc 165ms -> 145ms);
+  sampled objects byte-identical, suite 257/257.
 - **Compile time: flop worklist, slot map, var-cache bounds**:
   serial (`-j1`) kernel compile-tus dropped 67.85 s -> 51.89 s
   (total cfpkg wall 73.7 s -> 57.7 s; `-j32` 10.9 s -> 9.8 s,

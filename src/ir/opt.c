@@ -2808,10 +2808,19 @@ static void fold_flop_consts(IPCore *core) {
         s_rd_epoch_cur++;
         {
             uint32_t bs = leaders[b], be = (b + 1 < nbb) ? leaders[b + 1] : end;
-            FlopVal *out = out_state + (size_t)b * nslots;
-            memcpy(out, in_state + (size_t)b * nslots, nslots * sizeof(*out));
-            uint8_t *cout = cond_on ? cond_out + (size_t)b * ncond : NULL;
-            if (cond_on) memcpy(cout, cond_in + (size_t)b * ncond, ncond);
+            /* Lazy copy-on-write: out/cout alias the IN rows until the
+             * first write in this block materializes the copy.  Reads
+             * before that see identical values through either pointer;
+             * blocks without writes (the majority in large cores) skip
+             * the per-transfer memcpy entirely. */
+            FlopVal *in_row = in_state + (size_t)b * nslots;
+            FlopVal *out_row = out_state + (size_t)b * nslots;
+            FlopVal *out = in_row;
+            bool out_copied = false;
+            uint8_t *cond_in_row = cond_on ? cond_in + (size_t)b * ncond : NULL;
+            uint8_t *cout_row = cond_on ? cond_out + (size_t)b * ncond : NULL;
+            uint8_t *cout = cond_in_row;
+            bool cout_copied = false;
             for (uint32_t k = 0; k < nslots; k++) {
                 slot_wire[k] = WIRE_NONE;
                 s_flop_slots[k].since = bs;
@@ -2835,23 +2844,48 @@ static void fold_flop_consts(IPCore *core) {
                  * order.  Reset at every redefinition (loads, ALU ops);
                  * FFLOP_RD wires take the slot's condition instead. */
                 if (cond_on && n_pure_call_keys && ir_node_may_write_mem(n, start, end))
-                    for (uint32_t pk = 0; pk < n_pure_call_keys; pk++)
+                    for (uint32_t pk = 0; pk < n_pure_call_keys; pk++) {
+                        if (!cout_copied) {
+                            memcpy(cout_row, cond_in_row, ncond);
+                            cout = cout_row;
+                            cout_copied = true;
+                        }
                         cout[nslots + (uint32_t)pure_call_keys[pk]] = 0;
+                    }
                 if (cond_on && n->op != OP_FFLOP_RD && bc_idx[i - start] >= 0 &&
                     !(is_pure_key && bc_idx[i - start] < (int32_t)(ncond - nslots) &&
-                      is_pure_key[bc_idx[i - start]]))
+                      is_pure_key[bc_idx[i - start]])) {
+                    if (!cout_copied) {
+                        memcpy(cout_row, cond_in_row, ncond);
+                        cout = cout_row;
+                        cout_copied = true;
+                    }
                     cout[nslots + (uint32_t)bc_idx[i - start]] = 0;
+                }
                 if (n->op != OP_FFLOP_WR || n->imm < 0) continue;
                 if (wr_dead[i - start]) continue;
                 int idx = flop_slot_index(s_flop_slots, nslots, n->imm);
                 if (idx >= 0) {
                     /* A write of a not-yet-known value is NAC, not undef:
                      * undef is only the lattice top at block entry. */
-                    out[idx] = flop_wire_value(n->in0, out, s_flop_slots, nslots);
-                    if (out[idx].st == 0) out[idx].st = 2;
+                    FlopVal nv = flop_wire_value(n->in0, out, s_flop_slots, nslots);
+                    if (nv.st == 0) nv.st = 2;
+                    if (!out_copied) {
+                        memcpy(out_row, in_row, nslots * sizeof(*out_row));
+                        out = out_row;
+                        out_copied = true;
+                    }
+                    out[idx] = nv;
                     slot_wire[idx] = n->in0 != WIRE_NONE ? resolve_copy(n->in0) : WIRE_NONE;
-                    if (cond_on)
-                        cout[idx] = cond_of_wire(n->in0, cout, s_flop_slots, nslots, bc_idx, start, end, 0);
+                    if (cond_on) {
+                        uint8_t nc = cond_of_wire(n->in0, cout, s_flop_slots, nslots, bc_idx, start, end, 0);
+                        if (!cout_copied) {
+                            memcpy(cout_row, cond_in_row, ncond);
+                            cout = cout_row;
+                            cout_copied = true;
+                        }
+                        cout[idx] = nc;
+                    }
                     s_flop_slots[idx].since = i + 1;
                 }
             }
