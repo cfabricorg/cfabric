@@ -329,7 +329,7 @@ int sw_type_nvals(SwiftParser *p, int type) {
     if (t->kind == SW_T_DATE_INTERVAL) return 2;
     if (t->kind == SW_T_STRIDE || t->kind == SW_T_VALUE_SLICE || t->kind == SW_T_STRING_INDICES) return 3; /* base, endIndex, startIndex */
     if (t->kind == SW_T_FS_PATH) return 2;
-    if (t->kind == SW_T_URL || t->kind == SW_T_URL_REQUEST) return 3; /* path or serialized URL, byte count, flags */
+    if (t->kind == SW_T_URL || (t->kind == SW_T_URL_REQUEST && !sw_objc_kind(t->kind))) return 3; /* path or serialized URL, byte count, flags */
     if (t->kind == SW_T_SCALAR || t->kind == SW_T_SCALAR_VIEW ||
         t->kind == SW_T_SCALAR_ARRAY || t->kind == SW_T_SCALAR_SLICE) return 2;
     if (t->kind == SW_T_UNKEYED_DECODING) return 2;

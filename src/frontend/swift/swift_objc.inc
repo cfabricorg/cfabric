@@ -2190,6 +2190,71 @@ static SwVal sw_session_init(SwiftParser *p, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_URL_SESSION, 0, 0), .n = 1, .w = {obj}};
 }
 
+static SwVal sw_request_init(SwiftParser *p, SwVal input, int line) {
+    if (input.type < 0 || p->types[input.type].kind != SW_T_URL) sw_die(line, "URLRequest requires a URL");
+    uint16_t timeout = WIRE_NONE;
+    if (sw_accept_sym(p, ",")) {
+        sw_foundation_label(p, "timeoutInterval");
+        SwVal value = sw_convert(p, sw_expr(p, 1), SW_TYPE_DOUBLE, line);
+        timeout = sw_double_bits(p, value.w[0], 1);
+    }
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t url = sw_foundation_url(p, input, line);
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSMutableURLRequest");
+    uint16_t obj = sw_objc_send(p, "NSObject", "alloc", cls, NULL, 0);
+    obj = sw_objc_send(p, NULL, "initWithURL:", obj, &url, 1);
+    if (timeout != WIRE_NONE) sw_objc_send(p, NULL, "setTimeoutInterval:", obj, &timeout, 1);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    SwVal result = {.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0), .n = 1, .w = {obj}};
+    sw_owned_result(p, result, line);
+    return result;
+}
+
+static SwVal sw_request_member(SwiftParser *p, SwVal request, const char *name, int line) {
+    if (!strcmp(name, "url")) return sw_components_get(p, request, name, line);
+    if (!strcmp(name, "timeoutInterval")) {
+        uint16_t raw = sw_objc_send(p, NULL, name, request.w[0], NULL, 0);
+        return (SwVal){.type = SW_TYPE_DOUBLE, .n = 1, .w = {sw_double_bits(p, raw, 0)}};
+    }
+    int get = !strcmp(name, "value"), add = !strcmp(name, "addValue");
+    if (!get && !add && strcmp(name, "setValue")) sw_die(line, "unsupported URLRequest member '%s'", name);
+    sw_expect_sym(p, "(");
+    SwVal value = {0};
+    if (!get) {
+        if (!request.lv_mem && (!request.lv_var || !request.lv_var->is_var))
+            sw_die(line, "URLRequest header mutation requires a variable");
+        int type = add ? SW_TYPE_STRING : sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING);
+        value = sw_convert(p, sw_expr(p, 1), type, line);
+        sw_expect_sym(p, ",");
+    }
+    sw_foundation_label(p, "forHTTPHeaderField");
+    SwVal key = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t header = sw_nsstring_object(p, key, line);
+    SwVal result = sw_void_value();
+    if (get) {
+        uint16_t obj = sw_objc_send(p, NULL, "valueForHTTPHeaderField:", request.w[0], &header, 1);
+        SwVal text = sw_foundation_text(p, obj, line);
+        result = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_STRING), .n = 3,
+                         .w = {sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, obj, sw_const(0), WIRE_NONE, 0), text.w[0], text.w[1]}};
+    } else {
+        /* Swift requests have value semantics, even when backed by Foundation. */
+        uint16_t obj = sw_objc_send(p, NULL, "mutableCopy", request.w[0], NULL, 0);
+        uint16_t text = sw_nsstring_object(p, add ? value : sw_optional_payload(p, value, line), line);
+        uint16_t args[] = {add ? text : sw_node(OP_MUX, FLAG_PURE, 0, text, sw_const(0), value.w[0], 0), header};
+        sw_objc_send(p, NULL, add ? "addValue:forHTTPHeaderField:" : "setValue:forHTTPHeaderField:", obj, args, 2);
+        sw_objc_reference(p, text, 0);
+        SwVal copy = {.type = request.type, .n = 1, .w = {obj}};
+        sw_owned_result(p, copy, line);
+        sw_store_binding(p, request, copy, line);
+    }
+    sw_objc_reference(p, header, 0);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return result;
+}
+
 static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
     sw_expect_sym(p, "(");
     if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "with"))
@@ -2203,8 +2268,9 @@ static SwVal sw_session_task(SwiftParser *p, SwVal session, int line) {
         sw_die(line, "dataTask requires URL or URLRequest");
     /* The task starts suspended. */
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t url = sw_foundation_url(p, input, line);
-    uint16_t task = sw_objc_send(p, NULL, "dataTaskWithURL:", session.w[0], &url, 1);
+    int request = p->types[input.type].kind == SW_T_URL_REQUEST;
+    uint16_t arg = request ? input.w[0] : sw_foundation_url(p, input, line);
+    uint16_t task = sw_objc_send(p, NULL, request ? "dataTaskWithRequest:" : "dataTaskWithURL:", session.w[0], &arg, 1);
     sw_objc_reference(p, task, 1);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     SwVal result = {.type = sw_type_intern(p, SW_T_URL_DATA_TASK, 0, 0), .n = 1, .w = {task}};

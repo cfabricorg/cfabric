@@ -4372,6 +4372,7 @@ SwVal sw_primary(SwiftParser *p) {
             sw_next(&p->lex);
             sw_expect_sym(p, ":");
             SwVal url = sw_expr(p, 1);
+            if (sw_objc_kind(SW_T_URL_REQUEST)) return sw_request_init(p, url, line);
             sw_expect_sym(p, ")");
             if (url.type < 0 || p->types[url.type].kind != SW_T_URL) sw_die(line, "URLRequest requires a URL");
             url.type = sw_type_intern(p, SW_T_URL_REQUEST, 0, 0);
@@ -6924,6 +6925,10 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_response_member(p, v, field, line);
             continue;
         }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_REQUEST && sw_objc_kind(SW_T_URL_REQUEST)) {
+            v = sw_request_member(p, v, field, line);
+            continue;
+        }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL_REQUEST && !strcmp(field, "url")) {
             v.type = sw_type_intern(p, SW_T_URL, 0, 0);
             v = sw_convert(p, v, sw_type_intern(p, SW_T_OPTIONAL, 0, v.type), line);
@@ -7978,7 +7983,7 @@ static uint16_t sw_identity_reference(SwiftParser *p, SwVal value, int line) {
     int optional = sw_is_optional(p, value.type);
     int type = optional ? p->types[value.type].inner : value.type;
     int boxed = sw_is_protocol(p, type) && p->protocols[p->types[type].ref].class_only;
-    if (type < 0 || (!boxed && !sw_is_class(p, type) && p->types[type].kind != SW_T_URL_RESPONSE &&
+    if (type < 0 || p->types[type].kind == SW_T_URL_REQUEST || (!boxed && !sw_is_class(p, type) && p->types[type].kind != SW_T_URL_RESPONSE &&
         p->types[type].kind != SW_T_HTTP_RESPONSE && p->types[type].kind != SW_T_FILE_MANAGER &&
         !sw_objc_kind(p->types[type].kind)))
         sw_die(line, "identity comparison requires two values of the same class type");
