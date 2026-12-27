@@ -142,6 +142,26 @@ void swift_compile_pipeline(const char *source, const char *path) {
         p.stat_type = p.structs[p.struct_count - 1].type_id;
         p.lex = saved;
     }
+    if (p.imports_foundation && cf_target_darwin() && (strstr(source, "URLResourceKey") ||
+        strstr(source, "resourceValues") || strstr(source, "includingPropertiesForKeys")) &&
+        !sw_enum_find(&p, "URLResourceKey") && !sw_struct_find(&p, "URLResourceValues")) {
+        SwLexer saved = p.lex;
+        p.lex = (SwLexer){.line = 1, .src =
+            "enum URLResourceKey: String, Hashable { "
+            "case isRegularFileKey = \"NSURLIsRegularFileKey\" "
+            "case isSymbolicLinkKey = \"NSURLIsSymbolicLinkKey\" "
+            "case isDirectoryKey = \"NSURLIsDirectoryKey\" "
+            "case fileSizeKey = \"NSURLFileSizeKey\" "
+            "case fileAllocatedSizeKey = \"NSURLFileAllocatedSizeKey\" "
+            "case totalFileAllocatedSizeKey = \"NSURLTotalFileAllocatedSizeKey\" } "
+            "struct URLResourceValues { var isRegularFile: Bool?; var isSymbolicLink: Bool?; "
+            "var isDirectory: Bool?; var fileSize: Int?; var fileAllocatedSize: Int?; var totalFileAllocatedSize: Int? }"};
+        sw_next(&p.lex);
+        sw_enum_def(&p);
+        sw_struct_def(&p);
+        p.resource_key_type = sw_named_type(&p, "URLResourceKey");
+        p.lex = saved;
+    }
     if (p.imports_foundation && strstr(source, "attributesOfItem")) {
         p.has_deinit = 1;
         if (strstr(source, "FileAttributeType") && !sw_enum_find(&p, "FileAttributeType")) {

@@ -224,6 +224,7 @@ static inline const CfObjcMethod *cf_objc_method(const char *selector, const cha
         {"dataTaskWithRequest:completionHandler:", NULL, '@', "@@", false},
         {"setEnvironment:", NULL, 'v', "@", false},
         {"setCurrentDirectoryURL:", NULL, 'v', "@", false},
+        {"resourceValuesForKeys:error:", NULL, '@', "@@", false},
         {"getPendingNotificationRequestsWithCompletionHandler:", NULL, 'v', "@", false},
         {"getDeliveredNotificationsWithCompletionHandler:", NULL, 'v', "@", false},
         {"request", NULL, '@', "", false},

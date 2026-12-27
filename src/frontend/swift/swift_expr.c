@@ -7042,7 +7042,9 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
-            if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
+            if (cf_target_darwin() && !strcmp(field, "resourceValues"))
+                v = sw_resource_values(p, v, line);
+            else if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
                 v = sw_url_path_operation(p, v, "URLByStandardizingPath", line);
             else if (cf_target_darwin() && !strcmp(field, "appendingPathExtension"))
                 v = sw_url_path_operation(p, v, "URLByAppendingPathExtension:", line);

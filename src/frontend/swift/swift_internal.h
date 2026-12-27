@@ -642,6 +642,7 @@ typedef struct {
     unsigned json_core[SW_MAX_TYPES];
     unsigned json_object_core;
     int checking_result, decoding_error, stat_type;
+    int resource_key_type;
     int ifaddrs_type, sockaddr_type, sockaddr_in_type, in_addr_type;
     unsigned decoding_error_core, decoding_status;
     unsigned decode_core[SW_MAX_TYPES];

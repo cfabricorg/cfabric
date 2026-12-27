@@ -905,12 +905,71 @@ static SwVal sw_file_attribute(SwiftParser *p, uint16_t attrs, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, type), .n = 2, .w = {has, value}};
 }
 
+static uint16_t sw_objc_new(SwiftParser *p, const char *name);
+
+static uint16_t sw_resource_keys(SwiftParser *p, int set, int line) {
+    if (!set && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nil")) {
+        sw_next(&p->lex);
+        return sw_const(0);
+    }
+    int key = p->resource_key_type;
+    if (!key) sw_die(line, "expected URLResourceKey");
+    int type = set ? sw_set_type(p, key, line) : sw_array_type(p, key, line);
+    SwVal input = sw_convert(p, sw_typed_expr(p, type), type, line);
+    uint16_t array = sw_objc_new(p, "NSMutableArray");
+    unsigned index = sw_new_slot(p->core);
+    sw_write_slot(index, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(index);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, input.w[1], WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t addr = sw_array_elem_addr(p, input.w[0], i, line);
+    SwVal item = {.type = key, .n = 1, .w = {sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0)}};
+    uint16_t raw = sw_nsstring_object(p, sw_enum_raw_string(p, item, line), line);
+    sw_objc_send(p, NULL, "addObject:", array, &raw, 1);
+    sw_objc_reference(p, raw, 0);
+    sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    return array;
+}
+
+static SwVal sw_resource_values(SwiftParser *p, SwVal url, int line) {
+    sw_expect_sym(p, "(");
+    sw_foundation_label(p, "forKeys");
+    uint16_t keys = sw_resource_keys(p, 1, line);
+    sw_expect_sym(p, ")");
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t args[] = {keys, sw_file_error_out(p)};
+    uint16_t dict = sw_objc_send(p, NULL, "resourceValuesForKeys:error:", sw_foundation_url(p, url, line), args, 2);
+    sw_objc_reference(p, keys, 0);
+    uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, dict, sw_const(0), WIRE_NONE, 0);
+    int type = sw_named_type(p, "URLResourceValues");
+    int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, type);
+    SwVal result = {.type = effect, .n = 1, .w = {sw_file_status(p, ok, args[1], line)}};
+    SwEnum *en = &p->enums[p->types[p->resource_key_type].ref];
+    uint16_t number = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+    for (int i = 0; i < en->ncases; i++) {
+        SwEnumCase *ec = &en->cases[i];
+        uint16_t key = sw_nsstring_object(p, sw_string_value(p, ec->raw, ec->raw_len, line), line);
+        uint16_t obj = sw_objc_send(p, NULL, "objectForKey:", dict, &key, 1);
+        sw_objc_reference(p, key, 0);
+        uint16_t valid = sw_objc_send(p, NULL, "isKindOfClass:", obj, &number, 1);
+        obj = sw_node(OP_MUX, FLAG_PURE, 0, obj, sw_const(0), valid, 0);
+        result.w[result.n++] = valid;
+        result.w[result.n++] = sw_objc_send(p, NULL, i < 3 ? "boolValue" : "longValue", obj, NULL, 0);
+    }
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return sw_effect_result(p, result, p->try_mode, line);
+}
+
 static SwVal sw_directory_enumerator(SwiftParser *p, SwVal manager, int line) {
     sw_expect_sym(p, "(");
     SwVal root = sw_file_argument(p, "at", line);
     sw_expect_sym(p, ",");
     sw_foundation_label(p, "includingPropertiesForKeys");
-    sw_expect_word(p, "nil");
+    uint16_t keys = sw_resource_keys(p, 0, line);
     int options = 0;
     uint16_t block = sw_const(0);
     unsigned handler = 0;
@@ -948,9 +1007,10 @@ static SwVal sw_directory_enumerator(SwiftParser *p, SwVal manager, int line) {
     }
     sw_expect_sym(p, ")");
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
-    uint16_t args[] = {sw_foundation_url(p, root, line), sw_const(0), sw_const(options), block};
+    uint16_t args[] = {sw_foundation_url(p, root, line), keys, sw_const(options), block};
     uint16_t obj = sw_objc_send(p, NULL, "enumeratorAtURL:includingPropertiesForKeys:options:errorHandler:",
                                 manager.w[0], args, 4);
+    sw_objc_reference(p, keys, 0);
     sw_objc_reference(p, obj, 1);
     sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
     int type = sw_type_intern(p, SW_T_DIRECTORY_ENUMERATOR, handler, 0);
@@ -996,20 +1056,13 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         sw_expect_sym(p, "(");
         int urls = !link && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "at");
         SwVal path;
+        uint16_t keys = sw_const(0);
         int options = 0;
         if (urls) {
             path = sw_file_argument(p, "at", line);
             sw_expect_sym(p, ",");
             sw_foundation_label(p, "includingPropertiesForKeys");
-            /* URL values store paths and directory flags, without a resource
-             * cache. Let Foundation choose its default prefetch behavior. */
-            if (sw_accept_sym(p, "[")) {
-                if (!sw_accept_sym(p, "]")) {
-                    sw_expect_sym(p, ".");
-                    sw_expect_word(p, "isDirectoryKey");
-                    sw_expect_sym(p, "]");
-                }
-            } else sw_expect_word(p, "nil");
+            keys = sw_resource_keys(p, 0, line);
             if (sw_accept_sym(p, ",")) {
                 sw_foundation_label(p, "options");
                 sw_expect_sym(p, "[");
@@ -1027,13 +1080,13 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         sw_expect_sym(p, ")");
         uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
         uint16_t args[] = {urls ? sw_foundation_url(p, path, line) : sw_nsstring_object(p, path, line),
-                           sw_const(0), sw_const(options), sw_const(0)};
+                           keys, sw_const(options), sw_const(0)};
         const char *selector = urls ? "contentsOfDirectoryAtURL:includingPropertiesForKeys:options:error:" :
             link ? "destinationOfSymbolicLinkAtPath:error:" : "contentsOfDirectoryAtPath:error:";
         uint16_t error = sw_file_error_out(p);
         args[urls ? 3 : 1] = error;
         uint16_t names = sw_objc_send(p, NULL, selector, manager.w[0], args, urls ? 4 : 2);
-        if (!urls) sw_objc_reference(p, args[0], 0);
+        sw_objc_reference(p, urls ? keys : args[0], 0);
         if (link) return sw_file_bytes_result(p, names, pool, error, 1, line);
         SwVal list = sw_copy_foundation_entries(p, names, WIRE_NONE, urls, line);
         uint16_t ok = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, names, sw_const(0), WIRE_NONE, 0);
