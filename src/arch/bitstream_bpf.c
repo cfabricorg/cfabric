@@ -15,6 +15,7 @@ typedef struct {
 
 typedef struct {
     unsigned last, pc;
+    bool reachable;
     int loc; /* register, negative frame offset or zero (rematerialize) */
 } Wire;
 
@@ -95,12 +96,23 @@ static void memory(Bpf *b, const Node *n) {
     unsigned k = MEM_AUX_KIND(n->aux), scale = MEM_AUX_SCALE(n->aux);
     if (k > MEM_I64) cf_die(0, "bpf: expected integer memory access");
     load(b, 1, n->in0);
-    if (n->in1 != WIRE_NONE) {
+    /* Linux requires direct context accesses through an unmodified base.
+     * Fold a constant subscript into the memory instruction when it fits. */
+    int off = n->imm;
+    bool indexed = n->in1 != WIRE_NONE;
+    if (indexed && g_cf.nodes[n->in1].op == OP_CONST) {
+        uint64_t index = g_cf.consts[g_cf.nodes[n->in1].imm];
+        int64_t folded = (int64_t)((index << scale) + (uint64_t)off);
+        if (folded == (int16_t)folded) {
+            off = (int)folded;
+            indexed = false;
+        }
+    }
+    if (indexed) {
         load(b, 2, n->in1);
         if (scale) emit(b, 0x67, 2, 0, 0, scale);
         emit(b, 0x0f, 1, 2, 0, 0);
     }
-    int off = n->imm;
     if (off != (int16_t)off) {
         emit(b, 0x07, 1, 0, 0, off);
         off = 0;
@@ -136,7 +148,6 @@ static void lower(Bpf *b, const Node *n) {
         [OP_OR]=0x4f, [OP_AND]=0x5f, [OP_SHL]=0x6f, [OP_LSR]=0x7f,
         [OP_UMOD]=0x9f, [OP_XOR]=0xaf, [OP_ASR]=0xcf
     };
-    if (n->flags & FLAG_FLOAT) cf_die(0, "bpf: floating point is unsupported");
     if (n->op >= OP_COUNT) cf_die(0, "bpf: invalid opcode");
     if (alu[n->op]) {
         load(b, 0, n->in0);
@@ -220,9 +231,45 @@ static void lower(Bpf *b, const Node *n) {
     }
 }
 
+static bool branch(const Node *n) {
+    return n->op == OP_JMP || n->op == OP_BRZ || n->op == OP_BRNZ || n->op == OP_BR_CMP;
+}
+
+/* Linux rejects unreachable instructions, including the frontend's
+ * implicit return after an if/else whose arms both exit. Follow backwards
+ * edges too, since a loop body may appear before its condition. */
+static void mark_reachable(Bpf *b, const IPCore *c) {
+    unsigned *work = malloc((c->end_node - c->start_node + 1) * sizeof(*work));
+    if (!work) cf_die(0, "bpf: out of memory");
+    for (unsigned i = c->start_node; i < c->end_node; i++) {
+        const Node *n = &g_cf.nodes[i];
+        if (n->flags & FLAG_DEAD) continue;
+        if ((branch(n) || n->op == OP_LABEL) && (unsigned)n->imm >= g_cf.label_count)
+            cf_die(0, "bpf: invalid label");
+        if (n->op == OP_LABEL) b->labels[n->imm] = i + 1;
+    }
+    unsigned count = 0;
+    work[count++] = c->start_node;
+    while (count) {
+        unsigned i = work[--count];
+        for (; i < c->end_node && !b->w[i].reachable; i++) {
+            const Node *n = &g_cf.nodes[i];
+            if (n->flags & FLAG_DEAD) continue;
+            b->w[i].reachable = true;
+            if (branch(n)) {
+                if (!b->labels[n->imm]) cf_die(0, "bpf: missing branch label");
+                work[count++] = b->labels[n->imm] - 1;
+            }
+            if (n->op == OP_RET || n->op == OP_JMP) break;
+        }
+    }
+    free(work);
+}
+
 static void program(Bpf *b, const IPCore *c) {
     if (c->is_asm || c->is_variadic || c->num_params > 1 ||
-        ty_is_float(c->ret_type) || ty_is_struct(c->ret_type) ||
+        ty_is_float(c->ret_type) || ty_is_struct(c->ret_type) || ty_is_ptr_or_arr(c->ret_type) ||
+        c->ret_type.base == TY_VOID || ty_is_quad(c->ret_type) || ty_is_128int(c->ret_type) ||
         (c->num_params && !ty_is_ptr_or_arr(g_cf.param_types[c->param_offset])))
         cf_die(0, "bpf: expected an integer program with at most one context pointer");
     unsigned limit = g_cf.target_arch == ARCH_SBPF ? 4096 : 512;
@@ -237,10 +284,12 @@ static void program(Bpf *b, const IPCore *c) {
     b->w = calloc(g_cf.node_count + 1, sizeof(Wire));
     b->labels = calloc(g_cf.label_count + 1, sizeof(unsigned));
     if (!b->w || !b->labels) cf_die(0, "bpf: out of memory");
+    mark_reachable(b, c);
     bool context = false;
     for (unsigned i = c->start_node; i < c->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
-        if (n->flags & FLAG_DEAD) continue;
+        if (!b->w[i].reachable) continue;
+        if (n->flags & FLAG_FLOAT) cf_die(0, "bpf: floating point is unsupported");
         if (n->op == OP_FFLOP_RD && !n->imm) context = true;
         if (n->in0 != WIRE_NONE) b->w[n->in0].last = i;
         if (n->in1 != WIRE_NONE) b->w[n->in1].last = i;
@@ -250,7 +299,7 @@ static void program(Bpf *b, const IPCore *c) {
     bool open = true;
     for (unsigned i = c->start_node; i < c->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
-        if (n->flags & FLAG_DEAD) continue;
+        if (!b->w[i].reachable) continue;
         if (n->op == OP_LABEL) {
             b->labels[n->imm] = b->count + 1;
             open = true;
@@ -268,7 +317,7 @@ static void program(Bpf *b, const IPCore *c) {
     for (unsigned i = c->start_node; i < c->end_node; i++) {
         const Node *n = &g_cf.nodes[i];
         unsigned pc = b->w[i].pc;
-        if (!pc || (n->op != OP_JMP && n->op != OP_BRZ && n->op != OP_BRNZ && n->op != OP_BR_CMP)) continue;
+        if (!pc || !branch(n)) continue;
         int delta = (int)b->labels[n->imm] - 1 - (int)pc;
         if (!b->labels[n->imm] || delta != (int16_t)delta) cf_die(0, "bpf: invalid jump target");
         b->code[pc - 1].off = delta;

@@ -34,9 +34,9 @@ def test_linux(out):
     sections = elf(out)
     assert sections["xdp"] == bytes.fromhex("b700000002000000 9500000000000000")
     assert b"pass\0" in sections[".strtab"]
-    run("--arch=bpf", "-e", "int f(unsigned *p){if (*p > 7) return 1; return 2;}", "-o", out)
+    run("--arch=bpf", "-e", "int f(unsigned *p){if (p[3] > 7) return 1; else return 2;}", "-o", out)
     code = list(struct.iter_unpack("<BBhi", elf(out)[".text"]))
-    assert any(op == 0x61 for op, *_ in code)
+    assert any(op == 0x61 and off == 12 for op, _, off, _ in code)
     assert sum(op == 0x95 for op, *_ in code) == 2
     for pc, (op, _, off, _) in enumerate(code):
         if op & 7 == 5 and op != 0x95:
