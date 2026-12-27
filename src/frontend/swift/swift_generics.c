@@ -1813,6 +1813,10 @@ void sw_validate_conformance(SwiftParser *p, const char *kind,
             int mi = sw_methods_find(methods, nmethods, req->name, req->nparams);
             if (mi < 0) {
                 if (req->has_default) continue;
+                for (int j = 0; j < nmethods; j++)
+                    if (!strcmp(methods[j].name, req->name))
+                        sw_die(line, "%s '%s' method '%s' does not match protocol '%s'",
+                               kind, name, req->name, pr->name);
                 sw_die(line, "%s '%s' does not implement protocol '%s' method '%s'",
                        kind, name, pr->name, req->name);
             }
