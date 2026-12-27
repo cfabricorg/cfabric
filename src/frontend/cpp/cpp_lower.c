@@ -14546,6 +14546,43 @@ static void lower_function(CppFunction *fn) {
  * the C frontend: the in-process JIT never patches INIT_CORE slots in
  * the data arena, it only runs this core before main. Hosted-object
  * output uses relocations instead. */
+static bool is_trivial_default_ctor(CppFunction *fn, int sid, int depth) {
+    if (!fn || depth > 4) return false;
+    for (int ci = 0; ci < fn->nctor_inits; ci++) {
+        CppCtorInit *ci9 = &fn->ctor_inits[ci];
+        CppExpr *ie9 = ci9->expr ? ci9->expr : (ci9->nargs == 1 ? ci9->args[0] : NULL);
+        if (!ie9) return false;
+        int64_t v9;
+        if (!cpp_const_eval_expr(ie9, &v9) || v9 != 0) return false;
+    }
+    if (fn->body) {
+        CppStmt *b = fn->body;
+        if (b->kind == CS_BLOCK) {
+            for (int i = 0; i < b->nbody; i++) {
+                CppStmt *st = b->body[i];
+                if (st->kind == CS_EMPTY) continue;
+                if (st->kind == CS_RETURN && !st->expr) continue;
+                return false;
+            }
+        } else if (b->kind != CS_RETURN && b->kind != CS_EMPTY) {
+            return false;
+        }
+    }
+    CppStruct *s = &TU->structs[sid];
+    for (int i = 0; i < s->nfields; i++) {
+        CppField *f = &s->fields[i];
+        if (f->def_init) {
+            int64_t v;
+            if (!cpp_const_eval_expr(f->def_init, &v) || v != 0) return false;
+        }
+    }
+    for (int i = 0; i < s->nbases; i++) {
+        CppFunction *bf = find_default_ctor(s->bases[i].struct_id);
+        if (bf && !is_trivial_default_ctor(bf, s->bases[i].struct_id, depth + 1)) return false;
+    }
+    return true;
+}
+
 static void emit_init_globals_core(void) {
     bool preinit = cf_jit_preinit_scalars();
     uint32_t dynamic_inits = 0;
@@ -14561,8 +14598,30 @@ static void emit_init_globals_core(void) {
     for (int i = 0; i < TU->nglobal && !need_lambda; i++)
         if (TU->globals[i].dyn_init)
             need_lambda = true;
-    if (need_lambda && (g_cf.cli_flags & CLI_HOSTED_OBJ))
-        cpp_die(0, "cpp: globals initialized with lambdas are not supported in object output yet");
+    if (need_lambda && (g_cf.cli_flags & CLI_HOSTED_OBJ)) {
+        /* hosted objects cannot run the init core; materialize any
+         * constant-evaluable dynamic initializers as data records */
+        bool all_ok = true;
+        for (int i = 0; i < TU->nglobal && all_ok; i++) {
+            CppGlobal *g = &TU->globals[i];
+            if (!g->dyn_init || !g->init) continue;
+            int64_t v;
+            uint8_t mk = mem_kind_for(&g->type);
+            bool scalarish = g->type.struct_id < 0 ||
+                (g->type.struct_id >= 0 && TU->structs[g->type.struct_id].nfields == 1 &&
+                 g->type.ptr == 0 && g->type.ndims == 0);
+            if (scalarish && g->init->kind != CE_LAMBDA &&
+                cpp_const_eval_expr(g->init, &v)) {
+                /* float values need bit-exact records: only integers here */
+                if (type_is_float(&g->type)) all_ok = false;
+                else cf_record_global_initializer((GlobalInit){g->off, mk, INIT_VALUE, 0, v, 0});
+            } else {
+                all_ok = false;
+            }
+        }
+        if (all_ok) need_lambda = false;
+        else cpp_die(0, "cpp: globals initialized with lambdas are not supported in object output yet");
+    }
     bool need_ctors = false;
     for (int i = 0; i < TU->nglobal && !need_ctors; i++) {
         CppGlobal *g = &TU->globals[i];
@@ -14571,8 +14630,22 @@ static void emit_init_globals_core(void) {
             find_default_ctor(g->type.struct_id))
             need_ctors = true;
     }
-    if (need_ctors && (g_cf.cli_flags & CLI_HOSTED_OBJ))
-        cpp_die(0, "cpp: globals with constructors are not supported in object output yet");
+    if (need_ctors && (g_cf.cli_flags & CLI_HOSTED_OBJ)) {
+        /* trivial default constructors are no-ops on zero-initialized
+         * storage, which hosted objects already provide */
+        bool all_trivial = true;
+        for (int i = 0; i < TU->nglobal && all_trivial; i++) {
+            CppGlobal *g = &TU->globals[i];
+            if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0 &&
+                !g->init && g->nctor_args < 0 && find_default_ctor(g->type.struct_id)) {
+                if (!is_trivial_default_ctor(find_default_ctor(g->type.struct_id),
+                                             g->type.struct_id, 0))
+                    all_trivial = false;
+            }
+        }
+        if (all_trivial) need_ctors = false;
+        else cpp_die(0, "cpp: globals with constructors are not supported in object output yet");
+    }
     if ((dynamic_inits == 0 && !need_ctors && !need_lambda) || (g_cf.cli_flags & CLI_HOSTED_OBJ) ||
         g_cf.init_core_id >= 0)
         return;
