@@ -944,6 +944,7 @@ int sw_lv_valid(SwVal v);
 int sw_lv_direct_local(SwiftParser *p, SwVal v);
 void sw_store_binding(SwiftParser *p, SwVal lv, SwVal value, int line);
 void sw_lv_store_wires(SwiftParser *p, SwVal lv, SwVal value, int line);
+int sw_mutable_receiver(SwiftParser *p, SwVal v);
 void sw_lv_store_value(SwiftParser *p, SwVal lv, SwVal value, int line);
 SwVar *sw_find_var(SwiftParser *p, const char *name);
 SwVar *sw_var(SwiftParser *p, const char *name, int line);

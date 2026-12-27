@@ -98,7 +98,7 @@ uint16_t sw_value_array_index(SwiftParser *p, SwVal v, SwVal index, int line) {
     return i;
 }
 
-static int sw_mutable_collection(SwiftParser *p, SwVal v) {
+int sw_mutable_receiver(SwiftParser *p, SwVal v) {
     return v.lv_mem || (v.lv_var && (v.lv_var->is_var ||
            (p->in_mutating_method && !strcmp(v.lv_var->name, "self"))));
 }
@@ -106,7 +106,7 @@ static int sw_mutable_collection(SwiftParser *p, SwVal v) {
 void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index,
                                    SwVal value, int line) {
     if (recv.type >= 0 && p->types[recv.type].kind == SW_T_VALUE_ARRAY) {
-        if (!sw_mutable_collection(p, recv)) sw_die(line, "element assignment requires a mutable array");
+        if (!sw_mutable_receiver(p, recv)) sw_die(line, "element assignment requires a mutable array");
         int elem = p->types[recv.type].inner;
         SwVal item = sw_copy_aggregate_field(p, sw_convert(p, value, elem, line), elem, line);
         uint16_t pos = sw_value_array_index(p, recv, index, line);
@@ -330,7 +330,7 @@ static SwVal sw_inserting_value(SwiftParser *p, SwVal v, int insert, int line) {
 /* Both levels are immutable snapshots. Replace only the selected pair of
  * words in a fresh outer array, sharing the other rows. */
 SwVal sw_nested_array_append(SwiftParser *p, SwVal outer, SwVal row, uint16_t pos, int line) {
-    if (!sw_mutable_collection(p, outer))
+    if (!sw_mutable_receiver(p, outer))
         sw_die(line, "nested append requires a mutable array");
     SwVal updated = sw_inserting_value(p, row, 0, line);
     int width = sw_type_nvals(p, p->types[outer.type].inner);
@@ -369,7 +369,7 @@ SwVal sw_data_append(SwiftParser *p, SwVal v, int line) {
 }
 
 SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line) {
-    if (!sw_mutable_collection(p, v)) sw_die(line, "remove requires a mutable array");
+    if (!sw_mutable_receiver(p, v)) sw_die(line, "remove requires a mutable array");
     sw_expect_sym(p, "(");
     if (!strcmp(name, "popLast")) {
         sw_expect_sym(p, ")");
@@ -441,7 +441,7 @@ SwVal sw_value_array_remove(SwiftParser *p, SwVal v, const char *name, int line)
 }
 
 SwVal sw_value_array_insert(SwiftParser *p, SwVal v, int insert, int line) {
-    if (!sw_mutable_collection(p, v))
+    if (!sw_mutable_receiver(p, v))
         sw_die(line, "append requires a mutable local or isolated array field");
     SwVal updated = sw_inserting_value(p, v, insert, line);
     sw_lv_store_wires(p, v, updated, line);
@@ -1790,7 +1790,7 @@ int sw_dict_type(SwiftParser *p, int key, int value, int line) {
 }
 
 static void dict_mutable(SwiftParser *p, SwVal dict, int line) {
-    if (!sw_mutable_collection(p, dict))
+    if (!sw_mutable_receiver(p, dict))
         sw_die(line, "dictionary mutation requires a variable");
 }
 
@@ -2671,7 +2671,7 @@ SwVal sw_dictionary_pairs(SwiftParser *p, int line) {
 }
 
 SwVal sw_set_update(SwiftParser *p, SwVal set, SwVal key, int insert, int line) {
-    if (!sw_mutable_collection(p, set))
+    if (!sw_mutable_receiver(p, set))
         sw_die(line, "Set mutation requires a mutable local or isolated field");
     SwVal nil = {.type = SW_TYPE_NIL};
     return sw_table_access(p, set, key, insert ? &key : &nil, NULL, SW_TABLE_READ, line);
@@ -2768,7 +2768,7 @@ static SwVal sw_extend_set(SwiftParser *p, int type, const SwVal *prefix, SwVal 
 
 SwVal sw_set_operation(SwiftParser *p, SwVal set, const char *member, int line) {
     int mutate = !strcmp(member, "formUnion") || !strcmp(member, "subtract");
-    if (mutate && !sw_mutable_collection(p, set)) sw_die(line, "Set mutation requires a mutable receiver");
+    if (mutate && !sw_mutable_receiver(p, set)) sw_die(line, "Set mutation requires a mutable receiver");
     int subset = !strcmp(member, "isSubset"), superset = !strcmp(member, "isSuperset");
     sw_expect_sym(p, "(");
     if (subset || superset) {
@@ -2791,7 +2791,7 @@ SwVal sw_set_operation(SwiftParser *p, SwVal set, const char *member, int line) 
 }
 
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line) {
-    if (!sw_mutable_collection(p, v))
+    if (!sw_mutable_receiver(p, v))
         sw_die(line, "removeAll requires a mutable collection");
     if (p->types[v.type].kind == SW_T_VALUE_ARRAY) {
         SwLexer look = p->lex;

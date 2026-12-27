@@ -6565,8 +6565,7 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type == SW_TYPE_BOOL && !strcmp(field, "toggle")) {
-            int mutable_self = v.lv_var && p->in_mutating_method && !strcmp(v.lv_var->name, "self");
-            if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+            if (!sw_mutable_receiver(p, v))
                 sw_die(line, "toggle requires a mutable Bool");
             sw_expect_sym(p, "(");
             sw_expect_sym(p, ")");
@@ -6577,8 +6576,7 @@ SwVal sw_postfix(SwiftParser *p) {
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
             !strcmp(field, "sort")) {
-            int mutable_self = v.lv_var && p->in_mutating_method && !strcmp(v.lv_var->name, "self");
-            if (!v.lv_mem && (!v.lv_var || (!v.lv_var->is_var && !mutable_self)))
+            if (!sw_mutable_receiver(p, v))
                 sw_die(line, "sort requires a mutable array");
             SwVal sorted = sw_array_sorted(p, v, line);
             sw_lv_store_value(p, v, sorted, line);
@@ -7042,7 +7040,13 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_URL) {
-            if (cf_target_darwin() && !strcmp(field, "resourceValues"))
+            if (!strcmp(field, "appendPathComponent") || !strcmp(field, "deleteLastPathComponent")) {
+                if (!sw_mutable_receiver(p, v)) sw_die(line, "%s requires a mutable URL", field);
+                const char *method = field[0] == 'a' ? "appendingPathComponent" : "deletingLastPathComponent";
+                SwVal updated = sw_url_member(p, v, method, line);
+                sw_lv_store_value(p, v, updated, line);
+                v = sw_void_value();
+            } else if (cf_target_darwin() && !strcmp(field, "resourceValues"))
                 v = sw_resource_values(p, v, line);
             else if (cf_target_darwin() && !strcmp(field, "standardizedFileURL"))
                 v = sw_url_path_operation(p, v, "URLByStandardizingPath", line);
