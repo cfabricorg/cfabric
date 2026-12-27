@@ -803,6 +803,22 @@ static SwVal sw_data_file(SwiftParser *p, const SwVal *data, int text, int line)
 
 static SwVal sw_copy_foundation_entries(SwiftParser *p, uint16_t keys, uint16_t env, int urls, int line);
 
+static uint16_t sw_permission_attributes(SwiftParser *p, uint16_t mode, uint32_t done) {
+    /* Never fall back to default permissions when the key is unavailable. */
+    static const char name[] = "NSFilePosixPermissions";
+    uint32_t off = cf_store_literal(name, sizeof(name));
+    uint16_t lookup[] = {sw_const(-2), sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off)};
+    uint16_t symbol = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
+    sw_node(OP_BRZ, 0, 0, symbol, WIRE_NONE, WIRE_NONE, done);
+    uint16_t key = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), symbol, WIRE_NONE, WIRE_NONE, 0);
+    uint16_t num = sw_objc_lookup(p, "objc_getClass", "NSNumber");
+    uint16_t pair[] = {sw_objc_send(p, "NSNumber", "numberWithLong:", num, &mode, 1), key};
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSDictionary");
+    uint16_t attributes = sw_objc_send(p, "NSDictionary", "dictionaryWithObject:forKey:", cls, pair, 2);
+    sw_node(OP_BRZ, 0, 0, attributes, WIRE_NONE, WIRE_NONE, done);
+    return attributes;
+}
+
 static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
     sw_expect_sym(p, "(");
     sw_foundation_label(p, "atPath");
@@ -833,18 +849,7 @@ static SwVal sw_create_file(SwiftParser *p, SwVal manager, int line) {
     uint32_t done = cf_new_label(line);
     uint16_t attributes = sw_const(0);
     if (mode != WIRE_NONE) {
-        /* Never fall back to default permissions when the key is unavailable. */
-        static const char name[] = "NSFilePosixPermissions";
-        uint32_t off = cf_store_literal(name, sizeof(name));
-        uint16_t lookup[] = {sw_const(-2), sw_node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, off)};
-        uint16_t symbol = sw_call_import(p, cf_objc_extern("dlsym", '@', "@*"), lookup, 2);
-        sw_node(OP_BRZ, 0, 0, symbol, WIRE_NONE, WIRE_NONE, done);
-        uint16_t key = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), symbol, WIRE_NONE, WIRE_NONE, 0);
-        uint16_t num = sw_objc_lookup(p, "objc_getClass", "NSNumber");
-        uint16_t pair[] = {sw_objc_send(p, "NSNumber", "numberWithLong:", num, &mode, 1), key};
-        uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSDictionary");
-        attributes = sw_objc_send(p, "NSDictionary", "dictionaryWithObject:forKey:", cls, pair, 2);
-        sw_node(OP_BRZ, 0, 0, attributes, WIRE_NONE, WIRE_NONE, done);
+        attributes = sw_permission_attributes(p, mode, done);
     }
     uint16_t contents = sw_const(0);
     if (data.type != SW_TYPE_NIL) {
@@ -1095,6 +1100,29 @@ static SwVal sw_file_manager_member(SwiftParser *p, SwVal manager, const char *f
         int effect = sw_type_intern(p, SW_T_EFFECT_RESULT, SW_THROWS, list.type);
         SwVal result = {.type = effect, .n = 3, .w = {ok, list.w[0], list.w[1]}};
         return sw_effect_result(p, result, p->try_mode, line);
+    }
+    if (!strcmp(field, "setAttributes")) {
+        sw_expect_sym(p, "(");
+        sw_expect_sym(p, "[");
+        sw_expect_sym(p, ".");
+        sw_foundation_label(p, "posixPermissions");
+        uint16_t mode = sw_int_wire(p, sw_expr(p, 1), "posixPermissions", line);
+        sw_expect_sym(p, "]");
+        sw_expect_sym(p, ",");
+        sw_foundation_label(p, "ofItemAtPath");
+        SwVal path = sw_convert(p, sw_expr(p, 1), SW_TYPE_STRING, line);
+        sw_expect_sym(p, ")");
+        uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+        uint16_t error = sw_file_error_out(p);
+        unsigned success = sw_new_slot(p->core);
+        sw_write_slot(success, sw_const(0));
+        uint32_t done = cf_new_label(line);
+        uint16_t attrs = sw_permission_attributes(p, mode, done);
+        uint16_t args[] = {attrs, sw_nsstring_object(p, path, line), error};
+        sw_write_slot(success, sw_objc_send(p, NULL, "setAttributes:ofItemAtPath:error:", manager.w[0], args, 3));
+        sw_objc_reference(p, args[1], 0);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+        return sw_file_unit(p, sw_read_slot(success), error, pool, line);
     }
     if (!strcmp(field, "attributesOfItem")) {
         sw_expect_sym(p, "(");
