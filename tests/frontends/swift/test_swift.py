@@ -8251,6 +8251,21 @@ print(Array(s[3...]).isEmpty)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_reverse_search():
+    source = r"""func match(_ n: Int) -> Bool { print(n); return n == 1 }
+let a = [1,2,1,3]
+print(a.lastIndex(where: { match($0) }) ?? -1)
+let empty: [String] = []
+print(empty.lastIndex { $0 == "" } == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3\n1\n2\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11611,6 +11626,7 @@ def run_fast_tier(s2_cases):
     check_switch_expression()
     check_substring_binary()
     check_rebase_slice()
+    check_reverse_search()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

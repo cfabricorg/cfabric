@@ -1830,6 +1830,8 @@ SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line) {
 }
 
 SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) {
+    int reverse = op == SW_LAST_INDEX;
+    int search = reverse || op == SW_FIRST_INDEX;
     int accumulator = SW_TYPE_INVALID;
     unsigned result = 0;
     if (op == SW_REDUCE) {
@@ -1843,7 +1845,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_write_slot(result, initial.w[0]);
     }
     int parens = sw_accept_sym(p, "(");
-    if (parens && op == SW_FIRST_INDEX) {
+    if (parens && search) {
         if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "where")) sw_die(line, "expected where:");
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
@@ -1862,8 +1864,9 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         if (sw_managed_type(p, elem)) sw_die(line, "managed dictionary transforms are unsupported");
     }
     unsigned index = sw_new_slot(p->core), count = 0, base = 0;
-    sw_write_slot(index, sw_const(0));
-    if (op != SW_FIRST_INDEX && op != SW_REDUCE) {
+    uint16_t last = reverse ? sw_node(OP_SUB, FLAG_PURE, 0, input.w[1], sw_const(1), WIRE_NONE, 0) : sw_const(0);
+    sw_write_slot(index, last);
+    if (!search && op != SW_REDUCE) {
         count = sw_new_slot(p->core);
         base = sw_new_slot(p->core);
         sw_write_slot(count, sw_const(0));
@@ -1873,7 +1876,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     uint32_t next = cf_new_label(line), store = cf_new_label(line);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(index);
-    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, input.w[1], WIRE_NONE, 0);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
     uint16_t src = sw_sequence_address(p, input, i, item.n, line);
@@ -1924,7 +1927,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_expect_sym(p, "}");
     }
     if (parens) sw_expect_sym(p, ")");
-    if (op == SW_FIRST_INDEX || op == SW_REDUCE) {
+    if (search || op == SW_REDUCE) {
         if (op == SW_REDUCE) {
             value = sw_convert(p, value, accumulator, line);
             sw_write_slot(result, value.w[0]);
@@ -1932,17 +1935,18 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
         sw_release_locals(p, saved, line);
         p->var_count = saved;
         sw_cleanup_end(p, &scope, line);
-        if (op == SW_FIRST_INDEX) {
-            uint16_t match = sw_bool_wire(p, value, "firstIndex predicate", line);
+        if (search) {
+            uint16_t match = sw_bool_wire(p, value, "index predicate", line);
             sw_node(OP_BRNZ, 0, 0, match, WIRE_NONE, WIRE_NONE, done);
         }
-        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_write_slot(index, sw_node(reverse ? OP_SUB : OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
         sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
         sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
         if (op == SW_REDUCE)
             return (SwVal){.type = accumulator, .n = 1, .w = {sw_read_slot(result)}};
         uint16_t pos = sw_read_slot(index);
         uint16_t found = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, pos, input.w[1], WIRE_NONE, 0);
+        pos = sw_node(OP_MUX, FLAG_PURE, 0, pos, sw_const(0), found, 0);
         return (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
                        .w = {found, pos}};
     }
