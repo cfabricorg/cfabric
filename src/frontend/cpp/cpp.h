@@ -312,7 +312,7 @@ typedef struct CppTok {
     bool unsigned_lit;
 } CppTok;
 
-void cpp_lex_init(const char *source);
+void cpp_lex_init(const char *source, const char *path);
 CppTok cpp_next_token(void);
 bool cpp_lex_at_eof(void);
 
@@ -335,6 +335,7 @@ int cpp_make_vector_struct_for(CppType elem);
 int cpp_make_reviter_struct_for(CppType elem);
 int cpp_make_array_struct_for(CppType elem, int64_t n);
 int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs);
+CppType cpp_subst_template_type(CppType t, int tmpl_idx, CppType *args, int64_t *vals, int nargs);
 int cpp_instantiate_function_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs);
 int cpp_find_class_template(const char *qname);
 int cpp_find_function_template(const char *plain_name);

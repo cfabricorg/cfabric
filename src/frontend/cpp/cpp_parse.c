@@ -1934,6 +1934,28 @@ static void parse_aggregate_members(CppStruct *s) {
         advance();
         if (!strcmp(mname, "operator"))
             append_operator_name(mname, sizeof(mname));
+        if (flags.is_typedef) {
+            if (cur()->kind == TOP_LPAREN)
+                cpp_die(cur()->line, "function-type typedef members are not supported yet");
+            {
+                char qtd[300];
+                typedef_add(mname, type);
+                snprintf(qtd, sizeof(qtd), "%s::%s", s->name, mname);
+                typedef_add(qtd, type);
+            }
+            while (accept(TOP_COMMA)) {
+                CppType t2 = type;
+                while (accept(TOP_STAR)) { t2.ptr++; accept_ident("const"); }
+                if (accept(TOP_LAND)) { t2.is_ref = 1; t2.ref_kind = 2; }
+                else if (accept(TOP_AMP)) { t2.is_ref = 1; t2.ref_kind = 1; }
+                if (cur()->kind != TOP_IDENT) cpp_die(cur()->line, "expected typedef name");
+                snprintf(mname, sizeof(mname), "%s", cur()->text);
+                advance();
+                typedef_add(mname, t2);
+            }
+            expect(TOP_SEMI, "';' after member typedef");
+            continue;
+        }
         if (cur()->kind == TOP_LPAREN) {
             /* member function definition/declaration */
             CppParam params[CPP_MAX_PARAMS];
@@ -2397,6 +2419,25 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             }
                         }
                         int sid2 = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        /* nested member type: Class<Args>::name */
+                        if (cur()->kind == TOP_COLONCOLON &&
+                            tok_at(1)->kind == TOP_IDENT) {
+                            const char *last = sub;
+                            for (const char *q2 = sub; *q2; q2++)
+                                if (q2[0] == ':' && q2[1] == ':') last = q2 + 2;
+                            char qn2[300];
+                            snprintf(qn2, sizeof(qn2), "%s::%s", last, tok_at(1)->text);
+                            CppTypedef *ntd = typedef_find_qname(qn2);
+                            if (!ntd) ntd = typedef_find_scoped(tok_at(1)->text);
+                            if (ntd) {
+                                t = cpp_subst_template_type(ntd->type, tidx, targs, tvals, ntargs);
+                                advance();
+                                advance();
+                                seen = true;
+                                have_type = true;
+                                continue;
+                            }
+                        }
                         t = cpp_type_scalar(TY_VOID);
                         t.struct_id = sid2;
                         seen = true;
@@ -2443,6 +2484,24 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                             }
                         }
                         int sid2 = cpp_instantiate_class_template(tidx, targs, tvals, ntargs);
+                        if (cur()->kind == TOP_COLONCOLON &&
+                            tok_at(1)->kind == TOP_IDENT) {
+                            const char *last = qq;
+                            for (const char *q2 = qq; *q2; q2++)
+                                if (q2[0] == ':' && q2[1] == ':') last = q2 + 2;
+                            char qn2[300];
+                            snprintf(qn2, sizeof(qn2), "%s::%s", last, tok_at(1)->text);
+                            CppTypedef *ntd = typedef_find_qname(qn2);
+                            if (!ntd) ntd = typedef_find_scoped(tok_at(1)->text);
+                            if (ntd) {
+                                t = cpp_subst_template_type(ntd->type, tidx, targs, tvals, ntargs);
+                                advance();
+                                advance();
+                                seen = true;
+                                have_type = true;
+                                continue;
+                            }
+                        }
                         t = cpp_type_scalar(TY_VOID);
                         t.struct_id = sid2;
                         seen = true;
@@ -2910,7 +2969,15 @@ static bool is_decl_start(void) {
     if (t->kind != TOP_IDENT) return false;
     if (is_type_start_word(t->text)) return true;
     if (typedef_find_scoped(t->text)) return true;
+    /* qualified call `A::f(...)` is an expression, not a declaration */
+    if (tok_at(1)->kind == TOP_COLONCOLON) {
+        int off = 1;
+        while (tok_at(off)->kind == TOP_COLONCOLON && tok_at(off + 1)->kind == TOP_IDENT)
+            off += 2;
+        if (tok_at(off)->kind == TOP_LPAREN) return false;
+    }
     if (struct_find_scoped(t->text) >= 0) return true;
+    if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) return true;
     if (!strcmp(t->text, "std") && tok_at(1)->kind == TOP_COLONCOLON &&
         tok_at(2)->kind == TOP_IDENT &&
         (typedef_find_scoped(tok_at(2)->text) || is_stl_name(tok_at(2)->text))) return true;
@@ -3907,6 +3974,119 @@ static void parse_tu_items(bool in_block) {
                 memset(&fl, 0, sizeof(fl));
                 bool def2 = false;
                 CppType ret = parse_decl_type(&fl, &def2);
+                /* out-of-line member of a class template:
+                 * `Ret Class<Args>::name(params) { ... }` -- register on
+                 * the class prototype so instantiation clones it */
+                {
+                    int off = 0;
+                    while (tok_at(off)->kind == TOP_COLONCOLON) off++;
+                    if (tok_at(off)->kind == TOP_IDENT &&
+                        tok_at(off + 1)->kind == TOP_LT) {
+                        int depth = 0, gi = -1;
+                        for (int k = off + 1; k < off + 40; k++) {
+                            int tk = tok_at(k)->kind;
+                            if (tk == TOP_EOF) break;
+                            if (tk == TOP_LT) depth++;
+                            else if (tk == TOP_GT) { if (--depth == 0) { gi = k; break; } }
+                            else if (tk == TOP_RSHIFT) { depth -= 2; if (depth <= 0) { gi = k; break; } }
+                        }
+                        int mi2 = gi >= 0 ? gi + 1 : -1;
+                        bool isdtor2 = false;
+                        if (mi2 >= 0 && tok_at(mi2)->kind == TOP_COLONCOLON) {
+                            mi2++;
+                            if (tok_at(mi2)->kind == TOP_TILDE) { isdtor2 = true; mi2++; }
+                        } else mi2 = -1;
+                        if (mi2 >= 0 && tok_at(mi2)->kind == TOP_IDENT &&
+                            tok_at(mi2 + 1)->kind == TOP_LPAREN) {
+                            char cname[128], mname2[256];
+                            snprintf(cname, sizeof(cname), "%s", tok_at(off)->text);
+                            snprintf(mname2, sizeof(mname2), "%s", tok_at(mi2)->text);
+                            if (!strcmp(mname2, "operator"))
+                                append_operator_name(mname2, sizeof(mname2));
+                            while (accept(TOP_STAR)) ret.ptr++;
+                            if (accept(TOP_LAND)) { ret.is_ref = 1; ret.ref_kind = 2; }
+                            else if (accept(TOP_AMP)) { ret.is_ref = 1; ret.ref_kind = 1; }
+                            /* consume Class<...> :: [~]name */
+                            for (int k = 0; k <= gi; k++) advance();
+                            expect(TOP_COLONCOLON, "'::' in member declarator");
+                            if (isdtor2) expect(TOP_TILDE, "'~' in destructor declarator");
+                            advance(); /* member name */
+                            int ctidx = cpp_find_class_template(cname);
+                            if (ctidx < 0)
+                                cpp_die(line, "out-of-line member of unknown class template '%s'", cname);
+                            int proto_idx = P->templates[ctidx].proto_struct;
+                            CppParam params2[CPP_MAX_PARAMS];
+                            int np2 = 0;
+                            bool var2 = false;
+                            parse_params(params2, &np2, &var2);
+                            accept_ident("const");
+                            accept_ident("volatile");
+                            accept_ident("noexcept");
+                            if (cur()->kind == TOP_LPAREN) skip_balanced(TOP_LPAREN, TOP_RPAREN);
+                            CppStmt *body2 = NULL;
+                            bool defd2 = false, deflt2 = false;
+                            if (accept(TOP_ASSIGN)) {
+                                const char *w2 = cur()->text;
+                                deflt2 = is_ident("default");
+                                (void)w2;
+                                advance();
+                                expect(TOP_SEMI, "';' after member declaration");
+                                defd2 = deflt2;
+                            } else if (cur()->kind == TOP_SEMI) {
+                                advance();
+                            } else if (cur()->kind == TOP_LBRACE) {
+                                body2 = parse_stmt();
+                                defd2 = true;
+                            } else cpp_die(line, "expected member function body or ';'");
+                            {
+                                CppStruct *proto = &P->structs[proto_idx];
+                                bool is_ctor2 = !isdtor2 && !strcmp(mname2, proto->name);
+                                /* merge into an in-class declaration if present */
+                                CppFunction *existing = NULL;
+                                for (int mi3 = 0; mi3 < proto->nmethods; mi3++) {
+                                    CppFunction *efn = &P->fns[proto->method_ids[mi3]];
+                                    const char *want = isdtor2 ? "~" : mname2;
+                                    bool nmatch = isdtor2
+                                        ? (efn->name[0] == '~')
+                                        : !strcmp(efn->name, want);
+                                    if (nmatch && efn->nparams - 1 == np2 && !efn->defined) {
+                                        existing = efn;
+                                        break;
+                                    }
+                                }
+                                if (existing) {
+                                    existing->body = body2;
+                                    existing->defined = defd2;
+                                    existing->defaulted = deflt2;
+                                    existing->variadic = var2;
+                                    if (!isdtor2 && !is_ctor2) existing->ret = ret;
+                                    for (int pi3 = 0; pi3 < np2; pi3++)
+                                        existing->params[pi3 + 1] = params2[pi3];
+                                    cpp_mangle_function(existing, existing->mangled,
+                                                        sizeof(existing->mangled));
+                                    goto member_done;
+                                }
+                                if (isdtor2) {
+                                    char dn[256];
+                                    snprintf(dn, sizeof(dn), "~%s", proto->name);
+                                    register_member_function(proto, cpp_type_scalar(TY_VOID), dn, false,
+                                                             params2, np2, var2, body2, defd2, deflt2,
+                                                             NULL, 0, CPP_ACC_PUBLIC, fl.is_virtual,
+                                                             fl.is_static, line);
+                                } else {
+                                    register_member_function(proto, ret, is_ctor2 ? proto->name : mname2,
+                                                             is_ctor2, params2, np2, var2, body2, defd2,
+                                                             deflt2, NULL, 0, CPP_ACC_PUBLIC,
+                                                             fl.is_virtual, fl.is_static, line);
+                                }
+                            }
+                        member_done:
+                            tpl_active_count = saved_tpl_count;
+                            memcpy(tpl_active_names, saved_tpl_names, sizeof(saved_tpl_names));
+                            continue;
+                        }
+                    }
+                }
                 Declarator d;
                 parse_declarator(&d, true);
                 if (!d.is_function)

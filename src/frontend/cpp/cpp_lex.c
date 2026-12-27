@@ -27,6 +27,7 @@ typedef struct {
     int line;
     char *owned;
     char macro_name[128];
+    char dir[1024]; /* directory of the file this frame came from */
     bool bol;
 } LexFrame;
 
@@ -59,7 +60,8 @@ static LexFrame *lex_top(void) {
     return &lex_frames[lex_nframes - 1];
 }
 
-static void lex_push_frame(const char *text, char *owned, const char *macro_name, int line) {
+static void lex_push_frame_dir(const char *text, char *owned, const char *macro_name,
+                               int line, const char *dir) {
     if (lex_nframes >= CPP_MAX_FRAMES)
         cpp_die(line, "macro expansion too deep");
     LexFrame *f = &lex_frames[lex_nframes++];
@@ -68,6 +70,38 @@ static void lex_push_frame(const char *text, char *owned, const char *macro_name
     f->owned = owned;
     f->bol = false;
     snprintf(f->macro_name, sizeof(f->macro_name), "%s", macro_name ? macro_name : "");
+    snprintf(f->dir, sizeof(f->dir), "%s", dir ? dir : "");
+}
+
+static void lex_push_frame(const char *text, char *owned, const char *macro_name, int line) {
+    lex_push_frame_dir(text, owned, macro_name, line,
+                       lex_nframes > 0 ? lex_frames[lex_nframes - 1].dir : "");
+}
+
+static void lex_path_dir(const char *path, char *out, size_t cap) {
+    out[0] = '\0';
+    if (!path) return;
+    const char *slash = strrchr(path, '/');
+    if (slash && slash != path)
+        snprintf(out, cap, "%.*s", (int)(slash - path), path);
+    else if (slash == path)
+        snprintf(out, cap, "%s", "/");
+}
+
+static char *lex_read_file(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    size_t cap = 65536, len = 0;
+    char *buf = malloc(cap);
+    for (;;) {
+        if (len + 8192 > cap) { cap *= 2; buf = realloc(buf, cap); }
+        size_t n = fread(buf + len, 1, 8192, fp);
+        len += n;
+        if (n < 8192) break;
+    }
+    fclose(fp);
+    buf[len] = '\0';
+    return buf;
 }
 
 static void lex_pop_frame(void) {
@@ -351,9 +385,11 @@ static void lex_directive(LexFrame *f) {
     if (!strcmp(word, "include") || !strcmp(word, "include_next") || !strcmp(word, "import")) {
         /* capture the header name for prelude injection */
         char hdr[128] = "";
+        bool quoted = false;
         {
             const char *p = f->p;
             while (*p == ' ' || *p == '\t') p++;
+            quoted = (*p == '"');
             if (*p == '<' || *p == '"') {
                 char close_c = *p == '<' ? '>' : '"';
                 p++;
@@ -366,6 +402,27 @@ static void lex_directive(LexFrame *f) {
             }
         }
         frame_skip_line(f);
+        if (quoted) {
+            /* load the file: relative to the including file's directory,
+             * then as written (cwd-relative / absolute) */
+            char cand[1200];
+            if (hdr[0] == '/') snprintf(cand, sizeof(cand), "%s", hdr);
+            else if (f->dir[0]) snprintf(cand, sizeof(cand), "%s/%s", f->dir, hdr);
+            else snprintf(cand, sizeof(cand), "%s", hdr);
+            char *content = lex_read_file(cand);
+            char resolved[1200] = "";
+            if (content) snprintf(resolved, sizeof(resolved), "%s", cand);
+            else if (hdr[0] != '/') {
+                content = lex_read_file(hdr);
+                if (content) snprintf(resolved, sizeof(resolved), "%s", hdr);
+            }
+            if (!content)
+                cpp_die(dir_line, "include file '%s' not found", hdr);
+            char ndir[1024];
+            lex_path_dir(resolved, ndir, sizeof(ndir));
+            lex_push_frame_dir(content, content, "", 1, ndir);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         /* push the self-hosted prelude for known STL headers */
         for (int i = 0; cf_preludes[i].header; i++) {
             if (strcmp(hdr, cf_preludes[i].header)) continue;
@@ -377,14 +434,16 @@ static void lex_directive(LexFrame *f) {
                 int line_before = f->line;
                 lex_push_frame(copy, copy, "", line_before);
                 lex_frames[lex_nframes - 1].bol = true;
-                /* algorithm/numeric/iterator preludes use std::swap/move */
-                if (!strcmp(hdr, "algorithm") && !macro_find("__CF_PRELUDE_UTILITY")) {
-                    char *ucopy = strdup(cf_prelude_utility);
-                    lex_push_frame(ucopy, ucopy, "", line_before);
-                    lex_frames[lex_nframes - 1].bol = true;
-                }
             }
             break;
+        }
+        /* <algorithm>/<vector>/<string> transitively provide std::swap
+         * and std::move in libstdc++; mirror that with <utility> */
+        if ((!strcmp(hdr, "algorithm") || !strcmp(hdr, "vector") ||
+             !strcmp(hdr, "string")) && !macro_find("__CF_PRELUDE_UTILITY")) {
+            char *ucopy = strdup(cf_prelude_utility);
+            lex_push_frame(ucopy, ucopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
         }
     } else if (!strcmp(word, "define")) {
         frame_skip_spaces_inline(f);
@@ -937,12 +996,16 @@ bool cpp_lex_at_eof(void) {
     return lex_nframes == 0;
 }
 
-void cpp_lex_init(const char *source) {
+void cpp_lex_init(const char *source, const char *path) {
     for (int i = 0; i < lex_nmacros; i++) free(lex_macros[i].repl);
     lex_nmacros = 0;
     lex_nconds = 0;
     while (lex_nframes > 0) lex_pop_frame();
-    lex_push_frame(source, NULL, "", 1);
+    {
+        char dir[1024];
+        lex_path_dir(path, dir, sizeof(dir));
+        lex_push_frame_dir(source, NULL, "", 1, dir);
+    }
     lex_frames[0].bol = true;
     macro_set("__cplusplus", "201703L", 0, NULL, false, false);
     macro_set("__STDC__", "1", 0, NULL, false, false);

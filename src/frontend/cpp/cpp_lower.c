@@ -2179,15 +2179,27 @@ static void vec_push_back(uint16_t addr, const CppType *elem, CppValue *val, int
 static void vec_copy_assign(uint16_t dst_addr, uint16_t src_addr,
                             const CppType *elem, int line) {
     uint16_t sz = vec_load_size(src_addr);
-    uint16_t aws[1] = {vec_load_data(dst_addr, elem)};
-    CppType ats[1];
-    ats[0] = cpp_type_scalar(TY_VOID);
-    ats[0].ptr = 1;
-    emit_extern_call("free", aws, ats, 1, line);
+    uint32_t done_all = cf_new_label(line);
+    uint16_t selfeq = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, dst_addr, src_addr, 0);
+    node(OP_BRNZ, 0, 0, selfeq, WIRE_NONE, (int32_t)done_all);
+    /* reuse the existing buffer when capacity suffices (keeps raw
+     * iterators into it valid, like libstdc++ copy assignment) */
+    uint16_t fits = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HS,
+                         vec_load_cap(dst_addr), sz, 0);
+    uint32_t have_cap = cf_new_label(line);
+    node(OP_BRNZ, 0, 0, fits, WIRE_NONE, (int32_t)have_cap);
+    {
+        uint16_t aws[1] = {vec_load_data(dst_addr, elem)};
+        CppType ats[1];
+        ats[0] = cpp_type_scalar(TY_VOID);
+        ats[0].ptr = 1;
+        emit_extern_call("free", ats[0].ptr ? aws : aws, ats, 1, line);
+    }
     vec_set_data(dst_addr, elem, const_int(0));
     vec_set_size(dst_addr, const_int(0));
     vec_set_cap(dst_addr, const_int(0));
     vec_reserve(dst_addr, elem, sz, line);
+    emit_label(have_cap);
     uint16_t nz = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, sz, const_int(0), 0);
     uint32_t done = cf_new_label(line);
     node(OP_BRZ, 0, 0, nz, WIRE_NONE, (int32_t)done);
@@ -2199,6 +2211,7 @@ static void vec_copy_assign(uint16_t dst_addr, uint16_t src_addr,
     emit_extern_call("memcpy", maws, mats, 3, line);
     emit_label(done);
     vec_set_size(dst_addr, sz);
+    emit_label(done_all);
 }
 
 static void vec_resize(uint16_t addr, const CppType *elem, uint16_t nwire,
@@ -3439,6 +3452,21 @@ static CppType subst_type(const CppType *t, const Subst *sb) {
         }
     }
     return r;
+}
+
+
+CppType cpp_subst_template_type(CppType t, int tmpl_idx, CppType *args, int64_t *vals, int nargs) {
+    const CppTemplate *tmpl = &TU->templates[tmpl_idx];
+    Subst sb;
+    memset(&sb, 0, sizeof(sb));
+    sb.tmpl = tmpl;
+    for (int i = 0; i < nargs && i < tmpl->nparams; i++) {
+        sb.types[i] = args[i];
+        sb.vals[i] = vals[i];
+        sb.has_type[i] = !tmpl->param_is_value[i];
+        sb.has_val[i] = tmpl->param_is_value[i];
+    }
+    return subst_type(&t, &sb);
 }
 
 static int subst_struct_id(int sid, const Subst *sb, int line) {
@@ -6692,7 +6720,7 @@ void cpp_compile_pipeline(const char *source, const char *path) {
     if (path) g_cf.diagnostic_file = path;
     cf_micro_diag_set_source("cpp", path, source);
     cpp_arena_reset();
-    cpp_lex_init(source);
+    cpp_lex_init(source, path);
     CppTU tu;
     TU = &tu; /* parse-time template instantiation uses the lowerer's TU */
     cpp_parse_tu(path, &tu);
