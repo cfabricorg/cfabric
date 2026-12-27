@@ -699,6 +699,7 @@ static CppExpr *parse_primary(void) {
         CppExpr *inner = parse_expr(true);
         expr_paren_depth--;
         expect(TOP_RPAREN, "')' in expression");
+        if (inner) inner->parenthesized = true;
         return inner;
     }
     if (t->kind == TOP_LBRACE) {
@@ -4395,6 +4396,7 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     int nlong = 0;
     bool shorts = false, ints = false, chars = false, floats = false, doubles = false;
     bool want_complex = false;
+    bool decl_const = false, decl_volatile = false;
     for (;;) {
         if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
             skip_attribute_spec();
@@ -4405,7 +4407,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         const char *w = cur()->text;
         if (!strcmp(w, "const") || !strcmp(w, "volatile") || !strcmp(w, "constexpr") ||
             !strcmp(w, "mutable") || !strcmp(w, "register")) {
-            if (!strcmp(w, "const")) t.is_const = 1;
+            if (!strcmp(w, "const")) { t.is_const = 1; decl_const = true; }
+            if (!strcmp(w, "volatile")) { t.is_volatile = 1; decl_volatile = true; }
             advance();
             seen = true;
             continue;
@@ -5193,6 +5196,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
         /* plain void stays TY_VOID unless contradicted above */
         if (t.base == TY_VOID && (ints || chars)) t.base = TY_I32;
     }
+    if (decl_const) t.is_const = 1;
+    if (decl_volatile) t.is_volatile = 1;
     if (want_complex && t.struct_id < 0 && t.base != TY_VOID) {
         CppType et = t;
         et.ptr = 0;
@@ -6422,7 +6427,7 @@ void cpp_mangle_function(const CppFunction *fn, char *out, size_t cap) {
 }
 
 void cpp_mangle_global(const CppGlobal *g, char *out, size_t cap) {
-    if (g->struct_id >= 0 && !g->is_static) {
+    if (g->struct_id >= 0) {
         CppStruct *st = &P->structs[g->struct_id];
         out[0] = '\0';
         strncat(out, "_ZN", cap - strlen(out) - 1);

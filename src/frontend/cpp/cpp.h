@@ -186,6 +186,7 @@ struct CppExpr {
     int64_t extra;        /* array length for new[] */
     CppType probe_type;   /* memoized noemit-probe type (see probe_expr_type) */
     bool probe_cached;
+    bool parenthesized;   /* came from ( expr ): not an id-expression */
     /* lambda definition (CE_LAMBDA) */
     CppLambdaCapture *lam_caps;
     int nlam_caps;

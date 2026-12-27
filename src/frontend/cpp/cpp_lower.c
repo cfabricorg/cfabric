@@ -8361,6 +8361,7 @@ static CppValue lower_call(CppExpr *e) {
                     } else if (aa->kind == CE_CALL) {
                         xvalue = true; /* prvalue tuple temporary */
                     }
+                    if (pv.type.is_const && !ft.is_ref) ft.is_const = 1;
                     if (xvalue && !ft.is_ref) { ft.is_ref = 1; ft.ref_kind = 2; }
                     else if (!xvalue && pv.type.is_const && !ft.is_ref) {
                         ft.is_const = 1;
@@ -11551,6 +11552,20 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
                     if (q[0] == ':' && q[1] == ':') last = q + 2;
                 for (int i = 0; i < TU->nfn; i++)
                     if (!strcmp(TU->fns[i].name, last)) { tf = &TU->fns[i]; break; }
+                if (!tf) {
+                    /* lambda variable: operator() of its closure struct */
+                    CppVar *lv = var_lookup_scoped(rce->name);
+                    if (lv && lv->type.struct_id >= 0) {
+                        CppStruct *ls = &TU->structs[lv->type.struct_id];
+                        for (int i = 0; i < ls->nmethods; i++) {
+                            CppFunction *mf = &TU->fns[ls->method_ids[i]];
+                            if (!strcmp(mf->name, "operator()")) { tf = mf; break; }
+                        }
+                    }
+                }
+                /* the callee's own return type if already resolved */
+                if (!tf && v.type.struct_id < 0 && !v.type.is_auto)
+                    rt = v.type;
             } else if (rce->kind == CE_MEMBER) {
                 int saved2 = noemit;
                 noemit++;
@@ -11585,13 +11600,29 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
                 }
             }
         }
+        {
+            /* decltype(id-expression) is the entity's declared type;
+             * a parenthesized id-expression is an lvalue instead */
+            CppExpr *de = t.dt_expr;
+            if (de->kind == CE_IDENT || de->kind == CE_SCOPE_IDENT) {
+                CppVar *dv = var_lookup_scoped(de->name);
+                if (dv) {
+                    rt = dv->type;
+                    if (de->parenthesized && !rt.is_ref && !t.is_ref) {
+                        rt.is_ref = 1;
+                        rt.ref_kind = 1;
+                    }
+                }
+            }
+        }
+        rt = narrow_literal_type(rt, t.dt_expr);
         rt.dt_expr = NULL;
         rt.is_decltype_auto = false;
         rt.ptr += t.ptr;
         if (t.is_ref) { rt.is_ref = 1; rt.ref_kind = t.ref_kind; }
         else if (v.lvalue && !rt.is_ref) { rt.is_ref = 1; rt.ref_kind = 1; }
-        rt.is_const = t.is_const;
-        rt.is_volatile = t.is_volatile;
+        rt.is_const = t.is_const || rt.is_const;
+        rt.is_volatile = t.is_volatile || rt.is_volatile;
         return rt;
     }
     if (t.is_decltype_auto && init_hint) {
@@ -11600,6 +11631,17 @@ static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line) {
         CppValue v = lower_expr(init_hint);
         noemit = saved;
         CppType rt = v.type;
+        if (init_hint->kind == CE_IDENT || init_hint->kind == CE_SCOPE_IDENT) {
+            CppVar *dv = var_lookup_scoped(init_hint->name);
+            if (dv) {
+                rt = dv->type;
+                if (init_hint->parenthesized && !rt.is_ref && !t.is_ref) {
+                    rt.is_ref = 1;
+                    rt.ref_kind = 1;
+                }
+            }
+        }
+        rt = narrow_literal_type(rt, init_hint);
         rt.dt_expr = NULL;
         rt.is_decltype_auto = false;
         rt.is_auto = false;
@@ -12900,7 +12942,7 @@ static void lower_function(CppFunction *fn) {
                 noemit++;
                 CppValue pv = lower_expr(rex);
                 noemit = saved_noemit6;
-                resolved = pv.type;
+                resolved = narrow_literal_type(pv.type, rex);
                 if (pv.lvalue) { resolved.is_ref = 1; resolved.ref_kind = 1; }
             }
         } else {
