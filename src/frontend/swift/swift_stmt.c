@@ -1974,6 +1974,12 @@ static void sw_do_catch(SwiftParser *p, int line) {
             SwVal error = {.type = type, .n = 1, .w = {status}};
             sw_add_local(p, "error", type, error, line);
         }
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "where")) {
+            sw_next(&p->lex);
+            uint16_t test = sw_bool_wire(p, sw_expr(p, 1), "catch where", line);
+            sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, next);
+            typed = 1;
+        }
         int catch_exits = sw_function_block(p, 0);
         p->var_count = handler.first;
         if (handler.reached && !catch_exits) {

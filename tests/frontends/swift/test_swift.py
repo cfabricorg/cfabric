@@ -11004,6 +11004,25 @@ print(Substring().isEmpty)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_catch_where():
+    source = r"""struct Failure: Error { let code: Int }
+func run(_ code: Int) throws -> Int {
+    do { throw Failure(code: code) }
+    catch let error as Failure where error.code == 1 { return 11 }
+    catch let error as Failure where error.code == 2 { return 22 }
+}
+print(try! run(1))
+print(try! run(2))
+print((try? run(3)) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "11\n22\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14514,6 +14533,7 @@ def run_fast_tier(s2_cases):
     check_callback_transform()
     check_lazy_reverse_prefix()
     check_substring_cursor()
+    check_catch_where()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
