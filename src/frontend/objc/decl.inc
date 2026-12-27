@@ -44,6 +44,7 @@ static char objc_decl_type(void) {
     case TY_VOID: return 'v';
     case TY_I64: return 'q';
     case TY_U64: return 'Q';
+    case TY_U8: return 'B';
     case TY_I32: return 'i';
     case TY_U32: return 'I';
     case TY_F64: return 'd';

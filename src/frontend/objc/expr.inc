@@ -91,6 +91,13 @@ static ExprVal objc_expression(void) {
             expect_tok(TOK_RPAREN, "')' after selector");
             return objc_lookup("sel_registerName", selector);
         }
+        if (tok_is_ident_eq(cur_tok(), CF_STR_LIT("protocol"))) {
+            cf_token_pos++;
+            expect_tok(TOK_LPAREN, "'(' after @protocol");
+            objc_identifier(cls, sizeof(cls));
+            expect_tok(TOK_RPAREN, "')' after protocol name");
+            return objc_lookup("objc_getProtocol", cls);
+        }
         if (peek_kind() == TOK_LBRACK) return objc_array();
         if (peek_kind() != TOK_STR) cf_die(cur_line(), "expected string, array or @selector");
         strcpy(cls, "NSString");

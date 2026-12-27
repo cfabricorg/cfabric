@@ -5,7 +5,8 @@
 typedef struct {
     char name[64], parent[64];
     struct { char name[64], encoding, ownership; bool property, readonly; unsigned type, end; } fields[64];
-    unsigned nfield;
+    unsigned nfield, nproto;
+    char protocols[16][64];
     bool implemented;
 } ObjClass;
 typedef struct {
@@ -172,6 +173,7 @@ static void oc_install(unsigned index) {
 }
 
 #include "properties.inc"
+#include "protocols.inc"
 
 static unsigned oc_implementation(unsigned i) {
     ObjClass *cls = NULL;
@@ -196,6 +198,8 @@ static unsigned oc_implementation(unsigned i) {
                 cls->fields[k].name, 1u << shift, shift, enc);
     }
     for (unsigned j = first; j < oc_nmethod; j++) oc_install(j);
+    for (unsigned j = 0; j < cls->nproto; j++)
+        oc_emit("if (!class_addProtocol(c,objc_getProtocol(\"%s\"))) abort();", cls->protocols[j]);
     oc_emit("objc_registerClassPair(c);");
     for (unsigned k = 0; k < cls->nfield; k++)
         oc_emit("__cf_offset_%s_%u = ivar_getOffset(class_getInstanceVariable(c, \"%s\"));",
@@ -208,13 +212,28 @@ static void objc_expand_classes(void) {
     oc_end = g_cf.tok_count;
     bool needed = false;
     for (unsigned i = 0; i < oc_end; i++)
-        if (oc_at(i, "implementation") || oc_at(i, "property")) needed = true;
+        if (oc_at(i, "implementation") || oc_at(i, "property") || oc_at(i, "protocol")) needed = true;
     if (!needed) return;
-    oc_nclass = oc_nmethod = 0;
+    oc_nclass = oc_nmethod = oc_nproto = 0;
+    oc_line = 1;
+    oc_emit("extern void *objc_getProtocol(const char *); extern void *objc_allocateProtocol(const char *);"
+            "extern void objc_registerProtocol(void *); extern int class_addProtocol(void *, void *);"
+            "extern void protocol_addProtocol(void *,void *);"
+            "extern void protocol_addMethodDescription(void *,void *,const char *,int,int);"
+            "extern void *sel_registerName(const char *);");
     unsigned depth = 0;
     bool prelude = false;
     for (unsigned i = 0; i < oc_end;) {
         oc_line = g_cf.tokens[i].line;
+        if (oc_at(i, "protocol") && oc_kind(i+2) != TOK_LPAREN) {
+            i = oc_protocol(i+2);
+            continue;
+        }
+        if (oc_is(i, "id") && oc_kind(i+1) == TOK_LT) {
+            oc_copy(i, i+1);
+            i = oc_close(i+1, TOK_LT, TOK_GT) + 1;
+            continue;
+        }
         if (oc_at(i, "interface")) {
             if (oc_nclass == 128) cf_die(oc_line, "too many Objective-C classes");
             ObjClass *c = &oc_classes[oc_nclass++];
@@ -226,7 +245,7 @@ static void objc_expand_classes(void) {
                 next += 2;
             }
             oc_copy(i, next);
-            i = next;
+            i = oc_adoption(c, next);
             if (oc_kind(i) == TOK_LBRACE) {
                 unsigned end = oc_close(i, TOK_LBRACE, TOK_RBRACE);
                 for (i++; i < end; i++) {
@@ -247,7 +266,7 @@ static void objc_expand_classes(void) {
         }
         if (oc_at(i, "implementation")) {
             if (!prelude) {
-                oc_emit("extern Class objc_getClass(const char *); extern SEL sel_registerName(const char *);"
+                oc_emit("extern Class objc_getClass(const char *);"
                         "extern Class object_getClass(id); extern Class objc_allocateClassPair(Class,const char *,unsigned long);"
                         "extern void objc_registerClassPair(Class); extern int class_addMethod(Class,SEL,void *,const char *);"
                         "extern int class_addIvar(Class,const char *,unsigned long,unsigned char,const char *);"
@@ -267,6 +286,7 @@ static void objc_expand_classes(void) {
         i++;
     }
     oc_emit("static void __cf_register_classes(void) { static int done; if (done) return; done = 1;");
+    for (unsigned j = 0; j < oc_nproto; j++) oc_emit("__cf_protocol_init_%s();", oc_protocols[j]);
     for (unsigned j = 0; j < oc_nclass; j++)
         if (oc_classes[j].implemented) oc_emit("__cf_register_%s();", oc_classes[j].name);
     oc_emit("}");
