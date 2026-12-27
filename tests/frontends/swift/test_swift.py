@@ -10033,6 +10033,26 @@ if let pattern = try? NSRegularExpression(pattern: "abc$") {
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_optional_enum_context():
+    source = r"""enum State { case blocked }
+enum Other { case blocked }
+func state(_ n: Int) -> State? {
+    switch n {
+    case 1: .blocked
+    default: .none
+    }
+}
+print(state(1) != nil)
+print(state(2) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13493,6 +13513,7 @@ def run_fast_tier(s2_cases):
     check_early_init()
     check_map_string_init()
     check_regex_presence()
+    check_optional_enum_context()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

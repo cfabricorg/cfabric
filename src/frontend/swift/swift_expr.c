@@ -2842,8 +2842,13 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
             }
         }
     }
-    if (sw_is_enum(p, type) && sw_accept_sym(p, ".")) {
-        SwEnum *en = &p->enums[p->types[type].ref];
+    if (sw_is_enum(p, target) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, ".")) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        if (target != type && (!strcmp(look.t.text, "none") || !strcmp(look.t.text, "some")))
+            return sw_expr_expected(p, 1, type);
+        p->lex = look;
+        SwEnum *en = &p->enums[p->types[target].ref];
         SwToken member = p->lex.t;
         if (member.kind != SW_ID) sw_die(member.line, "expected enum case");
         sw_next(&p->lex);
