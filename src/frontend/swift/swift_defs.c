@@ -66,8 +66,9 @@ void sw_parse_proto_list(SwiftParser *p, int *protos, int *nproto,
             derived = 1;
         }
         if (!strcmp(pname, "CaseIterable")) {
-            if (!en) sw_die(pline, "CaseIterable synthesis requires an enum");
-            en->case_iterable = derived = 1;
+            if (!en && strcmp(kind, "struct")) sw_die(pline, "CaseIterable requires a struct or enum");
+            if (en) en->case_iterable = 1;
+            derived = 1;
         } else if (en && sw_encoding_protocol(pname)) en->codable = 1;
         else if (en && !strcmp(pname, "Equatable")) en->equatable = 1;
         else if (en && !strcmp(pname, "Hashable")) en->hashable = en->equatable = derived = 1;
@@ -2557,6 +2558,13 @@ void sw_resolve_protocols(SwiftParser *p) {
         sw_expand_protocols(p, sd->protos, &sd->nproto, 1, NULL);
         for (int j = 0; j < sd->nproto; j++) {
             const char *name = p->protocols[sd->protos[j]].name;
+            if (!strcmp(name, "CaseIterable")) {
+                SwStaticLet *cases = sw_static_let(p, sd->type_id, "allCases");
+                if (!cases || cases->task_local || cases->type < 0 ||
+                    p->types[cases->type].kind != SW_T_VALUE_ARRAY ||
+                    p->types[cases->type].inner != sd->type_id)
+                    sw_die(sd->decl_line, "CaseIterable struct requires static allCases of type [Self]");
+            }
             if (!strcmp(name, "Comparable")) {
                 if (!sd->less_core) sw_die(sd->decl_line, "Comparable requires static func <");
                 sd->equatable = 1;

@@ -2870,6 +2870,21 @@ print(await a.read(), await b.read(), await c.read(), x)
     r = compiler("--lang=swift", "-e", "actor A { init(x: Int) { self.init(x: x) } }")
     assert r.returncode != 0 and "designated initializer" in r.stderr, r.stderr
 
+def check_explicit_cases():
+    source = r"""struct Metric: Hashable, CaseIterable {
+    let name: String
+    static let speed = Metric(name: "speed")
+    static let time = Metric(name: "time")
+    static let allCases = [time, speed]
+}
+for metric in Metric.allCases { print(metric.name) }
+print(Metric.allCases.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "time\nspeed\n2\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", "struct Bad: CaseIterable { static let allCases = [1] }")
+    assert r.returncode != 0 and "requires static allCases" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5934,6 +5949,7 @@ def run_fast_tier(s2_cases):
     check_distant_dates()
     check_dynamic_member()
     check_actor_delegation()
+    check_explicit_cases()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
