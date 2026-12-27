@@ -2388,11 +2388,14 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
         if (n == SW_MAX_ARRAY)
             sw_die(line, "array literal exceeds the %d-element limit",
                    SW_MAX_ARRAY);
-        SwVal item = context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY &&
+        SwVal item = context >= 0 && p->types[context].kind == SW_T_ANY ? sw_typed_expr(p, context) :
+                     context >= 0 && p->types[context].kind == SW_T_VALUE_ARRAY &&
                      (p->types[p->types[context].inner].kind == SW_T_VALUE_ARRAY ||
                       sw_is_struct(p, p->types[context].inner) || sw_is_enum(p, p->types[context].inner))
             ? sw_typed_expr(p, p->types[context].inner) : sw_expr(p, 1);
         if (!n && sw_accept_sym(p, ":")) {
+            if (context >= 0 && p->types[context].kind == SW_T_ANY)
+                context = sw_dict_type(p, SW_TYPE_STRING, context, line);
             int expected = context >= 0 && p->types[context].kind == SW_T_DICT ? p->types[context].inner : -1;
             SwVal value = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
             int type = context >= 0 && p->types[context].kind == SW_T_DICT ?
@@ -2414,6 +2417,8 @@ static SwVal sw_array_literal(SwiftParser *p, int context) {
             dict.lv_var = NULL;
             return dict;
         }
+        if (context >= 0 && p->types[context].kind == SW_T_ANY)
+            item = sw_convert(p, item, context, line);
         if (context >= 0 && (p->types[context].kind == SW_T_VALUE_ARRAY ||
                              p->types[context].kind == SW_T_SET))
             item = sw_convert(p, item, p->types[context].inner, line);
@@ -3102,6 +3107,9 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
         p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
     if (type >= 0 && p->types[type].kind == SW_T_SET && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[")) return sw_contextual_literal(p, type);
+    if (type >= 0 && p->types[type].kind == SW_T_ANY && p->lex.t.kind == SW_SYM &&
+        !strcmp(p->lex.t.text, "[") && !sw_transformed_literal(p->lex))
+        return sw_contextual_literal(p, type);
     if (type >= 0 && sw_any_payload(p, type) && p->lex.t.kind == SW_SYM &&
         !strcmp(p->lex.t.text, "[") && (p->types[type].kind == SW_T_VALUE_ARRAY ||
                                         p->types[type].kind == SW_T_DICT))
