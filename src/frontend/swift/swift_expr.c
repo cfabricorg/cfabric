@@ -3091,6 +3091,35 @@ static int sw_collection_constructor(SwLexer look) {
     return look.t.kind == SW_SYM && !strcmp(look.t.text, ")");
 }
 
+/* In [.a, .b].contains(x), x supplies the missing element type.
+ * Inspect names only so the argument still evaluates after the literal. */
+static int sw_membership_context(SwiftParser *p) {
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return -1;
+    look = sw_after_delimiters(p->lex, "[", "]");
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return -1;
+    sw_next(&look);
+    if (look.t.kind != SW_ID || strcmp(look.t.text, "contains")) return -1;
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, "(")) return -1;
+    sw_next(&look);
+    if (look.t.kind != SW_ID) return -1;
+    SwVar *var = sw_find_var(p, look.t.text);
+    int type = var ? var->type : -1;
+    if (!var) {
+        SwVar *self = sw_find_var(p, "self");
+        if (!self || !sw_is_struct(p, self->type)) return -1;
+        SwStruct *sd = &p->structs[p->types[self->type].ref];
+        int fi = sw_struct_field_index(sd, look.t.text);
+        if (fi < 0) return -1;
+        type = sd->fields[fi].type;
+    }
+    sw_next(&look);
+    if (look.t.kind != SW_SYM || strcmp(look.t.text, ")")) return -1;
+    return sw_is_enum(p, type) || sw_is_struct(p, type) ? sw_array_type(p, type, look.t.line) : -1;
+}
+
 static int sw_transformed_literal(SwLexer look) {
     look = sw_after_delimiters(look, "[", "]");
     if (look.t.kind != SW_SYM || strcmp(look.t.text, ".")) return 0;
@@ -3185,6 +3214,12 @@ SwVal sw_typed_expr(SwiftParser *p, int type) {
             return value;
         }
         if (look.t.kind == SW_ID) {
+            SwStaticLet *item = sw_static_let(p, target, look.t.text);
+            if (item) {
+                p->lex = look;
+                sw_next(&p->lex);
+                return sw_static_value(p, item, look.t.line);
+            }
             char owner[48], qualified[SW_FUNCTION_NAME_SIZE];
             sw_type_display(p, target, owner, sizeof(owner));
             sw_static_name(qualified, sizeof(qualified), owner, &look.t);
@@ -3646,7 +3681,7 @@ SwVal sw_primary(SwiftParser *p) {
                            .n = 2, .w = {sw_const(0), sw_const(0)}};
             return sw_convert(p, empty, type, line);
         }
-        return sw_array_literal(p, -1);
+        return sw_array_literal(p, sw_membership_context(p));
     }
     if (tok.kind == SW_SYM && strcmp(tok.text, "(") == 0) {
         sw_next(&p->lex);
