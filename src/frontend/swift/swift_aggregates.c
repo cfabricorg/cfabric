@@ -1892,7 +1892,7 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
     }
-    int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
+    int path = parens && (op == SW_FILTER || op == SW_MAP || op == SW_FLAT_MAP || op == SW_COMPACT_MAP) && sw_accept_sym(p, "\\");
     if (!path) sw_expect_sym(p, "{");
     char name[48] = "$0";
     SwType source = p->types[input.type];
@@ -1935,6 +1935,10 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         base = sw_new_slot(p->core);
         sw_write_slot(count, sw_const(0));
         sw_write_slot(base, sw_const(0));
+        if (op == SW_FLAT_MAP) {
+            result = sw_new_slot(p->core);
+            sw_write_slot(result, sw_const(0));
+        }
     }
     uint32_t loop = cf_new_label(line), done = cf_new_label(line);
     uint32_t next = cf_new_label(line), store = cf_new_label(line);
@@ -2076,17 +2080,47 @@ static SwVal sw_transform_loop(SwiftParser *p, SwVal input, SwTransform op, int 
         }
         *first = p->lex;
     }
-    int type = dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
-    if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
-    value = sw_copy_aggregate_field(p, value, value.type, line);
-    uint16_t n = sw_read_slot(count);
-    sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
-    sw_write_slot(base, sw_field_arena_alloc_words(p, first ? sw_const(value.n) : sw_element_offset(input.w[1], value.n), line));
-    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, store);
-    uint16_t dest = sw_array_elem_addr(p, sw_read_slot(base), sw_element_offset(n, value.n), line);
-    for (int j = 0; j < value.n; j++)
-        sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, value.w[j], j*8);
-    sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    int type;
+    if (op == SW_FLAT_MAP) {
+        type = value.type;
+        if (type < 0 || (!sw_is_array(p, type) && p->types[type].kind != SW_T_VALUE_ARRAY))
+            sw_die(line, "flatMap requires an array result");
+        if (sw_is_array(p, type)) type = sw_array_type(p, SW_TYPE_INT, line);
+        int width = sw_is_array(p, type) ? 1 : sw_type_nvals(p, p->types[type].inner);
+        sw_node(OP_BRZ, 0, 0, value.w[1], WIRE_NONE, WIRE_NONE, next);
+        uint16_t n = sw_read_slot(count), capacity = sw_read_slot(result);
+        uint16_t total = sw_node(OP_ADD, FLAG_PURE, 0, n, value.w[1], WIRE_NONE, 0);
+        uint16_t fits = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LS, total, capacity, WIRE_NONE, 0);
+        sw_node(OP_BRNZ, 0, 0, fits, WIRE_NONE, WIRE_NONE, store);
+        /* Grow geometrically, copying the populated prefix only on growth. */
+        uint16_t doubled = sw_node(OP_ADD, FLAG_PURE, 0, capacity, capacity, WIRE_NONE, 0);
+        uint16_t larger = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, total, doubled, WIRE_NONE, 0);
+        uint16_t size = sw_node(OP_MUX, FLAG_PURE, 0, total, doubled, larger, 0);
+        uint16_t buf = sw_field_arena_alloc_words(p, sw_element_offset(size, width), line);
+        uint32_t empty = cf_new_label(line);
+        sw_node(OP_BRZ, 0, 0, n, WIRE_NONE, WIRE_NONE, empty);
+        sw_array_copy_dynamic(p, buf, sw_read_slot(base), sw_element_offset(n, width), line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, empty);
+        sw_write_slot(base, buf);
+        sw_write_slot(result, size);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, store);
+        if (sw_managed_type(p, type)) sw_retain_value(p, value, line);
+        uint16_t dest = sw_array_elem_addr(p, sw_read_slot(base), sw_element_offset(n, width), line);
+        sw_array_copy_dynamic(p, dest, value.w[0], sw_element_offset(value.w[1], width), line);
+        sw_write_slot(count, total);
+    } else {
+        type = dict && op == SW_FILTER ? input.type : sw_array_type(p, value.type, line);
+        if (sw_managed_type(p, value.type)) sw_retain_value(p, value, line);
+        value = sw_copy_aggregate_field(p, value, value.type, line);
+        uint16_t n = sw_read_slot(count);
+        sw_node(OP_BRNZ, 0, 0, n, WIRE_NONE, WIRE_NONE, store);
+        sw_write_slot(base, sw_field_arena_alloc_words(p, first ? sw_const(value.n) : sw_element_offset(input.w[1], value.n), line));
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, store);
+        uint16_t dest = sw_array_elem_addr(p, sw_read_slot(base), sw_element_offset(n, value.n), line);
+        for (int j = 0; j < value.n; j++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), dest, WIRE_NONE, value.w[j], j*8);
+        sw_write_slot(count, sw_node(OP_ADD, FLAG_PURE, 0, n, sw_const(1), WIRE_NONE, 0));
+    }
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, next);
     sw_release_locals(p, saved, line);
     p->var_count = saved;
@@ -2111,6 +2145,10 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
 SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
     if (!strcmp(field, "lazy")) {
         sw_expect_sym(p, ".");
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "flatMap")) {
+            sw_next(&p->lex);
+            return sw_array_transform(p, input, SW_FLAT_MAP, line);
+        }
         sw_expect_word(p, "compactMap");
         if (p->lazy_count == SW_MAX_FUNCS) sw_die(line, "too many lazy transforms");
         int site = p->lazy_count++;

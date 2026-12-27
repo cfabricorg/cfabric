@@ -2971,6 +2971,7 @@ static int sw_array_operation(const char *name, SwTransform *op) {
     else if (!strcmp(name, "firstIndex")) *op = SW_FIRST_INDEX;
     else if (!strcmp(name, "lastIndex")) *op = SW_LAST_INDEX;
     else if (!strcmp(name, "map")) *op = SW_MAP;
+    else if (!strcmp(name, "flatMap")) *op = SW_FLAT_MAP;
     else if (!strcmp(name, "compactMap")) *op = SW_COMPACT_MAP;
     else return 0;
     return 1;

@@ -8847,6 +8847,22 @@ print("[\(part)]")
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_array_flatmap():
+    source = r"""struct Row { let names: [String] }
+let rows = [Row(names: []), Row(names: ["ab"]), Row(names: ["cd", "ef"]), Row(names: ["gh"])]
+let names = rows.lazy.flatMap(\.names).filter { $0 != "cd" }.map { $0 }
+print(names.joined(separator: ","))
+let nums = [1,2].flatMap { x in [x, x + 1] }
+print(nums[3])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "ab,ef,gh\n3\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -12241,6 +12257,7 @@ def run_fast_tier(s2_cases):
     check_foundation_range()
     check_string_partial()
     check_interpolate_slice()
+    check_array_flatmap()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
