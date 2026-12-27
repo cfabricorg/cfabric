@@ -5401,13 +5401,15 @@ static int kernel_gen_images(const char *srcdir) {
 /* ---- template-batch TU compilation ----------------------------------
  * Groups stale C TUs by flag signature (all flags except -D defines),
  * then runs one cfabric --batch-template worker per group: the worker
- * lexes+synths the forced-include prefix once and forks per TU.
+ * lexes+synths (Pass A) the forced-include prefix plus, for stage 2c
+ * groups, their shared leading-include header once, then forks per TU.
  * Groups run concurrently up to `jobs`; any TU whose output is missing
  * afterwards falls back to the regular per-TU pool (which skips fresh
  * outputs).  Disabled with CFPKG_BATCH_TEMPLATE=0. */
 typedef struct {
     TU **tus;
     size_t n, cap;
+    const char *prefix; /* shared leading-include header (stage 2c), borrowed */
 } TGroup;
 
 static int tu_same_signature(TU *a, TU *b) {
@@ -5430,14 +5432,255 @@ static int tu_is_fresh(const char *srcdir, TU *tu, time_t autoconf_mtime) {
            obj_st.st_mtime >= src_st.st_mtime &&
            obj_st.st_mtime >= autoconf_mtime;
 }
+/* ---- stage 2c: common leading-include prefix ---------------------------
+ * TUs whose first statement is a #include of the same guarded header
+ * (nothing before it but blank lines/comments) share that header's
+ * whole expansion as a template prefix: the batch worker receives it
+ * via --batch-template-include, and the child's own expansion of the
+ * include collapses to nothing via the include guard.  Anything less
+ * than certain (preceding defines, unguarded/shadowed header, header
+ * not found through the TU's -I dirs) yields no prefix. */
+static char *headjoin(const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    int slash = la > 0 && a[la - 1] != '/';
+    char *r = (char *)malloc(la + (size_t)slash + lb + 1);
+    if (!r) exit(1);
+    memcpy(r, a, la);
+    if (slash) r[la++] = '/';
+    memcpy(r + la, b, lb + 1);
+    return r;
+}
+static char *read_head(const char *path, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *buf = (char *)malloc(cap + 1);
+    if (!buf) exit(1);
+    size_t n = fread(buf, 1, cap, f);
+    fclose(f);
+    buf[n] = '\0';
+    return buf;
+}
+/* Replace comment text with spaces (newlines kept).  String literals
+ * are not tracked: we only inspect leading lines, where a string can
+ * only appear on a line that disqualifies the TU/header anyway. */
+static void strip_comments(char *text) {
+    size_t i = 0;
+    while (text[i]) {
+        if (text[i] == '/' && text[i + 1] == '*') {
+            text[i] = text[i + 1] = ' ';
+            i += 2;
+            while (text[i] && !(text[i] == '*' && text[i + 1] == '/')) {
+                if (text[i] != '\n') text[i] = ' ';
+                i++;
+            }
+            if (text[i]) { text[i] = text[i + 1] = ' '; i += 2; }
+        } else if (text[i] == '/' && text[i + 1] == '/') {
+            while (text[i] && text[i] != '\n') text[i++] = ' ';
+        } else {
+            i++;
+        }
+    }
+}
+static const char *skip_blank(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+    return p;
+}
+static int parse_ident(const char **pp, char *out, size_t outsz) {
+    const char *p = *pp;
+    if (!(*p == '_' || (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z'))) return 0;
+    size_t n = 0;
+    while (*p == '_' || (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+           (*p >= '0' && *p <= '9')) {
+        if (n + 1 < outsz) out[n++] = *p;
+        p++;
+    }
+    out[n] = '\0';
+    *pp = p;
+    return 1;
+}
+/* First non-blank line of comment-stripped text, trimmed; NULL if none. */
+static const char *first_line(const char *text) {
+    const char *p = text;
+    while (*p) {
+        const char *q = skip_blank(p);
+        if (*q != '\n' && *q != '\0') return q;
+        p = strchr(p, '\n');
+        if (!p) return NULL;
+        p++;
+    }
+    return NULL;
+}
+static int header_is_guarded(const char *fs_path) {
+    char *text = read_head(fs_path, 65536);
+    if (!text) return 0;
+    strip_comments(text);
+    int guarded = 0;
+    const char *line = first_line(text);
+    if (line) {
+        char guard[128];
+        guard[0] = '\0';
+        const char *p = line;
+        if (!strncmp(p, "#pragma", 7)) {
+            const char *q = skip_blank(p + 7);
+            guarded = !strncmp(q, "once", 4);
+        } else if (!strncmp(p, "#ifndef", 7)) {
+            p = skip_blank(p + 7);
+            if (parse_ident(&p, guard, sizeof(guard))) {
+                const char *nl = strchr(line, '\n');
+                const char *q = nl ? nl + 1 : line + strlen(line);
+                for (int i = 0; i < 10 && *q; i++) {
+                    const char *r = skip_blank(q);
+                    const char *eol = strchr(q, '\n');
+                    if (*r == '\n' || !*r) { /* blank */ }
+                    else if (!strncmp(r, "#define", 7)) {
+                        r = skip_blank(r + 7);
+                        char idbuf[128];
+                        guarded = parse_ident(&r, idbuf, sizeof(idbuf)) &&
+                                  !strcmp(idbuf, guard);
+                        break;
+                    } else break;
+                    if (!eol) break;
+                    q = eol + 1;
+                }
+            }
+        } else if (!strncmp(p, "#if", 3) && (p[3] == ' ' || p[3] == '\t' || p[3] == '!')) {
+            p = skip_blank(p + 3);
+            if (*p == '!') {
+                p = skip_blank(p + 1);
+                if (!strncmp(p, "defined", 7)) {
+                    p += 7;
+                    int paren = *p == '(';
+                    if (paren) p++;
+                    p = skip_blank(p);
+                    if (parse_ident(&p, guard, sizeof(guard))) {
+                        const char *nl = strchr(line, '\n');
+                        const char *q = nl ? nl + 1 : line + strlen(line);
+                        for (int i = 0; i < 10 && *q; i++) {
+                            const char *r = skip_blank(q);
+                            const char *eol = strchr(q, '\n');
+                            if (*r == '\n' || !*r) { /* blank */ }
+                            else if (!strncmp(r, "#define", 7)) {
+                                r = skip_blank(r + 7);
+                                char idbuf[128];
+                                guarded = parse_ident(&r, idbuf, sizeof(idbuf)) &&
+                                          !strcmp(idbuf, guard);
+                                break;
+                            } else break;
+                            if (!eol) break;
+                            q = eol + 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    free(text);
+    return guarded;
+}
+/* The TU's leading include header (srcdir-relative path) when the TU
+ * starts with #include (only blanks/comments before it) and the header
+ * resolves through the TU's own search path to a guarded file. */
+static char *tu_leading_include(const char *srcdir, TU *tu) {
+    char *srcpath = headjoin(srcdir, tu->src);
+    char *text = read_head(srcpath, 16384);
+    free(srcpath);
+    if (!text) return NULL;
+    strip_comments(text);
+    const char *line = first_line(text);
+    if (!line || line[0] != '#') { free(text); return NULL; }
+    const char *p = skip_blank(line + 1);
+    if (strncmp(p, "include", 7)) { free(text); return NULL; }
+    p = skip_blank(p + 7);
+    int quoted = 0;
+    char hdr[512];
+    size_t hn = 0;
+    if (*p == '<') { p++; }
+    else if (*p == '"') { quoted = 1; p++; }
+    else { free(text); return NULL; }
+    char close = quoted ? '"' : '>';
+    while (*p && *p != close && *p != '\n') {
+        if (hn + 1 < sizeof(hdr)) hdr[hn++] = *p;
+        p++;
+    }
+    hdr[hn] = '\0';
+    /* Only trailing blanks may follow on the line. */
+    p = skip_blank(p + (*p == close));
+    if (*p != '\n' && *p != '\0') { free(text); return NULL; }
+    free(text);
+    char *result = NULL;
+    int decided = 0;
+    for (int pass = 0; pass < 2 && !decided; pass++) {
+        /* pass 0: TU directory (quoted only); pass 1: -I dirs in order */
+        if (pass == 0 && !quoted) continue;
+        char **dirs = NULL;
+        size_t ndirs = 0, dcap = 0;
+        if (pass == 0) {
+            const char *slash = strrchr(tu->src, '/');
+            dirs = (char **)malloc(sizeof(char *));
+            if (!dirs) exit(1);
+            if (slash)
+                dirs[0] = (char *)malloc((size_t)(slash - tu->src) + 1);
+            else
+                dirs[0] = (char *)malloc(2);
+            if (!dirs[0]) exit(1);
+            if (slash) { memcpy(dirs[0], tu->src, (size_t)(slash - tu->src)); dirs[0][slash - tu->src] = '\0'; }
+            else dirs[0][0] = '\0';
+            ndirs = 1;
+        } else {
+            for (int f = 0; f < tu->nflags; f++) {
+                const char *fl = tu->flags[f];
+                const char *d = NULL;
+                if (!strncmp(fl, "-I", 2) && fl[2]) d = fl + 2;
+                else if (!strcmp(fl, "-I") && f + 1 < tu->nflags) d = tu->flags[++f];
+                if (!d) continue;
+                if (ndirs == dcap) {
+                    dcap = dcap ? dcap * 2 : 8;
+                    dirs = (char **)realloc(dirs, dcap * sizeof(char *));
+                    if (!dirs) exit(1);
+                }
+                dirs[ndirs++] = (char *)d;
+            }
+        }
+        for (size_t di = 0; di < ndirs && !decided; di++) {
+            char *cand = dirs[di][0] ? headjoin(dirs[di], hdr) : xstrdup(hdr);
+            char *fs = cand[0] == '/' ? xstrdup(cand) : headjoin(srcdir, cand);
+            struct stat st;
+            if (stat(fs, &st) == 0 && S_ISREG(st.st_mode)) {
+                decided = 1;
+                if (header_is_guarded(fs)) {
+                    const char *rel = cand;
+                    size_t sl = strlen(srcdir);
+                    if (cand[0] == '/' && !strncmp(cand, srcdir, sl) && cand[sl] == '/')
+                        rel = cand + sl + 1;
+                    else if (!strncmp(rel, "./", 2))
+                        rel += 2;
+                    result = xstrdup(rel);
+                }
+            }
+            free(cand);
+            free(fs);
+        }
+        if (pass == 0) free(dirs[0]);
+        free(dirs);
+    }
+    return result;
+}
+static int prefix_eq(const char *a, const char *b) {
+    if (!a || !b) return a == b;
+    return !strcmp(a, b);
+}
+
 /* Returns number of TUs compiled by template workers (outputs present). */
 static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
                                   int jobs, time_t autoconf_mtime) {
-    /* Opt-in: measured roughly neutral with forced-prefix sharing only
-     * (see docs); enable with CFPKG_BATCH_TEMPLATE=1. */
+    /* Default on since stage 2c (common leading-include prefix
+     * sharing): measured -j1 compile-tus 49.4s -> 44.1s and -j32 wall
+     * 9.12s -> 8.84s with objects byte-identical to per-TU compiles.
+     * Set CFPKG_BATCH_TEMPLATE=0 to force the regular per-TU pool. */
     const char *gate = getenv("CFPKG_BATCH_TEMPLATE");
-    if (!gate || strcmp(gate, "1")) return 0;
+    if (gate && !strcmp(gate, "0")) return 0;
     TU **stale = NULL;
+    char **prefixes = NULL;
     size_t nstale = 0, stale_cap = 0;
     for (size_t i = 0; i < g_tu_count; i++) {
         if (tu_is_fresh(srcdir, &g_tus[i], autoconf_mtime)) continue;
@@ -5449,12 +5692,17 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
         stale[nstale++] = &g_tus[i];
     }
     if (nstale < 3) { free(stale); return 0; }
+    prefixes = (char **)calloc(nstale, sizeof(char *));
+    if (!prefixes) exit(1);
+    for (size_t i = 0; i < nstale; i++)
+        prefixes[i] = tu_leading_include(srcdir, stale[i]);
     TGroup *groups = NULL;
     size_t ngroups = 0, groups_cap = 0;
     for (size_t i = 0; i < nstale; i++) {
         size_t g;
         for (g = 0; g < ngroups; g++)
-            if (tu_same_signature(groups[g].tus[0], stale[i])) break;
+            if (groups[g].n && prefix_eq(groups[g].prefix, prefixes[i]) &&
+                tu_same_signature(groups[g].tus[0], stale[i])) break;
         if (g == ngroups) {
             if (ngroups == groups_cap) {
                 groups_cap = groups_cap ? groups_cap * 2 : 16;
@@ -5462,6 +5710,7 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
                 if (!groups) exit(1);
             }
             memset(&groups[g], 0, sizeof(groups[g]));
+            groups[g].prefix = prefixes[i];
             ngroups++;
         }
         TGroup *gr = &groups[g];
@@ -5472,7 +5721,41 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
         }
         gr->tus[gr->n++] = stale[i];
     }
+    /* Prefix groups too small to amortize a template build merge into
+     * the signature-only group (if any) for plain template sharing. */
+    for (size_t g = 0; g < ngroups; g++) {
+        if (!groups[g].prefix || groups[g].n >= 3) continue;
+        size_t h;
+        for (h = 0; h < ngroups; h++)
+            if (h != g && groups[h].n && !groups[h].prefix &&
+                tu_same_signature(groups[h].tus[0], groups[g].tus[0])) break;
+        if (h == ngroups) {
+            if (ngroups == groups_cap) {
+                groups_cap = groups_cap ? groups_cap * 2 : 16;
+                groups = (TGroup *)realloc(groups, groups_cap * sizeof(*groups));
+                if (!groups) exit(1);
+            }
+            memset(&groups[h], 0, sizeof(groups[h]));
+            ngroups++;
+        }
+        for (size_t k = 0; k < groups[g].n; k++) {
+            if (groups[h].n == groups[h].cap) {
+                groups[h].cap = groups[h].cap ? groups[h].cap * 2 : 16;
+                groups[h].tus = (TU **)realloc(groups[h].tus, groups[h].cap * sizeof(TU *));
+                if (!groups[h].tus) exit(1);
+            }
+            groups[h].tus[groups[h].n++] = groups[g].tus[k];
+        }
+        groups[g].n = 0;
+    }
     free(stale);
+    if (getenv("CFPKG_KERNEL_DEBUG")) {
+        size_t with_prefix = 0, prefix_groups = 0;
+        for (size_t g = 0; g < ngroups; g++)
+            if (groups[g].prefix) { prefix_groups++; with_prefix += groups[g].n; }
+        fprintf(stderr, "cfpkg kernel: template groups %zu, prefix groups %zu covering %zu TUs\n",
+                ngroups, prefix_groups, with_prefix);
+    }
     char dotdir[CFPKG_PATH_MAX];
     if ((size_t)snprintf(dotdir, sizeof(dotdir), "%s/.cfbatch", srcdir) >= sizeof(dotdir)) goto out;
     mkdir(dotdir, 0777);
@@ -5489,8 +5772,9 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
     {
         TGroup *chunks = NULL;
         size_t nchunks = 0, chunks_cap = 0;
-        int target = jobs * 2;
-        if (target < 1) target = 1;
+        /* At -j1 one chunk per group: each extra chunk pays a full
+         * template build for no parallelism gain. */
+        int target = jobs > 1 ? jobs * 2 : 1;
         for (size_t g = 0; g < ngroups; g++) {
             TGroup *gr = &groups[g];
             if (gr->n < 3) continue;
@@ -5508,6 +5792,7 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
                 memcpy(chunks[nchunks].tus, gr->tus + off, cn * sizeof(TU *));
                 chunks[nchunks].n = cn;
                 chunks[nchunks].cap = cn;
+                chunks[nchunks].prefix = gr->prefix;
                 nchunks++;
             }
         }
@@ -5559,6 +5844,10 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
                         targv[ta++] = gr->tus[0]->flags[f];
                 }
                 if (has_kernel_define) targv[ta++] = "-D__KERNEL__";
+                if (gr->prefix) {
+                    targv[ta++] = "--batch-template-include";
+                    targv[ta++] = (char *)gr->prefix;
+                }
                 targv[ta++] = "-c";
                 targv[ta++] = "-o";
                 targv[ta++] = dummy_o;
@@ -5610,6 +5899,8 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
         free(running);
         for (size_t g = 0; g < ngroups; g++) free(groups[g].tus);
         free(groups);
+        for (size_t i = 0; i < nstale; i++) free(prefixes[i]);
+        free(prefixes);
         if (done_tus)
             fprintf(stderr, "cfpkg kernel: template batch compiled %zu TUs\n", done_tus);
         return done_tus;
@@ -5617,6 +5908,10 @@ static size_t run_template_groups(const char *srcdir, const char *cfabric_path,
 out:
     for (size_t g = 0; g < ngroups; g++) free(groups[g].tus);
     free(groups);
+    if (prefixes) {
+        for (size_t i = 0; i < nstale; i++) free(prefixes[i]);
+        free(prefixes);
+    }
     return 0;
 }
 

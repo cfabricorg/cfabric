@@ -163,11 +163,13 @@ static int compile_c_impl(const char *src, bool generated_source, bool check_ove
     return cf_codegen(t0, t_lex, t_synth);
 }
 
-/* Template-batch parent: lex + synth only (no codegen), leaving the
- * registries/object-IR/token state for forked children to inherit. */
+/* Template-batch parent: lex + Pass A only (no codegen, no Pass B),
+ * leaving the registries/token state for forked children to inherit;
+ * each child computes Pass B over template+TU bodies exactly as a
+ * standalone compile would. */
 int cf_synth_only_pipeline(const char *src) {
     cf_lex_and_preprocess(src, true);
-    cf_synth_program(false, false);
+    cf_synth_program_decls_only();
     return 0;
 }
 

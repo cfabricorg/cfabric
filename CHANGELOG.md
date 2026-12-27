@@ -717,6 +717,21 @@ All notable changes to CFabric are recorded here. The format follows
   long-standing intermittent console warning, misattributed to
   a compiler miscompile/timing race. Fixed to words[6]/words[7]
   with an nw>=8 check; boots now print the /init marker 3/3.
+- **Template batch stage 2c (general prefix sharing, default on)**:
+  cfpkg groups TUs by flag signature plus their common leading
+  `#include` (clean top-of-file, guarded header resolved via the
+  TU's `-I` path; 182 groups / 449 TUs in the bootable config) and
+  passes it as `cfabric --batch-template-include <hdr>`; the
+  parent lexes it after the forced includes (Pass A only via the
+  new `cf_synth_program_decls_only`), the child's re-include
+  collapses via the guard, and the extra line does not count in
+  forced-line padding so TU `__LINE__` matches fresh compiles.
+  Children redo Pass B over template+TU bodies (retention now
+  recomputed from cleared `reachable` marks), keeping objects
+  byte-identical: 758/758 (minus timestamp objects) vs per-TU
+  compiles, boots clean both modes. `-j1` compile-tus
+  49.40s -> 44.12s, `-j32` wall 9.12s -> 8.84s (user CPU
+  70.7s -> 64.0s). `CFPKG_BATCH_TEMPLATE=0` opts out.
 - **Template batch mode (stage 2b, opt-in)**: `cfabric
   --batch-template` lexes+synths the forced-include prefix
   once, snapshots lexer state, then forks per TU from stdin

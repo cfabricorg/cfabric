@@ -2711,6 +2711,10 @@ static CF_NOINLINE void find_object_bodies(void) {
     uint32_t count = 0;
     memset(s_object_by_core, 0xff, MAX_CORES * sizeof(*s_object_by_core));
     memset(s_callsite_count, 0, sizeof(s_callsite_count));
+    /* Retention is recomputed over all bodies present (a batch-template
+     * child inherits template bodies whose reachable was set by the
+     * parent's scan; in a fresh compile registration left it false). */
+    for (uint32_t i = 0; i < s_func_body_count; i++) s_func_bodies[i].reachable = false;
     for (uint32_t i = 0; i < s_func_body_count; i++) {
         FuncBodyInfo *body = &s_func_bodies[i];
         s_object_by_core[body->core_id] = (uint16_t)i;
@@ -4990,6 +4994,13 @@ static void fs_asm_emit_body(int core_id) {
     }
 }
 
+/* Template-batch parent: run Pass A (register template decls/bodies)
+ * only, leaving Pass B side effects (retention, prune, callsite counts,
+ * param consts, object IR) for each forked child to compute fresh over
+ * template+TU bodies.  This keeps child synth decisions identical to a
+ * standalone compile even when the template prefix is large. */
+static bool s_pass_a_only;
+
 static void synth_program_pass(bool check_overflow, bool generated_source) {
     s_par_site_count = 0;
     s_par_reports_used = 0;
@@ -5296,6 +5307,8 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
         g_cf.data_used = var->data_off + (var->byte_size ? var->byte_size : 1);
     }
 
+    if (s_pass_a_only) return;
+
     /* Synthesize the runtime the program actually calls. Must run before Pass B
      * (expression synthesis resolves the call to a core) and before undefined
      * declarations are turned into externs (these cores are defined). */
@@ -5327,9 +5340,11 @@ static void synth_program_pass(bool check_overflow, bool generated_source) {
 #if defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
     if (batch_object && cf_arm64_object_source_jobs()) parallel_source = synth_object_source_spans();
 #endif
+    /* Batch-template children synthesize template bodies too: the parent
+     * ran Pass A only, so (like a fresh compile) retention, prune and
+     * synth-inline state are all computed here over template+TU bodies. */
     if (!parallel_source)
-        synth_body_range(g_cf.batch_child ? g_cf.batch_body_start : 0,
-                         s_func_body_count, compact_object, batch_object);
+        synth_body_range(0, s_func_body_count, compact_object, batch_object);
 
     /* Invalidate constant-parameter records for cores whose address is
      * taken anywhere (indirect calls could pass anything) or that are
@@ -5584,6 +5599,12 @@ static void synth_with_dependence_checks(bool check_overflow, bool generated_sou
 void cf_synth_program(bool check_overflow, bool generated_source) {
     synth_with_dependence_checks(check_overflow, generated_source);
     if (g_cf.explain_parallel) par_print_reports();
+}
+
+void cf_synth_program_decls_only(void) {
+    s_pass_a_only = true;
+    synth_program_pass(false, false);
+    s_pass_a_only = false;
 }
 
 #ifdef CF_EMBED

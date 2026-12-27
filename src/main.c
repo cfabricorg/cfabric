@@ -3970,6 +3970,13 @@ static int run_cli(int argc, char **argv) {
     const char *depfile_target = NULL;  /* -Wp,-MT,<target> */
     const char *forced_includes[16];    /* -include/-imacros files, prepended to the source */
     unsigned forced_include_count = 0;
+    /* --batch-template-include files: extra template-prefix headers
+     * (stage 2c common-leading-include sharing).  Prepended like forced
+     * includes for the template parent, but NOT counted in
+     * batch_forced_lines: a fresh compile has no such lines, so TU
+     * __LINE__ values must not shift. */
+    const char *batch_extra_includes[16];
+    unsigned batch_extra_include_count = 0;
     bool batch_template = false;        /* --batch-template: synth prefix, fork per TU */
     bool  dependency_scan = false;
     bool  parse_only = false;
@@ -4122,6 +4129,19 @@ static int run_cli(int argc, char **argv) {
          * -mcmodel=kernel objects are non-PIC relocatables the kernel
          * linker script places at its fixed virtual address. */
         if (strcmp(a, "--batch-template") == 0) { batch_template = true; continue; }
+        if (strcmp(a, "--batch-template-include") == 0) {
+            if (i + 1 >= argc) cf_die(0, "%s requires a file argument", a);
+            if (batch_extra_include_count >= sizeof(batch_extra_includes) / sizeof(batch_extra_includes[0]))
+                cf_die(0, "too many --batch-template-include files");
+            batch_extra_includes[batch_extra_include_count++] = argv[++i];
+            continue;
+        }
+        if (!strncmp(a, "--batch-template-include=", 25) && a[25]) {
+            if (batch_extra_include_count >= sizeof(batch_extra_includes) / sizeof(batch_extra_includes[0]))
+                cf_die(0, "too many --batch-template-include files");
+            batch_extra_includes[batch_extra_include_count++] = a + 25;
+            continue;
+        }
         if (strcmp(a, "-nostdinc") == 0) { g_cf.no_stdinc = true; continue; }
         if (strcmp(a, "-funsigned-char") == 0) { g_cf.char_signedness = 1; continue; }
         if (strcmp(a, "-fsigned-char") == 0) { g_cf.char_signedness = -1; continue; }
@@ -5613,18 +5633,27 @@ static int run_cli(int argc, char **argv) {
             return 1;
         }
     }
-    if (forced_include_count && source && lang == CF_LANG_C) {
+    if ((forced_include_count || batch_extra_include_count) && source && lang == CF_LANG_C) {
         /* -include <file>: GCC processes the file first, exactly as if
-         * #include "<file>" led the source. */
+         * #include "<file>" led the source.  Batch-template extra prefix
+         * includes (stage 2c) follow the forced ones for the template
+         * parent only. */
         size_t cap = strlen(source) + 1;
         for (unsigned i = 0; i < forced_include_count; i++)
             cap += strlen(forced_includes[i]) + 16;
+        for (unsigned i = 0; i < batch_extra_include_count; i++)
+            cap += strlen(batch_extra_includes[i]) + 16;
         char *joined = malloc(cap);
         if (!joined) cf_die(0, "out of memory");
         joined[0] = '\0';
         for (unsigned i = 0; i < forced_include_count; i++) {
             strcat(joined, "#include \"");
             strcat(joined, forced_includes[i]);
+            strcat(joined, "\"\n");
+        }
+        for (unsigned i = 0; i < batch_extra_include_count; i++) {
+            strcat(joined, "#include \"");
+            strcat(joined, batch_extra_includes[i]);
             strcat(joined, "\"\n");
         }
         strcat(joined, source);

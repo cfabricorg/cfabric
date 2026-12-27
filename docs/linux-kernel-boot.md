@@ -520,19 +520,44 @@ offset with template func-bodies intact -- so synth-inlining
 of header inlines and registration order match fresh compiles.
 Verified: 588/588 comparable objects byte-identical in a
 654-TU template run (66 harness-flag failures also fail
-single-mode). cfpkg wires this behind
+single-mode). cfpkg originally wired this behind
 `CFPKG_BATCH_TEMPLATE=1` (groups by non-`-D` flag signature,
 split into ~2x`-j` chunks, missing outputs fall back to the
-per-TU pool). Measured effect is roughly neutral, however:
+per-TU pool). Measured effect was roughly neutral, however:
 only the forced prefix is shared (a few ms/TU), so `-j1`
 compile-tus went 48.95s -> 49.60s with template builds and
 chunking overheads included, and `-j32` wall was unchanged
-(9.36s vs 9.1s, less total CPU). It is therefore opt-in and
-off by default. The remaining step (stage 2c) is general
-prefix snapshots -- sharing all common headers, not just the
-forced prefix -- which needs synth to snapshot/restore
-registries at header boundaries; the token-append machinery
-above is the foundation for it. AA
+(9.36s vs 9.1s, less total CPU).
+
+Stage 2c has landed on top: general prefix sharing via the
+common *leading include*.  cfpkg detects TUs that start with a
+single `#include` (only blanks/comments before it) of a header
+that resolves through the TU's own `-I` path to a guarded file
+(`#ifndef` guard or `#pragma once`), groups by flag signature
+plus that header (182 prefix groups covering 449 TUs in the
+bootable config), and passes it to the worker as
+`--batch-template-include <hdr>`: the parent lexes it into the
+template prefix (after the forced includes), the child's own
+expansion of the include collapses via the guard, and the extra
+line is *not* counted in the child's forced-line padding, so
+TU `__LINE__` values match a fresh compile.  Two cfabric fixes
+made this sound: the template parent now runs Pass A only
+(`cf_synth_program_decls_only`), leaving Pass-B side effects
+(retention/prune/callsite counts/param consts/object IR) for
+each child to compute fresh over template+TU bodies, and
+`find_object_bodies` clears `fb->reachable` at entry (a no-op
+for fresh compiles; inherited template bodies otherwise kept
+the parent's retention marks).  Children synthesize bodies
+from range 0 again -- lex+Pass-A of the prefix is the saving,
+Pass B is intentionally redone for identity.  Verified:
+758 objects byte-identical to per-TU compiles (only the two
+timestamp objects differ), boots clean in both modes.
+Measured: `-j1` compile-tus 49.40s -> 44.12s, `-j32` wall
+9.12s -> 8.84s (user CPU 70.7s -> 64.0s).  Template batch is
+now on by default (`CFPKG_BATCH_TEMPLATE=0` opts out);
+second/third leading-include sharing was measured to cover
+too few TUs (~100 in subgroups >=4) to generalize further.
+A
 preprocessed-include cache (per-file pp text + macro-delta replay,
 consulted-set agreement, on-disk) was implemented and reverted:
 exact-state entries almost never re-hit across TUs because entry
