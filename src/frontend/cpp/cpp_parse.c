@@ -1928,6 +1928,8 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
         int line = cur()->line;
         (void)line;
         advance();
+        while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+            skip_attribute_spec();
         CppExpr *pending_e = NULL;
         if (accept(TOP_ASSIGN)) {
             CppExpr *e = parse_assign_expr();
@@ -1939,6 +1941,8 @@ static int parse_enum_body(const char *tag, bool scoped_enum) {
                 pending_e = e;
             }
         }
+        while (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+            skip_attribute_spec();
         if (tag && tag[0]) {
             char full[768];
             snprintf(full, sizeof(full), "%s::%s", tag, name);
@@ -5465,7 +5469,7 @@ static void parse_aggregate_members(int sidx) {
         }
         if (is_ident("using")) {
             advance(); /* using */
-            {
+            for (;;) {
                 char qname[256] = "";
                 if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
                 while (cur()->kind == TOP_IDENT) {
@@ -5639,6 +5643,7 @@ static void parse_aggregate_members(int sidx) {
                         }
                     }
                 }
+                if (!accept(TOP_COMMA)) break;
             }
             expect(TOP_SEMI, "';' after using declaration");
             continue;
@@ -9827,13 +9832,18 @@ static CppStmt *parse_stmt(void) {
                 s->kind = CS_EMPTY;
                 return s;
             }
-            if (accept(TOP_COLONCOLON)) strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
-            while (cur()->kind == TOP_IDENT) {
-                if (s->using_qname[0] && strcmp(s->using_qname, "::"))
-                    strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
-                strncat(s->using_qname, cur()->text, sizeof(s->using_qname) - strlen(s->using_qname) - 1);
-                advance();
-                if (!accept(TOP_COLONCOLON)) break;
+            for (;;) {
+                if (accept(TOP_COLONCOLON)) strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+                while (cur()->kind == TOP_IDENT) {
+                    if (s->using_qname[0] && strcmp(s->using_qname, "::") &&
+                        s->using_qname[strlen(s->using_qname) - 1] != ',')
+                        strncat(s->using_qname, "::", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+                    strncat(s->using_qname, cur()->text, sizeof(s->using_qname) - strlen(s->using_qname) - 1);
+                    advance();
+                    if (!accept(TOP_COLONCOLON)) break;
+                }
+                if (!accept(TOP_COMMA)) break;
+                strncat(s->using_qname, ",", sizeof(s->using_qname) - strlen(s->using_qname) - 1);
             }
             expect(TOP_SEMI, "';' after using directive/declaration");
             return s;
@@ -11567,7 +11577,7 @@ static void parse_tu_items(bool in_block) {
                 expect(TOP_SEMI, "';' after using alias");
                 continue;
             }
-            {
+            for (;;) {
                 char qname[256] = "";
                 if (accept(TOP_COLONCOLON)) strncat(qname, "::", sizeof(qname) - strlen(qname) - 1);
                 while (cur()->kind == TOP_IDENT) {
@@ -11576,7 +11586,6 @@ static void parse_tu_items(bool in_block) {
                     advance();
                     if (!accept(TOP_COLONCOLON)) break;
                 }
-                expect(TOP_SEMI, "';' after using declaration");
                 const char *qq = qname;
                 if (qq[0] == ':' && qq[1] == ':') qq += 2;
                 const char *last = qq;
@@ -11595,8 +11604,10 @@ static void parse_tu_items(bool in_block) {
                         using_record(P->parse_cur_ns, qname, false);
                     }
                 }
-                continue;
+                if (!accept(TOP_COMMA)) break;
             }
+            expect(TOP_SEMI, "';' after using declaration");
+            continue;
         }
         if (is_ident("static_assert") || is_ident("_Static_assert")) {
             advance();

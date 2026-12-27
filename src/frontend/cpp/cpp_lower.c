@@ -1284,12 +1284,50 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
     return var_lookup_exact(full);
 }
 
+/* For a qualified name Ns::x, find a namespace-scope using-declaration
+ * recorded in Ns whose final segment is x (using A::x; inside Ns). */
+static const CppUsing *find_ns_using_alias(const char *qname) {
+    const char *last = qname;
+    for (const char *q = qname; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    if (last == qname) return NULL;
+    char prefix[192];
+    size_t plen = (size_t)(last - qname) - 2;
+    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+    memcpy(prefix, qname, plen);
+    prefix[plen] = '\0';
+    int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
+    if (pns <= 0) return NULL;
+    for (int u = 0; u < TU->nusing; u++) {
+        if (TU->usings[u].in_ns != pns || TU->usings[u].is_namespace) continue;
+        const char *ul = TU->usings[u].qname;
+        for (const char *q = ul; *q; q++)
+            if (q[0] == ':' && q[1] == ':') ul = q + 2;
+        if (!strcmp(ul, last)) return &TU->usings[u];
+    }
+    return NULL;
+}
+
 static CppVar *var_lookup_scoped(const char *name) {
     if (name[0] == ':' && name[1] == ':') return var_lookup_exact(name + 2);
     if (strstr(name, "::")) {
         CppVar *v = var_lookup_exact(name);
         if (v) return v;
-        return var_lookup_template_static(name);
+        v = var_lookup_template_static(name);
+        if (v) return v;
+        {
+            static int depth9 = 0;
+            const CppUsing *au9 = find_ns_using_alias(name);
+            if (au9 && depth9 < 8) {
+                char tgt[256];
+                snprintf(tgt, sizeof(tgt), "%s", au9->qname);
+                depth9++;
+                v = var_lookup_scoped(tgt);
+                depth9--;
+                if (v) return v;
+            }
+        }
+        return NULL;
     }
     CppVar *v = var_lookup_exact(name);
     if (v) return v;
@@ -1355,6 +1393,18 @@ static int64_t const_lookup_scoped(const char *name, bool *found) {
         }
     }
     if (name[0] == ':' && name[1] == ':') name += 2;
+    if (strstr(name, "::")) {
+        static int cdepth9 = 0;
+        const CppUsing *au9 = find_ns_using_alias(name);
+        if (au9 && cdepth9 < 8) {
+            char tgt[256];
+            snprintf(tgt, sizeof(tgt), "%s", au9->qname);
+            cdepth9++;
+            int64_t rv9 = const_lookup_scoped(tgt, found);
+            cdepth9--;
+            if (*found) return rv9;
+        }
+    }
     if (!strstr(name, "::")) {
         for (int ns = cur_fn_ns; ns >= 0; ns = ns > 0 ? TU->namespaces[ns].parent : -1) {
             for (int i = 0; i < TU->nconst; i++)
@@ -14805,6 +14855,11 @@ static CppValue lower_call(CppExpr *e) {
             }
         }
     }
+    char alias_tgt9[256] = "";
+    {
+        const CppUsing *au9 = find_ns_using_alias(canon_full);
+        if (au9) snprintf(alias_tgt9, sizeof(alias_tgt9), "%s", au9->qname);
+    }
     int adl_ns[32];
     int nadl = 0;
     for (int i = 0; i < e->nargs; i++) collect_type_ns(&argt[i], adl_ns, &nadl, 32);
@@ -14824,6 +14879,7 @@ static CppValue lower_call(CppExpr *e) {
                 /* anonymous-namespace members are found as if in the parent */
                 if (!strcmp(fname, canon_full) ||
                     (canon_qname9[0] && !strcmp(fname, canon_qname9)) ||
+                    (alias_tgt9[0] && !strcmp(fname, alias_tgt9)) ||
                     (fn->is_static_member && alias_sid9 >= 0 &&
                      fn->this_struct == alias_sid9)) { any_strict = true; break; }
                 char alt[512];
@@ -14870,6 +14926,7 @@ static CppValue lower_call(CppExpr *e) {
             else snprintf(fname, sizeof(fname), "%s", fn->name);
             if (strcmp(fname, canon_full) &&
                 !(canon_qname9[0] && !strcmp(fname, canon_qname9)) &&
+                !(alias_tgt9[0] && !strcmp(fname, alias_tgt9)) &&
                 !(fn->is_static_member && alias_sid9 >= 0 &&
                   fn->this_struct == alias_sid9)) continue;
         } else if (any_strict) {
@@ -19277,32 +19334,42 @@ static void lower_stmt(CppStmt *s) {
         cpp_die(s->line, "'catch' outside a 'try' statement");
         return;
     case CS_USING: {
-        if (nactive_usings < 64) {
-            ActiveUsing *au = &active_usings[nactive_usings++];
-            au->is_namespace = s->using_is_namespace;
-            au->target_ns = cpp_ns_resolve(TU, s->using_qname, cur_fn_ns);
-            snprintf(au->qname, sizeof(au->qname), "%s", s->using_qname);
-            if (!s->using_is_namespace && au->target_ns >= 0) {
-                /* canonicalize a using-declaration target when it resolves
-                 * fully as a namespace path plus a final symbol segment */
-                const char *last = s->using_qname;
-                for (const char *q = last; *q; q++)
-                    if (q[0] == ':' && q[1] == ':') last = q + 2;
-                if (last != s->using_qname) {
-                    char prefix[192];
-                    size_t plen = (size_t)(last - s->using_qname) - 2;
-                    if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
-                    memcpy(prefix, s->using_qname + (s->using_qname[0] == ':' ? 2 : 0),
-                           plen - (s->using_qname[0] == ':' ? 2 : 0));
-                    prefix[plen - (s->using_qname[0] == ':' ? 2 : 0)] = '\0';
-                    int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
-                    if (pns >= 0) {
-                        char path[256];
-                        cpp_ns_path(TU, pns, path, sizeof(path), false);
-                        snprintf(au->qname, sizeof(au->qname), "%s::%s", path, last);
+        /* using_qname holds comma-separated targets for grouped
+         * using-declarations (using A::x, A::y;) */
+        char qbuf[256];
+        snprintf(qbuf, sizeof(qbuf), "%s", s->using_qname);
+        for (char *ent = qbuf; ent; ) {
+            char *comma = strchr(ent, ',');
+            if (comma) *comma = '\0';
+            if (nactive_usings < 64) {
+                ActiveUsing *au = &active_usings[nactive_usings++];
+                au->is_namespace = s->using_is_namespace;
+                au->target_ns = cpp_ns_resolve(TU, ent, cur_fn_ns);
+                snprintf(au->qname, sizeof(au->qname), "%s", ent);
+                if (!s->using_is_namespace && au->target_ns >= 0) {
+                    /* canonicalize a using-declaration target when it
+                     * resolves fully as a namespace path plus a final
+                     * symbol segment */
+                    const char *last = ent;
+                    for (const char *q = last; *q; q++)
+                        if (q[0] == ':' && q[1] == ':') last = q + 2;
+                    if (last != ent) {
+                        char prefix[192];
+                        size_t plen = (size_t)(last - ent) - 2;
+                        if (plen >= sizeof(prefix)) plen = sizeof(prefix) - 1;
+                        memcpy(prefix, ent + (ent[0] == ':' ? 2 : 0),
+                               plen - (ent[0] == ':' ? 2 : 0));
+                        prefix[plen - (ent[0] == ':' ? 2 : 0)] = '\0';
+                        int pns = cpp_ns_resolve(TU, prefix, cur_fn_ns);
+                        if (pns >= 0) {
+                            char path[256];
+                            cpp_ns_path(TU, pns, path, sizeof(path), false);
+                            snprintf(au->qname, sizeof(au->qname), "%s::%s", path, last);
+                        }
                     }
                 }
             }
+            ent = comma ? comma + 1 : NULL;
         }
         return;
     }
