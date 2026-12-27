@@ -3368,6 +3368,33 @@ SwVal sw_collect_reversed(SwiftParser *p, SwVal view, int line) {
     return (SwVal){.type = result, .n = 2, .w = {base, view.w[1]}};
 }
 
+/* Keep a separate owner even if the body replaces the original binding.
+ * The statement cleanup also covers propagation out of a throwing body. */
+static SwVal sw_extended_lifetime(SwiftParser *p, int line) {
+    sw_expect_sym(p, "(");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    if (sw_managed_type(p, input.type)) {
+        sw_retain_value(p, input, line);
+        sw_owned_result(p, input, line);
+    }
+    sw_expect_sym(p, "{");
+    if (sw_accept_sym(p, "}")) return sw_void_value();
+    unsigned saved = p->var_count;
+    SwLexer look = p->lex;
+    sw_next(&look);
+    if (p->lex.t.kind == SW_ID && !strcmp(look.t.text, "in")) {
+        sw_add_local(p, p->lex.t.text, input.type, input, line);
+        sw_next(&p->lex);
+        sw_next(&p->lex);
+    }
+    SwVal result = sw_transform_body(p, SW_TYPE_INVALID, input.type, 0, line);
+    sw_expect_sym(p, "}");
+    sw_release_locals(p, saved, line);
+    p->var_count = saved;
+    return result;
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -3596,6 +3623,8 @@ SwVal sw_primary(SwiftParser *p) {
         if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "<") &&
             sw_generic(p, tok.text) && !sw_find_var(p, tok.text))
             sw_die(tok.line, "explicit generic arguments are not in the S8a subset");
+        if (!strcmp(tok.text, "withExtendedLifetime") && !sw_func(p, tok.text) && !sw_find_var(p, tok.text))
+            return sw_extended_lifetime(p, line);
         if (cf_target_darwin() && !strcmp(tok.text, "withThrowingTaskGroup") && !sw_func(p, tok.text))
             return sw_deadline_group(p, line);
         if (cf_target_darwin() && !strcmp(tok.text, "Task") && !sw_find_var(p, "Task") &&

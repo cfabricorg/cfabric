@@ -11934,6 +11934,40 @@ print(Store.shared.pins["dir"]?["a"] == nil, Store.shared.pins["dir"]?["b"] ?? 0
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_extended_lifetime():
+    source = r"""final class Pin {
+    let n: Int
+    init(_ n: Int) { self.n = n }
+    deinit { print("released", n) }
+}
+func load() -> Int {
+    let pin = Pin(1)
+    defer { withExtendedLifetime(pin) {} }
+    return withExtendedLifetime(Pin(2)) { held in
+        let n = held.n
+        print("reading", n)
+        return n + pin.n
+    }
+}
+print(load())
+enum Problem: Error { case failed }
+func fail() throws -> Int { throw Problem.failed }
+func attempt() throws -> Int {
+    return try withExtendedLifetime(Pin(4)) {
+        let n = try fail()
+        return n
+    }
+}
+print((try? attempt()) == nil)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "reading 2\nreleased 2\nreleased 1\n3\nreleased 4\ntrue\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -15484,6 +15518,7 @@ def run_fast_tier(s2_cases):
     check_power_calls()
     check_return_callback()
     check_nested_dictionary_write()
+    check_extended_lifetime()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
