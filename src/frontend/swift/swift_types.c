@@ -1358,6 +1358,7 @@ int sw_parse_type(SwiftParser *p) {
             p->lex = look;
         }
     }
+    if (existential && t >= 0 && p->types[t].kind == SW_T_DECODER) existential = 0;
     if (existential && !sw_is_protocol(p, t))
         sw_die(line, "'any' requires a protocol type");
     if (existential) p->protocols[p->types[t].ref].existential_line = line;

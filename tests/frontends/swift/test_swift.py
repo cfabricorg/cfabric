@@ -4526,7 +4526,7 @@ func read(_ input: String) -> Int {
 print(read("42"), read("false"), read("12x"))
 struct Flag: Decodable {
     let enabled: Bool
-    init(from decoder: Decoder) throws {
+    init(from decoder: any Decoder) throws {
         self.enabled = try decoder.singleValueContainer().decode(Bool.self)
     }
 }
