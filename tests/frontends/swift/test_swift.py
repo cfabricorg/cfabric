@@ -11144,6 +11144,25 @@ print(modes.flatMap { [$0.key, $0.key] }.count)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_range_bounds():
+    source = r"""func last(_ a: [String]) -> Int {
+    guard let end = a.indices.last, end >= 0 else { return -1 }
+    return end
+}
+print(last([]))
+print(last(["a", "b"]))
+print((4...4).last ?? 0)
+print((2..<8).first ?? 0)
+print((2..<8).last(where: { $0 < 5 }) ?? 0)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "-1\n1\n4\n2\n4\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14661,6 +14680,7 @@ def run_fast_tier(s2_cases):
     check_split_trailing()
     check_dict_default_read()
     check_dict_compact()
+    check_range_bounds()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

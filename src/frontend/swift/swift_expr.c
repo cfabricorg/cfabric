@@ -5634,7 +5634,18 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         if (sw_is_range(p, v.type) && (!strcmp(field, "first") || !strcmp(field, "last"))) {
-            v = sw_array_transform(p, v, field[0] == 'l' ? SW_LAST_INDEX : SW_FIRST_INDEX, line);
+            int last = field[0] == 'l';
+            if (!strcmp(p->lex.t.text, "(") || !strcmp(p->lex.t.text, "{")) {
+                v = sw_array_transform(p, v, last ? SW_LAST_INDEX : SW_FIRST_INDEX, line);
+            } else {
+                SwType range = p->types[v.type];
+                if (range.ref != SW_TYPE_INT) sw_die(line, "expected an integer range");
+                uint16_t present = sw_compare(range.inner ? CC_LE : CC_LT, v.w[0], v.w[1]);
+                uint16_t bound = last ? v.w[1] : v.w[0];
+                if (last && !range.inner) bound = sw_node(OP_SUB, FLAG_PURE, 0, bound, present, WIRE_NONE, 0);
+                v = (SwVal){.type = sw_type_intern(p, SW_T_OPTIONAL, 0, SW_TYPE_INT), .n = 2,
+                            .w = {present, bound}};
+            }
             continue;
         }
         if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
