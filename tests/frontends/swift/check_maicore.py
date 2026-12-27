@@ -55,6 +55,24 @@ def compare_output(main, tmp, label):
     return outputs
 
 
+def compare_literal_parser(sources, tmp):
+    source = (sources / "LFMToolCallParser.swift").read_text()
+    start = source.index("  private struct LiteralParser")
+    end = source.index("    mutating func expect", start)
+    main = tmp / "main.swift"
+    main.write_text("import Foundation\n" + source[start:end] + r"""  }
+private var parser = LiteralParser(" \t\u{200B}é\u{2028}🚀\n")
+print(parser.consume("a"), parser.consume("é"), parser.isAtEnd)
+private var saved = parser
+print(parser.consume("🚀"), parser.isAtEnd, parser.consume("a"))
+print(saved.isAtEnd, saved.consume("🚀"), saved.isAtEnd)
+""")
+    reference, result = compare_output(main, tmp, "literal_parser")
+    if result != reference:
+        raise SystemExit(f"literal_parser mismatch: expected {reference!r}, got {result!r}")
+    print("LFM LiteralParser whitespace, token consumption and copied state matched swiftc", flush=True)
+
+
 def compare_transcript_pin(sources, tmp):
     source = (sources / "ChunkedChatStore.swift").read_text()
     start = source.index("private final class ChatTranscriptPin")
@@ -606,6 +624,7 @@ def main():
         compare_provider_policy(core, tmp)
         compare_history_changes(core, tmp)
         compare_transcript_pin(core, tmp)
+        compare_literal_parser(core, tmp)
         compare_fragments(core, tmp)
         compare_titles(core, tmp)
         compare_enums(core, tmp)
