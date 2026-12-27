@@ -277,6 +277,7 @@ typedef struct CppFunction {
     bool is_static_member;
     bool is_conversion;   /* operator T() */
     bool is_noexcept;     /* declared noexcept */
+    bool is_explicit_spec;/* explicit template specialization */
     bool is_lambda_op;    /* synthesized lambda operator() */
     CppLambdaCapture *lam_caps;
     int nlam_caps;

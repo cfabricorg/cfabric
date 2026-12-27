@@ -7953,6 +7953,7 @@ static void parse_tu_items(bool in_block) {
                     fn2->core = -1;
                     fn2->extern_id = -1;
                     fn2->tpl_template = tidx2;
+                    fn2->is_explicit_spec = true;
                     fn2->ntpl_args = tidx2 >= 0 ? P->templates[tidx2].nparams : nsargs;
                     for (int i = 0; i < nsargs && i < 8; i++) {
                         if (sisval[i]) {

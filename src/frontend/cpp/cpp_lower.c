@@ -10591,7 +10591,8 @@ static CppValue lower_call(CppExpr *e) {
                 memcpy(best_bound_val, bound_val, sizeof(bound_val));
             }
         }
-        if (best_tidx >= 0 && (!best || best_tscore == 0)) {
+        if (best_tidx >= 0 && !(best && best->is_explicit_spec) &&
+            (!best || best->is_tpl_prototype || best_tscore < best_score)) {
             int fidx = cpp_instantiate_function_template(best_tidx, best_bound,
                                                          best_bvals, best_lead);
             uint16_t w = invoke_free_exprs(&TU->fns[fidx], e->args, e->nargs, 0, false, e->line);
@@ -13610,8 +13611,7 @@ static void lower_one_decl(CppDeclarator *cd, int line) {
                     tuple_elementwise_init(addr, &type,
                                            iv.lvalue ? iv.addr : iv.wire, &iv.type, line);
                     converted = true;
-                } else if (type.struct_id >= 0 && iv.type.struct_id >= 0 &&
-                    iv.type.ptr == 0 &&
+                } else if (type.struct_id >= 0 && iv.type.ptr == 0 &&
                     (iv.type.struct_id != type.struct_id || src_lvalue)) {
                     /* converting ctor, or a user-declared copy/move ctor
                      * for same-type lvalue sources (prvalues keep the
