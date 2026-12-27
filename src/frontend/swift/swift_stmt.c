@@ -2284,7 +2284,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             }
             if (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "=")) {
                 sw_next(&p->lex);
-                SwVal value = sw_expr(p, 1);
+                SwType collection = p->types[lv.type];
+                int expected = collection.kind == SW_T_VALUE_ARRAY || collection.kind == SW_T_DICT ?
+                               collection.inner : SW_TYPE_INT;
+                SwVal value = sw_typed_expr(p, expected);
                 (void)sw_accept_sym(p, ";");
                 if (p->types[lv.type].kind == SW_T_DICT)
                     sw_dict_access(p, lv, index, &value, line);
