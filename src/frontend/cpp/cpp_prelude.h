@@ -536,6 +536,7 @@ static const char cf_prelude_memory[] =
     "  template <class U> default_delete(const default_delete<U[]> &) noexcept {}\n"
     "  void operator()(T *p) const { delete[] p; }\n"
     "};\n"
+    "template <class T> T *addressof(T &r) { return &r; }\n"
     "template <typename T> T *declare_reachable(T *p) { return p; }\n"
     "template <typename T> void declare_no_pointers(T *p, unsigned long n) { (void)p; (void)n; }\n"
     "template <typename T> void undeclare_no_pointers(T *p, unsigned long n) { (void)p; (void)n; }\n"
@@ -710,6 +711,7 @@ static const char cf_prelude_locale[] =
     "  template <class Facet> Facet &use_facet() const;\n"
     "};\n"
     "inline locale __cf_global_locale_instance;\n"
+    "template <class CharT> bool isblank(CharT c, const locale &) { return c == ' ' || c == '\t'; }\n"
     "struct mbstate_t { unsigned long long v_; };\n"
     "}\n"
     "#endif\n";
