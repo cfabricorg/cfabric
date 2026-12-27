@@ -1581,6 +1581,28 @@ static bool const_eval_local(CppExpr *e, int64_t *out) {
         *out = expr_noexcept(e->a) ? 1 : 0;
         return true;
     }
+    if (e->kind == CE_ALIGNOF || e->kind == CE_SIZEOF) {
+        CppType t;
+        if (!e->a) {
+            t = resolve_decltype_type(e->type, NULL, e->line);
+        } else if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT) {
+            if (!var_lookup_scoped(e->a->name)) return false;
+            int sn9 = noemit;
+            noemit++;
+            CppValue lv = lower_lvalue(e->a);
+            noemit = sn9;
+            t = lv.type;
+        } else {
+            return false;
+        }
+        if (t.ndims > 0) {
+            for (int i = 0; i < t.ndims; i++)
+                if (t.dims[i] < 0) t.dims[i] = 1;
+        }
+        *out = e->kind == CE_ALIGNOF ? (int64_t)cpp_type_align(&t)
+                                     : (int64_t)cpp_type_size(&t);
+        return true;
+    }
     if (e->kind == CE_TRAITVAL) {
         CppType at = resolve_decltype_type(e->type, NULL, e->line);
         if (!strcmp(e->name, "is_base_of")) {
@@ -15467,6 +15489,28 @@ static CppValue lower_call(CppExpr *e) {
         return wrap_call_result(best, w, e->line);
     }
     /* extern (C library) fallthrough */
+    if (!strcmp(plain, "operator delete") || !strcmp(plain, "operator delete[]") ||
+        !strcmp(plain, "operator new") || !strcmp(plain, "operator new[]")) {
+        /* no user-defined overload matched: default allocation via
+         * malloc/free (mirrors delete-expression lowering) */
+        bool is_del = plain[9] == 'd';
+        if (e->nargs >= 1) {
+            CppValue v0 = lower_expr(e->args[0]);
+            uint16_t wires[1] = {rvalue_of(v0)};
+            CppType types[1];
+            if (is_del) {
+                types[0] = cpp_type_scalar(TY_VOID);
+                types[0].ptr = 1;
+                emit_extern_call("free", wires, types, 1, e->line);
+                return make_value(const_int(0), cpp_type_scalar(TY_VOID));
+            }
+            types[0] = cpp_type_scalar(TY_U64);
+            uint16_t w9 = emit_extern_call("malloc", wires, types, 1, e->line);
+            CppType pt9 = cpp_type_scalar(TY_VOID);
+            pt9.ptr = 1;
+            return make_value(w9, pt9);
+        }
+    }
     {
         uint16_t wires[128];
         CppType types[128];
@@ -16401,7 +16445,7 @@ static bool expr_noexcept(CppExpr *e) {
     switch (e->kind) {
     case CE_INT: case CE_FLOAT: case CE_CHAR: case CE_STR:
     case CE_IDENT: case CE_SCOPE_IDENT: case CE_THIS:
-    case CE_SIZEOF: case CE_TYPEID:
+    case CE_SIZEOF: case CE_ALIGNOF: case CE_TYPEID:
         return true;
     case CE_NOEXCEPT:
         return true; /* evaluating noexcept itself cannot throw */
@@ -17880,6 +17924,26 @@ static CppValue lower_expr(CppExpr *e) {
     }
     case CE_NOEXCEPT:
         return make_value(const_int(expr_noexcept(e->a) ? 1 : 0), cpp_type_scalar(TY_BOOL));
+    case CE_ALIGNOF: {
+        uint32_t al;
+        if (!e->a) {
+            CppType t = resolve_decltype_type(e->type, NULL, e->line);
+            al = cpp_type_align(&t);
+        } else if (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT ||
+                   e->a->kind == CE_INDEX || e->a->kind == CE_MEMBER ||
+                   (e->a->kind == CE_UN && e->a->op == TOP_STAR)) {
+            noemit++;
+            CppValue lv = lower_lvalue(e->a);
+            noemit--;
+            al = cpp_type_align(&lv.type);
+        } else {
+            noemit++;
+            CppValue v = lower_expr(e->a);
+            noemit--;
+            al = cpp_type_align(&v.type);
+        }
+        return make_value(const_int((int64_t)al), cpp_type_scalar(TY_U64));
+    }
     case CE_SIZEOF: {
         uint32_t sz;
         if (!e->a) {

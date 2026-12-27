@@ -1657,6 +1657,26 @@ static CppExpr *parse_unary_expr(void) {
         e->type = cpp_type_scalar(TY_BOOL);
         return e;
     }
+    if (is_ident("alignof") || is_ident("__alignof__") || is_ident("__alignof")) {
+        advance();
+        CppExpr *e = new_expr(CE_ALIGNOF, line);
+        if (accept(TOP_LPAREN)) {
+            int save = tok_pos;
+            bool ok = false;
+            CppType target = parse_type_name(&ok);
+            if (ok && accept(TOP_RPAREN)) {
+                e->type = target;
+                e->a = NULL;
+                return e;
+            }
+            tok_seek(save);
+            e->a = parse_expr(true);
+            expect(TOP_RPAREN, "')' after alignof expression");
+            return e;
+        }
+        e->a = parse_unary_expr();
+        return e;
+    }
     if (is_ident("sizeof")) {
         advance();
         CppExpr *e = new_expr(CE_SIZEOF, line);

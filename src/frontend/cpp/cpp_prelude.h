@@ -3590,6 +3590,28 @@ static const char cf_prelude_future[] =
     "#endif\n"
 ;
 
+static const char cf_prelude_cstddef[] =
+    "#ifndef __CF_PRELUDE_CSTDDEF\n"
+    "#define __CF_PRELUDE_CSTDDEF\n"
+    "typedef unsigned long size_t;\n"
+    "typedef long ptrdiff_t;\n"
+    "namespace std {\n"
+    "typedef unsigned long size_t;\n"
+    "typedef long ptrdiff_t;\n"
+    "typedef decltype(nullptr) nullptr_t;\n"
+    "typedef long double max_align_t;\n"
+    "} \n"
+    "#endif\n";
+
+static const char cf_prelude_new[] =
+    "#ifndef __CF_PRELUDE_NEW\n"
+    "#define __CF_PRELUDE_NEW\n"
+    "#include <cstddef>\n"
+    "namespace std {\n"
+    "enum class align_val_t : unsigned int {};\n"
+    "} \n"
+    "#endif\n";
+
 static const CfPrelude cf_preludes[] = {
     {"cstdlib", "__CF_PRELUDE_CSTDLIB", cf_prelude_cstdlib},
     {"cstdio", "__CF_PRELUDE_CSTDIO", cf_prelude_cstdio},
@@ -3622,6 +3644,9 @@ static const CfPrelude cf_preludes[] = {
     {"exception", "__CF_PRELUDE_EXCEPTION", cf_prelude_exception},
     {"future", "__CF_PRELUDE_FUTURE", cf_prelude_future},
     {"errno.h", "__CF_PRELUDE_CERRNO", cf_prelude_cerrno},
+    {"cstddef", "__CF_PRELUDE_CSTDDEF", cf_prelude_cstddef},
+    {"stddef.h", "__CF_PRELUDE_CSTDDEF", cf_prelude_cstddef},
+    {"new", "__CF_PRELUDE_NEW", cf_prelude_new},
     {NULL, NULL, NULL}
 };
 
