@@ -313,6 +313,10 @@ bindings and exhaustive `if`/`else` chains. Each path must finish with
 `self = value`. A `guard` failure must also explicitly `return` after
 assigning `self`.
 
+Payload-free enums declaring `CaseIterable` synthesize `allCases` in
+declaration order. Foundation's `LocalizedError` supplies nil defaults
+for its four optional string properties. Concrete getters can override them.
+
 String-backed enums support implicit and explicit case values, `rawValue`
 and failable `init(rawValue:)`. A nested `enum CodingKeys: String, CodingKey`
 can rename encoded fields or omit fields that have defaults. String coding
@@ -617,6 +621,8 @@ S2 additions:
   struct field updates), mutating protocol method requirements, and protocol
   property requirements `var x: T { get }` / `{ get set }` implemented by
   stored class/struct fields and dispatched through the same tag switch.
+  Read-only requirements also accept computed getters on structs, classes
+  and enums, including getters that determine an associated type.
   Mutating struct/enum concrete methods return updated `self` plus the result
   through the return buffer; mutating protocol calls and protocol property
   setters rebox struct/enum existentials so copies keep their old value, while
@@ -650,7 +656,9 @@ S2 additions:
   also receive strings, UUIDs and file URLs. String arguments are copied
   before sending. A parameter such as `Value: Encodable` checks the
   supported encoding subset. Labeled arguments with `nil` defaults can
-  be omitted before a required argument. Actors can declare nested structs
+  be omitted before a required argument. Actor extensions can add methods,
+  computed getters and static helpers in the same compilation unit.
+  Actors can declare nested structs
   and classes, including generic types such as `Entry<Value: Encodable>: Encodable`. Use
   `Entry` inside the actor and `Log.Entry` outside it. CFabric checks
   the concrete fields for encoding support when specializing the struct.
@@ -826,12 +834,13 @@ S2 additions:
   pointer plus a byte count, with one byte per word. The default capacity is
   64 bytes. A multiline literal or a longer literal selects 1,024 bytes for
   the compilation unit. More than 1,024 literal bytes in one string selects
-  8,192 bytes. Interpolated expressions share that capacity with the literal
-  chunks. Extended delimiters work in single-line and multiline strings.
+  8,192 bytes. Extended delimiters work in single-line and multiline strings.
   In `#"a\s+\#(n)"#`, the regex escape stays literal and `n` is interpolated.
   Literals support
-  `\u{...}` scalar escapes. Dynamic concatenation clamps at a complete UTF-8
-  boundary and constant overflow is diagnosed. `.utf8.count` counts bytes.
+  `\u{...}` scalar escapes. Concatenation uses the checked field arena
+  when the result exceeds the fixed buffer. String arrays support `joined()`
+  and `joined(separator:)`. Each join measures the output and allocates it
+  once in the same bounded arena. `.utf8.count` counts bytes.
   `.count` counts Unicode scalars, so combined graphemes can differ from Swift.
   `.first` returns an optional `Character` holding a copy of the first scalar.
   `Character` literals and `Set<Character>` elements support one Unicode scalar

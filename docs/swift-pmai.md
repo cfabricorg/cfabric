@@ -30,7 +30,7 @@ Version 1.17.13 also ran interactively. The linker warned about duplicate
 
 CFabric cannot yet compile all REPL sources. Apple Swift 6.4.2 previously
 compiled all 147 MaiCore sources into a library object. The source probe
-used a changing local checkout of pmai, at `c97b7081`.
+used a changing local checkout of pmai, at `29080836`.
 
 ## Reproduce the build probes
 
@@ -57,16 +57,21 @@ at an unsupported module import. The 395 Swift files alone occupy 4.90 MB,
 exceeding both the 256-file and 4 MiB limits of a single compilation unit.
 The count excludes the C targets and external packages.
 
-In isolation, `ListIndex.swift` and `WebXDCPocketMaiBridge.swift` compiled
-in MaiCore. The latter uses an extended multiline string. The probe prints
+Three MaiCore files compiled in isolation. The comparison suite checks
+`ListIndex.swift` and the complete `ProviderPolicyError.swift` against Swift.
+The provider cases exercise optional fields, billing detection and joined
+messages longer than the default string buffer.
+`WebXDCPocketMaiBridge.swift` uses an extended multiline string. The probe prints
 the script and compares all 2,871 output bytes with Apple Swift. The other five
 accepted files across the package were four Windows implementations and an
 AVFoundation implementation with their bodies excluded by conditional
 compilation. Of the 119 MaiCLI files, 110 stopped at imports. These are first
 errors only. For example, 18 MaiCore files refer to `AgentRuntime` in an
 extension without its declaration present. The type is an actor in
-`AgentRuntime.swift`. A separate two-declaration test confirms that CFabric
-also rejects extensions on a known actor.
+`AgentRuntime.swift`. CFabric collects actor extension methods and
+getters even when the extension precedes the actor. Compiling just
+`AgentDiagnosticHistory.swift` with `AgentRuntime.swift` still needs the
+declaration of `AgentPID` at `AgentRuntime.swift:36`.
 
 The declaration scan reaches `ChunkedChatStore.swift`, the 74th sorted
 file. This measures the first diagnostic only. The compiler still needs
