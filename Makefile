@@ -123,6 +123,7 @@ CORE_SRCS := src/policy.c src/runtime.c src/util.c src/link_api.c src/pkgconfig/
              src/arch/arm32_thumb_enc.c \
              src/arch/bitstream_arm32_thumb.c \
              src/arch/elf32_arm.c \
+             src/arch/bitstream_bpf.c \
              src/arch/bitstream_llvm.c \
              src/arch/bitstream_wasm.c \
              src/arch/jvm_classfile.c \
@@ -1146,6 +1147,10 @@ test-checked: build/test_checked_ir build/test_checked_cleanup build/test_checke
 	python3 tests/core/checked/test_checked_ir.py build/test_checked_ir --cleanup-fixture build/test_checked_cleanup --heap-fixture build/test_checked_heap --compiler ./$(TARGET) $(if $(filter 1,$(CHECKED_C)),,--disabled)
 	env -u CF_NO_OPT ./build/test_checked_borrows
 	CF_NO_OPT=1 ./build/test_checked_borrows
+
+.PHONY: test-bpf
+test-bpf: $(TARGET)
+	python3 tests/backends/test_bpf.py
 
 test-llvm: $(TARGET)
 	python3 tests/backends/test_llvm.py $(FRONTENDS)

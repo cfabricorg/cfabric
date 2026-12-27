@@ -251,9 +251,10 @@ int cf_codegen(int64_t start, int64_t parsed, int64_t lowered) {
     bool trace_step = cf_safe_getenv("CF_JIT_TRACE") != NULL;
 
     /* Keep the frontend's scalar operations and function boundaries intact.
-     * LLVM does its own optimization, instruction selection and allocation. */
-    if (g_cf.target_arch == ARCH_LLVM) {
-        if (!cf_ir_validate("llvm")) cf_die(0, "llvm: invalid netlist");
+     * BPF and LLVM both consume the scalar netlist directly. */
+    if (g_cf.target_arch == ARCH_LLVM || g_cf.target_arch == ARCH_BPF) {
+        const char *backend = g_cf.target_arch == ARCH_LLVM ? "llvm" : "bpf";
+        if (!cf_ir_validate(backend)) cf_die(0, "%s: invalid netlist", backend);
         if (g_cf.no_free) cf_elide_free_calls();
         g_cf.parse_ns = parsed - start;
         g_cf.ir_gen_ns = lowered - parsed;

@@ -248,6 +248,7 @@
 #define ARCH_SH2          24  /* Hitachi SuperH SH-2 (SH7604): 32-bit big-endian ILP32 */
 #define ARCH_AVR          25  /* AVR5, ATmega328P */
 #define ARCH_LOONGARCH64  26  /* LoongArch LA64, LP64D */
+#define ARCH_BPF          27  /* Linux little-endian eBPF */
 
 /* IA-32 instruction-set level.  i386 is the architectural baseline; i686 is
  * the P6 (Pentium Pro) level, which adds cmov, bswap and fcmov.  The level is
@@ -2472,6 +2473,7 @@ enum CfArm32Fixup {
 uint32_t cf_arm32_fixup_count(void);
 void     cf_arm32_fixup_get(uint32_t index, uint32_t *off, uint32_t *kind, uint32_t *target);
 uint32_t cf_arm32_label_offset(uint32_t label);
+void     cf_bpf_write(const char *path);
 char    *cf_llvm_ir(size_t *length);
 void     cf_bitstream_emit_wasm(void);
 /* JVM target: lower every core through the typed stack IR and write one

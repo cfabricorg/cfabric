@@ -334,6 +334,7 @@ static void print_usage(void) {
         "       cfabric [options] -e \"<c_code>\"\n"
         "Options:\n"
         "  --arch=arm64|x64|rv64|wasm  Target ISA (default: %s)\n"
+        "  --arch=bpf              Linux eBPF ELF object (--target=bpfel-linux)\n"
         "  --arch=llvm, --llvm     Emit textual LLVM IR to -o file.ll or stdout\n"
         "  --arch=i686|i386          32-bit IA-32 (i686 adds cmov/bswap/fcmov)\n"
         "  --cpu=i686|i386           IA-32 instruction level\n"
@@ -1134,6 +1135,7 @@ static const char *target_arch_name(int arch) {
     case ARCH_LOONGARCH64: return "loongarch64";
     case ARCH_S390X: return "s390x";
     case ARCH_WASM: return "wasm32";
+    case ARCH_BPF: return "bpfel";
     case ARCH_LLVM: return "llvm";
     case ARCH_XTENSA: return "xtensa";
     case ARCH_M68K: return "m68k";
@@ -4808,6 +4810,14 @@ static int run_cli(int argc, char **argv) {
             g_wasm_wasi = 1;
             continue;
         }
+        if (!strcmp(a, "--arch=bpf") || !strcmp(a, "--arch=ebpf") ||
+            !strcmp(a, "--arch=bpfel") || !strcmp(a, "--target=bpfel-linux") ||
+            !strcmp(a, "--target=bpf-linux")) {
+            g_cf.target_arch = ARCH_BPF;
+            g_cf.target_os = CF_OS_LINUX;
+            g_os_sel = OS_SEL_LINUX;
+            continue;
+        }
         if (strncmp(a, "--target=", 9) == 0) {
             target_triple = a + 9;
             apply_target_triple(target_triple);
@@ -4971,6 +4981,14 @@ static int run_cli(int argc, char **argv) {
         !((g_cf.target_os == CF_OS_LINUX && g_os_sel == OS_SEL_LINUX) ||
           (g_cf.target_os == CF_OS_ZOS && g_os_sel == OS_SEL_ZOS)))
         cf_die(0, "s390x supports Linux and experimental z/OS ELF output");
+    bool bpf = g_cf.target_arch == ARCH_BPF;
+    if (bpf) {
+        if (g_cf.target_os != CF_OS_LINUX || link_mode || native_inputs || shared ||
+            g_cf.par_threads || g_cf.par_unroll || g_cf.lean_output ||
+            (g_cf.cli_flags & (CLI_HOSTED_EXE | CLI_BARE_METAL | CLI_VERILOG | CLI_DUMP_DISASM | CLI_DEBUG)))
+            cf_die(0, "bpf: expected one freestanding source and ELF object output");
+        g_cf.cli_flags &= ~CLI_HOSTED_OBJ;
+    }
     if (print_target) {
         printf("target=%s-%s\n", cf_mips_le() ? "mipsel" : target_arch_name(g_cf.target_arch),
                g_cf.target_arch == ARCH_LOONGARCH64 && !g_cf.la_linux ? "bare" : target_os_name(g_cf.target_os));
@@ -5140,7 +5158,7 @@ static int run_cli(int argc, char **argv) {
         g_cf.cli_flags &= ~CLI_BARE_METAL;
     } else if (g_cf.target_os == CF_OS_ZOS && !(g_cf.cli_flags & CLI_HOSTED_OBJ) && !parse_only)
         cf_die(0, "use -c for a z/OS ELF object or --link for an experimental static ELF image");
-    bool special_output = gpu_mode || g_cf.target_arch == ARCH_WASM ||
+    bool special_output = bpf || gpu_mode || g_cf.target_arch == ARCH_WASM ||
                           g_cf.target_arch == ARCH_LLVM ||
                           g_cf.target_arch == ARCH_JVM || g_cf.lean_output ||
                           (g_cf.cli_flags & (CLI_VERILOG | CLI_BARE_METAL));
@@ -5537,9 +5555,11 @@ static int run_cli(int argc, char **argv) {
     }
     if (cf_target_8086()) g_cf.i8086_exe = i8086_exe_path(out_path);
     if (cf_target_dos32() && !out_path) out_path = "a.exe";
+    if (bpf && !out_path && !preprocess_only) out_path = "a.o";
+    if (bpf && prog_arg_start < argc) cf_die(0, "bpf: expected one source file");
     if (g_cf.target_arch == ARCH_LLVM && prog_arg_start < argc)
         cf_die(0, "--arch=llvm accepts one input and no program arguments");
-    if ((g_cf.target_arch == ARCH_LLVM || cf_target_dos32()) && out_path && input_arg &&
+    if ((bpf || g_cf.target_arch == ARCH_LLVM || cf_target_dos32()) && out_path && input_arg &&
         !(g_cf.cli_flags & CLI_INLINE_CODE) && same_file(input_arg, out_path))
         cf_die(0, "output '%s' is the input source file", out_path);
     cf_safe_check_output(out_path);
@@ -5992,6 +6012,10 @@ static int run_cli(int argc, char **argv) {
     if ((g_cf.cli_flags & CLI_DUMP_NETLIST) && !batched_object) cf_netlist_dump(stderr, NULL);
     if ((g_cf.cli_flags & CLI_HEATMAP) && !batched_object) cf_dump_heatmap();
     if ((g_cf.cli_flags & CLI_TIMING) && !batched_object) cf_dump_timing();
+    if (bpf) {
+        cf_bpf_write(out_path);
+        return 0;
+    }
     if (g_cf.target_arch == ARCH_LLVM) {
         int64_t before = cf_now_ns();
         size_t length;
