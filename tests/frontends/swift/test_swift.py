@@ -1437,6 +1437,18 @@ print(accepts(toggle), toggle.enabled, toggle.count())
     r = compiler("--lang=swift", "-e", source + "withObservationTracking({ toggle.enabled }, onChange: {})")
     assert r.returncode != 0 and "withObservationTracking" in r.stderr, r.stderr
 
+def check_uint32_checked():
+    source = """let a: UInt32 = 4294967295
+let b = UInt32(255)
+print(a, Int(b), a > b, b + 1, a - b)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "4294967295 255 true 256 4294967040\n", (r.stdout, r.stderr)
+    if sys.platform == "darwin":
+        for expr in ("UInt32(-1)", "UInt32(4294967296)", "UInt32(0) - 1", "UInt32(4294967295) + 1"):
+            r = compiler("--lang=swift", "-e", "print(" + expr + ")")
+            assert r.returncode in (-signal.SIGTRAP, -signal.SIGILL), r.returncode
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4412,6 +4424,7 @@ def run_fast_tier(s2_cases):
     check_class_status()
     check_class_enum()
     check_observable_model()
+    check_uint32_checked()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

@@ -1891,6 +1891,8 @@ static SwVal sw_decimal_int(SwiftParser *p, int line) {
     SwVal text = sw_expr(p, 1);
     sw_expect_sym(p, ")");
     if (text.type == SW_TYPE_INT) return text;
+    if (text.type >= 0 && p->types[text.type].kind == SW_T_UINT32)
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {text.w[0]}};
     if (!sw_is_string(p, text.type)) sw_die(line, "Int expects a String or Int");
     unsigned index = sw_new_slot(p->core), value = sw_new_slot(p->core);
     unsigned valid = sw_new_slot(p->core), negative = sw_new_slot(p->core);
@@ -2311,6 +2313,11 @@ SwVal sw_primary(SwiftParser *p) {
         if (!strcmp(tok.text, "Int") && p->lex.t.kind == SW_SYM &&
             !strcmp(p->lex.t.text, "(") && !sw_find_var(p, "Int"))
             return sw_decimal_int(p, line);
+        if (!strcmp(tok.text, "UInt32") && sw_accept_sym(p, "(")) {
+            SwVal arg = sw_expr(p, 1);
+            sw_expect_sym(p, ")");
+            return sw_checked_uint32(p, arg, line);
+        }
         if ((!strcmp(tok.text, "UInt64") || !strcmp(tok.text, "UInt")) && sw_accept_sym(p, ".")) {
             if (p->lex.t.kind != SW_ID ||
                 (strcmp(p->lex.t.text, "min") && strcmp(p->lex.t.text, "max")))
@@ -3551,8 +3558,8 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         right = sw_convert(p, right, SW_TYPE_DOUBLE, line);
     }
     int unsigned_type = -1;
-    if (left.type >= 0 && p->types[left.type].kind == SW_T_UINT64) unsigned_type = left.type;
-    if (right.type >= 0 && p->types[right.type].kind == SW_T_UINT64) unsigned_type = right.type;
+    if (left.type >= 0 && (p->types[left.type].kind == SW_T_UINT64 || p->types[left.type].kind == SW_T_UINT32)) unsigned_type = left.type;
+    if (right.type >= 0 && (p->types[right.type].kind == SW_T_UINT64 || p->types[right.type].kind == SW_T_UINT32)) unsigned_type = right.type;
     if (unsigned_type >= 0) {
         left = sw_convert(p, left, unsigned_type, line);
         right = sw_convert(p, right, unsigned_type, line);
@@ -3603,6 +3610,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
             else cc = CC_HS;
         }
         r.w[0] = sw_node(fp ? OP_FCMP : OP_CMP, FLAG_PURE | FLAG_BOOL, cc, lw, rw, WIRE_NONE, 0);
+    }
+    if (is_arith && unsigned_type >= 0 && p->types[unsigned_type].kind == SW_T_UINT32) {
+        r.type = SW_TYPE_INT;
+        return sw_checked_uint32(p, r, line);
     }
     return r;
 }
