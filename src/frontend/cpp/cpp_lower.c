@@ -98,10 +98,29 @@ static uint16_t const_f32(float v) {
     return w;
 }
 
+/* identical string literals share one address (g++ merges them) */
+static char *str_lit_cache[4096];
+static size_t str_lit_cache_len[4096];
+static int32_t str_lit_cache_off[4096];
+static int n_str_lit_cache;
+
 static uint16_t str_addr(const char *bytes, size_t len) {
     if (noemit > 0) return WIRE_NONE;
-    return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
-                (int32_t)cf_store_literal(bytes, len + 1));
+    for (int i = 0; i < n_str_lit_cache; i++) {
+        if (str_lit_cache_len[i] == len && !memcmp(str_lit_cache[i], bytes, len))
+            return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE,
+                        str_lit_cache_off[i]);
+    }
+    int32_t off = (int32_t)cf_store_literal(bytes, len + 1);
+    if (n_str_lit_cache < 4096) {
+        int i = n_str_lit_cache++;
+        str_lit_cache[i] = cpp_alloc(len + 1);
+        memcpy(str_lit_cache[i], bytes, len);
+        str_lit_cache[i][len] = '\0';
+        str_lit_cache_len[i] = len;
+        str_lit_cache_off[i] = off;
+    }
+    return node(OP_STR_ADDR, FLAG_PURE, 0, WIRE_NONE, WIRE_NONE, off);
 }
 
 static uint8_t mem_kind_for(const CppType *t) {
@@ -20483,6 +20502,7 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
     TU = tu;
     n_typeinfo_cache = 0;
     io_slot_off[0] = io_slot_off[1] = io_slot_off[2] = -1;
+    n_str_lit_cache = 0;
     io_defbuf_off = -1;
     io_redir_buf = WIRE_NONE;
     io_redir_active = false;
