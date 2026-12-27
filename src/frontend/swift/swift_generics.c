@@ -91,6 +91,12 @@ int sw_find_param_assoc(SwiftParser *p, int ncon,
 
 int sw_type_conforms(SwiftParser *p, int type_id, int proto_idx) {
     if (type_id < 0) return 0;
+    const char *name = p->protocols[proto_idx].name;
+    SwTKind kind = p->types[type_id].kind;
+    if (!strcmp(name, "StringProtocol") && (kind == SW_T_STRING || kind == SW_T_SUBSTRING))
+        return 1;
+    if (!strcmp(name, "FixedWidthInteger") && (kind == SW_T_INT || kind == SW_T_UINT8 ||
+        kind == SW_T_UINT32 || kind == SW_T_UINT64)) return 1;
     if (!strcmp(p->protocols[proto_idx].name, "Sendable")) {
         switch (p->types[type_id].kind) {
         case SW_T_INT: case SW_T_BOOL: case SW_T_STRING: case SW_T_UINT64:
@@ -983,7 +989,8 @@ void sw_parse_protocol_constraints(SwiftParser *p, int *ncon,
         snprintf(pn, sizeof(pn), "%s", p->lex.t.text);
         sw_next(&p->lex);
         SwProtocol *pr = sw_protocol_requirement(p, pn, pline);
-        if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error"))) {
+        if (!pr && (!strcmp(pn, "Encodable") || !strcmp(pn, "Collection") || !strcmp(pn, "Error") ||
+                    !strcmp(pn, "StringProtocol") || !strcmp(pn, "FixedWidthInteger"))) {
             /* The first use may be a constraint before any conformances. */
             pr = sw_new_protocol(p, pn, pline);
             if (!strcmp(pn, "Collection"))

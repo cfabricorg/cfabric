@@ -2495,7 +2495,8 @@ SwVal sw_primary(SwiftParser *p) {
             sw_parse_call_args(p, args, &nargs, sline);
             if (nargs != 1)
                 sw_die(sline, "String(...) expects 1 argument, got %u", nargs);
-            if (args[0].type >= 0 && (p->types[args[0].type].kind == SW_T_SCALAR ||
+            if (args[0].type >= 0 && (args[0].type == SW_TYPE_STRING ||
+                                      p->types[args[0].type].kind == SW_T_SCALAR ||
                                       p->types[args[0].type].kind == SW_T_SUBSTRING ||
                                       p->types[args[0].type].kind == SW_T_CHARACTER))
                 return (SwVal){.type = SW_TYPE_STRING, .n = 2, .w = {args[0].w[0], args[0].w[1]}};

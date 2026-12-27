@@ -2696,6 +2696,18 @@ print(Mode.value(), item.n)
     assert r.returncode == 0 and r.stdout == "7 12\n", (r.stdout, r.stderr)
 
 
+def check_stdlib_constraints():
+    source = r"""func size<S: StringProtocol>(_ s: S) -> Int { return String(s).count }
+func twice<T: FixedWidthInteger>(_ x: T) -> T { return x + x }
+let text = "é🚀b"
+print(size(text), size(text[text.startIndex..<text.index(before: text.endIndex)]))
+print(twice(3), twice(UInt8(7)), twice(UInt32(9)))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "3 2\n6 14 18\n", (r.stdout, r.stderr)
+    r = compiler("--lang=swift", "-e", source + "print(twice(true))")
+    assert r.returncode != 0 and "FixedWidthInteger" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -5750,6 +5762,7 @@ def run_fast_tier(s2_cases):
     check_response()
     check_ports()
     check_value_nested_class()
+    check_stdlib_constraints()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
