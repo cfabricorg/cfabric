@@ -2463,6 +2463,10 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             int line = p->lex.t.line;
             sw_next(&p->lex);
             SwVal index = sw_expr(p, 1);
+            if (lv.type >= 0 && p->types[lv.type].kind == SW_T_DICT && sw_accept_sym(p, ",")) {
+                sw_dict_default_modify(p, lv, index, line);
+                goto assigned;
+            }
             sw_expect_sym(p, "]");
             if (lv.type >= 0 && p->types[lv.type].kind == SW_T_VALUE_ARRAY && sw_accept_sym(p, ".")) {
                 sw_assign_element_field(p, lv, index, line);
@@ -2585,7 +2589,7 @@ assigned:
                 sw_next(&p->lex);
                 SwVal index = sw_expr(p, 1);
                 if (p->types[av->type].kind == SW_T_DICT && sw_accept_sym(p, ",")) {
-                    sw_dict_default_append(p, sw_read_var(p, av), index, sline);
+                    sw_dict_default_modify(p, sw_read_var(p, av), index, sline);
                     return;
                 }
                 sw_expect_sym(p, "]");

@@ -2343,7 +2343,7 @@ SwVal sw_lazy_member(SwiftParser *p, SwVal input, const char *field, int line) {
     return reverse ? items : sw_array_first_last(p, items, 0, 0, line);
 }
 
-typedef enum { SW_TABLE_READ, SW_TABLE_ASSIGN, SW_TABLE_APPEND } SwTableAccess;
+typedef enum { SW_TABLE_READ, SW_TABLE_ASSIGN, SW_TABLE_APPEND, SW_TABLE_COMPOUND } SwTableAccess;
 
 static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update,
                              uint16_t *position, SwTableAccess access, int line) {
@@ -2393,13 +2393,21 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     old.w[0] = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, dict.w[1], WIRE_NONE, 0);
     if (!insert)
         for (int j = 0; j < saved; j++) old.w[j+1] = sw_read_slot(payload[j]);
-    SwVal appended;
-    if (access == SW_TABLE_APPEND) {
+    SwVal modified;
+    if (access == SW_TABLE_COMPOUND) {
+        SwVal previous = sw_coalesce(p, old, 0, line);
+        sw_expect_sym(p, "]");
+        int subtract = sw_accept_sym(p, "-=");
+        if (!subtract) sw_expect_sym(p, "+=");
+        SwVal operand = sw_typed_expr(p, type.inner);
+        modified = sw_binary(p, previous, subtract ? "-" : "+", operand, line);
+        update = &modified;
+    } else if (access == SW_TABLE_APPEND) {
         /* A miss already has the zero base/count pair for the empty
          * default. Reuse this lookup position for the writeback. */
         SwVal previous = {.type = type.inner, .n = 2, .w = {old.w[1], old.w[2]}};
-        appended = sw_inserting_value(p, previous, 0, line);
-        update = &appended;
+        modified = sw_inserting_value(p, previous, 0, line);
+        update = &modified;
     }
     if (!update) return old;
     dict_mutable(p, dict, line);
@@ -2465,12 +2473,14 @@ static SwVal sw_table_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal 
     return old;
 }
 
-SwVal sw_dict_default_append(SwiftParser *p, SwVal dict, SwVal key, int line) {
+SwVal sw_dict_default_modify(SwiftParser *p, SwVal dict, SwVal key, int line) {
     int type = p->types[dict.type].inner;
-    if (!sw_is_array(p, type) && p->types[type].kind != SW_T_VALUE_ARRAY)
-        sw_die(line, "expected array dictionary value");
     sw_expect_word(p, "default");
     sw_expect_sym(p, ":");
+    if (!sw_is_array(p, type) && p->types[type].kind != SW_T_VALUE_ARRAY) {
+        sw_table_access(p, dict, key, NULL, NULL, SW_TABLE_COMPOUND, line);
+        return sw_void_value();
+    }
     sw_expect_sym(p, "[");
     sw_expect_sym(p, "]");
     sw_expect_sym(p, "]");

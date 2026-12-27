@@ -5232,8 +5232,6 @@ static SwVal sw_scalar_member(SwiftParser *p, SwVal v, const char *field, int li
     return head;
 }
 
-static SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line);
-
 static int sw_default_append_follows(SwLexer look) {
     const char *tokens[] = {"default", ":", "[", "]", "]", ".", "append"};
     for (unsigned i = 0; i < sizeof(tokens) / sizeof(tokens[0]); i++) {
@@ -5322,7 +5320,7 @@ SwVal sw_postfix(SwiftParser *p) {
                 sw_next(&p->lex);
                 SwVal key = sw_expr(p, 1);
                 if (sw_accept_sym(p, ",")) {
-                    if (sw_default_append_follows(p->lex)) return sw_dict_default_append(p, v, key, line);
+                    if (sw_default_append_follows(p->lex)) return sw_dict_default_modify(p, v, key, line);
                     sw_expect_word(p, "default");
                     sw_expect_sym(p, ":");
                     v = sw_coalesce(p, sw_dict_access(p, v, key, NULL, line), 0, line);
@@ -7365,7 +7363,7 @@ SwVal sw_expr(SwiftParser *p, int minprec) {
 
 /* The fallback is an autoclosure. Keep its calls, allocations and
  * ownership registrations entirely on the absent-value path. */
-static SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
+SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line) {
     if (!sw_is_optional(p, left.type))
         sw_die(line, "left side of nil-coalescing must be an optional");
     int inner = p->types[left.type].inner;

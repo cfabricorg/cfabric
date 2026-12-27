@@ -1013,7 +1013,8 @@ void sw_array_slice_copy(SwiftParser *p, uint16_t dest, uint16_t src, uint16_t s
 SwVal sw_array_slice(SwiftParser *p, SwVal array, SwVal range, int line);
 SwVal sw_dictionary_pairs(SwiftParser *p, int line);
 int sw_dict_type(SwiftParser *p, int key, int value, int line);
-SwVal sw_dict_default_append(SwiftParser *p, SwVal dict, SwVal key, int line);
+SwVal sw_coalesce(SwiftParser *p, SwVal left, int prec, int line);
+SwVal sw_dict_default_modify(SwiftParser *p, SwVal dict, SwVal key, int line);
 SwVal sw_dict_access(SwiftParser *p, SwVal dict, SwVal key, const SwVal *update, int line);
 SwVal sw_collection_clear(SwiftParser *p, SwVal v, int line);
 SwVal sw_dict_member(SwiftParser *p, SwVal dict, const char *name, int line);

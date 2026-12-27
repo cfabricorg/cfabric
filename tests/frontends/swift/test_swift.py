@@ -11347,6 +11347,24 @@ print(words.isEmpty)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_dictionary_increment():
+    source = r"""func initial() -> Int { print("default"); return 10 }
+var values: [String: Int] = [:]
+values["a", default: initial()] += 5
+let saved = values
+values["a", default: initial()] -= 2
+print(values["a"] ?? 0)
+print(saved["a"] ?? 0)
+print(values.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "default\n13\n15\n1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14874,6 +14892,7 @@ def run_fast_tier(s2_cases):
     check_set_first()
     check_int_overflow()
     check_remove_window()
+    check_dictionary_increment()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
