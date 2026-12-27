@@ -3777,6 +3777,24 @@ SwVal sw_primary(SwiftParser *p) {
         }
         if (p->imports_foundation && !strcmp(tok.text, "UUID") && sw_accept_sym(p, "(")) {
             if (sw_accept_sym(p, ")")) return sw_make_uuid(p, line);
+            if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "uuid")) {
+                sw_next(&p->lex);
+                sw_expect_sym(p, ":");
+                sw_expect_sym(p, "(");
+                uint16_t bytes = sw_stack_buffer(p, 16);
+                int byte = sw_type_intern(p, SW_T_UINT8, 0, 0);
+                for (int j = 0; j < 16; j++) {
+                    if (j) sw_expect_sym(p, ",");
+                    SwVal value = sw_convert(p, sw_expr(p, 1), byte, line);
+                    sw_node(OP_MEM_ST, 0, MEM_AUX(MEM_U8, 0), bytes, WIRE_NONE, value.w[0], j);
+                }
+                sw_expect_sym(p, ")");
+                sw_expect_sym(p, ")");
+                SwVal uuid = {.type = sw_type_intern(p, SW_T_UUID, 0, 0), .n = 2};
+                for (int j = 0; j < 2; j++)
+                    uuid.w[j] = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), bytes, WIRE_NONE, WIRE_NONE, 8*j);
+                return uuid;
+            }
             sw_expect_word(p, "uuidString");
             sw_expect_sym(p, ":");
             SwVal text = sw_expr(p, 1);

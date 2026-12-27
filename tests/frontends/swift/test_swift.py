@@ -10609,6 +10609,21 @@ print(bytes.count, Int(bytes[0]), Int(bytes[6]), Int(bytes[8]))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_uuid_tuple():
+    if sys.platform != "darwin":
+        return
+    source = r"""import Foundation
+let id = UUID(uuid: (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255))
+print(id.uuidString)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "00010203-0405-0607-0809-0A0B0C0D0EFF\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -14099,6 +14114,7 @@ def run_fast_tier(s2_cases):
     check_character_where()
     check_utf8_fold()
     check_word_bytes()
+    check_uuid_tuple()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
