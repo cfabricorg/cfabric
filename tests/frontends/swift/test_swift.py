@@ -5201,6 +5201,37 @@ print(report.line("plain"), report.line("styled", paint: alternate))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_custom_hash():
+    source = r"""struct Metric: Hashable {
+    let id: String
+    let compute: (Int) -> Int
+    static func == (lhs: Metric, rhs: Metric) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+func scale(_ x: Int) -> Int { x + x }
+func fixed(_ x: Int) -> Int { 42 }
+func digest(_ item: Metric) -> Int {
+    var hasher = Hasher()
+    item.hash(into: &hasher)
+    return hasher.finalize()
+}
+let a = Metric(id: "speed", compute: scale)
+let b = Metric(id: "speed", compute: fixed)
+let c = Metric(id: "time", compute: fixed)
+print(digest(a) == digest(b), digest(a) != digest(c))
+print(Set([a, b, c]).count, a == b)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "true true\n2 true\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+    for invalid in [source.replace("hash(into", "hash(using"), source.replace("inout Hasher", "Hasher")]:
+        r = compiler("--lang=swift", "-e", invalid)
+        assert r.returncode != 0 and "cannot synthesize Hashable" in r.stderr, r.stderr
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -8376,6 +8407,7 @@ def run_fast_tier(s2_cases):
     check_context_static()
     check_qualified_array_default()
     check_closure_default()
+    check_custom_hash()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

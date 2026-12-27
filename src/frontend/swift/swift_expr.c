@@ -52,6 +52,7 @@ static void sw_labeled_args(SwiftParser *p, SwVal *args, unsigned *out_n,
                 if (bv->is_pending)
                     sw_die(aline, "cannot pass async let value '%s' inout", vname.text);
                 if (bv->type != SW_TYPE_INT && !sw_is_array(p, bv->type) && p->types[bv->type].kind != SW_T_DICT &&
+                    p->types[bv->type].kind != SW_T_HASHER &&
                     p->types[bv->type].kind != SW_T_VALUE_ARRAY && (!sw_is_struct(p, bv->type) ||
                     (p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))))
                     sw_die(aline, "'&' requires an array variable in the S6d subset");
@@ -2653,6 +2654,46 @@ static SwVal sw_character_set_contains(SwiftParser *p, int line) {
 
 static int sw_callable_field(SwiftParser *p, int type);
 
+/* Hashable requires equal inputs to produce equal hashes in this process.
+ * Mix the same UTF-8 bytes that the subset uses for String equality. */
+static uint16_t sw_hash_word(uint16_t hash, uint16_t word) {
+    uint16_t mixed = sw_node(OP_XOR, FLAG_PURE, 0, hash, word, WIRE_NONE, 0);
+    return sw_node(OP_MUL, FLAG_PURE, 0, mixed, sw_const(1099511628211LL), WIRE_NONE, 0);
+}
+
+static SwVal sw_hasher_member(SwiftParser *p, SwVal v, const char *name, int line) {
+    sw_expect_sym(p, "(");
+    if (!strcmp(name, "finalize")) {
+        sw_expect_sym(p, ")");
+        return (SwVal){.type = SW_TYPE_INT, .n = 1, .w = {v.w[0]}};
+    }
+    if (strcmp(name, "combine")) sw_die(line, "unknown Hasher method '%s'", name);
+    if (!sw_lv_direct_local(p, v) || !v.lv_var->is_var)
+        sw_die(line, "Hasher.combine requires a mutable variable");
+    SwVal input = sw_expr(p, 1);
+    sw_expect_sym(p, ")");
+    unsigned hash = v.lv_var->slots[0];
+    if (input.type == SW_TYPE_STRING) {
+        sw_write_slot(hash, sw_hash_word(v.w[0], input.w[1]));
+        unsigned index = sw_new_slot(p->core);
+        sw_write_slot(index, sw_const(0));
+        uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        uint16_t i = sw_read_slot(index);
+        uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, input.w[1], WIRE_NONE, 0);
+        sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+        uint16_t addr = sw_array_elem_addr(p, input.w[0], i, line);
+        uint16_t byte = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, 0);
+        sw_write_slot(hash, sw_hash_word(sw_read_slot(hash), byte));
+        sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+        sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+        sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    } else if (input.type == SW_TYPE_INT || input.type == SW_TYPE_BOOL) {
+        sw_write_slot(hash, sw_hash_word(v.w[0], input.w[0]));
+    } else sw_die(line, "Hasher.combine supports String, Int and Bool");
+    return sw_void_value();
+}
+
 SwVal sw_primary(SwiftParser *p) {
     SwToken tok = p->lex.t;
     int line = tok.line;
@@ -2935,6 +2976,11 @@ SwVal sw_primary(SwiftParser *p) {
             return sw_timer_new(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "DispatchQueue") && !sw_find_var(p, tok.text))
             return sw_queue_new(p, line);
+        if (!strcmp(tok.text, "Hasher") && !sw_find_var(p, tok.text) && sw_accept_sym(p, "(")) {
+            sw_expect_sym(p, ")");
+            return (SwVal){.type = sw_type_intern(p, SW_T_HASHER, 0, 0), .n = 1,
+                           .w = {sw_const(-3750763034362895579LL)}};
+        }
         if (p->imports_foundation && !strcmp(tok.text, "NSRegularExpression") && !sw_find_var(p, tok.text))
             return sw_foundation_regex(p, line);
         if (p->imports_foundation && !strcmp(tok.text, "Process") && !sw_find_var(p, tok.text))
@@ -3717,6 +3763,10 @@ SwVal sw_postfix(SwiftParser *p) {
                 v = sw_value_call_method(p, v.type, owner, &p->builtin_methods[i], v, line);
                 continue;
             }
+        }
+        if (v.type >= 0 && p->types[v.type].kind == SW_T_HASHER) {
+            v = sw_hasher_member(p, v, field, line);
+            continue;
         }
         if (v.type >= 0 && p->types[v.type].kind == SW_T_FILE_MANAGER) {
             v = sw_file_manager_member(p, v, field, line);

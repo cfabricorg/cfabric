@@ -161,6 +161,7 @@ int sw_named_type(SwiftParser *p, const char *name) {
         (!strcmp(name, "IOPMAssertionID") || !strcmp(name, "IOPMAssertionLevel"))))
         return sw_type_intern(p, SW_T_UINT32, 0, 0);
     if (!strcmp(name, "UInt64") || !strcmp(name, "UInt")) return sw_type_intern(p, SW_T_UINT64, 0, 0);
+    if (!strcmp(name, "Hasher")) return sw_type_intern(p, SW_T_HASHER, 0, 0);
     if (!strcmp(name, "Bool")) return SW_TYPE_BOOL;
     if (!strcmp(name, "String")) return SW_TYPE_STRING;
     if (!strcmp(name, "Character")) return sw_type_intern(p, SW_T_CHARACTER, 0, 0);

@@ -2298,7 +2298,8 @@ static int sw_signature(SwiftParser *p, char params[16][48], int ptypes[16],
             if (p->generic_decl >= 0 && sw_is_param(p, ptypes[nparams]))
                 sw_die(line, "inout generic type parameters are not in the S8a subset");
             if (!sw_is_array(p, ptypes[nparams]) && p->types[ptypes[nparams]].kind != SW_T_VALUE_ARRAY &&
-                p->types[ptypes[nparams]].kind != SW_T_DICT && !sw_is_struct(p, ptypes[nparams]) &&
+                p->types[ptypes[nparams]].kind != SW_T_DICT && p->types[ptypes[nparams]].kind != SW_T_HASHER &&
+                !sw_is_struct(p, ptypes[nparams]) &&
                 ptypes[nparams] != SW_TYPE_INT)
                 sw_die(line, "inout requires Int, an array, a dictionary or a concrete struct");
             inout_mask |= 1u << nparams;
@@ -2881,6 +2882,17 @@ void sw_derive_struct(SwiftParser *p, SwStruct *sd) {
         int coding = !strcmp(name, "Decodable") ? SW_DERIVE_DECODE : sw_encoding_protocol(name);
         if (coding && sd->encoder_body.line) continue;
         if (!strcmp(name, "Equatable") && sd->equality_core) continue;
+        if (!strcmp(name, "Hashable") && sd->equality_core) {
+            int custom = 0;
+            for (int j = 0; j < sd->nmethods; j++) {
+                SwFunc *m = &sd->methods[j];
+                if (!strcmp(m->name, "hash") && !m->is_mutating && m->nparams == 1 &&
+                    !strcmp(sd->method_labels[j][0], "into") && m->inout_mask == 1 &&
+                    !m->has_result && p->types[m->ret_type].kind != SW_T_EFFECT_RESULT &&
+                    p->types[m->ptypes[0]].kind == SW_T_HASHER) custom = 1;
+            }
+            if (custom) continue;
+        }
         if (!coding && strcmp(name, "Equatable") && strcmp(name, "Hashable")) continue;
         for (int j = 0; j < sd->nfields; j++) {
             if (coding && sd->coding_keys && sd->key_index[j] < 0) {
