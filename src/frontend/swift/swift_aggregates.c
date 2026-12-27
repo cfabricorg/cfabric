@@ -1603,13 +1603,11 @@ static uint16_t sw_equal_body(SwiftParser *p, int type, SwVal a, SwVal b,
         SwStruct *sd = &p->structs[p->types[type].ref];
         if (sd->equality_core) {
             uint16_t args[MAX_CALL_ARGS];
-            if (a.n != sd->total_nvals || b.n != a.n || 2 * a.n > MAX_CALL_ARGS)
+            if (a.n != sd->total_nvals || b.n != a.n || 2 * sw_value_arg_count(a.n) > MAX_CALL_ARGS)
                 sw_die(line, "invalid operands for static ==");
-            for (int j = 0; j < a.n; j++) {
-                args[j] = a.w[j];
-                args[a.n + j] = b.w[j];
-            }
-            return sw_call_flat(p, sd->equality_core, args, 2 * a.n, SW_TYPE_BOOL, NULL, 0, line).w[0];
+            unsigned count = sw_value_args(p, &a, args, line);
+            count += sw_value_args(p, &b, args + count, line);
+            return sw_call_flat(p, sd->equality_core, args, count, SW_TYPE_BOOL, NULL, 0, line).w[0];
         }
         uint16_t eq = sw_const(1);
         for (int i = 0; i < sd->nfields; i++) {

@@ -1093,10 +1093,11 @@ void sw_retain_value(SwiftParser *p, SwVal value, int line);
 void sw_release_value(SwiftParser *p, SwVal value, int line);
 SwVal sw_call_target(SwiftParser *p, unsigned core, uint16_t target, const uint16_t *flat,
                      unsigned nf, int ret_type, SwVar **borrowed, unsigned nborrow, int line);
-/* A native value method operand beyond the call argument limit travels as one
- * borrowed address. Value semantics resume in the callee's private slots. */
+/* Reserve room for a receiver and sixteen explicit Swift parameters.
+ * Large values travel as a borrowed address and are unpacked into private
+ * slots in the callee. Callers and callees must use the same threshold. */
 static inline int sw_indirect_value(int words) {
-    return words > MAX_CALL_ARGS && !(g_cf.cli_flags & CLI_VERILOG);
+    return words > MAX_CALL_ARGS / 17 && !(g_cf.cli_flags & CLI_VERILOG);
 }
 
 static inline int sw_value_arg_count(int words) {

@@ -795,7 +795,7 @@ SwFunc *sw_generic_instantiate(SwiftParser *p, SwGeneric *g, SwVal *args,
         int t = sw_subst_type(p, g->ptypes[i], types, g->ntypes);
         if (i == callback && plain >= 0) t = plain;
         f->ptypes[i] = t;
-        flat += sw_type_nvals(p, t);
+        flat += sw_value_arg_count(sw_type_nvals(p, t));
     }
     f->ret_type = sw_subst_type(p, g->ret_type, types, g->ntypes);
     if (plain >= 0) f->ret_type = p->types[f->ret_type].inner;

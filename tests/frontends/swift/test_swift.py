@@ -10109,6 +10109,47 @@ print(Table(count: 4).lookup(nil))
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_compare_wide():
+    source = r"""struct Number: Equatable {
+ let x0: Int
+ let x1: Int
+ let x2: Int
+ let x3: Int
+ let x4: Int
+ let x5: Int
+ let x6: Int
+ let x7: Int
+ let x8: Int
+ let x9: Int
+ static func == (lhs: Number, rhs: Number) -> Bool { lhs.x8 == rhs.x8 }
+ func sum(_ b: Number) -> Int { x1 + b.x8 }
+}
+struct Wide {
+ let x0: Number
+ let x1: Number
+ let x2: Number
+ let x3: Number
+ let x4: Number
+ let x5: Number
+ let x6: Number
+ let x7: Number
+ func sum(_ b: Wide) -> Int { x1.sum(b.x7) }
+}
+let n = Number(x0: 0, x1: 1, x2: 2, x3: 3, x4: 4, x5: 5, x6: 6, x7: 7, x8: 8, x9: 9)
+let a = Wide(x0: n, x1: n, x2: n, x3: n, x4: n, x5: n, x6: n, x7: n)
+print(a.sum(a))
+print(n == n)
+func identity<T>(_ x: T) -> T { x }
+print(identity(n).x9)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "9\ntrue\n9\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13573,6 +13614,7 @@ def run_fast_tier(s2_cases):
     check_init_method()
     check_default_append()
     check_bound_map()
+    check_compare_wide()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

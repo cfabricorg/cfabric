@@ -6351,10 +6351,10 @@ SwVal sw_binary(SwiftParser *p, SwVal left, const char *op, SwVal right,
         int reverse = !strcmp(op, ">") || !strcmp(op, "<=");
         SwVal args[] = {reverse ? right : left, reverse ? left : right};
         uint16_t flat[MAX_CALL_ARGS];
-        if (2 * left.n > MAX_CALL_ARGS) sw_die(line, "too many comparison arguments");
-        for (int i = 0; i < 2; i++)
-            for (int j = 0; j < left.n; j++) flat[i * left.n + j] = args[i].w[j];
-        SwVal result = sw_call_flat(p, sd->less_core, flat, 2 * left.n, SW_TYPE_BOOL, NULL, 0, line);
+        if (2 * sw_value_arg_count(left.n) > MAX_CALL_ARGS) sw_die(line, "too many comparison arguments");
+        unsigned count = sw_value_args(p, &args[0], flat, line);
+        count += sw_value_args(p, &args[1], flat + count, line);
+        SwVal result = sw_call_flat(p, sd->less_core, flat, count, SW_TYPE_BOOL, NULL, 0, line);
         if (op[1] == '=') result.w[0] = sw_node(OP_LNOT, FLAG_PURE | FLAG_BOOL, 0,
                                                result.w[0], WIRE_NONE, WIRE_NONE, 0);
         return result;
