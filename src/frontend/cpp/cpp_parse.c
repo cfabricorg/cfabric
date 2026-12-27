@@ -3640,6 +3640,11 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
     int nlong = 0;
     bool shorts = false, ints = false, chars = false, floats = false, doubles = false;
     for (;;) {
+        if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK) {
+            skip_attribute_spec();
+            seen = true;
+            continue;
+        }
         if (cur()->kind != TOP_IDENT) break;
         const char *w = cur()->text;
         if (!strcmp(w, "const") || !strcmp(w, "volatile") || !strcmp(w, "constexpr") ||
@@ -3725,6 +3730,8 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
             if (!strcmp(w, "struct") || !strcmp(w, "union") || !strcmp(w, "class")) {
                 bool is_union = !strcmp(w, "union");
                 advance();
+                if (cur()->kind == TOP_LBRACK && tok_at(1)->kind == TOP_LBRACK)
+                    skip_attribute_spec();
                 char name[256] = "";
                 if (cur()->kind == TOP_IDENT) {
                     snprintf(name, sizeof(name), "%s", cur()->text);
@@ -4761,12 +4768,28 @@ static bool is_decl_start(void) {
     if (is_type_start_word(t->text)) return true;
     if (!strcmp(t->text, "decltype") && tok_at(1)->kind == TOP_LPAREN) return true;
     if (typedef_find_scoped(t->text)) return true;
-    /* qualified call `A::f(...)` is an expression, not a declaration */
+    /* qualified call `A::f(...)` / member access `A::x<T>.m` is an
+     * expression, not a declaration */
     if (tok_at(1)->kind == TOP_COLONCOLON) {
         int off = 1;
-        while (tok_at(off)->kind == TOP_COLONCOLON && tok_at(off + 1)->kind == TOP_IDENT)
+        for (;;) {
+            if (tok_at(off)->kind != TOP_COLONCOLON || tok_at(off + 1)->kind != TOP_IDENT)
+                break;
             off += 2;
-        if (tok_at(off)->kind == TOP_LPAREN) return false;
+            if (tok_at(off)->kind == TOP_LT) {
+                int depth = 0;
+                while (tok_at(off)->kind != TOP_EOF) {
+                    int tk = tok_at(off)->kind;
+                    off++;
+                    if (tk == TOP_LT) depth++;
+                    else if (tk == TOP_GT) { if (--depth <= 0) break; }
+                    else if (tk == TOP_RSHIFT) { depth -= 2; if (depth <= 0) break; }
+                }
+            }
+        }
+        if (tok_at(off)->kind == TOP_LPAREN || tok_at(off)->kind == TOP_DOT ||
+            tok_at(off)->kind == TOP_ARROW)
+            return false;
     }
     if (struct_find_scoped(t->text) >= 0) return true;
     if (tok_at(1)->kind == TOP_LT && cpp_find_class_template(t->text) >= 0) return true;

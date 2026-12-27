@@ -949,6 +949,30 @@ CppTok cpp_next_token(void) {
                     return t;
                 }
             }
+            if (c == '0' && (p[1] == 'b' || p[1] == 'B')) {
+                f->p = p + 2;
+                uint64_t v = 0;
+                bool any = false;
+                while (*f->p == '0' || *f->p == '1' || *f->p == '\'') {
+                    if (*f->p != '\'') { v = (v << 1) | (uint64_t)(*f->p - '0'); any = true; }
+                    f->p++;
+                }
+                if (any) {
+                    bool uns = false;
+                    while (*f->p == 'u' || *f->p == 'U' || *f->p == 'l' || *f->p == 'L') {
+                        if (*f->p == 'u' || *f->p == 'U') uns = true;
+                        f->p++;
+                    }
+                    CppTok t = make_tok(TOP_INT, line);
+                    t.ival = (int64_t)v;
+                    t.unsigned_lit = uns;
+                    return t;
+                }
+                f->p = start + 1;
+                CppTok t = make_tok(TOP_INT, line);
+                t.ival = 0;
+                return t;
+            }
             while (isdigit((unsigned char)*f->p) || *f->p == '\'' ) f->p++;
             if (*f->p == '.') {
                 is_float = true;

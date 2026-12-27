@@ -372,6 +372,7 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
 
 /* forward */
 static CppValue lower_expr(CppExpr *e);
+bool cpp_const_eval_expr(CppExpr *e, int64_t *out);
 static CppValue lower_call(CppExpr *e);
 static CppType resolve_decltype_type(CppType t, CppExpr *init_hint, int line);
 static uint32_t alloc_global_storage(const char *mangled, const CppType *type,
@@ -848,6 +849,14 @@ static CppVar *var_lookup_template_static(const char *name) {
 }
 
 
+static bool global_dyn_init(CppGlobal *g) {
+    if (!g->init) return false;
+    if (g->init->kind == CE_LAMBDA) return true;
+    if (g->init->kind != CE_CALL && g->init->kind != CE_CAST) return false;
+    int64_t v;
+    return !cpp_const_eval_expr(g->init, &v);
+}
+
 static CppVar *lookup_template_static_expr(CppExpr *e) {
     if (!e || e->extra != 1 || e->ntpl <= 0) return NULL;
     const char *last = NULL;
@@ -929,7 +938,9 @@ static CppVar *lookup_template_static_expr(CppExpr *e) {
                 *ng = proto_g;
                 ng->init = clone_expr(proto_g.init, NULL);
                 snprintf(ng->mangled, sizeof(ng->mangled), "%s", mangled);
-                ng->off = alloc_global_storage(mangled, &ng->type, ng->init, 0, false);
+                ng->dyn_init = global_dyn_init(ng);
+                ng->off = alloc_global_storage(mangled, &ng->type,
+                                               ng->dyn_init ? NULL : ng->init, 0, false);
                 ng->allocated = true;
                 ng->size = cpp_type_size(&ng->type);
                 CppVar *v = var_push(full2, ng->type);
@@ -6707,7 +6718,9 @@ static int instantiate_variable_template_expr(CppExpr *e) {
             ng->mangled[0] = '\0';
             snprintf(ng->mangled, sizeof(ng->mangled), "%s_%d_%s", key, tmpl->var_owner, ng->name);
         }
-        ng->off = alloc_global_storage(ng->mangled, &ng->type, ng->init, 0, false);
+        ng->dyn_init = global_dyn_init(ng);
+        ng->off = alloc_global_storage(ng->mangled, &ng->type,
+                                       ng->dyn_init ? NULL : ng->init, 0, false);
         ng->allocated = true;
         ng->size = cpp_type_size(&ng->type);
         return ngi;
@@ -7007,7 +7020,9 @@ int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, i
             snprintf(ng->mangled, sizeof(ng->mangled), "%s", mangled);
             bool exported2 = !ng->is_static &&
                 !(ng->ns_id > 0 && TU->namespaces[ng->ns_id].is_anonymous);
-            ng->off = alloc_global_storage(mangled, &ng->type, ng->init, 0, exported2);
+            ng->dyn_init = global_dyn_init(ng);
+            ng->off = alloc_global_storage(mangled, &ng->type,
+                                           ng->dyn_init ? NULL : ng->init, 0, exported2);
             ng->allocated = true;
             ng->size = cpp_type_size(&ng->type);
             if (core) {
@@ -11916,7 +11931,7 @@ static void emit_init_globals_core(void) {
      * which the store path handles instead) get a construction call */
     bool need_lambda = false;
     for (int i = 0; i < TU->nglobal && !need_lambda; i++)
-        if (TU->globals[i].init && TU->globals[i].init->kind == CE_LAMBDA)
+        if (TU->globals[i].dyn_init)
             need_lambda = true;
     if (need_lambda && (g_cf.cli_flags & CLI_HOSTED_OBJ))
         cpp_die(0, "cpp: globals initialized with lambdas are not supported in object output yet");
@@ -11996,8 +12011,19 @@ static void emit_init_globals_core(void) {
     if (need_lambda) {
         for (int i = 0; i < TU->nglobal; i++) {
             CppGlobal *g = &TU->globals[i];
-            if (g->init && g->init->kind == CE_LAMBDA)
+            if (!g->dyn_init || !g->init) continue;
+            if (g->init->kind == CE_LAMBDA) {
                 lambda_construct_into(g->init, glob_addr(g->off));
+            } else if (g->type.struct_id >= 0 && g->type.ptr == 0 && g->type.ndims == 0) {
+                CppValue iv = lower_expr(g->init);
+                uint16_t src2 = iv.lvalue ? iv.addr : iv.wire;
+                node(OP_MEM_BLOCK, 0, 0, glob_addr(g->off), src2,
+                     (int32_t)cpp_type_size(&g->type));
+            } else {
+                CppValue iv = lower_expr(g->init);
+                store_at(glob_addr(g->off), &g->type, 0,
+                         convert_wire(rvalue_of(iv), &iv.type, &g->type, 0));
+            }
         }
     }
     if (need_ctors) {
@@ -12089,8 +12115,14 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
              * like integral_constant::value = V) is never allocated */
             g->off = 0;
         } else if (!g->allocated) {
+            if (g->init && (g->init->kind == CE_LAMBDA || g->init->kind == CE_CALL ||
+                            g->init->kind == CE_CAST)) {
+                int64_t dvv;
+                if (g->init->kind == CE_LAMBDA || !cpp_const_eval_expr(g->init, &dvv))
+                    g->dyn_init = true;
+            }
             g->off = alloc_global_storage(mangled, type,
-                                          (g->init && g->init->kind == CE_LAMBDA) ? NULL : g->init,
+                                          g->dyn_init ? NULL : g->init,
                                           0, exported);
         }
         if (type->struct_id >= 0 && type->ptr == 0 && type->ndims == 0) {

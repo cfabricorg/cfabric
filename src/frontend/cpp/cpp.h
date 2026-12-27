@@ -291,6 +291,7 @@ typedef struct CppGlobal {
     CppExpr *size_exprs[CPP_MAX_DIMS];
     bool is_static;
     bool allocated;       /* storage already reserved (cloned statics) */
+    bool dyn_init;        /* non-constant init constructed in init core */
     int ns_id;
     int struct_id;        /* static data member: owning struct, else -1 */
     int var_tmpl;         /* variable-template instantiation: template idx, else -1 */
