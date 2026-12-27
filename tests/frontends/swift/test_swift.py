@@ -3353,6 +3353,23 @@ print(Voice.settingNames.joined(separator: ","))
     assert r.returncode == 0 and r.stdout == "language,mode\n", (r.stdout, r.stderr)
 
 
+def check_static_concat():
+    source = r'''enum Prompt {
+    static let first = """
+        one
+        """
+    static let full = first + "\n\n" + """
+        two
+        """
+    static let other = "prefix " + first
+}
+print(Prompt.full)
+print(Prompt.other)
+'''
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "one\n\ntwo\nprefix one\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -6443,6 +6460,7 @@ def run_fast_tier(s2_cases):
     check_dict_arrays()
     check_locale_test()
     check_nested_keys()
+    check_static_concat()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

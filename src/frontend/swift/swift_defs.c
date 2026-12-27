@@ -351,7 +351,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
                        : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
                          (sw_is_enum(p, item->type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
-                           ? sw_typed_expr(p, item->type) : sw_postfix(p);
+                           ? sw_typed_expr(p, item->type) : sw_expr(p, 6);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
         value = sw_convert(p, value, item->type, line);
     if (value.string_literal && (sw_is_struct(p, item->type) || p->types[item->type].kind == SW_T_CHARACTER))
@@ -573,10 +573,28 @@ static int sw_static_member(SwiftParser *p, int owner, const char *name, int dec
             }
         }
     }
-    if (raw_map) {
+    int concat = 0;
+    if (!minus && !map_source[0] && !inferred_member[0] && !raw_map &&
+        (literal.kind == SW_STR || literal.kind == SW_ID)) {
+        SwLexer look = p->lex;
+        sw_next(&look);
+        SwStaticLet *source = literal.kind == SW_ID ? sw_static_let(p, owner, literal.text) : NULL;
+        if (look.t.kind == SW_SYM && !strcmp(look.t.text, "+") &&
+            (literal.kind == SW_STR || (source && source->type == SW_TYPE_STRING))) {
+            concat = 1;
+            do {
+                sw_next(&look);
+                if (look.t.kind != SW_STR && look.t.kind != SW_ID)
+                    sw_die(look.t.line, "expected string literal or static name after '+'");
+                p->lex = look;
+                sw_next(&look);
+            } while (look.t.kind == SW_SYM && !strcmp(look.t.text, "+"));
+        }
+    }
+    if (raw_map || concat) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
-        type = sw_array_type(p, SW_TYPE_STRING, literal.line);
+        type = concat ? SW_TYPE_STRING : sw_array_type(p, SW_TYPE_STRING, literal.line);
     } else if (map_source[0]) {
         literal.kind = SW_STATIC_INIT;
         literal.value = p->nstatic_lets;
