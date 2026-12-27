@@ -547,6 +547,8 @@ static SwVal sw_overloaded_init(SwiftParser *p, int owner, int delegating, int l
                                 SwInitializer *list, SwInitializer *first, const char *name) {
     SwLexer start = p->lex;
     SwVal supplied[SW_MAX_STRUCT_FIELDS];
+    int collections[SW_MAX_STRUCT_FIELDS];
+    int conflicting[SW_MAX_STRUCT_FIELDS] = {0};
     int expected[SW_MAX_STRUCT_FIELDS];
     int matched = 0;
     for (SwInitializer *it = list; it; it = it->next) {
@@ -557,6 +559,16 @@ static SwVal sw_overloaded_init(SwiftParser *p, int owner, int delegating, int l
             if (!(mask & (UINT64_C(1) << i))) continue;
             if (!matched) expected[j] = it->types[i];
             else if (expected[j] != it->types[i]) expected[j] = SW_TYPE_INVALID;
+            if (!matched) collections[j] = SW_TYPE_INVALID;
+            int type = it->types[i];
+            if (sw_is_optional(p, type)) type = p->types[type].inner;
+            if (type >= 0) {
+                SwTKind kind = p->types[type].kind;
+                if (kind == SW_T_ARRAY || kind == SW_T_VALUE_ARRAY || kind == SW_T_DICT || kind == SW_T_SET) {
+                    if (collections[j] >= 0 && collections[j] != type) conflicting[j] = 1;
+                    collections[j] = type;
+                }
+            }
             j++;
         }
         matched++;
@@ -564,6 +576,10 @@ static SwVal sw_overloaded_init(SwiftParser *p, int owner, int delegating, int l
     int count = 0;
     for (int i = 0; i < first->nparams; i++) {
         if (!sw_init_argument(&p->lex, first->labels[i])) continue;
+        /* A collection literal still provides context when overloads
+         * disagree on scalar versus collection parameters. */
+        if (expected[count] < 0 && !conflicting[count] && p->lex.t.kind == SW_SYM &&
+            !strcmp(p->lex.t.text, "[")) expected[count] = collections[count];
         supplied[count] = sw_typed_expr(p, expected[count]);
         count++;
         if (!sw_accept_sym(p, ",")) break;

@@ -9817,6 +9817,24 @@ print(String(data: Data("é".utf8.prefix(1)), encoding: .utf8) == nil)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_overload_literal():
+    source = r"""enum Part { case text(String) }
+enum Other { case text(String) }
+struct Message {
+    let parts: [Part]
+    init(content: [Part]) { parts = content }
+    init(content: String) { self.init(content: [.text(content)]) }
+}
+print(Message(content: "hi").parts.count)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13265,6 +13283,7 @@ def run_fast_tier(s2_cases):
     check_dict_map_values()
     check_encoder_format()
     check_data_text()
+    check_overload_literal()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
