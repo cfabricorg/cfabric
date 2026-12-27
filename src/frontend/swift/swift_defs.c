@@ -448,6 +448,7 @@ static void sw_emit_static_init(SwiftParser *p, SwStaticLet *item) {
     SwVal value = source ? sw_static_map(p, source, body, item->type, line)
                        : body ? sw_call_flat(p, body, NULL, 0, item->type, NULL, 0, line)
                        : sw_is_option_set(p, item->type) || p->types[item->type].kind == SW_T_SET ||
+                         p->types[item->type].kind == SW_T_VALUE_ARRAY ||
                          (sw_is_enum(p, item->type) && p->lex.t.kind == SW_SYM && !strcmp(p->lex.t.text, "."))
                            ? sw_typed_expr(p, item->type) : sw_expr(p, 6);
     if (p->types[item->type].kind == SW_T_SET || p->types[item->type].kind == SW_T_DICT)
