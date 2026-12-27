@@ -2031,7 +2031,13 @@ static void sw_statement_body(SwiftParser *p, int implicit_return) {
             (p->lex.t.kind == SW_SYM &&
              (!strcmp(p->lex.t.text, ";") || !strcmp(p->lex.t.text, "}")))) {
             (void)sw_accept_sym(p, ";");
-            sw_emit_return(p, 0, (SwVal){0}, tok.line);
+            if (p->initializing_value) {
+                SwStruct *sd = &p->structs[p->types[p->initializing_value->type].ref];
+                for (int i = 0; i < sd->nfields; i++)
+                    if (!(p->initialized_fields & (UINT64_C(1) << i)))
+                        sw_die(tok.line, "uninitialized field '%s'", sd->fields[i].name);
+                sw_emit_return(p, 1, sw_read_var(p, p->initializing_value), tok.line);
+            } else sw_emit_return(p, 0, (SwVal){0}, tok.line);
             return;
         }
         SwVal value = sw_typed_expr(p, p->cur_ret_type);
