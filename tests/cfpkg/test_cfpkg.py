@@ -2105,6 +2105,16 @@ def test_assume_deps_checked_and_failure_progress():
         assert res.returncode == 0, res.stderr
         assert len(list(check_dir.glob("*.ok"))) == 2
 
+        # A successful relaxed check must not satisfy the next strict check.
+        ok_file.write_text("\n".join(lines) + "\n")
+        with (app / "src/main.rs").open("a") as source:
+            source.write("\n")
+        graph = app / "target/cfg/rust-crates.txt"
+        res = run(["check", "--assume-deps-checked"], cwd=app, env=env)
+        assert res.returncode == 0 and "trusted d1\n" in graph.read_text(), res
+        res = run(["check"], cwd=app, env=env)
+        assert res.returncode == 0 and "trusted d1\n" not in graph.read_text(), res
+
 
 def test_workspace_restore_failure():
     with tempfile.TemporaryDirectory() as tmp:

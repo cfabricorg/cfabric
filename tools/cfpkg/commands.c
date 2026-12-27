@@ -5479,6 +5479,8 @@ static int do_build(LoadedPackage *pkg,
             snprintf(artifact, name_len, "%s/%s", out_dir, base_name);
     }
     const char *fp_key_mode = check_only ? "__check" : test_mode ? "__test" : "";
+    if (check_only && assume_deps_checked && !strcmp(manifest->language, "rust"))
+        fp_key_mode = "__check_assumed";
     size_t fp_path_len = strlen(target_dir) + strlen(target->name) +
                          strlen(profile->name) + strlen(base_name) +
                          strlen(fp_key_mode) + 64;
