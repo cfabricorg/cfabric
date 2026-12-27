@@ -182,9 +182,53 @@ static SwVal sw_defaults_dictionary(SwiftParser *p, uint16_t defaults, int write
     return result;
 }
 
+static void sw_require_objc(uint16_t value, int line);
+
+/* Snapshot the immutable request fields before releasing the callback's
+ * NSArray. Delivered notifications wrap the same request layout. */
+static SwVal sw_notification_list(SwiftParser *p, uint16_t center, int delivered, int line) {
+    uint16_t array = sw_await_object(p, center, delivered ?
+        "getDeliveredNotificationsWithCompletionHandler:" :
+        "getPendingNotificationRequestsWithCompletionHandler:", line);
+    int elem = sw_named_type(p, delivered ? "UNNotification" : "UNNotificationRequest");
+    int info = sw_dict_type(p, SW_TYPE_STRING, sw_type_intern(p, SW_T_ANY, 0, 0), line);
+    uint16_t count = sw_objc_send(p, NULL, "count", array, NULL, 0);
+    uint16_t stride = sw_const(6);
+    uint16_t words = sw_node(OP_MUL, FLAG_PURE, 0, count, stride, WIRE_NONE, 0);
+    uint16_t base = sw_field_arena_alloc_words(p, sw_node(OP_ADD, FLAG_PURE, 0, words, sw_const(1), WIRE_NONE, 0), line);
+    unsigned slot = sw_new_slot(p->core);
+    sw_write_slot(slot, sw_const(0));
+    uint32_t loop = cf_new_label(line), done = cf_new_label(line);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    uint16_t i = sw_read_slot(slot);
+    uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, count, WIRE_NONE, 0);
+    sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
+    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, stride, WIRE_NONE, 0);
+    uint16_t entry = sw_array_elem_addr(p, base, offset, line);
+    uint16_t request = sw_objc_send(p, NULL, "objectAtIndex:", array, &i, 1);
+    if (delivered) request = sw_objc_send(p, NULL, "request", request, NULL, 0);
+    uint16_t content = sw_objc_send(p, NULL, "content", request, NULL, 0);
+    const char *fields[] = {"identifier", "title", "userInfo"};
+    for (int j = 0; j < 3; j++) {
+        uint16_t obj = sw_objc_send(p, NULL, fields[j], j ? content : request, NULL, 0);
+        SwVal value = json_read_result(p, obj, j == 2 ? info : SW_TYPE_STRING, line);
+        sw_require_objc(value.w[0], line);
+        for (int k = 0; k < 2; k++)
+            sw_node(OP_MEM_ST, 0, sw_mem_aux_i64(), entry, WIRE_NONE, value.w[k+1], 16*j + 8*k);
+    }
+    sw_write_slot(slot, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
+    sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
+    sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+    sw_objc_reference(p, array, 0);
+    return (SwVal){.type = sw_array_type(p, elem, line), .n = 2, .w = {base, count}};
+}
+
 static SwVal sw_system_member(SwiftParser *p, SwVal v, const char *field, int line) {
     if (p->types[v.type].kind == SW_T_USER_DEFAULTS && (!strcmp(field, "dictionary") || !strcmp(field, "set")))
         return sw_defaults_dictionary(p, v.w[0], !strcmp(field, "set"), line);
+    if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER &&
+        (!strcmp(field, "pendingNotificationRequests") || !strcmp(field, "deliveredNotifications")))
+        return sw_notification_list(p, v.w[0], !strcmp(field, "deliveredNotifications"), line);
     if (p->types[v.type].kind == SW_T_NOTIFICATION_CENTER && !strcmp(field, "notificationSettings")) {
         uint16_t obj = sw_await_object(p, v.w[0], "getNotificationSettingsWithCompletionHandler:", line);
         SwVal settings = {.type = sw_type_intern(p, SW_T_NOTIFICATION_SETTINGS, 0, 0), .n = 1, .w = {obj}};

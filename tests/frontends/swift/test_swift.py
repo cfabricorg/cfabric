@@ -1436,6 +1436,9 @@ let saved = defaults.dictionary(forKey: "test") as? [String: Double] ?? [:]
 print(saved.count, saved["B"] == 2.75)
 let wrong = defaults.dictionary(forKey: "test") as? [String: String]
 print(wrong == nil)
+let pending = await center.pendingNotificationRequests().filter { $0.identifier == "sample" }
+let delivered = await center.deliveredNotifications().map(\.request)
+print(pending.count, delivered[0].content.title, pending[0].content.userInfo.count)
 """)
         bridge.write_text(r"""extern void *objc_getClass(const char *);
 extern void *objc_allocateClassPair(void *, const char *, unsigned long);
@@ -1480,12 +1483,29 @@ void *testDefaults(void) {
     objc_registerClassPair(cls);
     return class_createInstance(cls, 0);
 }
+extern void *objc_msgSend(void *, void *, void *);
+static void list(void *self, void *cmd, struct Reply *reply) {
+    void *array = objc_msgSend(objc_getClass("NSArray"), sel_registerName("arrayWithObject:"), self);
+    reply->invoke(reply, array);
+}
+static void *sample(void *self, void *cmd) {
+    return objc_msgSend(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "sample");
+}
+static void *identity(void *self, void *cmd) { return self; }
+static void *info(void *self, void *cmd) { return stored; }
 static int supported(void *self, void *cmd) { return 1; }
 void *testCenter(void) {
     void *cls = objc_allocateClassPair(objc_getClass("NSObject"), "CFTestCenter", 0);
     class_addMethod(cls, sel_registerName("supportsContentExtensions"), (void *)supported, "B@:");
     class_addMethod(cls, sel_registerName("requestAuthorizationWithOptions:completionHandler:"), (void *)request, "v@:Q@?");
     class_addMethod(cls, sel_registerName("getNotificationSettingsWithCompletionHandler:"), (void *)settings, "v@:@?");
+    class_addMethod(cls, sel_registerName("getPendingNotificationRequestsWithCompletionHandler:"), (void *)list, "v@:@?");
+    class_addMethod(cls, sel_registerName("getDeliveredNotificationsWithCompletionHandler:"), (void *)list, "v@:@?");
+    class_addMethod(cls, sel_registerName("request"), (void *)identity, "@@:");
+    class_addMethod(cls, sel_registerName("content"), (void *)identity, "@@:");
+    class_addMethod(cls, sel_registerName("identifier"), (void *)sample, "@@:");
+    class_addMethod(cls, sel_registerName("title"), (void *)sample, "@@:");
+    class_addMethod(cls, sel_registerName("userInfo"), (void *)info, "@@:");
     class_addMethod(cls, sel_registerName("authorizationStatus"), (void *)status, "q@:");
     objc_registerClassPair(cls);
     return class_createInstance(cls, 0);
@@ -1493,7 +1513,7 @@ void *testCenter(void) {
 """)
         r = compiler("-o", exe, swift, bridge)
         assert r.returncode == 0, r.stderr
-        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n"
+        assert subprocess.check_output([exe], text=True, timeout=10) == "true\ntrue false true\ntrue\ntrue\n2 true\ntrue\n1 sample 2\n"
 
 
 def check_native_singletons():

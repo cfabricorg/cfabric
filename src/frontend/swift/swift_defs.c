@@ -5712,10 +5712,14 @@ static void sw_import_notifications(SwiftParser *p) {
     p->imports_notifications = 1;
     SwLexer saved = p->lex;
     p->lex = (SwLexer){.line = saved.line,
-        .src = "enum UNAuthorizationStatus { case notDetermined, denied, authorized, provisional }"};
+        .src = "enum UNAuthorizationStatus { case notDetermined, denied, authorized, provisional } "
+               "struct UNNotificationContent { let title: String; let userInfo: [String: Any] } "
+               "struct UNNotificationRequest { let identifier: String; let content: UNNotificationContent } "
+               "struct UNNotification { let request: UNNotificationRequest }"};
     sw_next(&p->lex);
     sw_enum_def(p);
     p->enums[p->enum_count - 1].integer_raw = 1;
+    while (p->lex.t.kind == SW_ID) sw_struct_def(p);
     p->lex = saved;
 }
 
