@@ -580,6 +580,11 @@ static void lex_directive(LexFrame *f) {
             lex_push_frame(ecopy, ecopy, "", f->line);
             lex_frames[lex_nframes - 1].bol = true;
         }
+        if (!strcmp(hdr, "typeindex") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
+            char *fcopy = strdup(cf_prelude_functional);
+            lex_push_frame(fcopy, fcopy, "", f->line);
+            lex_frames[lex_nframes - 1].bol = true;
+        }
         /* <bitset> transitively provides std::hash in libstdc++ */
         if (!strcmp(hdr, "bitset") && !macro_find("__CF_PRELUDE_FUNCTIONAL")) {
             char *fcopy = strdup(cf_prelude_functional);
