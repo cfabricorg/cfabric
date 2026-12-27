@@ -10150,6 +10150,19 @@ print(identity(n).x9)
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_tuple_shorthand():
+    source = r"""let values = [(2, "ab"), (0, "cd"), (1, "ef")]
+let lines = values.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+print(lines.joined(separator: ","))
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "2 ab,1 ef\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -13615,6 +13628,7 @@ def run_fast_tier(s2_cases):
     check_default_append()
     check_bound_map()
     check_compare_wide()
+    check_tuple_shorthand()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

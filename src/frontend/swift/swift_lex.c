@@ -435,7 +435,9 @@ static void sw_lex_number(SwLexer *l) {
         else value = value * base + d;
         if (n < 63) t->text[n++] = c;
     }
-    int fraction = s[l->pos] == '.' && sw_digit(s[l->pos + 1]) < 10;
+    /* The dot after an anonymous closure parameter starts a tuple
+     * projection ($0.1), not the fractional part of a decimal. */
+    int fraction = (!start || s[start - 1] != '$') && s[l->pos] == '.' && sw_digit(s[l->pos + 1]) < 10;
     if (!l->directive && base == 10 && (fraction || s[l->pos] == 'e' || s[l->pos] == 'E')) {
         if (fraction) {
             l->pos++;
