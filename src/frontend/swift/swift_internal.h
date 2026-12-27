@@ -1158,6 +1158,7 @@ SwVal sw_cocoa_error_code(SwiftParser *p, int line);
 SwVal sw_url_error_code(SwiftParser *p, int line);
 SwVal sw_url_response(SwiftParser *p, int line);
 SwVal sw_response_member(SwiftParser *p, SwVal response, const char *name, int line);
+SwVal sw_relative_file_url(SwiftParser *p, SwVal path, uint16_t directory, SwVal base, int line);
 SwVal sw_file_url(SwiftParser *p, int line);
 SwVal sw_url_operation(SwiftParser *p, SwVal value, const char *selector, SwVal *suffix, uint16_t directory, int line);
 SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line);

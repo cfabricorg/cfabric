@@ -9477,7 +9477,7 @@ print(dir.appendingPathComponent("").path)
         r = compiler("-o", exe, "--lang=swift", "-e", source)
         assert r.returncode == 0, r.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == expected
-    for bad in ('URL(string: 42)', 'URL(fileURLWithPath: "relative")',
+    for bad in ('URL(string: 42)', 'URL(fileURLWithPath: "relative", relativeTo: 1)',
                 'URL(fileURLWithPath: 1)', 'URL(fileURLWithPath: "/", isDirectory: 1)',
                 'URL(fileURLWithPath: "/").appendingPathComponent(false)',
                 'URL(fileURLWithPath: "/").unknownMember'):

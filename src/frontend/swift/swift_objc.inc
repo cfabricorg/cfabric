@@ -1849,6 +1849,32 @@ static SwVal sw_url_snapshot(SwiftParser *p, uint16_t url, int line) {
     return (SwVal){.type = sw_type_intern(p, SW_T_URL, 0, 0), .n = 3, .w = {text.w[0], text.w[1], flags}};
 }
 
+SwVal sw_relative_file_url(SwiftParser *p, SwVal path, uint16_t directory, SwVal base, int line) {
+    uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
+    uint16_t parent = sw_const(0);
+    if (base.type != SW_TYPE_NIL) {
+        int type = sw_type_intern(p, SW_T_URL, 0, 0);
+        if (sw_is_optional(p, base.type)) {
+            unsigned slot = sw_new_slot(p->core);
+            sw_write_slot(slot, parent);
+            uint32_t done = cf_new_label(line);
+            sw_node(OP_BRZ, 0, 0, base.w[0], WIRE_NONE, WIRE_NONE, done);
+            sw_write_slot(slot, sw_foundation_url(p, sw_convert(p, sw_optional_payload(p, base, line), type, line), line));
+            sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
+            parent = sw_read_slot(slot);
+        } else parent = sw_foundation_url(p, sw_convert(p, base, type, line), line);
+    }
+    uint16_t cls = sw_objc_lookup(p, "objc_getClass", "NSURL");
+    int explicit_dir = directory != WIRE_NONE;
+    uint16_t args[] = {sw_nsstring_object(p, path, line), explicit_dir ? directory : parent, parent};
+    const char *sel = explicit_dir ? "fileURLWithPath:isDirectory:relativeToURL:" : "fileURLWithPath:relativeToURL:";
+    uint16_t url = sw_objc_send(p, "NSURL", sel, cls, args, explicit_dir ? 3 : 2);
+    sw_objc_reference(p, args[0], 0);
+    SwVal value = sw_url_snapshot(p, url, line);
+    sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPop", 'v', "@"), &pool, 1);
+    return value;
+}
+
 SwVal sw_directory_next(SwiftParser *p, SwVal entries, int line) {
     uint16_t pool = sw_call_import(p, cf_objc_extern("objc_autoreleasePoolPush", '@', ""), NULL, 0);
     uint16_t obj = sw_objc_send(p, NULL, "nextObject", entries.w[0], NULL, 0);

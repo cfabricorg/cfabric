@@ -29,16 +29,22 @@ static void require_path(uint16_t valid, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, ok);
 }
 
-static SwVal path_argument(SwiftParser *p, uint16_t *directory, int line) {
+static SwVal path_argument(SwiftParser *p, uint16_t *directory, SwVal *base, int line) {
     SwVal path = sw_expr(p, 1);
     if (!sw_is_string(p, path.type)) sw_die(line, "file URL requires a String path");
     *directory = WIRE_NONE;
-    if (sw_accept_sym(p, ",")) {
-        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "isDirectory"))
-            sw_die(line, "expected isDirectory argument");
+    int more = sw_accept_sym(p, ",");
+    if (more && p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "isDirectory")) {
         sw_next(&p->lex);
         sw_expect_sym(p, ":");
         *directory = sw_bool_wire(p, sw_expr(p, 1), "isDirectory", line);
+        more = sw_accept_sym(p, ",");
+    }
+    if (more) {
+        if (!base) sw_die(line, "unexpected file path argument");
+        sw_expect_word(p, "relativeTo");
+        sw_expect_sym(p, ":");
+        *base = sw_expr(p, 1);
     }
     sw_expect_sym(p, ")");
     return path;
@@ -61,15 +67,14 @@ SwVal sw_file_url(SwiftParser *p, int line) {
         sw_die(line, "only URL(fileURLWithPath:) is supported");
     sw_next(&p->lex);
     sw_expect_sym(p, ":");
+    int native = cf_target_darwin() && !(g_cf.cli_flags & CLI_VERILOG);
+    SwVal base = {.type = SW_TYPE_NIL};
     SwToken first = p->lex.t;
-    if (first.kind == SW_STR && !first.interp && first.value <= SW_MAX_STRING && first.text[0] != '/') {
-        SwLexer look = p->lex;
-        sw_next(&look);
-        if (look.t.kind == SW_SYM && (!strcmp(look.t.text, ")") || !strcmp(look.t.text, ",")))
-            sw_die(line, "file URL requires an absolute path");
-    }
     uint16_t directory;
-    SwVal path = path_argument(p, &directory, line);
+    SwVal path = path_argument(p, &directory, native ? &base : NULL, line);
+    if (native) return sw_relative_file_url(p, path, directory, base, line);
+    if (first.kind == SW_STR && !first.interp && first.text[0] != '/')
+        sw_die(line, "file URL requires an absolute path");
     SwVal slash = sw_string_value(p, "/", 1, line);
     require_path(sw_string_has_affix(p, path, slash, 0, line).w[0], line);
     SwVal url = sw_materialize_field_payload(p, path, sw_type_intern(p, SW_T_URL, 0, 0), line);
@@ -187,7 +192,7 @@ SwVal sw_url_member(SwiftParser *p, SwVal url, const char *name, int line) {
     const char *selector = name;
     if (append) {
         sw_expect_sym(p, "(");
-        component = path_argument(p, &directory, line);
+        component = path_argument(p, &directory, NULL, line);
         selector = directory == WIRE_NONE ? "URLByAppendingPathComponent:" : "URLByAppendingPathComponent:isDirectory:";
     } else if (!strcmp(name, "deletingLastPathComponent")) {
         sw_expect_sym(p, "(");
