@@ -164,8 +164,8 @@ static void register_c_flag(VParser *p, CfStr flag, CfStr *rest, int at) {
                flag_starts(flag, CF_STR_LIT("-g"))) {
         add_source_flag(flag, NULL, false, at);
     } else if (flag.ptr[0] != '-') {
-        if (cli_object) cf_die(at, "V: #flag file inputs require a hosted link");
-        add_link_artifact(p, flag, at);
+        /* Like -l and -L, file inputs belong to the final link. */
+        if (!cli_object) add_link_artifact(p, flag, at);
     } else {
         cf_die(at, "V: unsupported #flag argument '%.*s'", CF_STR_FMT(flag));
     }

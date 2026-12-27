@@ -7510,7 +7510,7 @@ def test_module_object():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         entry = directory / "frame.v"
-        entry.write_text("module render\npub struct Frame {\n stats Stats\n}\n")
+        entry.write_text("module render\n#flag helper.o\npub struct Frame {\n stats Stats\n}\n")
         (directory / "stats.v").write_text("module render\npub struct Stats {\n pixels int\n}\n")
         run(CFABRIC, "-c", "-o", directory / "frame.o", entry)
 
