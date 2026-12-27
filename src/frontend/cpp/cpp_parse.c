@@ -634,6 +634,16 @@ static CppExpr *parse_primary(void) {
         e->ival = t->ival;
         e->type = cpp_type_scalar(t->unsigned_lit ? TY_U64 : TY_I64);
         advance();
+        if (cur()->kind == TOP_IDENT && cur()->text[0] == '_' && cur()->text[1]) {
+            CppExpr *ce = new_expr(CE_CALL, line);
+            ce->a = new_expr(CE_IDENT, line);
+            snprintf(ce->a->name, sizeof(ce->a->name), "operator\"\"%s", cur()->text);
+            ce->args = cpp_alloc(sizeof(CppExpr *));
+            ce->args[0] = e;
+            ce->nargs = 1;
+            advance();
+            return ce;
+        }
         return e;
     }
     if (t->kind == TOP_FLOAT) {
@@ -642,6 +652,16 @@ static CppExpr *parse_primary(void) {
         e->is_float = true;
         e->type = cpp_type_scalar(TY_F64);
         advance();
+        if (!t->imag_lit && cur()->kind == TOP_IDENT && cur()->text[0] == '_' && cur()->text[1]) {
+            CppExpr *ce = new_expr(CE_CALL, line);
+            ce->a = new_expr(CE_IDENT, line);
+            snprintf(ce->a->name, sizeof(ce->a->name), "operator\"\"%s", cur()->text);
+            ce->args = cpp_alloc(sizeof(CppExpr *));
+            ce->args[0] = e;
+            ce->nargs = 1;
+            advance();
+            return ce;
+        }
         if (t->imag_lit) {
             /* GNU imaginary constant: complex value with zero real part */
             CppExpr *ce = new_expr(CE_CAST, line);
@@ -3691,6 +3711,17 @@ static void append_operator_name(char *buf, size_t cap) {
         }
         return;
     }
+    if (cur()->kind == TOP_STR) {
+        /* user-defined literal operator: operator""_suffix (the
+         * suffix is a separate identifier token after the string) */
+        strncat(buf, "\"\"", cap - strlen(buf) - 1);
+        advance();
+        if (cur()->kind == TOP_IDENT) {
+            strncat(buf, cur()->text, cap - strlen(buf) - 1);
+            advance();
+        }
+        return;
+    }
     const char *txt = op_token_text(cur()->kind);
     if (!txt) cpp_die(cur()->line, "conversion operators are not supported yet");
     strncat(buf, txt, cap - strlen(buf) - 1);
@@ -4516,12 +4547,40 @@ static bool try_resolve_dt_simple(CppType *t) {
         bool save_const = t->is_const != 0;
         if (e->kind == CE_INT || e->kind == CE_FLOAT || e->kind == CE_CHAR) {
             CppType rt = e->type;
+            if (e->kind == CE_INT) {
+                if (rt.base == TY_I64 && e->ival >= INT32_MIN && e->ival <= INT32_MAX)
+                    rt.base = TY_I32;
+                else if (rt.base == TY_U64 && e->ival >= 0 && e->ival <= UINT32_MAX)
+                    rt.base = TY_U32;
+            }
             rt.ptr += save_ptr;
             if (save_ref) { rt.is_ref = 1; rt.ref_kind = (uint8_t)save_refk; }
             if (save_const) rt.is_const = 1;
             rt.dt_expr = NULL;
             *t = rt;
             return true;
+        }
+        if (e->kind == CE_CALL && e->a &&
+            (e->a->kind == CE_IDENT || e->a->kind == CE_SCOPE_IDENT)) {
+            /* decltype(f(...)) for a plain function with concrete return */
+            const char *fnname = e->a->name;
+            const char *lseg = fnname;
+            for (const char *q = fnname; *q; q++)
+                if (q[0] == ':' && q[1] == ':') lseg = q + 2;
+            for (int fi = 0; fi < P->nfn; fi++) {
+                CppFunction *fn = &P->fns[fi];
+                if (strcmp(fn->name, lseg)) continue;
+                if (fn->ret.is_auto || fn->ret.dt_expr || fn->ret.template_param >= 0)
+                    continue;
+                CppType rt = fn->ret;
+                rt.ptr += save_ptr;
+                if (save_ref) { rt.is_ref = 1; rt.ref_kind = (uint8_t)save_refk; }
+                if (save_const) rt.is_const = 1;
+                rt.dt_expr = NULL;
+                *t = rt;
+                return true;
+            }
+            return false;
         }
         if (e->kind != CE_IDENT && e->kind != CE_SCOPE_IDENT) return false;
         CppGlobal *gfound = NULL;
@@ -4551,7 +4610,7 @@ static bool try_resolve_dt_simple(CppType *t) {
             CppType nt = gfound->type;
             nt.ptr += save_ptr;
             if (save_ref) { nt.is_ref = 1; nt.ref_kind = (uint8_t)save_refk; }
-            if (save_const) nt.is_const = 1;
+            if (save_const || gfound->type.is_const) nt.is_const = 1;
             *t = nt;
             continue;
         }
@@ -6742,6 +6801,91 @@ static bool try_parse_range_for(CppStmt *s, int line) {
     return true;
 }
 
+/* Condition declaration: `if (Type name = init)` / `while (Type name(init))`.
+ * On success *decl_out gets a CS_DECL stmt and *cond_out an ident expr;
+ * the closing ')' is NOT consumed. On failure the token stream is
+ * restored and false is returned. */
+static bool parse_condition_decl(CppStmt **decl_out, CppExpr **cond_out, int line) {
+    int save = tok_pos;
+    if (!is_decl_start()) return false;
+    SpecFlags flags;
+    memset(&flags, 0, sizeof(flags));
+    bool defined = false;
+    CppType base = parse_decl_type(&flags, &defined);
+    if (tok_pos == save || base.base == 0xFFFE) { tok_seek(save); return false; }
+    /* must look like a declarator: (*|&)* ident then = { ( or ) */
+    {
+        int pp = 0;
+        while (tok_at(pp)->kind == TOP_STAR || tok_at(pp)->kind == TOP_AMP ||
+               tok_at(pp)->kind == TOP_LAND)
+            pp++;
+        if (tok_at(pp)->kind != TOP_IDENT) { tok_seek(save); return false; }
+        int nk = tok_at(pp + 1)->kind;
+        if (nk != TOP_ASSIGN && nk != TOP_LBRACE && nk != TOP_LPAREN && nk != TOP_RPAREN) {
+            tok_seek(save);
+            return false;
+        }
+    }
+    Declarator d;
+    memset(&d, 0, sizeof(d));
+    parse_declarator(&d, false);
+    if (d.is_function) { tok_seek(save); return false; }
+    CppType type = d.type;
+    type.base = base.base;
+    type.struct_id = base.struct_id;
+    type.template_param = base.template_param;
+    if (!d.fn_sig) type.ptr += base.ptr;
+    type.dt_expr = base.dt_expr;
+    if (base.is_decltype_auto) type.is_decltype_auto = 1;
+    if (base.is_auto) type.is_auto = 1;
+    if (base.is_const) type.is_const = 1;
+    if (d.type.ndims > 0) {
+        type.ndims = d.type.ndims;
+        memcpy(type.dims, d.type.dims, sizeof(type.dims));
+    } else if (base.ndims > 0) {
+        type.ndims = base.ndims;
+        memcpy(type.dims, base.dims, sizeof(type.dims));
+    }
+    CppExpr *init = NULL;
+    CppExpr **ctor_args = NULL;
+    int nctor_args = 0;
+    bool has_ctor_args = false;
+    if (cur()->kind == TOP_LPAREN) {
+        has_ctor_args = true;
+        advance();
+        ctor_args = cpp_alloc(sizeof(CppExpr *) * 64);
+        if (cur()->kind != TOP_RPAREN) {
+            for (;;) {
+                if (nctor_args >= 64) { tok_seek(save); return false; }
+                ctor_args[nctor_args++] = parse_assign_expr();
+                if (!accept(TOP_COMMA)) break;
+            }
+        }
+        expect(TOP_RPAREN, "')' in condition declaration");
+    } else {
+        init = parse_initializer(&type);
+    }
+    if (cur()->kind != TOP_RPAREN) { tok_seek(save); return false; }
+    CppStmt *ds = new_stmt(CS_DECL, line);
+    ds->decls = cpp_alloc(sizeof(CppDeclarator));
+    CppDeclarator *cd = &ds->decls[0];
+    memset(cd, 0, sizeof(*cd));
+    snprintf(cd->name, sizeof(cd->name), "%s", d.name);
+    cd->type = type;
+    cd->init = init;
+    cd->ctor_args = ctor_args;
+    cd->nctor_args = has_ctor_args ? nctor_args : -1;
+    for (int si = 0; si < CPP_MAX_DIMS; si++) cd->size_exprs[si] = d.size_exprs[si];
+    cd->is_static = flags.is_static;
+    cd->is_ref = type.is_ref;
+    ds->ndecls = 1;
+    CppExpr *cond = new_expr(CE_IDENT, line);
+    snprintf(cond->name, sizeof(cond->name), "%s", d.name);
+    *decl_out = ds;
+    *cond_out = cond;
+    return true;
+}
+
 static CppStmt *parse_stmt(void) {
     const CppTok *t = cur();
     int line = t->line;
@@ -6770,7 +6914,8 @@ static CppStmt *parse_stmt(void) {
             accept_ident("constexpr");
             CppStmt *s = new_stmt(CS_IF, line);
             expect(TOP_LPAREN, "'(' after if");
-            s->expr = parse_expr(true);
+            if (!parse_condition_decl(&s->s3, &s->expr, line))
+                s->expr = parse_expr(true);
             expect(TOP_RPAREN, "')' after if condition");
             s->s1 = parse_stmt();
             if (accept_ident("else")) s->s2 = parse_stmt();
@@ -6780,7 +6925,8 @@ static CppStmt *parse_stmt(void) {
             advance();
             CppStmt *s = new_stmt(CS_WHILE, line);
             expect(TOP_LPAREN, "'(' after while");
-            s->expr = parse_expr(true);
+            if (!parse_condition_decl(&s->s3, &s->expr, line))
+                s->expr = parse_expr(true);
             expect(TOP_RPAREN, "')' after while condition");
             s->s1 = parse_stmt();
             return s;
@@ -6833,7 +6979,8 @@ static CppStmt *parse_stmt(void) {
             advance();
             CppStmt *s = new_stmt(CS_SWITCH, line);
             expect(TOP_LPAREN, "'(' after switch");
-            s->expr = parse_expr(true);
+            if (!parse_condition_decl(&s->s3, &s->expr, line))
+                s->expr = parse_expr(true);
             expect(TOP_RPAREN, "')' after switch value");
             s->s1 = parse_stmt();
             return s;

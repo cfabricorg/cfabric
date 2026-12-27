@@ -13594,6 +13594,7 @@ static void lower_stmt(CppStmt *s) {
     case CS_IF: {
         uint32_t else_label = cf_new_label(s->line);
         uint32_t end_label = cf_new_label(s->line);
+        if (s->s3) lower_stmt(s->s3);
         CppValue cond = lower_expr(s->expr);
         uint16_t tw = truth_wire(cond, s->line);
         node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)else_label);
@@ -13608,6 +13609,7 @@ static void lower_stmt(CppStmt *s) {
         uint32_t loop_label = cf_new_label(s->line);
         uint32_t end_label = cf_new_label(s->line);
         emit_label(loop_label);
+        if (s->s3) lower_stmt(s->s3);
         CppValue cond = lower_expr(s->expr);
         uint16_t tw = truth_wire(cond, s->line);
         node(OP_BRZ, 0, 0, tw, WIRE_NONE, (int32_t)end_label);
@@ -13754,6 +13756,7 @@ static void lower_stmt(CppStmt *s) {
     case CS_SWITCH: {
         if (!s->s1 || s->s1->kind != CS_BLOCK)
             cpp_die(s->line, "switch body must be a block");
+        if (s->s3) lower_stmt(s->s3);
         CppValue val = lower_expr(s->expr);
         uint16_t vw = rvalue_of(val);
         CppType vt = decay_type(&val.type);
@@ -14897,6 +14900,12 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
                 CppExpr *id_hint = type->dt_expr ? type->dt_expr : g->init;
                 if ((id_hint->kind == CE_IDENT || id_hint->kind == CE_SCOPE_IDENT)) {
                     CppVar *dv = var_lookup_scoped(id_hint->name);
+                    if (!dv && g->struct_id >= 0) {
+                        char sqn[384];
+                        snprintf(sqn, sizeof(sqn), "%s::%s",
+                                 TU->structs[g->struct_id].name, id_hint->name);
+                        dv = var_lookup_exact(sqn);
+                    }
                     if (dv) {
                         if (is_dtauto || type->dt_expr) {
                             rt = dv->type;
@@ -14921,6 +14930,7 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
                         cpp_die(0, "global 'auto' deduction requires a constant initializer");
                     }
                 }
+                if (type->is_const) rt.is_const = 1;
                 *type = rt;
             }
         }
