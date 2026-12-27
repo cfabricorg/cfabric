@@ -8413,6 +8413,22 @@ static int sw_ternary_binding_type(SwiftParser *p) {
     return binding->type;
 }
 
+static int sw_fixed_integer(SwiftParser *p, int type) {
+    if (type < 0) return 0;
+    SwTKind kind = p->types[type].kind;
+    return kind == SW_T_INT32 || kind == SW_T_INT64 || kind == SW_T_UINT8 ||
+           kind == SW_T_UINT32 || kind == SW_T_UINT64;
+}
+
+static SwVal sw_ternary_arm(SwiftParser *p, int expected, int line) {
+    if (expected < 0) return sw_expr(p, 1);
+    SwVal value = sw_typed_expr(p, expected);
+    int target = sw_is_optional(p, expected) ? p->types[expected].inner : expected;
+    if (value.integer_literal && (sw_fixed_integer(p, target) || target == SW_TYPE_DOUBLE))
+        return sw_convert(p, value, target, line);
+    return value;
+}
+
 static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line) {
     int block = condition.type == SW_TYPE_INVALID;
     unsigned saved = p->var_count;
@@ -8427,7 +8443,7 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
         sw_node(OP_BRZ, 0, 0, test, WIRE_NONE, WIRE_NONE, otherwise);
     }
     if (!block && expected < 0) expected = sw_ternary_binding_type(p);
-    SwVal yes = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
+    SwVal yes = sw_ternary_arm(p, expected, line);
     if (expected >= 0 && (yes.type == SW_TYPE_EMPTY_ARRAY || yes.type == SW_TYPE_EMPTY_DICT))
         yes = sw_convert(p, yes, expected, line);
     int nested = 0;
@@ -8457,14 +8473,11 @@ static SwVal sw_ternary(SwiftParser *p, SwVal condition, int expected, int line)
     }
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, fallback);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, otherwise);
-    SwVal no = expected >= 0 ? sw_typed_expr(p, expected) : sw_expr(p, 1);
+    SwVal no = sw_ternary_arm(p, expected, line);
     if (block && !nested) sw_expect_sym(p, "}");
     /* The literal's word is already stored on the true edge. Validate
      * it against a fixed-width integer inferred from the false branch. */
-    if (yes.type == SW_TYPE_INT && yes.integer_literal && no.type >= 0 &&
-        (p->types[no.type].kind == SW_T_INT32 || p->types[no.type].kind == SW_T_INT64 ||
-         p->types[no.type].kind == SW_T_UINT32 || p->types[no.type].kind == SW_T_UINT64 ||
-         p->types[no.type].kind == SW_T_UINT8))
+    if (yes.type == SW_TYPE_INT && yes.integer_literal && sw_fixed_integer(p, no.type))
         yes = sw_convert(p, yes, no.type, line);
     int type = deferred ? no.type : yes.type;
     if (type < 0) sw_die(line, "cannot infer ternary result type");
