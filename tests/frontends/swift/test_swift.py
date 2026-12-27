@@ -1805,6 +1805,28 @@ await p.reset()
     assert r.returncode == 0 and r.stdout == "3\n4\n", (r.stdout, r.stderr)
 
 
+def check_nested_class():
+    source = """final class Storage {
+    private final class Access {
+        var users = 0
+        func enter() { self.users = users + 1 }
+    }
+    func read() -> Int {
+        let access = Access()
+        access.enter()
+        return access.users
+    }
+}
+final class Other {
+    final class Access { let users = 7 }
+}
+let item = Other.Access()
+print(Storage().read(), item.users)
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "1 7\n", (r.stdout, r.stderr)
+
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -4802,6 +4824,7 @@ def run_fast_tier(s2_cases):
     check_many_store_methods()
     check_async_provider()
     check_forward_protocol()
+    check_nested_class()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()

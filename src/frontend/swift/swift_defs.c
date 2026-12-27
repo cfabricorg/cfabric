@@ -3078,6 +3078,11 @@ static int sw_class_access(SwiftParser *p, SwClass *cd, int *isolated) {
     if (ignored && (p->lex.t.kind != SW_ID ||
         (strcmp(p->lex.t.text, "let") && strcmp(p->lex.t.text, "var"))))
         sw_die(p->lex.line, "@ObservationIgnored requires a property");
+    if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "final")) {
+        sw_next(&p->lex);
+        if (p->lex.t.kind != SW_ID || strcmp(p->lex.t.text, "class"))
+            sw_die(p->lex.line, "expected a nested class after final");
+    }
     if (!cd->main_actor) return setter;
     if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "nonisolated")) {
         sw_next(&p->lex);
@@ -3145,6 +3150,12 @@ void sw_class_def(SwiftParser *p) {
         int isolated;
         int setter = sw_class_access(p, cd, &isolated);
         if (sw_class_static(p, cd, 1, isolated)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
+            if (sw_current_def_is_generic_type(p))
+                sw_die(p->lex.line, "nested generic classes are unsupported");
+            sw_class_def(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_def(p);
             continue;
@@ -4255,6 +4266,12 @@ void sw_class_functions(SwiftParser *p) {
         int isolated;
         sw_class_access(p, cd, &isolated);
         if (sw_class_static(p, cd, 0, isolated)) continue;
+        if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "class")) {
+            if (sw_current_def_is_generic_type(p))
+                sw_die(p->lex.line, "nested generic classes are unsupported");
+            sw_class_functions(p);
+            continue;
+        }
         if (p->lex.t.kind == SW_ID && !strcmp(p->lex.t.text, "enum")) {
             sw_enum_functions(p);
             continue;
