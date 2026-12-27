@@ -578,6 +578,27 @@ CASES = [
      '  std::cout << c.v << std::endl;\n'
      '  return 0; }\n',
      "", "3 6\n3\n5 5\n2\n", 0),
+    ("variable-templates",
+     '#include <iostream>\n'
+     'template <class T> T vt = T(123);\n'
+     'namespace outer {\n'
+     'template <class T> T vt = T(456);\n'
+     'namespace inner {\n'
+     'template <class T> T vt = T(789);\n'
+     '}\n'
+     '}\n'
+     'template <class T1, class T2 = int> T2 vt2 = T1(2);\n'
+     'template <> int vt<int> = 999;\n'
+     'struct X {\n'
+     '  template <class T> static T data;\n'
+     '};\n'
+     'template <class T> T X::data = T(456);\n'
+     'int main() {\n'
+     '  std::cout << vt<int> << " " << outer::vt<int> << " " << outer::inner::vt<int>\n'
+     '            << " " << vt2<int> << " " << vt2<int,double> << " " << vt<double>\n'
+     '            << " " << X::data<int> << std::endl;\n'
+     '  return 0; }\n',
+     "", "999 456 789 2 2 123 456\n", 0),
     ("tuple-basic",
      '#include <tuple>\n'
      '#include <string>\n'

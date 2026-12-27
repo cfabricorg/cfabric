@@ -260,6 +260,11 @@ typedef struct CppGlobal {
     bool allocated;       /* storage already reserved (cloned statics) */
     int ns_id;
     int struct_id;        /* static data member: owning struct, else -1 */
+    int var_tmpl;         /* variable-template instantiation: template idx, else -1 */
+    int var_owner;        /* owning struct for member var templates, else -1 */
+    int var_nargs;
+    CppType var_args[8];
+    int64_t var_vals[8];
     uint32_t off;
     uint32_t size;
     char mangled[256];
@@ -294,6 +299,9 @@ typedef struct CppTemplate {
     int member_of;        /* member templates: declaring struct, else -1 */
     int member_param_base; /* tpl_active offset where our params started */
     CppFunction proto_fn; /* function templates: prototype signature+body */
+    bool is_variable;     /* variable template */
+    int proto_global;     /* variable templates: prototype global index */
+    int var_owner;        /* member variable templates: owning struct, else -1 */
 } CppTemplate;
 
 typedef struct {

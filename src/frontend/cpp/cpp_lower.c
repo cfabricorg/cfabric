@@ -366,6 +366,7 @@ static uint16_t convert_wire(uint16_t w, const CppType *from, const CppType *to,
 /* forward */
 static CppValue lower_expr(CppExpr *e);
 static CppValue lower_call(CppExpr *e);
+static int instantiate_variable_template_expr(CppExpr *e);
 static void lower_stmt(CppStmt *s);
 static CppValue lower_lvalue(CppExpr *e);
 static uint16_t truth_wire(CppValue v, int line);
@@ -1643,6 +1644,13 @@ static CppValue lower_lvalue(CppExpr *e) {
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
         CppVar *v = (e->extra == 1 && e->ntpl > 0) ? lookup_template_static_expr(e) : NULL;
+        if (!v && e->ntpl > 0) {
+            int vgi = instantiate_variable_template_expr(e);
+            if (vgi >= 0) {
+                CppGlobal *gg = &TU->globals[vgi];
+                return make_lvalue(glob_addr(gg->off), gg->type);
+            }
+        }
         if (!v) v = var_lookup_scoped(e->name);
         if (v && v->is_global && (int)(v - vars) < cur_local_base &&
             cur_this_struct >= 0 && !strstr(e->name, "::") &&
@@ -6464,6 +6472,120 @@ static bool unify_pattern(const CppType *pat, const CppType *act, Subst *sb2,
     return type_same_key(pat, act);
 }
 
+/* Resolve `name<args>` in an identifier expression to a variable-template
+ * instantiation global (cloned per substitution, like static members).
+ * Returns the global index or -1 when `e` is not a variable template use. */
+static int instantiate_variable_template_expr(CppExpr *e) {
+    if (!e || e->ntpl <= 0) return -1;
+    const char *nm = e->name;
+    const char *last = nm;
+    for (const char *q = nm; *q; q++)
+        if (q[0] == ':' && q[1] == ':') last = q + 2;
+    for (int ti = 0; ti < TU->ntemplate; ti++) {
+        CppTemplate *tmpl = &TU->templates[ti];
+        if (!tmpl->is_variable || strcmp(tmpl->name, last)) continue;
+        if (tmpl->var_owner >= 0) {
+            /* member form: [ns::]Owner::name */
+            char path[256];
+            cpp_ns_path(TU, TU->structs[tmpl->var_owner].ns_id, path, sizeof(path), false);
+            char want[384];
+            const char *on = TU->structs[tmpl->var_owner].name;
+            char *lt = strchr(on, '<');
+            char oname[192];
+            snprintf(oname, sizeof(oname), "%s", on);
+            if (lt) oname[lt - on] = '\0';
+            if (path[0]) snprintf(want, sizeof(want), "%s::%s::%s", path, oname, tmpl->name);
+            else snprintf(want, sizeof(want), "%s::%s", oname, tmpl->name);
+            if (strcmp(want, nm)) continue;
+        } else if (strstr(nm, "::")) {
+            char path[256];
+            cpp_ns_path(TU, tmpl->ns_id, path, sizeof(path), false);
+            char want[384];
+            if (path[0]) snprintf(want, sizeof(want), "%s::%s", path, tmpl->name);
+            else snprintf(want, sizeof(want), "%s", tmpl->name);
+            if (strcmp(want, nm)) continue;
+        } else {
+            if (!ns_in_chain(cur_fn_ns, tmpl->ns_id)) continue;
+        }
+        /* bind arguments */
+        Subst sb;
+        memset(&sb, 0, sizeof(sb));
+        sb.tmpl = tmpl;
+        for (int i = 0; i < e->ntpl && i < tmpl->nparams; i++) {
+            if (tmpl->param_is_value[i]) {
+                int64_t vv = 0;
+                if (e->tpl_is_value && e->tpl_is_value[i]) {
+                    if (!e->tpl_exprs || !e->tpl_exprs[i] ||
+                        !const_eval_local(e->tpl_exprs[i], &vv))
+                        continue;
+                } else {
+                    vv = e->tpl_vals ? e->tpl_vals[i] : 0;
+                }
+                sb.vals[i] = vv;
+                sb.has_val[i] = true;
+            } else {
+                sb.types[i] = e->tpl_args ? e->tpl_args[i] : cpp_type_scalar(TY_VOID);
+                sb.has_type[i] = true;
+            }
+        }
+        subst_fill_defaults(tmpl, &sb, e->ntpl);
+        for (int i = 0; i < tmpl->nparams; i++)
+            if (!tmpl->param_is_value[i] && !sb.has_type[i])
+                cpp_die(e->line, "cpp: missing template argument for '%s'", tmpl->name);
+        /* dedup */
+        for (int gi = 0; gi < TU->nglobal; gi++) {
+            CppGlobal *g = &TU->globals[gi];
+            if (g->var_tmpl != ti || g->var_owner != tmpl->var_owner) continue;
+            if (gi == tmpl->proto_global) continue;
+            if (g->var_nargs != tmpl->nparams) continue;
+            bool same = true;
+            for (int i = 0; i < tmpl->nparams; i++) {
+                if (tmpl->param_is_value[i]) {
+                    if (g->var_vals[i] != sb.vals[i]) same = false;
+                } else if (!type_same_key(&g->var_args[i], &sb.types[i])) {
+                    same = false;
+                }
+            }
+            if (same) return gi;
+        }
+        CppGlobal proto = TU->globals[tmpl->proto_global];
+        if (TU->nglobal == TU->global_cap) {
+            TU->global_cap = TU->global_cap ? TU->global_cap * 2 : 32;
+            TU->globals = realloc(TU->globals, (size_t)TU->global_cap * sizeof(CppGlobal));
+        }
+        int ngi = TU->nglobal++;
+        CppGlobal *ng = &TU->globals[ngi];
+        *ng = proto;
+        ng->type = subst_type(&proto.type, &sb);
+        ng->init = clone_expr(proto.init, &sb);
+        ng->var_tmpl = ti;
+        ng->var_owner = tmpl->var_owner;
+        ng->var_nargs = tmpl->nparams;
+        for (int i = 0; i < tmpl->nparams && i < 8; i++) {
+            ng->var_args[i] = sb.types[i];
+            ng->var_vals[i] = sb.vals[i];
+        }
+        {
+            char key[512];
+            snprintf(key, sizeof(key), "%s", "__cf_vartpl");
+            for (int i = 0; i < tmpl->nparams; i++) {
+                char one[256];
+                if (tmpl->param_is_value[i]) snprintf(one, sizeof(one), "%lld", (long long)sb.vals[i]);
+                else type_key_rec(&sb.types[i], one, sizeof(one), 0);
+                strncat(key, "_", sizeof(key) - strlen(key) - 1);
+                strncat(key, one, sizeof(key) - strlen(key) - 1);
+            }
+            ng->mangled[0] = '\0';
+            snprintf(ng->mangled, sizeof(ng->mangled), "%s_%d_%s", key, tmpl->var_owner, ng->name);
+        }
+        ng->off = alloc_global_storage(ng->mangled, &ng->type, ng->init, 0, false);
+        ng->allocated = true;
+        ng->size = cpp_type_size(&ng->type);
+        return ngi;
+    }
+    return -1;
+}
+
 int cpp_instantiate_class_template(int tmpl_idx, CppType *args, int64_t *vals, int nargs) {
     const CppTemplate *tmpl = &TU->templates[tmpl_idx];
     Subst sb;
@@ -8467,6 +8589,16 @@ static CppValue lower_expr(CppExpr *e) {
     case CE_IDENT:
     case CE_SCOPE_IDENT: {
         CppVar *v = (e->extra == 1 && e->ntpl > 0) ? lookup_template_static_expr(e) : NULL;
+        if (!v && e->ntpl > 0) {
+            int vgi = instantiate_variable_template_expr(e);
+            if (vgi >= 0) {
+                CppGlobal *gg = &TU->globals[vgi];
+                CppType t = gg->type;
+                if (t.struct_id >= 0 && t.ptr == 0 && t.ndims == 0)
+                    return make_value(glob_addr(gg->off), t);
+                return make_value(load_at(glob_addr(gg->off), &t, 0), t);
+            }
+        }
         if (!v) v = var_lookup_scoped(e->name);
         if (v) {
             if (v->type.is_member_ptr && v->mp_const_known)
@@ -10552,6 +10684,8 @@ static void lower_stmt(CppStmt *s) {
 static void push_global_vars(void) {
     for (int i = 0; i < TU->nglobal; i++) {
         CppGlobal *g = &TU->globals[i];
+        if (g->var_tmpl >= 0) continue; /* variable-template storage is
+                                           reached via instantiation */
         char full[384];
         if (g->ns[0]) snprintf(full, sizeof(full), "%s::%s", g->ns, g->name);
         else snprintf(full, sizeof(full), "%s", g->name);
@@ -11015,6 +11149,7 @@ void cpp_lower_tu(CppTU *tu, const char *path) {
     /* globals: resolve sizes, allocate storage, record initializers */
     for (int i = 0; i < tu->nglobal; i++) {
         CppGlobal *g = &tu->globals[i];
+        if (g->var_tmpl >= 0 && g->var_nargs < 0) continue; /* var-template proto */
         CppType *type = &g->type;
         if (type->base == 0xFFFE)
             cpp_die(0, "cpp: global '%s' has an unsupported std type (mini-STL types arrive in a later phase)", g->name);

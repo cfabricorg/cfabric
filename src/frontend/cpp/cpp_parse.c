@@ -540,6 +540,32 @@ static CppExpr *new_expr(int kind, int line) {
     return e;
 }
 
+/* Is `qname` a declared variable template (namespace or member form)? */
+static bool find_variable_template(const char *qname) {
+    const char *last = qname;
+    for (const char *p = qname; *p; p++)
+        if (p[0] == ':' && p[1] == ':') last = p + 2;
+    for (int i = 0; i < P->ntemplate; i++) {
+        CppTemplate *t = &P->templates[i];
+        if (!t->is_variable || strcmp(t->name, last)) continue;
+        if (last == qname) return true;
+        char path[256];
+        cpp_ns_path(P, t->ns_id, path, sizeof(path), false);
+        char full[384];
+        if (path[0]) snprintf(full, sizeof(full), "%s::%s", path, t->name);
+        else snprintf(full, sizeof(full), "%s", t->name);
+        if (!strcmp(full, qname)) return true;
+        if (t->var_owner >= 0) {
+            const char *on = P->structs[t->var_owner].name;
+            char ofull[384];
+            if (path[0]) snprintf(ofull, sizeof(ofull), "%s::%s::%s", path, on, t->name);
+            else snprintf(ofull, sizeof(ofull), "%s::%s", on, t->name);
+            if (!strcmp(ofull, qname)) return true;
+        }
+    }
+    return false;
+}
+
 static CppExpr *parse_primary(void) {
     const CppTok *t = cur();
     int line = t->line;
@@ -784,6 +810,25 @@ static CppExpr *parse_primary(void) {
                     }
                     return te;
                 }
+                if (find_variable_template(name)) {
+                    /* variable template use: vt<args> as a value */
+                    CppExpr *te = new_expr(CE_IDENT, line);
+                    snprintf(te->name, sizeof(te->name), "%s", name);
+                    te->ntpl = ntargs;
+                    if (ntargs > 0) {
+                        te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)ntargs);
+                        te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)ntargs);
+                        te->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)ntargs);
+                        te->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)ntargs);
+                        for (int ai = 0; ai < ntargs; ai++) {
+                            te->tpl_args[ai] = targs[ai];
+                            te->tpl_vals[ai] = tvals[ai];
+                            te->tpl_is_value[ai] = isval[ai];
+                            te->tpl_exprs[ai] = texprs[ai];
+                        }
+                    }
+                    return te;
+                }
             }
             tok_pos = save_t;
         }
@@ -813,6 +858,25 @@ static CppExpr *parse_primary(void) {
                     bool have_targs3 = parse_tpl_arg_list(targs3, tvals3, isval3, texprs3, &nt3);
                     if (have_targs3 && cur()->kind == TOP_LPAREN) {
                         /* qualified template-id call: ns::func<args>(...) */
+                        CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
+                        snprintf(te->name, sizeof(te->name), "%s", full);
+                        te->ntpl = nt3;
+                        if (nt3 > 0) {
+                            te->tpl_args = cpp_alloc(sizeof(CppType) * (size_t)nt3);
+                            te->tpl_vals = cpp_alloc(sizeof(int64_t) * (size_t)nt3);
+                            te->tpl_is_value = cpp_alloc(sizeof(uint8_t) * (size_t)nt3);
+                            te->tpl_exprs = cpp_alloc(sizeof(CppExpr *) * (size_t)nt3);
+                            for (int ai = 0; ai < nt3; ai++) {
+                                te->tpl_args[ai] = targs3[ai];
+                                te->tpl_vals[ai] = tvals3[ai];
+                                te->tpl_is_value[ai] = isval3[ai];
+                                te->tpl_exprs[ai] = texprs3[ai];
+                            }
+                        }
+                        return te;
+                    }
+                    if (have_targs3 && find_variable_template(full)) {
+                        /* qualified variable template use */
                         CppExpr *te = new_expr(CE_SCOPE_IDENT, line);
                         snprintf(te->name, sizeof(te->name), "%s", full);
                         te->ntpl = nt3;
@@ -2629,6 +2693,40 @@ static void parse_aggregate_members(CppStruct *s) {
                     }
                 }
                 if (!strcmp(mname, s->name)) m_is_ctor = true;
+            }
+            if (cur()->kind != TOP_LPAREN && !m_is_ctor) {
+                /* member variable template: static T data (= init)?; */
+                CppExpr *vinit2 = NULL;
+                if (accept(TOP_ASSIGN)) vinit2 = parse_assign_expr();
+                else if (cur()->kind == TOP_LBRACE) vinit2 = parse_primary();
+                expect(TOP_SEMI, "';' after member variable template");
+                CppGlobal *g = global_register();
+                int gi = (int)(g - P->globals);
+                snprintf(g->name, sizeof(g->name), "%s", mname);
+                g->ns_id = s->ns_id;
+                cpp_ns_path(P, s->ns_id, g->ns, sizeof(g->ns), false);
+                g->type = mret;
+                g->init = vinit2;
+                g->is_static = true;
+                g->struct_id = (int)(s - P->structs);
+                g->var_tmpl = P->ntemplate;
+                g->var_owner = (int)(s - P->structs);
+                g->var_nargs = -1;
+                mt.is_variable = true;
+                mt.is_class = false;
+                mt.proto_global = gi;
+                mt.var_owner = (int)(s - P->structs);
+                mt.member_of = (int)(s - P->structs);
+                snprintf(mt.name, sizeof(mt.name), "%s", mname);
+                if (P->ntemplate == P->template_cap) {
+                    P->template_cap = P->template_cap ? P->template_cap * 2 : 16;
+                    P->templates = realloc(P->templates, (size_t)P->template_cap * sizeof(CppTemplate));
+                }
+                P->templates[P->ntemplate++] = mt;
+                tpl_active_count = saved_mcnt;
+                memcpy(tpl_active_names, saved_mnames, sizeof(saved_mnames));
+                memcpy(tpl_active_is_value, saved_mval, sizeof(saved_mval));
+                continue;
             }
             CppParam mparams[CPP_MAX_PARAMS];
             int mnp = 0;
@@ -4949,6 +5047,8 @@ static CppGlobal *global_register(void) {
     memset(g, 0, sizeof(*g));
     g->type = cpp_type_scalar(TY_I64);
     g->struct_id = -1;
+    g->var_tmpl = -1;
+    g->var_owner = -1;
     return g;
 }
 
@@ -5270,6 +5370,14 @@ static void parse_tu_items(bool in_block) {
     while (cur()->kind != TOP_EOF && (!in_block || cur()->kind != TOP_RBRACE)) {
         int line = cur()->line;
         if (accept(TOP_SEMI)) continue;
+        if (is_ident("extern") && tok_at(1)->kind == TOP_IDENT &&
+            !strcmp(tok_at(1)->text, "template")) {
+            /* explicit instantiation declaration: instantiation happens
+             * at use in this single-TU frontend */
+            while (cur()->kind != TOP_SEMI && cur()->kind != TOP_EOF) advance();
+            expect(TOP_SEMI, "';' after explicit instantiation");
+            continue;
+        }
         if (is_ident("template")) {
             advance();
             if (cur()->kind != TOP_LT) {
@@ -5404,8 +5512,75 @@ static void parse_tu_items(bool in_block) {
                     }
                 }
             }
-            if (tmpl.nparams == 0)
-                cpp_die(line, "explicit template specializations are not supported yet");
+            if (tmpl.nparams == 0) {
+                /* explicit specialization of a variable template:
+                 * `template <> Type name<args> = init;` */
+                int save_spec = tok_pos;
+                SpecFlags fl2;
+                memset(&fl2, 0, sizeof(fl2));
+                bool def3 = false;
+                CppType sret = parse_decl_type(&fl2, &def3);
+                char sq2[256] = "";
+                while (cur()->kind == TOP_IDENT) {
+                    if (sq2[0]) strncat(sq2, "::", sizeof(sq2) - strlen(sq2) - 1);
+                    strncat(sq2, cur()->text, sizeof(sq2) - strlen(sq2) - 1);
+                    advance();
+                    if (cur()->kind == TOP_COLONCOLON) { advance(); continue; }
+                    break;
+                }
+                CppType sargs[8];
+                int64_t svals[8] = {0};
+                uint8_t sisval[8];
+                CppExpr *sexprs[8];
+                int nsargs = 0;
+                bool ok_spec = sq2[0] && cur()->kind == TOP_LT &&
+                    parse_tpl_arg_list(sargs, svals, sisval, sexprs, &nsargs) &&
+                    cur()->kind != TOP_LPAREN;
+                if (!ok_spec) {
+                    tok_pos = save_spec;
+                    cpp_die(line, "explicit template specializations are not supported yet");
+                }
+                while (accept(TOP_STAR)) sret.ptr++;
+                if (accept(TOP_LAND)) { sret.is_ref = 1; sret.ref_kind = 2; }
+                else if (accept(TOP_AMP)) { sret.is_ref = 1; sret.ref_kind = 1; }
+                CppExpr *sinit = NULL;
+                if (accept(TOP_ASSIGN)) sinit = parse_assign_expr();
+                else if (cur()->kind == TOP_LBRACE) sinit = parse_primary();
+                expect(TOP_SEMI, "';' after variable template specialization");
+                const char *slast = sq2;
+                for (const char *q2 = sq2; *q2; q2++)
+                    if (q2[0] == ':' && q2[1] == ':') slast = q2 + 2;
+                int tidx2 = -1;
+                for (int i = 0; i < P->ntemplate; i++)
+                    if (P->templates[i].is_variable &&
+                        !strcmp(P->templates[i].name, slast)) { tidx2 = i; break; }
+                if (tidx2 < 0)
+                    cpp_die(line, "specialization of unknown variable template '%s'", slast);
+                CppTemplate *prim2 = &P->templates[tidx2];
+                CppGlobal *g = global_register();
+                snprintf(g->name, sizeof(g->name), "%s", slast);
+                g->ns_id = prim2->ns_id;
+                cpp_ns_path(P, prim2->ns_id, g->ns, sizeof(g->ns), false);
+                g->type = sret;
+                g->init = sinit;
+                g->is_static = true;
+                g->struct_id = prim2->var_owner;
+                g->nctor_args = -1;
+                g->var_tmpl = tidx2;
+                g->var_owner = prim2->var_owner;
+                g->var_nargs = prim2->nparams;
+                for (int i = 0; i < nsargs && i < 8; i++) {
+                    if (sisval[i]) {
+                        int64_t vv = 0;
+                        if (sexprs[i]) eval_const(sexprs[i], &vv);
+                        g->var_vals[i] = vv;
+                    } else {
+                        g->var_args[i] = sargs[i];
+                    }
+                }
+                handled_spec = true;
+                goto spec_done;
+            }
             bool class_kw = is_ident("class") || is_ident("struct") || is_ident("union");
             if (class_kw) {
                 /* `template<...> struct Ret name(...)` is a function
@@ -5559,8 +5734,64 @@ static void parse_tu_items(bool in_block) {
                 }
                 Declarator d;
                 parse_declarator(&d, true);
-                if (!d.is_function)
-                    cpp_die(line, "template variables are not supported yet");
+                if (!d.is_function) {
+                    /* variable template: Type name (= expr | {expr} | ; */
+                    char qns2[128], shortname2[128];
+                    split_qualified(d.name, qns2, sizeof(qns2), shortname2, sizeof(shortname2));
+                    CppExpr *vinit = NULL;
+                    if (accept(TOP_ASSIGN)) vinit = parse_assign_expr();
+                    else if (cur()->kind == TOP_LBRACE) vinit = parse_primary();
+                    expect(TOP_SEMI, "';' after variable template");
+                    int owner = -1;
+                    if (qns2[0]) {
+                        int osid = struct_find_qname(qns2);
+                        if (osid >= 0) owner = osid;
+                    }
+                    if (owner >= 0) {
+                        /* out-of-line definition of an in-class member
+                         * variable template: merge into its prototype */
+                        for (int ti2 = 0; ti2 < P->ntemplate; ti2++) {
+                            CppTemplate *et = &P->templates[ti2];
+                            if (et->is_variable && et->var_owner == owner &&
+                                !strcmp(et->name, shortname2)) {
+                                CppGlobal *eg = &P->globals[et->proto_global];
+                                if (vinit) eg->init = vinit;
+                                eg->type = ret;
+                                eg->type.ptr += d.type.ptr;
+                                eg->type.is_ref = d.type.is_ref;
+                                eg->type.ref_kind = d.type.ref_kind;
+                                handled_spec = true;
+                                goto spec_done;
+                            }
+                        }
+                    }
+                    CppGlobal *g = global_register();
+                    int gi = (int)(g - P->globals);
+                    snprintf(g->name, sizeof(g->name), "%s", shortname2);
+                    int gns = owner >= 0 ? P->structs[owner].ns_id
+                                : qns2[0] ? cpp_ns_resolve(P, qns2, P->parse_cur_ns)
+                                          : P->parse_cur_ns;
+                    if (gns < 0) gns = P->parse_cur_ns;
+                    g->ns_id = gns;
+                    cpp_ns_path(P, gns, g->ns, sizeof(g->ns), false);
+                    g->type = ret;
+                    g->type.ptr += d.type.ptr;
+                    g->type.is_ref = d.type.is_ref;
+                    g->type.ref_kind = d.type.ref_kind;
+                    g->init = vinit;
+                    g->is_static = true;
+                    g->struct_id = owner;
+                    g->var_tmpl = P->ntemplate;
+                    g->var_owner = owner;
+                    g->var_nargs = -1; /* prototype: clones get the real count */
+                    tmpl.is_class = false;
+                    tmpl.is_variable = true;
+                    tmpl.proto_global = gi;
+                    tmpl.var_owner = owner;
+                    snprintf(tmpl.name, sizeof(tmpl.name), "%s", shortname2);
+                    tmpl.ns_id = gns;
+                    goto spec_done;
+                }
                 if (strchr(d.name, '<'))
                     cpp_die(line, "explicit template specializations are not supported yet");
                 char qns[128], shortname[128];
