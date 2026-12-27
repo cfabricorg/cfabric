@@ -488,6 +488,12 @@ static void access_die(int line, const char *name, int owner, uint8_t access);
 static CppFunction *find_method(int sid, const char *mname, CppType *argt, int nargs);
 static CppValue throw_value(CppValue v, CppType tt, int line);
 static void throw_std_exception(const char *tname, const char *msg, int line);
+static bool has_named_struct(const char *name) {
+    for (int i = 0; i < TU->nstruct; i++)
+        if (!strcmp(TU->structs[i].name, name)) return true;
+    return false;
+}
+static void throw_std_exception(const char *tname, const char *msg, int line);
 static void register_function_core(CppFunction *fn);
 static void sp_decref_shared_addr(uint16_t addr, const CppType *type, int line);
 static void sp_decref_weak_addr(uint16_t addr, const CppType *type, int line);
@@ -5157,11 +5163,18 @@ static void bitset_construct(uint16_t addr, int sid, CppExpr **args, int nargs, 
     zero_fill(addr, (uint32_t)s->size, line);
     if (nargs < 1) return;
     CppType u64 = cpp_type_scalar(TY_U64);
-    if (args[0]->kind == CE_STR) {
+    if (args[0]->kind == CE_STR && nargs < 2) {
         const char *str = args[0]->name;
         int64_t len = (int64_t)args[0]->slen;
         int64_t n = s->aux_n;
         int64_t lim = len < n ? len : n;
+        bool bad = false;
+        for (int64_t pos = 0; pos < lim; pos++) {
+            char c = str[len - 1 - pos];
+            if (c != '0' && c != '1') bad = true;
+        }
+        if (bad && has_named_struct("runtime_error"))
+            throw_std_exception("runtime_error", "bitset::bitset: bad character", line);
         for (int w = 0; w < W; w++) {
             uint64_t m = 0;
             for (int64_t pos = (int64_t)w * 64; pos < lim && pos < (int64_t)(w + 1) * 64; pos++)
@@ -5203,22 +5216,66 @@ static void bitset_construct(uint16_t addr, int sid, CppExpr **args, int nargs, 
         dataw = vw;
     }
     CppType i64 = cpp_type_scalar(TY_I64);
+    /* optional pos/count/zero/one arguments */
+    uint16_t pos0w = const_int(0), cntw = lenw;
+    uint16_t zerow = const_int('0'), onew = const_int('1');
+    if (nargs >= 2) {
+        CppValue pv2 = lower_expr(args[1]);
+        pos0w = convert_wire(rvalue_of(pv2), &pv2.type, &i64, line);
+    }
+    if (has_named_struct("out_of_range")) {
+        uint32_t ok_lbl = cf_new_label(line);
+        uint16_t oor = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_HI, pos0w, lenw, 0);
+        node(OP_BRZ, 0, 0, oor, WIRE_NONE, (int32_t)ok_lbl);
+        throw_std_exception("out_of_range", "bitset::bitset: pos > size", line);
+        emit_label(ok_lbl);
+    }
+    {
+        uint16_t remain = node(OP_SUB, FLAG_PURE, 0, lenw, pos0w, 0);
+        uint16_t rng = (nargs >= 3) ? remain : remain;
+        if (nargs >= 3) {
+            CppValue cv2 = lower_expr(args[2]);
+            uint16_t want = convert_wire(rvalue_of(cv2), &cv2.type, &i64, line);
+            uint16_t lt3 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, want, rng, 0);
+            rng = node3(OP_MUX, FLAG_PURE, 0, want, rng, lt3, 0);
+        }
+        uint16_t neg3 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, rng, const_int(0), 0);
+        cntw = node3(OP_MUX, FLAG_PURE, 0, const_int(0), rng, neg3, 0);
+    }
+    if (nargs >= 4) {
+        CppValue zv = lower_expr(args[3]);
+        zerow = convert_wire(rvalue_of(zv), &zv.type, &i64, line);
+    }
+    if (nargs >= 5) {
+        CppValue ov2 = lower_expr(args[4]);
+        onew = convert_wire(rvalue_of(ov2), &ov2.type, &i64, line);
+    }
     uint32_t pos_off = stack_alloc(8, 8);
     store_at(stack_addr(pos_off), &i64, 0, const_int(0));
     uint32_t loop_lbl = cf_new_label(line), done_lbl = cf_new_label(line);
     emit_label(loop_lbl);
     uint16_t posw = load_at(stack_addr(pos_off), &i64, 0);
     uint16_t c1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, posw, const_int(s->aux_n), 0);
-    uint16_t c2 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, posw, lenw, 0);
+    uint16_t c2 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO, posw, cntw, 0);
     uint16_t both = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
                          node(OP_MUL, FLAG_PURE, 0, c1, c2, 0), const_int(0), 0);
     node(OP_BRZ, 0, 0, both, WIRE_NONE, (int32_t)done_lbl);
-    uint16_t idx = node(OP_SUB, FLAG_PURE, 0, node(OP_SUB, FLAG_PURE, 0, lenw, posw, 0),
-                        const_int(1), 0);
+    uint16_t idx = node(OP_SUB, FLAG_PURE, 0,
+                        node(OP_SUB, FLAG_PURE, 0, lenw, pos0w, 0), node(OP_ADD, FLAG_PURE, 0, posw, const_int(1), 0), 0);
     CppType chart = cpp_type_scalar(TY_I8);
     uint16_t caddr = node(OP_ADD, FLAG_PURE, 0, dataw, idx, 0);
     uint16_t cw = load_at(caddr, &chart, 0);
-    uint16_t isone = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cw, const_int('1'), 0);
+    uint16_t isone = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cw, onew, 0);
+    uint16_t iszero = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cw, zerow, 0);
+    uint16_t badc = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ,
+                         node(OP_OR, FLAG_PURE, 0, isone, iszero, 0), const_int(0), 0);
+    {
+        uint32_t ok_lbl = cf_new_label(line);
+        node(OP_BRZ, 0, 0, badc, WIRE_NONE, (int32_t)ok_lbl);
+        if (has_named_struct("runtime_error"))
+            throw_std_exception("runtime_error", "bitset::bitset: bad character", line);
+        emit_label(ok_lbl);
+    }
     bitset_set_bit_w(addr, posw, isone);
     store_at(stack_addr(pos_off), &i64, 0, node(OP_ADD, FLAG_PURE, 0, posw, const_int(1), 0));
     emit_jump(loop_lbl);
@@ -7120,6 +7177,20 @@ static void ss_store_pos(uint16_t ss, uint16_t w) {
     store_at(add_off(ss, SS_POS_OFF), &u, 0, w);
 }
 
+#define SS_STATE_OFF 32
+static uint16_t ss_load_state(uint16_t ss) {
+    CppType u = cpp_type_scalar(TY_U64);
+    return load_at(add_off(ss, SS_STATE_OFF), &u, 0);
+}
+static void ss_store_state(uint16_t ss, uint16_t w) {
+    CppType u = cpp_type_scalar(TY_U64);
+    store_at(add_off(ss, SS_STATE_OFF), &u, 0, w);
+}
+static void ss_set_state_bits(uint16_t ss, uint16_t bits) {
+    uint16_t cur = ss_load_state(ss);
+    ss_store_state(ss, node(OP_OR, FLAG_PURE, 0, cur, bits, 0));
+}
+
 static uint16_t ss_data(uint16_t ss) {
     CppType chart = str_elem_type();
     return vec_load_data(ss, &chart); /* buffer string at offset 0 */
@@ -7157,6 +7228,7 @@ static void ss_append_fmt(uint16_t ss, const char *fmt, uint16_t val,
     str_append_cstr(ss, buf, line);
 }
 
+static void ss_push_byte(uint16_t ss, uint16_t byte_wire, int line);
 static void ss_insert_formatted(uint16_t ss, CppValue *v, int line) {
     CppType chart = str_elem_type();
     CppType i64t = cpp_type_scalar(TY_I64);
@@ -7169,6 +7241,18 @@ static void ss_insert_formatted(uint16_t ss, CppValue *v, int line) {
     } else if (v->type.base == TY_I8 && v->type.ptr == 0 && v->type.ndims == 0 &&
                v->type.struct_id < 0) {
         vec_push_back(ss, &chart, v, line);
+    } else if (type_is_bitset(&v->type)) {
+        int bsid = v->type.struct_id;
+        int64_t nn = TU->structs[bsid].aux_n;
+        uint16_t src = v->lvalue ? v->addr : v->wire;
+        for (int64_t i = nn - 1; i >= 0; i--) {
+            uint16_t word = bitset_word_load(src, (int)(i / 64));
+            uint16_t bit = node(OP_AND, FLAG_PURE, 0,
+                                node(OP_LSR, FLAG_PURE, 0, word, const_int((int64_t)(i % 64)), 0),
+                                const_int(1), 0);
+            uint16_t ch = node3(OP_MUX, FLAG_PURE, 0, const_int('1'), const_int('0'), bit, 0);
+            ss_push_byte(ss, ch, line);
+        }
     } else if (type_is_float(&v->type)) {
         CppType f64t = cpp_type_scalar(TY_F64);
         uint16_t w = convert_wire(rvalue_of(*v), &v->type, &f64t, line);
@@ -7400,6 +7484,47 @@ static void ss_extract_value(uint16_t ss, CppValue *lv, int line) {
         uint16_t c = load_at(p, &chart, 0);
         store_at(lv->addr, &lv->type, 0, convert_wire(c, &chart, &lv->type, line));
         ss_store_pos(ss, node(OP_ADD, FLAG_PURE, 0, ss_load_pos(ss), const_int(1), 0));
+        return;
+    }
+    if (type_is_bitset(&lv->type)) {
+        int bsid = lv->type.struct_id;
+        int64_t nn = TU->structs[bsid].aux_n;
+        uint16_t p = ss_skip_ws(ss, line);
+        uint16_t total = vec_load_size(ss);
+        uint16_t startpos = ss_load_pos(ss);
+        for (int w = 0; w < bitset_words(bsid); w++)
+            bitset_word_store(lv->addr, w, const_int(0));
+        uint32_t cnt_off = stack_alloc(8, 8);
+        store_at(stack_addr(cnt_off), &i64t, 0, const_int(0));
+        uint32_t done_lbl = cf_new_label(line);
+        uint32_t bad_lbl = cf_new_label(line);
+        for (int64_t i = 0; i < nn; i++) {
+            uint16_t at = node(OP_ADD, FLAG_PURE, 0, p, const_int(i), 0);
+            uint16_t inb = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LO,
+                                node(OP_ADD, FLAG_PURE, 0, startpos, const_int(i), 0), total, 0);
+            node(OP_BRZ, 0, 0, inb, WIRE_NONE, (int32_t)bad_lbl);
+            uint16_t cw = load_at(at, &chart, 0);
+            uint16_t is0 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cw, const_int('0'), 0);
+            uint16_t is1 = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, cw, const_int('1'), 0);
+            uint16_t okc = node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE,
+                                node(OP_OR, FLAG_PURE, 0, is0, is1, 0), const_int(0), 0);
+            node(OP_BRZ, 0, 0, okc, WIRE_NONE, (int32_t)bad_lbl);
+            int64_t bitpos = nn - 1 - i;
+            uint16_t word = bitset_word_load(lv->addr, (int)(bitpos / 64));
+            uint16_t nword = node(OP_OR, FLAG_PURE, 0, word,
+                                  node(OP_SHL, FLAG_PURE, 0, is1, const_int((int64_t)(bitpos % 64)), 0), 0);
+            bitset_word_store(lv->addr, (int)(bitpos / 64), nword);
+            uint16_t cur = load_at(stack_addr(cnt_off), &i64t, 0);
+            store_at(stack_addr(cnt_off), &i64t, 0, node(OP_ADD, FLAG_PURE, 0, cur, const_int(1), 0));
+        }
+        emit_jump(done_lbl);
+        emit_label(bad_lbl);
+        ss_set_state_bits(ss, const_int(4));
+        emit_label(done_lbl);
+        {
+            uint16_t consumed = load_at(stack_addr(cnt_off), &i64t, 0);
+            ss_store_pos(ss, node(OP_ADD, FLAG_PURE, 0, startpos, consumed, 0));
+        }
         return;
     }
     if (type_is_float(&lv->type) || type_is_integral(&lv->type)) {
@@ -10718,6 +10843,29 @@ static CppValue lower_call(CppExpr *e) {
         }
         if (TU->structs[sid].is_stringstream) {
             CppType chart2 = str_elem_type();
+            CppType u64z9 = cpp_type_scalar(TY_U64);
+            if (!strcmp(mname, "rdstate") && e->nargs == 0)
+                return make_value(ss_load_state(addr), cpp_type_scalar(TY_I32));
+            if (!strcmp(mname, "good") && e->nargs == 0)
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_EQ, ss_load_state(addr), const_int(0), 0), cpp_type_scalar(TY_BOOL));
+            if (!strcmp(mname, "eof") && e->nargs == 0)
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, node(OP_AND, FLAG_PURE, 0, ss_load_state(addr), const_int(2), 0), const_int(0), 0), cpp_type_scalar(TY_BOOL));
+            if (!strcmp(mname, "fail") && e->nargs == 0)
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, node(OP_AND, FLAG_PURE, 0, ss_load_state(addr), const_int(5), 0), const_int(0), 0), cpp_type_scalar(TY_BOOL));
+            if (!strcmp(mname, "bad") && e->nargs == 0)
+                return make_value(node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_NE, node(OP_AND, FLAG_PURE, 0, ss_load_state(addr), const_int(1), 0), const_int(0), 0), cpp_type_scalar(TY_BOOL));
+            if ((!strcmp(mname, "clear") && e->nargs <= 1) || (!strcmp(mname, "setstate") && e->nargs == 1)) {
+                uint16_t nv9 = const_int(0);
+                if (e->nargs == 1) {
+                    CppValue av9 = lower_expr(e->args[0]);
+                    nv9 = convert_wire(rvalue_of(av9), &av9.type, &u64z9, e->line);
+                }
+                if (!strcmp(mname, "setstate"))
+                    ss_set_state_bits(addr, nv9);
+                else
+                    ss_store_state(addr, nv9);
+                return make_value(addr, TU->structs[sid].is_stringstream ? cpp_type_scalar(TY_VOID) : u64z9);
+            }
             if (!strcmp(mname, "rdbuf") && e->nargs == 0) {
                 CppType rtp = cpp_type_scalar(TY_VOID);
                 rtp.struct_id = sid;
@@ -10737,7 +10885,10 @@ static CppValue lower_call(CppExpr *e) {
             }
             if (!strcmp(mname, "str") && e->nargs == 1) {
                 CppValue av = lower_expr(e->args[0]);
-                vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart2, e->line);
+                if (av.type.ptr > 0 && av.type.base == TY_I8)
+                    str_assign_cstr(addr, rvalue_of(av), e->line);
+                else
+                    vec_copy_assign(addr, av.lvalue ? av.addr : av.wire, &chart2, e->line);
                 ss_store_pos(addr, const_int(0));
                 {
                     CppType rt = cpp_type_scalar(TY_VOID);

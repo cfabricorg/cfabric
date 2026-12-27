@@ -3653,7 +3653,7 @@ static int make_stringstream_struct(void) {
     s->is_stringstream = true;
     CppType buft = cpp_type_scalar(TY_VOID);
     buft.struct_id = str_id;
-    s->nfields = 2;
+    s->nfields = 3;
     s->align = 8;
     {
         CppField *f = &s->fields[0];
@@ -3671,7 +3671,15 @@ static int make_stringstream_struct(void) {
         f->size = 8;
         f->offset = 24;
     }
-    s->size = 32;
+    {
+        CppField *f = &s->fields[2];
+        memset(f, 0, sizeof(*f));
+        snprintf(f->name, sizeof(f->name), "%s", "__state");
+        f->type = cpp_type_scalar(TY_U64);
+        f->size = 8;
+        f->offset = 32;
+    }
+    s->size = 40;
     register_struct_ir(s);
     return id;
 }
@@ -3978,6 +3986,7 @@ static bool is_stl_name(const char *w) {
         "is_enum", "is_trivial", "is_standard_layout",
         "tuple", "array", "shared_ptr", "unique_ptr", "weak_ptr",
         "ostream", "istream", "iostream", "stringstream", "wstringstream", "fstream",
+        "istringstream", "ostringstream", "basic_istringstream", "basic_ostringstream", "basic_stringstream",
         "ifstream", "ofstream", "function", "optional", "variant",
         NULL
     };
@@ -6265,7 +6274,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if ((!strcmp(sub, "stringstream") || !strcmp(sub, "wstringstream")) && !have_type) {
+            if ((!strcmp(sub, "stringstream") || !strcmp(sub, "wstringstream") ||
+                 !strcmp(sub, "istringstream") || !strcmp(sub, "ostringstream") ||
+                 !strcmp(sub, "basic_stringstream") || !strcmp(sub, "basic_istringstream") ||
+                 !strcmp(sub, "basic_ostringstream")) && !have_type) {
                 t = cpp_type_scalar(TY_VOID);
                 t.struct_id = make_stringstream_struct();
                 seen = true;
@@ -6748,7 +6760,10 @@ static CppType parse_decl_type(SpecFlags *flags, bool *defined_something) {
                 have_type = true;
                 continue;
             }
-            if (is_stl && (!strcmp(w, "stringstream") || !strcmp(w, "wstringstream")) && !have_type) {
+            if (is_stl && (!strcmp(w, "stringstream") || !strcmp(w, "wstringstream") ||
+                           !strcmp(w, "istringstream") || !strcmp(w, "ostringstream") ||
+                           !strcmp(w, "basic_stringstream") || !strcmp(w, "basic_istringstream") ||
+                           !strcmp(w, "basic_ostringstream")) && !have_type) {
                 advance();
                 t = cpp_type_scalar(TY_VOID);
                 t.struct_id = make_stringstream_struct();
@@ -9843,6 +9858,30 @@ void cpp_parse_tu(const char *path, CppTU *tu) {
     tu->parse_cur_ns = 0;
     /* common typedefs */
     typedef_add("size_t", cpp_type_scalar(TY_U64));
+    const_add(P, "ios_base::goodbit", 0);
+    const_add(P, "ios_base::badbit", 1);
+    const_add(P, "ios_base::eofbit", 2);
+    const_add(P, "ios_base::failbit", 4);
+    const_add(P, "std::ios_base::goodbit", 0);
+    const_add(P, "std::ios_base::badbit", 1);
+    const_add(P, "std::ios_base::eofbit", 2);
+    const_add(P, "std::ios_base::failbit", 4);
+    const_add(P, "ios_base::in", 1);
+    const_add(P, "ios_base::out", 2);
+    const_add(P, "ios_base::ate", 4);
+    const_add(P, "ios_base::app", 8);
+    const_add(P, "ios_base::trunc", 16);
+    const_add(P, "ios_base::beg", 0);
+    const_add(P, "ios_base::cur", 1);
+    const_add(P, "ios_base::end", 2);
+    const_add(P, "std::ios_base::in", 1);
+    const_add(P, "std::ios_base::out", 2);
+    const_add(P, "std::ios_base::ate", 4);
+    const_add(P, "std::ios_base::app", 8);
+    const_add(P, "std::ios_base::trunc", 16);
+    const_add(P, "std::ios_base::beg", 0);
+    const_add(P, "std::ios_base::cur", 1);
+    const_add(P, "std::ios_base::end", 2);
     typedef_add("ssize_t", cpp_type_scalar(TY_I64));
     typedef_add("ptrdiff_t", cpp_type_scalar(TY_I64));
     typedef_add("int8_t", cpp_type_scalar(TY_I8));
