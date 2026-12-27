@@ -1004,6 +1004,7 @@ uint16_t sw_value_array_index(SwiftParser *p, SwVal v, SwVal index, int line);
 void sw_array_assign_lvalue(SwiftParser *p, SwVal recv, SwVal index, SwVal value, int line);
 void sw_array_forget_capacity(SwiftParser *p, SwVar *v);
 SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line);
+uint16_t sw_sequence_address(SwiftParser *p, SwVal v, uint16_t index, int width, int line);
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line);
 typedef enum { SW_MAP, SW_COMPACT_MAP, SW_FILTER, SW_FIRST_INDEX, SW_REDUCE } SwTransform;
 SwVal sw_optional_transform(SwiftParser *p, SwVal input, int flat, int line);

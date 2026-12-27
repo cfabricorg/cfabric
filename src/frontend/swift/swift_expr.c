@@ -3978,9 +3978,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, loop);
     uint16_t i = sw_read_slot(index);
     sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, i, size), WIRE_NONE, WIRE_NONE, copy);
-    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(width + keys), WIRE_NONE, 0);
-    if (keys) offset = sw_node(OP_ADD, FLAG_PURE, 0, offset, sw_const(keys), WIRE_NONE, 0);
-    uint16_t item = sw_array_elem_addr(p, v.w[0], offset, line);
+    uint16_t item = sw_sequence_address(p, v, i, width, line);
     sw_write_slot(low, sw_const(0));
     sw_write_slot(high, i);
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, search);
@@ -4033,7 +4031,7 @@ static SwVal sw_array_sorted(SwiftParser *p, SwVal v, int line) {
     sw_node(OP_BRZ, 0, 0, sw_compare(CC_LO, i, size), WIRE_NONE, WIRE_NONE, done);
     ptr = sw_array_elem_addr(p, order, i, line);
     item = sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), ptr, WIRE_NONE, WIRE_NONE, 0);
-    offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(width), WIRE_NONE, 0);
+    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, i, sw_const(width), WIRE_NONE, 0);
     sw_array_copy_dynamic(p, sw_array_elem_addr(p, output, offset, line), item, sw_const(width), line);
     sw_write_slot(index, sw_node(OP_ADD, FLAG_PURE, 0, i, sw_const(1), WIRE_NONE, 0));
     sw_node(OP_JMP, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, gather);
@@ -4515,7 +4513,8 @@ SwVal sw_postfix(SwiftParser *p) {
             v = sw_collection_clear(p, v, line);
             continue;
         }
-        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_VALUES) &&
             (!strcmp(field, "first") || !strcmp(field, "last"))) {
             int last = field[0] == 'l';
             int predicate = !last && !strcmp(p->lex.t.text, "{");
@@ -4544,7 +4543,8 @@ SwVal sw_postfix(SwiftParser *p) {
             continue;
         }
         SwTransform op;
-        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY) &&
+        if (v.type >= 0 && (sw_is_array(p, v.type) || p->types[v.type].kind == SW_T_VALUE_ARRAY ||
+                            p->types[v.type].kind == SW_T_VALUES) &&
             sw_array_operation(field, &op)) {
             v = sw_array_transform(p, v, op, line);
             continue;

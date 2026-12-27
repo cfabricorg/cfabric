@@ -181,6 +181,15 @@ SwVal sw_array_is_empty(SwiftParser *p, SwVal v, int line) {
 
 /* `first`/`last` are Int?; the payload load sits in a branch so an empty
  * array never forms a negative element address. */
+/* Dictionary.Values is a strided view with a key before each payload. */
+uint16_t sw_sequence_address(SwiftParser *p, SwVal v, uint16_t index, int width, int line) {
+    SwType type = p->types[v.type];
+    int keys = type.kind == SW_T_VALUES ? sw_type_nvals(p, type.ref) : 0;
+    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, index, sw_const(width + keys), WIRE_NONE, 0);
+    if (keys) offset = sw_node(OP_ADD, FLAG_PURE, 0, offset, sw_const(keys), WIRE_NONE, 0);
+    return sw_array_elem_addr(p, v.w[0], offset, line);
+}
+
 SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int line) {
     if (v.n != 2) sw_die(line, "malformed array value");
     int elem = sw_is_array(p, v.type) ? SW_TYPE_INT : p->types[v.type].inner;
@@ -202,8 +211,7 @@ SwVal sw_array_first_last(SwiftParser *p, SwVal v, int last, int predicate, int 
     }
     uint32_t done = cf_new_label(line);
     sw_node(OP_BRZ, 0, 0, has, WIRE_NONE, WIRE_NONE, done);
-    uint16_t offset = sw_node(OP_MUL, FLAG_PURE, 0, idx, sw_const(width), WIRE_NONE, 0);
-    uint16_t addr = sw_array_elem_addr(p, v.w[0], offset, line);
+    uint16_t addr = sw_sequence_address(p, v, idx, width, line);
     for (int i = 0; i < width; i++)
         sw_write_slot(slots[i], sw_node(OP_MEM_LD, 0, sw_mem_aux_i64(), addr, WIRE_NONE, WIRE_NONE, i*8));
     sw_node(OP_LABEL, 0, 0, WIRE_NONE, WIRE_NONE, WIRE_NONE, done);
@@ -1843,7 +1851,7 @@ SwVal sw_array_transform(SwiftParser *p, SwVal input, SwTransform op, int line) 
     uint16_t more = sw_node(OP_CMP, FLAG_PURE | FLAG_BOOL, CC_LT, i, input.w[1], WIRE_NONE, 0);
     sw_node(OP_BRZ, 0, 0, more, WIRE_NONE, WIRE_NONE, done);
     SwVal item = {.type = elem, .n = sw_type_nvals(p, elem)};
-    uint16_t src = sw_array_elem_addr(p, input.w[0], sw_element_offset(i, item.n), line);
+    uint16_t src = sw_sequence_address(p, input, i, item.n, line);
     for (int j = 0; j < item.n; j++)
         item.w[j] = sw_node(OP_MEM_LD, FLAG_PURE, sw_mem_aux_i64(), src, WIRE_NONE, WIRE_NONE, j*8);
     unsigned saved = p->var_count;

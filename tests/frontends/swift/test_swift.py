@@ -8095,6 +8095,19 @@ for row in result { print(row.id) }
         assert built.returncode == 0, built.stderr
         assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
 
+def check_values_predicate():
+    source = r"""let names = ["alpha": "a", "beta": "b"]
+print(names.values.first { $0 == "b" } ?? "empty")
+print(names.values.filter { $0 == "a" }[0])
+"""
+    r = compiler("--lang=swift", "-e", source)
+    assert r.returncode == 0 and r.stdout == "b\na\n", (r.stdout, r.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = Path(tmp) / "process"
+        built = compiler("-o", exe, "--lang=swift", "-e", source)
+        assert built.returncode == 0, built.stderr
+        assert subprocess.check_output([exe], text=True, timeout=10) == r.stdout
+
 def check_actor_clock():
     if sys.platform != "darwin":
         return
@@ -11445,6 +11458,7 @@ def run_fast_tier(s2_cases):
     check_truncate_int()
     check_enumerated()
     check_sort_closure()
+    check_values_predicate()
     check_actor_clock()
     check_actor_struct_args()
     check_actor_getters()
